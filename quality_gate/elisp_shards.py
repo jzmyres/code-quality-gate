@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
+from typing import TextIO
 
 if not __package__:
     __package__ = "_qg_elisp_shard_support"
@@ -85,12 +86,30 @@ def _launch(
 def selected_worker_count(path: Path, limit: int) -> int | None:
     """Read the first worker's chosen count once it has published the plan."""
     try:
-        workers: object = json.loads(path.read_text(encoding="utf-8"))
+        workers = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if type(workers) is not int or not 1 <= workers <= limit:
-        raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
-    return workers
+    match workers:
+        case int() as count if type(count) is int and 1 <= count <= limit:
+            return count
+    raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
+
+
+def _read_request(stream: TextIO) -> tuple[Path, Path, list[list[str]], str | None]:
+    match json.load(stream):
+        case [str() as directory, str() as temporary, list() as commands, str() | None as only]:
+            validated: list[list[str]] = []
+            for command in commands:
+                if not isinstance(command, list):
+                    raise ValueError("invalid Elisp shard command")
+                parts: list[str] = []
+                for part in command:
+                    if not isinstance(part, str):
+                        raise ValueError("invalid Elisp shard command")
+                    parts.append(part)
+                validated.append(parts)
+            return Path(directory), Path(temporary), validated, only
+    raise ValueError("invalid Elisp shard supervisor request")
 
 
 def _record_exits(shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]]) -> None:
@@ -112,9 +131,9 @@ def _launch_followers(
 
 
 def _supervise() -> None:
-    directory, temporary, commands, only = json.load(sys.stdin)
+    directory, temporary, commands, only = _read_request(sys.stdin)
     limit = len(commands)
-    shards = _ShardCommands(Path(directory), Path(temporary), commands)
+    shards = _ShardCommands(directory, temporary, commands)
     with ProcessSupervisor.supervise(ProcessSupervisor.Mode.INHERITED) as processes:
         first = _launch(processes, shards, 0, limit, only)
         if first is None:

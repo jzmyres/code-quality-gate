@@ -20,7 +20,7 @@ from .gate_result import (
     ResultField, TestResultRow, measurement_payload,
 )
 from .json_input import (
-    JsonValue, array, field as json_field, load_json,
+    JsonValue, array, field as json_field, load_json, mapping,
 )
 from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec, UsageError
 from .ratchet import FindingResult, Location
@@ -283,7 +283,8 @@ def _test_finding(
     locations = None if source is None or line is None else (Location(source[0], line, line),)
     return FindingResult(
         subject=record.name, value=1, threshold=0,
-        blocking=True, location=location, locations=locations, measurement=dict(measurement),
+        blocking=True, location=location, locations=locations,
+        measurement=mapping(measurement, "test finding measurement"),
         rule=rule,
     )
 

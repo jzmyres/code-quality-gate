@@ -26,6 +26,7 @@ from .policy import (
     ConfigDocument,
     ConfigError,
     GateError,
+    LanguageRegistry,
     RULE_FIELD,
     RawTable,
     Rule,
@@ -34,9 +35,6 @@ from .policy import (
 )
 from .runner import RunLimits, RunResult, ExecutionOutcome
 from .runner import run as run
-
-type _DriverRegistry = Mapping[str, object]
-
 
 @runtime_checkable
 class _RuffSpec(Protocol):
@@ -735,7 +733,7 @@ def selection_classes(
     )
 
 
-def _driver_supported(check: CheckDef, language: str | None, drivers: _DriverRegistry | None) -> bool:
+def _driver_supported(check: CheckDef, language: str | None, drivers: LanguageRegistry | None) -> bool:
     """Report whether a known language provides the driver a check's profile rule requires."""
     descriptor = check.descriptor
     if drivers is None or descriptor is None:
@@ -747,7 +745,7 @@ def _driver_supported(check: CheckDef, language: str | None, drivers: _DriverReg
 
 
 def _language_selected(
-    config: Config, check: CheckDef, path: str, classes: dict[str, str], drivers: _DriverRegistry | None,
+    config: Config, check: CheckDef, path: str, classes: dict[str, str], drivers: LanguageRegistry | None,
 ) -> bool:
     """Report whether a file's recorded language satisfies the check's binding and driver rule."""
     if not isinstance(classes, InventoryClasses) or path not in classes.languages:
@@ -759,7 +757,7 @@ def _language_selected(
 
 def _file_selected(
     config: Config, check: CheckDef, path: str, classes: dict[str, str],
-    drivers: _DriverRegistry | None,
+    drivers: LanguageRegistry | None,
 ) -> bool:
     """Report whether one file passes a check's narrowing, kind, language binding and driver rule."""
     name = classes.get(path, "")
@@ -778,7 +776,7 @@ def select_files(
     check: CheckDef,
     files: list[str],
     classes: dict[str, str],
-    drivers: _DriverRegistry | None = None,
+    drivers: LanguageRegistry | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return the inventoried paths and selected class names for a check definition."""
     descriptor = check.descriptor

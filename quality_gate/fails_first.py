@@ -16,6 +16,7 @@ from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
 from .graph_evidence import SourceReadError
+from .json_input import mapping
 from .languages import Languages, ShapeSources
 from .policy import (
     AdapterSpec,
@@ -419,7 +420,7 @@ class _Evidence:
 
     def ordered_findings(self) -> list[FindingDocument]:
         rows = sorted(self.findings, key=lambda row: (row[ResultField.SUBJECT], row["file"]))
-        return [dict(row) for row in rows]
+        return [mapping(row, "fails-first finding") for row in rows]
 
     def lines(self, prefix: str) -> list[str]:
         lines = []

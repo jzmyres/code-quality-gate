@@ -13,6 +13,7 @@ from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, Catalo
 from .fails_first import discover_changed_tests
 from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload, TestResultRow
+from .json_input import mapping
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import Scratch
@@ -143,7 +144,7 @@ def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
 def _finding(row: _Cost, changed_ceiling: float | None) -> Finding:
     changed = "in_run_cost_medians" in row
     return Finding(
-        row["subject"], row["cost_medians"], f"suite {row['suite']}", dict(row),
+        row["subject"], row["cost_medians"], f"suite {row['suite']}", mapping(row, "test cost"),
         threshold=changed_ceiling if changed else None,
         rule=f"{ADAPTER.name}/test-cost",
     )

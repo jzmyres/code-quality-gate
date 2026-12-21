@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import math
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Final, Protocol
 
 from .policy import GateError as GateError
-from .policy import PolicyAdapter, UnsupportedError
+from .policy import JsonObject, JsonValue, PolicyAdapter, UnsupportedError
 
 
 DUPLICATE_LAUNCH = "duplicate launch"
@@ -51,7 +52,7 @@ class Location:
     start_line: int
     end_line: int
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> JsonObject:
         """Expose the source path and inclusive line bounds in a finding record."""
         return {"path": self.path, "start_line": self.start_line, "end_line": self.end_line}
 
@@ -67,7 +68,7 @@ class Finding:
     subject: str
     value: float
     location: str
-    measurement: dict[str, object] | None = None
+    measurement: Mapping[str, JsonValue] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
     threshold: float | None = field(default=None, kw_only=True)
@@ -83,14 +84,14 @@ class FindingResult:
     blocking: bool = field(kw_only=True)
     location: str
     accepted: bool = field(default=False, kw_only=True)
-    measurement: dict[str, object] | None = None
+    measurement: Mapping[str, JsonValue] | None = None
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
     rule: str = field(kw_only=True)
 
-    def to_json(self) -> dict[str, object]:
+    def to_json(self) -> JsonObject:
         """Serialize the finding's evidence and omit fields that do not apply."""
-        result: dict[str, object] = {
+        result: JsonObject = {
             "subject": self.subject,
             "rule": self.rule,
             "kind": self.kind,

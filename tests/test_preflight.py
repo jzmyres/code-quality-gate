@@ -60,7 +60,7 @@ FILE_LOCAL = {
     "source_chars": ("", f'mark = "{ESCAPE}"\n'),
     "swallowed_errors": ("", "try:\n    pass\nexcept Exception:\n    pass\n"),
     "untyped_interior": (
-        'boundary = ["pkg/__init__.py"]\nsources = ["json.loads"]\n',
+        'sources = ["json.loads"]\n',
         "def read(item: object) -> int:\n    return 1\n",
     ),
 }

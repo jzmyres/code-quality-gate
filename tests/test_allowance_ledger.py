@@ -51,7 +51,6 @@ public_entry_points = ["a.py:main"]
 
 [checks.untyped_interior]
 adapter = "untyped_interior"
-boundary = ["a.py"]
 sources = []
 """
 """One entry under each adapter key that exempts code from its check."""
@@ -101,35 +100,6 @@ class AllowanceLedgerTests(FixtureCase):
             if row.get("kind") == "dynamic-evaluation"
         ]
 
-
-    def test_untyped_boundary_is_an_excluded_ledger_row(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.untyped]
-adapter = "untyped_interior"
-boundary = ["a.py"]
-sources = []
-""")
-        result, document = self.run_json("--only", "untyped")
-        rows = self.ledger_rows(result, document)
-        entries = [row for row in rows if row.get("kind") == "untyped-boundary"]
-        self.assertEqual(len(entries), 1)
-        entry = entries[0]
-        self.assertEqual(report_text(entry, "status"), "excluded")
-        self.assertEqual(report_text(entry, "check"), "untyped")
-        self.assertEqual(report_text(entry, "rule"), "untyped_interior")
-        self.assertEqual(report_text(entry, "key"), "checks.untyped.boundary")
-        self.assertEqual(report_text(entry, "subject"), "a.py")
-        self.assertEqual(report_array(entry, "paths"), ["a.py"])
-        self.assertEqual(
-            report_text(entry, "reason"),
-            "policy allowance checks.untyped.boundary: a.py",
-        )
-        self.assertRegex(report_text(entry, "id"), r"^[0-9a-f]{64}$")
-        self.assertIn(
-            "check: untyped: ledger untyped_interior/a.py: excluded "
-            "(policy allowance checks.untyped.boundary: a.py)",
-            result.stderr.splitlines(),
-        )
 
     def test_env_allow_and_computed_entries_are_excluded_ledger_rows(self) -> None:
         self.write_config(BASE_CONFIG + """

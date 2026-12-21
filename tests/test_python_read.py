@@ -38,7 +38,7 @@ _CHECKS = {
 }
 _SHAPE_OPTIONS = 'scope = "tree"\nbase = "HEAD"\ncrap_check = "fixture-crap"\n'
 _OPTIONS = {
-    "untyped-interior": 'boundary = []\nsources = []\n',
+    "untyped-interior": 'sources = []\n',
     "shape": _SHAPE_OPTIONS,
     "native-shape": _SHAPE_OPTIONS,
     "variant-dispatch": 'scope = "tree"\n',

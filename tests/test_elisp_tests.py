@@ -1321,3 +1321,23 @@ class ElispShardSupervisionTests(FixtureCase):
         self.assertEqual(status, 1, stderr)
         self.assertIn("embedded null byte", stderr)
         self.assert_gone(pid)
+
+    def test_invalid_shard_request_is_refused(self) -> None:
+        script = str(Path(collector.__file__).with_name("elisp_shards.py"))
+        requests = (
+            ("{}", "invalid Elisp shard supervisor request"),
+            (json.dumps([str(self.directory), str(self.temporary), [1], None]),
+             "invalid Elisp shard command"),
+            (json.dumps([str(self.directory), str(self.temporary), [["sh", 1]], None]),
+             "invalid Elisp shard command"),
+        )
+        for request, message in requests:
+            with self.subTest(message=message):
+                stdin = self.base / "invalid-request.json"
+                stdin.write_text(request + "\n", encoding="utf-8")
+                with stdin.open("rb") as source:
+                    result = subprocess.run(
+                        [*self.python_prefix(), script], stdin=source, capture_output=True,
+                    )
+                self.assertEqual(result.returncode, 1, result.stderr.decode())
+                self.assertIn(message, result.stderr.decode())

@@ -8,7 +8,7 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Final, NamedTuple, NotRequired, TypedDict
 
-from .policy import Config, GateError, RawTable
+from .policy import Config, GateError, JsonObject
 
 
 type EdgeRow = dict[str, str | int | list[str]]
@@ -236,7 +236,7 @@ class GraphSource:
     budget: int
 
 
-ElispGraphRows = dict[str, list[RawTable]]
+ElispGraphRows = dict[str, list[JsonObject]]
 EdgeDriver = Callable[[GraphSource, list[str], ElispGraphRows | None], Iterable[Edge]]
 
 

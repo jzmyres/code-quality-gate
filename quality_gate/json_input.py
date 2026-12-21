@@ -4,8 +4,7 @@ from __future__ import annotations
 import json
 from typing import Never
 
-type JsonValue = None | bool | int | float | str | list[JsonValue] | JsonObject
-type JsonObject = dict[str, JsonValue]
+from .policy import JsonObject as JsonObject, JsonValue as JsonValue
 
 
 def _object(pairs: list[tuple[str, JsonValue]]) -> JsonObject:

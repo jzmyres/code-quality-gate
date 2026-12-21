@@ -56,6 +56,7 @@ from .graph_evidence import (
 from .graph_evidence import (
     GraphCache as GraphCache,
 )
+from .json_input import mapping
 from .graph_evidence import (
     GraphSource as GraphSource,
 )
@@ -1172,7 +1173,8 @@ def _record_contracts(result: CheckResult, identifier: str, findings: list[_Cont
         return
     messages = [f"{identifier}: {_contract_message(finding)}" for finding in findings]
     print(*messages, sep="\n", file=sys.stderr)
-    result.findings = [*map(dict, findings), *result.findings]
+    rows = [mapping(row, "module graph finding") for row in findings]
+    result.findings = [*rows, *result.findings]
     result.diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
     result.reason = result.reason or result.diagnostics.output_tail
     if result.completed_with_verdict():

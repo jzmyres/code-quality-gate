@@ -1,7 +1,6 @@
 """Measure Emacs Lisp comments, swallowed errors, and module dependencies."""
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
@@ -29,7 +28,7 @@ from .elisp_tests import lisp_string
 from .graph_evidence import (
     DependencyEvidence, FunctionEvidence, FunctionSite, Provider, ReaderRefusal, SourceReadError,
 )
-from .json_input import array, load_json, optional_field
+from .json_input import JsonObject, JsonValue, array, load_json, optional_field
 from .json_input import field as json_field
 from .languages import (
     CallSite,
@@ -163,7 +162,7 @@ def _elisp_reports(root: Path, files: list[str], budget: int) -> list[_CommentRe
             str(manifest),
         ]
         stdout = read_child(command, cwd=root, budget=budget)
-    document: object = json.loads(stdout)
+    document = load_json(stdout.decode("utf-8"))
     return [_elisp_comment_report(row) for row in array(document, "Emacs comment report")]
 
 
@@ -178,7 +177,7 @@ def _emacs_script(shebang: str) -> bool:
     return name == "emacs"
 
 
-def _elisp_comment_report(report: object) -> _CommentReport | ReadError:
+def _elisp_comment_report(report: JsonValue) -> _CommentReport | ReadError:
     match report:
         case [str(path), [list(comments), int(last), int(first), commentary, code, shebang], None]:
             label = f"{path}: invalid Emacs comment report"
@@ -260,12 +259,12 @@ def _reader_output(result: RunResult) -> bytes:
     return result.stdout
 
 
-type _FormReports = Mapping[str, tuple[Sequence[object] | None, str | None]]
+type _FormReports = Mapping[str, tuple[Sequence[JsonValue] | None, str | None]]
 
 
 def _form_reports(report_bytes: bytes, files: list[str]) -> _FormReports:
-    document: object = json.loads(report_bytes)
-    reports: dict[str, tuple[list[object] | None, str | None]] = {}
+    document = load_json(report_bytes.decode("utf-8"))
+    reports: dict[str, tuple[list[JsonValue] | None, str | None]] = {}
     for row in array(document, "Emacs reader report"):
         match row:
             case [str() as path, list() as rows, None]:
@@ -291,7 +290,7 @@ def _source_read_error(path: str, error: str) -> SourceReadError:
     return SourceReadError(f"{path}: {error}", line=int(match["line"]), stage=match["stage"])
 
 
-def _form_rows(reports: _FormReports, path: str) -> Sequence[object]:
+def _form_rows(reports: _FormReports, path: str) -> Sequence[JsonValue]:
     rows, error = reports[path]
     if error is not None:
         raise _source_read_error(path, error)
@@ -334,10 +333,16 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     return [row for path in reports for row in _surface_rows(reports, path)]
 
 
-def _elisp_names_file(reports: _FormReports, _source: Path, path: str) -> list[naming.Binding]:
+def _elisp_names_file[Row](
+    reports: Mapping[str, tuple[Sequence[Row] | None, str | None]], _source: Path, path: str,
+) -> list[naming.Binding]:
+    rows, error = reports[path]
+    if error is not None:
+        raise _source_read_error(path, error)
+    assert rows is not None
     findings = []
-    for row in _form_rows(reports, path):
-        match row:
+    for value in rows:
+        match array(value, "Emacs names row"):
             case [int() as line, str() as name, bool() as global_symbol]:
                 findings.append(naming.Binding(path, line, name, global_symbol=global_symbol))
             case _:
@@ -420,7 +425,7 @@ def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Su
 
 
 def _elisp_shim_file(
-    rows: Sequence[object], path: str,
+    rows: Sequence[JsonValue], path: str,
 ) -> list[tuple[compat_shims.Finding, str]]:
     findings = []
     for row in rows:
@@ -469,12 +474,12 @@ class GraphField:
     STAGE = "stage"
 
 
-def _elisp_feature_key(record: Mapping[str, object]) -> bool:
+def _elisp_feature_key(record: Mapping[str, JsonValue]) -> bool:
     key = record.get("feature-key")
     return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
 
 
-def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, single: bool) -> bool:
+def _valid_elisp_payload(record: Mapping[str, JsonValue], modules: set[str], *, single: bool) -> bool:
     match record:
         case {GraphField.KIND: "call" | "definition", GraphField.NAME: str()}:
             return True
@@ -505,7 +510,9 @@ def _valid_elisp_payload(record: Mapping[str, object], modules: set[str], *, sin
     return False
 
 
-def _graph_elisp_records(records: object, path: str, modules: set[str]) -> list[dict[str, object]]:
+def _graph_elisp_records[Value](
+    records: Value, path: str, modules: set[str],
+) -> list[JsonObject]:
     if not isinstance(records, list):
         raise ValueError(f"{path}: expected a list of Emacs reader records")
     single = len(records) == 1
@@ -551,7 +558,7 @@ def _read_graph_elisp(
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
 
 
-def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, dict[str, object]]]:
+def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, JsonObject]]:
     sources = sorted(elisp)
     return (
         (source, row) for kind in kinds for source in sources for row in elisp[source]
@@ -559,28 +566,28 @@ def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, di
     )
 
 
-def _text(row: Mapping[str, object], key: str) -> str:
+def _text(row: Mapping[str, JsonValue], key: str) -> str:
     return json_field(row[key], str, key)
 
 
-def _line(row: Mapping[str, object]) -> int:
+def _line(row: Mapping[str, JsonValue]) -> int:
     return json_field(row[GraphField.LINE], int, GraphField.LINE)
 
 
-def feature_key(row: Mapping[str, object]) -> tuple[int, ...]:
+def feature_key(row: Mapping[str, JsonValue]) -> tuple[int, ...]:
     """Normalize the feature name a reader row declares or looks up."""
     return tuple(json_field(code, int, "feature key") for code in array(row["feature-key"], "feature key"))
 
 
-def _elisp_filename_candidates(row: dict[str, object], modules: set[str]) -> set[str]:
+def _elisp_filename_candidates(row: Mapping[str, JsonValue], modules: set[str]) -> set[str]:
     name = _text(row, GraphField.NAME)
     names = ((name, row["exact"]), (name + ".el", row["append"]))
     return {name for name, allowed in names if allowed and name in modules}
 
 
 def _elisp_binding(
-    row: dict[str, object], head: str, candidates: set[str], missing: str, ambiguous: str
-) -> dict[str, object]:
+    row: Mapping[str, JsonValue], head: str, candidates: set[str], missing: str, ambiguous: str
+) -> JsonObject:
     if len(candidates) == 1:
         deferred = row.get("deferred") is True
         if head == "require":
@@ -605,7 +612,7 @@ class _ElispResolver:
     modules: set[str]
     providers: Mapping[tuple[int, ...], set[str]]
 
-    def possible(self, row: Mapping[str, object]) -> set[str]:
+    def possible(self, row: Mapping[str, JsonValue]) -> set[str]:
         """Resolve the established part of an outside reference's operand."""
         form = _text(row, "form")
         names = row.get("names")
@@ -618,7 +625,7 @@ class _ElispResolver:
             return files & self.providers.get(feature_key(row), set())
         return files & set().union(*self.providers.values())
 
-    def lookup(self, row: dict[str, object]) -> dict[str, object]:
+    def lookup(self, row: JsonObject) -> JsonObject:
         match row[GraphField.KIND]:
             case "feature-lookup":
                 return _elisp_binding(
@@ -636,18 +643,24 @@ class _ElispResolver:
                 return _elisp_display_row(row)
 
 
-def _bind_elisp(sources: ElispGraphRows, modules: set[str]) -> ElispGraphRows:
+def _bind_elisp[Row](
+    sources: Mapping[str, Sequence[Row]], modules: set[str],
+) -> ElispGraphRows:
+    normalized: ElispGraphRows = {
+        path: _graph_elisp_records(rows, path, modules)
+        for path, rows in sources.items()
+    }
     providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
-    for path, row in _elisp_records(sources, "provider", "binding"):
+    for path, row in _elisp_records(normalized, "provider", "binding"):
         providers[feature_key(row)].add(path)
     resolver = _ElispResolver(modules, providers)
     return {
         path: [resolver.lookup(row) for row in rows if row[GraphField.KIND] != "binding"]
-        for path, rows in sources.items()
+        for path, rows in normalized.items()
     }
 
 
-def _elisp_display_row(row: dict[str, object]) -> dict[str, object]:
+def _elisp_display_row(row: Mapping[str, JsonValue]) -> JsonObject:
     return {name: value for name, value in row.items() if name != "feature-key"}
 
 
@@ -707,7 +720,7 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
         yield Edge(source, _text(row, GraphField.TARGET), _line(row), _text(row, GraphField.KIND))
 
 
-type _GeneralityRow = tuple[str, int, str, tuple[object, ...]]
+type _GeneralityRow = tuple[str, int, str, tuple[JsonValue, ...]]
 
 
 def _generality_elisp_file(reports: _FormReports, _source: Path, path: str) -> list[_GeneralityRow]:
@@ -825,7 +838,7 @@ class _GeneralityEvents:
     subclass: list[_SubclassEvent] = field(default_factory=list)
 
 
-def _parameter(value: object) -> _Parameter | None:
+def _parameter(value: JsonValue) -> _Parameter | None:
     if value is None:
         return None
     match value:
@@ -835,11 +848,11 @@ def _parameter(value: object) -> _Parameter | None:
             raise ValueError("invalid Emacs parameter")
 
 
-def _optional_text(value: object) -> str | None:
+def _optional_text(value: JsonValue) -> str | None:
     return None if value is None else json_field(value, str, "Emacs form value")
 
 
-def _elisp_optional_texts(values: list[object]) -> list[str | None]:
+def _elisp_optional_texts(values: Sequence[JsonValue]) -> list[str | None]:
     return [_optional_text(value) for value in values]
 
 
@@ -859,7 +872,7 @@ def _elisp_invocation(events: _GeneralityEvents, row: _GeneralityRow) -> None:
                     events.computed.append((path, line, _elisp_text_list(targets, kind)))
 
 
-def _elisp_text_list(value: object, label: str) -> list[str]:
+def _elisp_text_list(value: JsonValue, label: str) -> list[str]:
     return [json_field(item, str, label) for item in array(value, label)]
 
 
@@ -1006,7 +1019,7 @@ def measure_speculative_generality(
         result.record(context.policy, row)
 
 
-def _elisp_variant_literals(sets: Sequence[object]) -> frozenset[str]:
+def _elisp_variant_literals(sets: Sequence[JsonValue]) -> frozenset[str]:
     literals: set[str] = set()
     for group in sets:
         vocabulary = VariantShapes.vocabulary(
@@ -1017,7 +1030,7 @@ def _elisp_variant_literals(sets: Sequence[object]) -> frozenset[str]:
     return frozenset(literals)
 
 
-def _elisp_variant_shape(path: str, row: object, shapes: VariantShapes) -> None:
+def _elisp_variant_shape(path: str, row: JsonValue, shapes: VariantShapes) -> None:
     match row:
         case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
             shapes.add_owner(
@@ -1065,7 +1078,7 @@ def _elisp_shape_manifest(
     return entries
 
 
-def _elisp_shape_function(path: str, row: object) -> NativeFunction:
+def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
     match row:
         case [str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding]:
             shape = tuple(json_field(token, str, "shape token") for token in tokens)
@@ -1081,7 +1094,7 @@ def _elisp_shape_function(path: str, row: object) -> NativeFunction:
     raise ValueError(f"{path}: invalid Emacs function shape report")
 
 
-def _elisp_shape_call(path: str, row: object) -> CallSite:
+def _elisp_shape_call(path: str, row: JsonValue) -> CallSite:
     match row:
         case [str(name), int(line), list(owners), bool(direct_callee)]:
             enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "call owner"))
@@ -1091,7 +1104,7 @@ def _elisp_shape_call(path: str, row: object) -> CallSite:
     raise ValueError(f"{path}: invalid Emacs call site")
 
 
-def _elisp_shape_reference(path: str, row: object) -> CallSite:
+def _elisp_shape_reference(path: str, row: JsonValue) -> CallSite:
     match row:
         case [str(name), int(line), list(owners), str(namespace), bool(direct_callee)]:
             enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "reference owner"))
@@ -1101,7 +1114,7 @@ def _elisp_shape_reference(path: str, row: object) -> CallSite:
 
 
 def _elisp_shape_rows[Item](
-    path: str, rows: list[object], read: Callable[[str, object], Item],
+    path: str, rows: Sequence[JsonValue], read: Callable[[str, JsonValue], Item],
 ) -> tuple[Item, ...]:
     return tuple(read(path, row) for row in rows)
 
@@ -1115,10 +1128,10 @@ def _elisp_suite_tests(sites: Iterable[CallSite], *, is_test: bool) -> frozenset
     )
 
 
-def _elisp_shape_index(
-    report: object, suites: frozenset[str],
+def _elisp_shape_index[Value](
+    report: Value, suites: frozenset[str],
 ) -> tuple[str, FileIndex[FunctionShape]]:
-    match report:
+    match array(report, "Emacs function shape reports"):
         case [str(path), list(rows), list(calls), list(values), None | "", list(references), list(strings)]:
             is_test = path in suites
             parsed_calls = _elisp_shape_rows(path, calls, _elisp_shape_call)
@@ -1138,7 +1151,7 @@ def _elisp_shape_index(
     raise ValueError("invalid Emacs function shape file report")
 
 
-def _elisp_shape_string(path: str, row: object) -> tuple[str, int]:
+def _elisp_shape_string(path: str, row: JsonValue) -> tuple[str, int]:
     match row:
         case [str(value), int(line)]:
             return value, line
@@ -1171,8 +1184,8 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
 type _ApiRow = tuple[str, str, int, str, str | None, bool]
 
 
-def _api_row(path: str, row: object) -> _ApiRow:
-    match row:
+def _api_row[Value](path: str, row: Value) -> _ApiRow:
+    match array(row, f"{path}: invalid Emacs interface report row"):
         case [str() as kind, int() as line, str() as name, doc, exempt] if (
             doc is None or isinstance(doc, str)
         ) and (exempt is True or exempt is None):
@@ -1254,7 +1267,7 @@ def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     return _api_findings(rows, sources.selected)
 
 
-def _elisp_mutant(source: bytes, line_starts: list[int], row: object) -> Mutation:
+def _elisp_mutant(source: bytes, line_starts: list[int], row: JsonValue) -> Mutation:
     match row:
         case [int(first), int(column), int(last), int(end_column), str(operator), str(replacement)]:
             if 0 < first <= last <= len(line_starts):
@@ -1289,7 +1302,7 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
     return _elisp_mutants(array(report, "Emacs mutation spans"), source, limit)
 
 
-def _elisp_mutants(rows: Sequence[object], source: bytes, limit: int) -> Mutants:
+def _elisp_mutants(rows: Sequence[JsonValue], source: bytes, limit: int) -> Mutants:
     """Separate the edit that marks the function entry from the mutants that follow it."""
     line_starts = [3 if source.startswith(b"\xef\xbb\xbf") else 0]
     line_starts.extend(offset + 1 for offset, byte in enumerate(source) if byte == 10)

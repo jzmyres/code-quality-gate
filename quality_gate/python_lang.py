@@ -295,16 +295,16 @@ _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _SeenBinding = tuple["_GeneralityScope", int]
 
 
-def _annotations(tree: ast.Module) -> Iterator[tuple[str, ast.expr]]:
+def _annotations(tree: ast.Module) -> Iterator[tuple[str, ast.expr, ast.expr | None]]:
     for node in ast.walk(tree):
         match node:
             case ast.arg(arg=name, annotation=ast.expr() as annotation):
-                yield name, annotation
+                yield name, annotation, None
             case (ast.FunctionDef(name=name, returns=ast.expr() as annotation)
                   | ast.AsyncFunctionDef(name=name, returns=ast.expr() as annotation)):
-                yield f"{name} return", annotation
-            case ast.AnnAssign(target=target, annotation=annotation):
-                yield ast.unparse(target), annotation
+                yield f"{name} return", annotation, None
+            case ast.AnnAssign(target=target, annotation=annotation, value=value):
+                yield ast.unparse(target), annotation, value
 
 
 def _annotation_expression(annotation: ast.expr) -> ast.expr:
@@ -316,14 +316,232 @@ def _annotation_expression(annotation: ast.expr) -> ast.expr:
     return annotation
 
 
+_FROZENSET_NAME = builtins.frozenset.__name__
+_CONVERSION_CALLS = frozenset({
+    "bool", "bytes", "dict", "float", _FROZENSET_NAME, "int", "list", "set", "str", "tuple",
+})
+_ANNOTATION_NAMES = frozenset({"object"})
+_UNTYPED_NAMES = _ANNOTATION_NAMES | frozenset({"Any"})
+_TYPE_GUARDS = frozenset({"TypeGuard", "TypeIs"})
+_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+_ROLE_TYPED = "typed"
+_ROLE_GUARD = "typeguard"
+
+
+def _annotation_names(annotation: ast.expr, names: frozenset[str]) -> bool:
+    expression = _annotation_expression(annotation)
+    return any(
+        isinstance(node, ast.Name) and node.id in names for node in ast.walk(expression)
+    )
+
+
+def _return_role(annotation: ast.expr | None) -> str | None:
+    if annotation is None:
+        return None
+    expression = _annotation_expression(annotation)
+    if isinstance(expression, ast.Constant) and expression.value is None:
+        return None
+    if _annotation_names(annotation, _UNTYPED_NAMES):
+        return None
+    return _ROLE_GUARD if _annotation_names(annotation, _TYPE_GUARDS) else _ROLE_TYPED
+
+
+def _class_typed(node: ast.ClassDef) -> bool:
+    annotations = [child.annotation for child in node.body if isinstance(child, ast.AnnAssign)]
+    if not annotations:
+        return False
+    return all(
+        not _annotation_names(annotation, _UNTYPED_NAMES) for annotation in annotations
+    )
+
+
+def _names_with_role(roles: Mapping[str, str | None], role: str) -> frozenset[str]:
+    return frozenset(name for name, value in roles.items() if value == role)
+
+
+def _typed_definitions(tree: ast.Module) -> tuple[frozenset[str], frozenset[str]]:
+    roles = {
+        node.name: _return_role(node.returns)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    typed = _names_with_role(roles, _ROLE_TYPED) | frozenset(
+        node.name for node in ast.walk(tree)
+        if isinstance(node, ast.ClassDef) and _class_typed(node)
+    )
+    return typed, _names_with_role(roles, _ROLE_GUARD)
+
+
+def _contains_node(expression: ast.AST, target: ast.AST) -> bool:
+    return any(node is target for node in ast.walk(expression))
+
+
+def _named_builtin(func: ast.expr, name: str) -> bool:
+    match func:
+        case ast.Name(id=identifier):
+            return identifier == name
+        case ast.Attribute(value=ast.Name(id="builtins"), attr=attribute):
+            return attribute == name
+    return False
+
+
+def _match_constrained(pattern: ast.pattern) -> bool:
+    match pattern:
+        case ast.MatchAs(pattern=ast.pattern() as inner):
+            return _match_constrained(inner)
+        case ast.MatchAs() | ast.MatchStar():
+            return False
+        case ast.MatchOr(patterns=patterns):
+            return any(map(_match_constrained, patterns))
+    return True
+
+
+def _isinstance_validation(call: ast.Call, target: ast.AST) -> bool:
+    return (
+        len(call.args) == 2
+        and _contains_node(call.args[0], target)
+        and not _annotation_names(call.args[1], _UNTYPED_NAMES)
+    )
+
+
+def _call_validation(call: ast.Call, target: ast.AST, typeguards: frozenset[str]) -> bool:
+    if _named_builtin(call.func, "isinstance"):
+        return _isinstance_validation(call, target)
+    if isinstance(call.func, ast.Name) and call.func.id in typeguards:
+        return any(_contains_node(argument, target) for argument in call.args)
+    return False
+
+
+def _type_comparison(expression: ast.Compare, target: ast.AST) -> bool:
+    left = expression.left
+    if not isinstance(left, ast.Call) or not _named_builtin(left.func, "type"):
+        return False
+    return (
+        len(left.args) == 1
+        and _contains_node(left.args[0], target)
+        and not any(
+            _annotation_names(comparator, _UNTYPED_NAMES)
+            for comparator in expression.comparators
+        )
+    )
+
+
+def _validation_children(expression: ast.expr) -> tuple[ast.expr, ...]:
+    match expression:
+        case ast.UnaryOp(op=ast.Not(), operand=operand) | ast.NamedExpr(value=operand):
+            return (operand,)
+        case ast.BoolOp(values=values):
+            return tuple(values)
+        case ast.IfExp(test=test):
+            return (test,)
+        case ast.Compare(left=left, comparators=comparators):
+            return (left, *comparators)
+    return ()
+
+
+def _validation_covers(
+    expression: ast.expr, target: ast.AST, typeguards: frozenset[str],
+) -> bool:
+    if isinstance(expression, ast.Call) and _call_validation(expression, target, typeguards):
+        return True
+    if isinstance(expression, ast.Compare) and _type_comparison(expression, target):
+        return True
+    return any(
+        _validation_covers(child, target, typeguards) for child in _validation_children(expression)
+    )
+
+
+def _typed_call(func: ast.expr, typed: frozenset[str]) -> bool:
+    return isinstance(func, ast.Name) and (
+        func.id in typed or func.id in _CONVERSION_CALLS
+    )
+
+
+def _call_wraps(node: ast.AST, target: ast.AST, typed: frozenset[str]) -> bool:
+    if not isinstance(node, ast.Call) or not _typed_call(node.func, typed):
+        return False
+    arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
+    return any(_contains_node(argument, target) for argument in arguments)
+
+
+def _wrapper_covers(
+    target: ast.AST, parents: dict[ast.AST, ast.AST], typed: frozenset[str],
+) -> bool:
+    node: ast.AST = target
+    while (parent := parents.get(node)) is not None:
+        if _call_wraps(parent, target, typed):
+            return True
+        node = parent
+    return False
+
+
+def _coordinate(node: ast.expr) -> tuple[int, int]:
+    return node.lineno, node.col_offset
+
+
+def _first_reference(
+    name: str, position: tuple[int, int], scope: ast.Module | _Function | ast.ClassDef,
+) -> ast.Name | None:
+    pending: list[ast.AST] = list(scope.body)
+    nodes: list[ast.AST] = []
+    while pending:
+        node = pending.pop()
+        if isinstance(node, _NESTED_SCOPES):
+            continue
+        nodes.append(node)
+        pending.extend(ast.iter_child_nodes(node))
+    references = [
+        node for node in _name_loads(name, nodes)
+        if _coordinate(node) > position
+    ]
+    return min(references, key=_coordinate, default=None)
+
+
+def _statement_for(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.stmt | None:
+    while (parent := parents.get(node)) is not None:
+        if isinstance(parent, ast.stmt):
+            return parent
+        node = parent
+    return None
+
+
+def _target_validated(
+    target: ast.AST, parents: dict[ast.AST, ast.AST], typed: frozenset[str],
+    typeguards: frozenset[str],
+) -> bool:
+    statement = _statement_for(target, parents)
+    if isinstance(statement, ast.Match):
+        return _contains_node(statement.subject, target) and any(
+            _match_constrained(case.pattern) for case in statement.cases
+        )
+    if isinstance(statement, (ast.If, ast.Assert, ast.While)):
+        return _contains_node(statement.test, target) and _validation_covers(
+            statement.test, target, typeguards,
+        )
+    return _wrapper_covers(target, parents, typed)
+
+
+def _call_binding(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> str | None:
+    match parents.get(call):
+        case (
+            ast.Assign(targets=[ast.Name(id=name)], value=value)
+            | ast.AnnAssign(target=ast.Name(id=name), value=value)
+            | ast.NamedExpr(target=ast.Name(id=name), value=value)
+        ) if value is call:
+            return name
+    return None
+
+
 class _UntypedCalls(AstWalker):
-    def __init__(self, path: str, sources: frozenset[str]) -> None:
+    def __init__(self, path: str, sources: frozenset[str], tree: ast.Module) -> None:
         self.path = path
         self.sources = sources
         self.owners = {source.rpartition(".")[0] for source in sources}
         self.names: dict[str, str] = {}
         self.returns: dict[str, str] = {}
-        self.findings: list[untyped_interior.Finding] = []
+        self.scope: ast.Module | _Function | ast.ClassDef = tree
+        self.parents = _syntax_parents(ast.walk(tree))
+        self.recorded: list[tuple[ast.Call, str, ast.Module | _Function | ast.ClassDef]] = []
 
     def _qualified(self, node: ast.expr) -> str:
         match node:
@@ -340,13 +558,17 @@ class _UntypedCalls(AstWalker):
         target = self._qualified(node.func)
         return self.returns.get(target, target if target in self.owners else "")
 
-    def scan(self, body: list[ast.stmt], parameters: dict[str, str]) -> None:
-        previous = self.names, self.returns
+    def scan(
+        self, body: list[ast.stmt], parameters: dict[str, str],
+        scope: ast.Module | _Function | ast.ClassDef,
+    ) -> None:
+        previous = self.names, self.returns, self.scope
         self.names = self.names | parameters | ScopedImports(body).names
         self.returns = self.returns.copy()
+        self.scope = scope
         for statement in body:
             self.walk(statement)
-        self.names, self.returns = previous
+        self.names, self.returns, self.scope = previous
 
     def _visit_header(self, node: _Function | ast.ClassDef) -> None:
         for child in ast.iter_child_nodes(node):
@@ -365,11 +587,11 @@ class _UntypedCalls(AstWalker):
             for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
             if arg is not None
         }
-        self.scan(node.body, parameters)
+        self.scan(node.body, parameters, node)
 
     def _class_def(self, node: ast.ClassDef) -> None:
         self._visit_header(node)
-        self.scan(node.body, {})
+        self.scan(node.body, {}, node)
 
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
@@ -385,28 +607,52 @@ class _UntypedCalls(AstWalker):
     def _call(self, node: ast.Call) -> None:
         target = self._qualified(node.func)
         if target in self.sources:
-            self.findings.append(untyped_interior.Finding(
-                path=self.path, line=node.lineno, code="untyped-source",
-                expression=ast.unparse(node), identity=target,
-            ))
+            self.recorded.append((node, target, self.scope))
         self._walk_children(node)
 
     _handlers: ClassVar[NodeHandlers] = syntax_handlers(_function_def, _class_def, _assign, _call)
 
+    def findings(
+        self, typed: frozenset[str], typeguards: frozenset[str],
+    ) -> tuple[list[untyped_interior.Finding], set[int]]:
+        rows: list[untyped_interior.Finding] = []
+        validated: set[int] = set()
+        for node, target, scope in self.recorded:
+            name = _call_binding(node, self.parents)
+            candidate: ast.AST = node
+            valid = name is None
+            if name is not None:
+                reference = _first_reference(name, _coordinate(node), scope)
+                valid = reference is not None
+                if reference is not None:
+                    candidate = reference
+            if valid and _target_validated(candidate, self.parents, typed, typeguards):
+                validated.add(id(node))
+            else:
+                rows.append(untyped_interior.Finding(
+                    path=self.path, line=node.lineno, code="untyped-source",
+                    expression=ast.unparse(node), identity=target,
+                ))
+        return rows, validated
+
 
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
     tree = read_python(path, source).tree
-    calls = _UntypedCalls(path, sources)
-    calls.scan(tree.body, {})
+    typed, typeguards = _typed_definitions(tree)
+    calls = _UntypedCalls(path, sources, tree)
+    calls.scan(tree.body, {}, tree)
+    call_findings, validated = calls.findings(typed, typeguards)
     annotations: list[untyped_interior.Finding] = []
-    for name, annotation in _annotations(tree):
-        expression = _annotation_expression(annotation)
-        if any(isinstance(node, ast.Name) and node.id == "object" for node in ast.walk(expression)):
-            annotations.append(untyped_interior.Finding(
-                path=path, line=annotation.lineno, code="object-annotation",
-                expression=ast.unparse(expression), identity=name,
-            ))
-    return [*annotations, *calls.findings]
+    for name, annotation, value in _annotations(tree):
+        if not _annotation_names(annotation, _ANNOTATION_NAMES):
+            continue
+        if isinstance(value, ast.Call) and id(value) in validated:
+            continue
+        annotations.append(untyped_interior.Finding(
+            path=path, line=annotation.lineno, code="object-annotation",
+            expression=ast.unparse(_annotation_expression(annotation)), identity=name,
+        ))
+    return [*annotations, *call_findings]
 
 
 def measure_untyped_interior(
@@ -2620,7 +2866,7 @@ def _declared_literals(node: ast.AST | None) -> frozenset[str] | None:
         return _declared_dict_literals(node)
     if (
         isinstance(node, ast.Call)
-        and called_name(node) == "frozenset"
+        and called_name(node) == _FROZENSET_NAME
         and len(node.args) == 1
         and not node.keywords
     ):

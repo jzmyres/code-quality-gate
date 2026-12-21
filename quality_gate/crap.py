@@ -13,6 +13,7 @@ from . import adapter_core, languages
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, CatalogRule
 from .files import selection_classes
+from .json_input import mapping
 from .gate_result import CheckResult, CheckRun, Measurement, ResultField
 from .policy import Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding as Finding
@@ -221,12 +222,12 @@ def _finding(record: adapter_core.Measurement, location: str) -> Finding:
     coverage = _scored_coverage(record.hits, record.points, record.extra_fields)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     own_hits = record.hits if record.own_hits is None else record.own_hits
+    measurement = mapping({
+        _CC_FIELD: record.cc, record.reporting.points_key: record.points,
+        record.reporting.hits_key: record.hits, **record.extra_fields,
+    }, "crap measurement")
     return Finding(
-        record.identity, value, location,
-        {
-            _CC_FIELD: record.cc, record.reporting.points_key: record.points,
-            record.reporting.hits_key: record.hits, **record.extra_fields,
-        },
+        record.identity, value, location, measurement,
         (Location(record.path, record.start_line, record.end_line),),
         threshold=0.0 if record.requires_execution and own_hits == 0 else None,
         rule=f"{ADAPTER.name}/score",

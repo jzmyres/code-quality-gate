@@ -42,7 +42,9 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable
+from .policy import (
+    Config, ConfigError, GateError, JsonObject, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
+)
 from .ratchet import Finding, Location
 from .runner import CheckDeadline, Scratch
 
@@ -1035,7 +1037,7 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
             "expected a direct test, an outside call or value reference, "
             "or the decision kept as data in its one owner)"
         )
-        measurement = {
+        measurement: JsonObject = {
             RULE_FIELD: "UNCALLED",
             "file": function.path,
             ResultField.NAME: function.name,
@@ -1062,7 +1064,7 @@ def _same_file_cpf_findings(
                 "it a direct test because it has a meaningful independent contract; "
                 "never rename it or move it to another file)"
             )
-            measurement = {
+            measurement: JsonObject = {
                 RULE_FIELD: "CPF",
                 CALL_SITES_FIELD: 1,
                 DIRECT_TEST_FIELD: False,
@@ -1100,7 +1102,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
                 f"{_number_text(shape.limit)} CC; expected the helper to have a direct "
                 "test or a second caller, or the function to stay unsplit)"
             )
-            measurement = {
+            measurement: JsonObject = {
                 RULE_FIELD: "CPF",
                 CALL_SITES_FIELD: 1,
                 DIRECT_TEST_FIELD: False,
@@ -1161,7 +1163,7 @@ def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
                 "1 call site, no direct test; limit 1 call site with no direct "
                 "test; expected a direct test, a second caller, or no wrapper)"
             )
-            measurement = {
+            measurement: JsonObject = {
                 RULE_FIELD: "PTW-SU",
                 "file": function.path,
                 ResultField.NAME: function.name,
@@ -1220,7 +1222,7 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
                 f"(limit {limit}; expected at most {limit} consecutive "
                 "single-caller functions)"
             )
-            measurement = {
+            measurement: JsonObject = {
                 RULE_FIELD: "SCC",
                 CHAIN_DEPTH_FIELD: len(chain),
                 CHAIN_FIELD: list(chain),
@@ -1310,7 +1312,7 @@ def _clone_finding(
         f"{_number_text(shape.spec.clone_similarity)}; expected no duplicated "
         "run below the clone detector's 50-token minimum)"
     )
-    measurement = {
+    measurement: JsonObject = {
         RULE_FIELD: "LTC",
         FIRST_FIELD: first.identity,
         SECOND_FIELD: second.identity,

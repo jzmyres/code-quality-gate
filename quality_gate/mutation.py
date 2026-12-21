@@ -22,6 +22,7 @@ from .files import (
     select_files,
     source_languages,
 )
+from .json_input import mapping
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .languages import (
     CohortResult,
@@ -613,7 +614,7 @@ def _survived_finding(
     )
     measurement = _record(function, mutation, tests, "survived", rule="SURVIVED")
     return Finding(
-        subject, 1, function.identity, dict(measurement),
+        subject, 1, function.identity, mapping(measurement, "mutation measurement"),
         (Location(function.path, function.start_line, function.end_line),),
         rule=f"{ADAPTER.name}/SURVIVED",
     )
@@ -635,7 +636,7 @@ def _no_test_finding(function: FunctionShape, tests: tuple[str, ...] = ()) -> Fi
         line=function.start_line, outcome="not generated", tests=list(tests),
     )
     return Finding(
-        subject, 1, function.identity, dict(measurement),
+        subject, 1, function.identity, mapping(measurement, "mutation measurement"),
         (Location(function.path, function.start_line, function.end_line),),
         rule=f"{ADAPTER.name}/NO-TEST",
     )
@@ -654,7 +655,7 @@ def _over_budget_finding(
         line=function.start_line, outcome="not finished", tests=[],
     )
     return Finding(
-        subject, 1, function.identity, dict(measurement),
+        subject, 1, function.identity, mapping(measurement, "mutation measurement"),
         (Location(function.path, function.start_line, function.end_line),),
         rule=f"{ADAPTER.name}/OVER-BUDGET",
     )

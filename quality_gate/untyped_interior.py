@@ -1,4 +1,4 @@
-"""Configure and ratchet uses of untyped data outside declared boundary modules."""
+"""Measure untyped values outside a validated parser result."""
 from __future__ import annotations
 
 import sys
@@ -8,7 +8,7 @@ from functools import partial
 from pathlib import Path
 from typing import TypedDict
 
-from . import policy, ratchet, static_findings
+from . import ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
@@ -28,8 +28,7 @@ _FAMILY = "untyped-interior"
 
 @dataclass(frozen=True)
 class _Policy:
-    """Identify boundary files and the fully qualified call targets to check."""
-    boundary: frozenset[str]
+    """Identify the fully qualified parser call targets to check."""
     sources: frozenset[str]
 
 
@@ -52,11 +51,11 @@ class Finding:
 
     def occurrence(self, key: str) -> static_findings.Occurrence:
         """Report the policy fields that control the occurrence."""
-        message = (
-            f"{self.path}:{self.line}: {self.code}: {self.expression} outside {key}.boundary"
-        )
+        message = f"{self.path}:{self.line}: {self.code}: {self.expression}"
         if self.code == "untyped-source":
-            message += f" (source {self.identity} listed in {key}.sources)"
+            message += f": unvalidated data from {self.identity} listed in {key}.sources"
+        else:
+            message += f": untyped value from {self.identity}"
         return static_findings.Occurrence.from_line(
             self.path, self.line, (self.code, self.identity, self.expression),
             _OccurrenceDetail(
@@ -70,23 +69,15 @@ type Driver = Callable[[Path, list[str], frozenset[str]], list[Finding]]
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    """Require both policy lists and validate exact paths and dotted call targets."""
+    """Require parser targets and validate dotted call names."""
     table = PolicyTable(raw, path, key)
-    boundary = table.strings("boundary")
     sources = table.strings("sources")
-    allowances = []
-    for index, filename in enumerate(boundary):
-        table.exact_path(f"boundary[{index}]", filename)
-        allowances.append(policy.Allowance(
-            "untyped-boundary", table.where("boundary"), filename, paths=(filename,),
-        ))
     for index, source in enumerate(sources):
         parts = source.split(".")
         if len(parts) < 2 or not all(part.isidentifier() for part in parts):
             raise table.error(f"sources[{index}]", "a dotted Python function name", repr(source))
     return ParsedSpec(
-        _Policy(frozenset(boundary), frozenset(sources)), f"{_FAMILY}/1", ("static",),
-        threshold=0, allowances=tuple(allowances),
+        _Policy(frozenset(sources)), f"{_FAMILY}/1", ("static",), threshold=0,
     )
 
 
@@ -100,9 +91,7 @@ def _measure(
         driver = optional_driver(driver_for, language)
         if driver is None:
             continue
-        interior = sorted(set(paths) - spec.boundary)
-        if interior:
-            findings.extend(driver(context.root, interior, spec.sources))
+        findings.extend(driver(context.root, sorted(paths), spec.sources))
     return sorted(findings)
 
 
@@ -135,7 +124,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "untyped_interior",
-    ("boundary", "sources"),
+    ("sources",),
     _parse_spec,
     _run,
     location_coverage="complete",

@@ -208,9 +208,11 @@ def read_lock(lock: Path) -> bytes:
 
 def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
     try:
-        document = PolicyTable(tomllib.loads(raw_lock.decode("utf-8")), lock)
+        decoded = tomllib.loads(raw_lock.decode("utf-8"))
     except (ValueError, RecursionError) as error:
         raise UsageError(f"{lock}: expected valid TOML, got {error}") from error
+    assert isinstance(decoded, dict)
+    document = PolicyTable(decoded, lock)
 
     tools: dict[str, Tool] = {}
     for name in document.fields:

@@ -78,7 +78,6 @@ classes = ["python"]
 [checks.interior]
 adapter = "untyped_interior"
 classes = ["python"]
-boundary = []
 sources = ["json.loads"]
 
 [checks.chars]

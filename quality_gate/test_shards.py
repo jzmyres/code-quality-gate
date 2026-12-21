@@ -52,6 +52,8 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .graph_evidence import SourceReadError
+from .json_input import JsonValue, array, load_json, mapping
+from .json_input import field as json_field
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind
 from .runner import ProcessSupervisor, Scratch
@@ -67,23 +69,23 @@ _FIXTURE_SKIPPED = "fixture skipped"
 _BLOCKED = "blocked"
 FIXTURE_OUTCOMES = {_FIXTURE_SKIPPED: _SKIPPED, _BLOCKED: _ERROR}
 
-type ReportRecord = list[object]
+type ReportRecord = list[JsonValue]
 
 
 class _WorkerReport(TypedDict):
     ids: list[str]
     records: list[ReportRecord]
-    fixtures: NotRequired[Sequence[object]]
-    started: NotRequired[Sequence[object]]
+    fixtures: NotRequired[Sequence[JsonValue]]
+    started: NotRequired[Sequence[JsonValue]]
 
 
 class _WorkerFrames(TypedDict):
-    started: list[object]
+    started: list[JsonValue]
     terminal: list[ReportRecord]
-    fixture: list[object]
+    fixture: list[JsonValue]
 
 type CaseEvent = tuple[str, str, str]
-type Observe = Callable[[str, object], None]
+type Observe = Callable[[str, JsonValue], None]
 type ExceptionInfo = tuple[type[BaseException], BaseException, TracebackType] | tuple[None, None, None]
 
 if TYPE_CHECKING:
@@ -96,14 +98,14 @@ else:
 _exc_info_to_string = attrgetter("_exc_info_to_string")
 
 
-def _journal_event(journal: TextIO, event: str, value: object) -> None:
+def _journal_event(journal: TextIO, event: str, value: JsonValue) -> None:
     print(json.dumps([event, value]), file=journal, flush=True)
 
 
-def _decode_journal_frame(line: str) -> tuple[str, object]:
+def _decode_journal_frame(line: str) -> tuple[str, JsonValue]:
     if not line.endswith("\n"):
         raise ValueError("incomplete journal frame")
-    frame = json.loads(line)
+    frame = load_json(line)
     if not isinstance(frame, list) or len(frame) != 2 or not isinstance(frame[0], str):
         raise ValueError(f"invalid journal frame: {frame!r}")
     return frame[0], frame[1]
@@ -266,21 +268,21 @@ class _AssertionCounter:
             return None
         return int(self._count != self._marks.pop())
 
-    def _on_entry(self, code: CodeType, _offset: int) -> object:
+    def _on_entry(self, code: CodeType, _offset: int) -> _MonitorReturn:
         tool = self._tool
         if tool is not None and self._offsets_for(code):
             events = sys.monitoring.events
             sys.monitoring.set_local_events(tool, code, events.INSTRUCTION | events.LINE)
         return sys.monitoring.DISABLE
 
-    def _on_line(self, code: CodeType, _line: int) -> object:
+    def _on_line(self, code: CodeType, _line: int) -> _MonitorReturn:
         """Observe the exact offset when a line event replaces an instruction event."""
         if not self._offsets_for(code):
             return sys.monitoring.DISABLE
         self._on_instruction(code, sys._getframe(1).f_lasti)
         return None
 
-    def _on_instruction(self, code: CodeType, offset: int) -> object:
+    def _on_instruction(self, code: CodeType, offset: int) -> _MonitorReturn:
         if offset not in self._offsets_for(code):
             return sys.monitoring.DISABLE
         self._count += 1
@@ -326,12 +328,16 @@ def cpu_time() -> float:
     return process_time() + children.ru_utime + children.ru_stime
 
 
+class _MonitorReturn(Protocol):
+    """Mark the sentinel a system monitoring callback returns."""
+
+
 @dataclass(frozen=True, kw_only=True)
 class ExpectedOccurrences:
     """Describe the discovered IDs and worker positions that must match a shard report."""
-    ids: object
+    ids: Sequence[JsonValue]
     expected: Iterable[int]
-    started: object = None
+    started: Sequence[JsonValue] | None = None
 
 
 class _LeakFailure(NamedTuple):
@@ -363,7 +369,7 @@ class _ShardResult(_TextTestResult):
         self.ids = [] if ids is None else ids
         self.worker_pid = os.getpid()
         self.observe = observe
-        self.records: list[list[object]] = []
+        self.records: list[ReportRecord] = []
         self.started: list[int] = []
         self.fixtures: list[CaseEvent] = []
         self.fixture_outcomes: dict[str, str] = {}
@@ -480,7 +486,7 @@ class _ShardResult(_TextTestResult):
         *,
         measurements: _StopMeasurements = _DEFAULT_MEASUREMENTS,
     ) -> None:
-        record: list[object] = [
+        record: ReportRecord = [
             self.position, self.ids[self.position], outcome, events, measurements.duration, fixture,
             self.worker_pid, measurements.started_wall, measurements.stopped_wall,
             measurements.cpu_seconds, _case_source(test), measurements.assertions,
@@ -488,7 +494,7 @@ class _ShardResult(_TextTestResult):
         self.records.append(record)
         self.emit("terminal", record)
 
-    def emit(self, event: str, value: object) -> None:
+    def emit(self, event: str, value: JsonValue) -> None:
         if self.observe is not None:
             self.observe(event, value)
 
@@ -534,7 +540,7 @@ class _ShardSuite(unittest.TestSuite):
     def _handle_class_set_up(self, test: unittest.TestCase, result: _ShardResult) -> None:
         result.position = next(self.positions)
         result.active_test = result.scheduled_test = None
-        setup: object = vars(unittest.TestSuite).get("_handleClassSetUp")
+        setup = vars(unittest.TestSuite).get("_handleClassSetUp")
         if not callable(setup):
             raise TypeError("unittest class setup must be callable")
         setup(self, test, result)
@@ -821,7 +827,7 @@ def _discovery_difference(expected: Sequence[str], actual: Sequence[str], worker
     return None
 
 
-def _record_problems(expected: Iterable[int], records: Sequence[ReportRecord]) -> dict[str, list[int]]:
+def _record_problems[Record](expected: Iterable[int], records: Sequence[Record]) -> dict[str, list[int]]:
     counts = Counter(map(record_position, records))
     return {
         "missing": sorted(set(expected) - counts.keys()),
@@ -839,24 +845,24 @@ def _position_labels(ids: Sequence[str], positions: Iterable[int]) -> str:
     return ", ".join(_position_label(ids, position) for position in positions)
 
 
-def valid_ids(ids: object) -> TypeGuard[list[str]]:
+def valid_ids[Value](ids: Value) -> TypeGuard[list[str]]:
     """Recognize a discovery receipt containing only string test identifiers."""
     return isinstance(ids, list) and all(isinstance(name, str) for name in ids)
 
 
-def _valid_event(event: object, outcomes: Sequence[str]) -> bool:
+def _valid_event[Value](event: Value, outcomes: Sequence[str]) -> bool:
     return (
         isinstance(event, (list, tuple)) and len(event) == 3
         and all(isinstance(item, str) for item in event) and event[1] in outcomes
     )
 
 
-def valid_duration(value: object) -> TypeGuard[int | float]:
+def valid_duration[Value](value: Value) -> TypeGuard[int | float]:
     """Recognize finite, nonnegative elapsed seconds in a driver receipt."""
     return (type(value) is int or type(value) is float) and 0 <= value <= sys.float_info.max
 
 
-def valid_events(events: object, outcomes: Sequence[str]) -> TypeGuard[list[Sequence[str]]]:
+def valid_events[Value](events: Value, outcomes: Sequence[str]) -> TypeGuard[list[Sequence[str]]]:
     """Validate event triples and their outcomes before interpreting worker evidence."""
     return isinstance(events, list) and all(map(functools.partial(_valid_event, outcomes=outcomes), events))
 
@@ -894,14 +900,15 @@ def _validate_terminal(ids: list[str], record: ReportRecord, fixture_events: set
         _validate_case_record(label, record)
 
 
-def _valid_position(position: object) -> TypeGuard[int]:
+def _valid_position[Value](position: Value) -> TypeGuard[int]:
     return type(position) is int
 
 
-def _validate_starts(
-    ids: list[str], expected: list[int], records: list[ReportRecord], started: list[int],
+def _validate_starts[Record](
+    ids: list[str], expected: list[int], records: Sequence[Record], started: list[int],
 ) -> None:
-    measured = [record_position(record) for record in records if record[4] is not None]
+    terminal = [array(record, "terminal record") for record in records]
+    measured = [record_position(record) for record in terminal if record[4] is not None]
     if started[:len(measured)] != measured:
         detail = _position_labels(ids, sorted(set(started) | set(measured)))
         raise ValueError(f"started occurrences disagree with measured records: {detail}")
@@ -911,11 +918,14 @@ def _validate_starts(
         raise ValueError(f"unexpected outstanding starts: {_position_labels(ids, outstanding)}")
 
 
-def record_position(record: object) -> int:
+def record_position[Value](record: Value) -> int:
     """Read the discovery position of a terminal worker record."""
-    if not isinstance(record, list) or not record or not _valid_position(record[0]):
+    if not isinstance(record, list):
         raise ValueError(f"invalid terminal record: {record!r}")
-    return record[0]
+    position = record[0] if record else None
+    if not _valid_position(position):
+        raise ValueError(f"invalid terminal record: {record!r}")
+    return position
 
 
 def record_cpu(record: ReportRecord) -> float | None:
@@ -928,7 +938,7 @@ def record_cpu(record: ReportRecord) -> float | None:
     raise ValueError(f"position {record_position(record) + 1}: invalid terminal CPU time")
 
 
-def valid_assertion_count(value: object) -> TypeGuard[int]:
+def valid_assertion_count[Value](value: Value) -> TypeGuard[int]:
     """Recognize a nonnegative executed assertion count."""
     return type(value) is int and value >= 0
 
@@ -949,7 +959,7 @@ def record_source(record: ReportRecord) -> str | None:
     raise ValueError(f"position {record_position(record) + 1}: invalid test source {source!r}")
 
 
-def _record_problem_detail(ids: list[str], expected: list[int], records: list[ReportRecord]) -> str:
+def _record_problem_detail[Record](ids: list[str], expected: list[int], records: Sequence[Record]) -> str:
     return "; ".join(
         f"{name} {_position_labels(ids, positions)}"
         for name, positions in _record_problems(expected, records).items() if positions
@@ -971,7 +981,7 @@ def _validate_schedule(
     return expected
 
 
-def _setup_fixtures(fixtures: object) -> set[tuple[str, str]]:
+def _setup_fixtures[Value](fixtures: Value) -> set[tuple[str, str]]:
     if not valid_events(fixtures, ("error", "skipped")):
         raise ValueError("invalid unittest fixture events")
     return {
@@ -980,8 +990,8 @@ def _setup_fixtures(fixtures: object) -> set[tuple[str, str]]:
     }
 
 
-def _validate_started(
-    ids: list[str], expected: list[int], records: list[ReportRecord], started: object,
+def _validate_started[Record, Started](
+    ids: list[str], expected: list[int], records: Sequence[Record], started: Started,
 ) -> None:
     if started is None:
         return
@@ -990,9 +1000,9 @@ def _validate_started(
     _validate_starts(ids, expected, records, started)
 
 
-def validate_records(
-    records: object,
-    fixtures: object,
+def validate_records[Records, Fixtures](
+    records: Records,
+    fixtures: Fixtures,
     *,
     selection: ExpectedOccurrences,
 ) -> None:
@@ -1003,8 +1013,9 @@ def validate_records(
     _validate_records(ids, records, fixtures, [selection.expected], started=selection.started)
 
 
-def _validate_records(
-    ids: list[str], records: object, fixtures: object, claimed: Iterable[Iterable[int]], *, started: object,
+def _validate_records[Records, Fixtures, Started](
+    ids: list[str], records: Records, fixtures: Fixtures, claimed: Iterable[Iterable[int]], *,
+    started: Started,
 ) -> None:
     if not isinstance(records, list):
         raise ValueError("expected a list of terminal records")
@@ -1039,7 +1050,7 @@ def _validate_reports(ids: list[str], reports: list[_WorkerReport], *, only: str
     )
 
 
-def _valid_positions(positions: Sequence[object]) -> TypeGuard[Sequence[int]]:
+def _valid_positions[Value](positions: Sequence[Value]) -> TypeGuard[Sequence[int]]:
     return all(map(_valid_position, positions))
 
 
@@ -1061,7 +1072,7 @@ def _records(reports: list[_WorkerReport]) -> list[ReportRecord]:
 
 def _worker_prefix(raw: str) -> list[str]:
     try:
-        prefix = json.loads(raw)
+        prefix = load_json(raw)
     except ValueError as error:
         raise argparse.ArgumentTypeError(f"expected a JSON command prefix, got {raw!r}") from error
     if not _valid_prefix(prefix):
@@ -1069,7 +1080,7 @@ def _worker_prefix(raw: str) -> list[str]:
     return prefix
 
 
-def _valid_prefix(prefix: object) -> TypeGuard[list[str]]:
+def _valid_prefix[Value](prefix: Value) -> TypeGuard[list[str]]:
     return isinstance(prefix, list) and bool(prefix) and all(isinstance(arg, str) and arg for arg in prefix)
 
 
@@ -1078,7 +1089,7 @@ class _WorkerPlan(TypedDict):
     blocks: list[list[int]]
 
 
-def _valid_blocks(blocks: object) -> TypeGuard[list[list[int]]]:
+def _valid_blocks[Value](blocks: Value) -> TypeGuard[list[list[int]]]:
     if not isinstance(blocks, list):
         return False
     for block in blocks:
@@ -1088,7 +1099,7 @@ def _valid_blocks(blocks: object) -> TypeGuard[list[list[int]]]:
 
 
 def _read_worker_plan(path: Path) -> _WorkerPlan:
-    document: object = json.loads(path.read_text(encoding="utf-8"))
+    document = load_json(path.read_text(encoding="utf-8"))
     match document:
         case {"ids": ids, "blocks": blocks}:
             if _valid_blocks(blocks) and valid_ids(ids):
@@ -1166,7 +1177,7 @@ def _worker_journal(path: Path, *, interrupted: bool) -> _WorkerFrames:
     return events
 
 
-def _append_worker_frame(events: _WorkerFrames, event: str, value: object) -> None:
+def _append_worker_frame(events: _WorkerFrames, event: str, value: JsonValue) -> None:
     match event:
         case "terminal":
             record_position(value)
@@ -1216,7 +1227,7 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
         if status:
             raise ValueError(_worker_exit_reason(status))
         try:
-            discovered = json.loads(path.read_text(encoding="utf-8"))
+            discovered = load_json(path.read_text(encoding="utf-8"))
         except (OSError, ValueError, RecursionError) as error:
             raise ValueError(f"expected a readable JSON report at {path}, got {error}") from error
         if not valid_ids(discovered):
@@ -1289,7 +1300,7 @@ def _events(records: list[ReportRecord], reports: list[_WorkerReport]) -> Iterat
         yield from _event_rows(report["fixtures"])
 
 
-def _event_rows(value: object) -> Iterator[CaseEvent]:
+def _event_rows[Value](value: Value) -> Iterator[CaseEvent]:
     assert isinstance(value, (list, tuple))
     for row in value:
         match row:
@@ -1491,7 +1502,8 @@ def _run_unittest(argv: list[str]) -> int:
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument("--only", metavar="ID")
         group.add_argument("--files", nargs="+", default=(), metavar="PATH")
-        return _run_unittest_selection(Path(report), arguments, **vars(parser.parse_args(selection)))
+        parsed = parser.parse_args(selection)
+        return _run_unittest_selection(Path(report), arguments, **vars(parsed))
     program = unittest.TestProgram(
         module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
     )
@@ -1588,7 +1600,7 @@ class _ReplayLoader(unittest.TestLoader):
             name = name.removeprefix(module_name).removeprefix(".")
         return self.loadTestsFromName(name, module) if name else self.loadTestsFromModule(module)
 
-    def _record_load_error(self, path: Path, error: object) -> None:
+    def _record_load_error(self, path: Path, error: JsonValue | BaseException | None) -> None:
         source = _relative_source(path)
         self.failures[source] = str(error)
         self.failure_details[source] = [describe_failure(error if isinstance(error, BaseException) else None)]
@@ -1656,7 +1668,7 @@ def _unittest_collection(
     for case, name in zip(cases, ids, strict=True):
         if isinstance(case, failed_test):
             module: str = vars(case).get("_testMethodName", "")
-            failure: object = vars(case).get("_exception")
+            failure = vars(case).get("_exception")
             errors[_failed_module_path(module)] = str(failure)
             continue
         source = _unittest_source(case)
@@ -1669,7 +1681,7 @@ def _unittest_collection(
     return files, errors, definitions
 
 
-def _unittest_replay_outcomes(records: list[list[object]]) -> dict[str, str]:
+def _unittest_replay_outcomes[Value](records: Sequence[Sequence[Value]]) -> dict[str, str]:
     statuses = {
         _BLOCKED: "not run",
         _ERROR: "errored",
@@ -1744,7 +1756,14 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
     kind, request, report, *arguments = argv
-    selection = json.loads(Path(request).read_text(encoding="utf-8"))
+    document = load_json(Path(request).read_text(encoding="utf-8"))
+    if document is None:
+        selection: dict[str, str] | None = None
+    else:
+        selection = {
+            name: json_field(source, str, name)
+            for name, source in mapping(document, "test selection").items()
+        }
     evidence = _unittest_probe(kind, arguments, selection)
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 

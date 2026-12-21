@@ -287,7 +287,7 @@ language and for allowances), `status`, `reason` and `paths`. Allowance rows als
   `not_applicable`, or an allowance entry applies. The reason names the class left out or the
   policy allowance key and subject.
 
-Every policy allowance entry is an excluded row: an untyped-interior `boundary` path, an
+Every policy allowance entry is an excluded row: an
 `env_surface` `allow` name or prefix and its `allow_computed_python` setting, a
 `speculative_generality` `public_entry_points` entry, a `fails_first` `preserving_subjects`
 prefix, a `secrets` `sha256_provenance` record and pointer, a module or capability `entry_points`
@@ -1215,6 +1215,8 @@ is empty for the naming check.
 An `untyped_interior` check reports `measurement.findings` sorted by
 repository-relative `path` and one-based `line`, with a `code`, the annotation
 or call `expression`, and a `message` naming the applicable policy keys.
+An untyped value is accepted only when it is the direct result of a parser call
+that the same function validates into typed data before using or returning it.
 `measurement.missing_readers` records language reader gaps. `measurement.not_measured`
 is empty for the untyped interior check.
 

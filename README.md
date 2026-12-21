@@ -115,7 +115,7 @@ Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files
 The candidate policy must cover the candidate tree.
 When upgrading the gate pin, add a `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need a `types` check assigned
-to their Python classes. They also need an [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-boundaries)
+to their Python classes. They also need an [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-entry)
 selecting Python. Consumers with Python or Emacs Lisp must configure
 the [naming policy](docs/checks/names.md#source-names), assign `names` and `api_shape` checks
 to their source classes, and declare the package error root under `[api_shape]`.

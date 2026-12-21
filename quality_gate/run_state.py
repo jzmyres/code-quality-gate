@@ -36,8 +36,8 @@ class RunState:
         """Locate the result to pass to a child or to publish as evidence."""
         return self.directory / "result.json"
 
-    def write_source_manifest(
-        self, sources: list[str] | Mapping[str, object], *, ensure_ascii: bool,
+    def write_source_manifest[Value](
+        self, sources: list[str] | Mapping[str, Value], *, ensure_ascii: bool,
     ) -> Path:
         """Write the source manifest and return the argument for the batch reader."""
         path = self.directory / "files.json"
@@ -49,13 +49,13 @@ class RunState:
     ) -> Path:
         """Write a suite selection, including the excluded defining files for ERT."""
         path = self.directory / "request.json"
-        request: Mapping[str, object] | None = selection
+        request: Mapping[str, str | list[str] | dict[str, str] | None] | None = selection
         if excluded is not None:
             request = {"tests": selection, "excluded": sorted(excluded)}
         path.write_text(json.dumps(request), encoding="utf-8")
         return path
 
-    def write_merged_result(self, document: Mapping[str, object]) -> Path:
+    def write_merged_result[Value](self, document: Mapping[str, Value]) -> Path:
         """Persist the merged ERT result with the suite's canonical JSON encoding."""
         path = self.result
         path.write_text(

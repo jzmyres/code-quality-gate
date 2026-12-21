@@ -140,7 +140,7 @@ def measurement_payload[Value](report: Mapping[str, Value] | None) -> Measuremen
     return {key: _measurement_value(value) for key, value in report.items()}
 
 
-type FindingDocument = dict[str, object]
+type FindingDocument = dict[str, JsonValue]
 type ResultFinding = FindingResult | FindingDocument
 
 

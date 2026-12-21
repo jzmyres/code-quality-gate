@@ -25,7 +25,7 @@ class _PatternJob(TypedDict):
 
 
 def _read_job(path: Path) -> _PatternJob:
-    document: object = json.loads(path.read_text(encoding="utf-8"))
+    document = json.loads(path.read_text(encoding="utf-8"))
     match document:
         case {"text": str(text), "patterns": dict() as patterns}:
             validated: dict[str, str] = {}

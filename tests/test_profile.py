@@ -69,7 +69,6 @@ UNTYPED_INTERIOR_CHECK = """
 [checks.untyped-interior]
 adapter = "untyped_interior"
 classes = ["python"]
-boundary = []
 sources = []
 """
 

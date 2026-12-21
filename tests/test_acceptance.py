@@ -61,7 +61,7 @@ SOURCES: dict[str, _Sources] = {
         crap_options='threshold = 6\nreasons = { threshold = "the standard threshold" }\n',
         policy='python_import_roots = ["src"]\n',
         options={
-            "untyped_interior": "boundary = []\nsources = []\n",
+            "untyped_interior": "sources = []\n",
         },
     ),
     SourceLanguage.LISP: _Sources(

@@ -342,7 +342,7 @@ class DebtAgreementTests(FixtureCase):
 
     def test_a_raw_finding_that_does_not_block_is_no_debt(self) -> None:
         self.write_config(ceiling_config("accepted"))
-        rows: list[dict[str, object]] = [
+        rows: list[gate_result.FindingDocument] = [
             {"subject": "reported", "blocking": False}, {"subject": "blocking", "blocking": True},
         ]
         config = load_config(self.repo)

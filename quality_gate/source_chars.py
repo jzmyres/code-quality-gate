@@ -24,6 +24,7 @@ from .files import (
     select_files,
 )
 from .gate_result import CheckResult, CheckRun, ResultField
+from .json_input import mapping
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import CheckDeadline
@@ -145,9 +146,9 @@ def _finding(
         _subject(relative, label),
         len(positions),
         f"{relative}:{first_line}:{first_column}",
-        measurement=dict(_CharacterMeasurement(
+        measurement=mapping(_CharacterMeasurement(
             path=relative, line=first_line, column=first_column, codepoint=label,
-        )),
+        ), "character measurement"),
         locations=tuple(ranges),
         rule=f"{ADAPTER.name}/character",
     )
@@ -181,9 +182,9 @@ def _scan_file(root: Path, relative: str) -> list[Finding]:
                 _subject(relative, "decode"),
                 1,
                 f"{relative}:byte {error.start}",
-                measurement=dict(_DecodeMeasurement(
+                measurement=mapping(_DecodeMeasurement(
                     path=relative, byte_offset=error.start, line=line, column=column,
-                )),
+                ), "decode measurement"),
                 locations=(Location(relative, line, line),),
                 kind="decode",
                 rule=f"{ADAPTER.name}/decode",

@@ -196,10 +196,10 @@ def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
     """Argparse validates the values, including defaults for unselected subcommands."""
     namespace = argparse.Namespace()
     try:
-        _build_parser().parse_args(raw, namespace=namespace)
+        parsed = _build_parser().parse_args(raw, namespace=namespace)
     except UsageError as problem:
         return _Options(**vars(namespace)), problem
-    return _Options(**vars(namespace)), None
+    return _Options(**vars(parsed)), None
 
 
 def _error_document(message: str, policy_sha256: str | None) -> RunDocument:

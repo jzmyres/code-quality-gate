@@ -6,13 +6,13 @@ import hashlib
 import json
 import math
 import tomllib
-from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping
+from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import Field, dataclass, replace
 from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
-from typing import Callable, ClassVar, Final, Literal, Protocol
+from typing import Any, Callable, ClassVar, Final, Literal, Protocol
 
 RATCHET_BUDGET_SECONDS = 600
 RULE_FIELD: Final = "rule"
@@ -33,6 +33,11 @@ _CAPABILITIES_KEY = "capabilities"
 _REASON_KEY = "reason"
 _ADAPTER_KEY = "adapter"
 _WORKERS_TOKEN = "{workers}"
+
+
+type JsonValue = None | bool | int | float | str | Sequence[JsonValue] | Mapping[str, JsonValue]
+type JsonObject = dict[str, JsonValue]
+type LanguageRegistry = Mapping[str, object]
 
 
 class Builtin(StrEnum):
@@ -107,7 +112,7 @@ class ConfigError(UsageError):
         self.rule = rule
 
 
-def _describe(value: object) -> str:
+def _describe[Value](value: Value) -> str:
     """Render a policy value with enough type and content detail to explain a validation error."""
     if isinstance(value, (str, int, float, bool)):
         return f"{type(value).__name__} {value!r}"
@@ -130,7 +135,7 @@ class PolicyTable:
     key: str = ""
 
     @classmethod
-    def of(cls, value: object, path: Path | str, key: str) -> PolicyTable:
+    def of[Value](cls, value: Value, path: Path | str, key: str) -> PolicyTable:
         """Locate a decoded value that must be a table."""
         if not isinstance(value, dict):
             raise cls({}, path, key).error(None, "a table", _describe(value))
@@ -598,7 +603,7 @@ class ParsedSpec:
 
 
 class _SpecRecord(Protocol):
-    __dataclass_fields__: ClassVar[dict[str, Field[object]]]
+    __dataclass_fields__: ClassVar[dict[str, Field[Any]]]
 
 
 @dataclass(frozen=True)
@@ -626,7 +631,7 @@ class _ProfileRuleView(Protocol):
         """Indicate whether selection ignores file kinds and languages."""
         ...
 
-    def supports(self, language: str, drivers: Mapping[str, object]) -> bool:
+    def supports(self, language: str, drivers: LanguageRegistry) -> bool:
         """Check whether a language has the driver this rule requires."""
         ...
 
@@ -1008,7 +1013,7 @@ def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapt
     return declared
 
 
-def _unknown_adapter(raw: object, adapters: Mapping[str, PolicyAdapter]) -> str | None:
+def _unknown_adapter[Value](raw: Value, adapters: Mapping[str, PolicyAdapter]) -> str | None:
     adapter = raw.get(_ADAPTER_KEY) if isinstance(raw, dict) else None
     return adapter if isinstance(adapter, str) and adapter and adapter not in adapters else None
 
@@ -1086,7 +1091,7 @@ def _parse_hygiene(document: PolicyTable) -> tuple[int, tuple[_PublicationTree, 
     return max_bytes, tuple(trees), forbidden
 
 
-def _validate_module_directory(document: PolicyTable, key: str, directory: object) -> str:
+def _validate_module_directory[Value](document: PolicyTable, key: str, directory: Value) -> str:
     if not isinstance(directory, str):
         raise document.error(key, "a string", repr(directory))
     if {"", ".", ".."}.intersection(directory.split("/")) or "\x00" in directory:
@@ -1202,9 +1207,11 @@ def _refuse_inventory_selection(path: Path, checks: dict[str, CheckDef]) -> None
 def _decode(raw: bytes, label: Path | str) -> RawTable:
     """Decode configuration bytes, naming their source in a refusal."""
     try:
-        return tomllib.loads(raw.decode("utf-8"))
+        decoded = tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ConfigError(f"{label}: expected valid TOML, got {error}") from error
+    assert isinstance(decoded, dict)
+    return decoded
 
 
 @dataclass(frozen=True)

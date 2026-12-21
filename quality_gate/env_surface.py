@@ -41,6 +41,8 @@ from .python_syntax import (
     read_python,
     syntax_handlers,
 )
+from .json_input import array, load_json, mapping, optional_field
+from .json_input import field as json_field
 from .run_state import RunState, read_result
 from .runner import read_child, Scratch
 
@@ -361,7 +363,7 @@ class _PythonReader(AstWalker):
         name = value if isinstance(value, str) else None
         kind = access if name is not None else "computed"
         signature = _access_signature(node, key, access)
-        line: object = vars(node).get("lineno")
+        line = vars(node).get("lineno")
         assert isinstance(line, int)
         self.findings.append(
             EnvironmentFinding(name, self.path, line, kind, signature, access == "read" and keyed)
@@ -507,8 +509,21 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
             form = f"(qg-env-surface--run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
             command = batch_command(helper, form)
             read_child(command, cwd=root, budget=budget)
-            document = read_result(report, json.loads)
-        return [EnvironmentFinding(**row) for row in document["findings"]], document["errors"]
+            document = mapping(read_result(report, load_json), "Emacs environment report")
+        finding_rows = array(document.get("findings"), "Emacs environment findings")
+        error_rows = array(document.get("errors"), "Emacs environment errors")
+        findings = [
+            EnvironmentFinding(
+                optional_field(values.get("name"), str, "environment finding name"),
+                json_field(values.get("path"), str, "environment finding path"),
+                json_field(values.get("line"), int, "environment finding line"),
+                json_field(values.get("access"), str, "environment finding access"),
+            )
+            for row in finding_rows
+            for values in (mapping(row, "environment finding"),)
+        ]
+        errors = [json_field(error, str, "environment error") for error in error_rows]
+        return findings, errors
     except (OSError, TypeError, ValueError, KeyError) as error:
         return [], [f"cannot read Emacs Lisp files {', '.join(files)}: {error}"]
 
