@@ -104,6 +104,7 @@ from .python_syntax import (
     assignment_names,
     declared_exports,
     read_python,
+    syntax_handlers,
 )
 from .runner import ExecutionOutcome, RunLimits, RunResult, copy_environment, Workers, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -354,7 +355,6 @@ class _UntypedCalls(AstWalker):
     def _type_target(self, annotation: ast.expr | None) -> str:
         return "" if annotation is None else self._qualified(_annotation_expression(annotation))
 
-    @override
     def _function_def(self, node: _Function) -> None:
         self.returns[node.name] = self._type_target(node.returns)
         self._visit_header(node)
@@ -366,12 +366,10 @@ class _UntypedCalls(AstWalker):
         }
         self.scan(node.body, parameters)
 
-    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         self._visit_header(node)
         self.scan(node.body, {})
 
-    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
         match node:
@@ -383,7 +381,6 @@ class _UntypedCalls(AstWalker):
             if isinstance(target, ast.Name):
                 self.names[target.id] = spelling
 
-    @override
     def _call(self, node: ast.Call) -> None:
         target = self._qualified(node.func)
         if target in self.sources:
@@ -392,6 +389,10 @@ class _UntypedCalls(AstWalker):
                 expression=ast.unparse(node), identity=target,
             ))
         self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
+        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
+    )
 
 
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
@@ -2173,7 +2174,6 @@ class _GeneralityPython(AstWalker):
         arguments.extend(arg for arg in (args.vararg, args.kwarg) if arg)
         self._visit_scope(node, node.body, arguments)
 
-    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         self.scope.bindings[node.name].append(node)
         self.classes[node] = self.scope
@@ -2238,7 +2238,6 @@ class _GeneralityPython(AstWalker):
         if value is not None:
             self.walk(value)
 
-    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         match node:
             case ast.Assign(targets=targets, value=value):
@@ -2272,7 +2271,6 @@ class _GeneralityPython(AstWalker):
         self.expressions.append((self.scope, node))
         self._walk_children(node)
 
-    @override
     def _call(self, node: ast.Call) -> None:
         self.expressions.append((self.scope, node))
         match node.func:
@@ -2285,9 +2283,9 @@ class _GeneralityPython(AstWalker):
         for operand in (*node.args, *node.keywords):
             self.walk(operand)
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
-        ast.FunctionDef: _visit_function,
-        ast.AsyncFunctionDef: _visit_function,
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
+        function=_visit_function, class_def=_class_def, assign=_assign, call=_call,
+    ) | {
         ast.Global: _global,
         ast.Nonlocal: _nonlocal,
         ast.Lambda: _lambda,
@@ -3469,7 +3467,6 @@ class _SurfaceReader(AstWalker):
             self.walk(statement)
         self.imports, self.paths = previous
 
-    @override
     def _function_def(self, node: _Function) -> None:
         self._header(node)
         args = node.args
@@ -3477,7 +3474,6 @@ class _SurfaceReader(AstWalker):
         parameters.extend(filter(None, (args.vararg, args.kwarg)))
         self.scan(node.body, dict.fromkeys((arg.arg for arg in parameters), ""))
 
-    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         self._header(node)
         self.scan(node.body, {})
@@ -3503,7 +3499,6 @@ class _SurfaceReader(AstWalker):
                 return _last_path_literal(args, self._path_literal)
         return None
 
-    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -3511,7 +3506,6 @@ class _SurfaceReader(AstWalker):
             if isinstance(target, ast.Name):
                 self.paths[target.id] = self._path_literal(node.value)
 
-    @override
     def _call(self, node: ast.Call) -> None:
         target = _surface_name(node.func, self.imports)
         if (launch := _launch(node, target)) is not None:
@@ -3537,6 +3531,10 @@ class _SurfaceReader(AstWalker):
                     self._append(Surface.DATA_FORMAT, value)
         super().walk(node)
         self.data = enclosing
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
+        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
+    )
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:

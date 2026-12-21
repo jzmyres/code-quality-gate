@@ -6,7 +6,7 @@ import io
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import ClassVar, NamedTuple, override
+from typing import ClassVar, NamedTuple
 
 from .graph_evidence import SourceReadError
 
@@ -22,43 +22,36 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
 })
 
 
+def syntax_handlers(
+    *,
+    function: Callable[..., None],
+    class_def: Callable[..., None],
+    assign: Callable[..., None],
+    call: Callable[..., None],
+) -> dict[type[ast.AST], Callable[..., None]]:
+    """Map function, class, assignment and call AST nodes to their walker handlers."""
+    return {
+        ast.FunctionDef: function,
+        ast.AsyncFunctionDef: function,
+        ast.ClassDef: class_def,
+        ast.Assign: assign,
+        ast.AnnAssign: assign,
+        ast.Call: call,
+    }
+
+
 class AstWalker:
-    """Walk syntax children, dispatching common nodes to hooks and others through _handlers."""
+    """Walk syntax children, dispatching each node type to its handler in the subclass table."""
 
     _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {}
 
     def walk(self, node: ast.AST) -> None:
-        """Visit NODE through its handler, or walk its children when it has none."""
+        """Visit NODE through its type handler, or walk its children when it has none."""
         handler = self._handlers.get(type(node))
-        if handler is not None:
-            handler(self, node)
+        if handler is None:
+            self._walk_children(node)
         else:
-            self._walk_node(node)
-
-    def _walk_node(self, node: ast.AST) -> None:
-        match node:
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
-                self._function_def(node)
-            case ast.ClassDef():
-                self._class_def(node)
-            case ast.Assign() | ast.AnnAssign():
-                self._assign(node)
-            case ast.Call():
-                self._call(node)
-            case _:
-                self._walk_children(node)
-
-    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        self._walk_children(node)
-
-    def _class_def(self, node: ast.ClassDef) -> None:
-        self._walk_children(node)
-
-    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
-        self._walk_children(node)
-
-    def _call(self, node: ast.Call) -> None:
-        self._walk_children(node)
+            handler(self, node)
 
     def _walk_children(self, node: ast.AST) -> None:
         for child in ast.iter_child_nodes(node):
@@ -84,19 +77,16 @@ class PythonImports(AstWalker):
         for alias in node.names:
             self.names[alias.asname or alias.name] = f"{'.' * node.level}{node.module}.{alias.name}"
 
-    @override
-    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
-        """Leave nested imports to their own scope."""
-        return None
-
-    @override
-    def _class_def(self, node: ast.ClassDef) -> None:
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         """Leave nested imports to their own scope."""
         return None
 
     _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
         ast.Import: _import,
         ast.ImportFrom: _import_from,
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.ClassDef: _function_def,
     }
 
 

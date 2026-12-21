@@ -5,7 +5,8 @@ import ast
 import json
 import subprocess
 import unittest
-from typing import override
+from collections.abc import Callable
+from typing import ClassVar
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_text
 
@@ -90,7 +91,6 @@ class _ParseCalls(AstWalker):
                         elif alias.name == "PyCF_ONLY_AST":
                             self.only_ast_names.add(alias.asname or alias.name)
 
-    @override
     def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         enclosing, self.function = self.function, node.name
         self._walk_children(node)
@@ -115,7 +115,6 @@ class _ParseCalls(AstWalker):
                         return True
         return False
 
-    @override
     def _call(self, node: ast.Call) -> None:
         match node.func:
             case ast.Name(id="compile") if self._uses_only_ast(node):
@@ -123,6 +122,12 @@ class _ParseCalls(AstWalker):
             case func if self._is_parse_call(func):
                 self.calls.append(self.function)
         self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.Call: _call,
+    }
 
 
 class ParseBoundaryTests(unittest.TestCase):

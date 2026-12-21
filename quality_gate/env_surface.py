@@ -38,6 +38,7 @@ from .python_syntax import (
     SUBPROCESS_LAUNCHES,
     PythonImports,
     read_python,
+    syntax_handlers,
 )
 from .run_state import RunState, read_result
 from .runner import read_child, Scratch
@@ -330,7 +331,6 @@ class _PythonReader(AstWalker):
         finally:
             self.names = previous
 
-    @override
     def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         body = set(node.body)
         for child in ast.iter_child_nodes(node):
@@ -342,7 +342,6 @@ class _PythonReader(AstWalker):
         shadowed = {arg.arg: "" for arg in parameters if arg is not None}
         self._body(node.body, self.names | shadowed)
 
-    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         for expression in [*node.bases, *node.keywords, *node.decorator_list]:
             self.walk(expression)
@@ -377,7 +376,6 @@ class _PythonReader(AstWalker):
         if not node.level and node.module == "os" and node.names[0].name == "*":
             self.record(node, None, "read", keyed=True)
 
-    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         if node.value is not None and self.environ(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -470,7 +468,6 @@ class _PythonReader(AstWalker):
             key = _argument(node, 0, KEY_FIELD) if access else None
             self.record(node, key, access or "read", keyed=access is not None)
 
-    @override
     def _call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
@@ -484,7 +481,9 @@ class _PythonReader(AstWalker):
                 self.mapping(node, environment, inherited=True)
         self._walk_children(node)
 
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = syntax_handlers(
+        function=_function_def, class_def=_class_def, assign=_assign, call=_call,
+    ) | {
         ast.ImportFrom: _import_from,
         ast.Subscript: _subscript,
         ast.Compare: _compare,
