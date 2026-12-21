@@ -783,17 +783,17 @@ class Releasing(unittest.TestCase):
             def setUpClass(cls) -> Never:
                 raise unittest.SkipTest("fixture skip")
 
-            def runTest(self) -> None:
+            def test_blocked(self) -> None:
                 self.fail("fixture setup skipped")
 
         class Subtests(unittest.TestCase):
-            def runTest(self) -> None:
+            def test_subtests(self) -> None:
                 with self.subTest(value=1):
                     self.fail("one")
                 with self.subTest(value=2):
                     self.fail("two")
 
-        tests = [Blocked(), Subtests()]
+        tests = [Blocked("test_blocked"), Subtests("test_subtests")]
         ids = [test.id() for test in tests]
         report = shards._execute(tests, ids)
         shards._validate_reports(ids, [report])
@@ -809,17 +809,17 @@ class Releasing(unittest.TestCase):
             def setUpClass(cls) -> Never:
                 raise unittest.SkipTest("fixture prevents invocation")
 
-            def runTest(self) -> None:
+            def test_fixture(self) -> None:
                 self.fail("unreachable")
 
         class Mixed(unittest.TestCase):
-            def runTest(self) -> None:
+            def test_mixed(self) -> None:
                 with self.subTest(number=1):
                     pass
                 with self.subTest(number=2):
                     self.skipTest("only this subtest")
 
-        cases = [Fixture(), Mixed()]
+        cases = [Fixture("test_fixture"), Mixed("test_mixed")]
         ids = [test.id() for test in cases]
         clock = mock.Mock(side_effect=(8.0, 8.375))
         with mock.patch.object(shards.time, "monotonic", clock):

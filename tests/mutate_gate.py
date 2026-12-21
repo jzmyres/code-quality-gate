@@ -475,12 +475,14 @@ class _TestResult(_TextResult):
         self.ids: list[str] = []
         self.previous_tests: list[str | None] = []
 
+    @override
     def startTest(self, test: unittest.TestCase) -> None:
         self.ids.append(test.id())
         self.previous_tests.append(getattr(sys, _CURRENT_TEST_ATTRIBUTE, None))
         setattr(sys, _CURRENT_TEST_ATTRIBUTE, test.id())
         super().startTest(test)
 
+    @override
     def stopTest(self, test: unittest.TestCase) -> None:
         super().stopTest(test)
         previous = self.previous_tests.pop()

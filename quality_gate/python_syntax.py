@@ -4,9 +4,9 @@ from __future__ import annotations
 import ast
 import io
 import tokenize
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple
 
 from .graph_evidence import SourceReadError
 
@@ -22,30 +22,54 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
 })
 
 
-class PythonImports(ast.NodeVisitor):
+class AstWalker:
+    """Walk syntax children, dispatching each node type to its handler in the subclass table."""
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {}
+
+    def walk(self, node: ast.AST) -> None:
+        """Visit NODE through its type handler, or walk its children when it has none."""
+        handler = self._handlers.get(type(node))
+        if handler is None:
+            self._walk_children(node)
+        else:
+            handler(self, node)
+
+    def _walk_children(self, node: ast.AST) -> None:
+        for child in ast.iter_child_nodes(node):
+            self.walk(child)
+
+
+class PythonImports(AstWalker):
     """Collect import bindings in a lexical scope."""
 
     def __init__(self, body: list[ast.stmt]) -> None:
         self.names: dict[str, str] = {}
         for statement in body:
-            self.visit(statement)
+            self.walk(statement)
 
-    def visit_Import(self, node: ast.Import) -> None:
+    def _import(self, node: ast.Import) -> None:
         """Record direct module imports and their bound local names."""
         for alias in node.names:
             module = alias.name.split(".")[0]
             self.names[alias.asname or module] = alias.name if alias.asname else module
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def _import_from(self, node: ast.ImportFrom) -> None:
         """Record imported members and their bound local names."""
         for alias in node.names:
             self.names[alias.asname or alias.name] = f"{'.' * node.level}{node.module}.{alias.name}"
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
         """Leave nested imports to their own scope."""
         return None
 
-    visit_AsyncFunctionDef = visit_ClassDef = visit_FunctionDef
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.Import: _import,
+        ast.ImportFrom: _import_from,
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.ClassDef: _function_def,
+    }
 
 
 class _PythonSource(NamedTuple):

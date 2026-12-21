@@ -22,7 +22,7 @@ _ALLOWED_SKIPS = {
     "test_shards_store_null_fixture_durations_and_invoked_subtest_evidence.Fixture.setUpClass":
         "A nested fixture exercises a class setup skip with no test duration.",
     "test_test_shards.py:ShardsTests."
-    "test_shards_store_null_fixture_durations_and_invoked_subtest_evidence.Mixed.runTest":
+    "test_shards_store_null_fixture_durations_and_invoked_subtest_evidence.Mixed.test_mixed":
         "A nested fixture exercises a skipped subtest.",
 }
 

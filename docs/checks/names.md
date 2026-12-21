@@ -6,9 +6,18 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## Source names
 
-The gate's Python Ruff configuration enables pep8-naming (`N`). Its exact
-additional Ruff exceptions preserve the callback spellings required by
-`ast.NodeVisitor` and `unittest`.
+The gate's Python Ruff configuration enables pep8-naming (`N`) with no
+exemption list. A name imposed by a framework, such as a `unittest`
+callback, is written in its imposed spelling only under a verified
+`@override`; Ruff accepts the marked name and the type check verifies that
+a base method with that name exists, so an unverified spelling is reported
+by lint and a bogus override is reported by types. The one imposed name
+typeshed does not declare, `unittest.TestSuite._handleClassSetUp`, is
+defined in snake_case, installed under its runtime name, and verifies the
+base callable exists when it is called. The standard profile
+refuses a Ruff configuration that exempts a name or a naming rule from the
+floor (`ignore-names`, `extend-ignore-names`, or an ignore of a floor rule),
+naming the setting and entry.
 
 The `names` adapter uses Python's AST and the Emacs Lisp batch reader to
 measure source bindings. Put the exact, case-sensitive spellings in the shared

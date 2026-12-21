@@ -28,8 +28,11 @@ consumer's tighter `max-args`, `line-length` or `lint.pycodestyle.max-line-lengt
 configuration that sets `select` must include every floor rule, and any Ruff configuration must set
 those limits no looser than the standard; it may add rules (including with `extend-select`) and
 tighten any limit. Narrowing a selected rule or loosening a limit is refused by the standard
-profile while the policy loads, naming the rule or limit. Verification counts each
-ignore entry of the config as a finding (see `verification`). Each entry the config exempts is an
+profile while the policy loads, naming the rule or limit. A configuration that exempts a
+name (`ignore-names` or `extend-ignore-names`) or a floor rule (an `ignore`, `extend-ignore`,
+`per-file-ignores` or `extend-per-file-ignores` entry matching a floor rule) is likewise
+refused by the standard profile while the policy loads, naming the setting and entry.
+Verification counts each remaining ignore entry of the config as a finding (see `verification`). Each entry the config exempts is an
 excluded allowance row in the ledger, with its policy key and stable id. For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`, and directory-local
 variables (`.dir-locals.el`) have no effect. It reads the Emacs
@@ -80,7 +83,9 @@ limit above the standard is refused by the standard profile.
   `ruff_config` uses `ruff.toml`, or Ruff's built-in settings when that file is absent. A present
   config that sets `select` must include every floor rule, and any present config sets `max-args`
   at most 5 and `line-length` and `pycodestyle.max-line-length` at most 110; added rules (including with `extend-select`) and tighter limits are allowed and
-  narrower selections or looser limits are refused. Emacs
+  narrower selections or looser limits are refused, as are name exemptions and ignores of
+  floor rules, naming the setting and entry. A name a framework imposes is accepted only
+  under a verified `@override`. Emacs
   Lisp runs batch byte compilation and Checkdoc without directory-local variables.
   The optional `load_path` lists repository-relative directories in lookup
   order. The optional `budget_seconds` is a positive integer. The defaults

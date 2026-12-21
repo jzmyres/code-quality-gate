@@ -34,7 +34,7 @@ from importlib.machinery import (
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypeGuard, override, runtime_checkable
+from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
@@ -95,6 +95,7 @@ from .python_crap import (
 )
 from .python_data import DataScope, binding_name
 from .python_syntax import (
+    AstWalker,
     DICT_GET,
     PYTHON_EVALUATORS,
     PYTHON_NAMESPACE_FIELDS,
@@ -313,7 +314,7 @@ def _annotation_expression(annotation: ast.expr) -> ast.expr:
     return annotation
 
 
-class _UntypedCalls(ast.NodeVisitor):
+class _UntypedCalls(AstWalker):
     def __init__(self, path: str, sources: frozenset[str]) -> None:
         self.path = path
         self.sources = sources
@@ -342,18 +343,18 @@ class _UntypedCalls(ast.NodeVisitor):
         self.names = self.names | parameters | ScopedImports(body).names
         self.returns = self.returns.copy()
         for statement in body:
-            self.visit(statement)
+            self.walk(statement)
         self.names, self.returns = previous
 
     def _visit_header(self, node: _Function | ast.ClassDef) -> None:
         for child in ast.iter_child_nodes(node):
             if child not in node.body:
-                self.visit(child)
+                self.walk(child)
 
     def _type_target(self, annotation: ast.expr | None) -> str:
         return "" if annotation is None else self._qualified(_annotation_expression(annotation))
 
-    def visit_FunctionDef(self, node: _Function) -> None:
+    def _function_def(self, node: _Function) -> None:
         self.returns[node.name] = self._type_target(node.returns)
         self._visit_header(node)
         args = node.args
@@ -364,14 +365,12 @@ class _UntypedCalls(ast.NodeVisitor):
         }
         self.scan(node.body, parameters)
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+    def _class_def(self, node: ast.ClassDef) -> None:
         self._visit_header(node)
         self.scan(node.body, {})
 
-    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
-        self.generic_visit(node)
+    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self._walk_children(node)
         match node:
             case ast.AnnAssign(target=target, annotation=annotation):
                 targets, spelling = [target], self._type_target(annotation)
@@ -381,16 +380,23 @@ class _UntypedCalls(ast.NodeVisitor):
             if isinstance(target, ast.Name):
                 self.names[target.id] = spelling
 
-    visit_AnnAssign = visit_Assign
-
-    def visit_Call(self, node: ast.Call) -> None:
+    def _call(self, node: ast.Call) -> None:
         target = self._qualified(node.func)
         if target in self.sources:
             self.findings.append(untyped_interior.Finding(
                 path=self.path, line=node.lineno, code="untyped-source",
                 expression=ast.unparse(node), identity=target,
             ))
-        self.generic_visit(node)
+        self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.ClassDef: _class_def,
+        ast.Assign: _assign,
+        ast.AnnAssign: _assign,
+        ast.Call: _call,
+    }
 
 
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
@@ -2115,7 +2121,7 @@ class _PythonBindingSource(Protocol):
         ...
 
 
-class _GeneralityPython(ast.NodeVisitor):
+class _GeneralityPython(AstWalker):
     def __init__(self, source: _PythonBindingSource) -> None:
         self.imports = PythonImports(source.root, source.python_import_roots)
         self.discovery = _PythonDiscovery(self.imports, _repository_finder())
@@ -2131,24 +2137,24 @@ class _GeneralityPython(ast.NodeVisitor):
         self.lexical: dict[ast.AST, _GeneralityScope] = {}
 
     @override
-    def visit(self, node: ast.AST) -> None:
+    def walk(self, node: ast.AST) -> None:
         self.lexical[node] = self.scope
-        super().visit(node)
+        super().walk(node)
 
     def register_module(self, path: str, tree: ast.Module) -> None:
         self.scope = _GeneralityScope(path)
         self.modules[str(self.imports.root / path)] = self.scope
-        self.visit(tree)
+        self.walk(tree)
 
     @override
-    def generic_visit(self, node: ast.AST) -> None:
+    def _walk_children(self, node: ast.AST) -> None:
         match node:
             case (
                 ast.ExceptHandler(name=str(name)) | ast.MatchAs(name=str(name))
                 | ast.MatchStar(name=str(name)) | ast.MatchMapping(rest=str(name))
             ):
                 self.scope.bindings[name].append(None)
-        super().generic_visit(node)
+        super()._walk_children(node)
 
     def _visit_scope(
         self, node: _Function | ast.ClassDef, body: list[ast.stmt], arguments: Sequence[ast.arg] = (),
@@ -2158,7 +2164,7 @@ class _GeneralityPython(ast.NodeVisitor):
         for arg in arguments:
             self.scope.bindings[arg.arg].append(arg)
         for statement in body:
-            self.visit(statement)
+            self.walk(statement)
         self.scope = previous
 
     def _visit_function(self, node: _Function) -> None:
@@ -2166,72 +2172,64 @@ class _GeneralityPython(ast.NodeVisitor):
         self.positions[node] = self.scope
         args = node.args
         for expression in (*node.decorator_list, *args.defaults, *filter(None, args.kw_defaults)):
-            self.visit(expression)
+            self.walk(expression)
         self.functions[node] = _generality_signature(args)
         arguments = [*args.posonlyargs, *args.args, *args.kwonlyargs]
         arguments.extend(arg for arg in (args.vararg, args.kwarg) if arg)
         self._visit_scope(node, node.body, arguments)
 
-    visit_FunctionDef = _visit_function
-    visit_AsyncFunctionDef = _visit_function
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+    def _class_def(self, node: ast.ClassDef) -> None:
         self.scope.bindings[node.name].append(node)
         self.classes[node] = self.scope
         self.positions[node] = self.scope
         for expression in (*node.bases, *node.decorator_list, *(item.value for item in node.keywords)):
-            self.visit(expression)
+            self.walk(expression)
         self._visit_scope(node, node.body)
 
-    def visit_Global(self, node: ast.Global) -> None:
+    def _global(self, node: ast.Global) -> None:
         if self.scope.parent is not None:
             self.scope.globals.update(node.names)
 
-    def visit_Nonlocal(self, node: ast.Nonlocal) -> None:
+    def _nonlocal(self, node: ast.Nonlocal) -> None:
         self.scope.nonlocals.update(node.names)
 
-    def visit_Lambda(self, node: ast.Lambda) -> None:
-        self.visit(node.args)
+    def _lambda(self, node: ast.Lambda) -> None:
+        self.walk(node.args)
         previous = self.scope
         self.scope = _GeneralityScope(previous.path, previous)
         for child in ast.iter_child_nodes(node.args):
             if isinstance(child, ast.arg):
                 self.scope.bindings[child.arg].append(None)
-        self.visit(node.body)
+        self.walk(node.body)
         self.scope = previous
 
     def _visit_comprehension(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
     ) -> None:
         previous = self.scope
-        self.visit(node.generators[0].iter)
+        self.walk(node.generators[0].iter)
         self.scope = _GeneralityScope(previous.path, previous)
         for index, generator in enumerate(node.generators):
             if index:
-                self.visit(generator.iter)
-            self.visit(generator.target)
+                self.walk(generator.iter)
+            self.walk(generator.target)
             for condition in generator.ifs:
-                self.visit(condition)
+                self.walk(condition)
         values = (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)
         for value in values:
-            self.visit(value)
+            self.walk(value)
         self.scope = previous
 
-    visit_ListComp = _visit_comprehension
-    visit_SetComp = _visit_comprehension
-    visit_DictComp = _visit_comprehension
-    visit_GeneratorExp = _visit_comprehension
-
-    def visit_Name(self, node: ast.Name) -> None:
+    def _name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, ast.Load):
             self.value_references.append((self.scope, node))
         else:
             self.scope.bindings[node.id].append(None)
 
-    def visit_Attribute(self, node: ast.Attribute) -> None:
+    def _attribute_node(self, node: ast.Attribute) -> None:
         if isinstance(node.ctx, ast.Load):
             self.value_references.append((self.scope, node))
-        self.visit(node.value)
+        self.walk(node.value)
 
     def _visit_assignment(self, targets: list[ast.expr], value: ast.expr | None) -> None:
         for target in targets:
@@ -2240,19 +2238,19 @@ class _GeneralityPython(ast.NodeVisitor):
                 if isinstance(value, ast.Dict):
                     self.tables[value] = self.definition(self.scope, target, target.id)
             else:
-                self.visit(target)
+                self.walk(target)
         if value is not None:
-            self.visit(value)
+            self.walk(value)
 
-    def visit_Assign(self, node: ast.Assign) -> None:
+    def _assign(self, node: ast.Assign) -> None:
         self._visit_assignment(node.targets, node.value)
 
-    def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
+    def _ann_assign(self, node: ast.AnnAssign) -> None:
         self.annotations.append((self.scope, node))
         if node.value is not None or isinstance(self.scope.owner, _Function):
             self._visit_assignment([node.target], node.value)
 
-    def visit_Import(self, node: ast.Import) -> None:
+    def _import(self, node: ast.Import) -> None:
         directories = tuple(self.imports.directories(Path(self.scope.path)))
         for item in node.names:
             self.scope.imported_modules.add(item.name)
@@ -2262,7 +2260,7 @@ class _GeneralityPython(ast.NodeVisitor):
             if binding not in imports:
                 imports.append(binding)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def _import_from(self, node: ast.ImportFrom) -> None:
         base = _from_base(self.imports, Path(self.scope.path), node)
         if base is not None:
             module, directories = base
@@ -2274,22 +2272,41 @@ class _GeneralityPython(ast.NodeVisitor):
 
     def _visit_use(self, node: ast.expr) -> None:
         self.expressions.append((self.scope, node))
-        self.generic_visit(node)
+        self._walk_children(node)
 
-    visit_Subscript = _visit_use
-    visit_Compare = _visit_use
-
-    def visit_Call(self, node: ast.Call) -> None:
+    def _call(self, node: ast.Call) -> None:
         self.expressions.append((self.scope, node))
         match node.func:
             case ast.Attribute(value=receiver):
-                self.visit(receiver)
+                self.walk(receiver)
             case ast.Name():
                 pass
             case expression:
-                self.visit(expression)
+                self.walk(expression)
         for operand in (*node.args, *node.keywords):
-            self.visit(operand)
+            self.walk(operand)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _visit_function,
+        ast.AsyncFunctionDef: _visit_function,
+        ast.ClassDef: _class_def,
+        ast.Global: _global,
+        ast.Nonlocal: _nonlocal,
+        ast.Lambda: _lambda,
+        ast.ListComp: _visit_comprehension,
+        ast.SetComp: _visit_comprehension,
+        ast.DictComp: _visit_comprehension,
+        ast.GeneratorExp: _visit_comprehension,
+        ast.Name: _name,
+        ast.Attribute: _attribute_node,
+        ast.Assign: _assign,
+        ast.AnnAssign: _ann_assign,
+        ast.Import: _import,
+        ast.ImportFrom: _import_from,
+        ast.Subscript: _visit_use,
+        ast.Compare: _visit_use,
+        ast.Call: _call,
+    }
 
     @staticmethod
     def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
@@ -3441,7 +3458,7 @@ def _last_path_literal(
     return None
 
 
-class _SurfaceReader(ast.NodeVisitor):
+class _SurfaceReader(AstWalker):
     def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
         self.data = DataScope(tree)
@@ -3454,26 +3471,24 @@ class _SurfaceReader(ast.NodeVisitor):
         self.imports = self.imports | shadowed | ScopedImports(body).names
         self.paths = self.paths | dict.fromkeys(shadowed)
         for statement in body:
-            self.visit(statement)
+            self.walk(statement)
         self.imports, self.paths = previous
 
-    def visit_FunctionDef(self, node: _Function) -> None:
+    def _function_def(self, node: _Function) -> None:
         self._header(node)
         args = node.args
         parameters = [*args.posonlyargs, *args.args, *args.kwonlyargs]
         parameters.extend(filter(None, (args.vararg, args.kwarg)))
         self.scan(node.body, dict.fromkeys((arg.arg for arg in parameters), ""))
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+    def _class_def(self, node: ast.ClassDef) -> None:
         self._header(node)
         self.scan(node.body, {})
 
     def _header(self, node: _Function | ast.ClassDef) -> None:
         body = set(node.body)
         for child in filterfalse(body.__contains__, ast.iter_child_nodes(node)):
-            self.visit(child)
+            self.walk(child)
 
     def _append(self, role: str, node: ast.expr | None) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -3491,16 +3506,14 @@ class _SurfaceReader(ast.NodeVisitor):
                 return _last_path_literal(args, self._path_literal)
         return None
 
-    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
-        self.generic_visit(node)
+    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self._walk_children(node)
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         for target in targets:
             if isinstance(target, ast.Name):
                 self.paths[target.id] = self._path_literal(node.value)
 
-    visit_AnnAssign = visit_Assign
-
-    def visit_Call(self, node: ast.Call) -> None:
+    def _call(self, node: ast.Call) -> None:
         target = _surface_name(node.func, self.imports)
         if (launch := _launch(node, target)) is not None:
             self.rows.extend(
@@ -3513,18 +3526,27 @@ class _SurfaceReader(ast.NodeVisitor):
         elif isinstance(node.func, ast.Attribute) and node.func.attr in _PATH_IO_METHODS:
             operand = node.func.value
         self._append(Surface.STATE_PATH, self._path_literal(operand))
-        self.generic_visit(node)
+        self._walk_children(node)
 
     @override
-    def visit(self, node: ast.AST) -> None:
+    def walk(self, node: ast.AST) -> None:
         enclosing = self.data
         self.data = enclosing.nested(node)
         if isinstance(node, ast.Dict):
             for key, value in zip(node.keys, node.values, strict=True):
                 if _string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
                     self._append(Surface.DATA_FORMAT, value)
-        super().visit(node)
+        super().walk(node)
         self.data = enclosing
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.ClassDef: _class_def,
+        ast.Assign: _assign,
+        ast.AnnAssign: _assign,
+        ast.Call: _call,
+    }
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
@@ -5388,6 +5410,7 @@ def _unittest_bootstrap(import_roots: tuple[str, ...], *, script: bool = False) 
 import os
 import sys
 import unittest
+from typing import override
 
 for root in {import_roots!r}:
     sys.path.insert(0, os.path.abspath(root))
@@ -5399,26 +5422,31 @@ class _CompletedResult(unittest.TextTestResult):
     completed_subtest = False
     completed = 0
 
+    @override
     def startTest(self, test):
         self.active = True
         self.skipped_case = False
         self.completed_subtest = False
         super().startTest(test)
 
+    @override
     def addSkip(self, test, reason):
         if self.active:
             self.skipped_case = True
         super().addSkip(test, reason)
 
+    @override
     def addSubTest(self, test, subtest, err):
         self.completed_subtest = True
         super().addSubTest(test, subtest, err)
 
+    @override
     def stopTest(self, test):
         self.completed += not self.skipped_case or self.completed_subtest
         self.active = False
         super().stopTest(test)
 
+    @override
     def stopTestRun(self):
         super().stopTestRun()
         print(f'\\nCompletedUnskippedTests: {{self.completed}}', file=sys.stderr)

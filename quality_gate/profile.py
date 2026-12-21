@@ -15,6 +15,8 @@ from .policy import CheckDef, Config, ConfigDocument, ConfigError, RawTable
 
 _RUFF_FLOOR = "profile/ruff-floor"
 _NAMES_FLOOR = "profile/names-floor"
+_RUFF_NAME_EXEMPTIONS = ("ignore-names", "extend-ignore-names")
+_RUFF_RULE_EXEMPTIONS = ("ignore", "extend-ignore", "per-file-ignores", "extend-per-file-ignores")
 
 
 def _threshold_error(
@@ -221,6 +223,57 @@ def _validate_ruff_selection(
         )
 
 
+def _exemption_entries(value: object) -> tuple[str, ...]:
+    if isinstance(value, dict):
+        return tuple(entry for item in value.values() for entry in _exemption_entries(item))
+    if isinstance(value, str):
+        return (value,) if value.strip() else ()
+    return _ruff_strings(value)
+
+
+def _exempts_floor(entry: str) -> bool:
+    code = entry.strip().upper()
+    return code == "ALL" or any(
+        rule.startswith(code) or code.startswith(rule) for rule in lint.RUFF_FLOOR_RULES
+    )
+
+
+def _exemption_error(
+    config: Config, check: CheckDef, name: str, setting: str, entry: str,
+) -> ConfigError:
+    return ConfigError(
+        f"{config.path}: checks.{check.id}.ruff_config: {name}: {setting}: "
+        f"{entry} exempts a standard name or rule, standard allows no exemption",
+        rule=_RUFF_FLOOR,
+    )
+
+
+def _validate_no_name_exemptions(
+    config: Config, check: CheckDef, name: str, table: RawTable, prefix: str = "",
+) -> None:
+    for key, value in table.items():
+        setting = f"{prefix}{key}"
+        if key in _RUFF_NAME_EXEMPTIONS:
+            for entry in _exemption_entries(value):
+                raise _exemption_error(config, check, name, setting, entry)
+        elif isinstance(value, dict):
+            _validate_no_name_exemptions(config, check, name, value, f"{setting}.")
+
+
+def _validate_no_rule_exemptions(
+    config: Config, check: CheckDef, name: str, settings: RawTable,
+) -> None:
+    tables = [(settings, "")]
+    lint_table = settings.get("lint")
+    if isinstance(lint_table, dict):
+        tables.append((lint_table, "lint."))
+    for table, prefix in tables:
+        for key in _RUFF_RULE_EXEMPTIONS:
+            for entry in _exemption_entries(table.get(key)):
+                if _exempts_floor(entry):
+                    raise _exemption_error(config, check, name, f"{prefix}{key}", entry)
+
+
 def _validate_ruff_limits(
     config: Config, check: CheckDef, name: str, settings: RawTable,
 ) -> None:
@@ -242,6 +295,8 @@ def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) 
     if content is None:
         return
     settings = ConfigDocument(spec.ruff_path, content).ruff_settings()
+    _validate_no_name_exemptions(config, check, spec.ruff_path, settings)
+    _validate_no_rule_exemptions(config, check, spec.ruff_path, settings)
     selection = _ruff_selection(settings)
     if selection is not None:
         _validate_ruff_selection(config, check, spec.ruff_path, selection)

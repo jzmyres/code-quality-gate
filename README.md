@@ -100,7 +100,10 @@ The gate owns the Ruff floor: a Ruff configuration that sets `select` must inclu
 configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
 `lint.pylint.max-args` to at most 5. A consumer may add rules (including with `extend-select`) and
 tighten any limit; a narrowed selection or loosened limit is refused while the policy loads and
-names the rule or limit.
+names the rule or limit. A Ruff configuration also may not exempt a name or a floor rule:
+`ignore-names`/`extend-ignore-names` entries and ignores of floor rules are refused while the
+policy loads, naming the setting and entry. Names a framework imposes are accepted only under
+a verified `@override`.
 The gate also owns the naming minimums: `[names].banned` must include `x`, `tmp`, `temp`, `data`,
 `obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s`, and `min_length` must be at least 2.
 A consumer may add banned names and raise the length; a missing banned name or a shorter length is

@@ -144,11 +144,11 @@ class Example:
 
     def test_env_surface_imports_stop_at_scope_boundaries(self) -> None:
         imports = python_syntax.PythonImports([])
-        imports.visit_Import(syntax_node(ast.parse("import os, subprocess as sp").body[0], ast.Import))
-        imports.visit_ImportFrom(
+        imports.walk(syntax_node(ast.parse("import os, subprocess as sp").body[0], ast.Import))
+        imports.walk(
             syntax_node(ast.parse("from os import environ as env").body[0], ast.ImportFrom)
         )
-        imports.visit_FunctionDef(
+        imports.walk(
             syntax_node(ast.parse("def local(): import os as hidden").body[0], ast.FunctionDef)
         )
         self.assertEqual(imports.names, {"os": "os", "sp": "subprocess", "env": "os.environ"})
@@ -160,15 +160,15 @@ class Example:
             'class Example(os.getenv("BASE")): import os; os.getenv("BODY")\n'
         )
         reader = env_surface._PythonReader(tree, "a.py")
-        reader.visit_FunctionDef(syntax_node(tree.body[1], ast.FunctionDef))
-        reader.visit_ClassDef(syntax_node(tree.body[2], ast.ClassDef))
+        reader.walk(syntax_node(tree.body[1], ast.FunctionDef))
+        reader.walk(syntax_node(tree.body[2], ast.ClassDef))
         self.assertEqual([row.name for row in reader.findings], ["DEFAULT", "BASE", "BODY"])
 
     def test_env_surface_subscript_and_membership_consume_the_mapping(self) -> None:
         tree = ast.parse('import os\n"FIRST" in os.environ in values\nos.environ["SECOND"]')
         reader = env_surface._PythonReader(tree, "a.py")
-        reader.visit_Compare(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Compare))
-        reader.visit_Subscript(syntax_node(syntax_node(tree.body[2], ast.Expr).value, ast.Subscript))
+        reader.walk(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Compare))
+        reader.walk(syntax_node(syntax_node(tree.body[2], ast.Expr).value, ast.Subscript))
         self.assertEqual([row.name for row in reader.findings], ["FIRST", "SECOND"])
 
     def test_env_surface_inherited_copy_is_consumed_only_for_child_environment(self) -> None:
@@ -185,7 +185,7 @@ class Example:
         self.assertFalse(reader.is_copy(ast.parse('os.environ.copy(1)', mode="eval").body))
         self.assertTrue(reader.inherited(child.keywords[0].value))
         self.assertFalse(reader.inherited(ast.Name(id="other")))
-        reader.visit_Call(child)
+        reader.walk(child)
         reader.environment_method(standalone, syntax_node(standalone.func, ast.Attribute))
         self.assertEqual(reader.findings, [EnvironmentFinding(None, "a.py", 3, "computed")])
 
@@ -418,11 +418,11 @@ def local(argv):
         reader = env_surface._PythonReader(tree, "a.py")
         body = syntax_node(tree.body[1], ast.FunctionDef).body
         local, alias = body[:2]
-        reader.visit_Assign(syntax_node(local, ast.Assign))
-        reader.visit_AnnAssign(syntax_node(alias, ast.AnnAssign))
+        reader.walk(syntax_node(local, ast.Assign))
+        reader.walk(syntax_node(alias, ast.AnnAssign))
         self.assertEqual(reader.findings, [])
         for statement in body[2:]:
-            reader.visit(statement)
+            reader.walk(statement)
         self.assertEqual(reader.findings, [
             EnvironmentFinding("READ", "a.py", 5, "read"),
             EnvironmentFinding("WRITE", "a.py", 6, "write"),
@@ -432,7 +432,7 @@ def local(argv):
         tree = ast.parse("from pathlib import *\nfrom .os import *\nfrom os import *")
         reader = env_surface._PythonReader(tree, "a.py")
         for node in tree.body:
-            reader.visit_ImportFrom(syntax_node(node, ast.ImportFrom))
+            reader.walk(syntax_node(node, ast.ImportFrom))
         self.assertEqual(reader.findings, [EnvironmentFinding(None, "a.py", 3, "computed")])
 
     def test_env_surface_python_shebang(self) -> None:

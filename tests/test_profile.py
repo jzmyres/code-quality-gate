@@ -610,6 +610,45 @@ reason = "Configuration"
         ):
             load_config(self.repo)
 
+    def test_ruff_floor_refuses_name_and_rule_exemptions(self) -> None:
+        selection = (
+            '["E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", '
+            '"FBT", "PLR0913", "D100", "D101", "D102", "D103"]'
+        )
+        cases = (
+            (
+                f'[lint]\nselect = {selection}\n[lint.pep8-naming]\n'
+                'extend-ignore-names = ["addSuccess"]\n',
+                r"ruff\.toml: lint\.pep8-naming\.extend-ignore-names: addSuccess",
+            ),
+            (
+                f'[lint]\nselect = {selection}\nignore = ["N802"]\n',
+                r"ruff\.toml: lint\.ignore: N802",
+            ),
+            (
+                f'[lint]\nselect = {selection}\nextend-ignore = ["E501"]\n',
+                r"ruff\.toml: lint\.extend-ignore: E501",
+            ),
+            (
+                f'[lint]\nselect = {selection}\nper-file-ignores = {{ "a.py" = ["ALL"] }}\n',
+                r"ruff\.toml: lint\.per-file-ignores: ALL",
+            ),
+            (
+                f'extend-per-file-ignores = {{ "a.py" = ["F401"] }}\n[lint]\nselect = {selection}\n',
+                r"ruff\.toml: extend-per-file-ignores: F401",
+            ),
+        )
+        for content, error in cases:
+            with self.subTest(content=content):
+                self.add_file("ruff.toml", content)
+                with self.assertRaisesRegex(ConfigError, error):
+                    load_config(self.repo)
+        self.add_file(
+            "ruff.toml",
+            f'[lint]\nselect = {selection}\nignore = ["I001"]\n',
+        )
+        load_config(self.repo)
+
     def test_names_floor_refuses_missing_names_and_short_bindings(self) -> None:
         load_config(self.repo)
         self.write_config(PROFILE_POLICY.replace('"tmp", ', ""))

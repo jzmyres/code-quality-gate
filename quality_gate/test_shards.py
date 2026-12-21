@@ -374,6 +374,7 @@ class _ShardResult(_TextTestResult):
         self.active_test: unittest.TestCase | None = None
         self.counter = assertion_counter()
 
+    @override
     def startTest(self, test: unittest.TestCase) -> None:
         if self.discover_ids:
             self.position = len(self.ids)
@@ -395,10 +396,12 @@ class _ShardResult(_TextTestResult):
         self.started_wall = wall_time()
         self.started_cpu = cpu_time()
 
+    @override
     def addSuccess(self, test: unittest.TestCase) -> None:
         super().addSuccess(test)
         self.passed_tests.append(test)
 
+    @override
     def addSubTest(
         self, test: unittest.TestCase, subtest: unittest.TestCase, err: ExceptionInfo | None,
     ) -> None:
@@ -406,10 +409,12 @@ class _ShardResult(_TextTestResult):
         if err is None:
             self.passed_tests.append(subtest)
 
+    @override
     def addSkip(self, test: unittest.TestCase, reason: str) -> None:
         super().addSkip(test, reason)
         self.fixture_event(test, _SKIPPED, reason)
 
+    @override
     def addError(self, test: unittest.TestCase, err: ExceptionInfo) -> None:
         super().addError(test, err)
         self.fixture_event(test, "error", self.errors[-1][1])
@@ -436,6 +441,7 @@ class _ShardResult(_TextTestResult):
             self.fixture_outcomes[name] = outcome
             self.emit("fixture", event)
 
+    @override
     def stopTest(self, test: unittest.TestCase) -> None:
         assertions = self.counter.stop()
         stopped_wall = wall_time()
@@ -525,7 +531,7 @@ class _ShardSuite(unittest.TestSuite):
         super().__init__(tests)
         self.positions = iter(positions)
 
-    def _handleClassSetUp(self, test: unittest.TestCase, result: _ShardResult) -> None:
+    def _handle_class_set_up(self, test: unittest.TestCase, result: _ShardResult) -> None:
         result.position = next(self.positions)
         result.active_test = result.scheduled_test = None
         setup: object = vars(unittest.TestSuite).get("_handleClassSetUp")
@@ -539,6 +545,10 @@ class _ShardSuite(unittest.TestSuite):
         outcome = result.fixture_outcomes.get(fixture)
         if outcome is not None:
             result.record(test, _FIXTURE_SKIPPED if outcome == _SKIPPED else _BLOCKED, [], fixture)
+
+
+_shard_suite_class_setup = "_handleClassSetUp"
+setattr(_ShardSuite, _shard_suite_class_setup, _ShardSuite._handle_class_set_up)
 
 
 def _blocking_fixture(test: unittest.TestCase, result: _ShardResult) -> str | None:
@@ -1443,6 +1453,7 @@ def main(argv: list[str] | None = None) -> int:
 class _UnittestProgram(unittest.TestProgram):
     test: unittest.TestSuite
 
+    @override
     def runTests(self) -> None:
         """Leave the native loader's suite available for selection."""
         return None

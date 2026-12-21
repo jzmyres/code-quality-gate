@@ -4,14 +4,5 @@ line-length = 110
 [lint]
 select = ["E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", "FBT", "PLR0913", "D100", "D101", "D102", "D103"]
 
-[lint.pep8-naming]
-extend-ignore-names = [
-    "runTest", "runTests", "startTest", "stopTest", "addSuccess",
-    "addSubTest", "addSkip", "addError", "_handleClassSetUp",
-    "visit_AnnAssign", "visit_AsyncFunctionDef", "visit_Call", "visit_ClassDef",
-    "visit_Compare", "visit_DictComp", "visit_FunctionDef", "visit_GeneratorExp",
-    "visit_ListComp", "visit_SetComp", "visit_Subscript",
-]
-
 [lint.pylint]
 max-args = 5

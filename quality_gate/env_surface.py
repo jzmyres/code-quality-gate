@@ -8,10 +8,10 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, TypeGuard
+from typing import ClassVar, Final, TypeGuard, override
 
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
@@ -31,6 +31,7 @@ from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .python_syntax import (
+    AstWalker,
     DICT_GET,
     PYTHON_EVALUATORS,
     PYTHON_NAMESPACE_FIELDS,
@@ -301,7 +302,7 @@ class _ChildEnvironments:
                     reader.child_writes(value)
 
 
-class _PythonReader(ast.NodeVisitor):
+class _PythonReader(AstWalker):
     """Resolve imported names and inventory environment operations in the AST."""
 
     def __init__(self, tree: ast.Module, path: str) -> None:
@@ -320,32 +321,30 @@ class _PythonReader(ast.NodeVisitor):
         self.consumed: set[ast.AST] = set()
         _ChildEnvironments(tree).record(self, tree)
 
-    def visit_body(self, body: list[ast.stmt], names: dict[str, str]) -> None:
+    def _body(self, body: list[ast.stmt], names: dict[str, str]) -> None:
         previous = self.names
         self.names = names | PythonImports(body).names
         try:
             for statement in body:
-                self.visit(statement)
+                self.walk(statement)
         finally:
             self.names = previous
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         body = set(node.body)
         for child in ast.iter_child_nodes(node):
             if child not in body:
-                self.visit(child)
+                self.walk(child)
         arguments = node.args
         parameters = [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
                       arguments.vararg, arguments.kwarg]
         shadowed = {arg.arg: "" for arg in parameters if arg is not None}
-        self.visit_body(node.body, self.names | shadowed)
+        self._body(node.body, self.names | shadowed)
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+    def _class_def(self, node: ast.ClassDef) -> None:
         for expression in [*node.bases, *node.keywords, *node.decorator_list]:
-            self.visit(expression)
-        self.visit_body(node.body, self.names)
+            self.walk(expression)
+        self._body(node.body, self.names)
 
     def qualified(self, node: ast.AST | None) -> str:
         return _qualified(node, self.names)
@@ -366,39 +365,38 @@ class _PythonReader(ast.NodeVisitor):
             EnvironmentFinding(name, self.path, line, kind, signature, access == "read" and keyed)
         )
 
-    def visit(self, node: ast.AST) -> None:
+    @override
+    def walk(self, node: ast.AST) -> None:
         if node not in self.consumed and self.environ(node):
             self.record(node, None, "read")
-        super().visit(node)
+        super().walk(node)
 
-    def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
+    def _import_from(self, node: ast.ImportFrom) -> None:
         if not node.level and node.module == "os" and node.names[0].name == "*":
             self.record(node, None, "read", keyed=True)
 
-    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         if node.value is not None and self.environ(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Name):
                     self.names[target.id] = self.qualified(node.value)
                     self.consumed.update((target, node.value))
-        self.generic_visit(node)
+        self._walk_children(node)
 
-    visit_AnnAssign = visit_Assign
-
-    def visit_Subscript(self, node: ast.Subscript) -> None:
+    def _subscript(self, node: ast.Subscript) -> None:
         if self.environ(node.value):
             self.consumed.add(node.value)
             self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write", keyed=True)
-        self.generic_visit(node)
+        self._walk_children(node)
 
-    def visit_Compare(self, node: ast.Compare) -> None:
+    def _compare(self, node: ast.Compare) -> None:
         operands = [node.left, *node.comparators]
         for left, op, right in zip(operands[:-1], node.ops, node.comparators, strict=True):
             if isinstance(op, (ast.In, ast.NotIn)) and self.environ(right):
                 self.consumed.add(right)
                 self.record(node, left, "read", keyed=True)
-        self.generic_visit(node)
+        self._walk_children(node)
 
     def inherited(self, value: ast.expr) -> bool:
         if value in self.consumed:
@@ -469,7 +467,7 @@ class _PythonReader(ast.NodeVisitor):
             key = _argument(node, 0, KEY_FIELD) if access else None
             self.record(node, key, access or "read", keyed=access is not None)
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def _call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
             access = "read" if target.startswith("os.getenv") else "write"
@@ -480,13 +478,25 @@ class _PythonReader(ast.NodeVisitor):
             environment = _process_environment(node, target)
             if environment is not None:
                 self.mapping(node, environment, inherited=True)
-        self.generic_visit(node)
+        self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.ClassDef: _class_def,
+        ast.ImportFrom: _import_from,
+        ast.Assign: _assign,
+        ast.AnnAssign: _assign,
+        ast.Subscript: _subscript,
+        ast.Compare: _compare,
+        ast.Call: _call,
+    }
 
 
 def _python_findings(root: Path, path: str) -> list[EnvironmentFinding]:
     tree = read_python(path, root / path).tree
     reader = _PythonReader(tree, path)
-    reader.visit(tree)
+    reader.walk(tree)
     return reader.findings
 
 

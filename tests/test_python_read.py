@@ -5,8 +5,12 @@ import ast
 import json
 import subprocess
 import unittest
+from collections.abc import Callable
+from typing import ClassVar
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_text
+
+from quality_gate.python_syntax import AstWalker
 
 __all__ = ()
 
@@ -64,7 +68,7 @@ _BROKEN_PATH = "broken.py"
 _TERMS = 200_000
 
 
-class _ParseCalls(ast.NodeVisitor):
+class _ParseCalls(AstWalker):
     def __init__(self) -> None:
         self.function = "<module>"
         self.calls: list[str] = []
@@ -87,12 +91,10 @@ class _ParseCalls(ast.NodeVisitor):
                         elif alias.name == "PyCF_ONLY_AST":
                             self.only_ast_names.add(alias.asname or alias.name)
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         enclosing, self.function = self.function, node.name
-        self.generic_visit(node)
+        self._walk_children(node)
         self.function = enclosing
-
-    visit_AsyncFunctionDef = visit_FunctionDef
 
     def _is_parse_call(self, func: ast.expr) -> bool:
         match func:
@@ -113,13 +115,19 @@ class _ParseCalls(ast.NodeVisitor):
                         return True
         return False
 
-    def visit_Call(self, node: ast.Call) -> None:
+    def _call(self, node: ast.Call) -> None:
         match node.func:
             case ast.Name(id="compile") if self._uses_only_ast(node):
                 self.calls.append(self.function)
             case func if self._is_parse_call(func):
                 self.calls.append(self.function)
-        self.generic_visit(node)
+        self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.Call: _call,
+    }
 
 
 class ParseBoundaryTests(unittest.TestCase):
@@ -141,7 +149,7 @@ class ParseBoundaryTests(unittest.TestCase):
             visitor = _ParseCalls()
             tree = ast.parse(path.read_bytes(), filename=str(path))
             visitor.collect_aliases(tree)
-            visitor.visit(tree)
+            visitor.walk(tree)
             sites.extend((path.name, function) for function in visitor.calls)
         self.assertCountEqual(sites, [("python_syntax.py", "read_python"), *_FRAGMENTS])
 

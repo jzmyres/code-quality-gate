@@ -495,7 +495,7 @@ handlers = {"draw": render}
 
     def test_attribute_resolves_a_bound_method(self) -> None:
         attribute = syntax_node(ast.parse("canvas.draw", mode="eval").body, ast.Attribute)
-        self.index.visit_Attribute(attribute)
+        self.index.walk(attribute)
         self.assertIn((self.scope, attribute), self.index.value_references)
         self.assertIs(self.index._attribute(self.scope, attribute, frozenset()), self.draw)
         self.assertIs(self.index._resolve_node(self.scope, attribute, frozenset()), self.draw)
@@ -518,11 +518,11 @@ def outer():
         self.assertEqual(scope.globals, {"render"})
         self.assertEqual(scope.nonlocals, {"saved"})
         declaration = ast.Global(names=["paint"])
-        self.index.visit_Global(declaration)
+        self.index.walk(declaration)
         self.assertNotIn("paint", self.scope.globals)
         self.index.scope = scope
-        self.index.visit_Global(declaration)
-        self.index.visit_Nonlocal(ast.Nonlocal(names=["pending"]))
+        self.index.walk(declaration)
+        self.index.walk(ast.Nonlocal(names=["pending"]))
         self.assertEqual(scope.globals, {"render", "paint"})
         self.assertEqual(scope.nonlocals, {"saved", "pending"})
 
@@ -532,14 +532,14 @@ def outer():
         )
         self.index._visit_comprehension(comprehension)
         lambda_node = syntax_node(ast.parse("lambda render: render(2)", mode="eval").body, ast.Lambda)
-        self.index.visit_Lambda(lambda_node)
+        self.index.walk(lambda_node)
         call = syntax_node(ast.parse("render(3)", mode="eval").body, ast.Call)
         self.index._visit_use(call)
         nested, delayed, top = self.index.expressions[-3:]
         self.assertIsNone(self.index.resolve(nested[0], syntax_node(nested[1], ast.Call).func))
         self.assertIsNone(self.index.resolve(delayed[0], syntax_node(delayed[1], ast.Call).func))
         self.assertEqual(top, (self.scope, call))
-        self.index.visit_Name(ast.Name(id="render", ctx=ast.Del()))
+        self.index.walk(ast.Name(id="render", ctx=ast.Del()))
         self.assertIsNone(self.scope.lookup("render")[1])
 
     def test_collects_bindings_and_lookup_sites(self) -> None:

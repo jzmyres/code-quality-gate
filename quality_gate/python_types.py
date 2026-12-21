@@ -6,13 +6,15 @@ import itertools
 import os
 import re
 from os.path import abspath
+from collections.abc import Callable
 from pathlib import Path
+from typing import ClassVar, override
 
 from .gate_result import ResultField
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_syntax import PythonImports, read_python
+from .python_syntax import AstWalker, PythonImports, read_python
 from .python_crap import TYPING_MODULES
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -46,41 +48,40 @@ def _escape_imports(body: list[ast.stmt]) -> dict[str, str]:
     return imports
 
 
-class _TypeEscapes(ast.NodeVisitor):
+class _TypeEscapes(AstWalker):
     def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
         self.names = _BUILTIN_NAMES | _escape_imports(tree.body)
         self.rows: list[Diagnostic] = []
-        self.visit(tree)
+        self.walk(tree)
 
     def _visit_body(self, body: list[ast.stmt], shadowed: dict[str, str]) -> None:
         previous = self.names
         self.names = previous | shadowed | _escape_imports(body)
         try:
             for statement in body:
-                self.visit(statement)
+                self.walk(statement)
         finally:
             self.names = previous
 
-    def visit_FunctionDef(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for child in filter(lambda child: child not in node.body, ast.iter_child_nodes(node)):
-            self.visit(child)
+            self.walk(child)
         args = node.args
         parameters = (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
         self.names[node.name] = ""
         self._visit_body(node.body, {parameter.arg: "" for parameter in parameters if parameter})
 
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+    def _class_def(self, node: ast.ClassDef) -> None:
         for child in itertools.chain(node.bases, node.keywords, node.decorator_list, node.type_params):
-            self.visit(child)
+            self.walk(child)
         self._visit_body(node.body, {})
 
-    def visit(self, node: ast.AST) -> None:
+    @override
+    def walk(self, node: ast.AST) -> None:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             self.names.update(_escape_imports([node]))
-        super().visit(node)
+        super().walk(node)
 
     def _qualified(self, expression: ast.expr | None) -> str:
         match expression:
@@ -90,8 +91,8 @@ class _TypeEscapes(ast.NodeVisitor):
                 return f"{self.names.get(name, '')}.{attribute}"
         return ""
 
-    def visit_Assign(self, node: ast.Assign | ast.AnnAssign) -> None:
-        self.generic_visit(node)
+    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self._walk_children(node)
         if node.value is None:
             return
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -100,9 +101,7 @@ class _TypeEscapes(ast.NodeVisitor):
             if isinstance(target, ast.Name):
                 self.names[target.id] = qualified
 
-    visit_AnnAssign = visit_Assign
-
-    def visit_Call(self, node: ast.Call) -> None:
+    def _call(self, node: ast.Call) -> None:
         name = self._qualified(node.func)
         if name in _CAST_NAMES:
             self.rows.append(Diagnostic(
@@ -116,7 +115,16 @@ class _TypeEscapes(ast.NodeVisitor):
                         self.path, node.lineno, "dynamic-attribute", "Use a direct attribute reference",
                         catalog_rule="dynamic-attribute",
                     ))
-        self.generic_visit(node)
+        self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _function_def,
+        ast.AsyncFunctionDef: _function_def,
+        ast.ClassDef: _class_def,
+        ast.Assign: _assign,
+        ast.AnnAssign: _assign,
+        ast.Call: _call,
+    }
 
 
 def _blocker_line(position: JsonValue) -> int:
