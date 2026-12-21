@@ -6,15 +6,14 @@ import itertools
 import os
 import re
 from os.path import abspath
-from collections.abc import Callable
 from pathlib import Path
-from typing import ClassVar, override
+from typing import override
 
 from .gate_result import ResultField
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_syntax import AstWalker, PythonImports, read_python
+from .python_syntax import AstWalker, PythonImports, handles, read_python
 from .python_crap import TYPING_MODULES
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -64,6 +63,7 @@ class _TypeEscapes(AstWalker):
         finally:
             self.names = previous
 
+    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
     def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for child in filter(lambda child: child not in node.body, ast.iter_child_nodes(node)):
             self.walk(child)
@@ -72,6 +72,7 @@ class _TypeEscapes(AstWalker):
         self.names[node.name] = ""
         self._visit_body(node.body, {parameter.arg: "" for parameter in parameters if parameter})
 
+    @handles(ast.ClassDef)
     def _class_def(self, node: ast.ClassDef) -> None:
         for child in itertools.chain(node.bases, node.keywords, node.decorator_list, node.type_params):
             self.walk(child)
@@ -91,6 +92,7 @@ class _TypeEscapes(AstWalker):
                 return f"{self.names.get(name, '')}.{attribute}"
         return ""
 
+    @handles(ast.Assign, ast.AnnAssign)
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
         if node.value is None:
@@ -101,6 +103,7 @@ class _TypeEscapes(AstWalker):
             if isinstance(target, ast.Name):
                 self.names[target.id] = qualified
 
+    @handles(ast.Call)
     def _call(self, node: ast.Call) -> None:
         name = self._qualified(node.func)
         if name in _CAST_NAMES:
@@ -116,15 +119,6 @@ class _TypeEscapes(AstWalker):
                         catalog_rule="dynamic-attribute",
                     ))
         self._walk_children(node)
-
-    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
-        ast.FunctionDef: _function_def,
-        ast.AsyncFunctionDef: _function_def,
-        ast.ClassDef: _class_def,
-        ast.Assign: _assign,
-        ast.AnnAssign: _assign,
-        ast.Call: _call,
-    }
 
 
 def _blocker_line(position: JsonValue) -> int:

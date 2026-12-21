@@ -50,6 +50,9 @@ RUFF_MAX_ARGS = "pylint.max-args"
 RUFF_FLOOR_LIMITS = {RUFF_LINE_LENGTH: 110, RUFF_MAX_LINE_LENGTH: 110, RUFF_MAX_ARGS: 5}
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", "pyproject.toml")
 _EXTEND_PER_FILE = "extend-per-file-ignores"
+RUFF_IGNORE_SETTINGS = frozenset({
+    "ignore", "extend-ignore", "per-file-ignores", _EXTEND_PER_FILE,
+})
 
 
 def _ruff_limit(table: RawTable, key: str) -> int | None:

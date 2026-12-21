@@ -16,7 +16,6 @@ from .policy import CheckDef, Config, ConfigDocument, ConfigError, RawTable
 _RUFF_FLOOR = "profile/ruff-floor"
 _NAMES_FLOOR = "profile/names-floor"
 _RUFF_NAME_EXEMPTIONS = ("ignore-names", "extend-ignore-names")
-_RUFF_RULE_EXEMPTIONS = ("ignore", "extend-ignore", "per-file-ignores", "extend-per-file-ignores")
 
 
 def _threshold_error(
@@ -223,7 +222,7 @@ def _validate_ruff_selection(
         )
 
 
-def _exemption_entries(value: object) -> tuple[str, ...]:
+def _exemption_entries[Value](value: Value) -> tuple[str, ...]:
     if isinstance(value, dict):
         return tuple(entry for item in value.values() for entry in _exemption_entries(item))
     if isinstance(value, str):
@@ -231,11 +230,15 @@ def _exemption_entries(value: object) -> tuple[str, ...]:
     return _ruff_strings(value)
 
 
+def _exempts_rule(code: str, rule: str) -> bool:
+    return rule.startswith(code) or (
+        code.startswith(rule) and not rule[-1].isdigit() and code[len(rule)].isdigit()
+    )
+
+
 def _exempts_floor(entry: str) -> bool:
     code = entry.strip().upper()
-    return code == "ALL" or any(
-        rule.startswith(code) or code.startswith(rule) for rule in lint.RUFF_FLOOR_RULES
-    )
+    return code == "ALL" or any(_exempts_rule(code, rule) for rule in lint.RUFF_FLOOR_RULES)
 
 
 def _exemption_error(
@@ -268,7 +271,7 @@ def _validate_no_rule_exemptions(
     if isinstance(lint_table, dict):
         tables.append((lint_table, "lint."))
     for table, prefix in tables:
-        for key in _RUFF_RULE_EXEMPTIONS:
+        for key in lint.RUFF_IGNORE_SETTINGS:
             for entry in _exemption_entries(table.get(key)):
                 if _exempts_floor(entry):
                     raise _exemption_error(config, check, name, f"{prefix}{key}", entry)

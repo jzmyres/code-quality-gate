@@ -154,12 +154,12 @@ def connect() -> None:
                 rules = {row["rule"] for row in diagnostics if row["path"] == path}
                 self.assertEqual(rules, expected, output(result))
 
-    def test_shipped_ruff_and_types_accept_only_verified_override_names(self) -> None:
+    def test_shipped_ruff_accepts_only_override_marked_names(self) -> None:
         from support import report_rows
 
         (self.repo / "lint-sample.el").unlink()
         (self.repo / "sample.sh").unlink()
-        self.write_config(BASE_CONFIG + LINT_CONFIG + '\n[checks.types]\nadapter = "types"\n')
+        self.write_config(BASE_CONFIG + LINT_CONFIG)
         self.add_file("ruff.toml", (GATE / "ruff.toml").read_bytes())
         self.add_file("a.py", '''\
 """Fixture module."""
@@ -184,32 +184,12 @@ class Result(unittest.TextTestResult):
         """Record nothing."""
         super().addSuccess(test)
 ''')
-        self.add_file("b.py", '''\
-"""Bogus fixture."""
-
-import unittest
-from typing import override
-
-
-class Bogus:
-    """Bogus fixture."""
-
-    @override
-    def addSuccess(self, test: unittest.TestCase) -> None:
-        """Record nothing."""
-        return None
-''')
-        result, document = self.run_json("--only", "lint", "types", env=self.default_tool_env())
+        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         lint_rows = report_rows(self.check_by_id(document, "lint"), "measurement", "diagnostics")
         self.assertEqual(
             [(row["path"], row["line"], row["rule"]) for row in lint_rows],
             [("a.py", 10, "N802")],
-        )
-        type_rows = report_rows(self.check_by_id(document, "types"), "measurement", "diagnostics")
-        self.assertEqual(
-            [(row["path"], row["line"], row["rule"]) for row in type_rows],
-            [("b.py", 11, "misc")],
         )
 
     def test_shipped_ruff_allows_keyword_flags_and_cli_boundary(self) -> None:

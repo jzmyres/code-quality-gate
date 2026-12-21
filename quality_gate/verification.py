@@ -14,6 +14,7 @@ from .files import Inventory, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Languages, Suppressions
+from .lint import RUFF_IGNORE_SETTINGS
 from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import Diagnostics, CheckDeadline
@@ -215,18 +216,13 @@ class _CrapExclusions:
         return findings
 
 
-_COUNTED_CONFIG_IGNORES = frozenset({
-    "ignore", "extend-ignore", "per-file-ignores", "extend-per-file-ignores",
-})
-
-
 def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
     """Count each Ruff config ignore of every lint check in the loaded policy."""
     ignores = {
         (name, f"{setting.removeprefix('lint.')}:{entry}")
         for check in config.checks.values()
         for name, setting, entry in Inventory(root, config).ruff_exemptions(check)
-        if setting.removeprefix("lint.") in _COUNTED_CONFIG_IGNORES
+        if setting.removeprefix("lint.") in RUFF_IGNORE_SETTINGS
     }
     return [
         Finding(

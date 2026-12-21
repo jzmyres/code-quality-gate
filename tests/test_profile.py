@@ -618,6 +618,11 @@ reason = "Configuration"
         cases = (
             (
                 f'[lint]\nselect = {selection}\n[lint.pep8-naming]\n'
+                'ignore-names = ["runTest"]\n',
+                r"ruff\.toml: lint\.pep8-naming\.ignore-names: runTest",
+            ),
+            (
+                f'[lint]\nselect = {selection}\n[lint.pep8-naming]\n'
                 'extend-ignore-names = ["addSuccess"]\n',
                 r"ruff\.toml: lint\.pep8-naming\.extend-ignore-names: addSuccess",
             ),
@@ -645,7 +650,7 @@ reason = "Configuration"
                     load_config(self.repo)
         self.add_file(
             "ruff.toml",
-            f'[lint]\nselect = {selection}\nignore = ["I001"]\n',
+            f'[lint]\nselect = {selection}\nignore = ["I001", "BLE001"]\n',
         )
         load_config(self.repo)
 
