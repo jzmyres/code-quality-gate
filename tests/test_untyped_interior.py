@@ -1,7 +1,16 @@
 """Exercise the untyped interior check through repository policy and gate results."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
+import ast
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_rows, report_text
+
+sys.path.insert(0, str(GATE))
+from quality_gate import python_lang
 
 __all__ = ()
 
@@ -56,14 +65,6 @@ def typed_guard(raw: str) -> list[str]:
 def _strings(value) -> TypeGuard[list[str]]:
     return isinstance(value, list) and all(isinstance(item, str) for item in value)
 
-def wrapped(raw: str) -> int:
-    return _number(json.loads(raw))
-
-def _number(value) -> int:
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise ValueError("expected integer")
-    return value
-
 def builtin_wrap(raw: str) -> str:
     return str(json.loads(raw))
 
@@ -71,18 +72,6 @@ def annotated(raw: str) -> int:
     value: object = json.loads(raw)
     assert isinstance(value, int) and not isinstance(value, bool)
     return value
-
-def named_parse(raw: str, guard: bool) -> int:
-    value = json.loads(raw)
-    if (matched := isinstance(value, int)) or not guard:
-        return value
-    raise ValueError("expected integer")
-
-def ifexp_parse(raw: str, guard: bool) -> int:
-    value = json.loads(raw)
-    if guard if isinstance(value, int) else False:
-        return value
-    raise ValueError("expected integer")
 
 def comparison_parse(raw: str) -> int:
     value = json.loads(raw)
@@ -111,11 +100,26 @@ def builtins_parse(raw: str) -> int:
         return value
     raise ValueError("expected integer")
 
-class Box:
-    content: int
+def try_parse(raw: str) -> int:
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return 0
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError("expected integer")
+    return value
 
-def class_wrap(raw: str) -> Box:
-    return Box(json.loads(raw))
+def reversed_type_parse(raw: str) -> float:
+    value = json.loads(raw)
+    if float is not type(value):
+        raise ValueError("expected float")
+    return value
+
+def short_circuit_and_parse(raw: str) -> int:
+    value = json.loads(raw)
+    if isinstance(value, int) and value > 0:
+        return value
+    raise ValueError("expected positive integer")
 
 """
 _UNVALIDATED = """\
@@ -165,6 +169,104 @@ def unvalidated_attribute(raw: str) -> bool:
     if value.is_integer():
         return True
     return False
+
+def helper(value) -> int:
+    return 1
+
+def unvalidated_helper_wrap(raw: str) -> int:
+    return helper(json.loads(raw))
+
+class Box:
+    content: int
+
+def unvalidated_class_wrap(raw: str) -> Box:
+    return Box(json.loads(raw))
+
+def unvalidated_dict_wrap(raw: str) -> dict:
+    return dict(json.loads(raw))
+
+def unvalidated_list_wrap(raw: str) -> list:
+    return list(json.loads(raw))
+
+def unvalidated_fallthrough(raw: str) -> int:
+    value = json.loads(raw)
+    if isinstance(value, int):
+        pass
+    return value
+
+def unvalidated_or_guard(raw: str, guard: bool) -> int:
+    value = json.loads(raw)
+    if (matched := isinstance(value, int)) or not guard:
+        return value
+    raise ValueError("expected integer")
+
+def unvalidated_negated_return(raw: str) -> int:
+    value = json.loads(raw)
+    if not isinstance(value, int):
+        return value
+    return value
+
+def unvalidated_false_compare(raw: str) -> int:
+    value = json.loads(raw)
+    if isinstance(value, int) == False:
+        return value
+    raise ValueError("expected integer")
+
+def unvalidated_match_fallback(raw: str):
+    value = json.loads(raw)
+    match value:
+        case str() as text:
+            return text
+        case _:
+            return value
+
+def unvalidated_match_or_wildcard(raw: str):
+    value = json.loads(raw)
+    match value:
+        case str() | _:
+            return value
+
+def unvalidated_match_after(raw: str):
+    value = json.loads(raw)
+    match value:
+        case str() as text:
+            return text
+    return value
+
+def unvalidated_use_before_guard(raw: str) -> int:
+    value = json.loads(raw)
+    if value.real and isinstance(value, int):
+        return value
+    raise ValueError("expected integer")
+
+def unvalidated_while_guard(raw: str) -> int:
+    value = json.loads(raw)
+    while isinstance(value, int):
+        return value
+    raise ValueError("expected integer")
+
+def unvalidated_ifexp_guard(raw: str, guard: bool) -> int:
+    value = json.loads(raw)
+    if guard if isinstance(value, int) else False:
+        return value
+    raise ValueError("expected integer")
+
+def unvalidated_match_object(raw: str) -> int:
+    value = json.loads(raw)
+    match value:
+        case object():
+            return 1
+    raise ValueError("expected integer")
+
+def unvalidated_match_star(raw: str) -> int:
+    value = json.loads(raw)
+    match value:
+        case [*rest]:
+            return len(rest)
+    raise ValueError("expected sequence")
+
+module_value = json.loads("1")
+assert isinstance(module_value, int)
 """
 
 
@@ -262,6 +364,23 @@ class Command:
                 ("untyped-source", 31, "json.loads(raw)"),
                 ("untyped-source", 37, "json.loads(raw)"),
                 ("untyped-source", 43, "json.loads(raw)"),
+                ("untyped-source", 52, "json.loads(raw)"),
+                ("untyped-source", 58, "json.loads(raw)"),
+                ("untyped-source", 61, "json.loads(raw)"),
+                ("untyped-source", 64, "json.loads(raw)"),
+                ("untyped-source", 67, "json.loads(raw)"),
+                ("untyped-source", 73, "json.loads(raw)"),
+                ("untyped-source", 79, "json.loads(raw)"),
+                ("untyped-source", 85, "json.loads(raw)"),
+                ("untyped-source", 91, "json.loads(raw)"),
+                ("untyped-source", 99, "json.loads(raw)"),
+                ("untyped-source", 105, "json.loads(raw)"),
+                ("untyped-source", 112, "json.loads(raw)"),
+                ("untyped-source", 118, "json.loads(raw)"),
+                ("untyped-source", 124, "json.loads(raw)"),
+                ("untyped-source", 130, "json.loads(raw)"),
+                ("untyped-source", 137, "json.loads(raw)"),
+                ("untyped-source", 143, "json.loads('1')"),
             },
         )
 
@@ -313,3 +432,284 @@ reason = "Exercise the unsupported reader"
         result = self.run_qg("check", "--only", "untyped-interior")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(f"checks.untyped-interior.{key}", result.stderr)
+
+
+class ValidationFlowTests(unittest.TestCase):
+    def _parse_function(self, source: str) -> tuple[ast.Module, ast.FunctionDef]:
+        tree = ast.parse(source)
+        function = tree.body[0]
+        assert isinstance(function, ast.FunctionDef)
+        return tree, function
+
+    def _measure_source(self, source: str) -> list[tuple[str, int]]:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.py").write_text(source, encoding="utf-8")
+            return [
+                (row.code, row.line)
+                for row in python_lang.measure_untyped_interior(
+                    root, ["a.py"], frozenset({"json.loads"}),
+                )
+            ]
+
+    def test_match_constrained_rejects_wildcard_star_object_and_open_sequence(self) -> None:
+        self.assertEqual(
+            self._measure_source(
+                "import json\n"
+                "def read(raw: str) -> str:\n"
+                "    value = json.loads(raw)\n"
+                "    match value:\n"
+                "        case [str() as text]:\n"
+                "            return text\n"
+                "    raise ValueError('bad')\n"
+            ),
+            [],
+        )
+        tree = ast.parse(
+            "match value:\n"
+            "    case _:\n        pass\n"
+            "    case object():\n        pass\n"
+            "    case [*rest]:\n        pass\n"
+            "    case []:\n        pass\n"
+            "    case [str() as text]:\n        pass\n"
+            "    case str() | int():\n        pass\n"
+            "    case str() | _:\n        pass\n"
+            "    case 1:\n        pass\n"
+        )
+        matcher = tree.body[0]
+        assert isinstance(matcher, ast.Match)
+        self.assertEqual(
+            [python_lang._match_constrained(case.pattern) for case in matcher.cases],
+            [False, False, False, False, True, True, False, True],
+        )
+        self.assertTrue(python_lang._is_catchall_case(matcher.cases[0]))
+        self.assertFalse(python_lang._is_catchall_case(matcher.cases[7]))
+        sequence_case = matcher.cases[4].pattern
+        or_case = matcher.cases[6].pattern
+        assert isinstance(sequence_case, ast.MatchSequence)
+        assert isinstance(or_case, ast.MatchOr)
+        self.assertTrue(python_lang._patterns_constrained(sequence_case.patterns))
+        self.assertFalse(python_lang._patterns_constrained(or_case.patterns))
+
+    def test_check_assert_requires_positive_guard_without_unvalidated_message(self) -> None:
+        self.assertEqual(
+            self._measure_source(
+                "import json\n"
+                "def read(raw: str) -> int:\n"
+                "    value = json.loads(raw)\n"
+                "    assert isinstance(value, int)\n"
+                "    return value\n"
+            ),
+            [],
+        )
+        tree = ast.parse(
+            "assert isinstance(value, int)\n"
+            "assert flag, value\n"
+            "assert flag\n"
+        )
+        first, second, third = tree.body
+        assert isinstance(first, ast.Assert)
+        assert isinstance(second, ast.Assert)
+        assert isinstance(third, ast.Assert)
+        self.assertEqual(python_lang._check_assert(first, "value", frozenset()), (True, True))
+        self.assertEqual(python_lang._check_assert(second, "value", frozenset()), (False, False))
+        self.assertIsNone(python_lang._check_assert(third, "value", frozenset()))
+
+    def test_direct_call_validated_handles_scalar_wraps_and_match_subjects(self) -> None:
+        self.assertEqual(
+            self._measure_source(
+                "import json\n"
+                "def read(raw: str) -> str:\n"
+                "    match json.loads(raw):\n"
+                "        case str() as text:\n"
+                "            return text\n"
+                "    raise ValueError('bad')\n"
+            ),
+            [],
+        )
+        valid_tree = ast.parse(
+            "def read(raw):\n"
+            "    match json.loads(raw):\n"
+            "        case str() as text:\n"
+            "            return text\n"
+            "        case _:\n"
+            "            raise ValueError('bad')\n"
+        )
+        invalid_tree = ast.parse(
+            "def read(raw):\n"
+            "    match json.loads(raw):\n"
+            "        case str() as text:\n"
+            "            return text\n"
+            "        case other:\n"
+            "            return other\n"
+        )
+        wrap_tree = ast.parse("def read(raw):\n    return str(json.loads(raw), encoding='utf-8')\n")
+        for tree, expected in ((valid_tree, True), (invalid_tree, False), (wrap_tree, False)):
+            parents = python_lang._syntax_parents(ast.walk(tree))
+            call = next(
+                node for node in ast.walk(tree)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            )
+            self.assertEqual(python_lang._direct_call_validated(call, parents), expected)
+        safe_fn_node = valid_tree.body[0]
+        unsafe_fn_node = invalid_tree.body[0]
+        assert isinstance(safe_fn_node, ast.FunctionDef)
+        assert isinstance(unsafe_fn_node, ast.FunctionDef)
+        safe_match = safe_fn_node.body[0]
+        assert isinstance(safe_match, ast.Match)
+        self.assertTrue(python_lang._match_cases_safe(safe_match.cases))
+        unsafe_match = unsafe_fn_node.body[0]
+        assert isinstance(unsafe_match, ast.Match)
+        self.assertFalse(python_lang._match_cases_safe(unsafe_match.cases))
+
+    def test_step_continuations_checks_try_handlers_and_wrappers(self) -> None:
+        self.assertEqual(
+            self._measure_source(
+                "import json\n"
+                "def read(raw: str) -> int:\n"
+                "    try:\n"
+                "        value = json.loads(raw)\n"
+                "    except ValueError:\n"
+                "        return 0\n"
+                "    if isinstance(value, int):\n"
+                "        return value\n"
+                "    raise ValueError('bad')\n"
+            ),
+            [],
+        )
+        _, unsafe_fn = self._parse_function(
+            "def read(raw):\n"
+            "    try:\n"
+            "        value = json.loads(raw)\n"
+            "    except ValueError:\n"
+            "        return value\n"
+        )
+        unsafe_try = unsafe_fn.body[0]
+        assert isinstance(unsafe_try, ast.Try)
+        self.assertEqual(
+            python_lang._step_continuations(unsafe_try, unsafe_try.body[0], "value", unsafe_fn),
+            (False, []),
+        )
+        _, loop_fn = self._parse_function(
+            "def read(raw):\n"
+            "    for item in raw:\n"
+            "        value = json.loads(item)\n"
+        )
+        loop = loop_fn.body[0]
+        assert isinstance(loop, ast.For)
+        self.assertEqual(
+            python_lang._step_continuations(loop, loop.body[0], "value", loop_fn),
+            (False, []),
+        )
+        _, safe_fn = self._parse_function(
+            "def read(raw):\n"
+            "    try:\n"
+            "        value = json.loads(raw)\n"
+            "    except ValueError:\n"
+            "        return 0\n"
+            "    else:\n"
+            "        assert isinstance(value, int)\n"
+            "    finally:\n"
+            "        pass\n"
+        )
+        safe_try = safe_fn.body[0]
+        assert isinstance(safe_try, ast.Try)
+        ok, items = python_lang._step_continuations(safe_try, safe_try.body[0], "value", safe_fn)
+        self.assertTrue(ok)
+        self.assertEqual(len(items), 3)
+        self.assertTrue(python_lang._try_handlers_safe(safe_try, "value"))
+        self.assertFalse(python_lang._try_handlers_safe(unsafe_try, "value"))
+        self.assertEqual(len(python_lang._wrapper_rest(safe_try, safe_try.body[0])), 1)
+        self.assertEqual(python_lang._wrapper_rest(loop, loop.body[0]), [])
+
+    def test_validation_flow_if_and_match_helpers(self) -> None:
+        self.assertEqual(
+            self._measure_source(
+                "import json\n"
+                "def read(raw: str, flag: bool) -> int:\n"
+                "    value = json.loads(raw)\n"
+                "    if flag:\n"
+                "        assert isinstance(value, int)\n"
+                "        return value\n"
+                "    return 0\n"
+            ),
+            [],
+        )
+        _, if_fn = self._parse_function(
+            "def read(raw, flag):\n"
+            "    if flag:\n"
+            "        assert isinstance(value, int)\n"
+            "    else:\n"
+            "        return 0\n"
+            "    if isinstance(value, str):\n"
+            "        return value\n"
+            "    else:\n"
+            "        raise ValueError('bad')\n"
+        )
+        flow = python_lang._ValidationFlow("value", frozenset())
+        unvalidated = if_fn.body[0]
+        positive = if_fn.body[1]
+        assert isinstance(unvalidated, ast.If)
+        assert isinstance(positive, ast.If)
+        self.assertEqual(flow._if_unvalidated(unvalidated, ()), (True, True))
+        self.assertEqual(flow._if(unvalidated, (), ()), (True, True))
+        self.assertEqual(flow._if_positive(positive, (), ()), (True, True))
+        self.assertEqual(flow._if(positive, (), ()), (True, True))
+
+        _, match_fn = self._parse_function(
+            "def read(raw, other):\n"
+            "    match other:\n"
+            "        case 1:\n"
+            "            assert isinstance(value, int)\n"
+            "        case _:\n"
+            "            return 0\n"
+            "    match value:\n"
+            "        case str() as text:\n"
+            "            return text\n"
+            "        case _:\n"
+            "            raise ValueError('bad')\n"
+        )
+        other_match = match_fn.body[0]
+        value_match = match_fn.body[1]
+        assert isinstance(other_match, ast.Match)
+        assert isinstance(value_match, ast.Match)
+        self.assertEqual(flow._match_other(other_match, ()), (True, True))
+        self.assertEqual(flow._match_cases(value_match.cases, ()), (True, True))
+        self.assertEqual(flow._match(value_match, (), ()), (True, True))
+
+        bad_match_fn = ast.parse(
+            "def read(other):\n"
+            "    match other:\n"
+            "        case 1:\n"
+            "            return value\n"
+        ).body[0]
+        assert isinstance(bad_match_fn, ast.FunctionDef)
+        bad_match = bad_match_fn.body[0]
+        assert isinstance(bad_match, ast.Match)
+        self.assertEqual(flow._match_other(bad_match, ()), (False, False))
+
+        module_tree = ast.parse(
+            "def read(raw):\n"
+            "    value = json.loads(raw)\n"
+            "    if isinstance(value, int):\n"
+            "        return value\n"
+            "    raise ValueError('bad')\n"
+        )
+        calls = python_lang._UntypedCalls("a.py", frozenset({"json.loads"}), module_tree)
+        calls.scan(module_tree.body, {})
+        self.assertTrue(calls._node_validated(calls.recorded[0][0], frozenset()))
+
+        bad_tree = ast.parse("value = json.loads('1')\n")
+        bad_calls = python_lang._UntypedCalls("a.py", frozenset({"json.loads"}), bad_tree)
+        bad_calls.scan(bad_tree.body, {})
+        self.assertFalse(bad_calls._node_validated(bad_calls.recorded[0][0], frozenset()))
+
+        loop_tree = ast.parse(
+            "def read(raw):\n"
+            "    for item in raw:\n"
+            "        value = json.loads(item)\n"
+            "        assert isinstance(value, int)\n"
+        )
+        loop_calls = python_lang._UntypedCalls("a.py", frozenset({"json.loads"}), loop_tree)
+        loop_calls.scan(loop_tree.body, {})
+        self.assertFalse(loop_calls._node_validated(loop_calls.recorded[0][0], frozenset()))

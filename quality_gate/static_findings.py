@@ -55,7 +55,7 @@ def _finding(subject: str, rows: list[Occurrence]) -> Finding:
         key=lambda row: (row.path, row.start_line, row.end_line),
     ))
     return Finding(
-        subject, len(rows), str(locations[0]), mapping(rows[0].detail, "finding detail"), locations,
+        subject, len(rows), str(locations[0]), dict(mapping(rows[0].detail, "finding detail")), locations,
         rule=rows[0].rule,
     )
 

@@ -156,6 +156,16 @@ class UnittestSelectionTests(unittest.TestCase):
         self.assertEqual(status, 0, output)
         self.assert_selected_records(pid, [1])
 
+    def test_run_unittest_refuses_invalid_parsed_namespace(self) -> None:
+        with (
+            mock.patch.object(sys, "path", sys.path.copy()),
+            mock.patch.object(
+                argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(only=1, files=[]),
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "invalid unittest selection"):
+                shards._run_unittest([str(self.report), "discover", "-s", "tests", "--only", self.test_id])
+
     def assert_selected_files_ran(self) -> None:
         document = json.loads(self.report.read_text(encoding="utf-8"))
         self.assertEqual(sorted(document["ids"]), ["test_b.Target.test_selected", "test_c.Other.test_other"])

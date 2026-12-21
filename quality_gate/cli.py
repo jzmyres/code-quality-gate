@@ -193,12 +193,14 @@ class _Invocation:
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
-    """Argparse validates the values, including defaults for unselected subcommands."""
+    """Validate argparse values, including defaults for unselected subcommands."""
     namespace = argparse.Namespace()
     try:
         parsed = _build_parser().parse_args(raw, namespace=namespace)
     except UsageError as problem:
         return _Options(**vars(namespace)), problem
+    if not isinstance(parsed, argparse.Namespace):
+        raise UsageError("expected parsed command-line options")
     return _Options(**vars(parsed)), None
 
 

@@ -7,12 +7,12 @@ import json
 import math
 import tomllib
 from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import Field, dataclass, replace
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Final, Literal, Protocol
+from typing import Callable, ClassVar, Final, Literal, Protocol
 
 RATCHET_BUDGET_SECONDS = 600
 RULE_FIELD: Final = "rule"
@@ -602,8 +602,13 @@ class ParsedSpec:
     allowances: tuple[Allowance, ...] = ()
 
 
+class _SpecField(Protocol):
+    name: str
+
+
 class _SpecRecord(Protocol):
-    __dataclass_fields__: ClassVar[dict[str, Field[Any]]]
+    @property
+    def __dataclass_fields__(self) -> Mapping[str, _SpecField]: ...
 
 
 @dataclass(frozen=True)
@@ -1210,7 +1215,8 @@ def _decode(raw: bytes, label: Path | str) -> RawTable:
         decoded = tomllib.loads(raw.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
         raise ConfigError(f"{label}: expected valid TOML, got {error}") from error
-    assert isinstance(decoded, dict)
+    if not isinstance(decoded, dict):
+        raise ConfigError(f"{label}: expected a TOML table, got {_describe(decoded)}")
     return decoded
 
 

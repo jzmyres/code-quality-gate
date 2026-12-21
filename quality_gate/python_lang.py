@@ -316,16 +316,13 @@ def _annotation_expression(annotation: ast.expr) -> ast.expr:
     return annotation
 
 
+_SCALAR_CONVERSIONS = frozenset({"bool", "bytes", "float", "int", "str"})
 _FROZENSET_NAME = builtins.frozenset.__name__
-_CONVERSION_CALLS = frozenset({
-    "bool", "bytes", "dict", "float", _FROZENSET_NAME, "int", "list", "set", "str", "tuple",
-})
 _ANNOTATION_NAMES = frozenset({"object"})
 _UNTYPED_NAMES = _ANNOTATION_NAMES | frozenset({"Any"})
 _TYPE_GUARDS = frozenset({"TypeGuard", "TypeIs"})
-_NESTED_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
-_ROLE_TYPED = "typed"
-_ROLE_GUARD = "typeguard"
+_BLOCK_WRAPPERS = (ast.Try, ast.With, ast.AsyncWith)
+_EXIT_STATEMENTS = (ast.Return, ast.Raise, ast.Break, ast.Continue)
 
 
 def _annotation_names(annotation: ast.expr, names: frozenset[str]) -> bool:
@@ -335,45 +332,27 @@ def _annotation_names(annotation: ast.expr, names: frozenset[str]) -> bool:
     )
 
 
-def _return_role(annotation: ast.expr | None) -> str | None:
-    if annotation is None:
-        return None
-    expression = _annotation_expression(annotation)
-    if isinstance(expression, ast.Constant) and expression.value is None:
-        return None
-    if _annotation_names(annotation, _UNTYPED_NAMES):
-        return None
-    return _ROLE_GUARD if _annotation_names(annotation, _TYPE_GUARDS) else _ROLE_TYPED
+def _typeguard_names(tree: ast.Module) -> frozenset[str]:
+    guards: set[str] = set()
+    for node in ast.walk(tree):
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or node.returns is None:
+            continue
+        if _annotation_names(node.returns, _UNTYPED_NAMES):
+            continue
+        if _annotation_names(node.returns, _TYPE_GUARDS):
+            guards.add(node.name)
+    return frozenset(guards)
 
 
-def _class_typed(node: ast.ClassDef) -> bool:
-    annotations = [child.annotation for child in node.body if isinstance(child, ast.AnnAssign)]
-    if not annotations:
-        return False
-    return all(
-        not _annotation_names(annotation, _UNTYPED_NAMES) for annotation in annotations
+def _is_name(expression: ast.expr, name: str) -> bool:
+    return isinstance(expression, ast.Name) and expression.id == name
+
+
+def _uses_name(node: ast.AST, name: str) -> bool:
+    return any(
+        isinstance(child, ast.Name) and isinstance(child.ctx, ast.Load) and child.id == name
+        for child in ast.walk(node)
     )
-
-
-def _names_with_role(roles: Mapping[str, str | None], role: str) -> frozenset[str]:
-    return frozenset(name for name, value in roles.items() if value == role)
-
-
-def _typed_definitions(tree: ast.Module) -> tuple[frozenset[str], frozenset[str]]:
-    roles = {
-        node.name: _return_role(node.returns)
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    typed = _names_with_role(roles, _ROLE_TYPED) | frozenset(
-        node.name for node in ast.walk(tree)
-        if isinstance(node, ast.ClassDef) and _class_typed(node)
-    )
-    return typed, _names_with_role(roles, _ROLE_GUARD)
-
-
-def _contains_node(expression: ast.AST, target: ast.AST) -> bool:
-    return any(node is target for node in ast.walk(expression))
 
 
 def _named_builtin(func: ast.expr, name: str) -> bool:
@@ -387,138 +366,339 @@ def _named_builtin(func: ast.expr, name: str) -> bool:
 
 def _match_constrained(pattern: ast.pattern) -> bool:
     match pattern:
+        case ast.MatchAs(pattern=None) | ast.MatchStar():
+            return False
         case ast.MatchAs(pattern=ast.pattern() as inner):
             return _match_constrained(inner)
-        case ast.MatchAs() | ast.MatchStar():
-            return False
-        case ast.MatchOr(patterns=patterns):
-            return any(map(_match_constrained, patterns))
+        case ast.MatchClass(cls=cls):
+            return not _annotation_names(cls, _UNTYPED_NAMES)
+        case ast.MatchSequence(patterns=patterns) | ast.MatchOr(patterns=patterns):
+            return bool(patterns) and _patterns_constrained(patterns)
     return True
 
 
-def _isinstance_validation(call: ast.Call, target: ast.AST) -> bool:
+def _patterns_constrained(patterns: Sequence[ast.pattern]) -> bool:
+    return all(map(_match_constrained, patterns))
+
+
+def _is_catchall_case(case: ast.match_case) -> bool:
+    return case.guard is None and not _match_constrained(case.pattern)
+
+
+def _is_concrete_isinstance(call: ast.Call, name: str) -> bool:
     return (
-        len(call.args) == 2
-        and _contains_node(call.args[0], target)
+        _named_builtin(call.func, "isinstance")
+        and len(call.args) == 2
+        and not call.keywords
+        and _is_name(call.args[0], name)
         and not _annotation_names(call.args[1], _UNTYPED_NAMES)
     )
 
 
-def _call_validation(call: ast.Call, target: ast.AST, typeguards: frozenset[str]) -> bool:
-    if _named_builtin(call.func, "isinstance"):
-        return _isinstance_validation(call, target)
-    if isinstance(call.func, ast.Name) and call.func.id in typeguards:
-        return any(_contains_node(argument, target) for argument in call.args)
-    return False
-
-
-def _type_comparison(expression: ast.Compare, target: ast.AST) -> bool:
-    left = expression.left
-    if not isinstance(left, ast.Call) or not _named_builtin(left.func, "type"):
-        return False
+def _is_typeguard_call(call: ast.Call, name: str, typeguards: frozenset[str]) -> bool:
     return (
-        len(left.args) == 1
-        and _contains_node(left.args[0], target)
-        and not any(
-            _annotation_names(comparator, _UNTYPED_NAMES)
-            for comparator in expression.comparators
-        )
+        isinstance(call.func, ast.Name)
+        and call.func.id in typeguards
+        and not call.keywords
+        and any(_is_name(argument, name) for argument in call.args)
     )
 
 
-def _validation_children(expression: ast.expr) -> tuple[ast.expr, ...]:
-    match expression:
-        case ast.UnaryOp(op=ast.Not(), operand=operand) | ast.NamedExpr(value=operand):
-            return (operand,)
-        case ast.BoolOp(values=values):
-            return tuple(values)
-        case ast.IfExp(test=test):
-            return (test,)
-        case ast.Compare(left=left, comparators=comparators):
-            return (left, *comparators)
-    return ()
-
-
-def _validation_covers(
-    expression: ast.expr, target: ast.AST, typeguards: frozenset[str],
-) -> bool:
-    if isinstance(expression, ast.Call) and _call_validation(expression, target, typeguards):
-        return True
-    if isinstance(expression, ast.Compare) and _type_comparison(expression, target):
-        return True
-    return any(
-        _validation_covers(child, target, typeguards) for child in _validation_children(expression)
+def _is_type_call(expression: ast.expr, name: str) -> bool:
+    return (
+        isinstance(expression, ast.Call)
+        and _named_builtin(expression.func, "type")
+        and len(expression.args) == 1
+        and not expression.keywords
+        and _is_name(expression.args[0], name)
     )
 
 
-def _typed_call(func: ast.expr, typed: frozenset[str]) -> bool:
-    return isinstance(func, ast.Name) and (
-        func.id in typed or func.id in _CONVERSION_CALLS
-    )
+def _type_compare_kind(expression: ast.Compare, name: str) -> str | None:
+    if len(expression.ops) != 1:
+        return None
+    left, right = expression.left, expression.comparators[0]
+    subject, target = (left, right) if _is_type_call(left, name) else (right, left)
+    if not _is_type_call(subject, name) or _annotation_names(target, _UNTYPED_NAMES):
+        return None
+    return _COMPARE_KINDS.get(type(expression.ops[0]))
 
 
-def _call_wraps(node: ast.AST, target: ast.AST, typed: frozenset[str]) -> bool:
-    if not isinstance(node, ast.Call) or not _typed_call(node.func, typed):
-        return False
-    arguments = [*node.args, *(keyword.value for keyword in node.keywords)]
-    return any(_contains_node(argument, target) for argument in arguments)
+_COMPARE_KINDS: dict[type[ast.cmpop], str] = {
+    ast.Is: "positive",
+    ast.Eq: "positive",
+    ast.IsNot: "negative",
+    ast.NotEq: "negative",
+}
 
 
-def _wrapper_covers(
-    target: ast.AST, parents: dict[ast.AST, ast.AST], typed: frozenset[str],
-) -> bool:
-    node: ast.AST = target
-    while (parent := parents.get(node)) is not None:
-        if _call_wraps(parent, target, typed):
-            return True
-        node = parent
-    return False
-
-
-def _coordinate(node: ast.expr) -> tuple[int, int]:
-    return node.lineno, node.col_offset
-
-
-def _first_reference(
-    name: str, position: tuple[int, int], scope: ast.Module | _Function | ast.ClassDef,
-) -> ast.Name | None:
-    pending: list[ast.AST] = list(scope.body)
-    nodes: list[ast.AST] = []
-    while pending:
-        node = pending.pop()
-        if isinstance(node, _NESTED_SCOPES):
-            continue
-        nodes.append(node)
-        pending.extend(ast.iter_child_nodes(node))
-    references = [
-        node for node in _name_loads(name, nodes)
-        if _coordinate(node) > position
-    ]
-    return min(references, key=_coordinate, default=None)
-
-
-def _statement_for(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.stmt | None:
-    while (parent := parents.get(node)) is not None:
-        if isinstance(parent, ast.stmt):
-            return parent
-        node = parent
+def _constant_bool_compare(expression: ast.Compare) -> tuple[ast.expr, bool] | None:
+    if len(expression.ops) != 1 or not isinstance(expression.ops[0], (ast.Eq, ast.Is)):
+        return None
+    right = expression.comparators[0]
+    if isinstance(right, ast.Constant) and isinstance(right.value, bool):
+        return expression.left, right.value
     return None
 
 
-def _target_validated(
-    target: ast.AST, parents: dict[ast.AST, ast.AST], typed: frozenset[str],
-    typeguards: frozenset[str],
+def _compare_guard(
+    compare: ast.Compare, name: str, typeguards: frozenset[str], *, positive: bool,
 ) -> bool:
-    statement = _statement_for(target, parents)
-    if isinstance(statement, ast.Match):
-        return _contains_node(statement.subject, target) and any(
-            _match_constrained(case.pattern) for case in statement.cases
+    kind = _type_compare_kind(compare, name)
+    if kind is not None:
+        return kind == ("positive" if positive else "negative")
+    constant = _constant_bool_compare(compare)
+    if constant is None:
+        return False
+    return _guard_direction(constant[0], name, typeguards, positive=positive == constant[1])
+
+
+def _short_circuit_guard(
+    values: Sequence[ast.expr], name: str, typeguards: frozenset[str], *, positive: bool,
+) -> bool:
+    for operand in values:
+        if _guard_direction(operand, name, typeguards, positive=positive):
+            return True
+        if _uses_name(operand, name):
+            return False
+    return False
+
+
+def _boolop_guard(
+    operator: ast.boolop, values: Sequence[ast.expr], name: str, typeguards: frozenset[str],
+    *, positive: bool,
+) -> bool:
+    short_circuit = isinstance(operator, ast.And) if positive else isinstance(operator, ast.Or)
+    if short_circuit:
+        return _short_circuit_guard(values, name, typeguards, positive=positive)
+    return all(_guard_direction(operand, name, typeguards, positive=positive) for operand in values)
+
+
+def _guard_direction(
+    expression: ast.expr, name: str, typeguards: frozenset[str], *, positive: bool,
+) -> bool:
+    match expression:
+        case ast.Call() as call if positive:
+            return _is_concrete_isinstance(call, name) or _is_typeguard_call(call, name, typeguards)
+        case ast.UnaryOp(op=ast.Not(), operand=operand):
+            return _guard_direction(operand, name, typeguards, positive=not positive)
+        case ast.Compare() as compare:
+            return _compare_guard(compare, name, typeguards, positive=positive)
+        case ast.BoolOp(op=operator, values=values):
+            return _boolop_guard(operator, values, name, typeguards, positive=positive)
+    return False
+
+
+def _stmts_always_exit(stmts: Sequence[ast.stmt]) -> bool:
+    return bool(stmts) and isinstance(stmts[-1], _EXIT_STATEMENTS)
+
+
+def _stmts_always_raise(stmts: Sequence[ast.stmt]) -> bool:
+    return bool(stmts) and isinstance(stmts[-1], ast.Raise)
+
+
+def _check_assert(
+    statement: ast.Assert, name: str, typeguards: frozenset[str],
+) -> tuple[bool, bool] | None:
+    if _guard_direction(statement.test, name, typeguards, positive=True):
+        return True, True
+    if _uses_name(statement.test, name) or (
+        statement.msg is not None and _uses_name(statement.msg, name)
+    ):
+        return False, False
+    return None
+
+
+@dataclass(frozen=True)
+class _ValidationFlow:
+    name: str
+    typeguards: frozenset[str]
+    validated: bool = False
+    allow_raise_exit: bool = False
+
+    def with_state(
+        self, *, validated: bool | None = None, allow_raise_exit: bool | None = None,
+    ) -> _ValidationFlow:
+        return _ValidationFlow(
+            self.name,
+            self.typeguards,
+            self.validated if validated is None else validated,
+            self.allow_raise_exit if allow_raise_exit is None else allow_raise_exit,
         )
-    if isinstance(statement, (ast.If, ast.Assert, ast.While)):
-        return _contains_node(statement.test, target) and _validation_covers(
-            statement.test, target, typeguards,
+
+    def check(
+        self, stmts: Sequence[ast.stmt], continuations: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        if self.validated:
+            return True, True
+        if not stmts:
+            return (
+                self.check(continuations[0], continuations[1:])
+                if continuations else (True, False)
+            )
+        statement, rest = stmts[0], stmts[1:]
+        if isinstance(statement, ast.Raise):
+            return True, self.allow_raise_exit
+        verdict = self._statement(statement, rest, continuations)
+        return self.check(rest, continuations) if verdict is None else verdict
+
+    def _statement(
+        self, statement: ast.stmt, rest: Sequence[ast.stmt],
+        continuations: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool] | None:
+        if isinstance(statement, ast.Assert):
+            return _check_assert(statement, self.name, self.typeguards)
+        if isinstance(statement, ast.If):
+            return self._if(statement, rest, continuations)
+        if isinstance(statement, ast.Match):
+            return self._match(statement, rest, continuations)
+        return (False, False) if _uses_name(statement, self.name) else None
+
+    def _branch(
+        self, branch: Sequence[ast.stmt], after: tuple[Sequence[ast.stmt], ...],
+        *, validated: bool | None = None, allow_raise_exit: bool | None = None,
+    ) -> tuple[bool, bool]:
+        next_after = () if _stmts_always_exit(branch) else after
+        return self.with_state(validated=validated, allow_raise_exit=allow_raise_exit).check(
+            branch, next_after,
         )
-    return _wrapper_covers(target, parents, typed)
+
+    def _if_unvalidated(
+        self, statement: ast.If, after: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        if _uses_name(statement.test, self.name):
+            return False, False
+        body_ok, body_seen = self._branch(statement.body, after, validated=False)
+        else_ok, else_seen = self._branch(statement.orelse, after, validated=False)
+        return body_ok and else_ok, body_seen or else_seen
+
+    def _if_positive(
+        self, statement: ast.If, rest: Sequence[ast.stmt],
+        continuations: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        after = (rest, *continuations)
+        body_ok, _ = self._branch(statement.body, after, validated=True, allow_raise_exit=True)
+        if statement.orelse:
+            else_ok, _ = self._branch(statement.orelse, after, validated=False, allow_raise_exit=True)
+            return body_ok and else_ok, True
+        raise_exit = True if _stmts_always_exit(statement.body) else self.allow_raise_exit
+        rest_ok, _ = self.with_state(validated=False, allow_raise_exit=raise_exit).check(
+            rest, continuations,
+        )
+        return body_ok and rest_ok, True
+
+    def _if(
+        self, statement: ast.If, rest: Sequence[ast.stmt],
+        continuations: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        if _guard_direction(statement.test, self.name, self.typeguards, positive=True):
+            return self._if_positive(statement, rest, continuations)
+        if not _guard_direction(statement.test, self.name, self.typeguards, positive=False):
+            return self._if_unvalidated(statement, (rest, *continuations))
+        after = (rest, *continuations)
+        body_ok, _ = self._branch(statement.body, after, validated=False, allow_raise_exit=True)
+        if _stmts_always_exit(statement.body):
+            return body_ok, True
+        else_ok, _ = self._branch(statement.orelse, after, validated=True, allow_raise_exit=True)
+        return body_ok and else_ok, True
+
+    def _match_cases(
+        self, cases: Sequence[ast.match_case], after: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        saw = False
+        for case in cases:
+            constrained = _match_constrained(case.pattern)
+            saw = saw or constrained
+            if not self._branch(case.body, after, validated=constrained, allow_raise_exit=True)[0]:
+                return False, False
+        return True, saw
+
+    def _match(
+        self, statement: ast.Match, rest: Sequence[ast.stmt],
+        continuations: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        after = (rest, *continuations)
+        if not _is_name(statement.subject, self.name):
+            return self._match_other(statement, after)
+        ok, saw = self._match_cases(statement.cases, after)
+        if not ok or any(_is_catchall_case(case) for case in statement.cases):
+            return ok, saw
+        rest_ok, _ = self.with_state(validated=False, allow_raise_exit=True).check(rest, continuations)
+        return rest_ok, saw
+
+    def _match_other(
+        self, statement: ast.Match, after: tuple[Sequence[ast.stmt], ...],
+    ) -> tuple[bool, bool]:
+        if _uses_name(statement.subject, self.name):
+            return False, False
+        results = [self._branch(case.body, after, validated=False) for case in statement.cases]
+        return all(ok for ok, _ in results), any(seen for _, seen in results)
+
+
+def _enclosing_function(
+    node: ast.AST, parents: dict[ast.AST, ast.AST],
+) -> _Function | None:
+    current: ast.AST = node
+    while (parent := parents.get(current)) is not None:
+        if isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            return parent
+        current = parent
+    return None
+
+
+def _statement_for(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> ast.stmt | None:
+    current: ast.AST = node
+    while (parent := parents.get(current)) is not None:
+        if isinstance(parent, ast.stmt):
+            return parent
+        current = parent
+    return None
+
+
+def _wrapper_rest(parent: ast.AST, current: ast.AST) -> list[Sequence[ast.stmt]]:
+    if not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef, *_BLOCK_WRAPPERS)):
+        return []
+    if not isinstance(current, ast.stmt) or current not in parent.body:
+        return []
+    return [parent.body[parent.body.index(current) + 1:]]
+
+
+def _try_handlers_safe(statement: ast.Try, name: str) -> bool:
+    return not any(
+        _uses_name(handler, name) and not _stmts_always_raise(handler.body)
+        for handler in statement.handlers
+    )
+
+
+def _step_continuations(
+    parent: ast.AST, current: ast.AST, name: str, scope: _Function,
+) -> tuple[bool, list[Sequence[ast.stmt]]]:
+    items = _wrapper_rest(parent, current)
+    if isinstance(parent, ast.Try):
+        if not _try_handlers_safe(parent, name):
+            return False, []
+        items.extend(filter(None, (parent.orelse, parent.finalbody)))
+        return True, items
+    if parent is scope:
+        return True, items
+    return isinstance(parent, _BLOCK_WRAPPERS), items
+
+
+def _binding_continuations(
+    statement: ast.stmt, name: str, scope: _Function, parents: dict[ast.AST, ast.AST],
+) -> tuple[Sequence[ast.stmt], tuple[Sequence[ast.stmt], ...]] | None:
+    current: ast.AST = statement
+    chain: list[Sequence[ast.stmt]] = []
+    while current is not scope:
+        parent = parents.get(current)
+        if parent is None:
+            return None
+        ok, items = _step_continuations(parent, current, name, scope)
+        if not ok:
+            return None
+        chain.extend(items)
+        current = parent
+    return (chain[0], tuple(chain[1:])) if chain else None
 
 
 def _call_binding(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> str | None:
@@ -526,10 +706,39 @@ def _call_binding(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> str | None
         case (
             ast.Assign(targets=[ast.Name(id=name)], value=value)
             | ast.AnnAssign(target=ast.Name(id=name), value=value)
-            | ast.NamedExpr(target=ast.Name(id=name), value=value)
         ) if value is call:
             return name
     return None
+
+
+def _is_scalar_wrap(call: ast.Call, parent: ast.AST | None) -> bool:
+    return (
+        isinstance(parent, ast.Call)
+        and isinstance(parent.func, ast.Name)
+        and parent.func.id in _SCALAR_CONVERSIONS
+        and len(parent.args) == 1
+        and not parent.keywords
+        and parent.args[0] is call
+    )
+
+
+def _match_cases_safe(cases: Sequence[ast.match_case]) -> bool:
+    constraints = [
+        (_match_constrained(case.pattern), _stmts_always_raise(case.body))
+        for case in cases
+    ]
+    return any(ok for ok, _ in constraints) and all(ok or exits for ok, exits in constraints)
+
+
+def _direct_call_validated(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> bool:
+    parent = parents.get(call)
+    if _is_scalar_wrap(call, parent):
+        return True
+    return (
+        isinstance(parent, ast.Match)
+        and parent.subject is call
+        and _match_cases_safe(parent.cases)
+    )
 
 
 class _UntypedCalls(AstWalker):
@@ -539,9 +748,8 @@ class _UntypedCalls(AstWalker):
         self.owners = {source.rpartition(".")[0] for source in sources}
         self.names: dict[str, str] = {}
         self.returns: dict[str, str] = {}
-        self.scope: ast.Module | _Function | ast.ClassDef = tree
         self.parents = _syntax_parents(ast.walk(tree))
-        self.recorded: list[tuple[ast.Call, str, ast.Module | _Function | ast.ClassDef]] = []
+        self.recorded: list[tuple[ast.Call, str]] = []
 
     def _qualified(self, node: ast.expr) -> str:
         match node:
@@ -560,15 +768,13 @@ class _UntypedCalls(AstWalker):
 
     def scan(
         self, body: list[ast.stmt], parameters: dict[str, str],
-        scope: ast.Module | _Function | ast.ClassDef,
     ) -> None:
-        previous = self.names, self.returns, self.scope
+        previous = self.names, self.returns
         self.names = self.names | parameters | ScopedImports(body).names
         self.returns = self.returns.copy()
-        self.scope = scope
         for statement in body:
             self.walk(statement)
-        self.names, self.returns, self.scope = previous
+        self.names, self.returns = previous
 
     def _visit_header(self, node: _Function | ast.ClassDef) -> None:
         for child in ast.iter_child_nodes(node):
@@ -587,11 +793,11 @@ class _UntypedCalls(AstWalker):
             for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg)
             if arg is not None
         }
-        self.scan(node.body, parameters, node)
+        self.scan(node.body, parameters)
 
     def _class_def(self, node: ast.ClassDef) -> None:
         self._visit_header(node)
-        self.scan(node.body, {}, node)
+        self.scan(node.body, {})
 
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
@@ -607,26 +813,32 @@ class _UntypedCalls(AstWalker):
     def _call(self, node: ast.Call) -> None:
         target = self._qualified(node.func)
         if target in self.sources:
-            self.recorded.append((node, target, self.scope))
+            self.recorded.append((node, target))
         self._walk_children(node)
 
     _handlers: ClassVar[NodeHandlers] = syntax_handlers(_function_def, _class_def, _assign, _call)
 
+    def _node_validated(self, node: ast.Call, typeguards: frozenset[str]) -> bool:
+        scope = _enclosing_function(node, self.parents)
+        if scope is None:
+            return False
+        name = _call_binding(node, self.parents)
+        if name is None:
+            return _direct_call_validated(node, self.parents)
+        statement = _statement_for(node, self.parents)
+        chain = None if statement is None else _binding_continuations(statement, name, scope, self.parents)
+        if chain is None:
+            return False
+        passed, seen = _ValidationFlow(name, typeguards).check(*chain)
+        return passed and seen
+
     def findings(
-        self, typed: frozenset[str], typeguards: frozenset[str],
+        self, typeguards: frozenset[str],
     ) -> tuple[list[untyped_interior.Finding], set[int]]:
         rows: list[untyped_interior.Finding] = []
         validated: set[int] = set()
-        for node, target, scope in self.recorded:
-            name = _call_binding(node, self.parents)
-            candidate: ast.AST = node
-            valid = name is None
-            if name is not None:
-                reference = _first_reference(name, _coordinate(node), scope)
-                valid = reference is not None
-                if reference is not None:
-                    candidate = reference
-            if valid and _target_validated(candidate, self.parents, typed, typeguards):
+        for node, target in self.recorded:
+            if self._node_validated(node, typeguards):
                 validated.add(id(node))
             else:
                 rows.append(untyped_interior.Finding(
@@ -638,10 +850,10 @@ class _UntypedCalls(AstWalker):
 
 def _untyped_file(source: Path, path: str, sources: frozenset[str]) -> list[untyped_interior.Finding]:
     tree = read_python(path, source).tree
-    typed, typeguards = _typed_definitions(tree)
+    typeguards = _typeguard_names(tree)
     calls = _UntypedCalls(path, sources, tree)
-    calls.scan(tree.body, {}, tree)
-    call_findings, validated = calls.findings(typed, typeguards)
+    calls.scan(tree.body, {})
+    call_findings, validated = calls.findings(typeguards)
     annotations: list[untyped_interior.Finding] = []
     for name, annotation, value in _annotations(tree):
         if not _annotation_names(annotation, _ANNOTATION_NAMES):

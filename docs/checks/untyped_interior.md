@@ -22,12 +22,12 @@ including `dict[str, object]`, `list[object]` and `Mapping[str, object]`, unless
 annotation declares the direct result of a parser call that the same function validates
 into typed data. `untyped-source` flags a call to a listed source whose result the same
 function does not validate before using or returning it. Validation is a type or shape
-guard, a constrained pattern match, a `TypeGuard` predicate, or a typed conversion or
-constructor call. The Python reader resolves direct dotted calls, import aliases and
-method receivers with visible constructors or type annotations. Each diagnostic names
-the file, line, expression and policy key. Emacs Lisp and shell have no reader: a policy
-that selects them is refused when it loads until the check's `classes` key leaves them
-out.
+guard, a constrained pattern match, a `TypeGuard` predicate, or a direct scalar
+conversion (`bool`, `bytes`, `float`, `int`, `str`). The Python reader resolves direct
+dotted calls, import aliases and method receivers with visible constructors or type
+annotations. Each diagnostic names the file, line, expression and policy key. Emacs Lisp
+and shell have no reader: a policy that selects them is refused when it loads until the
+check's `classes` key leaves them out.
 
 The check belongs to the `interface` layer and has a fixed threshold of zero.
 

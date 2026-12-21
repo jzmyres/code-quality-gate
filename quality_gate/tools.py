@@ -211,7 +211,8 @@ def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
         decoded = tomllib.loads(raw_lock.decode("utf-8"))
     except (ValueError, RecursionError) as error:
         raise UsageError(f"{lock}: expected valid TOML, got {error}") from error
-    assert isinstance(decoded, dict)
+    if not isinstance(decoded, dict):
+        raise UsageError(f"{lock}: expected a TOML table, got {type(decoded).__name__}")
     document = PolicyTable(decoded, lock)
 
     tools: dict[str, Tool] = {}

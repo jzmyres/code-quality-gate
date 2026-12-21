@@ -420,7 +420,7 @@ class _Evidence:
 
     def ordered_findings(self) -> list[FindingDocument]:
         rows = sorted(self.findings, key=lambda row: (row[ResultField.SUBJECT], row["file"]))
-        return [mapping(row, "fails-first finding") for row in rows]
+        return [dict(mapping(row, "fails-first finding")) for row in rows]
 
     def lines(self, prefix: str) -> list[str]:
         lines = []

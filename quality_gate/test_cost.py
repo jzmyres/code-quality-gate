@@ -144,7 +144,7 @@ def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
 def _finding(row: _Cost, changed_ceiling: float | None) -> Finding:
     changed = "in_run_cost_medians" in row
     return Finding(
-        row["subject"], row["cost_medians"], f"suite {row['suite']}", mapping(row, "test cost"),
+        row["subject"], row["cost_medians"], f"suite {row['suite']}", dict(mapping(row, "test cost")),
         threshold=changed_ceiling if changed else None,
         rule=f"{ADAPTER.name}/test-cost",
     )

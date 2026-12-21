@@ -284,7 +284,7 @@ def _test_finding(
     return FindingResult(
         subject=record.name, value=1, threshold=0,
         blocking=True, location=location, locations=locations,
-        measurement=mapping(measurement, "test finding measurement"),
+        measurement=dict(mapping(measurement, "test finding measurement")),
         rule=rule,
     )
 

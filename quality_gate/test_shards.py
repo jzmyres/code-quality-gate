@@ -1391,9 +1391,21 @@ class _ShardOptions:
 def _read_options(
     parser: argparse.ArgumentParser, argv: Sequence[str] | None,
 ) -> _ShardOptions:
-    """Read arguments whose values and defaults are validated by the parser."""
-    namespace = parser.parse_args(argv)
-    return _ShardOptions(**vars(namespace))
+    """Read arguments and validate the parsed namespace."""
+    match parser.parse_args(argv):
+        case argparse.Namespace(
+            start=str() as start, pattern=str() as pattern,
+            workers=int() | None as workers, only=str() | None as only,
+            worker=list() | None as worker, files=list() as files,
+            result_report=Path() | None as result_report,
+            python_prefix=list() | None as python_prefix,
+        ):
+            return _ShardOptions(
+                start=start, pattern=pattern, workers=workers, only=only,
+                worker=worker, files=files, result_report=result_report,
+                python_prefix=python_prefix,
+            )
+    raise ValueError("invalid shard options")
 
 
 def _options(argv: list[str] | None) -> _ShardOptions:
@@ -1501,9 +1513,11 @@ def _run_unittest(argv: list[str]) -> int:
         parser = argparse.ArgumentParser(prog="unittest shards")
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument("--only", metavar="ID")
-        group.add_argument("--files", nargs="+", default=(), metavar="PATH")
-        parsed = parser.parse_args(selection)
-        return _run_unittest_selection(Path(report), arguments, **vars(parsed))
+        group.add_argument("--files", nargs="+", default=[], metavar="PATH")
+        match parser.parse_args(selection):
+            case argparse.Namespace(only=str() | None as only, files=list() as files):
+                return _run_unittest_selection(Path(report), arguments, only=only, files=files)
+        raise ValueError("invalid unittest selection")
     program = unittest.TestProgram(
         module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
     )
