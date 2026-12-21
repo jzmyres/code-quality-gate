@@ -8,10 +8,10 @@ import json
 import os
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Final, TypeGuard, override
+from typing import ClassVar, Final, TypeGuard, override
 
 from . import policy, ratchet, static_findings
 from .guidance import AdapterGuidance
@@ -37,7 +37,6 @@ from .python_syntax import (
     PYTHON_NAMESPACE_FIELDS,
     SUBPROCESS_LAUNCHES,
     PythonImports,
-    handles,
     read_python,
 )
 from .run_state import RunState, read_result
@@ -331,7 +330,7 @@ class _PythonReader(AstWalker):
         finally:
             self.names = previous
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
+    @override
     def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         body = set(node.body)
         for child in ast.iter_child_nodes(node):
@@ -343,7 +342,7 @@ class _PythonReader(AstWalker):
         shadowed = {arg.arg: "" for arg in parameters if arg is not None}
         self._body(node.body, self.names | shadowed)
 
-    @handles(ast.ClassDef)
+    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         for expression in [*node.bases, *node.keywords, *node.decorator_list]:
             self.walk(expression)
@@ -374,12 +373,11 @@ class _PythonReader(AstWalker):
             self.record(node, None, "read")
         super().walk(node)
 
-    @handles(ast.ImportFrom)
     def _import_from(self, node: ast.ImportFrom) -> None:
         if not node.level and node.module == "os" and node.names[0].name == "*":
             self.record(node, None, "read", keyed=True)
 
-    @handles(ast.Assign, ast.AnnAssign)
+    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         if node.value is not None and self.environ(node.value):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -389,14 +387,12 @@ class _PythonReader(AstWalker):
                     self.consumed.update((target, node.value))
         self._walk_children(node)
 
-    @handles(ast.Subscript)
     def _subscript(self, node: ast.Subscript) -> None:
         if self.environ(node.value):
             self.consumed.add(node.value)
             self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write", keyed=True)
         self._walk_children(node)
 
-    @handles(ast.Compare)
     def _compare(self, node: ast.Compare) -> None:
         operands = [node.left, *node.comparators]
         for left, op, right in zip(operands[:-1], node.ops, node.comparators, strict=True):
@@ -474,7 +470,7 @@ class _PythonReader(AstWalker):
             key = _argument(node, 0, KEY_FIELD) if access else None
             self.record(node, key, access or "read", keyed=access is not None)
 
-    @handles(ast.Call)
+    @override
     def _call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
@@ -487,6 +483,12 @@ class _PythonReader(AstWalker):
             if environment is not None:
                 self.mapping(node, environment, inherited=True)
         self._walk_children(node)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.ImportFrom: _import_from,
+        ast.Subscript: _subscript,
+        ast.Compare: _compare,
+    }
 
 
 def _python_findings(root: Path, path: str) -> list[EnvironmentFinding]:

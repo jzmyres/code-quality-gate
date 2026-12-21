@@ -4,11 +4,9 @@ from __future__ import annotations
 import ast
 import io
 import tokenize
-import weakref
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from types import FunctionType
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, NamedTuple, override
 
 from .graph_evidence import SourceReadError
 
@@ -24,43 +22,43 @@ PYTHON_NAMESPACE_FIELDS = frozenset({
 })
 
 
-_NODE_HANDLERS: weakref.WeakKeyDictionary[
-    FunctionType, tuple[type[ast.AST], ...]
-] = weakref.WeakKeyDictionary()
-
-
-def handles[Handler: Callable[..., None]](
-    *node_types: type[ast.AST],
-) -> Callable[[Handler], Handler]:
-    """Register an AstWalker method for one or more AST node types."""
-    def register(method: Handler) -> Handler:
-        if isinstance(method, FunctionType):
-            _NODE_HANDLERS[method] = node_types
-        return method
-    return register
-
-
 class AstWalker:
-    """Walk syntax children, dispatching each node type to its registered method."""
+    """Walk syntax children, dispatching common nodes to hooks and others through _handlers."""
 
     _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {}
 
-    def __init_subclass__(cls) -> None:
-        super().__init_subclass__()
-        handlers = dict(cls._handlers)
-        for method in vars(cls).values():
-            if isinstance(method, FunctionType):
-                for node_type in _NODE_HANDLERS.get(method, ()):
-                    handlers[node_type] = method
-        cls._handlers = handlers
-
     def walk(self, node: ast.AST) -> None:
-        """Visit NODE through its type handler, or walk its children when it has none."""
+        """Visit NODE through its handler, or walk its children when it has none."""
         handler = self._handlers.get(type(node))
-        if handler is None:
-            self._walk_children(node)
-        else:
+        if handler is not None:
             handler(self, node)
+        else:
+            self._walk_node(node)
+
+    def _walk_node(self, node: ast.AST) -> None:
+        match node:
+            case ast.FunctionDef() | ast.AsyncFunctionDef():
+                self._function_def(node)
+            case ast.ClassDef():
+                self._class_def(node)
+            case ast.Assign() | ast.AnnAssign():
+                self._assign(node)
+            case ast.Call():
+                self._call(node)
+            case _:
+                self._walk_children(node)
+
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
+        self._walk_children(node)
+
+    def _class_def(self, node: ast.ClassDef) -> None:
+        self._walk_children(node)
+
+    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        self._walk_children(node)
+
+    def _call(self, node: ast.Call) -> None:
+        self._walk_children(node)
 
     def _walk_children(self, node: ast.AST) -> None:
         for child in ast.iter_child_nodes(node):
@@ -75,23 +73,31 @@ class PythonImports(AstWalker):
         for statement in body:
             self.walk(statement)
 
-    @handles(ast.Import)
     def _import(self, node: ast.Import) -> None:
         """Record direct module imports and their bound local names."""
         for alias in node.names:
             module = alias.name.split(".")[0]
             self.names[alias.asname or module] = alias.name if alias.asname else module
 
-    @handles(ast.ImportFrom)
     def _import_from(self, node: ast.ImportFrom) -> None:
         """Record imported members and their bound local names."""
         for alias in node.names:
             self.names[alias.asname or alias.name] = f"{'.' * node.level}{node.module}.{alias.name}"
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+    @override
+    def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         """Leave nested imports to their own scope."""
         return None
+
+    @override
+    def _class_def(self, node: ast.ClassDef) -> None:
+        """Leave nested imports to their own scope."""
+        return None
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.Import: _import,
+        ast.ImportFrom: _import_from,
+    }
 
 
 class _PythonSource(NamedTuple):

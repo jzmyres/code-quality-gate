@@ -13,7 +13,7 @@ from .gate_result import ResultField
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_syntax import AstWalker, PythonImports, handles, read_python
+from .python_syntax import AstWalker, PythonImports, read_python
 from .python_crap import TYPING_MODULES
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -63,7 +63,7 @@ class _TypeEscapes(AstWalker):
         finally:
             self.names = previous
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
+    @override
     def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for child in filter(lambda child: child not in node.body, ast.iter_child_nodes(node)):
             self.walk(child)
@@ -72,7 +72,7 @@ class _TypeEscapes(AstWalker):
         self.names[node.name] = ""
         self._visit_body(node.body, {parameter.arg: "" for parameter in parameters if parameter})
 
-    @handles(ast.ClassDef)
+    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         for child in itertools.chain(node.bases, node.keywords, node.decorator_list, node.type_params):
             self.walk(child)
@@ -92,7 +92,7 @@ class _TypeEscapes(AstWalker):
                 return f"{self.names.get(name, '')}.{attribute}"
         return ""
 
-    @handles(ast.Assign, ast.AnnAssign)
+    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
         if node.value is None:
@@ -103,7 +103,7 @@ class _TypeEscapes(AstWalker):
             if isinstance(target, ast.Name):
                 self.names[target.id] = qualified
 
-    @handles(ast.Call)
+    @override
     def _call(self, node: ast.Call) -> None:
         name = self._qualified(node.func)
         if name in _CAST_NAMES:

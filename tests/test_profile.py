@@ -631,6 +631,10 @@ reason = "Configuration"
                 r"ruff\.toml: lint\.ignore: N802",
             ),
             (
+                f'[lint]\nselect = {selection}\nignore = "N802"\n',
+                r"ruff\.toml: lint\.ignore: N802",
+            ),
+            (
                 f'[lint]\nselect = {selection}\nextend-ignore = ["E501"]\n',
                 r"ruff\.toml: lint\.extend-ignore: E501",
             ),

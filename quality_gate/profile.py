@@ -225,20 +225,16 @@ def _validate_ruff_selection(
 def _exemption_entries[Value](value: Value) -> tuple[str, ...]:
     if isinstance(value, dict):
         return tuple(entry for item in value.values() for entry in _exemption_entries(item))
-    if isinstance(value, str):
-        return (value,) if value.strip() else ()
-    return _ruff_strings(value)
-
-
-def _exempts_rule(code: str, rule: str) -> bool:
-    return rule.startswith(code) or (
-        code.startswith(rule) and not rule[-1].isdigit() and code[len(rule)].isdigit()
-    )
+    return _ruff_strings([value] if isinstance(value, str) else value)
 
 
 def _exempts_floor(entry: str) -> bool:
     code = entry.strip().upper()
-    return code == "ALL" or any(_exempts_rule(code, rule) for rule in lint.RUFF_FLOOR_RULES)
+    prefix = code.rstrip("0123456789")
+    return code == "ALL" or any(
+        rule.startswith(code) or (code.startswith(rule) and prefix == rule)
+        for rule in lint.RUFF_FLOOR_RULES
+    )
 
 
 def _exemption_error(

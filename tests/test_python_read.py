@@ -5,9 +5,11 @@ import ast
 import json
 import subprocess
 import unittest
+from typing import override
+
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_text
 
-from quality_gate.python_syntax import AstWalker, handles
+from quality_gate.python_syntax import AstWalker
 
 __all__ = ()
 
@@ -88,7 +90,7 @@ class _ParseCalls(AstWalker):
                         elif alias.name == "PyCF_ONLY_AST":
                             self.only_ast_names.add(alias.asname or alias.name)
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
+    @override
     def _function_def(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         enclosing, self.function = self.function, node.name
         self._walk_children(node)
@@ -113,7 +115,7 @@ class _ParseCalls(AstWalker):
                         return True
         return False
 
-    @handles(ast.Call)
+    @override
     def _call(self, node: ast.Call) -> None:
         match node.func:
             case ast.Name(id="compile") if self._uses_only_ast(node):

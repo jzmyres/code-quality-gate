@@ -34,7 +34,7 @@ from importlib.machinery import (
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypeGuard, override, runtime_checkable
+from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
@@ -103,7 +103,6 @@ from .python_syntax import (
     PythonImports as ScopedImports,
     assignment_names,
     declared_exports,
-    handles,
     read_python,
 )
 from .runner import ExecutionOutcome, RunLimits, RunResult, copy_environment, Workers, CheckDeadline, run
@@ -355,7 +354,7 @@ class _UntypedCalls(AstWalker):
     def _type_target(self, annotation: ast.expr | None) -> str:
         return "" if annotation is None else self._qualified(_annotation_expression(annotation))
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
+    @override
     def _function_def(self, node: _Function) -> None:
         self.returns[node.name] = self._type_target(node.returns)
         self._visit_header(node)
@@ -367,12 +366,12 @@ class _UntypedCalls(AstWalker):
         }
         self.scan(node.body, parameters)
 
-    @handles(ast.ClassDef)
+    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         self._visit_header(node)
         self.scan(node.body, {})
 
-    @handles(ast.Assign, ast.AnnAssign)
+    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
         match node:
@@ -384,7 +383,7 @@ class _UntypedCalls(AstWalker):
             if isinstance(target, ast.Name):
                 self.names[target.id] = spelling
 
-    @handles(ast.Call)
+    @override
     def _call(self, node: ast.Call) -> None:
         target = self._qualified(node.func)
         if target in self.sources:
@@ -2163,7 +2162,6 @@ class _GeneralityPython(AstWalker):
             self.walk(statement)
         self.scope = previous
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
     def _visit_function(self, node: _Function) -> None:
         self.scope.bindings[node.name].append(node)
         self.positions[node] = self.scope
@@ -2175,7 +2173,7 @@ class _GeneralityPython(AstWalker):
         arguments.extend(arg for arg in (args.vararg, args.kwarg) if arg)
         self._visit_scope(node, node.body, arguments)
 
-    @handles(ast.ClassDef)
+    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         self.scope.bindings[node.name].append(node)
         self.classes[node] = self.scope
@@ -2184,16 +2182,13 @@ class _GeneralityPython(AstWalker):
             self.walk(expression)
         self._visit_scope(node, node.body)
 
-    @handles(ast.Global)
     def _global(self, node: ast.Global) -> None:
         if self.scope.parent is not None:
             self.scope.globals.update(node.names)
 
-    @handles(ast.Nonlocal)
     def _nonlocal(self, node: ast.Nonlocal) -> None:
         self.scope.nonlocals.update(node.names)
 
-    @handles(ast.Lambda)
     def _lambda(self, node: ast.Lambda) -> None:
         self.walk(node.args)
         previous = self.scope
@@ -2204,7 +2199,6 @@ class _GeneralityPython(AstWalker):
         self.walk(node.body)
         self.scope = previous
 
-    @handles(ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
     def _visit_comprehension(
         self, node: ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp,
     ) -> None:
@@ -2222,14 +2216,12 @@ class _GeneralityPython(AstWalker):
             self.walk(value)
         self.scope = previous
 
-    @handles(ast.Name)
     def _name(self, node: ast.Name) -> None:
         if isinstance(node.ctx, ast.Load):
             self.value_references.append((self.scope, node))
         else:
             self.scope.bindings[node.id].append(None)
 
-    @handles(ast.Attribute)
     def _attribute_node(self, node: ast.Attribute) -> None:
         if isinstance(node.ctx, ast.Load):
             self.value_references.append((self.scope, node))
@@ -2246,17 +2238,16 @@ class _GeneralityPython(AstWalker):
         if value is not None:
             self.walk(value)
 
-    @handles(ast.Assign)
-    def _assign(self, node: ast.Assign) -> None:
-        self._visit_assignment(node.targets, node.value)
+    @override
+    def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
+        match node:
+            case ast.Assign(targets=targets, value=value):
+                self._visit_assignment(targets, value)
+            case ast.AnnAssign():
+                self.annotations.append((self.scope, node))
+                if node.value is not None or isinstance(self.scope.owner, _Function):
+                    self._visit_assignment([node.target], node.value)
 
-    @handles(ast.AnnAssign)
-    def _ann_assign(self, node: ast.AnnAssign) -> None:
-        self.annotations.append((self.scope, node))
-        if node.value is not None or isinstance(self.scope.owner, _Function):
-            self._visit_assignment([node.target], node.value)
-
-    @handles(ast.Import)
     def _import(self, node: ast.Import) -> None:
         directories = tuple(self.imports.directories(Path(self.scope.path)))
         for item in node.names:
@@ -2267,7 +2258,6 @@ class _GeneralityPython(AstWalker):
             if binding not in imports:
                 imports.append(binding)
 
-    @handles(ast.ImportFrom)
     def _import_from(self, node: ast.ImportFrom) -> None:
         base = _from_base(self.imports, Path(self.scope.path), node)
         if base is not None:
@@ -2278,12 +2268,11 @@ class _GeneralityPython(AstWalker):
                 if node.level and item.name == item.asname:
                     self.scope.reexports[item.name] = binding
 
-    @handles(ast.Subscript, ast.Compare)
     def _visit_use(self, node: ast.expr) -> None:
         self.expressions.append((self.scope, node))
         self._walk_children(node)
 
-    @handles(ast.Call)
+    @override
     def _call(self, node: ast.Call) -> None:
         self.expressions.append((self.scope, node))
         match node.func:
@@ -2295,6 +2284,24 @@ class _GeneralityPython(AstWalker):
                 self.walk(expression)
         for operand in (*node.args, *node.keywords):
             self.walk(operand)
+
+    _handlers: ClassVar[dict[type[ast.AST], Callable[..., None]]] = {
+        ast.FunctionDef: _visit_function,
+        ast.AsyncFunctionDef: _visit_function,
+        ast.Global: _global,
+        ast.Nonlocal: _nonlocal,
+        ast.Lambda: _lambda,
+        ast.ListComp: _visit_comprehension,
+        ast.SetComp: _visit_comprehension,
+        ast.DictComp: _visit_comprehension,
+        ast.GeneratorExp: _visit_comprehension,
+        ast.Name: _name,
+        ast.Attribute: _attribute_node,
+        ast.Import: _import,
+        ast.ImportFrom: _import_from,
+        ast.Subscript: _visit_use,
+        ast.Compare: _visit_use,
+    }
 
     @staticmethod
     def definition(scope: _GeneralityScope, node: ast.stmt | ast.expr, name: str) -> generality.Definition:
@@ -3462,7 +3469,7 @@ class _SurfaceReader(AstWalker):
             self.walk(statement)
         self.imports, self.paths = previous
 
-    @handles(ast.FunctionDef, ast.AsyncFunctionDef)
+    @override
     def _function_def(self, node: _Function) -> None:
         self._header(node)
         args = node.args
@@ -3470,7 +3477,7 @@ class _SurfaceReader(AstWalker):
         parameters.extend(filter(None, (args.vararg, args.kwarg)))
         self.scan(node.body, dict.fromkeys((arg.arg for arg in parameters), ""))
 
-    @handles(ast.ClassDef)
+    @override
     def _class_def(self, node: ast.ClassDef) -> None:
         self._header(node)
         self.scan(node.body, {})
@@ -3496,7 +3503,7 @@ class _SurfaceReader(AstWalker):
                 return _last_path_literal(args, self._path_literal)
         return None
 
-    @handles(ast.Assign, ast.AnnAssign)
+    @override
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
@@ -3504,7 +3511,7 @@ class _SurfaceReader(AstWalker):
             if isinstance(target, ast.Name):
                 self.paths[target.id] = self._path_literal(node.value)
 
-    @handles(ast.Call)
+    @override
     def _call(self, node: ast.Call) -> None:
         target = _surface_name(node.func, self.imports)
         if (launch := _launch(node, target)) is not None:
