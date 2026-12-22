@@ -64,7 +64,7 @@ class _ApiShapeTests(FixtureCase):
         self.add_file("caller.el", "(require 'sample)\n(mapcar #'sample--secret nil)\n")
         self.assertEqual(self._findings(1), {("caller.el", "sample--secret", "cross-file-private")})
 
-    def test_lisp_unused_public_exempts_commands_hooks_and_entries(self) -> None:
+    def test_lisp_unused_public_accepts_declared_interfaces_and_outside_references(self) -> None:
         self.add_file("sample.el", '''
 (defun sample-fetch () 4)
 (defun sample-used () 4)
@@ -93,6 +93,7 @@ class _ApiShapeTests(FixtureCase):
         self.assertEqual(self._findings(1), {
             ("sample.el", "sample-fetch", "unused-public"),
             ("sample.el", "sample-commented", "unused-public"),
+            ("sample.el", "sample-filter-functions", "unused-public"),
         })
 
     def test_lisp_unused_public_ignores_declarations(self) -> None:
@@ -263,15 +264,29 @@ if __name__ == "__main__":
 
 
 class _ElispApiRowTests(unittest.TestCase):
-    def test_api_row_accepts_documented_and_exempt_rows(self) -> None:
+    def read_row(self, row: list[object]) -> object:
+        try:
+            return elisp_lang._api_row("sample.el", row)
+        except ValueError as error:
+            self.fail(f"the report row is not read: {error}")
+
+    def test_api_row_accepts_definitions_and_references(self) -> None:
         self.assertEqual(
-            elisp_lang._api_row("sample.el", ["definition", 3, "sample-fetch", "Fetch it.", True]),
-            ("sample.el", "definition", 3, "sample-fetch", "Fetch it.", True),
+            self.read_row(["definition", 3, "sample-fetch", "Fetch it.", ["defun", "interactive"]]),
+            ("sample.el", "definition", 3, "sample-fetch", "Fetch it.", ("defun", "interactive")),
         )
         self.assertEqual(
-            elisp_lang._api_row("sample.el", ["reference", 4, "sample-fetch", None, None]),
-            ("sample.el", "reference", 4, "sample-fetch", None, False),
+            self.read_row(["reference", 4, "sample-fetch", None, []]),
+            ("sample.el", "reference", 4, "sample-fetch", None, ()),
         )
+
+    def test_api_row_reads_launch_words_and_refuses_nested_ones(self) -> None:
+        self.assertEqual(
+            self.read_row(["launch", 1, "", None, ["emacs", None]]),
+            ("sample.el", "launch", 1, "", None, ("emacs", None)),
+        )
+        with self.assertRaisesRegex(ValueError, "invalid Emacs interface report row"):
+            elisp_lang._api_row("sample.el", ["launch", 1, "", None, [["emacs"]]])
 
     def test_api_row_rejects_malformed_rows(self) -> None:
         for row in (
@@ -283,15 +298,13 @@ class _ElispApiRowTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid Emacs interface report row"):
                     elisp_lang._api_row("sample.el", row)
 
-    def test_api_indexes_group_owners_references_and_entries(self) -> None:
+    def test_api_indexes_group_owners_and_references(self) -> None:
         rows: list[elisp_lang._ApiRow] = [
-            ("sample.el", "definition", 1, "sample--secret", None, False),
-            ("sample.el", "definition", 2, "sample-fetch", None, False),
-            ("caller.el", "definition", 3, "other--thing", None, False),
-            ("caller.el", "reference", 4, "sample--secret", None, False),
-            ("caller.el", "entry", 5, "sample-fetch", None, False),
+            ("sample.el", "definition", 1, "sample--secret", None, ("defun",)),
+            ("sample.el", "definition", 2, "sample-fetch", None, ("defun",)),
+            ("caller.el", "definition", 3, "other--thing", None, ("defun",)),
+            ("caller.el", "reference", 4, "sample--secret", None, ()),
         ]
-        owners, referenced, entries = elisp_lang._elisp_api_indexes(rows)
-        self.assertEqual(owners, {"sample--secret": {"sample.el"}})
-        self.assertEqual(referenced, {"sample--secret": {"caller.el"}})
-        self.assertEqual(entries, frozenset({"sample-fetch"}))
+        self.assertEqual(elisp_lang._elisp_api_indexes(rows), (
+            {"sample--secret": {"sample.el"}}, {"sample--secret": {"caller.el"}},
+        ))

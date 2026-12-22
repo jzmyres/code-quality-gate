@@ -61,6 +61,7 @@ from . import (
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
+from .api_contract import ApiFinding, ApiSources, LispDeclarations
 from .elisp import list_command
 from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
@@ -68,6 +69,7 @@ from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
 from .json_input import JsonValue
 from .languages import EnvironmentFinding
+from .launches import Launch
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
@@ -222,6 +224,49 @@ def _elisp_suite_definitions(
             yield test_results.Definition(name, "", path, stub)
 
 
+_ELISP_DECLARATIONS = LispDeclarations(
+    definers=frozenset({
+        "defcustom", "defface", "defgroup", "define-minor-mode", "define-global-minor-mode",
+        "define-derived-mode", "defvar-keymap",
+    }),
+    marks=frozenset({";;;###autoload", "interactive"}),
+    variable_definers=frozenset({"defvar", "defconst"}),
+    hook_runners=MappingProxyType({
+        "run-hooks": None,
+        "run-mode-hooks": None,
+        "run-hook-with-args": 1,
+        "run-hook-with-args-until-success": 1,
+        "run-hook-with-args-until-failure": 1,
+        "run-hook-wrapped": 1,
+        "run-hook-query-error-with-timeout": 1,
+    }),
+)
+
+
+def _elisp_api_shape(sources: ApiSources) -> list[ApiFinding]:
+    paths = [path for path in sources.paths if path not in sources.tests]
+    return elisp_lang.measure_api(sources.root, paths).findings(sources.selected, sources.consumed)
+
+
+def _elisp_interfaces(root: Path, paths: list[str]) -> frozenset[tuple[str, str]]:
+    return elisp_lang.measure_api(root, paths).interfaces(_ELISP_DECLARATIONS)
+
+
+def _elisp_launches(root: Path, paths: list[str]) -> list[Launch]:
+    return elisp_lang.measure_api(root, paths).launches()
+
+
+def _elisp_forms(root: Path, forms: list[str]) -> list[frozenset[str]]:
+    with Scratch.directory(prefix="qg-elisp-forms-") as temporary:
+        paths = [str(Path(temporary) / f"{index}.el") for index in range(len(forms))]
+        for path, form in zip(paths, forms, strict=True):
+            Path(path).write_text(form, encoding="utf-8")
+        return elisp_lang.measure_api(root, paths).references()
+
+
+_PYTHON_DECLARATIONS = python_api.Declarations(export_list=python_syntax.EXPORT_LIST, main_module="__main__")
+
+
 LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
     SourceLanguage.LISP: languages.Language(
         elisp_lang.measure_comments,
@@ -267,7 +312,10 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         shape_facts=elisp_lang.measure_shape_facts,
         mutants=elisp_lang.measure_mutants,
         mutation_runner=elisp_tests.MUTATION_RUNNER,
-        api_shape=elisp_lang.measure_api_shape,
+        api_shape=_elisp_api_shape,
+        interfaces=_elisp_interfaces,
+        launches=_elisp_launches,
+        forms=_elisp_forms,
         surfaces=elisp_lang.measure_surfaces,
         suppressions=elisp_lang.measure_suppressions,
         dynamic_evaluations=elisp_lang.measure_dynamic_evaluations,
@@ -302,6 +350,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
         lint=shell_lint.measure,
         suppressions=partial(shell_lang.measure_suppressions, parse_shell=GRAPH_SHELL_PARSER),
+        launches=partial(shell_lang.measure_launches, parse_shell=GRAPH_SHELL_PARSER),
         surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
     ),
@@ -344,6 +393,8 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         mutation_runner=replace(python_lang.MUTATION_RUNNER, required_suite=_required_mutation_suite),
         types=python_types.measure,
         api_shape=python_api.measure,
+        interfaces=partial(python_api.measure_interfaces, declarations=_PYTHON_DECLARATIONS),
+        launches=python_lang.measure_launches,
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
@@ -352,7 +403,8 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         private_name=python_syntax.is_private_name,
     ),
     SourceLanguage.MAKE: languages.Language(
-        comments.measure_make, None, None, None, profile=False,
+        comments.measure_make, None, None, None,
+        launches=partial(shell_lang.measure_make_launches, parse_shell=GRAPH_SHELL_PARSER), profile=False,
     ),
     SourceLanguage.TOML: languages.Language(
         comments.measure_toml, None, None, None, profile=False,

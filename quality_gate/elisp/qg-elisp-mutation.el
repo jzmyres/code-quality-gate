@@ -120,7 +120,7 @@
      ((eq rule #'ignore) #'ignore)
      ((eq rule #'qg-elisp-list-binding-body) #'qg-elisp-mutation--bindings)
      ((eq rule #'qg-elisp-generality-cond-body) #'qg-elisp-mutation--branches)
-     ((alist-get head qg-elisp-list-definition-forms) #'ignore))))
+     ((qg-elisp-list-definition head) #'ignore))))
 
 (defun qg-elisp-mutation--operands (head entries returned)
   "Walk ENTRIES according to the evaluation and return semantics of HEAD."

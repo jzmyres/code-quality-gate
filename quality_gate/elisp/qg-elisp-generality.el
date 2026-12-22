@@ -179,7 +179,8 @@ whose read syntax strips symbol positions."
 
 (defun qg-elisp-generality-variable (head form)
   "Record the variable initialized by FORM at HEAD."
-  (qg-elisp-generality--binding head (cadr form) (nth 2 form)))
+  (when (qg-elisp-list-definition head form)
+    (qg-elisp-generality--binding head (cadr form) (nth 2 form))))
 
 (defun qg-elisp-generality--assign (head form)
   "Record assignments in FORM at HEAD."
@@ -262,7 +263,7 @@ whose read syntax strips symbol positions."
 (defun qg-elisp-generality--events (form head)
   "Return definition and use events in FORM headed by HEAD."
   (unless (memq head '(quote function \`))
-    (let ((reader (or (nth 1 (alist-get head qg-elisp-list-definition-forms))
+    (let ((reader (or (nth 1 (qg-elisp-list-definition head))
                       (alist-get head qg-elisp-generality--readers))))
       (puthash (symbol-with-pos-pos head) t qg-elisp-generality--call-heads)
       (when (memq reader '(qg-elisp-generality-function qg-elisp-generality-generic
@@ -303,7 +304,7 @@ whose read syntax strips symbol positions."
 
 (defun qg-elisp-generality--children (form head)
   "Return evaluated children of FORM headed by HEAD."
-  (let ((reader (or (nth 2 (alist-get head qg-elisp-list-definition-forms))
+  (let ((reader (or (nth 2 (qg-elisp-list-definition head))
                     (alist-get head qg-elisp-generality--body-readers))))
     (cond
      (reader (copy-sequence (funcall reader form)))

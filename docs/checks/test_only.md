@@ -7,6 +7,8 @@ Each finding carries its catalog rule id in the `rule` field.
 The `test_only` adapter belongs to the elimination layer. It reports definitions reached from
 policy-selected tests whose production calls and value references come only from other reported
 definitions. This includes chains and cycles reached from tests. Protocol methods are exempt.
+A definition that a launch names or a declared interface covers has a production consumer:
+[API shape](api_shape.md#consumers) states the one rule both checks use.
 Each finding gives the declaration line and a test file that reaches it.
 
 The check uses the same source indexes and policy-selected test files as shape's UNCALLED rule

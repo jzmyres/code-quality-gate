@@ -676,6 +676,37 @@ reason = "Unmeasured configuration"
             self.fail(f"the makefile reader cannot drop comments: {error}")
         self.assertEqual(code, "NAME = a.py \n\nrun: d.py\n\tpython3 e.py \n")
 
+    def test_make_recipes_read_as_the_shell_receives_them(self) -> None:
+        text = (
+            "TOOL ?= emacs\n"
+            "TOOL ?= other\n"
+            "FLAGS := -Q # quiet\n"
+            "FLAGS += --batch\n"
+            "EXTRA += -L \\\n  lisp\n"
+            "RUN = $(TOOL) ${FLAGS}\n"
+            "LOOP = $(LOOP)\n"
+            "define BLOCK\n"
+            "TOOL = ignored\n"
+            "endef\n"
+            "run: ; @$(RUN) $(EXTRA)\n"
+            "\t-+echo $(LOOP) $$HOME $(shell cat $(TOOL))\n"
+            "\t# kept for the shell\n"
+            ".RECIPEPREFIX := >\n"
+            "other:\n"
+            ">$(UNSET) # trailing\n"
+        )
+        try:
+            recipes = list(comments.make_recipes(text))
+        except NotImplementedError as error:
+            self.fail(f"the makefile reader cannot read recipes: {error}")
+        computed = "\ue000"
+        self.assertEqual(recipes, [
+            (12, "emacs -Q --batch -L lisp"),
+            (13, f"echo {computed} $HOME {computed}"),
+            (14, "# kept for the shell"),
+            (17, f"{computed} # trailing"),
+        ])
+
     def test_make_reader_tracks_a_comment_on_a_continued_recipe(self) -> None:
         path = "rules.mk"
         self.add_file(path, "all:\n\t@echo \\\n\t argument # real\n")

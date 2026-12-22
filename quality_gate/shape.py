@@ -46,6 +46,7 @@ from .languages import (
 from .policy import (
     Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
 )
+from .consumers import measure_consumers
 from .programs import program_files
 from .ratchet import Finding, Location
 from .runner import CheckDeadline, Scratch
@@ -969,8 +970,16 @@ def _production_callers(
 
 def test_only_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str]]:
     """Name each selected production definition that only tests reach, with one of those tests."""
+    consumed_by, _ = measure_consumers(context)
     for subjects, indexes in _current_shape_indexes(context):
-        yield from _test_only(subjects, indexes)
+        production = dict(_production_indexes(indexes))
+        consumed = consumed_by(production)
+        references = tuple(
+            CallSite.from_string(function.final_name, path, 0, function.identity)
+            for path, index in production.items() for function in index.functions
+            if (function.path, function.name) in consumed
+        )
+        yield from _test_only(subjects, _ShapeIndexes(indexes, indexes.references + references))
 
 
 def _test_only(

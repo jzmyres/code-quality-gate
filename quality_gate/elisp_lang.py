@@ -5,6 +5,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
 
@@ -12,7 +13,7 @@ from . import compat_shims, elisp_batch, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
-from .api_contract import ApiFinding, ApiSources
+from .api_contract import ApiFinding, LispDeclarations
 from .api_shape import placeholder_docstring
 from .comments import (
     CommentPositions,
@@ -41,6 +42,7 @@ from .graph_evidence import (
 )
 from .json_input import JsonObject, JsonValue, array, load_json, optional_field
 from .json_input import field as json_field
+from .launches import COMPUTED, Launch, command_launches
 from .languages import (
     CallSite,
     FileIndex,
@@ -1189,41 +1191,64 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
     return indexes
 
 
-type _ApiRow = tuple[str, str, int, str, str | None, bool]
+class _ApiKind(StrEnum):
+    DEFINITION = "definition"
+    REFERENCE = "reference"
+    QUOTED = "quoted"
+    LAUNCH = "launch"
+
+
+type _ApiDetail = str | int | None
+type _ApiRow = tuple[str, str, int, str, str | None, tuple[_ApiDetail, ...]]
 
 
 def _api_row[Value](path: str, row: Value) -> _ApiRow:
-    match array(row, f"{path}: invalid Emacs interface report row"):
-        case [str() as kind, int() as line, str() as name, doc, exempt] if (
-            doc is None or isinstance(doc, str)
-        ) and (exempt is True or exempt is None):
-            return path, kind, line, name, doc, exempt is True
-    raise ValueError(f"{path}: invalid Emacs interface report row")
+    invalid = f"{path}: invalid Emacs interface report row"
+    match array(row, invalid):
+        case [str() as kind, int() as line, str() as name, str() | None as doc, list() as detail]:
+            words = tuple(item for item in detail if isinstance(item, str | int | None))
+            if len(words) == len(detail):
+                return path, kind, line, name, doc, words
+    raise ValueError(invalid)
 
 
-def _elisp_api_indexes(
-    rows: list[_ApiRow],
-) -> tuple[dict[str, set[str]], dict[str, set[str]], frozenset[str]]:
+def _runs_hook(kind: str, detail: tuple[_ApiDetail, ...], runners: Mapping[str, int | None]) -> bool:
+    match detail:
+        case (str() as runner, int() as index) if kind == _ApiKind.QUOTED and runner in runners:
+            count = runners[runner]
+            return count is None or index < count
+    return False
+
+
+def _declares(
+    detail: tuple[_ApiDetail, ...], name: str, declarations: LispDeclarations, hooks: Set[str],
+) -> bool:
+    head, *marks = detail
+    return (
+        head in declarations.definers
+        or bool(declarations.marks.intersection(marks))
+        or (head in declarations.variable_definers and name in hooks)
+    )
+
+
+def _elisp_api_indexes(rows: list[_ApiRow]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     owners: dict[str, set[str]] = defaultdict(set)
     referenced: dict[str, set[str]] = defaultdict(set)
-    entries: set[str] = set()
     for path, kind, _, name, _, _ in rows:
-        if kind == "reference":
+        if kind == _ApiKind.REFERENCE:
             referenced[name].add(path)
-        elif kind == "entry":
-            entries.add(name)
-        elif name.startswith(PurePosixPath(path).stem + "--"):
+        elif kind == _ApiKind.DEFINITION and name.startswith(PurePosixPath(path).stem + "--"):
             owners[name].add(path)
-    return owners, referenced, frozenset(entries)
+    return owners, referenced
 
 
 def _elisp_interface_finding(row: _ApiRow, owners: dict[str, set[str]]) -> ApiFinding | None:
     path, kind, line, name, doc, _ = row
-    if kind == "definition" and placeholder_docstring(name, doc):
+    if kind == _ApiKind.DEFINITION and placeholder_docstring(name, doc):
         return ApiFinding(
             path, line, name, "placeholder-docstring", "docstring only repeats the definition name",
         )
-    if kind == "reference" and (providers := owners.get(name)) and path not in providers:
+    if kind == _ApiKind.REFERENCE and (providers := owners.get(name)) and path not in providers:
         return ApiFinding(
             path, line, name, "cross-file-private", f"private to {', '.join(sorted(providers))}",
         )
@@ -1236,16 +1261,10 @@ def is_private_name(name: str) -> bool:
 
 
 def _elisp_unused_public(
-    row: _ApiRow, referenced: Mapping[str, Set[str]], entries: frozenset[str],
-    entry_files: frozenset[str],
+    row: _ApiRow, referenced: Mapping[str, Set[str]], consumed: Set[tuple[str, str]],
 ) -> ApiFinding | None:
-    path, kind, line, name, _, exempt = row
-    if (
-        (kind, exempt) != ("definition", False)
-        or path in entry_files
-        or name in entries
-        or is_private_name(name)
-    ):
+    path, kind, line, name, _, _ = row
+    if kind != _ApiKind.DEFINITION or is_private_name(name) or (path, name) in consumed:
         return None
     if not (referenced.get(name, frozenset()) - {path}):
         return ApiFinding(
@@ -1255,34 +1274,70 @@ def _elisp_unused_public(
     return None
 
 
-def _api_findings(
-    rows: list[_ApiRow], selected: frozenset[str], entry_files: frozenset[str],
-) -> list[ApiFinding]:
-    owners, referenced, entries = _elisp_api_indexes(rows)
-    findings: list[ApiFinding] = []
-    for row in rows:
-        if row[0] not in selected:
-            continue
-        for finding in (
-            _elisp_interface_finding(row, owners),
-            _elisp_unused_public(row, referenced, entries, entry_files),
-        ):
-            if finding is not None:
-                findings.append(finding)
-    return findings
-
-
 _API_READER_SECONDS = 900
 
 
-def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
+@dataclass(frozen=True)
+class _ApiReading:
+    paths: list[str]
+    reports: _FormReports
+
+    def _rows(self) -> list[_ApiRow]:
+        return [_api_row(path, row) for path in self.paths for row in _form_rows(self.reports, path)]
+
+    def findings(self, selected: frozenset[str], consumed: Set[tuple[str, str]]) -> list[ApiFinding]:
+        """Judge the definitions and references of the selected files."""
+        rows = self._rows()
+        owners, referenced = _elisp_api_indexes(rows)
+        findings: list[ApiFinding] = []
+        for row in rows:
+            if row[0] not in selected:
+                continue
+            for finding in (
+                _elisp_interface_finding(row, owners),
+                _elisp_unused_public(row, referenced, consumed),
+            ):
+                if finding is not None:
+                    findings.append(finding)
+        return findings
+
+    def interfaces(self, declarations: LispDeclarations) -> frozenset[tuple[str, str]]:
+        """Name the definitions of each file that declare an outside interface."""
+        rows = self._rows()
+        hooks = {
+            name for _, kind, _, name, _, detail in rows
+            if _runs_hook(kind, detail, declarations.hook_runners)
+        }
+        return frozenset(
+            (path, name) for path, kind, _, name, _, detail in rows
+            if kind == _ApiKind.DEFINITION and _declares(detail, name, declarations, hooks)
+        )
+
+    def launches(self) -> list[Launch]:
+        """Read the entries of each process call, with None where its form does not spell one."""
+        launches: list[Launch] = []
+        for path, kind, line, _, _, detail in self._rows():
+            if kind == _ApiKind.LAUNCH:
+                words = [word if isinstance(word, str) else None for word in detail]
+                launches.extend(command_launches(path, line, words))
+        return launches
+
+    def references(self) -> list[frozenset[str]]:
+        """Name what each file refers to; a file the reader refuses refers to COMPUTED."""
+        return [
+            frozenset({COMPUTED}) if self.reports[path][1] is not None else frozenset(
+                name for _, kind, _, name, _, _ in (
+                    _api_row(path, row) for row in _form_rows(self.reports, path)
+                ) if kind == _ApiKind.REFERENCE
+            )
+            for path in self.paths
+        ]
+
+
+def measure_api(root: Path, paths: list[str]) -> _ApiReading:
     """Read positioned Lisp definitions and references in an isolated batch Emacs."""
-    paths = [path for path in sources.paths if path not in sources.tests]
-    command = list_command(elisp_batch.API_READER)
-    report = _run_reader(sources.root, paths, command, _API_READER_SECONDS)
-    reports = _form_reports(report, paths)
-    rows = [_api_row(path, row) for path in paths for row in _form_rows(reports, path)]
-    return _api_findings(rows, sources.selected, sources.entry_files)
+    report = _run_reader(root, paths, list_command(elisp_batch.API_READER), _API_READER_SECONDS)
+    return _ApiReading(paths, _form_reports(report, paths))
 
 
 def _elisp_mutant(source: bytes, line_starts: list[int], row: JsonValue) -> Mutation:

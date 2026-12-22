@@ -7,6 +7,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from importlib.util import resolve_name
 from pathlib import Path
+from typing import TypeGuard
 
 from .api_contract import ApiFinding, ApiSources
 from .api_shape import placeholder_docstring
@@ -62,16 +63,24 @@ def _imports(tree: ast.Module, package: str) -> Iterator[_Binding]:
             yield from _from_bindings(node, package)
 
 
-def _main_guard(node: ast.stmt) -> bool:
+@dataclass(frozen=True, kw_only=True)
+class Declarations:
+    """Name the module syntax that declares an interface for callers outside the repository."""
+
+    export_list: str
+    main_module: str
+
+
+def _main_guard(node: ast.stmt, main_module: str) -> TypeGuard[ast.If]:
     if not isinstance(node, ast.If):
         return False
     match node.test:
         case ast.Compare(left=ast.Name(id="__name__"), ops=[ast.Eq()],
-                         comparators=[ast.Constant(value="__main__")]):
-            return True
-        case ast.Compare(left=ast.Constant(value="__main__"), ops=[ast.Eq()],
+                         comparators=[ast.Constant(value=value)]):
+            return value == main_module
+        case ast.Compare(left=ast.Constant(value=value), ops=[ast.Eq()],
                          comparators=[ast.Name(id="__name__")]):
-            return True
+            return value == main_module
         case _:
             return False
 
@@ -238,31 +247,25 @@ def _loaded_names(node: ast.AST) -> Iterator[str]:
             yield child.id
 
 
-def _entry_names(tree: ast.Module) -> set[str]:
-    return {
-        name for node in tree.body if _main_guard(node) for name in _loaded_names(node)
-    }
+def _declared_names(tree: ast.Module, declarations: Declarations) -> set[str]:
+    guarded = (node for node in tree.body if _main_guard(node, declarations.main_module))
+    return declared_exports(tree, declarations.export_list).union(
+        name for node in guarded for statement in node.body for name in _loaded_names(statement)
+    )
 
 
 def _public_definitions(tree: ast.Module) -> Iterator[_Definition]:
     return (node for node in tree.body if isinstance(node, _DEFINITIONS) and not node.name.startswith("_"))
 
 
-def _unused_public(
-    module: _Module, used: set[_Target], entry_files: frozenset[str],
-) -> Iterator[ApiFinding]:
-    if module.path in entry_files:
-        return
-    entry_names = _entry_names(module.tree)
-    exported = declared_exports(module.tree)
-    for node in _public_definitions(module.tree):
-        if (
-            (module.path, (node.name,)) not in used
-            and node.name not in entry_names
-            and node.name not in exported
-        ):
-            yield ApiFinding(module.path, node.lineno, node.name, "unused-public",
-                             "no other production module imports it; use a private name")
+def measure_interfaces(
+    root: Path, paths: list[str], *, declarations: Declarations,
+) -> frozenset[tuple[str, str]]:
+    """Name the definitions of each module that declare an outside interface."""
+    return frozenset(
+        (path, name) for path in paths
+        for name in _declared_names(read_python(path, root / path).tree, declarations)
+    )
 
 
 def _production_modules(sources: ApiSources) -> tuple[dict[str, str], list[_Module]]:
@@ -285,10 +288,16 @@ def measure(sources: ApiSources) -> list[ApiFinding]:
     """Find private imports, unused exports, placeholder text and exception ancestry from the AST."""
     providers, modules = _production_modules(sources)
     root = _target(providers, tuple(sources.error_root.split(".")))
-    rows, consumed = _interface_references(modules, providers, sources.selected, root)
+    rows, used = _interface_references(modules, providers, sources.selected, root)
     for module in modules:
         if module.path in sources.selected:
-            rows.extend(_unused_public(module, consumed, sources.entry_files))
+            rows.extend(
+                ApiFinding(module.path, node.lineno, node.name, "unused-public",
+                           "no other production module imports it; use a private name")
+                for node in _public_definitions(module.tree)
+                if (module.path, (node.name,)) not in used
+                and (module.path, node.name) not in sources.consumed
+            )
             rows.extend(_docstring_findings(module))
     rows.extend(_foreign_errors(modules, providers, sources, root))
     return rows

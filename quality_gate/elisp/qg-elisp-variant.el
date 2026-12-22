@@ -238,7 +238,7 @@
   (let* ((head (car-safe (car source)))
          (parts (qg-elisp-list-positioned-parts source))
          (arguments (cdr parts))
-         (definition (alist-get head qg-elisp-list-definition-forms)))
+         (definition (qg-elisp-list-definition head)))
     (cond
      ((consp head)
       (append (qg-elisp-variant--uses (car parts))

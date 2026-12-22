@@ -57,7 +57,7 @@ NAMES_READER = _NAMES_FILE_READER + r"""
                        ((memq (car-safe operand) '(quote function setf)) (cadr operand))
                        ((memq head '(defsetf gv-define-setter gv-define-simple-setter)) operand)
                        ((not (eq kind 'quoted)) operand))))
-      (cons (unless (and (eq head 'defvar) (null (cdr operands)))
+      (cons (unless (and (eq head 'defvar) (not (qg-elisp-list-definition head (cons head operands))))
               (qg-names-row name t))
             (if (eq kind 'function)
                 (let ((tail (seq-drop-while #'keywordp (cdr operands))))
@@ -136,7 +136,7 @@ DEFINITIONS_READER = _NAMES_FILE_READER + r"""
     (when (and (consp form) (proper-list-p form))
       (pcase (car form)
         ((and (or 'defun 'cl-defun 'defmacro 'defvar 'defconst 'defcustom) head)
-         (when (and (cdr form) (symbolp (cadr form)))
+         (when (and (cdr form) (symbolp (cadr form)) (qg-elisp-list-definition head form))
            (let ((name (bare-symbol (cadr form))))
              (list (vector (symbol-name name)
                            (when (memq head '(defun cl-defun defmacro))
@@ -148,22 +148,27 @@ DEFINITIONS_READER = _NAMES_FILE_READER + r"""
 """
 
 
+_PROCESS_LAUNCHERS = r"""
+  (defconst qg-process-launchers
+    '((async-shell-command) (call-process 0 4) (call-process-region 2 6) (call-process-shell-command)
+      (make-process) (process-file 0 4) (process-file-shell-command) (process-lines 0 1)
+      (shell-command) (shell-command-on-region) (shell-command-to-string) (start-file-process 2 3)
+      (start-file-process-shell-command) (start-process 2 3) (start-process-shell-command))
+    "Functions that start a process, with the operand positions of its program and arguments.
+A function without positions takes its command as shell text or as properties.")
+"""
+
+
 MODULE_GRAPH_READER = r"""
 (progn
   (require 'qg-elisp-list)
+""" + _PROCESS_LAUNCHERS + r"""
 
   (defvar qg-graph-bound-variables nil
     "Variables bound in the evaluation position currently being visited.")
 
   (defvar qg-graph-local-functions nil
     "Functions and macros that the forms around the visited one bind locally.")
-
-  (defconst qg-graph-launchers
-    '(async-shell-command call-process call-process-region call-process-shell-command make-process
-      process-file process-file-shell-command process-lines shell-command shell-command-on-region
-      shell-command-to-string start-file-process start-file-process-shell-command start-process
-      start-process-shell-command)
-    "Functions that start a process.")
 
   (defvar qg-graph-file-load-bases nil
     "File-relative variables visible through the current file's declarations and requires.")
@@ -323,8 +328,8 @@ MODULE_GRAPH_READER = r"""
       (dolist (form forms)
         (when (proper-list-p form)
           (pcase (car form)
-            ((or 'defconst 'defvar 'defcustom)
-             (when (symbolp (cadr form))
+            ((and (or 'defconst 'defvar 'defcustom) head)
+             (when (and (symbolp (cadr form)) (qg-elisp-list-definition head form))
                (let ((name (bare-symbol (cadr form))))
                  (puthash name
                           (if (eq (gethash name bases 'absent) 'absent)
@@ -503,7 +508,7 @@ MODULE_GRAPH_READER = r"""
              (when (proper-list-p form)
                (let ((name (qg-graph-call-name form)))
                  (when (and (symbolp name) (not (memq (bare-symbol name) qg-graph-local-functions)))
-                   (when (memq (bare-symbol name) qg-graph-launchers)
+                   (when (assq (bare-symbol name) qg-process-launchers)
                      (push (qg-graph-launch-row form name) rows))
                    (push (qg-graph-function-site "call" name (car form)) rows))))
              (body (cdr form) 'calls))
@@ -994,73 +999,92 @@ SHAPE_READER = r"""
 API_READER = r"""
 (progn
   (require 'qg-elisp-list)
+""" + _PROCESS_LAUNCHERS + r"""
 
   (defvar qg-api-rows nil)
-  (defun qg-api-entry-name (form)
-    (cond ((symbol-with-pos-p form) (symbol-name form))
-          ((and (consp form) (memq (car form) '(quote function)))
-           (qg-api-entry-name (cadr form)))))
 
-  (defun qg-api-entry (form)
-    (let* ((head (car form))
-           (positions (pcase head
-                        ('add-hook '(2))
-                        ('advice-add '(3))
-                        ('autoload '(1))
-                        ('define-key '(1 3))
-                        ((or 'global-set-key 'local-set-key) '(2))))
-           (line (and (symbol-with-pos-p head)
-                      (line-number-at-pos (symbol-with-pos-pos head)))))
-      (dolist (position positions)
-        (let ((name (and (<= position (length form))
-                         (qg-api-entry-name (nth position form)))))
-          (when (and line name)
-            (push (vector "entry" line name nil nil) qg-api-rows))))))
+  (defconst qg-api-function-heads
+    '(defun defmacro defsubst cl-defun cl-defmacro cl-defgeneric cl-defmethod))
 
-  (defun qg-api-autoloaded (head)
-    (and (symbol-with-pos-p head)
-         (save-excursion
-           (goto-char (symbol-with-pos-pos head))
-           (and (zerop (forward-line -1))
-                (looking-at-p ";;;###autoload[ \t]*$")))))
+  (defun qg-api-row (kind position name doc detail)
+    (push (vector kind (line-number-at-pos (symbol-with-pos-pos position)) name doc detail)
+          qg-api-rows))
 
-  (defun qg-api-command-p (body)
+  (defun qg-api-cookie (head)
+    (save-excursion
+      (goto-char (symbol-with-pos-pos head))
+      (and (zerop (forward-line -1))
+           (looking-at "\\(;;;###[a-z-]+\\)[ \t]*$")
+           (match-string-no-properties 1))))
+
+  (defun qg-api-clause (body)
     (when (stringp (car body)) (setq body (cdr body)))
     (while (eq (car-safe (car body)) 'declare) (setq body (cdr body)))
-    (eq (car-safe (car body)) 'interactive))
-
-  (defun qg-api-exempt (head name form)
-    (or (memq head '(define-minor-mode define-global-minor-mode define-derived-mode
-                      defvar-keymap defcustom defface))
-        (and (eq head 'defvar) (null (cddr form)))
-        (qg-api-autoloaded head)
-        (and (memq head '(defun defmacro defsubst cl-defun cl-defmacro
-                           cl-defgeneric cl-defmethod))
-             (qg-api-command-p (nthcdr 3 form)))
-        (and (memq head '(defvar defconst))
-             (string-match-p "-\\(hook\\|functions\\|map\\)\\'" name))))
+    (let ((head (car-safe (car body))))
+      (and head (symbolp head) (symbol-name head))))
 
   (defun qg-api-definition (form)
     (let* ((head (car form))
            (name (cadr form))
+           (function (memq head qg-api-function-heads))
            (position
-            (cond ((memq head '(defun defmacro defsubst cl-defun cl-defmacro
-                                 cl-defgeneric cl-defmethod defvar defconst defcustom defgroup)) 3)
+            (cond ((or function (memq head '(defconst defcustom defgroup))) 3)
+                  ((eq head 'defvar) (and (qg-elisp-list-definition head form) 3))
                   ((memq head '(defface define-minor-mode define-global-minor-mode
                                  define-derived-mode defvar-keymap)) 2)))
            (doc (and position (nth position form))))
       (when (and position (symbol-with-pos-p name))
-        (push (vector "definition" (line-number-at-pos (symbol-with-pos-pos name))
-                      (symbol-name name) (and (stringp doc) doc)
-                      (and (qg-api-exempt head (symbol-name name) form) t))
-              qg-api-rows))))
+        (qg-api-row "definition" name (symbol-name name) (and (stringp doc) doc)
+                    (vconcat
+                     (delq nil (list (symbol-name head) (qg-api-cookie head)
+                                     (and function (qg-api-clause (nthcdr 3 form))))))))))
+
+  (defun qg-api-quoted (form)
+    (let ((head (car form))
+          (index 0))
+      (dolist (operand (cdr form))
+        (when (and (eq (car-safe operand) 'quote) (symbol-with-pos-p (cadr operand)))
+          (qg-api-row "quoted" head (symbol-name (cadr operand)) nil
+                      (vector (symbol-name head) index)))
+        (setq index (1+ index)))))
+
+  (defun qg-api-words (words)
+    (vconcat (mapcar (lambda (word) (and (stringp word) word)) words)))
+
+  (defun qg-api-list (form)
+    (pcase (car-safe form)
+      ('list (cdr form))
+      ((and 'quote (guard (proper-list-p (cadr form)))) (cadr form))
+      (_ (list nil))))
+
+  (defun qg-api-command (head operands)
+    (let ((positions (cdr (assq head qg-process-launchers))))
+      (cond (positions (cons (nth (car positions) operands) (nthcdr (cadr positions) operands)))
+            ((eq head 'make-process) (qg-api-list (plist-get operands :command)))
+            (t (list nil)))))
+
+  (defun qg-api-launch (form)
+    (let* ((head (car form))
+           (operands (cdr form))
+           (given (and (memq head '(funcall apply))
+                       (memq (car-safe (car operands)) '(quote function))
+                       (cadr (car operands))))
+           (launcher (or given head)))
+      (when (assq launcher qg-process-launchers)
+        (qg-api-row "launch" head "" nil
+                    (qg-api-words
+                     (cond ((eq head 'apply) (list nil))
+                           (given (qg-api-command given (cdr operands)))
+                           (t (qg-api-command head operands))))))))
 
   (defun qg-api-walk (form &optional quoted)
     (cond
      ((consp form)
       (when (and (proper-list-p form) (not quoted))
         (qg-api-definition form)
-        (qg-api-entry form))
+        (when (symbol-with-pos-p (car form))
+          (qg-api-quoted form)
+          (qg-api-launch form)))
       (let ((nested (or quoted (memq (car form) '(quote function)))))
         (qg-api-walk (car form) nested)
         (qg-api-walk (cdr form) nested)))
@@ -1068,9 +1092,7 @@ API_READER = r"""
      ((and (symbol-with-pos-p form)
            (not (string-match-p "\\`[:&]" (symbol-name form)))
            (not (memq form '(nil t))))
-      (push (vector "reference" (line-number-at-pos (symbol-with-pos-pos form))
-                    (symbol-name form) nil nil)
-            qg-api-rows))))
+      (qg-api-row "reference" form (symbol-name form) nil []))))
 
   (qg-elisp-list-report
    (lambda (forms)

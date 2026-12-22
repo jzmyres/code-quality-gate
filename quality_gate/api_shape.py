@@ -8,11 +8,10 @@ from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
-from . import static_findings
+from . import consumers, static_findings
 from .api_contract import ApiDriver as ApiDriver
 from .api_contract import ApiFinding as ApiFinding
 from .api_contract import ApiSources as ApiSources
-from .programs import program_files
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -24,6 +23,7 @@ from .adapter_core import (
 )
 from .files import partition_languages, source_languages
 from .gate_result import CheckResult, Measurement, measurement_payload
+from .launches import Launch
 from .policy import GateError, Layer, ParsedSpec, RawTable
 
 _STOP_WORDS = frozenset("return returns the a an of for to and".split())
@@ -42,30 +42,39 @@ def placeholder_docstring(name: str, docstring: str | None) -> bool:
 
 def _collect(
     context: AdapterContext, selected: list[str], driver_for: Callable[[str | None], ApiDriver],
-) -> list[ApiFinding]:
+) -> tuple[list[ApiFinding], list[Launch]]:
     config = context.config
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
-    entry_files = program_files(context)
+    consumed_by, unresolved = consumers.measure_consumers(context)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
     for language, paths in partition_languages(files).items():
         if not active.intersection(paths):
             continue
+        production = [path for path in paths if path not in context.test_paths]
         sources = ApiSources(
-            root=context.root, paths=paths, selected=active, entry_files=entry_files,
+            root=context.root, paths=paths, selected=active, consumed=consumed_by(production),
             tests=context.test_paths, import_roots=config.python_import_roots, error_root=config.error_root,
         )
         findings.extend(driver_for(language)(sources))
-    return sorted(set(findings))
+    return sorted(set(findings)), unresolved
 
 
-def _report(prefix: str, rows: list[ApiFinding]) -> Measurement:
+def _report(prefix: str, rows: list[ApiFinding], unresolved: list[Launch]) -> Measurement:
     for row in rows:
         print(f"{prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}", file=sys.stderr)
+    for launch in unresolved:
+        print(
+            f"{prefix}: {launch.path}:{launch.line}: unresolved launch: the {launch.entry} it runs "
+            "is not spelled in the source", file=sys.stderr,
+        )
     report: dict[str, list[dict[str, str | int]]] = {
         "findings": [asdict(row) for row in rows],
         "not_measured": [],
+        "unresolved_launches": [
+            {"path": launch.path, "line": launch.line, "entry": launch.entry.value} for launch in unresolved
+        ],
     }
     return measurement_payload(report)
 
@@ -82,7 +91,7 @@ def _run(context: AdapterContext) -> CheckResult:
     )
     _, run, selected, _ = adapter_selection(context)
     try:
-        rows = _collect(context, selected, driver_for)
+        rows, unresolved = _collect(context, selected, driver_for)
     except (GateError, OSError, SyntaxError, ValueError) as error:
         return run.failed(error)
     occurrences = (
@@ -94,7 +103,7 @@ def _run(context: AdapterContext) -> CheckResult:
     )
     return run.judge(
         static_findings.aggregate(ADAPTER.name, occurrences), f"{len(rows)} interface findings measured",
-        _report(context.prefix, rows),
+        _report(context.prefix, rows, unresolved),
     )
 
 

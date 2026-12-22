@@ -13,6 +13,7 @@ from typing import Final
 
 from . import ratchet, static_findings
 from .json_input import JsonObject
+from .launches import COMPUTED
 from .policy import Layer
 from .guidance import AdapterGuidance
 from .adapter_core import (
@@ -314,10 +315,15 @@ def measure_yaml(context: CommentSource, files: list[str]) -> tuple[list[Finding
     return read_files(context.root, files, _yaml_comments)
 
 
-_MAKE_TOKENS = re.compile(r"\\[\s\S]|[$][$]|[$][({]|::?:?=|[:#;=(){}]")
+_MAKE_TOKENS = re.compile(r"\\[\s\S]|[$][$]|[$][({@%<?^+*|\w]|::?:?=|[:#;=(){}]")
 _MAKE_RECIPE_PREFIX = re.compile(r"\s*\.RECIPEPREFIX\s*(?::+|\?|\+|!)?=\s*(.)?")
 _MAKE_DEFINE = re.compile(r"\s*(?:(?:override|export|private)\s+)*define\s")
 _MAKE_CLOSE = {"$(": ")", "${": "}", "(": ")", "{": "}"}
+_MAKE_ASSIGNMENT = re.compile(
+    r"\s*(?:(?:override|export|private)\s+)*([\w.-]+)\s*(\?|\+|::?:?)?=(.*)", re.DOTALL,
+)
+_MAKE_CONTINUATION = re.compile(r"\s*\\\n\s*")
+_MAKE_CONDITIONAL = re.compile(r"(?:ifn?(?:eq|def)|else|endif)(?![^\s(])")
 _SHELL_COMMENT_TOKENS = re.compile(
     r"""\\\n\0?|\\[\s\S]|\$\{[^}]*\}|'[^']*'|"(?:\\[\s\S]|[^"\\])*"|"""
     r"""[ \t;|&<>()]+|#|[^ \t;|&<>()#'"\\]+|."""
@@ -389,9 +395,13 @@ class _MakeComments:
     prefix: str = "\t"
     in_rule: bool = False
     definition: int = 0
+    recipe: int | None = None
 
     def scan(self, line: str) -> int | None:
+        """Locate the comment of a logical line and record where its recipe command starts."""
+        self.recipe = None
         if self.in_rule and line.startswith(self.prefix):
+            self.recipe = 1
             return _recipe_comment(line, 1, self.prefix)
         if self.definition and line.split(maxsplit=1)[:1] != ["endef"]:
             self.definition += bool(_MAKE_DEFINE.match(line))
@@ -399,36 +409,85 @@ class _MakeComments:
         rule, inline, index = _make_separators(line)
         self.update_rule(line[:index].strip(), rule=rule)
         if inline is not None:
+            self.recipe = inline
             return _recipe_comment(line, inline, self.prefix)
         return index
 
     def update_rule(self, text: str, *, rule: bool) -> None:
-        if text:
+        if text and not _MAKE_CONDITIONAL.match(text):
             self.in_rule = rule
             self.definition += bool(_MAKE_DEFINE.match(text)) - (text == "endef")
         if setting := _MAKE_RECIPE_PREFIX.fullmatch(text):
             self.prefix = setting[1] or "\t"
 
 
-def _make_lines(text: str) -> Iterator[tuple[int, str, int | None]]:
-    """Number each logical makefile line and locate its comment."""
-    scan = _MakeComments()
-    chunks: list[tuple[int, str]] = []
+def _make_chunks(text: str) -> Iterator[tuple[int, str]]:
+    """Number each logical makefile line."""
     first, lines = 1, []
     for number, line in enumerate(text.split("\n"), 1):
         lines.append(line)
         if (len(line) - len(line.rstrip("\\"))) % 2 == 0:
-            chunks.append((first, "\n".join(lines)))
+            yield first, "\n".join(lines)
             first, lines = number + 1, []
     if lines:
-        chunks.append((first, "\n".join(lines)))
-    for number, line in chunks:
+        yield first, "\n".join(lines)
+
+
+def _make_lines(text: str) -> Iterator[tuple[int, str, int | None]]:
+    """Number each logical makefile line and locate its comment."""
+    scan = _MakeComments()
+    for number, line in _make_chunks(text):
         yield number, line, scan.scan(line)
 
 
 def make_code(text: str) -> str:
     """Drop the comments of a makefile."""
     return "\n".join(line[:index] for _, line, index in _make_lines(text))
+
+
+def _expand_make(text: str, variables: Mapping[str, str], seen: frozenset[str]) -> str:
+    """Write TEXT as the shell receives it, with COMPUTED for what only make can compute."""
+    parts: list[str] = []
+    copied = 0
+    for token, start, end in _make_tokens(text):
+        match token:
+            case "$$":
+                expansion = "$"
+            case _ if token.startswith("$"):
+                name = text[start + 1:end].strip("(){}")
+                expansion = (
+                    _expand_make(variables[name], variables, seen | {name})
+                    if name in variables and name not in seen else COMPUTED
+                )
+            case _:
+                continue
+        parts.extend((text[copied:start], expansion))
+        copied = end
+    return "".join((*parts, text[copied:]))
+
+
+def _assign_make(variables: dict[str, str], assignment: re.Match[str]) -> None:
+    name, operator = assignment[1], assignment[2]
+    value = _MAKE_CONTINUATION.sub(" ", assignment[3]).strip()
+    if operator == "+" and name in variables:
+        variables[name] = f"{variables[name]} {value}"
+    elif operator != "?" or name not in variables:
+        variables[name] = value
+
+
+def make_recipes(text: str) -> Iterator[tuple[int, str]]:
+    """Number each recipe command of a makefile, expanding the variables the makefile sets."""
+    scan = _MakeComments()
+    variables: dict[str, str] = {}
+    recipes: list[tuple[int, str]] = []
+    for number, line in _make_chunks(text):
+        comment = scan.scan(line)
+        if scan.recipe is not None:
+            recipes.append((number, line[scan.recipe:]))
+        elif not scan.definition and (assignment := _MAKE_ASSIGNMENT.fullmatch(line[:comment])):
+            _assign_make(variables, assignment)
+    for number, command in recipes:
+        yield number, _expand_make(command, variables, frozenset()).lstrip(" \t@+-")
 
 
 def _make_comments(source: Path, path: str) -> list[Finding]:

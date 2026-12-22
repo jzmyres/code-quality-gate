@@ -17,12 +17,13 @@ from types import NoneType
 from . import comments, compat_shims, crap
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
-from .comments import Finding, shebang_words
+from .comments import Finding, make_recipes, shebang_words
 from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
 from .json_input import JsonObject
+from .launches import Entry, Launch, command_launches
 from .languages import (
     CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction, Owner,
     ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
@@ -935,27 +936,69 @@ def _wrapped_command(name: bytes, args: list[JsonObject], fields: _ShellFields) 
     return operands[len(list(assigned)):]
 
 
-def _launched_word(args: list[JsonObject], fields: _ShellFields) -> _ShellWord | None:
-    """Return the word that names the program of a simple command, through the wrappers before it."""
+def _launched_arguments(args: list[JsonObject], fields: _ShellFields) -> list[JsonObject]:
+    """Return a simple command from the word that names its program, past the wrappers before it."""
     while args:
-        word = _shell_word(args[0], fields)
-        name = _program_name(word, fields)
+        name = _program_name(_shell_word(args[0], fields), fields)
         if name not in _SHELL_WRAPPERS:
-            return word
+            break
         args = _wrapped_command(name, args[1:], fields)
-    return None
+    return args
+
+
+def _launches(fields: _ShellFields, tree: JsonObject) -> Iterator[Launch]:
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == _SHELL_CALL:
+            args = _launched_arguments(fields.nodes(node, "Args", kind), fields)
+            line = fields.read(node, "Pos.Line", int)
+            literals = (
+                _source_word(_shell_word(argument, fields), fields, head=not index)
+                for index, argument in enumerate(args)
+            )
+            words = [None if literal is None else literal.decode(errors="replace") for literal in literals]
+            yield from command_launches(fields.source, line, words)
+
+
+def _unread_launch(refusal: ReaderRefusal) -> Launch:
+    return Launch(refusal["file"], refusal["line"], Entry.SCRIPT, None)
+
+
+def measure_launches(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Launch]:
+    """Read the entries that the commands of shell files name."""
+    refusals: list[ReaderRefusal] = []
+    scripts = read_shell(root, files, parse_shell, refusals=refusals)
+    launches = [launch for fields, tree in scripts.values() for launch in _launches(fields, tree)]
+    return [*launches, *map(_unread_launch, refusals)]
+
+
+def _make_launches(root: Path, path: str, parse_shell: ShellParser) -> Iterator[Launch]:
+    for number, command in make_recipes((root / path).read_text(encoding="utf-8")):
+        content = ("\n" * (number - 1) + command).encode()
+        try:
+            tree = parse_shell(content, path)
+        except SourceReadError as error:
+            yield _unread_launch({**error.refusal(path), "line": number})
+        else:
+            yield from _launches(_ShellFields(path, content), tree)
+
+
+def measure_make_launches(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Launch]:
+    """Read the entries that the recipe commands of makefiles name."""
+    return [launch for path in files for launch in _make_launches(root, path, parse_shell)]
 
 
 def _shell_commands(fields: _ShellFields, tree: JsonObject) -> Iterator[Surface]:
     """Locate the program of each simple command, without a literal for one from an expansion."""
     for node, kind in _shell_nodes(tree, fields):
-        word = _launched_word(fields.nodes(node, "Args", kind), fields) if kind == _SHELL_CALL else None
-        if word is not None and word[1] != b"[":
-            program = _source_word(word, fields, head=True)
-            yield Surface(
-                fields.source, fields.read(node, "Pos.Line", int), Surface.COMMAND,
-                None if program is None else program.decode(errors="replace"),
-            )
+        args = _launched_arguments(fields.nodes(node, "Args", kind), fields) if kind == _SHELL_CALL else []
+        for argument in args[:1]:
+            word = _shell_word(argument, fields)
+            if word[1] != b"[":
+                program = _source_word(word, fields, head=True)
+                yield Surface(
+                    fields.source, fields.read(node, "Pos.Line", int), Surface.COMMAND,
+                    None if program is None else program.decode(errors="replace"),
+                )
 
 
 def measure_surfaces(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Surface]:

@@ -58,7 +58,7 @@ threshold of `0`.
   bound keeps the rule in the gap the 50-token clone check does not cover.
 * **UNCALLED**, no outside use. An outside production call, a direct test, or a function value
   reference in production or test code counts as a use. A definition in a file
-  [run as a program](api_shape.md#files-run-as-programs) is exempt. A Python name or attribute used as an
+  [run as a program](#files-run-as-programs) is exempt. A Python name or attribute used as an
   argument (including a keyword argument), registry or mapping entry, assignment, or return value
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
   counts, including quoted data, `pcase` patterns, and property lists. A production string literal
@@ -151,6 +151,27 @@ A gate run resolves the caller's base once before any adapter runs, and every
 check that diffs uses that commit, so a branch that moves during the run cannot
 make checks judge different changes. The flag must name a commit. An existing
 tree or blob is a configuration error that names the flag and its value.
+
+## Files run as programs
+
+The shape check measures which files the repository runs as programs. No policy key
+names them. A file is a program when one of these launches it:
+
+* a process launch in Python or Emacs Lisp whose literal command names the file, or names its module
+  after `-m`;
+* a shell command that executes the file, or `runpy.run_path` or `runpy.run_module` with
+  `run_name="__main__"`;
+* a `command` check or a test suite the policy configures;
+* a makefile, outside its comments;
+* the `scripts`, `gui-scripts` or `entry-points` tables of the root `pyproject.toml`, by module.
+
+A path is read relative to the launching file's folder and to the repository root. Importing,
+sourcing or loading a file does not run it as a program, and neither does naming it in a comment or
+in a tool's settings.
+
+Proof boundary: every file a launched command names counts, so a file passed to another program as an
+argument is treated as a program. A command that is computed, or that only a CI workflow, `setup.py`
+or `setup.cfg` names, is not measured, so its file is judged like any other.
 
 ## Policy
 

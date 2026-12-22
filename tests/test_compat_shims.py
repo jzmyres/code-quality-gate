@@ -99,6 +99,10 @@ class CompatShimsTests(FixtureCase):
                 self.add_file("sample.el", f"\n({construct} 'qg-new '{target}{suffix})\n")
                 self.assert_shim("sample.el", 2, "qg-new", target)
 
+    def test_elisp_alias_to_a_variable_only_declared_here_is_not_a_shim(self) -> None:
+        self.add_file("sample.el", "(defvar fill-column)\n(defvaralias 'qg-new 'fill-column)\n")
+        self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
+
     def test_shell_forwarding_function(self) -> None:
         self.add_file("sample-target.sh", "old() { :; }\n")
         self.add_file("sample.sh", 'new() { old "$@"; }\n')

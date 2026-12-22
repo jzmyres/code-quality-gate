@@ -347,6 +347,10 @@ reason = "Settings read explicitly by the check"
                 self.assert_finding("sample.el", f"\n(defvar sample-table {value})\n{lookup}\n",
                                     "single_entry_dispatch", "sample-table")
 
+    def test_elisp_declaration_is_not_a_second_binding(self) -> None:
+        self.assert_finding("sample.el", "\n(defvar sample-table '((x . message)))\n(assq 'x sample-table)\n"
+                            "(defvar sample-table)\n", "single_entry_dispatch", "sample-table")
+
     def test_elisp_single_implementation(self) -> None:
         for definitions in ("(cl-defgeneric sample-render (value))\n"
                             "(cl-defmethod sample-render ((value string)) value)",

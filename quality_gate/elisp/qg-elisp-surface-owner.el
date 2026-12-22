@@ -286,7 +286,7 @@ SPREAD means that the last argument is a list of further arguments."
 
 (defun qg-elisp-surface-owner--scope (head arguments)
   "Return the variables that the HEAD form binds in its positioned ARGUMENTS."
-  (cond ((eq (car (alist-get head qg-elisp-list-definition-forms)) 'function)
+  (cond ((eq (car (qg-elisp-list-definition head)) 'function)
          (qg-elisp-surface-owner--parameters
           (car (seq-find (lambda (part) (not (keywordp (car part)))) (cdr arguments)))))
         ((eq (nth 3 (assq head qg-elisp-list-body-readers)) 'parameters)
@@ -331,7 +331,7 @@ SPREAD means that the last argument is a list of further arguments."
 
 (defun qg-elisp-surface-owner--definition (form)
   "Return the name and initializer of the variable definition FORM, if any."
-  (when (and (eq (car (alist-get (car form) qg-elisp-list-definition-forms)) 'variable)
+  (when (and (eq (car (qg-elisp-list-definition (car form))) 'variable)
              (proper-list-p form) (cddr form))
     (list (cons (nth 1 form) (nth 2 form)))))
 

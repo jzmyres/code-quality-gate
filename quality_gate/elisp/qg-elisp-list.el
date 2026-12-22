@@ -54,7 +54,7 @@ the respective reader.  Pass other forms to FALLBACK as written."
         (forward-char)
         (qg-elisp-list--parts (car source)))))))
 
-(defconst qg-elisp-list-definition-forms
+(defconst qg-elisp-list--definition-forms
   '((defun function qg-elisp-generality-function nil cdddr)
     (defmacro function qg-elisp-generality-function nil cdddr)
     (defsubst function qg-elisp-generality-function nil cdddr)
@@ -67,11 +67,18 @@ the respective reader.  Pass other forms to FALLBACK as written."
     (define-minor-mode function)
     (define-globalized-minor-mode function)
     (defclass function qg-elisp-generality-class ignore)
-    (defvar variable qg-elisp-generality-variable qg-elisp-generality-initializer)
+    (defvar variable qg-elisp-generality-variable qg-elisp-generality-initializer nil t)
     (defvar-local variable qg-elisp-generality-variable qg-elisp-generality-initializer)
     (defconst variable qg-elisp-generality-variable qg-elisp-generality-initializer)
     (defcustom variable qg-elisp-generality-custom qg-elisp-generality-initializer))
-  "Definition heads with their namespace, event reader and two body readers.")
+  "Definition heads with their namespace, event reader and two body readers.
+A final non-nil element says that a form without a value declares only its name.")
+
+(defun qg-elisp-list-definition (head &optional form)
+  "Return the entry of definition head HEAD, or nil when FORM is a declaration."
+  (let ((entry (assq head qg-elisp-list--definition-forms)))
+    (unless (and form (nth 5 entry) (null (cddr form)))
+      (cdr entry))))
 
 (defconst qg-elisp-list-body-readers
   '((lambda cddr nil parameters)
@@ -95,7 +102,7 @@ the respective reader.  Pass other forms to FALLBACK as written."
 (defun qg-elisp-list-body-reader (head)
   "Return the reader for the evaluated parts of a form headed by HEAD."
   (or (when (qg-elisp-list-quoted-p head) #'ignore)
-      (nth 3 (alist-get head qg-elisp-list-definition-forms))
+      (nth 3 (qg-elisp-list-definition head))
       (cadr (assq head qg-elisp-list-body-readers))))
 
 (defun qg-elisp-list-elements (form)

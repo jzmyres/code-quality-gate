@@ -13,6 +13,7 @@ from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, l
 from .files import DynamicEvaluation, SourceLanguage
 from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
+from .launches import LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
 from .policy import CheckDef, Config
 from .runner import RunResult
@@ -26,6 +27,8 @@ if TYPE_CHECKING:
 
 
 type SourceDriver = Callable[[Path, str], Iterable[Hashable]]
+type InterfaceDriver = Callable[[Path, list[str]], frozenset[tuple[str, str]]]
+type FormDriver = Callable[[Path, list[str]], list[frozenset[str]]]
 type DynamicEvaluations = Callable[[Path, list[str]], list[DynamicEvaluation]]
 type _CommentDriver[Row] = comments.CommentDriver[comments.CommentSource, Row]
 type _ShimDriver = comments.CommentDriver[compat_shims.Source, compat_shims.Finding]
@@ -96,6 +99,9 @@ class Language:
     api_shape: ApiDriver | None = None
     untyped_interior: UntypedInteriorDriver | None = None
     module_initializer: str | None = field(default=None, metadata=_FACT)
+    interfaces: InterfaceDriver | None = None
+    launches: LaunchDriver | None = None
+    forms: FormDriver | None = None
     surfaces: SurfaceDriver | None = None
     suppressions: SuppressionsReader | None = None
     dynamic_evaluations: DynamicEvaluations | None = None

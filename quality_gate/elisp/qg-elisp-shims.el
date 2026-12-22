@@ -47,7 +47,7 @@
     (while pending
       (let* ((current (pop pending))
              (head (car-safe current))
-             (definition (car (alist-get head qg-elisp-list-definition-forms)))
+             (definition (car (qg-elisp-list-definition head current)))
              (kind (alist-get head qg-elisp-shims--aliases)))
         (cond
          (definition

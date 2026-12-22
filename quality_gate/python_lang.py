@@ -110,7 +110,7 @@ from .python_syntax import (
 )
 from .runner import ExecutionOutcome, ProcessSupervisor, RunLimits, RunResult, Workers, CheckDeadline, run
 from .runner import copy_environment, environment_option
-from .shell_syntax import SHELL_INTERPRETERS, script_index
+from .launches import Entry, Launch, Words, command_entries
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
 
@@ -1731,11 +1731,12 @@ def _from_loader_diagnostics(
 
 
 @dataclass(frozen=True)
-class _LaunchedScript:
-    """Locate one script a process launch runs, or a launch whose command is computed."""
+class _LaunchedEntry:
+    """Locate one entry a process launch runs, or a launch whose command is computed."""
     launcher: str
     line: int
-    path: ast.expr | None
+    entry: Entry
+    operand: ast.expr | None
 
 
 def _launch_edges(
@@ -1744,9 +1745,11 @@ def _launch_edges(
 ) -> Iterator[Edge]:
     """Resolve each launched script as a path load resolves its operand."""
     for script in facts.launches:
+        if script.entry != Entry.SCRIPT:
+            continue
         reason: str | None = "the launch command is not a literal argument list"
-        if script.path is not None:
-            literal, reason = _path_operand(script.path, facts.sole_imports)
+        if script.operand is not None:
+            literal, reason = _path_operand(script.operand, facts.sole_imports)
             if literal is not None:
                 target = measured_path(root, source, paths, literal)
                 if target is not None:
@@ -2319,7 +2322,7 @@ class _PythonSource:
     references: list[_LoaderReference]
     dynamic_imports: list[_DynamicImport]
     sole_imports: dict[str, str]
-    launches: list[_LaunchedScript]
+    launches: list[_LaunchedEntry]
 
 
 def _extract_python(
@@ -2338,7 +2341,7 @@ def _extract_python(
         list(_loader_references(tree)),
         list(bindings.calls(discovery, Path(source), providers)),
         _sole_imports(table, imports),
-        list(_launched_scripts(source, bindings)),
+        list(_launched_entries(source, bindings)),
     )
 
 
@@ -4101,93 +4104,6 @@ def _launch(call: ast.Call, target: str) -> _Launch | None:
     return None if reader is None else reader(call)
 
 
-_PYTHON_CODE_OPTION = re.compile(rb"-(?:[^-cmWX]*[cm].*)?", re.DOTALL)
-_PYTHON_VALUE_OPTION = re.compile(rb"-(?:[^-cmWX]*[WX]|-check-hash-based-pycs)")
-_EMACS_SCRIPT_OPTIONS = frozenset({
-    "-l", "-load", "--load", "-script", "--script", "-scriptload", "--scriptload", "-x",
-})
-_VERSION_CHARACTERS = "-.0123456789"
-
-
-def _python_option_width(literal: bytes | None) -> int | None:
-    """Return the option width, 0 for the script, or None for code, a module or stdin."""
-    if literal is None or not literal.startswith(b"-"):
-        return 0
-    if literal == b"--":
-        return -1
-    if _PYTHON_CODE_OPTION.fullmatch(literal):
-        return None
-    return 2 if _PYTHON_VALUE_OPTION.fullmatch(literal) else 1
-
-
-def _operand_script(
-    arguments: list[ast.expr], advance: Callable[[bytes | None], int | None],
-) -> Sequence[ast.expr]:
-    """Find the script after an interpreter's options, or the spread arguments that may hold it."""
-    known = list(itertools.takewhile(lambda argument: not isinstance(argument, ast.Starred), arguments))
-    words = [(_string_literal(argument) or "").encode(errors="surrogatepass") for argument in known]
-    index = script_index(words, advance)
-    if index is None:
-        return ()
-    index = min(index, len(known))
-    return arguments[index:index + 1]
-
-
-_EMACS_VALUE_OPTIONS = frozenset({
-    "-L", "-directory", "--directory", "-eval", "--eval", "-execute", "--execute",
-    "-f", "-funcall", "--funcall", "--insert", "-insert", "-i",
-})
-
-
-def _emacs_operand(option: str, words: Iterator[ast.expr]) -> ast.expr | None:
-    flag, inline, value = option.partition("=")
-    if flag not in _EMACS_SCRIPT_OPTIONS and flag not in _EMACS_VALUE_OPTIONS:
-        return None
-    argument = ast.Constant(value) if inline else next(words, None)
-    return argument if flag in _EMACS_SCRIPT_OPTIONS else None
-
-
-def _emacs_scripts(arguments: list[ast.expr]) -> Sequence[ast.expr]:
-    scripts: list[ast.expr] = []
-    words = iter(arguments)
-    for argument in words:
-        if isinstance(argument, ast.Starred):
-            scripts.append(argument)
-            break
-        option = _string_literal(argument) or ""
-        if option == "--":
-            break
-        script = _emacs_operand(option, words)
-        if script is not None:
-            scripts.append(script)
-    return scripts
-
-
-def _direct_program(program: ast.expr, *, search_path: bool) -> Sequence[ast.expr]:
-    literal = _string_literal(program)
-    if search_path and literal is not None and "/" not in literal:
-        return ()
-    return (program,)
-
-
-def _command_scripts(
-    command: tuple[ast.expr, ...], names: dict[str, str], *, search_path: bool,
-) -> Sequence[ast.expr]:
-    """Find the script files that a literal command runs."""
-    program, *arguments = command
-    name = PurePosixPath(_string_literal(program) or "").name.rstrip(_VERSION_CHARACTERS)
-    if _surface_name(program, names) == "sys.executable":
-        name = SourceLanguage.PYTHON.value
-    language = SourceLanguage.of_interpreter(name)
-    if language == SourceLanguage.LISP:
-        return _emacs_scripts(arguments)
-    if language == SourceLanguage.PYTHON:
-        return _operand_script(arguments, _python_option_width)
-    if language == SourceLanguage.BASH:
-        return _operand_script(arguments, SHELL_INTERPRETERS[name.encode()].advance)
-    return _direct_program(program, search_path=search_path)
-
-
 def _module_names(source: str, body: list[ast.stmt]) -> dict[str, str]:
     """Name the definitions of a module as another module imports them."""
     module = PurePosixPath(source).with_suffix("")
@@ -4218,19 +4134,29 @@ def _script_launch_of(
     return None if launch is None else (launcher, launch)
 
 
-def _launch_scripts(
+def _launch_entries(
     source: str, launch: _Launch, names: dict[str, str],
-) -> Sequence[ast.expr | None]:
-    """Find the script files a launch runs, or None for a command the source does not list."""
+) -> Sequence[tuple[Entry, ast.expr | None]]:
+    """Find the entries a launch runs, with None for a command the source does not list."""
     if launch.script is not None:
-        return (launch.script,)
+        return ((Entry.SCRIPT, launch.script),)
     built = _script_launch_of(source, launch.argv, names)
     if built is not None and built[1].script is not None:
         return ()
     command = launch.command()
     if not command or isinstance(command[0], ast.Starred):
-        return (None,)
-    return _command_scripts(command, names, search_path=launch.search_path)
+        return ((Entry.SCRIPT, None),)
+    words = Words[ast.expr](
+        literal=partial(_launch_word, names=names),
+        spread=lambda word: isinstance(word, ast.Starred), inline=ast.Constant,
+    )
+    return command_entries(command, words, search_path=launch.search_path)
+
+
+def _launch_word(word: ast.expr, *, names: dict[str, str]) -> str | None:
+    if _surface_name(word, names) == "sys.executable":
+        return SourceLanguage.PYTHON.value
+    return _string_literal(word)
 
 
 def _launch_bindings(
@@ -4246,8 +4172,8 @@ def _launch_bindings(
     return scopes
 
 
-def _launched_scripts(source: str, bindings: _DynamicBindings) -> Iterator[_LaunchedScript]:
-    """List the scripts that the process launches of one file run."""
+def _launched_entries(source: str, bindings: _DynamicBindings) -> Iterator[_LaunchedEntry]:
+    """List the entries that the process launches of one file run."""
     parents = _syntax_parents(bindings.nodes)
     scopes = _launch_bindings(source, bindings, parents)
     for node in bindings.nodes:
@@ -4259,8 +4185,24 @@ def _launched_scripts(source: str, bindings: _DynamicBindings) -> Iterator[_Laun
         found = _script_launch_of(source, node, names)
         if found is not None:
             launcher, launch = found
-            for path in _launch_scripts(source, launch, names):
-                yield _LaunchedScript(launcher, node.lineno, path)
+            for entry, operand in _launch_entries(source, launch, names):
+                yield _LaunchedEntry(launcher, node.lineno, entry, operand)
+
+
+def measure_launches(root: Path, paths: list[str]) -> list[Launch]:
+    """Read the entries of each process launch, with None where the source does not spell one."""
+    launches = []
+    for path in paths:
+        facts = _extract_python(root, path)
+        for found in facts.launches:
+            if found.operand is None:
+                value = None
+            elif found.entry == Entry.SCRIPT:
+                value = _path_operand(found.operand, facts.sole_imports)[0]
+            else:
+                value = _string_literal(found.operand)
+            launches.append(Launch(path, found.line, found.entry, value))
+    return launches
 
 
 def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:

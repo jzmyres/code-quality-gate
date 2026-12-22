@@ -6,7 +6,7 @@ import io
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
-from typing import ClassVar, NamedTuple
+from typing import ClassVar, Final, NamedTuple
 
 from .graph_evidence import SourceReadError
 
@@ -197,27 +197,30 @@ def _declared_string_items(value: ast.expr | None) -> set[str]:
     return set()
 
 
-def declared_exports(tree: ast.Module) -> set[str]:
-    """Read the names a module declares in its __all__ sequence."""
+EXPORT_LIST: Final = "__all__"
+
+
+def declared_exports(tree: ast.Module, export_list: str = EXPORT_LIST) -> set[str]:
+    """Read the names a module declares in its export list."""
     names: set[str] = set()
     for statement in tree.body:
         match statement:
             case (
-                ast.Assign(targets=[ast.Name(id="__all__")], value=value)
-                | ast.AnnAssign(target=ast.Name(id="__all__"), value=value)
-            ):
+                ast.Assign(targets=[ast.Name(id=target)], value=value)
+                | ast.AnnAssign(target=ast.Name(id=target), value=value)
+            ) if target == export_list:
                 names = _declared_string_items(value)
             case (
-                ast.AugAssign(target=ast.Name(id="__all__"), op=ast.Add(), value=value)
+                ast.AugAssign(target=ast.Name(id=target), op=ast.Add(), value=value)
                 | ast.Expr(value=ast.Call(
-                    func=ast.Attribute(value=ast.Name(id="__all__"), attr="extend"),
+                    func=ast.Attribute(value=ast.Name(id=target), attr="extend"),
                     args=[value], keywords=[],
                 ))
-            ):
+            ) if target == export_list:
                 names.update(_declared_string_items(value))
             case ast.Expr(value=ast.Call(
-                func=ast.Attribute(value=ast.Name(id="__all__"), attr="append"),
+                func=ast.Attribute(value=ast.Name(id=target), attr="append"),
                 args=[ast.Constant(value=str() as name)], keywords=[],
-            )):
+            )) if target == export_list:
                 names.add(name)
     return names

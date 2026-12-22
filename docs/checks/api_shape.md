@@ -18,23 +18,12 @@ standard profile requires it for Python and Emacs Lisp.
 * Production files must use other files' public symbols. Python underscore-prefixed names and Lisp
   `stem--name` symbols are private to the defining file. Tests can reach private symbols in code
   they exercise.
-* A Python function or class with no production import or entry-point use belongs behind a
-  private name. A test-only import does not count. The shape check measures whether a function is
-  called or directly tested, and API shape measures whether other production files need it exposed.
-  A definition whose file is [run as a program](#files-run-as-programs) is exempt.
-  A name declared in the module's `__all__` is an intentional export and is exempt from
-  `unused-public`, however `__all__` is built from literal sequences, concatenation, `+=`,
-  `append`, or `extend`.
-* An Emacs Lisp public definition, one whose name has no `--`, with no reference from another
-  production file is `unused-public`, except in a file [run as a program](#files-run-as-programs).
-  A `(defvar NAME)` declaration without a value defines nothing and is not reported. Entry points
-  used by name are exempt: interactive commands
-  (an `interactive` form after the docstring and any `declare`), modes from `define-minor-mode`,
-  `define-global-minor-mode` or `define-derived-mode`, `defvar-keymap` keymaps, user options from
-  `defcustom`, faces from `defface`, variables named with a `-hook`, `-functions` or `-map`
-  suffix, definitions under a `;;;###autoload` cookie, and names registered through `add-hook`,
-  `advice-add`, `autoload`, `define-key`, `global-set-key`, or `local-set-key`. Bash has no
-  `api_shape` reader, so `unused-public` is not measured for shell files.
+* A public definition with no production [consumer](#consumers) is `unused-public`: it belongs
+  behind a private name. A test-only use does not count. The shape check measures whether a
+  function is called or directly tested, and API shape measures whether other production files need
+  it exposed. A public Emacs Lisp name is one without `--`. A `(defvar NAME)` declaration without a
+  value defines nothing: no check reads it as a definition. Bash has no `api_shape` reader, so
+  `unused-public` is not measured for shell files.
 * A docstring must add information beyond the name. The check compares lowercase words after
   removing punctuation and the words `return`, `returns`, `the`, `a`, `an`, `of`, `for`,
   `to` and `and`. It splits the definition name at underscores and case changes, and flags
@@ -54,7 +43,8 @@ Both collect evidence from production files and report findings in the check's s
   `classes` key leaves them out.
 * Interface findings use the rules `cross-file-private`, `unused-public`,
   `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,
-  `line`, `name`, `rule` and `message`. `measurement.missing_readers` has one row with
+  `line`, `name`, `rule` and `message`. `measurement.unresolved_launches` lists the
+  [launches](#launches) whose entry is not spelled. `measurement.missing_readers` has one row with
   `language` and `driver: "api_shape"` per reader gap. Files with no detected language
   share a row with `language: null`. `measurement.not_measured` is empty for this check.
   Production files may only reference public symbols of another source file.
@@ -65,23 +55,51 @@ Both collect evidence from production files and report findings in the check's s
   `return`, `returns`, `the`, `a`, `an`, `of`, `for`, `to` and `and`. The name
   splits at underscores and case changes.
 
-## Files run as programs
+## Consumers
 
-The API shape and shape checks measure which files the repository runs as programs. No policy key
-names them. A file is a program when one of these launches it:
+A public definition has a production consumer when one of these is measured. No definition is
+exempt from the rule and no name pattern counts. [Test-only definitions](test_only.md) uses the same
+consumers.
 
-* a process launch in Python or Emacs Lisp whose literal command names the file, or names its module
-  after `-m`;
-* a shell command that executes the file, or `runpy.run_path` or `runpy.run_module` with
-  `run_name="__main__"`;
-* a `command` check or a test suite the policy configures;
-* a makefile, outside its comments;
-* the `scripts`, `gui-scripts` or `entry-points` tables of the root `pyproject.toml`, by module.
+* **A reference from another production file**: a Python import or attribute use, or an occurrence
+  of the Emacs Lisp name.
+* **A [launch](#launches) that names it.**
+* **An outside interface that its language declares in the definition's own form.** Each language's
+  declarations are data of its language record in `adapters.py`.
+  * Python: a name in the module's `__all__`, however it is built from literal sequences,
+    concatenation, `+=`, `append` or `extend`, and a name that the body of an
+    `if __name__ == "__main__":` statement loads.
+  * Emacs Lisp: a command (an `interactive` form after the docstring and any `declare`); a
+    definition under a `;;;###autoload` cookie; `defcustom`, `defface` and `defgroup`;
+    `define-minor-mode`, `define-global-minor-mode` and `define-derived-mode`; `defvar-keymap`; and
+    a `defvar` or `defconst` that the repository runs as a hook, by naming it quoted in a hook
+    position of `run-hooks`, `run-mode-hooks`, `run-hook-with-args`,
+    `run-hook-with-args-until-success`, `run-hook-with-args-until-failure`, `run-hook-wrapped` or
+    `run-hook-query-error-with-timeout`. The mode hook that `define-derived-mode` runs implicitly
+    is not a named definition of the repository.
 
-A path is read relative to the launching file's folder and to the repository root. Importing,
-sourcing or loading a file does not run it as a program, and neither does naming it in a comment or
-in a tool's settings.
+## Launches
 
-Proof boundary: every file a launched command names counts, so a file passed to another program as an
-argument is treated as a program. A command that is computed, or that only a CI workflow, `setup.py`
-or `setup.cfg` names, is not measured, so its file is judged like any other.
+Every production file, and the command of each `command` check and test suite, is read for the
+entries it hands an interpreter.
+
+* The launchers are the process calls that [module graph](module_graph.md) reads in Python, the
+  process calls of Emacs Lisp, the commands of shell files and the recipe commands of makefiles.
+* Each makefile recipe command is read on its own, including one inside a conditional. Variables
+  the makefile sets are expanded; what only make can compute, such as an unset or automatic
+  variable or a function call, is a computed word however the shell quotes it. A makefile with
+  recipes needs the pinned shfmt.
+* Emacs `-f`, `-funcall` or `--funcall FUNCTION` consumes the function. `-eval`, `--eval`,
+  `-execute` or `--execute FORM` consumes every name the form refers to. Both consume only Emacs
+  Lisp definitions. A form in which make computes a name is unresolved; the names it does spell
+  still count.
+* A `pyproject.toml` `scripts`, `gui-scripts` or `entry-points` value `module:object` consumes the
+  object in that module.
+* Python `-m MODULE` and a script run by its path name a file, not a definition: the file's main
+  guard and `__all__` declare what it offers.
+
+A launch whose entry cannot be read from its text consumes nothing. It is listed in
+`measurement.unresolved_launches` with its `path`, `line` and `entry` (`function`, `form`, `module`
+or `script`): a computed operand or program, a form the Lisp reader refuses, an Emacs Lisp
+`apply`, or a process call that takes shell text. A policy command is reported at line 1 of the
+policy file. An unresolved launch is not a finding.

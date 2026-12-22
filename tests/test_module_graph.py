@@ -2207,6 +2207,23 @@ reason = "Elisp measured by the graph"
             edge("tests/runner.el", "tests/init.el", 5, "deferred-path-load"),
         ])
 
+    def test_elisp_declaration_keeps_the_load_base_of_the_required_definition(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("fixture-directory.el", (
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            "(provide 'fixture-directory)\n"
+        ))
+        self.add_file("loader.el", (
+            "(require 'fixture-directory)\n"
+            "(defvar fixture-root)\n"
+            '(load (expand-file-name "target.el" fixture-root) nil t)\n'
+        ))
+        self.add_file("target.el", "")
+        self.assert_elisp_outcomes(report_object(self.graph(0), "measurement"), [
+            edge("loader.el", "fixture-directory.el", 1, "require"),
+            edge("loader.el", "target.el", 3, "path-load"),
+        ])
+
     def test_checkout_relative_elisp_load_selects_only_the_reaching_suite(self) -> None:
         self.configure_graph(elisp=True, suite_options="""
 [classes.suite]

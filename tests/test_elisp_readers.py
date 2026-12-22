@@ -12,6 +12,7 @@ from support import FixtureCase
 
 from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface, speculative_generality
 from quality_gate import adapters
+from quality_gate.api_contract import ApiFinding
 from quality_gate.api_shape import ApiSources
 from quality_gate.comments import ReadError
 from quality_gate.elisp_rules import DEFAULT_RULES
@@ -236,9 +237,10 @@ capture("shape", shape_reader)
 
 
 def api_reader():
-    api = ApiSources(root=root, paths=[path], selected=frozenset([path]), entry_files=frozenset(),
+    api = ApiSources(root=root, paths=[path], selected=frozenset([path]), consumed=frozenset(),
                      tests=frozenset(), import_roots=(), error_root="")
-    return [[row.path, row.line, row.name, row.rule] for row in elisp_lang.measure_api_shape(api)]
+    reader = adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].api_shape
+    return [[row.path, row.line, row.name, row.rule] for row in reader(api)]
 
 
 capture("api", api_reader)
@@ -257,6 +259,12 @@ result["failed"] = failed
 result["evaluated"] = evaluated
 print(json.dumps(result, sort_keys=True))
 """
+
+
+def _lisp_api_shape(sources: ApiSources) -> list[ApiFinding]:
+    reader = adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].api_shape
+    assert reader is not None
+    return reader(sources)
 
 
 def _failure_line(text: str) -> int | None:
@@ -318,7 +326,7 @@ class BindingReaderTests(FixtureCase):
             self.assertFalse(generality.errors)
 
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
-                         entry_files=frozenset(), tests=frozenset(), import_roots=(), error_root="")
+                         consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
         function = NativeFunction(path, "bindings-sample", 10, 18, 0, "", ())
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
@@ -327,7 +335,7 @@ class BindingReaderTests(FixtureCase):
                 adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
             ),
             "shape": partial(elisp_lang.measure_shape_facts, ShapeSources(self.repo, {path: None})),
-            "API shape": partial(elisp_lang.measure_api_shape, api),
+            "API shape": partial(_lisp_api_shape, api),
             "mutation": partial(elisp_lang.measure_mutants, function, BINDINGS.encode(), 5),
         }
         for name, read_facts in readers.items():
@@ -487,7 +495,7 @@ class BindingReaderTests(FixtureCase):
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
-                         entry_files=frozenset(), tests=frozenset(), import_roots=(), error_root="")
+                         consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
         graph = GraphSource(
             self.repo, files, {path: path for path in files}, DependencyEvidence(), None, 30,
         )
@@ -541,7 +549,7 @@ class BindingReaderTests(FixtureCase):
                 lambda: elisp_lang.measure_shape_facts(ShapeSources(self.repo, dict.fromkeys(files))),
             ),
             "API shape": lambda: _exception_failure_pairs(
-                lambda: elisp_lang.measure_api_shape(api),
+                lambda: _lisp_api_shape(api),
             ),
             "mutation": lambda: _exception_failure_pairs(
                 lambda: elisp_lang.measure_mutants(
