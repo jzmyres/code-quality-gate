@@ -236,31 +236,28 @@ class TestCostTests(FixtureCase):
         self.assertGreater(report_field(finding, float, "measurement", "alone_cost_medians"), 1.5)
         self.assertGreater(report_field(finding, float, "measurement", "in_run_cost_medians"), 1.5)
 
-    def _add_expensive_test(self, statement: str = "self.assertTrue(True)") -> str:
-        self._add_timed_cases(0.01, 0.01, 1.0)
+    def _add_expensive_test(
+        self, statement: str = "self.assertTrue(True)", *, cpu_seconds: float = 1.0,
+    ) -> str:
+        self._add_timed_cases(0.01, 0.01, cpu_seconds)
         path = "tests/test_sample.py"
         self.add_file(path, self.read_file(path).removesuffix("        self.assertTrue(True)\n")
                       + f"        {statement}\n")
         return "tests:test_sample.Sample.test_case_2"
 
-    def _add_order_dependent_test(self, *, fail_alone: bool = False, committed: bool = False) -> str:
+    def _add_order_dependent_test(self, *, fail_alone: bool = False, alone_cpu: float = 0.01) -> str:
         self._add_timed_cases(0.01, 0.01)
         self.commit_all()
         subject = self._add_expensive_test(
-            "self.assertTrue(getattr(self, 'sibling_ran', False))" if fail_alone else "self.assertTrue(True)"
+            "self.assertEqual(self.readings['test_case_2'], 1.0)" if fail_alone else "self.assertTrue(True)",
+            cpu_seconds=alone_cpu,
         )
         path = "tests/test_sample.py"
         self.add_file(path, self.read_file(path).replace(
-            "setUpClass(cls):\n", "setUpClass(cls):\n        cls.sibling_ran = False\n",
-        ).replace(
-            "self.clock.side_effect = (0.0, self.readings[self._testMethodName])",
-            "seconds = self.readings[self._testMethodName] if self.sibling_ran else 0.01\n"
-            "        self.clock.side_effect = (0.0, seconds)",
-        ).replace(
-            "def test_case_0(self):\n", "def test_case_0(self):\n        type(self).sibling_ran = True\n",
+            "def test_case_0(self):\n",
+            "def test_case_0(self):\n"
+            "        self.readings['test_case_2'] = 1.0\n",
         ))
-        if committed:
-            self.commit_all()
         return subject
 
     def test_new_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
@@ -279,7 +276,8 @@ class TestCostTests(FixtureCase):
     def test_unchanged_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
         """Judge an unchanged test over its in-run ceiling by its cost alone."""
         self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
-        subject = self._add_order_dependent_test(committed=True)
+        subject = self._add_order_dependent_test(alone_cpu=0.45)
+        self.commit_all()
         cost = self._measure(0, "--diff-base", "HEAD")
         row = next(
             row for row in report_rows(cost, "measurement", "slowest_tests") if row["subject"] == subject
@@ -288,8 +286,8 @@ class TestCostTests(FixtureCase):
         self.assertFalse(report_field(row, bool, "confirmed"))
         self.assertEqual(row["in_run_cost_medians"], 100.0)
         self.assertEqual(row["in_run_cpu_seconds"], 1.0)
-        self.assertEqual(row["alone_cost_medians"], 1.0)
-        self.assertEqual(row["cpu_seconds"], 0.01)
+        self.assertEqual(row["alone_cost_medians"], 45.0)
+        self.assertEqual(row["cpu_seconds"], 0.45)
         self.assertEqual(
             report_value(cost, "measurement", "confirmation"),
             {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0},
@@ -299,16 +297,16 @@ class TestCostTests(FixtureCase):
     def test_expensive_unchanged_test_is_confirmed_by_its_alone_reading(self) -> None:
         """Report an unchanged test that stays over its ceiling alone."""
         self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
-        self._add_timed_cases(0.01, 0.01, 1.0)
+        subject = self._add_order_dependent_test(alone_cpu=0.75)
         self.commit_all()
         cost = self._measure(1, "--diff-base", "HEAD")
         finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
-        self.assertEqual(finding["subject"], "tests:test_sample.Sample.test_case_2")
-        self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
-        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
-        self.assertEqual(report_value(finding, "measurement", "in_run_cost_medians"), 100.0)
-        self.assertEqual(report_value(finding, "measurement", "alone_cost_medians"), 100.0)
-        self.assertEqual(finding["value"], 100.0)
+        self.assertEqual((finding["subject"], finding["value"]), (subject, 75.0))
+        measurement = finding["measurement"]
+        self.assertEqual(report_value(measurement, "reading"), "alone")
+        self.assertTrue(report_field(measurement, bool, "confirmed"))
+        self.assertEqual(report_value(measurement, "in_run_cost_medians"), 100.0)
+        self.assertEqual(report_value(measurement, "alone_cost_medians"), 75.0)
         self.assertEqual(
             report_value(cost, "measurement", "confirmation"),
             {"candidates": 1, "rerun": 1, "confirmed": 1, "not_measured": 0},
@@ -381,7 +379,8 @@ class TestCostTests(FixtureCase):
     def test_unchanged_candidate_that_fails_alone_is_not_measured(self) -> None:
         """Expose the selected unchanged test's failing outcome."""
         self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
-        subject = self._add_order_dependent_test(fail_alone=True, committed=True)
+        subject = self._add_order_dependent_test(fail_alone=True)
+        self.commit_all()
         cost = self._measure(1, "--diff-base", "HEAD")
         self.assertEqual(cost["outcome"], "unsupported")
         row = next(
