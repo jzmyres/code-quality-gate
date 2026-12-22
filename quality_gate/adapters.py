@@ -227,7 +227,7 @@ def _elisp_suite_definitions(
 _ELISP_DECLARATIONS = LispDeclarations(
     definers=frozenset({
         "defcustom", "defface", "defgroup", "define-minor-mode", "define-global-minor-mode",
-        "define-derived-mode", "defvar-keymap",
+        "define-globalized-minor-mode", "define-derived-mode", "defvar-keymap",
     }),
     marks=frozenset({";;;###autoload", "interactive"}),
     variable_definers=frozenset({"defvar", "defconst"}),

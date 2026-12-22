@@ -182,6 +182,14 @@ class LaunchConsumerTests(_ConsumerCase):
             ("Makefile", 5, "form"), ("Makefile", 6, "module"),
         }))
 
+    def test_a_conditional_make_assignment_is_unresolved(self) -> None:
+        self.add_file("Makefile", "ENTRY = pkg-prepare\nifdef ALT\nENTRY = pkg-idle\nendif\n"
+                      "ifeq ($(MODE),a)\nOTHER = pkg-prepare\nelse\nOTHER = pkg-idle\nendif\n"
+                      "run:\n\temacs --batch -f $(ENTRY)\n\temacs --batch -f $(OTHER)\n")
+        self.assertEqual(self.api_shape(), (
+            {_PREPARE, _IDLE}, {("Makefile", 11, "function"), ("Makefile", 12, "function")},
+        ))
+
     def test_make_syntax_around_a_recipe_does_not_hide_its_launch(self) -> None:
         self.add_file("Makefile", "Q := @\nrun: seed.el\nifdef DEBUG\n\techo $@ $< $^\n"
                       "else\n\t$(Q)emacs --batch -f pkg-prepare $<\nendif\n"
@@ -235,6 +243,7 @@ class DeclaredInterfaceTests(_ConsumerCase):
 (defface sample-face '((t)) "Show it.")
 (defgroup sample-group nil "Hold them.")
 (define-minor-mode sample-minor-mode "Toggle it.")
+(define-globalized-minor-mode sample-global-mode sample-minor-mode ignore)
 (define-derived-mode sample-view-mode special-mode "View")
 (defvar-keymap sample-keys)
 (defvar sample-mode-map nil)
@@ -251,6 +260,15 @@ class DeclaredInterfaceTests(_ConsumerCase):
             for name in ("sample-mode-map", "sample-idle-hook", "sample-idle-functions", "sample-plain")
         })
         self.assertEqual(self.measured_test_only(), [])
+
+    def test_globalized_minor_mode_is_a_mode_definition(self) -> None:
+        self.add_file("sample.el", "(define-globalized-minor-mode sample--global-mode "
+                      "sample-minor-mode ignore)\n"
+                      "(define-minor-mode sample-minor-mode \"Toggle.\")\n(provide 'sample)\n")
+        self.add_file("caller.el", "(require 'sample)\n(sample--global-mode 1)\n")
+        self.assertEqual(self.api_shape(), ({
+            ("caller.el", "sample--global-mode", "cross-file-private"),
+        }, set()))
 
     def test_a_hook_the_repository_runs_is_an_interface(self) -> None:
         self.add_file("sample.el", '''

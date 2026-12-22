@@ -71,7 +71,8 @@ consumers.
     `if __name__ == "__main__":` statement loads.
   * Emacs Lisp: a command (an `interactive` form after the docstring and any `declare`); a
     definition under a `;;;###autoload` cookie; `defcustom`, `defface` and `defgroup`;
-    `define-minor-mode`, `define-global-minor-mode` and `define-derived-mode`; `defvar-keymap`; and
+    `define-minor-mode`, `define-global-minor-mode`, `define-globalized-minor-mode` and
+    `define-derived-mode`; `defvar-keymap`; and
     a `defvar` or `defconst` that the repository runs as a hook, by naming it quoted in a hook
     position of `run-hooks`, `run-mode-hooks`, `run-hook-with-args`,
     `run-hook-with-args-until-success`, `run-hook-with-args-until-failure`, `run-hook-wrapped` or

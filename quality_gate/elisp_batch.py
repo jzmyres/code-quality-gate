@@ -1031,7 +1031,8 @@ API_READER = r"""
             (cond ((or function (memq head '(defconst defcustom defgroup))) 3)
                   ((eq head 'defvar) (and (qg-elisp-list-definition head form) 3))
                   ((memq head '(defface define-minor-mode define-global-minor-mode
-                                 define-derived-mode defvar-keymap)) 2)))
+                                 define-globalized-minor-mode define-derived-mode
+                                 defvar-keymap)) 2)))
            (doc (and position (nth position form))))
       (when (and position (symbol-with-pos-p name))
         (qg-api-row "definition" name (symbol-name name) (and (stringp doc) doc)

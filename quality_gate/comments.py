@@ -466,8 +466,20 @@ def _expand_make(text: str, variables: Mapping[str, str], seen: frozenset[str]) 
     return "".join((*parts, text[copied:]))
 
 
-def _assign_make(variables: dict[str, str], assignment: re.Match[str]) -> None:
+def _conditional_step(line: str, depth: int) -> int:
+    match = _MAKE_CONDITIONAL.match(line)
+    if match is None:
+        return depth
+    if match[0] == "endif":
+        return max(0, depth - 1)
+    return depth if match[0] == "else" else depth + 1
+
+
+def _assign_make(variables: dict[str, str], assignment: re.Match[str], *, conditional: bool) -> None:
     name, operator = assignment[1], assignment[2]
+    if conditional:
+        variables[name] = COMPUTED
+        return
     value = _MAKE_CONTINUATION.sub(" ", assignment[3]).strip()
     if operator == "+" and name in variables:
         variables[name] = f"{variables[name]} {value}"
@@ -480,12 +492,17 @@ def make_recipes(text: str) -> Iterator[tuple[int, str]]:
     scan = _MakeComments()
     variables: dict[str, str] = {}
     recipes: list[tuple[int, str]] = []
+    depth = 0
     for number, line in _make_chunks(text):
         comment = scan.scan(line)
         if scan.recipe is not None:
             recipes.append((number, line[scan.recipe:]))
-        elif not scan.definition and (assignment := _MAKE_ASSIGNMENT.fullmatch(line[:comment])):
-            _assign_make(variables, assignment)
+        elif not scan.definition:
+            header = line[:comment]
+            if assignment := _MAKE_ASSIGNMENT.fullmatch(header):
+                _assign_make(variables, assignment, conditional=bool(depth))
+            else:
+                depth = _conditional_step(header.strip(), depth)
     for number, command in recipes:
         yield number, _expand_make(command, variables, frozenset()).lstrip(" \t@+-")
 
