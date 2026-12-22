@@ -177,6 +177,23 @@ class FailsFirstTests(FixtureCase):
         self.assertGreater(report_field(result, float, "duration_seconds"), 0)
         return result
 
+    def test_standard_and_findings_state_when_an_existing_test_may_change(self) -> None:
+        """Print the rules on existing tests before any change and under a fails-first finding."""
+        standard = self.run_qg("standard")
+        self.add_file("a.py", 'answer = int("1")\n')
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        process, _ = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        self.assertIn(f"new test {TEST_ID} passed on the base", process.stderr)
+        for printed in (standard.stdout, process.stderr):
+            for rule in (
+                "An existing test's setup changes only where the change makes that setup invalid input, "
+                "and only as far as makes it valid again.",
+                "An existing assertion changes only where it states behaviour the change replaces, and the "
+                "changed test then fails on the base; every other assertion stays.",
+                "A test whose only subject is a removed mechanism is deleted with it.",
+            ):
+                self.assertIn(rule, printed)
+
     def judge_commit_kind(
         self, subject: str, *, assertion: str = "passing", ert: bool = False,
         dirty: str | None = None, later_commit: str | None = None,

@@ -926,6 +926,11 @@ ADAPTER = AdapterDescriptor(
             "Replay the test on the base and verify that the original defect causes the failure.",
             "Keep each test file loadable on the base: reach definitions that are new in this change "
             "inside the tests that use them, so each test fails on the base by itself.",
+            "An existing test's setup changes only where the change makes that setup invalid input, "
+            "and only as far as makes it valid again.",
+            "An existing assertion changes only where it states behaviour the change replaces, and the "
+            "changed test then fails on the base; every other assertion stays.",
+            "A test whose only subject is a removed mechanism is deleted with it.",
         ),
         refused=(
             "Treating a string search as evidence that an executable surface works.",
