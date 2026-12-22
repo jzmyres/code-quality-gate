@@ -41,6 +41,9 @@ The comparison lives in the shared unittest result used by the shards and the ti
 A suite without this measurement, such as an ERT, pytest or opaque Python command suite, reports
 `no test leaks reader` and records that reader gap, never passing the leak rule silently. A case that
 also fails, errors or unexpectedly succeeds keeps that outcome, and its failure text names the leak.
+The suite's temporary directory is owned by the gate's runner. After a passing run, every entry
+left in it is a `tests/leak` finding naming the entry and the test run, with bound zero. A run that
+failed reports its failure only, and its leftovers are removed with the directory.
 Each suite runner resolves its language through its own driver. Both depend on
 core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
 
@@ -308,14 +311,15 @@ run order. An expected failure and an unexpected pass have distinct native outco
 
 The Lisp runner applies the [temporary-directory rule](test_cost.md#per-test-cpu-budgets) to each child. The gate creates a
 check directory in the run's scratch root with the same short prefix. Each child gets its
-own `TMPDIR` inside it and a separate staged result path. Every path left under a child's `TMPDIR`
-after it exits fails the check and names the child with the same path summary,
+own empty `TMPDIR` inside it and a separate staged result path. After a passing check, every entry
+left under a child's `TMPDIR` is a `tests/leak` finding naming the entry and the child test run,
+with bound zero. The summary names the child and entries with the same path summary,
 `87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...`, counting and listing
 the entries left directly in the directory as the Python runner does: ten sorted entries at most, then
-`and N more`, with a count for an entry holding more than one path. A child that failed for another
-reason reports both reasons. The directory is removed afterwards, with every directory given the
-owner's read, write and search bits first; a listing or removal that still fails is a decision error
-naming the directory and the operating-system error.
+`and N more`, with a count for an entry holding more than one path. A check that failed reports its
+failure only; its leftovers are removed with the directory. The directory is removed afterwards,
+with every directory given the owner's read, write and search bits first; a listing or removal that
+still fails is a decision error naming the directory and the operating-system error.
 
 A failed test names the test and its printed ERT condition. Zero executed tests, a missing or repeated
 batch call, errors instrumenting a file or loading the suite, and an expired budget fail the check.

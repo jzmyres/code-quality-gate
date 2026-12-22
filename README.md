@@ -120,6 +120,9 @@ selecting Python. Consumers with Python or Emacs Lisp must configure
 the [naming policy](docs/checks/names.md#source-names), assign `names` and `api_shape` checks
 to their source convention classes, and declare the package error root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
+When upgrading the gate pin, each consumer's pin job also meets the suite temporary-directory rule:
+every check that runs repository tests gives each run an empty private `TMPDIR`, a leftover after a
+passing run is a finding, and no configuration key can disable the rule.
 
 The `secrets` check scans a private snapshot directory offline and
 scans any root scanner ignore files separately so their contents are checked and their rules

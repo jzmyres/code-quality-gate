@@ -3,6 +3,7 @@ import contextlib
 import io
 import tempfile
 import unittest
+from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from support import GATE, fixture_context
@@ -35,7 +36,7 @@ class SuiteResultsTests(unittest.TestCase):
                     evidence=Path("result.json"),
                     definitions=[],
                     version="30.1",
-                    temporary_reason=None,
+                    leftovers=(),
                 ),
             )
 
@@ -126,7 +127,7 @@ class SuiteResultsTests(unittest.TestCase):
                         collect_coverage=None,
                     ),
                     report_files=test_results.PythonReportFiles(
-                        report=Path(f"{driver}-results.json"), temporary_reason=None, driver=driver,
+                        report=Path(f"{driver}-results.json"), leftovers=(), driver=driver,
                     ),
                 )
             return result.reader_gaps
@@ -198,8 +199,8 @@ class SuiteResultsTests(unittest.TestCase):
         budget = RunResult(argv=(), execution=runner.ExecutionOutcome.BUDGET, returncode=None)
         record = TestRecord("t", Outcome.PASSED, 0.1, None, "native")
 
-        selection = test_results.PythonReportFiles(report=None, temporary_reason=None, file_selection=True)
-        whole = test_results.PythonReportFiles(report=None, temporary_reason=None)
+        selection = test_results.PythonReportFiles(report=None, leftovers=(), file_selection=True)
+        whole = test_results.PythonReportFiles(report=None, leftovers=())
         for name, child, translator, files, expected in (
             ("execution failure", budget, lambda _report: ([record], None), whole,
              ("fail", "second budget")),
@@ -270,12 +271,15 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(stderr, "")
 
     def test_finish_python_joins_child_records_and_coverage_evidence(self) -> None:
+        fields = {field.name for field in dataclass_fields(test_results.PythonReportFiles)}
+        self.assertIn("leftovers", fields)
         check = adapters.load_config(GATE).checks["tests"]
         check_run = CheckRun(check, "check: tests")
         coverage = CoverageEvidence(Path("coverage.data"), Path("coverage.ini"), "settings")
 
         def finish(
-            outcome: Outcome, returncode: int, *, assertions: int = 1, temporary_reason: str | None = None,
+            outcome: Outcome, returncode: int, *, assertions: int = 1,
+            leftovers: tuple[runner.Scratch.RunLeftover, ...] = (),
         ) -> CheckResult:
             record = TestRecord(
                 "test_case", outcome, 0.1, None, outcome.value, 0, expected=outcome is Outcome.PASSED,
@@ -291,7 +295,7 @@ class SuiteResultsTests(unittest.TestCase):
                         collect_coverage=lambda: coverage,
                     ),
                     report_files=test_results.PythonReportFiles(
-                        report=Path("report.json"), temporary_reason=temporary_reason,
+                        report=Path("report.json"), leftovers=leftovers,
                     ),
                 )
 
@@ -316,8 +320,16 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(
             (unasserted.outcome, unasserted.reason), ("fail", "test executed no assertion: test_case"),
         )
-        littered = finish(Outcome.PASSED, 0, temporary_reason="left files")
-        self.assertEqual((littered.outcome, littered.reason), ("fail", "left files"))
+        littered = finish(
+            Outcome.PASSED, 0,
+            leftovers=(runner.Scratch.RunLeftover("", ("left files",)),),
+        )
+        self.assertEqual(littered.outcome, "fail")
+        self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
+        self.assertEqual(
+            [(item.subject, item.rule) for item in littered.findings if isinstance(item, FindingResult)],
+            [("left files", "tests/leak")],
+        )
         self.assertIsNone(littered.adapter_data)
 
     def test_suite_failures_parses_rows_and_refuses_malformed_evidence(self) -> None:

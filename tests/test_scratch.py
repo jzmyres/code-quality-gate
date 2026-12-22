@@ -36,19 +36,25 @@ class ScratchTests(FixtureCase):
         self.commit_all()
 
     def test_passing_and_failing_runs_remove_scratch(self) -> None:
-        """Clear child scratch after either command verdict."""
-        for code in (0, 3):
-            with self.subTest(code=code):
+        """Clear child scratch after a clean pass, a leftover pass, and a failed run."""
+        for code, clean in ((0, True), (0, False), (3, False)):
+            with self.subTest(code=code, clean=clean):
+                cleanup = "shutil.rmtree(path); " if clean else ""
                 self.configure_command(
                     "python3", "-c",
-                    "import tempfile; tempfile.mkdtemp(); print(1); "
-                    f"raise SystemExit({code})",
+                    "import shutil, tempfile; path = tempfile.mkdtemp(); print(1); "
+                    f"{cleanup}raise SystemExit({code})",
                 )
                 result = self.run_qg_process(
                     "check", "--only", "smoke", env=self.scratch_env,
                 )
-                self.assertEqual(result.returncode, 1 if code else 0, output(result))
+                self.assertEqual(result.returncode, 0 if clean else 1, output(result))
                 self.assertEqual(list(self.scratch.iterdir()), [])
+                if code == 0 and not clean:
+                    self.assertIn("command/leftover", result.stderr)
+                    self.assertIn("left in the suite's TMPDIR", result.stderr)
+                else:
+                    self.assertNotIn("command/leftover", result.stderr)
 
     def test_sigterm_removes_scratch(self) -> None:
         """Wait for child scratch before terminating the parent gate."""

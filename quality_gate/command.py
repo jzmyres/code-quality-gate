@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -18,13 +19,17 @@ from .files import select_files
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
 from .languages import MutationSuite
 from .policy import CheckDef, ParsedSpec, PolicyTable, RULE_FIELD, RawTable, UnsupportedError, UsageError
-from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, Workers, CheckDeadline, run
+from .runner import (
+    ExecutionOutcome, Diagnostics, RunLimits, RunResult, Workers, CheckDeadline, Scratch,
+    explicit_environment, run,
+)
 from .tools import tool_binary
 
 _DEFAULT_BUDGET_SECONDS = 600
 _EXIT_RULE = "exit-status"
 _OUTPUT_RULE = "output-mismatch"
 _NO_TEST_RULE = "no-test-executed"
+_LEFTOVER_RULE = "leftover"
 
 
 @dataclass(frozen=True)
@@ -278,6 +283,22 @@ def _command_test_fields(
     }, None
 
 
+def _leftover_findings(
+    check_run: CheckRun, leftover_paths: Sequence[str], spec: CommandSpec,
+) -> list[FindingDocument]:
+    reference = f"{check_run.check.id}: {' '.join(spec.run)}"
+    findings: list[FindingDocument] = []
+    for entry, _count in Scratch.temporary_entries(leftover_paths):
+        message = f"{reference}: {entry} left in the suite's TMPDIR"
+        findings.append({
+            ResultField.SUBJECT: entry,
+            RULE_FIELD: f"{ADAPTER.name}/{_LEFTOVER_RULE}",
+            "message": message,
+            ResultField.BLOCKING: True,
+        })
+    return findings
+
+
 def _command_evidence(
     result: RunResult,
     diagnostics: Diagnostics,
@@ -320,17 +341,66 @@ def _command_evidence(
             combined=combined,
             **fields,
         )
-    outcome = check_run.result(
+    return check_run.result(
         "pass",
         budget_seconds=spec.budget_seconds,
         diagnostics=diagnostics,
         **fields,
     )
+
+
+def _report_command_result(
+    result: CheckResult, leftover_paths: Sequence[str], spec: CommandSpec, check_run: CheckRun,
+) -> CheckResult:
+    if result.outcome != "pass":
+        return result
+    if leftover_paths:
+        summary = Scratch.read_cleanup_errors(list(leftover_paths))
+        assert summary is not None
+        findings = _leftover_findings(check_run, leftover_paths, spec)
+        result.outcome = CheckOutcome.FAIL
+        result.reason = summary
+        result.findings = findings
+        for finding in findings:
+            print(f"{check_run.prefix}: {finding[RULE_FIELD]}: {finding['message']}", file=sys.stderr)
+        print(f"{check_run.prefix}: {summary}", file=sys.stderr)
+        return result
     print(
-        f"{check_run.prefix}: passed (exit 0, {outcome.duration_seconds:.2f}s)",
+        f"{check_run.prefix}: passed (exit 0, {result.duration_seconds:.2f}s)",
         flush=True,
     )
-    return outcome
+    return result
+
+
+def _execute_command(
+    expanded: list[str], context: AdapterContext, spec: CommandSpec, deadline: float,
+) -> tuple[RunResult, list[str]]:
+    temporary: Path | None = None
+    environment: dict[str, str] | None = None
+    if spec.tests_pattern_re is not None:
+        temporary = Scratch.test_directory()
+        environment = explicit_environment()
+        environment["TMPDIR"] = str(temporary)
+    result = None
+    try:
+        result = run(
+            expanded,
+            cwd=context.root,
+            env=environment,
+            limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
+        )
+    finally:
+        if temporary is not None:
+            passed = (
+                result is not None
+                and result.execution == ExecutionOutcome.COMPLETED
+                and result.returncode == 0
+            )
+            leftover_paths = Scratch.finish_temporary(temporary, passed=passed)
+        else:
+            leftover_paths = []
+    assert result is not None
+    return result, leftover_paths
 
 
 def _run_command(context: AdapterContext) -> CheckResult:
@@ -358,22 +428,13 @@ def _run_command(context: AdapterContext) -> CheckResult:
         )
     deadline = check_run.start + spec.budget_seconds
     CheckDeadline.mark("command")
-    result = run(
-        expanded,
-        cwd=context.root,
-        limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
-    )
+    result, leftover_paths = _execute_command(expanded, context, spec, deadline)
     diagnostics = result.diagnostics()
     failure = _termination_failure(result, diagnostics, check_run=check_run)
     if failure is not None:
         return failure
-    return _command_evidence(
-        result,
-        diagnostics,
-        deadline,
-        spec=spec,
-        check_run=check_run,
-    )
+    outcome = _command_evidence(result, diagnostics, deadline, spec=spec, check_run=check_run)
+    return _report_command_result(outcome, leftover_paths, spec, check_run)
 
 
 ADAPTER = AdapterDescriptor(
@@ -403,5 +464,5 @@ ADAPTER = AdapterDescriptor(
             "Counting skipped tests as executed or fabricating test totals.",
         ),
     ),
-    rules=CatalogRule.catalog((), _EXIT_RULE, _OUTPUT_RULE, _NO_TEST_RULE),
+    rules=CatalogRule.catalog((), _EXIT_RULE, _OUTPUT_RULE, _NO_TEST_RULE, _LEFTOVER_RULE),
 )

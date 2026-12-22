@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
 import sys
 import time
 from collections import Counter
@@ -22,95 +20,11 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
-from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec, UsageError
+from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
 from .runner import ExecutionOutcome, RunResult, Scratch
-
-TEMPORARY_PATH_LIMIT = 10
-
-
-def temporary_test_directory() -> Path:
-    """Create the fresh directory a test suite receives as TMPDIR."""
-    try:
-        return Scratch.test_directory()
-    except OSError as error:
-        raise UsageError(
-            f"cannot create the temporary directory: {error}"
-        ) from error
-
-
-def _temporary_paths(directory: Path) -> list[str]:
-    """Every path left under DIRECTORY, relative to it and sorted."""
-    paths: list[str] = []
-
-    def fail(error: OSError) -> None:
-        raise error
-
-    for current, directories, files in os.walk(directory, onerror=fail):
-        base = Path(current)
-        paths.extend(
-            str((base / name).relative_to(directory))
-            for name in (*directories, *files)
-        )
-    return sorted(paths)
-
-
-def _temporary_count(count: int, singular: str, plural: str) -> str:
-    return f"{count} {singular if count == 1 else plural}"
-
-
-def read_cleanup_errors(paths: list[str]) -> str | None:
-    """Collect error text from cleanup reports left by test workers."""
-    if len(paths) > 0:
-        counts: dict[str, int] = {}
-        for relative in paths:
-            entry = relative.split(os.sep, 1)[0]
-            counts[entry] = counts.get(entry, 0) + 1
-        entries = sorted(counts.items())
-        shown = ", ".join(
-            name if count == 1 else f"{name} ({_temporary_count(count, 'path', 'paths')})"
-            for name, count in entries[:TEMPORARY_PATH_LIMIT]
-        )
-        more = len(entries) - TEMPORARY_PATH_LIMIT
-        if more > 0:
-            shown = f"{shown}, and {more} more"
-        return (
-            f"{_temporary_count(len(entries), 'entry', 'entries')} "
-            f"({_temporary_count(len(paths), 'path', 'paths')}) "
-            f"left in the suite's TMPDIR: {shown}"
-        )
-    return None
-
-
-def remove_temporary_directory(directory: Path) -> str | None:
-    """Remove test evidence files after restoring permissions needed for cleanup."""
-    if not os.path.lexists(directory):
-        return None
-    try:
-        Scratch.make_writable(directory)
-        shutil.rmtree(directory)
-    except OSError as error:
-        return f"cannot remove the temporary directory {directory}: {error}"
-    return None
-
-
-def finish_temporary(directory: Path) -> list[str]:
-    """List the paths left in DIRECTORY, then remove it."""
-    paths: list[str] = []
-    listing_error: str | None = None
-    try:
-        paths = _temporary_paths(directory)
-    except OSError as error:
-        listing_error = f"cannot list the temporary directory {directory}: {error}"
-    removal_error = remove_temporary_directory(directory)
-    if removal_error is not None:
-        raise UsageError(removal_error)
-    if listing_error is not None:
-        raise UsageError(listing_error)
-    return paths
-
 
 class Outcome(StrEnum):
     """Name the portable terminal outcomes shared by native suite adapters."""
@@ -494,8 +408,50 @@ def _zero_tests_reason(counts: _Counts) -> str | None:
 def _selection_collected_no_test(
     child: RunResult, records: list[TestRecord] | None, report_files: PythonReportFiles,
 ) -> bool:
-    clean = report_files.temporary_reason is None
-    return report_files.file_selection and clean and child.returncode == 5 and records == []
+    return (
+        report_files.file_selection and not report_files.leftovers
+        and child.returncode == 5 and records == []
+    )
+
+
+def _leftover_summary(leftovers: Sequence[Scratch.RunLeftover]) -> str | None:
+    summaries = []
+    for leftover in leftovers:
+        summary = Scratch.read_cleanup_errors(list(leftover.paths))
+        if summary is not None:
+            summaries.append(f"{leftover.label}: {summary}" if leftover.label else summary)
+    return "; ".join(summaries) or None
+
+
+def _leftover_findings(
+    leftovers: Sequence[Scratch.RunLeftover], *, reference: str,
+) -> list[FindingResult]:
+    findings = []
+    for leftover in leftovers:
+        location = f"{reference}: {leftover.label}" if leftover.label else reference
+        for entry, _count in Scratch.temporary_entries(leftover.paths):
+            findings.append(FindingResult(
+                subject=entry,
+                value=1,
+                threshold=0,
+                blocking=True,
+                location=location,
+                measurement={
+                    "failure": f"{location}: {entry} left in the suite's TMPDIR", "outcome": "leak",
+                },
+                rule="tests/leak",
+            ))
+    return findings
+
+
+def _apply_leftovers(
+    result: CheckResult, leftovers: Sequence[Scratch.RunLeftover], *, reference: str,
+) -> None:
+    summary = _leftover_summary(leftovers)
+    if result.outcome != "pass" or summary is None:
+        return
+    result.findings = [*result.findings, *_leftover_findings(leftovers, reference=reference)]
+    result.add_failure(summary)
 
 
 def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
@@ -526,7 +482,7 @@ class ErtEvidence:
     evidence: Path
     definitions: Sequence[EdebugDefinition]
     version: str
-    temporary_reason: str | None
+    leftovers: tuple[Scratch.RunLeftover, ...] = ()
     sampler: Sampler | None = None
 
 
@@ -549,9 +505,9 @@ class PythonReportTools:
 
 @dataclass(frozen=True, kw_only=True)
 class PythonReportFiles:
-    """Identify a shard receipt, its temporary tree's cleanup problem and whether it ran a file selection."""
+    """Identify a shard receipt, any leftovers from its temporary tree and whether it ran a file selection."""
     report: Path | None
-    temporary_reason: str | None
+    leftovers: tuple[Scratch.RunLeftover, ...] = ()
     driver: str = "unittest"
     file_selection: bool = False
 
@@ -567,7 +523,7 @@ def finish_ert(
     evidence_path = evidence.evidence
     definitions = evidence.definitions
     version = evidence.version
-    temporary_reason = evidence.temporary_reason
+    leftovers = evidence.leftovers
     sampler = evidence.sampler
     outcomes = _count_outcomes(records)
     counts = _Counts(len(records), outcomes[Outcome.SKIPPED])
@@ -585,7 +541,7 @@ def finish_ert(
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
     _apply_leak_evidence("lisp", result, measured=False)
-    result.add_failure(temporary_reason)
+    _apply_leftovers(result, leftovers, reference=f"{run.check.id}: {spec.suite}")
     if result.reason is not None:
         print(f"{run.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
     return result
@@ -698,12 +654,12 @@ def _attach_unittest_report(
 
 
 def _with_coverage(
-    result: CheckResult, run: CheckRun, temporary_reason: str | None, report_error: str | None,
-    collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
+    result: CheckResult, run: CheckRun, leftovers: Sequence[Scratch.RunLeftover],
+    report_error: str | None, collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
 ) -> CheckResult:
     if (
         collect_coverage is None or result.outcome != "pass"
-        or temporary_reason is not None or report_error is not None
+        or leftovers or report_error is not None
     ):
         return result
     coverage = collect_coverage()
@@ -723,10 +679,9 @@ def _verdict_before_summary(
     report_files: PythonReportFiles,
 ) -> CheckResult | UnittestEvidence:
     """Decide a Python suite verdict that needs no summary, or return the translated case evidence."""
-    temporary_reason = report_files.temporary_reason
     failure = _python_execution_failure(run, child)
     if failure is not None:
-        return run.finish(failure, temporary_reason, child.combined_text)
+        return run.finish(failure, None, child.combined_text)
     records, error = translator(report_files.report)
     if _selection_collected_no_test(child, records, report_files):
         return run.no_selected_test()
@@ -742,18 +697,18 @@ def finish_python(
 ) -> CheckResult:
     """Complete Python suite reporting from child execution, case records and coverage evidence."""
     report = report_files.report
-    temporary_reason = report_files.temporary_reason
+    leftovers = report_files.leftovers
     combined = child.combined_text
     verdict = _verdict_before_summary(
         run, child, translator=report_tools.translator, report_files=report_files,
     )
     if isinstance(verdict, CheckResult):
-        return _with_coverage(verdict, run, temporary_reason, None, report_tools.collect_coverage)
+        return _with_coverage(verdict, run, leftovers, None, report_tools.collect_coverage)
     records, error = verdict
     failure_findings = _findings(_failures(records or []), report_files.driver)
     error = _unittest_report_error(report, child, failure_findings, error, driver=report_files.driver)
     result = _python_summary_result(run, child, report_tools.read_summary())
-    result = _with_coverage(result, run, temporary_reason, error, report_tools.collect_coverage)
+    result = _with_coverage(result, run, leftovers, error, report_tools.collect_coverage)
     _attach_unittest_report(
         result,
         child,
@@ -767,8 +722,9 @@ def finish_python(
     _apply_leak_evidence(
         "python", result, measured=records is not None and report_files.driver == "unittest",
     )
-    if result.outcome != "pass" or temporary_reason is not None:
-        return run.finish(result, temporary_reason, combined)
+    _apply_leftovers(result, leftovers, reference=f"{run.check.id}: {report_files.driver}")
+    if result.outcome != "pass":
+        return run.finish(result, None, combined)
     return result
 
 

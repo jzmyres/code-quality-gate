@@ -75,7 +75,7 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(lines.count("Principles:"), 1)
         self.assertIn(
             "smoke: measures command/exit-status, command/output-mismatch, "
-            "command/no-test-executed; bound: no threshold",
+            "command/no-test-executed, command/leftover; bound: no threshold",
             lines,
         )
         advice = advice_lines("smoke", guidance["adapters"]["command"])
@@ -104,7 +104,7 @@ class GuidanceTests(FixtureCase):
         lines = result.stdout.splitlines()
         self.assertIn(
             "smoke: measures command/exit-status, command/output-mismatch, "
-            "command/no-test-executed; bound: no threshold",
+            "command/no-test-executed, command/leftover; bound: no threshold",
             lines,
         )
         self.assertIn(

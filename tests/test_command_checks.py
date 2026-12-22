@@ -21,8 +21,10 @@ from support import (
     DrivenClock,
     FixtureCase,
     _add_check_to_class,
+    assert_command_leftover_finding,
     fixture_context,
     output,
+    long_temporary_directory,
     process_state,
     report_array,
     report_field,
@@ -353,6 +355,60 @@ class CommandCheckTests(FixtureCase):
         check = self.check_by_id(document, "lint")
         self.assertEqual(check["evidence"], ["tests"])
         self.assertEqual(check["measurement"], {"tests": 2})
+
+    def test_a_test_producing_command_receives_its_own_empty_temporary_directory(self) -> None:
+        caller = long_temporary_directory(self)
+        marker = self.base / "command-tmpdir"
+        script = (
+            "import os, pathlib; directory = pathlib.Path(os.environ['TMPDIR']); "
+            f"assert directory.is_dir() and not any(directory.iterdir()); "
+            f"pathlib.Path({str(marker)!r}).write_text(str(directory)); print('Ran 1 tests')"
+        )
+        self.write_config(
+            with_command(json.dumps(["python3", "-c", script]),
+                         patterns=_OutputPatterns(tests_pattern="^Ran (\\d+) tests?"))
+        )
+        env = self.default_tool_env()
+        env["TMPDIR"] = str(caller)
+        result, document = self.run_json(env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_lint_outcome(document, "pass")
+        suite_directory = Path(marker.read_text(encoding="utf-8"))
+        self.assertNotEqual(suite_directory, caller)
+        self.assertTrue(suite_directory.is_relative_to(caller))
+        self.assertTrue(suite_directory.name.startswith("qg-t-"))
+        self.assertFalse(suite_directory.exists())
+
+    def test_a_leftover_from_a_test_producing_command_is_a_finding(self) -> None:
+        script = (
+            "import os, pathlib; "
+            "(pathlib.Path(os.environ['TMPDIR']) / 'leftover.txt').write_text('left'); "
+            "print('Ran 1 tests')"
+        )
+        self.write_config(
+            with_command(json.dumps(["python3", "-c", script]),
+                         patterns=_OutputPatterns(tests_pattern="^Ran (\\d+) tests?"))
+        )
+        result, check = self.failed_lint()
+        assert_command_leftover_finding(self, check)
+        self.assertEqual(
+            report_text(check, "reason"),
+            "1 entry (1 path) left in the suite's TMPDIR: leftover.txt",
+        )
+        self.assertIn("command/leftover", result.stderr)
+
+    def test_a_bash_command_suite_leaving_a_temporary_file_is_a_finding(self) -> None:
+        self.add_file(
+            "tests/suite.sh",
+            "#!/bin/bash\n: > \"$TMPDIR/leftover.txt\"\nprintf 'Ran 1 test in 0.001s\\n'\n",
+        )
+        self.write_config(
+            with_command(json.dumps(["bash", "tests/suite.sh"]),
+                         patterns=_OutputPatterns(tests_pattern="^Ran (\\d+) tests? in"))
+        )
+        result, check = self.failed_lint()
+        assert_command_leftover_finding(self, check)
+        self.assertIn("command/leftover", result.stderr)
 
     def test_command_with_zero_executed_tests_fails(self) -> None:
         run = json.dumps(

@@ -625,7 +625,7 @@ adapter = "comments"
         self.assertEqual(document["decision"], "accepted")
         self.assertRegex(
             result.stderr.splitlines()[-1],
-            r"^check: passed \(3 checks\); 13 rules ran: inventory/.*, hygiene/.*, command/exit-status, .*; "
+            r"^check: passed \(3 checks\); 14 rules ran: inventory/.*, hygiene/.*, command/exit-status, .*; "
             r"\d+ rules not run: .*mutation/SURVIVED",
         )
 

@@ -45,12 +45,6 @@ from quality_gate.runner import (
 from quality_gate.runner import (
     run as run,
 )
-from quality_gate.test_results import (
-    finish_temporary,
-    read_cleanup_errors,
-    remove_temporary_directory,
-    temporary_test_directory,
-)
 
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
@@ -473,7 +467,7 @@ class _ErtShard:
 class _ErtCompletion:
     limit: int
     version: str
-    temporary_reason: str | None
+    leftovers: tuple[Scratch.RunLeftover, ...]
     sampler: resources.Sampler
 
 
@@ -758,7 +752,7 @@ def _finish_shards(
         result = check_run.stopped(
             reason, outcome=outcome, execution=child.execution, diagnostics=child.diagnostics(), report=False,
         )
-        return check_run.finish(result, completion.temporary_reason)
+        return check_run.finish(result, None)
     document = _merge_documents(documents)
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
@@ -772,25 +766,25 @@ def _finish_shards(
             evidence=evidence,
             definitions=document["definitions"],
             version=reported_version,
-            temporary_reason=completion.temporary_reason,
+            leftovers=completion.leftovers,
             sampler=completion.sampler,
         ),
     )
 
 
-def _finish_shard_temporary(directory: Path) -> str | None:
-    reasons = []
+def _finish_shard_temporary(directory: Path) -> tuple[Scratch.RunLeftover, ...]:
+    leftovers = []
     try:
         for temporary in sorted(directory.iterdir()):
-            reason = read_cleanup_errors(finish_temporary(temporary))
-            if reason:
+            paths = Scratch.finish_temporary(temporary)
+            if paths:
                 index = temporary.name.removeprefix("qg-t-")
-                reasons.append(f"child {index}: {reason}")
+                leftovers.append(Scratch.RunLeftover(f"child {index}", tuple(paths)))
     finally:
-        error = remove_temporary_directory(directory)
+        error = Scratch.remove_temporary_directory(directory)
         if error is not None:
             raise UsageError(error)
-    return "; ".join(reasons) or None
+    return tuple(leftovers)
 
 
 def run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
@@ -832,7 +826,7 @@ def _run_suite(
             configuration_error=True,
             outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
         )
-    temporary = temporary_test_directory()
+    temporary = Scratch.test_directory()
     shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only)
     CheckDeadline.mark("Emacs test command")
     try:
@@ -848,13 +842,13 @@ def _run_suite(
             group = run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
                         limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
     finally:
-        temporary_reason = _finish_shard_temporary(temporary)
+        leftovers = _finish_shard_temporary(temporary)
     return _finish_shards(
         check_run,
         shards,
         group,
         completion=_ErtCompletion(
-            limit=limit, version=version, temporary_reason=temporary_reason, sampler=sampler
+            limit=limit, version=version, leftovers=leftovers, sampler=sampler
         ),
     )
 

@@ -22,7 +22,9 @@ from support import (
     RunOptions,
     assert_gate_temporary_directory,
     assert_sampled_test,
+    assert_suite_failure_only,
     assert_temporary_failure,
+    assert_temporary_finding,
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
     caller_environment,
@@ -466,12 +468,15 @@ requires = "legacy-tests"
 
     def test_a_temporary_file_left_by_the_suite_fails(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
-                      "(ert-deftest temporary () (make-temp-file \"qg-left-\"))\n"
+                      "(ert-deftest temporary ()\n"
+                      "  (let ((path (make-temp-file \"qg-left-\")))\n"
+                      "    (should (file-exists-p path))))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome(
             "fail", "1 entry (1 path) left in the suite's TMPDIR:", "qg-left-"
         )
         self.assertIn("qg-left-", report_text(check, "reason"))
+        assert_temporary_finding(self, check, entry="qg-left-", run="legacy-tests")
 
     def test_a_temporary_file_removed_by_the_suite_passes(self) -> None:
         self.add_file("tests/suite.el", "(require 'ert)\n"
@@ -491,18 +496,18 @@ requires = "legacy-tests"
             },
         )
 
-    def test_a_failing_suite_reports_its_condition_and_the_leftover(self) -> None:
+    def test_a_failing_suite_reports_only_its_failure_and_removes_leftovers(self) -> None:
+        marker = self.base / "failed-suite-tmpdir"
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest temporary ()\n"
                       "  (make-temp-file \"qg-left-\")\n"
+                      f"  (with-temp-file {json.dumps(str(marker))} (insert (getenv \"TMPDIR\")))\n"
                       "  (ert-fail \"deliberate\"))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        _result, check = self.assert_outcome(
-            "fail", "deliberate",
-            "1 entry (1 path) left in the suite's TMPDIR:", "qg-left-",
+        _result, check = self.assert_outcome("fail", "deliberate")
+        assert_suite_failure_only(
+            self, check, marker, failure="deliberate", subject="temporary",
         )
-        self.assertIn("deliberate", report_text(check, "reason"))
-        self.assertIn("qg-left-", report_text(check, "reason"))
 
     def test_a_read_only_temporary_tree_fails_and_is_removed(self) -> None:
         marker = self.base / "read-only-tmpdir"
@@ -511,6 +516,7 @@ requires = "legacy-tests"
                       "  (let* ((directory (make-temp-file \"qg-read-only-\" t))\n"
                       "         (evidence (expand-file-name \"evidence\" directory)))\n"
                       "    (with-temp-file evidence (insert \"left\"))\n"
+                      "    (should (file-directory-p directory))\n"
                       "    (set-file-modes evidence #o444)\n"
                       "    (set-file-modes directory #o555)\n"
                       f"    (with-temp-file {json.dumps(str(marker))} "
@@ -532,6 +538,7 @@ requires = "legacy-tests"
                       "  (let ((directory (expand-file-name \"unreadable\" "
                       "(getenv \"TMPDIR\"))))\n"
                       "    (make-directory directory)\n"
+                      "    (should (file-directory-p directory))\n"
                       "    (set-file-modes directory #o000)))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         result, document = self.run_json()

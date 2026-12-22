@@ -106,6 +106,11 @@ must_match = "expected"
 adapter = "command"
 run = ["echo", "Ran 0 tests"]
 tests_pattern = 'Ran (\\d+) tests'
+
+[checks.leftover]
+adapter = "command"
+run = ["bash", "-c", ': > "$TMPDIR/leftover.txt"; echo Ran 1 tests']
+tests_pattern = 'Ran (\\d+) tests'
 """
 _APP = '''"""Hold the fixture definitions."""
 # a comment

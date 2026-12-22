@@ -166,8 +166,8 @@ DECISIONS = (
     ),
     Decision(
         "tests_temporary_paths",
-        "quality_gate/test_results.py",
-        "read_cleanup_errors",
+        "quality_gate/runner.py",
+        "Scratch.read_cleanup_errors",
         "negate",
         "len(paths) > 0",
         "A test suite that leaves files in its temporary directory fails.",

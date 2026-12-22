@@ -1034,14 +1034,68 @@ def assert_base_measurement(
     case.assertEqual(measurement["base"], {"commit": commit, "source": source})
 
 
+def assert_temporary_finding(
+    case: unittest.TestCase, check: Mapping[str, object], *, entry: str, run: str
+) -> None:
+    """The check reported one leftover finding naming its entry and test run."""
+    findings = report_rows(check, "findings")
+    case.assertEqual(len(findings), 1, findings)
+    finding = findings[0]
+    assert isinstance(finding, Mapping)
+    case.assertEqual(report_text(finding, "rule"), "tests/leak")
+    case.assertIn(entry, report_text(finding, "subject"))
+    case.assertIn(run, report_text(finding, "location"))
+    failure = report_text(finding, "measurement", "failure")
+    case.assertIn(entry, failure)
+    case.assertIn("left in the suite's TMPDIR", failure)
+
+
 def assert_temporary_failure(
     case: unittest.TestCase, check: Mapping[str, object], marker: Path
 ) -> None:
-    """The leftover failed the check and the gate removed its directory."""
+    """The leftover failed the check, named its finding and its directory is gone."""
     reason = check["reason"]
     assert isinstance(reason, str)
     case.assertIn("qg-read-only-", reason)
+    assert_temporary_finding(case, check, entry="qg-read-only-", run="tests")
     case.assertFalse(Path(marker.read_text(encoding="utf-8")).exists())
+
+
+def assert_suite_failure_only(
+    case: unittest.TestCase,
+    check: Mapping[str, object],
+    marker: Path,
+    *,
+    failure: str,
+    subject: str,
+) -> None:
+    """A failed suite reports its failure only and removes its temporary leftovers."""
+    reason = report_text(check, "reason")
+    case.assertIn(failure, reason)
+    case.assertNotIn("qg-left-", reason)
+    case.assertNotIn("suite's TMPDIR", reason)
+    case.assertEqual(
+        [(report_text(row, "rule"), report_text(row, "subject"))
+         for row in report_rows(check, "findings")],
+        [("tests/failure", subject)],
+    )
+    case.assertFalse(Path(marker.read_text(encoding="utf-8")).exists())
+
+
+def assert_command_leftover_finding(
+    case: unittest.TestCase, check: Mapping[str, object]
+) -> None:
+    """The command check reported one leftover finding naming its entry and test run."""
+    findings = report_rows(check, "findings")
+    case.assertEqual(len(findings), 1, findings)
+    finding = findings[0]
+    assert isinstance(finding, Mapping)
+    case.assertEqual(report_text(finding, "rule"), "command/leftover")
+    case.assertEqual(report_text(finding, "subject"), "leftover.txt")
+    message = report_text(finding, "message")
+    case.assertIn("lint", message)
+    case.assertIn("leftover.txt", message)
+    case.assertIn("left in the suite's TMPDIR", message)
 
 
 def long_temporary_directory(case: unittest.TestCase) -> Path:

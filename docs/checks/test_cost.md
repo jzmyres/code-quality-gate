@@ -69,19 +69,23 @@ M the run's total output size, then each tail line as `check: | LINE`. An empty 
 `check: output tail: empty`.
 See the [result schema](../SCHEMA.md#result-check---json).
 
-Every `tests` check with a Python runner runs its command with `TMPDIR` set to a fresh directory with a short
-`qg-t-` prefix inside the gate run's scratch root. After the command exits, the gate lists every
-path left under that directory, relative to it and sorted. A path list holds one path for each entry
-left directly in the directory, plus one for each file and each directory inside a left directory at
-any depth, so a left directory counts itself and everything under it. Any path left fails the check,
-naming the entries left directly in the directory, each with its path count, and the total:
+Every check that runs a repository's tests gives each suite process an empty `TMPDIR` in the
+explicit environment it builds: a `tests` check with a Python or Lisp runner, and a `command` check
+with `tests_pattern`. The directory has a short `qg-t-` prefix inside the gate run's scratch root.
+After the command exits, the gate lists every path left under that directory, relative to it and
+sorted. A path list holds one path for each entry left directly in the directory, plus one for
+each file and each directory inside a left directory at any depth, so a left directory counts
+itself and everything under it. After a run that passed, each entry left directly in the
+directory is a finding that names the entry and the test run, with bound zero: `tests/leak` for a
+`tests` check and `command/leftover` for a command check. The summary still names entries and
+their path counts:
 `87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...` lists at most ten
 entries, sorted, then `and N more`; an entry with one path is named without a count, and `entry`
-and `path` are singular when their count is 1. A command that failed for another reason reports
-both reasons. The gate removes the directory whether the suite passed or failed, restoring the
-owner's read, write and search bits on every directory before removing its contents. A listing or
-removal that still fails is a decision error naming the directory and the operating-system error;
-it is never ignored. No policy key enables or disables this rule.
+and `path` are singular when their count is 1. A run that failed reports its failure only; its
+leftovers are removed with the directory. The gate removes the directory whether the suite passed
+or failed, restoring the owner's read, write and search bits on every directory before removing
+its contents. A listing or removal that still fails is a decision error naming the directory and
+the operating-system error; it is never ignored. No policy key enables or disables this rule.
 
 A test launcher that starts the consumer's Python programs as subprocesses uses the same prefix.
 Set `{python-prefix}` as a separate argument in the configured `run` list to pass the prefix

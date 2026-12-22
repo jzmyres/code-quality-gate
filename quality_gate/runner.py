@@ -97,8 +97,16 @@ _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scra
 class Scratch:
     """Own the run's temporary files, directories and scratch lifecycle."""
 
+    TEMPORARY_PATH_LIMIT = 10
+
     class CleanupError(UsageError):
         """Signal that the run completed and its scratch could not be removed."""
+
+    @dataclass(frozen=True)
+    class RunLeftover:
+        """Name the paths left in one test run's temporary directory."""
+        label: str
+        paths: tuple[str, ...]
 
     @staticmethod
     def directory(
@@ -109,8 +117,84 @@ class Scratch:
 
     @staticmethod
     def test_directory() -> Path:
-        """Create a directory whose lifetime is managed by the test check."""
-        return Path(tempfile.mkdtemp(prefix="qg-t-"))
+        """Create an empty directory for one test run's temporary files."""
+        try:
+            return Path(tempfile.mkdtemp(prefix="qg-t-"))
+        except OSError as error:
+            raise UsageError(f"cannot create the temporary directory: {error}") from error
+
+    @staticmethod
+    def temporary_paths(directory: Path) -> list[str]:
+        """List every path left under DIRECTORY, relative to it and sorted."""
+        paths: list[str] = []
+
+        def fail(error: OSError) -> None:
+            raise error
+
+        for current, directories, files in os.walk(directory, onerror=fail):
+            base = Path(current)
+            paths.extend(
+                str((base / name).relative_to(directory))
+                for name in (*directories, *files)
+            )
+        return sorted(paths)
+
+    @staticmethod
+    def temporary_entries(paths: Iterable[str]) -> list[tuple[str, int]]:
+        """Group paths by their top-level entry and count each entry's paths."""
+        counts: dict[str, int] = {}
+        for relative in paths:
+            entry = relative.split(os.sep, 1)[0]
+            counts[entry] = counts.get(entry, 0) + 1
+        return sorted(counts.items())
+
+    @staticmethod
+    def read_cleanup_errors(paths: list[str]) -> str | None:
+        """Summarize the paths left directly in a suite temporary directory."""
+        if len(paths) > 0:
+            entries = Scratch.temporary_entries(paths)
+            shown = ", ".join(
+                name if count == 1 else f"{name} ({_temporary_count(count, 'path', 'paths')})"
+                for name, count in entries[:Scratch.TEMPORARY_PATH_LIMIT]
+            )
+            more = len(entries) - Scratch.TEMPORARY_PATH_LIMIT
+            if more > 0:
+                shown = f"{shown}, and {more} more"
+            return (
+                f"{_temporary_count(len(entries), 'entry', 'entries')} "
+                f"({_temporary_count(len(paths), 'path', 'paths')}) "
+                f"left in the suite's TMPDIR: {shown}"
+            )
+        return None
+
+    @staticmethod
+    def remove_temporary_directory(directory: Path) -> str | None:
+        """Remove test evidence files after restoring permissions needed for cleanup."""
+        if not os.path.lexists(directory):
+            return None
+        try:
+            Scratch.make_writable(directory)
+            shutil.rmtree(directory)
+        except OSError as error:
+            return f"cannot remove the temporary directory {directory}: {error}"
+        return None
+
+    @staticmethod
+    def finish_temporary(directory: Path, *, passed: bool = True) -> list[str]:
+        """List the paths left in DIRECTORY when PASSED, then remove it."""
+        paths: list[str] = []
+        listing_error: str | None = None
+        if passed:
+            try:
+                paths = Scratch.temporary_paths(directory)
+            except OSError as error:
+                listing_error = f"cannot list the temporary directory {directory}: {error}"
+        removal_error = Scratch.remove_temporary_directory(directory)
+        if removal_error is not None:
+            raise UsageError(removal_error)
+        if listing_error is not None:
+            raise UsageError(listing_error)
+        return paths
 
     @staticmethod
     def file(*, dir: Path | None = None) -> IO[bytes]:
@@ -178,6 +262,10 @@ class Scratch:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
             finally:
                 signal.signal(signal.SIGTERM, previous_handler)
+
+
+def _temporary_count(count: int, singular: str, plural: str) -> str:
+    return f"{count} {singular if count == 1 else plural}"
 
 
 def _copy_directory(copy_root: Path, name: str) -> Path:

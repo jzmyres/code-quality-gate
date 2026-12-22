@@ -824,8 +824,11 @@ count as `tests:ID:skipped`, which carries the original `ran` and `skipped` coun
 Configured summary patterns supply the aggregate counts for Python and command suites.
 A Python unittest case that changes `sys.argv`, `sys.path` or `os.environ` fails with a `tests/leak`
 finding naming the changed variable and entries; `sys.argv` and `sys.path` are compared as lists and
-`os.environ` as a mapping. A passing suite without this measurement, an ERT, pytest or opaque Python
-command suite, names the reader gap `test leaks`. A case that fails otherwise keeps its own outcome.
+`os.environ` as a mapping. After a passing run, every entry left in a suite's gate-owned temporary
+directory is also a `tests/leak` finding naming the entry and the test run, with bound zero. A run
+that failed reports its failure only and its leftovers are removed with the directory. A passing
+suite without this measurement, an ERT, pytest or opaque Python command suite, names the reader gap
+`test leaks`. A case that fails otherwise keeps its own outcome.
 The Python runner reports `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
 item's collecting test file when the defining file lies outside the repository. A pytest row that

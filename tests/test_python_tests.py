@@ -17,7 +17,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -29,7 +28,9 @@ from support import (
     FixtureCase,
     assert_gate_temporary_directory,
     assert_sampled_test,
+    assert_suite_failure_only,
     assert_temporary_failure,
+    assert_temporary_finding,
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
     copy_tree_writable,
@@ -354,13 +355,72 @@ class PythonTestsTests(FixtureCase):
             "    def test_left(self):\n"
             "        import os\n"
             "        import tempfile\n"
-            "        descriptor, _path = tempfile.mkstemp(prefix='qg-left-')\n"
-            "        os.close(descriptor)\n",
+            "        descriptor, path = tempfile.mkstemp(prefix='qg-left-')\n"
+            "        os.close(descriptor)\n"
+            "        self.assertTrue(os.path.exists(path))\n",
         )
         _result, check = self.failed_tests(
             "1 entry (1 path) left in the suite's TMPDIR:", "qg-left-"
         )
         self.assertIn("qg-left-", report_text(check, "reason"))
+        assert_temporary_finding(self, check, entry="qg-left-", run="tests")
+
+    def test_a_bash_suite_leaving_a_temporary_file_fails(self) -> None:
+        self.write_config(tests_config(
+            run=json.dumps(["bash", "tests/suite.sh"]),
+            tests_pattern=r"^Ran (\d+) tests? in",
+        ))
+        self.add_file(
+            "tests/suite.sh",
+            "#!/bin/bash\n: > \"$TMPDIR/leftover.txt\"\nprintf 'Ran 1 test in 0.001s\\n'\n",
+        )
+        _result, check = self.failed_tests(
+            "1 entry (1 path) left in the suite's TMPDIR: leftover.txt"
+        )
+        assert_temporary_finding(self, check, entry="leftover.txt", run="tests")
+        self.assertEqual(report_text(check, "reason"),
+                         "1 entry (1 path) left in the suite's TMPDIR: leftover.txt")
+
+    def test_more_entries_than_the_limit_end_with_and_n_more(self) -> None:
+        names = [f"left-{index:02d}" for index in range(11)]
+        body = (
+            "    def test_left(self):\n"
+            "        import os\n"
+            "        import pathlib\n"
+            "        temporary = pathlib.Path(os.environ['TMPDIR'])\n"
+            + "".join(
+                f"        (temporary / {name!r}).write_text('')\n" for name in names
+            )
+            + "        self.assertTrue(temporary.is_dir())\n"
+        )
+        self.add_test("test_temporary", body)
+        _result, check = self.failed_tests("left-00")
+        self.assertEqual(
+            report_text(check, "reason"),
+            f"11 entries (11 paths) left in the suite's TMPDIR: "
+            f"{', '.join(sorted(names)[:10])}, and 1 more",
+        )
+        findings = report_rows(check, "findings")
+        self.assertEqual(len(findings), 11, findings)
+        self.assertEqual(
+            [report_text(row, "subject") for row in findings], sorted(names),
+        )
+        self.assertTrue(all(report_text(row, "rule") == "tests/leak" for row in findings))
+
+    def test_temporary_removal_failure_is_reported_with_its_path(self) -> None:
+        self.assertIn("remove_temporary_directory", vars(runner.Scratch))
+        self.add_test(
+            "test_sample",
+            "    def test_one(self):\n        self.assertTrue(True)\n",
+        )
+        message = f"cannot remove the temporary directory {self.base}: denied"
+        with mock.patch.object(
+            runner.Scratch, "remove_temporary_directory", return_value=message
+        ):
+            result, document = self.run_tests()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertIn(message, report_text(document, "error"))
 
     def test_a_temporary_file_removed_by_the_suite_passes(self) -> None:
         self.add_test(
@@ -376,21 +436,24 @@ class PythonTestsTests(FixtureCase):
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 1)
 
-    def test_a_failing_suite_reports_its_exit_and_the_leftover(self) -> None:
+    def test_a_failing_suite_reports_only_its_failure_and_removes_leftovers(self) -> None:
+        marker = self.base / "failed-suite-tmpdir"
         self.add_test(
             "test_temporary",
             "    def test_left(self):\n"
+            "        import os\n"
+            "        import pathlib\n"
             "        import tempfile\n"
             "        tempfile.mkdtemp(prefix='qg-left-')\n"
+            f"        pathlib.Path({str(marker)!r}).write_text(os.environ['TMPDIR'])\n"
             "        self.fail('deliberate')\n",
         )
-        _result, check = self.failed_tests(
-            "command exited 1",
-            "1 entry (1 path) left in the suite's TMPDIR:",
-            "qg-left-",
+        _result, check = self.failed_tests("command exited 1")
+        self.assertEqual(report_text(check, "reason"), "command exited 1")
+        assert_suite_failure_only(
+            self, check, marker, failure="command exited 1",
+            subject="test_temporary.Sample.test_left",
         )
-        self.assertIn("command exited 1", report_text(check, "reason"))
-        self.assertIn("qg-left-", report_text(check, "reason"))
 
     def test_a_read_only_temporary_tree_fails_and_is_removed(self) -> None:
         marker = self.base / "read-only-tmpdir"
@@ -405,7 +468,8 @@ class PythonTestsTests(FixtureCase):
             "        evidence = directory / 'evidence'\n"
             "        evidence.write_text('left')\n"
             "        evidence.chmod(0o444)\n"
-            "        directory.chmod(0o555)\n",
+            "        directory.chmod(0o555)\n"
+            "        self.assertTrue(directory.is_dir())\n",
         )
         _result, check = self.failed_tests(
             "1 entry (2 paths) left in the suite's TMPDIR: qg-read-only-",
@@ -437,6 +501,10 @@ class PythonTestsTests(FixtureCase):
             "3 entries (6 paths) left in the suite's TMPDIR: "
             "a-dir (4 paths), b.el, c.txt",
         )
+        self.assertEqual(
+            [(row["rule"], row["subject"]) for row in report_rows(check, "findings")],
+            [("tests/leak", "a-dir"), ("tests/leak", "b.el"), ("tests/leak", "c.txt")],
+        )
 
     def test_an_unreadable_temporary_subtree_fails_closed_and_names_its_path(self) -> None:
         marker = self.base / "unreadable-tmpdir"
@@ -448,6 +516,7 @@ class PythonTestsTests(FixtureCase):
             f"        pathlib.Path({str(marker)!r}).write_text(os.environ['TMPDIR'])\n"
             "        directory = pathlib.Path(os.environ['TMPDIR']) / 'unreadable'\n"
             "        directory.mkdir()\n"
+            "        self.assertTrue(directory.is_dir())\n"
             "        directory.chmod(0)\n",
         )
         result, document = self.run_tests()
@@ -1657,7 +1726,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             child,
             context,
             evidence=python_tests._CollectedTestEvidence(
-                deadline=math.inf, data_dir=data_dir, report=None, temporary_reason=None
+                deadline=math.inf, data_dir=data_dir, report=None, leftovers=()
             ),
         )
 
@@ -2048,48 +2117,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             self.assertIn("coverage.ini", unreadable)
             self.assertIn("denied", unreadable)
 
-    def test_more_entries_than_the_limit_end_with_and_n_more(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary)
-            names = [f"left-{index:02d}" for index in range(11)]
-            for name in names:
-                (directory / name).write_text("", encoding="utf-8")
-            walk = os.walk
-
-            def reversed_walk(
-                top: str | os.PathLike[str], *, onerror: Callable[[OSError], None],
-            ) -> Iterator[tuple[str, list[str], list[str]]]:
-                for current, directories, files in walk(top, onerror=onerror):
-                    yield (
-                        current,
-                        sorted(directories, reverse=True),
-                        sorted(files, reverse=True),
-                    )
-
-            with mock.patch.object(os, "walk", side_effect=reversed_walk):
-                paths = test_results._temporary_paths(directory)
-        self.assertEqual(paths, sorted(names))
-        self.assertEqual(
-            test_results.read_cleanup_errors(paths),
-            "11 entries (11 paths) left in the suite's TMPDIR: "
-            + ", ".join(sorted(names)[: test_results.TEMPORARY_PATH_LIMIT])
-            + ", and 1 more",
-        )
-
-    def test_temporary_cleanup_failure_is_reported_with_its_path(self) -> None:
-        with tempfile.TemporaryDirectory() as temporary:
-            directory = Path(temporary) / "tmp"
-            directory.mkdir()
-            message = (
-                f"cannot remove the temporary directory {directory}: denied"
-            )
-            with mock.patch.object(
-                test_results, "remove_temporary_directory", return_value=message
-            ):
-                with self.assertRaises(policy.UsageError) as raised:
-                    test_results.finish_temporary(directory)
-        self.assertIn(str(directory), str(raised.exception))
-
     def test_setup_returns_the_data_directory_and_prefix(self) -> None:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -2257,7 +2284,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 child,
                 mock.Mock(),
                 evidence=python_tests._CollectedTestEvidence(
-                    deadline=math.inf, data_dir=report.parent, report=report, temporary_reason=None
+                    deadline=math.inf, data_dir=report.parent, report=report, leftovers=()
                 ),
             )
         self.assertEqual(result.outcome, "unsupported")

@@ -1,7 +1,7 @@
 # command
 
 Standard profile: optional; no threshold; judges test files; judges files the inventory does not decide are code.
-Rules: `command/exit-status` (repository-wide); `command/output-mismatch` (repository-wide); `command/no-test-executed` (repository-wide).
+Rules: `command/exit-status` (repository-wide); `command/output-mismatch` (repository-wide); `command/no-test-executed` (repository-wide); `command/leftover` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Policy
@@ -20,3 +20,8 @@ Each finding carries its catalog rule id in the `rule` field.
 * A command that completes and fails reports one finding with `subject` (`check`), `rule`, `message`
   and `blocking`: `exit-status` for a nonzero exit, `output-mismatch` for output that does not match
   `must_match`, and `no-test-executed` for zero executed tests.
+* A test-producing command check (`tests_pattern` set) runs with its own empty `TMPDIR` in the
+  explicit environment built for it. After a passing run, each entry left there is a
+  `command/leftover` finding whose subject names the entry and whose message names the test run,
+  with bound zero. The temporary directory is removed afterwards. A failed run reports its failure
+  only and its leftovers are removed with the directory.
