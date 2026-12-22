@@ -3,13 +3,10 @@
 A reusable, offline code-quality gate any repository can run, built to keep AI-written code high
 quality and maintainable. Consuming repositories pin it as a git submodule and declare their own
 configuration (`quality-gate.toml`); this repository gates itself with the same tool. The
-implementation is the `quality_gate/` package (`policy`, `adapters`, `command`, `files`, `tools`, `runner`,
-`ratchet`, `clones`, `source_chars`, `output_patterns`,
-`suites` (the `tests` check), `python_tests` (Python runner), `crap` (the shared CRAP check), `python_crap`, `elisp_crap` and `shell_crap` (language evidence), `shape`, `mutation`, `variant_dispatch`, `elisp_tests` (Lisp runner), `elisp_lint`, `shell_lint`, `elisp/qg-elisp-child.el`,
-`elisp/qg-elisp-complexity.el`, `elisp/qg-elisp-lint.el`, `verification`, `covrun`,
-`coverage_tool`, `checks`, `ledger` (what each rule measured, not measured or excluded, including allowances and dynamic evaluations), `gate_result`,
-`identity`, `cli`);
-`qg.py` is the entry point. Each check module owns its descriptor, spec parser, and runner.
+implementation is the `quality_gate/` package; `qg.py` is the entry point. `suites` is the `tests` check,
+with `python_tests` and `elisp_tests` as its runners; `crap` is the shared CRAP check, with `python_crap`,
+`elisp_crap` and `shell_crap` as its language evidence; `ledger` records what each rule measured, did not
+measure or excluded. Each check module owns its descriptor, spec parser, and runner.
 `adapter_core.py` provides the shared adapter types, registration validation, and helpers.
 `adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
 language driver table. Imports between modules follow the module contracts in `quality-gate.toml`.
