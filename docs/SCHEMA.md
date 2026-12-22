@@ -172,7 +172,8 @@ the languages of its selected files. The `tests` and `crap` adapters use their p
 sub-table language, `fails_first` uses the runner languages of the tests checks it replays,
 and `module_depth` uses the languages of the production files.
 Inventory assigns `make` to `Makefile`, `GNUmakefile`, and `*.mk`, `toml` to `*.toml`,
-`yaml` to `*.yaml` and `*.yml`, and `lisp-data` to Emacs Lisp data files with suffix `.eld` when a
+`yaml` to `*.yaml` and `*.yml`, `lisp-data` to Emacs Lisp data files with suffix `.eld`, and
+`plain-data` to plain data files with suffixes `.txt`, `.patch`, `.diff`, `.env` and `.conf` when a
 configured interpreter does not supply the language.
 For each language the check reads that lacks the named driver, the runner prints
 `{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with

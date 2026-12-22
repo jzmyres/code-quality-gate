@@ -963,7 +963,7 @@ adapter = "command"
 layer = "{layer}"
 run = ["true"]
 """ for check, layer in layer_checks))
-        self.add_file("unclassified.txt", "No inventory rule matches this file.\n")
+        self.add_file("unclassified.txt", "#!/usr/bin/env mystery\nNo inventory rule matches this file.\n")
         _, snapshot = self.outline_snapshot("--only", "tree", "crap", *(check for check, _ in layer_checks))
         status, modules, *_ = report_rows(snapshot, "rows")
         rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}

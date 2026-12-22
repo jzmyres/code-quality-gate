@@ -309,7 +309,7 @@ class SurveyTests(FixtureCase):
 
     def test_survey_reports_unclassified_file_with_no_class(self) -> None:
         """Record a tracked file outside the convention without a class."""
-        self.add_file("notes.txt", "plain notes\n")
+        self.add_file("notes.txt", "#!/usr/bin/env mystery\nplain notes\n")
         self.commit_all()
 
         snapshot = self.survey_snapshot()

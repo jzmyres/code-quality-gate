@@ -790,7 +790,7 @@ class Feature(unittest.TestCase):
         replay.assert_not_called()
 
     def test_test_changes_with_unclassified_docs_skip_replay(self) -> None:
-        obsolete = self.add_file("docs/obsolete.txt", "Old documentation\n")
+        obsolete = self.add_file("docs/obsolete.txt", "#!/usr/bin/env mystery\nOld documentation\n")
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
         obsolete.unlink()

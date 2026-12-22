@@ -95,6 +95,7 @@ class SourceLanguage(StrEnum):
     BASH = "bash", (".sh", ".bash"), "function", "variable"
     LISP = "lisp", (".el", ".lisp"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
+    PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")
     JAVASCRIPT = "javascript", (".js", ".mjs", ".cjs")
     JSX = "jsx", (".jsx",)
     TYPESCRIPT = "typescript", (".ts",)
@@ -143,13 +144,15 @@ class SourceLanguage(StrEnum):
 
 
 _LANGUAGE_BY_SUFFIX = {suffix: language.value for language in SourceLanguage for suffix in language.suffixes}
-_LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value)
+_LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value) | {
+    ".env": SourceLanguage.PLAIN_DATA.value,
+}
 _INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), SourceLanguage.BASH.value,
 ) | {"python": SourceLanguage.PYTHON.value, "emacs": SourceLanguage.LISP.value}
 _DATA_LANGUAGES = frozenset({
     SourceLanguage.MARKDOWN, SourceLanguage.JSON, SourceLanguage.TOML, SourceLanguage.YAML,
-    SourceLanguage.MAKE, SourceLanguage.LISP_DATA,
+    SourceLanguage.MAKE, SourceLanguage.LISP_DATA, SourceLanguage.PLAIN_DATA,
 })
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {

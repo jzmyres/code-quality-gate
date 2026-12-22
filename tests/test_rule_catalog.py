@@ -444,7 +444,7 @@ class RuleCatalogTests(FixtureCase):
     def test_inventory_names_every_rule(self) -> None:
         self.write_config(_INVENTORY_CONFIG)
         self.add_file("src/ok.py", "")
-        self.add_file("loose.txt", "unclassified\n")
+        self.add_file("loose.txt", "#!/usr/bin/env mystery\n")
         self.add_file("tool", "#!/usr/bin/env python3\n")
         self.add_file("pipe", "regular\n")
         self.add_file("locked", "unreadable\n")

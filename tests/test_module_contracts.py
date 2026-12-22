@@ -128,14 +128,14 @@ classes = ["python"]
 adapter = "module_graph"
 classes = ["python"]
 """)
-        self.add_file("unknown.txt", "")
+        self.add_file("unknown.txt", "#!/usr/bin/env mystery\n")
         invalid = "qg-unknown-revision"
         for flag in ("--base",):
             with self.subTest(flag=flag):
                 self.assert_command_error(invalid, flag, invalid)
 
     def test_unreadable_diff_is_a_command_error_with_an_unclassified_file(self) -> None:
-        self.add_file("unknown.txt", "")
+        self.add_file("unknown.txt", "#!/usr/bin/env mystery\n")
         original = files.Repository.run
 
         def unreadable_diff(

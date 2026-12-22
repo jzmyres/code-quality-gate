@@ -279,7 +279,7 @@ class CheckTests(FixtureCase):
         self.assertIn("check: passed (3 checks)", text)
 
     def test_check_reports_inventory_failure_and_still_runs_hygiene(self) -> None:
-        self.add_file("mystery.txt", "x\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         result = self.run_qg("check")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
@@ -345,7 +345,7 @@ class CheckTests(FixtureCase):
         self.assertIn("quality-gate.toml", text)
 
     def test_failed_builtin_carries_the_structured_reason(self) -> None:
-        self.add_file("mystery.txt", "x\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         _result, document = self.run_json()
         inventory = self.check_by_id(document, "inventory")
         self.assertEqual(inventory["outcome"], "fail")
@@ -364,7 +364,7 @@ class CheckTests(FixtureCase):
         self.assertTrue(diagnostics.output_tail.endswith("x" * 100))
 
     def test_check_skips_clones_when_inventory_fails(self) -> None:
-        self.add_file("mystery.txt", "x\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         self.write_config(with_clones())
         self.check_failure(
             "check: clones: skipped because inventory failed",

@@ -50,8 +50,11 @@ class InventoryTests(FixtureCase):
         self.assertNotIn("straight/versions/default.eld", classes.code_paths)
         self.assertEqual(classes.languages["straight/versions/default.eld"], "lisp-data")
 
-    def test_emacs_lisp_data_is_selected_as_data_not_as_code(self) -> None:
-        self.add_file("straight/versions/default.eld", LOCKFILE)
+    def _data_selection(
+        self, added: dict[str, str], names: tuple[str, ...],
+    ) -> tuple[list[str], dict[str, list[str]]]:
+        for path, content in added.items():
+            self.add_file(path, content)
         self.write_config(BASE_CONFIG + """
 [checks.lint]
 adapter = "lint"
@@ -61,18 +64,102 @@ adapter = "comments"
 
 [checks.source-chars]
 adapter = "source_chars"
+
+[checks.path-scope]
+adapter = "path_scope"
 """)
         config = load_config(self.repo)
         paths, classes, violations = files.Inventory(self.repo, config).classify()
-        self.assertEqual(violations, [])
         drivers = adapters.language_drivers()
         selected = {
             name: files.select_files(config, config.checks[name], paths, classes, drivers)[0]
-            for name in ("lint", "comments", "source-chars")
+            for name in names
         }
+        return [violation.subject for violation in violations], selected
+
+    def test_emacs_lisp_data_is_selected_as_data_not_as_code(self) -> None:
+        violations, selected = self._data_selection(
+            {"straight/versions/default.eld": LOCKFILE},
+            ("lint", "comments", "source-chars"),
+        )
+        self.assertEqual(violations, [])
         self.assertNotIn("straight/versions/default.eld", selected["lint"])
         self.assertNotIn("straight/versions/default.eld", selected["comments"])
         self.assertIn("straight/versions/default.eld", selected["source-chars"])
+
+    def test_plain_data_formats_are_config(self) -> None:
+        expected = {
+            "requirements.txt": "plain-data",
+            "upstream.patch": "plain-data",
+            "changes.diff": "plain-data",
+            "versions.env": "plain-data",
+            ".env": "plain-data",
+            "settings.conf": "plain-data",
+        }
+        for path in expected:
+            self.add_file(path, "")
+        config = load_config(self.repo)
+        _, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual(violations, [])
+        self.assertEqual(
+            {
+                path: (classes.get(path), classes.languages.get(path), path in classes.code_paths)
+                for path in expected
+            },
+            {path: ("config", language, False) for path, language in expected.items()},
+        )
+
+    def test_plain_data_formats_are_selected_as_data_not_as_code(self) -> None:
+        expected = (
+            "requirements.txt", "upstream.patch", "changes.diff", "versions.env", "settings.conf",
+        )
+        violations, selected = self._data_selection(
+            dict.fromkeys(expected, "value\n"),
+            ("lint", "comments", "source-chars", "path-scope"),
+        )
+        self.assertEqual(violations, [])
+        for path in expected:
+            with self.subTest(path=path):
+                self.assertNotIn(path, selected["lint"])
+                self.assertNotIn(path, selected["comments"])
+                self.assertIn(path, selected["source-chars"])
+                self.assertIn(path, selected["path-scope"])
+
+    def test_plain_data_formats_keep_shebang_and_location_precedence(self) -> None:
+        self.add_file("requirements.txt", "package==1\n")
+        self.add_file("patches/fix.patch", "--- a\n+++ b\n")
+        self.add_file("script.txt", "#!/usr/bin/env python3\nprint('code')\n")
+        self.add_file("mystery.patch", "#!/usr/bin/env mystery\n")
+        self.add_file("README.txt", "Notes\n")
+        self.add_file("LICENSE.txt", "Licence\n")
+        self.add_file("tests/data.conf", "key = value\n")
+        config = load_config(self.repo)
+        _, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual([violation.subject for violation in violations], ["mystery.patch"])
+        expected = {
+            "requirements.txt": ("config", False),
+            "patches/fix.patch": ("config", False),
+            "script.txt": ("python", True),
+            "README.txt": ("doc", False),
+            "LICENSE.txt": ("doc", False),
+            "tests/data.conf": ("fixture", False),
+        }
+        self.assertEqual(
+            {path: (classes.get(path), path in classes.code_paths) for path in expected},
+            expected,
+        )
+        self.assertIsNone(classes.get("mystery.patch"))
+
+    def test_unknown_files_stay_unclassified_while_plain_data_passes(self) -> None:
+        self.add_file("mystery", "x\n")
+        self.add_file("other.zzz", "x\n")
+        self.add_file("requirements.txt", "package==1\n")
+        result = self.run_qg("inventory")
+        text = output(result)
+        self.assertEqual(result.returncode, 1, text)
+        self.assertIn("mystery: unclassified", text)
+        self.assertIn("other.zzz: unclassified", text)
+        self.assertNotIn("requirements.txt", text)
 
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")
@@ -188,7 +275,7 @@ adapter = "source_chars"
         self.assertIn("docs/notes.md: unclassified", result.stderr)
 
     def test_unclassified_file_fails(self) -> None:
-        self.add_file("mystery.txt", "x\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
@@ -403,7 +490,7 @@ adapter = "source_chars"
         self.assertEqual(hygiene.returncode, 0, output(hygiene))
 
     def test_every_violation_is_printed(self) -> None:
-        self.add_file("mystery.txt", "x\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         self.add_file("other.zzz", "x\n")
         result = self.run_qg("inventory")
         text = output(result)
