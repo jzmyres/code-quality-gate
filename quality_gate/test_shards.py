@@ -1289,8 +1289,8 @@ def _spawn_worker(
 ) -> subprocess.Popen[bytes]:
     try:
         with log.open("wb") as output:
-            return processes.start(
-                argv, options=ProcessSupervisor.Options(
+            return ProcessSupervisor.start(
+                processes, argv, options=ProcessSupervisor.Options(
                     env=environment, stdout=output, stderr=subprocess.STDOUT,
                 ),
             )

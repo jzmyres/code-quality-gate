@@ -286,7 +286,7 @@ class _GraphReach:
         graph = result.graph
         if graph is None:
             return [f"the module graph check {self.check_id} did not extract the graph: {result.reason}"]
-        if graph.evidence.unresolved or graph.evidence.reader_refusals:
+        if graph.evidence.unresolved_loads() or graph.evidence.reader_refusals:
             return [f"the module graph check {self.check_id} has unresolved imports or reader refusals"]
         return self.missing(root, changed)
 
@@ -1267,7 +1267,8 @@ def _full_measurement_reason(result: CheckResult, config: Config) -> str | None:
 def _bounded_graph_result(result: CheckResult, scope: CheckScope) -> None:
     measurement = result.measurement
     if measurement is not None:
-        if measurement.get("unresolved") or measurement.get("reader_refusals"):
+        loads = result.graph is None or result.graph.evidence.unresolved_loads()
+        if (measurement.get("unresolved") and loads) or measurement.get("reader_refusals"):
             scope.reasons.append(f"{result.id}: unresolved dependencies require full graph work")
         result.measurement = measurement_payload(bounded_graph_report(measurement))
     selection = result.report_fields.get("selection")

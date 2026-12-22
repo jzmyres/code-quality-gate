@@ -426,13 +426,21 @@ def _self_cycles(outgoing: Outgoing) -> Iterator[Cycle]:
             yield [path], (neighbors[path],)
 
 
+_ESTABLISHED_RANK = 2
+_EDGE_RANKS = {Edge.LAUNCH: 0, PATH_LOAD: 1, DEFERRED_PATH_LOAD: 1}
+
+
+def _edge_rank(edge: Edge) -> int:
+    return _EDGE_RANKS.get(edge.kind, _ESTABLISHED_RANK)
+
+
 def _legacy_edges(edges: list[Edge]) -> list[Edge]:
-    """Keep the first established kind at a coordinate, ahead of any path load."""
+    """Keep the first established kind at a coordinate, ahead of any path load, and that ahead of a launch."""
     representatives: dict[tuple[str, str, int], Edge] = {}
     for edge in edges:
         coordinate = edge.source, edge.target, edge.line
         existing = representatives.get(coordinate)
-        if existing is None or existing.kind in _PATH_LOAD_KINDS:
+        if existing is None or _edge_rank(existing) <= min(_edge_rank(edge), _ESTABLISHED_RANK - 1):
             representatives[coordinate] = edge
     return [representatives[coordinate] for coordinate in sorted(representatives)]
 

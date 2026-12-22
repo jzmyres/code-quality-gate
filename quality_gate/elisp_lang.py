@@ -24,6 +24,16 @@ from .comments import (
     read_files,
     shebang_words,
 )
+from .elisp import (
+    comments_command,
+    complexity_command,
+    generality_command,
+    list_command,
+    shims_command,
+    surface_owner_command,
+    swallowed_command,
+    variant_command,
+)
 from .elisp_rules import DEFAULT_RULES
 from .elisp_tests import lisp_string
 from .graph_evidence import (
@@ -53,7 +63,6 @@ from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_
 
 _ELISP_SHAPE_READER_BUDGET_SECONDS = 30
 _ELISP_MUTATION_READER_BUDGET_SECONDS = 30
-_ELISP_HELPERS = Path(__file__).with_name("elisp")
 
 _ELISP_SCAN = r"""
 (progn
@@ -159,8 +168,7 @@ def _elisp_reports(root: Path, files: list[str], budget: int) -> list[_CommentRe
     with Scratch.directory(prefix="qg-comments-") as temporary:
         manifest = RunState(Path(temporary)).write_source_manifest(files, ensure_ascii=False)
         command = [
-            *elisp_batch.batch_command(Path("lisp-mnt"), _ELISP_SCAN, (str(_ELISP_HELPERS),)),
-            str(manifest),
+            *comments_command(_ELISP_SCAN), str(manifest),
         ]
         stdout = read_child(command, cwd=root, budget=budget)
     document = load_json(stdout.decode("utf-8"))
@@ -239,8 +247,7 @@ _ELISP_LINT_DIRECTIVE = re.compile(
 _ELISP_DEFINITION_DIRECTIVES = frozenset({"checkdoc-order", "checkdoc-params"})
 
 
-def _form_batch(context: CommentSource, files: list[str], helper: Path | None, form: str) -> bytes:
-    command = elisp_batch.batch_command(helper, form)
+def _form_batch(context: CommentSource, files: list[str], command: list[str]) -> bytes:
     return _run_reader(context.root, files, command, context.budget)
 
 
@@ -301,7 +308,7 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[JsonValue]:
 
 def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[str, str, str | None]]:
     """Read each Elisp definition's path, name and function stub without evaluating the files."""
-    command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.DEFINITIONS_READER)
+    command = list_command(elisp_batch.DEFINITIONS_READER)
     reports = _form_reports(_run_reader(root, files, command, budget), files)
     for path in files:
         for row in _form_rows(reports, path):
@@ -328,8 +335,7 @@ def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
     """Read literal process programs, file paths and alist format values with batch Emacs."""
     CheckDeadline.mark("Emacs Lisp external surfaces")
-    helper = _ELISP_HELPERS / "qg-elisp-surface-owner.el"
-    command = elisp_batch.batch_command(helper, "(qg-elisp-surface-owner--main)")
+    command = surface_owner_command()
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     return [row for path in reports for row in _surface_rows(reports, path)]
 
@@ -356,7 +362,7 @@ def measure_names(
 ) -> tuple[list[naming.Binding], list[ReadError]]:
     """Measure global and local bindings from positioned forms in each selected source."""
     try:
-        report = _form_batch(context, files, elisp_batch.LIST_HELPER, elisp_batch.NAMES_READER)
+        report = _form_batch(context, files, list_command(elisp_batch.NAMES_READER))
         reports = _form_reports(report, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
@@ -379,9 +385,7 @@ def measure_swallowed_errors(
 ) -> tuple[list[swallowed_errors.Finding], list[ReadError]]:
     """Use the batch reader to locate handlers that discard broad errors."""
     try:
-        report_bytes = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-swallowed.el", "(qg-elisp-swallowed--main)",
-        )
+        report_bytes = _form_batch(context, files, swallowed_command("(qg-elisp-swallowed--main)"))
         reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
@@ -390,7 +394,7 @@ def measure_swallowed_errors(
 
 def _form_lines(root: Path, files: list[str], form: str) -> dict[str, list[int]]:
     """Return the lines of the forms that one report of the shared form walker names per file."""
-    command = elisp_batch.batch_command(_ELISP_HELPERS / "qg-elisp-swallowed.el", form)
+    command = swallowed_command(form)
     reports = _form_reports(_run_reader(root, files, command, RATCHET_BUDGET_SECONDS), files)
     return {path: [row.line for row in _swallowed_file(reports, root, path)] for path in files}
 
@@ -443,9 +447,7 @@ def measure_compat_shims(
 ) -> tuple[list[compat_shims.Finding], list[ReadError]]:
     """Extract alias definitions and report target resolution failures with their locations."""
     try:
-        report_bytes = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-shims.el", "(qg-elisp-shims--main)",
-        )
+        report_bytes = _form_batch(context, files, shims_command())
         reports = _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
@@ -495,6 +497,8 @@ def _valid_elisp_payload(record: Mapping[str, JsonValue], modules: set[str], *, 
             | {GraphField.KIND: "filename-lookup", "form": "require" | "load" | "load-file",
                GraphField.NAME: str(), "operand": str(), "description": str(),
                "exact": bool(), "append": bool()}
+            | {GraphField.KIND: Edge.LAUNCH, "operand": str(),
+               GraphField.REASON: str(), "message": str()}
         ):
             return True
         case {
@@ -547,7 +551,7 @@ def _read_graph_elisp(
             report = state.result
             manifest = state.write_source_manifest({"sources": files}, ensure_ascii=False)
             CheckDeadline.mark("Emacs module graph")
-            command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.MODULE_GRAPH_READER)
+            command = list_command(elisp_batch.MODULE_GRAPH_READER)
             child = run([*command, str(manifest), str(report)], cwd=graph.root,
                         limits=RunLimits(budget_seconds=graph.budget))
             if not ExecutionOutcome.from_execution(child.execution).completed or child.returncode != 0:
@@ -683,11 +687,18 @@ def _elisp_function_sites(elisp: ElispGraphRows, kind: str) -> list[FunctionSite
 
 
 def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -> None:
-    for source, row in _elisp_records(elisp, "outside"):
-        if _text(row, "form") == "provide":
-            continue
-        evidence.unresolved.append(
-            unresolved(
+    for source, row in _elisp_records(elisp, "outside", Edge.LAUNCH):
+        kind = _text(row, GraphField.KIND)
+        if kind == Edge.LAUNCH:
+            evidence.unresolved.append(unresolved(
+                source, _line(row), _text(row, GraphField.REASON), _text(row, "message"),
+                reference=UnresolvedReference(
+                    kind=Edge.LAUNCH, operand=_text(row, "operand"), possible_targets=(),
+                    uses_names=False,
+                ),
+            ))
+        elif _text(row, "form") != "provide":
+            evidence.unresolved.append(unresolved(
                 source,
                 _line(row),
                 _text(row, GraphField.REASON),
@@ -695,8 +706,8 @@ def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -
                 reference=UnresolvedReference(
                     kind=_text(row, "form"), operand=_text(row, "operand"),
                     possible_targets=tuple(_elisp_text_list(array(row["possible"], "targets"), "target")),
-                )),
-        )
+                ),
+            ))
 
 
 def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRows | None) -> Iterator[Edge]:
@@ -737,9 +748,7 @@ def _generality_elisp_file(reports: _FormReports, _source: Path, path: str) -> l
 
 def _generality_elisp_reports(context: CommentSource, files: list[str]) -> _FormReports:
     try:
-        report_bytes = _form_batch(
-            context, files, _ELISP_HELPERS / "qg-elisp-generality.el", "(qg-elisp-generality--main)",
-        )
+        report_bytes = _form_batch(context, files, generality_command())
         return _form_reports(report_bytes, files)
     except (OSError, ValueError, TypeError) as error:
         return dict.fromkeys(files, ((), str(error)))
@@ -1051,10 +1060,9 @@ def measure_variant_shapes(
 ) -> VariantShapes:
     """Read vocabularies and external literal uses with batch Emacs."""
     CheckDeadline.mark("Emacs Lisp variant shapes")
-    helper = _ELISP_HELPERS / "qg-elisp-variant.el"
     positions = " ".join(f"({role} {' '.join(sorted(names))})" for role, names in fixed.items())
     form = f"(progn (setq qg-elisp-variant--fixed-positions '({positions})) {elisp_batch.VARIANT_READER})"
-    command = elisp_batch.batch_command(helper, form)
+    command = variant_command(form)
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     shapes = VariantShapes()
     for path, (rows, error) in reports.items():
@@ -1168,8 +1176,7 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
             {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
         CheckDeadline.mark("Emacs Lisp function shapes")
-        helper = _ELISP_HELPERS / "qg-elisp-complexity.el"
-        command = elisp_batch.batch_command(helper, elisp_batch.SHAPE_READER)
+        command = complexity_command(elisp_batch.SHAPE_READER)
         child = run(
             [*command, str(manifest)], cwd=sources.root,
             limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),
@@ -1271,7 +1278,7 @@ _API_READER_SECONDS = 900
 def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     """Read positioned Lisp definitions and references in an isolated batch Emacs."""
     paths = [path for path in sources.paths if path not in sources.tests]
-    command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.API_READER)
+    command = list_command(elisp_batch.API_READER)
     report = _run_reader(sources.root, paths, command, _API_READER_SECONDS)
     reports = _form_reports(report, paths)
     rows = [_api_row(path, row) for path in paths for row in _form_rows(reports, path)]
@@ -1297,9 +1304,7 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
         manifest = RunState(directory).write_source_manifest(
             {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
-        command = elisp_batch.batch_command(
-            _ELISP_HELPERS / "qg-elisp-complexity.el", elisp_batch.MUTATION_READER,
-        )
+        command = complexity_command(elisp_batch.MUTATION_READER)
         child = run(
             [*command, function.name, str(function.start_line), str(manifest)], cwd=directory,
             limits=RunLimits(budget_seconds=_ELISP_MUTATION_READER_BUDGET_SECONDS, capture_limit=None),

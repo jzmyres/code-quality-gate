@@ -10,10 +10,7 @@ from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
 from .policy import PolicyTable
-from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run, Scratch
-
-
-REGEX_RUNNER = Path(__file__).with_name("regexrun.py")
+from .runner import ExecutionOutcome, ProcessSupervisor, RunLimits, RunResult, CheckDeadline, run, Scratch
 
 
 class SummaryPatterns(Protocol):
@@ -134,7 +131,11 @@ def pattern_matches(
         CheckDeadline.mark("output matching preparation")
         _write_pattern_job(job, patterns, text)
         CheckDeadline.mark("output matching")
-        argv = (sys.executable, "-I", str(REGEX_RUNNER), str(job))
+        argv = tuple(ProcessSupervisor.script_command(
+            Path(__file__).with_name("regexrun.py"),
+            [str(job)],
+            prefix=(sys.executable, "-I"),
+        ))
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             return None, RunResult(argv, ExecutionOutcome.BUDGET, None, timed_out=True)

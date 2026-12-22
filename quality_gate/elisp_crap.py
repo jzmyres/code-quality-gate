@@ -16,7 +16,8 @@ from .adapter_core import (
     adapter_selection,
 )
 from .elisp_rules import DEFAULT_RULES
-from .elisp_tests import BATCH_PREFIX, ert_temporary_directory, lisp_string, probe_version
+from .elisp import complexity_command
+from .elisp_tests import ert_temporary_directory, lisp_string, probe_version
 from .files import MeasurementUnavailableError, SourceLanguage
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, load_json
@@ -28,7 +29,6 @@ from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 def _command(
     root: Path, files: list[str], result: Path, rules: dict[str, tuple[str, ...]],
 ) -> list[str]:
-    helper = Path(__file__).with_name("elisp") / "qg-elisp-complexity.el"
     names = " ".join(lisp_string(name) for name in files)
     rule_forms = " ".join(
         f"({family} . ,(mapcar #'intern '({" ".join(lisp_string(name) for name in values)})))"
@@ -37,9 +37,7 @@ def _command(
     form = (f"(let ((qg-elisp-complexity--rules `({rule_forms}))) "
             f"(qg-elisp-complexity--run {lisp_string(str(root) + os.sep)} '({names}) "
             f"{lisp_string(str(result))}))")
-    return [
-        *BATCH_PREFIX, "-L", str(helper.parent), "-l", str(helper), "--eval", form,
-    ]
+    return complexity_command(form)
 
 
 class _Definition(TypedDict):

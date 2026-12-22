@@ -29,12 +29,14 @@ from quality_gate.policy import (
     RawTable,
     UsageError,
 )
+from quality_gate.elisp import BATCH_PREFIX
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
     explicit_environment,
     CheckDeadline,
     Diagnostics,
     ExecutionOutcome,
+    ProcessSupervisor,
     RunLimits,
     RunResult,
     Scratch,
@@ -50,8 +52,6 @@ from quality_gate.test_results import (
     temporary_test_directory,
 )
 
-EMACS = "emacs"
-BATCH_PREFIX = (EMACS, "-Q", "--batch")
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128
 _ERT_SKIPPED = "ert-test-skipped"
@@ -837,7 +837,9 @@ def _run_suite(
     CheckDeadline.mark("Emacs test command")
     try:
         with sampler:
-            argv = [sys.executable, "-I", str(Path(__file__).with_name("elisp_shards.py"))]
+            argv = ProcessSupervisor.script_command(
+                Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),
+            )
             commands = [
                 Scratch.emacs_command(tuple(shards.command(index)), shards.workdir(index))
                 for index in range(limit)

@@ -22,7 +22,7 @@ from .adapter_core import (
     language_measurement,
     CatalogRule,
 )
-from .elisp_batch import batch_command
+from .elisp import env_surface_command
 from .files import (
     MeasurementUnavailableError, SourceLanguage, partition_languages, source_languages,
 )
@@ -493,13 +493,12 @@ def _python_findings(root: Path, path: str) -> list[EnvironmentFinding]:
 
 
 def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[EnvironmentFinding], list[str]]:
-    helper = Path(__file__).with_name("elisp") / "qg-env-surface.el"
     names = " ".join(json.dumps(path, ensure_ascii=False) for path in files)
     try:
         with Scratch.directory(prefix="qg-env-surface-") as temporary:
             report = RunState(Path(temporary)).result
             form = f"(qg-env-surface--run '({names}) {json.dumps(str(report), ensure_ascii=False)})"
-            command = batch_command(helper, form)
+            command = env_surface_command(form)
             read_child(command, cwd=root, budget=budget)
             document = mapping(read_result(report, load_json), "Emacs environment report")
         finding_rows = array(document.get("findings"), "Emacs environment findings")

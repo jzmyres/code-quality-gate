@@ -563,68 +563,11 @@ def _shell_source_call(words: list[_ShellWord], fields: _ShellFields) -> _ShellD
     return dependency
 
 
-_INTERPRETER_OPTION_WORD = re.compile(rb"[+-].+", re.DOTALL)
-
-
-@dataclass(frozen=True)
-class _InterpreterGrammar:
-    long_options: Mapping[bytes, int]
-    short_arguments: frozenset[int]
-    command_flags: Mapping[bytes, frozenset[int]]
-
-    def advance(self, literal: bytes | None) -> int | None:
-        """Return the option width, 0 for the script, -1 after --, or None for code or stdin."""
-        if literal is None or not _INTERPRETER_OPTION_WORD.fullmatch(literal):
-            return 0
-        if not literal.startswith(b"--") and not self.command_flags[literal[:1]].isdisjoint(literal[1:]):
-            return None
-        return self.width(literal)
-
-    def width(self, literal: bytes) -> int:
-        """Count the words an option takes, or return -1 for the end of the options."""
-        if literal.startswith(b"--"):
-            return self.long_options[literal] if literal in self.long_options else 1
-        return 1 + int(not self.short_arguments.isdisjoint(literal[1:]))
-
-
-_INTERPRETER_END_OPTIONS = {b"--": -1}
-_SHELL_INTERPRETERS = {
-    b"bash": _InterpreterGrammar(
-        {**_INTERPRETER_END_OPTIONS, b"--rcfile": 2, b"--init-file": 2},
-        frozenset(b"oO"), dict.fromkeys((b"-", b"+"), frozenset(b"cs")),
-    ),
-    b"sh": _InterpreterGrammar(
-        _INTERPRETER_END_OPTIONS, frozenset(b"o"), {b"-": frozenset(b"cs"), b"+": frozenset(b"c")},
-    ),
-}
-
-
-_DYNAMIC_INTERPRETERS = {
-    **_SHELL_INTERPRETERS,
-    b"dash": _SHELL_INTERPRETERS[b"sh"],
-    b"rbash": _SHELL_INTERPRETERS[b"bash"],
-    b"ksh": _SHELL_INTERPRETERS[b"sh"],
-    b"mksh": _SHELL_INTERPRETERS[b"sh"],
-    b"posh": _SHELL_INTERPRETERS[b"sh"],
-}
+_GRAPH_INTERPRETERS = frozenset({b"bash", b"sh"})
 _SHELL_DYNAMIC_HINT = re.compile(rb"\beval\b|sh\b(?:[^\n]|(?<=\\)\n)*[+-][A-Za-z]*c")
 _SHELL_CODE_OPTION = re.compile(rb"[+-][A-Za-z]*c[A-Za-z]*")
 _SHELL_PRINTERS = frozenset({b"echo", b"printf"})
 _SHELL_BUILTIN_RUNNERS = frozenset({b"builtin", b"command"})
-
-
-def _interpreter_script(
-    words: list[_ShellWord], fields: _ShellFields, grammar: _InterpreterGrammar,
-) -> _ShellWord | None:
-    index = 0
-    while index < len(words):
-        advance = grammar.advance(_source_word(words[index], fields))
-        if advance is None:
-            return None
-        if advance <= 0:
-            return next(iter(words[index - advance:]), None)
-        index += advance
-    return None
 
 
 def _direct_execute(command: _ShellWord, fields: _ShellFields) -> _ShellDependency | None:
@@ -639,26 +582,28 @@ def _direct_execute(command: _ShellWord, fields: _ShellFields) -> _ShellDependen
 
 def _shell_execute_call(words: list[_ShellWord], fields: _ShellFields) -> _ShellDependency | None:
     command = words[0]
-    if command[1] not in _SHELL_INTERPRETERS or not _shell_plain_word(command, fields):
+    if command[1] not in _GRAPH_INTERPRETERS or not _shell_plain_word(command, fields):
         return _direct_execute(command, fields)
-    script = _interpreter_script(words[1:], fields, _SHELL_INTERPRETERS[command[1]])
-    if script is None:
+    grammar = shell_syntax.SHELL_INTERPRETERS[command[1]]
+    operands = words[1:]
+    index = shell_syntax.script_index([_source_word(word, fields) for word in operands], grammar.advance)
+    if index is None or index >= len(operands):
         return None
-    return _shell_path_operand("execute", script, fields)
+    return _shell_path_operand("execute", operands[index], fields)
 
 
-def _option_width(literal: bytes | None, grammar: _InterpreterGrammar, *, evaluates: bool) -> int:
+def _option_width(literal: bytes | None, grammar: shell_syntax.InterpreterGrammar, *, evaluates: bool) -> int:
     """Count the words to pass before an interpreter's operand, or return 0 there and -1 at --.
 
     A computed word before -c may be an option, so it is passed; -- marks a computed script path.
     """
     if literal is None:
         return int(not evaluates)
-    return grammar.width(literal) if _INTERPRETER_OPTION_WORD.fullmatch(literal) else 0
+    return grammar.width(literal) if shell_syntax.INTERPRETER_OPTION.fullmatch(literal) else 0
 
 
 def _interpreter_code(
-    words: list[_ShellWord], fields: _ShellFields, grammar: _InterpreterGrammar,
+    words: list[_ShellWord], fields: _ShellFields, grammar: shell_syntax.InterpreterGrammar,
 ) -> _ShellWord | None:
     """Return the operand an interpreter evaluates as code, or None when it runs a script or stdin."""
     evaluates = False
@@ -673,9 +618,9 @@ def _interpreter_code(
 
 
 def _interprets_data(name: bytes, words: list[_ShellWord], fields: _ShellFields) -> bool:
-    if name not in _DYNAMIC_INTERPRETERS:
+    if name not in shell_syntax.SHELL_INTERPRETERS:
         return False
-    code = _interpreter_code(words, fields, _DYNAMIC_INTERPRETERS[name])
+    code = _interpreter_code(words, fields, shell_syntax.SHELL_INTERPRETERS[name])
     return code is not None and _source_word(code, fields) is None
 
 

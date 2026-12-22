@@ -1075,7 +1075,7 @@ and cycle evidence.
 
 The graph also reports `fan_in` and `fan_out` as counts of distinct source and
 target neighbors, along with `value` and `threshold`. File rules use one edge per source, target and line, preferring `import`
-or `require` over a coincident `path-load`. Cycle findings contain their sorted
+or `require` over a coincident `path-load`, and `path-load` over a coincident `launch`. Cycle findings contain their sorted
 `component` and the shortest witness `cycle`, with lexicographically first edge
 sequence breaking ties. A component with a sourcer cycle chooses among cycles with
 a `sourcer-call` edge. Cycle findings cover components with at least two files and

@@ -1267,6 +1267,192 @@ reason = "Suite files"
         self.assertEqual(report_value(measurement, "edges"), [edge("caller.py", "target.el", 2, "path-load")])
         self.assertNotIn("outside_extractor", report_object(measurement))
 
+    def test_module_graph_launches_use_the_path_load_resolver(self) -> None:
+        self.configure_graph()
+        self.add_file("pkg/target.py", "")
+        self.add_file("pkg/sub/target.py", "")
+        expressions: dict[str, tuple[str, str]] = {
+            "literal": ("'target.py'", "pkg/target.py"),
+            "sibling": ("Path(__file__).with_name('target.py')", "pkg/target.py"),
+            "parent": ("Path(__file__).parent / 'target.py'", "pkg/target.py"),
+            "below": ("'sub/target.py'", "pkg/sub/target.py"),
+            "chain": ("Path(__file__).parent / 'sub' / 'target.py'", ""),
+            "grandparent": ("Path(__file__).parent.parent / 'target.py'", ""),
+            "nested_name": ("Path(__file__).parent / 'sub/target.py'", ""),
+            "other_file": ("Path(other).with_name('target.py')", ""),
+            "bare_path": ("Path(__file__)", ""),
+            "wrong_operator": ("Path(__file__).parent + 'target.py'", ""),
+            "suffix": ("Path(__file__).with_name('target.py').with_suffix('.py')", ""),
+            "stringified": ("str(Path(__file__).with_name('target.py'))", ""),
+            "variable": ("path", ""),
+            "missing": ("'missing.py'", ""),
+        }
+        files = ["pkg/target.py", "pkg/sub/target.py"]
+        expected = []
+        for name, (expression, target) in expressions.items():
+            for kind, module, call in (
+                ("path-load", "runpy", f"runpy.run_path({expression})"),
+                ("launch", "subprocess", f"subprocess.run(['python3', {expression}])"),
+            ):
+                path = f"pkg/{name}_{module}.py"
+                self.add_file(path, f"import {module}\nfrom pathlib import Path\n{call}\n")
+                files.append(path)
+                if target:
+                    expected.append(edge(path, target, 3, kind))
+        measurement = _measurement(module_graph._run_module_graph(self.graph_context(files)))
+        self.assert_edge_rows(report_rows(measurement, "edges"), expected)
+        rows = {row["file"]: row for row in report_rows(measurement, "unresolved")}
+        self.assertEqual(set(rows), {
+            f"pkg/{name}_{module}.py" for name, (_, target) in expressions.items() if not target
+            for module in ("runpy", "subprocess")
+        })
+        for name, (_, target) in expressions.items():
+            if not target:
+                load, launch = rows[f"pkg/{name}_runpy.py"], rows[f"pkg/{name}_subprocess.py"]
+                self.assertEqual((launch["kind"], launch["possible_targets"]), ("launch", []))
+                self.assertEqual((launch["line"], launch["reason"]), (load["line"], load["reason"]))
+
+    def test_module_graph_reads_the_script_of_each_launch_form(self) -> None:
+        self.configure_graph()
+        self.add_file("target.py", "")
+        computed = "the launch command is not a literal argument list"
+        operand = "the path argument must be an unambiguous string literal"
+        statements: list[tuple[str, str | None]] = [
+            ("import asyncio, os, subprocess, sys", None),
+            ("import runner", None),
+            ("from pathlib import Path", None),
+            ("from quality_gate.elisp import batch_command", None),
+            ("from quality_gate.runner import ProcessSupervisor, run", None),
+            ("script = Path(__file__).with_name('target.py')", None),
+            ("flags = command = []", None),
+            ("subprocess.run([sys.executable, '-Xutf8', '-W', 'error', '-IB', 'target.py'])", "target.py"),
+            ("subprocess.call(args=('/usr/bin/python3.12', 'target.py'))", "target.py"),
+            ("subprocess.Popen(['worker', 'target.py'], executable=sys.executable)", "target.py"),
+            ("subprocess.run(['./target.py'])", "target.py"),
+            ("subprocess.run([Path(__file__).with_name('target.py')])", "target.py"),
+            ("subprocess.run(['bash', '-eo', 'pipefail', 'target.py'])", "target.py"),
+            ("subprocess.run(['dash', '--', 'target.py'])", "target.py"),
+            ("subprocess.run(['emacs', '--batch', '--load=target.py'])", "target.py"),
+            ("subprocess.run(['emacs', '-x', 'target.py'])", "target.py"),
+            ("os.execv('./target.py', ['target.py'])", "target.py"),
+            ("os.execv('./target.py', command)", "target.py"),
+            ("os.spawnv(os.P_WAIT, sys.executable, ['python', 'target.py'])", "target.py"),
+            ("os.execl(sys.executable, 'python', 'target.py')", "target.py"),
+            ("os.posix_spawn(sys.executable, ['python', 'target.py'], {})", "target.py"),
+            ("asyncio.create_subprocess_exec(sys.executable, 'target.py')", "target.py"),
+            (
+                "run(ProcessSupervisor.script_command(Path(__file__).with_name('target.py'), [], prefix=()))",
+                "target.py",
+            ),
+            ("batch_command(Path(__file__).with_name('target.py'), 'form')", "target.py"),
+            ("runner.run(command)", None),
+            ("subprocess.run(['git', 'status', 'target.py'])", None),
+            ("subprocess.run([sys.executable, '-Ic', 'target.py'])", None),
+            ("subprocess.run([sys.executable, '-m', 'target'])", None),
+            ("subprocess.run([sys.executable, '-', 'target.py'])", None),
+            ("subprocess.run([sys.executable, '--version'])", None),
+            ("subprocess.run(['bash', '-ec', 'target.py'])", None),
+            ("subprocess.run(['emacs', '--batch', '--eval', '(target)'])", None),
+            ("subprocess.run([sys.executable, script])", operand),
+            ("subprocess.run([sys.executable, *flags, 'target.py'])", operand),
+            ("subprocess.run([sys.executable, '-X', *flags, 'target.py'])", operand),
+            ("subprocess.run([sys.executable, '-c', 'pass', *flags])", None),
+            ("subprocess.run(['emacs', *flags])", operand),
+            ("subprocess.run([script])", operand),
+            ("os.execv(sys.executable, command)", operand),
+            ("subprocess.run([*command])", computed),
+            ("subprocess.run(command)", computed),
+            ("subprocess.run('./target.py', shell=True)", computed),
+            ("os.system('./target.py')", computed),
+            ("run(command)", computed),
+            ("ProcessSupervisor.start(script, command)", computed),
+        ]
+        self.add_file("launches.py", "".join(f"{statement}\n" for statement, _ in statements))
+        measurement = _measurement(module_graph._run_module_graph(
+            self.graph_context(["launches.py", "target.py"]),
+        ))
+        located = [(line, outcome) for line, (_, outcome) in enumerate(statements, 1) if outcome is not None]
+        self.assert_edge_rows(report_rows(measurement, "edges"), [
+            edge("launches.py", "target.py", line, "launch")
+            for line, outcome in located if outcome == "target.py"
+        ])
+        unresolved = report_rows(measurement, "unresolved")
+        self.assertEqual(
+            [(row["line"], row["reason"]) for row in unresolved],
+            [row for row in located if row[1] != "target.py"],
+        )
+        for row in unresolved:
+            self.assertEqual((row["kind"], row["possible_targets"]), ("launch", []))
+
+    def test_module_graph_keeps_path_load_and_established_edges_ahead_of_launch(self) -> None:
+        for kinds, kept in (
+            (("path-load", "launch"), "path-load"),
+            (("launch", "path-load"), "path-load"),
+            (("launch", "import"), "import"),
+            (("import", "launch"), "import"),
+            (("launch", "launch"), "launch"),
+        ):
+            with self.subTest(kinds=kinds):
+                edges = [module_graph.Edge("a.py", "b.py", 1, kind) for kind in kinds]
+                self.assertEqual([row.kind for row in module_graph._legacy_edges(edges)], [kept])
+
+    def test_module_graph_reports_elisp_process_launches_as_unresolved(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("target.py", "")
+        self.add_file("caller.el", (
+            '(call-process "python" nil nil nil "target.py")\n'
+            '(defun start () (make-process :name "worker" :command \'("python" "target.py")))\n'
+            "(funcall #'process-file \"python\")\n"
+            '(shell-command-to-string "./target.py")\n'
+            "(cl-flet ((call-process () nil)) (call-process))\n"
+        ))
+        measurement = self.graph(0)["measurement"]
+        self.assertEqual(report_rows(measurement, "edges"), [])
+        self.assertEqual(
+            [
+                (row["file"], row["line"], row["kind"], row["operand"], row["possible_targets"])
+                for row in report_rows(measurement, "unresolved")
+            ],
+            [
+                ("caller.el", line, "launch", operand, []) for line, operand in enumerate(
+                    ("call-process", "make-process", "process-file", "shell-command-to-string"), 1,
+                )
+            ],
+        )
+
+    def test_module_graph_measures_the_gates_own_launch_edges(self) -> None:
+        helpers = {
+            "qg-elisp-complexity.el", "qg-elisp-generality.el", "qg-elisp-lint.el", "qg-elisp-list.el",
+            "qg-elisp-shims.el", "qg-elisp-surface-owner.el", "qg-elisp-swallowed.el",
+            "qg-elisp-variant.el", "qg-env-surface.el",
+        }
+        expected = {
+            *(("elisp/__init__.py", f"elisp/{helper}") for helper in helpers),
+            ("elisp_tests.py", "elisp_shards.py"),
+            ("output_patterns.py", "regexrun.py"),
+            ("python_lang.py", "pytest_mutation_run.py"),
+            ("python_tests.py", "covrun.py"),
+            ("python_tests.py", "suite_probe.py"),
+            ("python_tests.py", "test_shards.py"),
+        }
+        sources = {
+            f"quality_gate/{path}": "lisp" if path.endswith(".el") else "python"
+            for pair in expected for path in pair
+        }
+        extraction = module_graph._dependencies(GATE, sources, execution=module_graph.GraphExecution(
+            driver_for=module_graph.edge_driver(adapters.language_drivers()),
+        ))
+        launches = [row for row in extraction.edges if row.kind == "launch"]
+        self.assertEqual(
+            {(row.source, row.target) for row in launches},
+            {(f"quality_gate/{source}", f"quality_gate/{target}") for source, target in expected},
+        )
+        self.assertTrue(all(row.runs_program and not row.uses_names for row in launches))
+        self.assertIn(
+            ("quality_gate/elisp_shards.py", "launch"),
+            {(row["file"], row["kind"]) for row in extraction.evidence.unresolved},
+        )
+
     def test_module_graph_syntax_error(self) -> None:
         self.configure_graph()
         self.add_file("broken.py", "def :\n")

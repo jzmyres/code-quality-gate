@@ -1,24 +1,4 @@
-"""Build invocations of trusted helpers in a clean batch Emacs."""
-from pathlib import Path
-
-from .elisp_tests import BATCH_PREFIX
-
-LIST_HELPER = Path(__file__).with_name("elisp") / "qg-elisp-list.el"
-
-
-def batch_command(
-    helper: Path | None, form: str, load_path: tuple[str, ...] = (),
-) -> list[str]:
-    """Invoke a trusted Lisp helper in a clean batch Emacs."""
-    if not load_path and helper is not None and helper.is_absolute():
-        load_path = (str(helper.parent),)
-    command = [*BATCH_PREFIX, "--eval", "(setq vc-handled-backends nil)"]
-    for directory in load_path:
-        command.extend(("-L", directory))
-    if helper is not None:
-        command.extend(("-l", str(helper)))
-    return [*command, "--eval", form]
-
+"""Hold the forms that batch Emacs evaluates with the helpers in the elisp folder."""
 
 _NAMES_FILE_READER = r"""
 (progn
@@ -174,6 +154,16 @@ MODULE_GRAPH_READER = r"""
 
   (defvar qg-graph-bound-variables nil
     "Variables bound in the evaluation position currently being visited.")
+
+  (defvar qg-graph-local-functions nil
+    "Functions and macros that the forms around the visited one bind locally.")
+
+  (defconst qg-graph-launchers
+    '(async-shell-command call-process call-process-region call-process-shell-command make-process
+      process-file process-file-shell-command process-lines shell-command shell-command-on-region
+      shell-command-to-string start-file-process start-file-process-shell-command start-process
+      start-process-shell-command)
+    "Functions that start a process.")
 
   (defvar qg-graph-file-load-bases nil
     "File-relative variables visible through the current file's declarations and requires.")
@@ -494,18 +484,28 @@ MODULE_GRAPH_READER = r"""
           (and (memq (car-safe operand) '(quote function)) (cadr operand))
         head)))
 
+  (defun qg-graph-launch-row (form name)
+    (let ((reason "Emacs Lisp process launches do not resolve a repository script path")
+          (head (symbol-name (bare-symbol name))))
+      (list (cons 'kind "launch") (cons 'line (qg-graph-head-line form))
+            (cons 'operand head) (cons 'reason reason)
+            (cons 'message (format "unresolved launch %s: %s" head reason)))))
+
   (defun qg-graph-walk (forms path)
     (let* ((directory (butlast (split-string path "/" t)))
            (qg-graph-bound-variables nil)
-           rows locals)
+           (qg-graph-local-functions nil)
+           rows)
       (cl-labels
           ((body (forms role)
              (while (consp forms) (visit (pop forms) role)))
            (call (form)
              (when (proper-list-p form)
                (let ((name (qg-graph-call-name form)))
-                 (unless (and (symbolp name) (memq (bare-symbol name) locals))
-                   (push (qg-graph-function-site "call" name (car form)) rows))))
+                 (when (and (symbolp name) (memq (bare-symbol name) qg-graph-launchers)
+                            (not (memq (bare-symbol name) qg-graph-local-functions)))
+                   (push (qg-graph-launch-row form name) rows))
+                 (push (qg-graph-function-site "call" name (car form)) rows)))
              (body (cdr form) 'calls))
            (visit (form role)
              (let ((deferred (and (memq role '(deferred calls)) role)))
@@ -545,10 +545,12 @@ MODULE_GRAPH_READER = r"""
                  ('with-eval-after-load
                   (body (qg-graph-tail form 2) (if (eq role 'calls) role 'deferred)))
                  ((or 'cl-flet 'cl-labels 'cl-macrolet)
-                  (let ((bindings (car-safe (cdr form))) (locals locals))
+                  (let ((bindings (car-safe (cdr form)))
+                        (qg-graph-local-functions qg-graph-local-functions))
                     (while (consp bindings)
                       (let ((name (car-safe (pop bindings))))
-                        (when (symbol-with-pos-p name) (push (bare-symbol name) locals))))
+                        (when (symbol-with-pos-p name)
+                          (push (bare-symbol name) qg-graph-local-functions))))
                     (let ((bindings (car-safe (cdr form))))
                       (while (consp bindings) (body (qg-graph-tail (pop bindings) 2) 'calls)))
                     (body (qg-graph-tail form 2) 'calls)))

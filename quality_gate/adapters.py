@@ -61,6 +61,7 @@ from . import (
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
+from .elisp import list_command
 from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
@@ -113,7 +114,7 @@ def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
         state = RunState(Path(directory))
         report = state.result
         manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
-        command = elisp_batch.batch_command(elisp_batch.LIST_HELPER, elisp_batch.MODULE_GRAPH_READER)
+        command = list_command(elisp_batch.MODULE_GRAPH_READER)
         child = run(
             [*command, str(manifest), str(report)],
             cwd=root,

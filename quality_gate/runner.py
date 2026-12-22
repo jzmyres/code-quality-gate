@@ -1182,6 +1182,11 @@ class ProcessSupervisor:
             self.children.append(child)
         return child
 
+    @staticmethod
+    def script_command(script: Path, arguments: Sequence[str], *, prefix: Sequence[str]) -> list[str]:
+        """Build a command that runs SCRIPT with ARGUMENTS after PREFIX."""
+        return [*prefix, str(script), *arguments]
+
     def close(self) -> str | None:
         """Stop and reap every child, or say why that is unconfirmed."""
         stop = (

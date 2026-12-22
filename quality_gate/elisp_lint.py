@@ -6,10 +6,10 @@ import re
 from pathlib import Path
 from typing import Literal, TypedDict, TypeGuard
 
-from .elisp_batch import batch_command
+from .elisp import BATCH_PREFIX, EMACS, lint_command
 from .elisp_lang import definitions
 from .elisp_tests import (
-    BATCH_PREFIX, ELISP_MINIMUM_VERSION, EMACS, lisp_string, ert_temporary_directory,
+    ELISP_MINIMUM_VERSION, lisp_string, ert_temporary_directory,
     validate_report_version, version_reason,
 )
 from .graph_evidence import SourceReadError
@@ -40,8 +40,7 @@ def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, rep
     entry = {"compile": "qg-elisp-lint--compile", "checkdoc": "qg-elisp-lint--checkdoc"}[mode]
     extra = lisp_string(str(output)) + " " if mode == "compile" else ""
     form = f"({entry} '({names}) {extra}{lisp_string(str(report))})"
-    helper = Path(__file__).with_name("elisp") / "qg-elisp-lint.el"
-    return batch_command(helper, form, spec.load_path)
+    return lint_command(form, spec.load_path)
 
 
 def _issue_location(issue: JsonObject, files: list[str]) -> bool:

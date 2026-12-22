@@ -43,7 +43,8 @@ from .policy import (
     UsageError,
 )
 from .run_state import RunState
-from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, Workers, CheckDeadline
+from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunLimits, RunResult, Workers
+from .runner import CheckDeadline
 from .runner import bind_environment, environment_option, explicit_environment
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
@@ -102,18 +103,14 @@ def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str
     """Write the coverage configuration for MODE and return the coverage command prefix."""
     write_coverage_config(data_dir, root, mode)
     tool, installation = installed_tool(coverage_tool_name())
-    runner = Path(__file__).with_name("covrun.py")
-    return [
-        *_python_prefix(),
-        str(runner),
-        str(data_dir),
-        str(root),
-        str(installation),
-        tool.version,
-        tool.payload_sha256,
-        str(coverage_config_path(data_dir)),
-        str(registry_dir(data_dir)),
-    ]
+    return ProcessSupervisor.script_command(
+        Path(__file__).with_name("covrun.py"),
+        [
+            str(data_dir), str(root), str(installation), tool.version, tool.payload_sha256,
+            str(coverage_config_path(data_dir)), str(registry_dir(data_dir)),
+        ],
+        prefix=_python_prefix(),
+    )
 
 
 def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
@@ -186,24 +183,29 @@ def _instrumented_command(
         executable, kind, arguments = _probe_command(root, argv)
     except MeasurementUnavailableError:
         return argv, None
-    if kind == test_shards.UNITTEST_KIND:
-        report = data_dir / "unittest-results.json"
-        script = str(Path(test_shards.__file__).resolve())
-        mode = "--_qg-unittest-run"
-        arguments = (*environment_option(), *arguments)
-    elif kind == suite_probe.PYTEST:
-        report = data_dir / "pytest-results.json"
-        script = str(Path(suite_probe.__file__).resolve())
-        mode = "--_qg-pytest-run"
-    else:
-        return argv, None
     if argv[0] == "{python}":
         python = argv[:1]
     elif argv[0] == executable:
         python = argv[:argv.index("-m")]
     else:
         python = (executable,)
-    return (*python, script, mode, str(report), *arguments, *selection), report
+    if kind == test_shards.UNITTEST_KIND:
+        report = data_dir / "unittest-results.json"
+        command = ProcessSupervisor.script_command(
+            Path(__file__).with_name("test_shards.py"),
+            ["--_qg-unittest-run", str(report), *environment_option(), *arguments, *selection],
+            prefix=python,
+        )
+    elif kind == suite_probe.PYTEST:
+        report = data_dir / "pytest-results.json"
+        command = ProcessSupervisor.script_command(
+            Path(__file__).with_name("suite_probe.py"),
+            ["--_qg-pytest-run", str(report), *arguments, *selection],
+            prefix=python,
+        )
+    else:
+        return argv, None
+    return tuple(command), report
 
 
 class _UnittestReport(TypedDict):
@@ -875,15 +877,22 @@ def probe_suite(
     python = [executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
     if kind in suite_probe.PROBES:
         probe_kind = _PROBE_KINDS[kind, historical]
-        probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), probe_kind]
+        command = ProcessSupervisor.script_command(
+            Path(__file__).with_name("suite_probe.py"),
+            [probe_kind, str(request), str(report), *arguments],
+            prefix=python,
+        )
     else:
-        script = str(Path(test_shards.__file__).resolve())
-        probe = [script, "--_qg-unittest-probe", *environment_option(), kind]
+        command = ProcessSupervisor.script_command(
+            Path(__file__).with_name("test_shards.py"),
+            ["--_qg-unittest-probe", *environment_option(), kind, str(request), str(report), *arguments],
+            prefix=python,
+        )
     temporary = temporary_test_directory()
     environment = explicit_environment() | {"TMPDIR": str(temporary)}
     try:
         child = run(
-            bind_environment([*python, *probe, str(request), str(report), *arguments], environment),
+            bind_environment(command, environment),
             cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
     finally:

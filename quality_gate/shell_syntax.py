@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -27,6 +27,62 @@ TRACE_LOG = "shell-xtrace.log"
 TRACE_STARTUP = "shell_trace.sh"
 _PARSE_FAILED = "shfmt parse failed"
 _SOURCE_POSITION = re.compile(r"([1-9][0-9]*):[0-9]+:")
+INTERPRETER_OPTION = re.compile(rb"[+-].+", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class InterpreterGrammar:
+    """Read the options a shell takes before the script it runs."""
+
+    long_options: Mapping[bytes, int]
+    short_arguments: frozenset[int]
+    command_flags: Mapping[bytes, frozenset[int]]
+
+    def advance(self, literal: bytes | None) -> int | None:
+        """Return the option width, 0 for the script, -1 after --, or None for code or stdin."""
+        if literal is None or not INTERPRETER_OPTION.fullmatch(literal):
+            return 0
+        if not literal.startswith(b"--") and not self.command_flags[literal[:1]].isdisjoint(literal[1:]):
+            return None
+        return self.width(literal)
+
+    def width(self, literal: bytes) -> int:
+        """Count the words an option takes, or return -1 for the end of the options."""
+        if literal.startswith(b"--"):
+            return self.long_options[literal] if literal in self.long_options else 1
+        return 1 + int(not self.short_arguments.isdisjoint(literal[1:]))
+
+
+def script_index(
+    words: Sequence[bytes | None], advance: Callable[[bytes | None], int | None],
+) -> int | None:
+    """Return where an interpreter's script stands, past the last word if missing, or None for code.
+
+    ADVANCE gives the width of an option, 0 for the script, -1 after --, or None for code or stdin.
+    """
+    index = 0
+    while index < len(words):
+        width = advance(words[index])
+        if width is None:
+            return None
+        if width <= 0:
+            return index - width
+        index += width
+    return index
+
+
+_END_OPTIONS = {b"--": -1}
+_BASH_GRAMMAR = InterpreterGrammar(
+    {**_END_OPTIONS, b"--rcfile": 2, b"--init-file": 2},
+    frozenset(b"oO"), dict.fromkeys((b"-", b"+"), frozenset(b"cs")),
+)
+_SH_GRAMMAR = InterpreterGrammar(
+    _END_OPTIONS, frozenset(b"o"), {b"-": frozenset(b"cs"), b"+": frozenset(b"c")},
+)
+SHELL_INTERPRETERS = {
+    **dict.fromkeys((b"bash", b"rbash"), _BASH_GRAMMAR),
+    **dict.fromkeys((b"sh", b"dash", b"ksh", b"mksh", b"posh"), _SH_GRAMMAR),
+}
 
 
 def _check_fields(node: JsonObject, fields: dict[str, type], filename: str) -> None:

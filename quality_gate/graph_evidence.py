@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from operator import itemgetter
 from pathlib import Path
-from typing import Final, NamedTuple, NotRequired, TypedDict
+from typing import ClassVar, Final, NamedTuple, NotRequired, TypedDict
 
 from .json_input import JsonObject
 from .policy import Config, GateError
@@ -18,6 +18,7 @@ type EdgeRow = dict[str, str | int | list[str]]
 @dataclass(frozen=True, order=True)
 class Edge:
     """Locate a statically resolved dependency between two source paths."""
+    LAUNCH: ClassVar[str] = "launch"
     source: str
     target: str
     line: int
@@ -148,6 +149,10 @@ class DependencyEvidence:
     def diagnostics(self) -> list[ReaderDiagnostic]:
         """Order unresolved dependencies and reader refusals by source location."""
         return sorted([*self.unresolved, *self.reader_refusals], key=_LOCATED_ORDER)
+
+    def unresolved_loads(self) -> list[UnresolvedDiagnostic]:
+        """Keep the references that can hide an import or a load, leaving out process launches."""
+        return [row for row in self.unresolved if row["kind"] != Edge.LAUNCH]
 
     def _outside_extractor(self) -> list[_LocatedDiagnostic]:
         """Project each diagnostic to the located fields the report publishes."""

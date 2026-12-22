@@ -71,7 +71,8 @@ def _launch(
         temporary = shards.temporary / f"qg-t-{index}"
         temporary.mkdir(mode=0o700)
         stage_worker(workdir, index, workers, shards.ready, only)
-        return processes.start(
+        return ProcessSupervisor.start(
+            processes,
             shards.commands[index],
             options=ProcessSupervisor.Options(
                 stdin=subprocess.DEVNULL,

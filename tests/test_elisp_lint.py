@@ -9,7 +9,7 @@ from unittest import mock
 from support import FixtureCase, caller_environment, output, report_rows, report_text, search_path
 from support_lint import CLEAN_MODULE, LISP_SOURCE, config
 
-from quality_gate.elisp_batch import batch_command
+from quality_gate.elisp import batch_command
 from quality_gate import elisp_lint, runner
 from quality_gate.lint import Diagnostic, LintSpec, LintToolError
 
