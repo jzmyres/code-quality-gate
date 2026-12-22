@@ -307,6 +307,15 @@ class SurveyTests(FixtureCase):
         self.assertEqual(self.git("status", "--porcelain").stdout, "?? survey.json\n?? untracked.py\n")
         self.assertEqual(adapters.public_definition_names(self.repo, "odd[dir]/module.PY", "python"), ["run"])
 
+    def test_survey_reports_unclassified_file_with_no_class(self) -> None:
+        """Record a tracked file outside the convention without a class."""
+        self.add_file("notes.txt", "plain notes\n")
+        self.commit_all()
+
+        snapshot = self.survey_snapshot()
+        inventory = {row["path"]: row for row in report_rows(snapshot, "inventory")}
+        self.assertIsNone(inventory["notes.txt"]["class"])
+        self.assertEqual(inventory["notes.txt"]["kind"], "text")
 
     def test_survey_refuses_a_directory_outside_git(self) -> None:
         """Report the requested directory when it is outside Git."""

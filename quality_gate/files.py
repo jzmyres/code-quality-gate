@@ -1100,6 +1100,7 @@ class InventoryClasses(dict[str, str]):
     ) -> None:
         super().__init__(classes)
         self.gitlinks = gitlinks
+        self.tracked = frozenset(tracked)
         self.code_paths = frozenset(path for path, source in sources.items() if source.code)
         self.tracked_code_paths = self.code_paths & tracked
         self.languages: dict[str, str | None] = {path: source.language for path, source in sources.items()}

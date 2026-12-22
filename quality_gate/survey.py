@@ -22,7 +22,6 @@ from .guidance import load_guidance, run_guidance
 from .runner import ExecutionOutcome, Scratch
 
 _GRAPH = "module-graph"
-_UNCLASSIFIED = "unclassified"
 _POLICY_FILE = "quality-gate.toml"
 
 
@@ -52,7 +51,7 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
             else:
                 kind, lines = "text", raw.count(b"\n")
     return {
-        gate_result.ResultField.PATH: path, "class": classes[path], "lines": lines,
+        gate_result.ResultField.PATH: path, "class": classes.get(path), "lines": lines,
         gate_result.ResultField.KIND: kind,
         "code": path in classes.code_paths,
     }
@@ -65,7 +64,7 @@ def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.Chec
         outcome=gate_result.CheckOutcome.PASS, execution=ExecutionOutcome.COMPLETED,
         duration_seconds=0, budget_seconds=None,
         measurement=gate_result.measurement_payload({
-            Builtin.INVENTORY: [_inventory_row(root, path, classes) for path in classes],
+            Builtin.INVENTORY: [_inventory_row(root, path, classes) for path in sorted(classes.tracked)],
         }),
     )
 
@@ -90,9 +89,11 @@ def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
         if os.path.lexists(root / path)
     }
     classified = {
-        path: sources.get(path, Source(None)).file_class(path, discovery=(), gitlink=path in gitlinks)
-        or _UNCLASSIFIED
+        path: name
         for path in sorted(tracked)
+        if (name := sources.get(path, Source(None)).file_class(
+            path, discovery=(), gitlink=path in gitlinks,
+        )) is not None
     }
     config = _survey_policy(root, classified)
     return config, InventoryClasses(classified, sources, tracked, gitlinks=gitlinks)
