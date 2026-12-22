@@ -15,8 +15,7 @@ no module contract.
 Checks receive the drivers through their run context. The gate judges the tree it checks using
 that tree's own policy and tool configuration. Every tool of a run resolves from the tools lock
 read at its start. This repository's own
-`quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks`, and `elisp`
-classes with `scope = "tree"`.
+`quality-gate.toml` enables `variant_dispatch` with `scope = "tree"`.
 The regular gate and the CI run on push to `main` omit mutation testing. For mutation
 sessions, run `make mutation` locally or manually dispatch the CI workflow to run its mutation
 job. Record surviving mutants as backlog items.
@@ -32,9 +31,17 @@ make -k check DIFF_BASE=origin/main
 
 See [the README](README.md#check) for how the gate judges a candidate tree.
 
-Policy declares `schema = 2`, inventory classes (code classes carry the authoritative `test` flag), and one `[checks.ID]` table per check
-using an adapter from the registry in `adapters.py`. Each check selects the files by the kinds its adapter judges — production code always, test-flagged and non-code files only when the adapter judges them — narrowed by the check's optional `classes` key; a `[classes.NAME].checks` list is refused at load. Adapters declare evidence
-(`tests`, `crap`, `duplication`, `static`) and the result reports each configured class with its checks.
+Policy declares `schema = 2` and one `[checks.ID]` table per check using an adapter from the
+registry in `adapters.py`. The gate fixes file classes in one convention table, `InventoryClasses.TABLE`
+in `quality_gate/files.py` (see [inventory](docs/checks/inventory.md#convention-table)), which carries
+each class's authoritative `test` flag; the behaviour-preserving commit prefix is the gate constant
+`refactor (`. A policy that declares a top-level `classes` or `rule`, or a fails-first
+`preserving_subjects` key, is refused at load. Each check selects the files by the kinds its adapter
+judges — production code files are selected by every check whose driver reads their language,
+test-flagged files only by adapters that judge tests, and non-code files only by adapters that judge
+non-code — narrowed by the check's optional `classes` key; a clones check selects every inventory code
+file itself and accepts no `classes` key. Adapters declare evidence (`tests`, `crap`, `duplication`,
+`static`) and the result reports each inventoried class with its checks.
 Adapters measure subjects; the core in `ratchet.py` decides raw outcome and policy satisfaction
 against the configured threshold. Every subprocess goes through `runner.py`. Python
 coverage uses one gate-owned
