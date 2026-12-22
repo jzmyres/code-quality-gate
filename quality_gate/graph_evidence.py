@@ -150,10 +150,6 @@ class DependencyEvidence:
         """Order unresolved dependencies and reader refusals by source location."""
         return sorted([*self.unresolved, *self.reader_refusals], key=_LOCATED_ORDER)
 
-    def unresolved_loads(self) -> list[UnresolvedDiagnostic]:
-        """Keep the references that can hide an import or a load, leaving out process launches."""
-        return [row for row in self.unresolved if row["kind"] != Edge.LAUNCH]
-
     def _outside_extractor(self) -> list[_LocatedDiagnostic]:
         """Project each diagnostic to the located fields the report publishes."""
         return [

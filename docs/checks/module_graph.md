@@ -47,14 +47,14 @@ script it runs. The script path is resolved as a path load resolves its path, by
 and from the same directory. The launches are the calls of an imported `subprocess` function,
 `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `os.system`, `os.popen`,
 `asyncio.create_subprocess_exec` and `asyncio.create_subprocess_shell`, and of the gate's own
-`runner` functions and `batch_command`. The script is the program itself when that is a path, the
+`runner` functions and `_batch_command`. The script is the program itself when that is a path, the
 first operand of a Python or shell interpreter, or each file that Emacs loads through `-l` or
 `--script`. A command that runs a program found by name, `-c` code or a `-m` module has no script
-and leaves no row. A command that is not a literal list or tuple, or a script path that does not
-resolve, is one unresolved `launch` row without possible targets. An Emacs Lisp call that starts a
+and leaves no row. A computed command or a script path that does not resolve is one
+unresolved `launch` row without possible targets. An Emacs Lisp call that starts a
 process, such as `call-process`, `make-process` or `shell-command`, is always such a row.
 A launch runs its target in another process, so it uses none of the target's names, and an
-unresolved launch does not widen a preflight.
+unresolved launch widens preflight selection like any other unresolved dependency.
 
 Every other name or attribute reference ending in `run_path`, `run_module` or
 `spec_from_file_location` produces one unresolved diagnostic in `outside_extractor`,

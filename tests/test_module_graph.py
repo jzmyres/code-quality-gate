@@ -1321,7 +1321,7 @@ reason = "Suite files"
             ("import asyncio, os, subprocess, sys", None),
             ("import runner", None),
             ("from pathlib import Path", None),
-            ("from quality_gate.elisp import batch_command", None),
+            ("from quality_gate.elisp import _batch_command", None),
             ("from quality_gate.runner import ProcessSupervisor, run", None),
             ("script = Path(__file__).with_name('target.py')", None),
             ("flags = command = []", None),
@@ -1329,6 +1329,8 @@ reason = "Suite files"
             ("subprocess.call(args=('/usr/bin/python3.12', 'target.py'))", "target.py"),
             ("subprocess.Popen(['worker', 'target.py'], executable=sys.executable)", "target.py"),
             ("subprocess.run(['./target.py'])", "target.py"),
+            ("subprocess.call('./target.py')", "target.py"),
+            ("subprocess.Popen(Path(__file__).parent / 'target.py')", "target.py"),
             ("subprocess.run([Path(__file__).with_name('target.py')])", "target.py"),
             ("subprocess.run(['bash', '-eo', 'pipefail', 'target.py'])", "target.py"),
             ("subprocess.run(['dash', '--', 'target.py'])", "target.py"),
@@ -1336,15 +1338,21 @@ reason = "Suite files"
             ("subprocess.run(['emacs', '-x', 'target.py'])", "target.py"),
             ("os.execv('./target.py', ['target.py'])", "target.py"),
             ("os.execv('./target.py', command)", "target.py"),
+            ("os.execv('target.py', ['target.py'])", "target.py"),
+            ("os.posix_spawn('target.py', ['worker'], {})", "target.py"),
+            ("os.execvp('target.py', ['target.py'])", None),
+            ("os.posix_spawnp('target.py', ['worker'], {})", None),
+            ("os.execle(sys.executable, 'python', {})", None),
             ("os.spawnv(os.P_WAIT, sys.executable, ['python', 'target.py'])", "target.py"),
             ("os.execl(sys.executable, 'python', 'target.py')", "target.py"),
             ("os.posix_spawn(sys.executable, ['python', 'target.py'], {})", "target.py"),
             ("asyncio.create_subprocess_exec(sys.executable, 'target.py')", "target.py"),
+            ("asyncio.create_subprocess_exec(program='./target.py')", "target.py"),
             (
                 "run(ProcessSupervisor.script_command(Path(__file__).with_name('target.py'), [], prefix=()))",
                 "target.py",
             ),
-            ("batch_command(Path(__file__).with_name('target.py'), 'form')", "target.py"),
+            ("_batch_command(Path(__file__).with_name('target.py'), 'form')", "target.py"),
             ("runner.run(command)", None),
             ("subprocess.run(['git', 'status', 'target.py'])", None),
             ("subprocess.run([sys.executable, '-Ic', 'target.py'])", None),
@@ -1358,11 +1366,17 @@ reason = "Suite files"
             ("subprocess.run([sys.executable, '-X', *flags, 'target.py'])", operand),
             ("subprocess.run([sys.executable, '-c', 'pass', *flags])", None),
             ("subprocess.run(['emacs', *flags])", operand),
+            ("subprocess.run(['emacs', '--', '-l', 'target.py'])", None),
+            ("subprocess.run(['emacs', '--eval', '-l', 'target.py'])", None),
             ("subprocess.run([script])", operand),
             ("os.execv(sys.executable, command)", operand),
             ("subprocess.run([*command])", computed),
             ("subprocess.run(command)", computed),
             ("subprocess.run('./target.py', shell=True)", computed),
+            (
+                "subprocess.Popen(['python', 'target.py'], -1, None, None, None, None, None, True, True)",
+                computed,
+            ),
             ("os.system('./target.py')", computed),
             ("run(command)", computed),
             ("ProcessSupervisor.start(script, command)", computed),
@@ -1383,6 +1397,33 @@ reason = "Suite files"
         )
         for row in unresolved:
             self.assertEqual((row["kind"], row["possible_targets"]), ("launch", []))
+
+    def test_launches_follow_the_import_in_the_callers_scope(self) -> None:
+        self.configure_graph()
+        self.add_file("target.py", "")
+        self.add_file("caller.py", (
+            "from subprocess import run as start\n"
+            "def real(): start(['python', 'target.py'])\n"
+            "def shadow(start): start(['python', 'target.py'])\n"
+            "def local():\n"
+            "    import subprocess as child\n"
+            "    child.run(['python', 'target.py'])\n"
+            "def other(child): child.run(['python', 'target.py'])\n"
+            "def unrelated():\n"
+            "    from elsewhere import start\n"
+            "    start(['python', 'target.py'])\n"
+        ))
+        self.assert_edge_rows(report_rows(self.graph(0), "measurement", "edges"), [
+            edge("caller.py", "target.py", line, "launch") for line in (2, 6)
+        ])
+
+    def test_python_end_of_options_preserves_a_script_named_like_a_flag(self) -> None:
+        self.configure_graph()
+        self.add_file("-c.py", "")
+        self.add_file("caller.py", "import subprocess\nsubprocess.run(['python', '--', '-c.py'])\n")
+        self.assertEqual(report_rows(self.graph(0), "measurement", "edges"), [
+            edge("caller.py", "-c.py", 2, "launch"),
+        ])
 
     def test_module_graph_keeps_path_load_and_established_edges_ahead_of_launch(self) -> None:
         for kinds, kept in (
@@ -1420,6 +1461,21 @@ reason = "Suite files"
             ],
         )
 
+    def test_elisp_local_call_cannot_launch_or_call_back_into_its_loader(self) -> None:
+        self.configure_graph(elisp=True)
+        self.add_file("main.el", "(defun call-process () nil)\n(require 'library)\n")
+        self.add_file("library.el", (
+            "(provide 'library)\n"
+            "(cl-labels ((call-process ()\n"
+            "              (start-process \"name\" nil \"program\"))) (call-process))\n"
+        ))
+        measurement = self.graph(0)["measurement"]
+        self.assertEqual(report_rows(measurement, "edges"), [edge("main.el", "library.el", 2, "require")])
+        self.assertEqual(
+            [(row["kind"], row["line"]) for row in report_rows(measurement, "unresolved")],
+            [("launch", 3)],
+        )
+
     def test_module_graph_measures_the_gates_own_launch_edges(self) -> None:
         helpers = {
             "qg-elisp-complexity.el", "qg-elisp-generality.el", "qg-elisp-lint.el", "qg-elisp-list.el",
@@ -1448,9 +1504,18 @@ reason = "Suite files"
             {(f"quality_gate/{source}", f"quality_gate/{target}") for source, target in expected},
         )
         self.assertTrue(all(row.runs_program and not row.uses_names for row in launches))
-        self.assertIn(
-            ("quality_gate/elisp_shards.py", "launch"),
-            {(row["file"], row["kind"]) for row in extraction.evidence.unresolved},
+
+    def test_staged_elisp_worker_launch_has_no_guessed_target(self) -> None:
+        launcher = "quality_gate/elisp_shards.py"
+        sources = {launcher: "python", "quality_gate/elisp/qg-elisp-child.el": "lisp"}
+        extraction = module_graph._dependencies(GATE, sources, execution=module_graph.GraphExecution(
+            driver_for=module_graph.edge_driver(adapters.language_drivers()),
+        ))
+        self.assertEqual([row for row in extraction.edges if row.kind == "launch"], [])
+        self.assertEqual(
+            [(row["operand"], row["possible_targets"]) for row in extraction.evidence.unresolved
+             if row["file"] == launcher and row["kind"] == "launch"],
+            [("quality_gate.runner.ProcessSupervisor.start", [])],
         )
 
     def test_module_graph_syntax_error(self) -> None:

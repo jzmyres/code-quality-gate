@@ -263,16 +263,30 @@ reasons.max_test_cost_medians = "allow the selected suite"
         result, document = self._preflight()
         self.assertEqual(self._outcomes(document, "test-cost"), {"test-cost": "pass"}, output(result))
 
-    def test_preflight_leaves_a_script_no_selected_test_starts_unmeasured(self) -> None:
+    def _seed_shell_launch(self) -> None:
         policy = (suite_policy() + SHELL_CRAP).replace(
             'classes = ["source", "test"]', 'classes = ["source", "test", "shell"]',
         )
         self.add_file("run.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
+        self.add_file("tests/other.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
         self.add_file("tests/test_shell.py", (
             "import subprocess\nimport unittest\n\n\nclass Shell(unittest.TestCase):\n"
-            "    def test_run(self):\n        subprocess.run(['./run.sh'], check=True)\n"
+            "    def test_run(self):\n"
+            "        self.assertEqual(subprocess.call(['./other.sh'], cwd='tests'), 0)\n"
         ))
         self.delta.seed_suite_selection(policy)
+
+    def test_preflight_selects_a_test_that_launches_the_changed_script(self) -> None:
+        self._seed_shell_launch()
+        self.add_file("tests/other.sh", "#!/bin/bash\ntrue\ntrue\n").chmod(0o755)
+        result, document = self._preflight()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(document, "preflight", "selected"), [
+            {"id": "tests", "files": ["tests/test_shell.py"]},
+        ])
+
+    def test_preflight_leaves_a_script_no_selected_test_starts_unmeasured(self) -> None:
+        self._seed_shell_launch()
         self.add_file("run.sh", "#!/bin/bash\ntrue\ntrue\n").chmod(0o755)
         result, document = self._preflight()
         self.assertEqual(self._outcomes(document, "shell-crap"), {"shell-crap": "pass"}, output(result))
@@ -503,6 +517,14 @@ reason = "Shell sources"
         self.assertNotIn("zero tests is not a pass", result.stderr)
         selected = report_value(document, "preflight", "selected")
         self.assertEqual(selected, [{"id": "tests", "files": []}])
+
+    def test_unresolved_launch_requires_the_whole_suite(self) -> None:
+        self.delta.seed_suite_selection(suite_policy())
+        self.add_file("pkg/d.py", "import subprocess\ndef start(command): subprocess.run(command)\n")
+        result, document = self._preflight()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(self.check_by_id(document, "tests"), "measurement", "tests"), 2)
+        self.assertIn("tests", [row["id"] for row in report_rows(document, "preflight", "widened")])
 
     def test_preflight_suite_widens_with_reason(self) -> None:
         self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))

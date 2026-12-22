@@ -7,7 +7,7 @@ import sys
 from support import GATE, FixtureCase
 
 from quality_gate.adapter_core import ElispTestsSpec
-from quality_gate.elisp import batch_command
+from quality_gate.elisp import _batch_command
 from quality_gate.elisp_tests import probe_suite
 from quality_gate.json_input import load_json
 from quality_gate.run_state import RunState, read_result
@@ -32,7 +32,7 @@ class RunStateTests(FixtureCase):
             "(princ (json-encode (qg-elisp-list-manifest))))"
         )
         helper = GATE / "quality_gate" / "elisp" / "qg-elisp-list.el"
-        command = [*batch_command(helper, form), str(manifest)]
+        command = [*_batch_command(helper, form), str(manifest)]
         self.assertEqual(json.loads(read_child(command, cwd=self.repo, budget=30)), files)
         manifest.unlink()
         with self.assertRaisesRegex(OSError, r"Opening input file.*files\.json"):

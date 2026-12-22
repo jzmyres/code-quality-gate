@@ -186,7 +186,7 @@ def _instrumented_command(
     if argv[0] == "{python}":
         python = argv[:1]
     elif argv[0] == executable:
-        python = argv[:argv.index("-m")]
+        python = argv[:python_argument_start(argv, 1)]
     else:
         python = (executable,)
     if kind == test_shards.UNITTEST_KIND:

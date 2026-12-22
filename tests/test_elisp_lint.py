@@ -9,7 +9,7 @@ from unittest import mock
 from support import FixtureCase, caller_environment, output, report_rows, report_text, search_path
 from support_lint import CLEAN_MODULE, LISP_SOURCE, config
 
-from quality_gate.elisp import batch_command
+from quality_gate.elisp import _batch_command
 from quality_gate import elisp_lint, runner
 from quality_gate.lint import Diagnostic, LintSpec, LintToolError
 
@@ -56,7 +56,7 @@ class ElispLintTests(FixtureCase):
 
     def test_batch_command_disables_vc_before_loading_helper(self) -> None:
         form = "(message \"fixture\")"
-        command = batch_command(Path("helper.el"), form)
+        command = _batch_command(Path("helper.el"), form)
         self.assertIn("(setq vc-handled-backends nil)", command)
         vc_index = command.index("(setq vc-handled-backends nil)")
         self.assertEqual(command[vc_index - 1], "--eval")
