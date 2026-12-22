@@ -34,6 +34,7 @@ from .files import (
     select_files,
 )
 from .gate_result import CheckResult, CheckRun, Measurement, ResultField
+from .json_input import JsonObject
 from .languages import (
     CallSite,
     FileIndex,
@@ -43,7 +44,7 @@ from .languages import (
     ShapeSources,
 )
 from .policy import (
-    Config, ConfigError, GateError, JsonObject, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
+    Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
 )
 from .ratchet import Finding, Location
 from .runner import CheckDeadline, Scratch

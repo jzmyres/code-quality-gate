@@ -32,7 +32,6 @@ class _FindingOverlay(TypedDict):
     items: list[MapFinding]
 
 
-type _Record = dict[str, object]
 type _Number = int | float
 type _Combine = Callable[[list[_Number]], _Number]
 
@@ -46,13 +45,13 @@ class _Metric(TypedDict):
 class _MapNode(TypedDict):
     """Projected evidence common to files and functions."""
 
-    crap: dict[str, _Record]
+    crap: dict[str, JsonObject]
     findings: dict[str, _FindingOverlay]
-    clone_groups: NotRequired[_Record]
-    churn: NotRequired[_Record]
-    hotspot: NotRequired[_Record]
+    clone_groups: NotRequired[JsonObject]
+    churn: NotRequired[JsonObject]
+    hotspot: NotRequired[JsonObject]
     metrics: NotRequired[dict[str, _Metric]]
-    headroom: NotRequired[_Record]
+    headroom: NotRequired[JsonObject]
 
 
 class MapFunction(_MapNode):
@@ -74,9 +73,9 @@ class MapFile(_MapNode, _InventoryFields):
     kind: NotRequired[str]
     functions: dict[tuple[int, int, str], MapFunction] | list[MapFunction]
     finding_counts: NotRequired[dict[str, int]]
-    imports: NotRequired[_Record | _Unavailable]
-    imported_by: NotRequired[_Record | _Unavailable]
-    changes_with: NotRequired[_Record | _Unavailable]
+    imports: NotRequired[JsonObject | _Unavailable]
+    imported_by: NotRequired[JsonObject | _Unavailable]
+    changes_with: NotRequired[JsonObject | _Unavailable]
 
 
 class _FileChild(TypedDict):
@@ -90,7 +89,7 @@ class _FolderChild(TypedDict):
     path: str
     name: str
     finding_counts: dict[str, int]
-    headroom: _Record
+    headroom: JsonObject
     metrics: dict[str, _Metric]
     children: list[_FileChild | _FolderChild]
 
@@ -100,28 +99,28 @@ class MapModule(TypedDict):
 
     name: str
     assigned: bool
-    ownership: _Record
-    size: _Record
-    interface: _Record
-    fan_in: _Record
-    public_definitions: _Record
+    ownership: JsonObject
+    size: JsonObject
+    interface: JsonObject
+    fan_in: JsonObject
+    public_definitions: JsonObject
     finding_counts: dict[str, int]
     files: Sequence[MapFile]
     findings: NotRequired[dict[str, _FindingOverlay]]
     metrics: NotRequired[dict[str, _Metric]]
-    headroom: NotRequired[_Record]
+    headroom: NotRequired[JsonObject]
     tree: NotRequired[list[_FileChild | _FolderChild]]
-    uses: NotRequired[_Record | _Unavailable]
-    used_by: NotRequired[_Record | _Unavailable]
+    uses: NotRequired[JsonObject | _Unavailable]
+    used_by: NotRequired[JsonObject | _Unavailable]
 
 
-type ModuleGraphEdges = list[_Record] | _Record
+type ModuleGraphEdges = list[JsonObject] | JsonObject
 
 
 class MapEdges(TypedDict):
     """Recorded graph and history edges in the repository map."""
 
-    edges: list[_Record]
+    edges: list[JsonObject]
     module_graph_edges: ModuleGraphEdges
 
 
@@ -202,8 +201,8 @@ class _DerivedMap(TypedDict):
     check_states: dict[str, _CheckState]
     check_groups: list[_CheckGroup]
     check_findings: dict[str, list[MapFinding]]
-    module_rows: _Record | _Unavailable
-    coupling: _Record | _Unavailable
+    module_rows: JsonObject | _Unavailable
+    coupling: JsonObject | _Unavailable
 
 
 def _report_state(report: JsonObject, passing_state: str) -> _CheckState:
@@ -342,7 +341,7 @@ def _number_metric[Value](value: Value, label: str) -> _Metric:
     return _missing(f"no {label} in result")
 
 
-def _overlay_metric(overlay: _Record, key: str, label: str) -> _Metric:
+def _overlay_metric(overlay: JsonObject, key: str, label: str) -> _Metric:
     status = overlay.get("status")
     reason = overlay.get("reason")
     if status == "measured":
@@ -352,7 +351,7 @@ def _overlay_metric(overlay: _Record, key: str, label: str) -> _Metric:
     return _missing(f"no {label} in result")
 
 
-def _crap_fallback(overlays: dict[str, _Record]) -> _Metric:
+def _crap_fallback(overlays: dict[str, JsonObject]) -> _Metric:
     rows = list(overlays.values())
     first = next((row for row in rows if row["status"] != "not applicable"), rows[0] if rows else {})
     return _overlay_metric(first, "value", "CRAP measurement for this node")
@@ -401,7 +400,7 @@ def _headroom_band(finding: JsonObject) -> str | None:
     return "near" if near else None
 
 
-def _headroom(rows: Iterable[MapFinding], functions: Sequence[MapFunction], label: str) -> _Record:
+def _headroom(rows: Iterable[MapFinding], functions: Sequence[MapFunction], label: str) -> JsonObject:
     bands = Counter(band for row in rows if (band := _headroom_band(row["finding"])) is not None)
     return {"at": bands["at"], "near": bands["near"], "untested": _untested(functions, label)}
 
@@ -445,11 +444,11 @@ def _functions_of(files: Sequence[MapFile]) -> list[MapFunction]:
     return [function for file in files for function in _listed_functions(file)]
 
 
-def _untested(functions: Sequence[MapFunction], label: str) -> int | _Metric:
+def _untested(functions: Sequence[MapFunction], label: str) -> JsonValue:
     coverage = [metric for function in functions
                 if (metric := function["metrics"]["coverage"])["status"] == "measured"]
     if not coverage:
-        return _missing(f"no function with measured coverage in {label}")
+        return mapping(_missing(f"no function with measured coverage in {label}"), "coverage metric")
     return sum(1 for metric in coverage if metric.get("value") == 0)
 
 
@@ -587,7 +586,7 @@ class _Dependencies:
 
 
 def _count_dependencies(
-    graph: list[_Record], owners: dict[str, str],
+    graph: list[JsonObject], owners: dict[str, str],
 ) -> tuple[_Dependencies, _Dependencies]:
     modules, files = _Dependencies(), _Dependencies()
     for edge in graph:
@@ -604,7 +603,7 @@ def _count_dependencies(
 
 def _dependency_overlay(
     counts: Mapping[str, int], collection: str, key: str,
-) -> _Record:
+) -> JsonObject:
     return {
         "status": "measured",
         collection: [{key: name, "count": count}
@@ -667,20 +666,20 @@ def _group_components(components: list[list[str]], outgoing: _Counts) -> dict[in
     return rows
 
 
-def _module_rows(modules: list[MapModule], dependencies: _Dependencies) -> _Record:
+def _module_rows(modules: list[MapModule], dependencies: _Dependencies) -> JsonObject:
     incident = dependencies.outgoing.keys() | dependencies.incoming.keys()
-    rows = _group_components(_dependency_components(dependencies, incident), dependencies.outgoing)
+    levels = _group_components(_dependency_components(dependencies, incident), dependencies.outgoing)
+    rows = [(level, sorted(levels[level], key=itemgetter(0))) for level in sorted(levels, reverse=True)]
     return {
         "status": "measured",
-        "rows": [{"row": row, "components": sorted(rows[row], key=itemgetter(0))}
-                 for row in sorted(rows, reverse=True)],
+        "rows": [{"row": level, "components": components} for level, components in rows],
         "isolated": sorted({module["name"] for module in modules} - incident),
     }
 
 
 def _attach_graph_relations(
     modules: list[MapModule], graph: ModuleGraphEdges, owners: dict[str, str],
-) -> _Dependencies | _Record:
+) -> _Dependencies | JsonObject:
     if isinstance(graph, dict):
         for module in modules:
             module["uses"] = module["used_by"] = graph
@@ -700,17 +699,17 @@ def _attach_graph_relations(
     return module_counts
 
 
-def _coupling_order(pair: _Record) -> tuple[int, int]:
+def _coupling_order(pair: JsonObject) -> tuple[int, int]:
     return (-field(pair["degree"], int, "coupling degree"),
             -field(pair["shared_revisions"], int, "coupling shared revisions"))
 
 
-def _ordered_coupling(edges: list[_Record]) -> list[_Record]:
+def _ordered_coupling(edges: list[JsonObject]) -> list[JsonObject]:
     return sorted((row for row in edges if row["source"] == "history"), key=_coupling_order)
 
 
-def _changes_by_file(pairs: list[_Record], owners: dict[str, str]) -> dict[str, list[_Record]]:
-    changes: dict[str, list[_Record]] = defaultdict(list)
+def _changes_by_file(pairs: list[JsonObject], owners: dict[str, str]) -> dict[str, list[JsonObject]]:
+    changes: dict[str, list[JsonObject]] = defaultdict(list)
     for pair in pairs:
         left = field(pair["left"], str, "coupling left path")
         right = field(pair["right"], str, "coupling right path")
@@ -723,7 +722,7 @@ def _changes_by_file(pairs: list[_Record], owners: dict[str, str]) -> dict[str, 
 
 def _attach_coupling(
     evidence: MapRelationInput, owners: dict[str, str],
-) -> _Record | _Unavailable:
+) -> JsonObject | _Unavailable:
     pairs = _ordered_coupling(evidence.edges["edges"])
     changes = _changes_by_file(pairs, owners)
     for module in evidence.modules:

@@ -2881,7 +2881,7 @@ reason = "Suite files"
         self.assertEqual(bound["provider.el"], [{"kind": "provider", "line": 1, "feature": "p"}])
 
     def test_bounded_report_counts_members_without_losing_diagnostics(self) -> None:
-        report = {
+        report: JsonObject = {
             "modules": ["a", "b"], "edges": [edge("a", "b", 1)], "providers": [],
             "fan_in": {"a": 0, "b": 1}, "fan_out": {"a": 1, "b": 0},
             "value": 0, "threshold": 0, "unresolved": [{"file": "b"}],

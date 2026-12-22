@@ -345,7 +345,7 @@ class SurveyTests(FixtureCase):
     def test_public_definition_names_use_the_map_source(self) -> None:
         """Name recorded public functions for check maps and survey names for survey maps."""
         nodes: dict[str, MapFile] = {}
-        functions: dict[str | None, list[tuple[str, gate_result._Record]]] = {"a": []}
+        functions: dict[str | None, list[tuple[str, JsonObject]]] = {"a": []}
         owners = {"a.py": "a"}
         gate_result._attach_function_measurements(
             nodes,

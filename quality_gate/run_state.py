@@ -8,6 +8,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
+from .json_input import load_json
+
 
 class FailureKind(StrEnum):
     """Distinguish assertion failures and missing definitions from other errors."""
@@ -62,6 +64,18 @@ class RunState:
             json.dumps(document, sort_keys=True, separators=(",", ":"), allow_nan=False), encoding="utf-8",
         )
         return path
+
+
+def read_selection(path: Path) -> dict[str, str] | None:
+    """Read the suite selection of a request, None when the child collects every test."""
+    document = load_json(path.read_text(encoding="utf-8"))
+    if document is None:
+        return None
+    if isinstance(document, dict):
+        selection = {name: source for name, source in document.items() if isinstance(source, str)}
+        if len(selection) == len(document):
+            return selection
+    raise ValueError("expected a test selection keyed by test ID with source paths")
 
 
 def read_result[Document](path: Path, decode: Callable[[str], Document]) -> Document:

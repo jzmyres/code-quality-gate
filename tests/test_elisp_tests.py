@@ -82,7 +82,7 @@ class _EvidenceConsumer:
 
 
 def _evidence_consumer_parse(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: policy.RawTable, root: Path, path: Path, full_key: str
 ) -> policy.ParsedSpec:
     requires = policy.PolicyTable(raw, path, full_key).string("requires")
     return policy.ParsedSpec(_EvidenceConsumer(requires), "fixture/1", (), requires=requires)
@@ -1327,9 +1327,9 @@ class ElispShardSupervisionTests(FixtureCase):
         requests = (
             ("{}", "invalid Elisp shard supervisor request"),
             (json.dumps([str(self.directory), str(self.temporary), [1], None]),
-             "invalid Elisp shard command"),
+             "invalid Elisp shard supervisor request"),
             (json.dumps([str(self.directory), str(self.temporary), [["sh", 1]], None]),
-             "invalid Elisp shard command"),
+             "invalid Elisp shard supervisor request"),
         )
         for request, message in requests:
             with self.subTest(message=message):

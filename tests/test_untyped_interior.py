@@ -269,6 +269,154 @@ module_value = json.loads("1")
 assert isinstance(module_value, int)
 """
 
+_PROVEN_MEMBERS = """\
+import json
+from collections.abc import Mapping
+
+def _texts(value) -> TypeGuard[list[str]]:
+    return isinstance(value, list) and all(isinstance(item, str) for item in value)
+
+def guarded_capture(raw: str) -> list[str]:
+    match json.loads(raw):
+        case {"names": names} if _texts(names):
+            return names
+    raise ValueError("expected names")
+
+def guarded_rest(raw: str) -> list[str]:
+    match json.loads(raw):
+        case [str(), *rest] if _texts(rest):
+            return rest
+        case other:
+            raise ValueError(f"expected names, got {other!r}")
+
+def inline_members(raw: str) -> list[str]:
+    value = json.loads(raw)
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("expected names")
+    return value
+
+def inline_table(raw: str) -> dict[str, list[int]]:
+    value = json.loads(raw)
+    if isinstance(value, dict) and all(
+        isinstance(name, str) and isinstance(row, list) and all(isinstance(item, int) for item in row)
+        for name, row in value.items()
+    ):
+        return value
+    raise ValueError("expected rows by name")
+
+def typed_member(raw: str) -> str:
+    value = json.loads(raw)
+    match value:
+        case {"name": str(name), "line": int() as line}:
+            return name * line
+    raise ValueError("expected a named line")
+
+def conditional_parse(raw: str, enabled: bool) -> int:
+    if enabled:
+        value = json.loads(raw)
+        if isinstance(value, int):
+            return value
+        raise ValueError("expected integer")
+    else:
+        value = json.loads(raw)
+        assert isinstance(value, int)
+        return value
+"""
+_LEAKS = {
+    "mapping capture": """\
+    match value:
+        case {'name': name}:
+            return name
+""",
+    "mapping rest": """\
+    match value:
+        case {'name': str(), **rest}:
+            return rest
+""",
+    "class capture": """\
+    match value:
+        case Box(content=content):
+            return content
+""",
+    "bare container pattern": """\
+    match value:
+        case dict() as table:
+            return table
+""",
+    "wildcard name": """\
+    match value:
+        case int():
+            return value
+        case other:
+            return other
+""",
+    "wildcard guard": """\
+    match value:
+        case other if print(other):
+            return 1
+        case int():
+            return value
+""",
+    "refutable fallback": """\
+    match value:
+        case int():
+            return value
+        case [first, second]:
+            return 1
+    return value
+""",
+    "bare list guard": """\
+    if not isinstance(value, list):
+        raise ValueError
+    return value
+""",
+    "bare dict guard": """\
+    if isinstance(value, dict):
+        return value['name']
+    raise ValueError
+""",
+    "module-qualified guard": """\
+    if isinstance(value, collections.abc.Mapping):
+        return value
+    raise ValueError
+""",
+    "members of another value": """\
+    if isinstance(value, list) and all(isinstance(item, str) for item in raw):
+        return value
+    raise ValueError
+""",
+    "names but not members": """\
+    if isinstance(value, dict) and all(isinstance(name, str) for name in value):
+        return value
+    raise ValueError
+""",
+    "one member of a pair": """\
+    if isinstance(value, dict) and all(isinstance(name, str) for name, row in value.items()):
+        return value
+    raise ValueError
+""",
+    "filtered members": """\
+    if isinstance(value, list) and all(isinstance(item, str) for item in value if item):
+        return value
+    raise ValueError
+""",
+    "members without a container": """\
+    if all(isinstance(item, str) for item in value):
+        return value
+    raise ValueError
+""",
+    "namespace guard": """\
+    if isinstance(value, argparse.Namespace):
+        return vars(value)
+    raise ValueError
+""",
+    "guard of another argument": """\
+    if _proven(1, value):
+        return value
+    raise ValueError
+""",
+}
+
 
 class UntypedInteriorTests(FixtureCase):
     def configure(self, fields: str = _SOURCES) -> None:
@@ -384,6 +532,57 @@ class Command:
             },
         )
 
+    def test_guarded_members_are_accepted(self) -> None:
+        self.configure()
+        self.add_file("a.py", _PROVEN_MEMBERS)
+        self.assertEqual(report_rows(self.measured(0), "measurement", "findings"), [])
+
+    def test_untyped_members_of_a_guarded_parse_are_reported(self) -> None:
+        self.configure()
+        source = (
+            "import argparse\nimport collections.abc\nimport json\n"
+            "def _proven(first, second) -> TypeGuard[int]:\n    return isinstance(first, int)\n"
+        )
+        lines: dict[str, int] = {}
+        for name, body in _LEAKS.items():
+            source += f"def read_{len(lines)}(raw):\n"
+            lines[name] = source.count("\n") + 1
+            source += f"    value = json.loads(raw)\n{body}"
+        self.add_file("a.py", source)
+        reported = {row["line"] for row in report_rows(self.measured(1), "measurement", "findings")}
+        self.assertEqual({name for name, line in lines.items() if line not in reported}, set())
+        self.assertEqual(reported, set(lines.values()))
+
+    def test_parser_reference_is_reported(self) -> None:
+        self.configure()
+        self.add_file("a.py", (
+            "import json\nfrom json import loads\n"
+            "def read(decode, raw):\n    decode(raw, json.loads)\n    return map(loads, raw)\n"
+        ))
+        rows = report_rows(self.measured(1), "measurement", "findings")
+        self.assertEqual(
+            {(row["code"], row["line"], row["expression"]) for row in rows},
+            {("untyped-source", 4, "json.loads"), ("untyped-source", 5, "loads")},
+        )
+
+    def test_untyped_aliases_and_any_are_reported(self) -> None:
+        self.configure()
+        self.add_file("a.py", (
+            "import builtins\nimport typing\nfrom collections.abc import Callable\n"
+            "type Raw = dict[str, object]\n"
+            "Handler = Callable[[int], object] | None\n"
+            "Named: typing.TypeAlias = list[object]\n"
+            "def read(first: typing.Any, second: builtins.object, third: Raw) -> int:\n    return 1\n"
+        ))
+        rows = report_rows(self.measured(1), "measurement", "findings")
+        self.assertEqual(
+            {(row["line"], row["expression"]) for row in rows},
+            {
+                (4, "dict[str, object]"), (5, "Callable[[int], object] | None"), (6, "list[object]"),
+                (7, "typing.Any"), (7, "builtins.object"),
+            },
+        )
+
     def test_boundary_key_is_refused(self) -> None:
         self.configure('boundary = ["a.py"]\n' + _SOURCES)
         result = self.run_qg("check", "--only", "untyped-interior")
@@ -441,6 +640,11 @@ class ValidationFlowTests(unittest.TestCase):
         assert isinstance(function, ast.FunctionDef)
         return tree, function
 
+    def _recorded_call(self, calls: python_lang._UntypedCalls) -> ast.Call:
+        node, _ = calls.recorded[0]
+        assert isinstance(node, ast.Call)
+        return node
+
     def _measure_source(self, source: str) -> list[tuple[str, int]]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -479,7 +683,7 @@ class ValidationFlowTests(unittest.TestCase):
         matcher = tree.body[0]
         assert isinstance(matcher, ast.Match)
         self.assertEqual(
-            [python_lang._match_constrained(case.pattern) for case in matcher.cases],
+            [python_lang._match_constrained(case.pattern, frozenset()) for case in matcher.cases],
             [False, False, False, False, True, True, False, True],
         )
         self.assertTrue(python_lang._is_catchall_case(matcher.cases[0]))
@@ -488,8 +692,8 @@ class ValidationFlowTests(unittest.TestCase):
         or_case = matcher.cases[6].pattern
         assert isinstance(sequence_case, ast.MatchSequence)
         assert isinstance(or_case, ast.MatchOr)
-        self.assertTrue(python_lang._patterns_constrained(sequence_case.patterns))
-        self.assertFalse(python_lang._patterns_constrained(or_case.patterns))
+        self.assertTrue(python_lang._patterns_constrained(sequence_case.patterns, frozenset()))
+        self.assertFalse(python_lang._patterns_constrained(or_case.patterns, frozenset()))
 
     def test_check_assert_requires_positive_guard_without_unvalidated_message(self) -> None:
         self.assertEqual(
@@ -527,40 +731,20 @@ class ValidationFlowTests(unittest.TestCase):
             ),
             [],
         )
-        valid_tree = ast.parse(
-            "def read(raw):\n"
-            "    match json.loads(raw):\n"
-            "        case str() as text:\n"
-            "            return text\n"
-            "        case _:\n"
-            "            raise ValueError('bad')\n"
+        self.assertEqual(
+            self._measure_source(
+                "import json\n"
+                "def read(raw):\n"
+                "    match json.loads(raw):\n"
+                "        case str() as text:\n"
+                "            return text\n"
+                "        case other:\n"
+                "            return other\n"
+                "def wrap(raw):\n"
+                "    return str(json.loads(raw), encoding='utf-8')\n"
+            ),
+            [("untyped-source", 3), ("untyped-source", 9)],
         )
-        invalid_tree = ast.parse(
-            "def read(raw):\n"
-            "    match json.loads(raw):\n"
-            "        case str() as text:\n"
-            "            return text\n"
-            "        case other:\n"
-            "            return other\n"
-        )
-        wrap_tree = ast.parse("def read(raw):\n    return str(json.loads(raw), encoding='utf-8')\n")
-        for tree, expected in ((valid_tree, True), (invalid_tree, False), (wrap_tree, False)):
-            parents = python_lang._syntax_parents(ast.walk(tree))
-            call = next(
-                node for node in ast.walk(tree)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            )
-            self.assertEqual(python_lang._direct_call_validated(call, parents), expected)
-        safe_fn_node = valid_tree.body[0]
-        unsafe_fn_node = invalid_tree.body[0]
-        assert isinstance(safe_fn_node, ast.FunctionDef)
-        assert isinstance(unsafe_fn_node, ast.FunctionDef)
-        safe_match = safe_fn_node.body[0]
-        assert isinstance(safe_match, ast.Match)
-        self.assertTrue(python_lang._match_cases_safe(safe_match.cases))
-        unsafe_match = unsafe_fn_node.body[0]
-        assert isinstance(unsafe_match, ast.Match)
-        self.assertFalse(python_lang._match_cases_safe(unsafe_match.cases))
 
     def test_step_continuations_checks_try_handlers_and_wrappers(self) -> None:
         self.assertEqual(
@@ -697,12 +881,12 @@ class ValidationFlowTests(unittest.TestCase):
         )
         calls = python_lang._UntypedCalls("a.py", frozenset({"json.loads"}), module_tree)
         calls.scan(module_tree.body, {})
-        self.assertTrue(calls._node_validated(calls.recorded[0][0], frozenset()))
+        self.assertTrue(calls._node_validated(self._recorded_call(calls), frozenset()))
 
         bad_tree = ast.parse("value = json.loads('1')\n")
         bad_calls = python_lang._UntypedCalls("a.py", frozenset({"json.loads"}), bad_tree)
         bad_calls.scan(bad_tree.body, {})
-        self.assertFalse(bad_calls._node_validated(bad_calls.recorded[0][0], frozenset()))
+        self.assertFalse(bad_calls._node_validated(self._recorded_call(bad_calls), frozenset()))
 
         loop_tree = ast.parse(
             "def read(raw):\n"
@@ -712,4 +896,4 @@ class ValidationFlowTests(unittest.TestCase):
         )
         loop_calls = python_lang._UntypedCalls("a.py", frozenset({"json.loads"}), loop_tree)
         loop_calls.scan(loop_tree.body, {})
-        self.assertFalse(loop_calls._node_validated(loop_calls.recorded[0][0], frozenset()))
+        self.assertFalse(loop_calls._node_validated(self._recorded_call(loop_calls), frozenset()))

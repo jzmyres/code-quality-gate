@@ -56,7 +56,7 @@ from .graph_evidence import (
 from .graph_evidence import (
     GraphCache as GraphCache,
 )
-from .json_input import mapping
+from .json_input import array, mapping
 from .graph_evidence import (
     GraphSource as GraphSource,
 )
@@ -544,7 +544,7 @@ def _graph_report(
     extraction: Extraction, outgoing: Outgoing, incoming: Incoming, findings: int,
 ) -> static_findings.ReportFields:
     return {
-        **extraction.report(),
+        **mapping(extraction.report(), "module graph extraction"),
         _FAN_IN: {module: len(incoming[module]) for module in extraction.modules},
         _FAN_OUT: {module: len(outgoing[module]) for module in extraction.modules},
         "value": findings,
@@ -909,7 +909,7 @@ def bounded_report(report: static_findings.ReportFields) -> static_findings.Repo
         summary.pop(key, None)
     summary.update(_graph_counts(report))
     if _DIRECTORY_ROLLUPS in report:
-        summary[_DIRECTORY_ROLLUPS] = _bounded_rollups(report)
+        summary[_DIRECTORY_ROLLUPS] = array(_bounded_rollups(report), "directory rollups")
     return summary
 
 
@@ -1348,8 +1348,8 @@ class _GraphRun:
             **measurement,
             "rules": list(_GRAPH_RULES),
             "value": len(findings),
-            _TREE: _module_tree(graph.modules, source_kinds),
-            _DIRECTORY_ROLLUPS: [_directory_rollup(layer) for layer in layers],
+            _TREE: mapping(_module_tree(graph.modules, source_kinds), "module tree"),
+            _DIRECTORY_ROLLUPS: [mapping(_directory_rollup(layer), "directory rollup") for layer in layers],
         }
         result = self._finish(graph, source_kinds, findings, measurement_payload(measurement))
         result.graph = measured

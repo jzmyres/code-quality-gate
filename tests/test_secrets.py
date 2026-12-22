@@ -1580,7 +1580,7 @@ decoded_sha256 = "{decoded_pin or hashlib.sha256(record).hexdigest()}"
             secrets._report(child)
 
     def provenance(self, fields: dict[str, object]) -> tuple[secrets._Provenance, ...]:
-        return secrets._secrets_provenance(PolicyTable(fields, self.config_path, "secrets"))
+        return secrets._secrets_provenance(PolicyTable.of(fields, self.config_path, "secrets"))
 
     def test_provenance_declarations_reject_invalid_rows(self) -> None:
         row = {

@@ -148,7 +148,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-@dataclass(frozen=True)
+@dataclass
 class _Options:
     repo: str | None = None
     tools_dir: str | None = None
@@ -194,14 +194,14 @@ class _Invocation:
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
     """Validate argparse values, including defaults for unselected subcommands."""
-    namespace = argparse.Namespace()
+    options = _Options()
     try:
-        parsed = _build_parser().parse_args(raw, namespace=namespace)
+        parsed = _build_parser().parse_args(raw, namespace=options)
     except UsageError as problem:
-        return _Options(**vars(namespace)), problem
-    if not isinstance(parsed, argparse.Namespace):
+        return options, problem
+    if not isinstance(parsed, _Options):
         raise UsageError("expected parsed command-line options")
-    return _Options(**vars(parsed)), None
+    return parsed, None
 
 
 def _error_document(message: str, policy_sha256: str | None) -> RunDocument:

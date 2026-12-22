@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from functools import partial
 
 from . import comments, ratchet, static_findings
+from .json_input import JsonObject
 from .policy import Layer
 from .adapter_core import (
     AdapterContext,
@@ -87,7 +88,7 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
-    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    measurement: JsonObject = {"findings": [row.report() for row in findings]}
     return static_findings.source_occurrences(
         run,
         measurement,

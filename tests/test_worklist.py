@@ -123,7 +123,7 @@ class _CeilingSpec:
 
 
 def _parse_ceiling(
-    raw: dict[str, object], root: Path, path: Path, full_key: str,
+    raw: policy.RawTable, root: Path, path: Path, full_key: str,
 ) -> policy.ParsedSpec:
     subjects = policy.PolicyTable(raw, path, full_key).string("subjects")
     return policy.ParsedSpec(_CeilingSpec(tuple(subjects.split())), "ceiling/1", ("static",), threshold=2)
@@ -164,7 +164,7 @@ class _BridgeSpec:
     requires: str
 
 
-def _bridge_parse(raw: dict[str, object], root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
+def _bridge_parse(raw: policy.RawTable, root: Path, path: Path, full_key: str) -> policy.ParsedSpec:
     required = policy.PolicyTable(raw, path, full_key).string("requires")
     return policy.ParsedSpec(_BridgeSpec(required), "bridge/1", ("tests",), requires=required)
 

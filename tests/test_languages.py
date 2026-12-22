@@ -7,6 +7,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import mock
 
 from support import fixture_check, fixture_context
@@ -78,7 +79,7 @@ class LanguageRegistryTests(unittest.TestCase):
                 self.assertIsNotNone(self.drivers[name].comments)
                 self.assertIsNotNone(self.drivers[name].module_edges)
         with self.assertRaisesRegex(TypeError, "bash: expected a language record, got NoneType"):
-            module_graph.edge_driver({SourceLanguage.BASH: None})
+            module_graph.edge_driver(vars(SimpleNamespace(bash=None)))
 
     def test_comments_refuse_a_registered_language_without_a_driver(self) -> None:
         shell = replace(self.drivers["bash"], comments=None)

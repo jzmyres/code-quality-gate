@@ -383,15 +383,6 @@ class Measurement:
     requires_execution: bool = True
 
 
-@runtime_checkable
-class _LanguageRecord(Protocol):
-    """Answer which measurements one registered language declares."""
-
-    def measurement[Reader](self, kind: str) -> Reader | None:
-        """Return the reader declared for KIND, or None when the language declares none."""
-        ...
-
-
 @dataclass(frozen=True)
 class AdapterContext:
     """One check's inputs, passed unchanged to its descriptor's runner."""
@@ -503,7 +494,7 @@ def declared_reader[Reader](
 ) -> Reader | None:
     """Look up the reader a language's record declares for a measurement."""
     record = registry.get(language) if language is not None else None
-    return record.measurement(kind) if isinstance(record, _LanguageRecord) else None
+    return None if record is None else record.measurement(kind)
 
 
 def language_measurement[**Args, Result](

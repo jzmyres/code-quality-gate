@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from . import ratchet, static_findings
+from .json_input import JsonObject
 from .policy import Layer
 from .adapter_core import (
     AdapterContext,
@@ -63,7 +64,7 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     run, _, languages = source_selection(context)
     source = CommentSource(context.root, CheckDeadline.remaining, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
-    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    measurement: JsonObject = {"findings": [row.report() for row in findings]}
     result = static_findings.source_occurrences(
         run,
         measurement,

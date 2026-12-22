@@ -4,7 +4,9 @@ from __future__ import annotations
 import importlib
 import json
 import sys
+import tomllib
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
@@ -584,7 +586,7 @@ allowed_dependencies = []
 
     def test_scalar_reader_messages_match_the_pre_table_readers(self) -> None:
         path = Path("/policy.toml")
-        cases: tuple[tuple[str, dict[str, object], dict[str, object], str], ...] = (
+        cases: tuple[tuple[str, RawTable, dict[str, object], str], ...] = (
             ("integer", {}, {},
              "/policy.toml: value: expected an integer, got missing"),
             ("integer", {"value": "x"}, {},
@@ -664,7 +666,7 @@ allowed_dependencies = []
             pass
 
         def holding(value: object) -> PolicyTable:
-            return PolicyTable({"value": value}, Path("/policy.toml"))
+            return PolicyTable.of({"value": value}, Path("/policy.toml"), "")
 
         integer = IntSubclass(2)
         self.assertIs(holding(integer).integer("value"), integer)
@@ -897,6 +899,15 @@ error_root = "app.errors.AppError"
 
 
 class PolicyValueHelperTests(unittest.TestCase):
+    def test_a_parser_result_outside_toml_is_refused(self) -> None:
+        document = ConfigDocument(Path("/policy.toml"), b"")
+        invalid: tuple[object, ...] = ([], {"value": None}, {"rows": [{"value": object()}]}, {1: "name"})
+        for value in invalid:
+            with self.subTest(value=value):
+                with mock.patch.object(tomllib, "loads", return_value=value):
+                    with self.assertRaisesRegex(policy.ConfigError, "/policy.toml: expected valid TOML"):
+                        self.assertIsNone(document.table)
+
     def test_code_rules_keep_only_the_rules_of_declared_code_classes(self) -> None:
         rules = "".join(
             f'[[rule]]\npattern = "{name}/*"\nclass = "{name}"\nreason = "fixture"\n'
@@ -910,7 +921,7 @@ class PolicyValueHelperTests(unittest.TestCase):
 
     def test_number_value_accepts_finite_numbers_and_rejects_invalid_values(self) -> None:
         def number(value: object, minimum: float) -> float:
-            return PolicyTable({"value": value}, Path("/policy.toml")).number("value", minimum=minimum)
+            return PolicyTable.of({"value": value}, Path("/policy.toml"), "").number("value", minimum=minimum)
 
         converted = number(3, 1.0)
         self.assertEqual(converted, 3.0)

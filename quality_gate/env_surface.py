@@ -41,7 +41,7 @@ from .python_syntax import (
     read_python,
     syntax_handlers,
 )
-from .json_input import array, load_json, mapping, optional_field
+from .json_input import JsonObject, array, load_json, mapping, optional_field
 from .json_input import field as json_field
 from .run_state import RunState, read_result
 from .runner import read_child, Scratch
@@ -626,7 +626,7 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
     spec, run, selected, _classes = adapter_selection(context)
     assert isinstance(spec, _EnvSurfaceSpec)
     findings, errors = _measure_environment(context, selected)
-    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    measurement: JsonObject = {"findings": [row.report() for row in findings]}
     return static_findings.source_occurrences(
         run,
         measurement,

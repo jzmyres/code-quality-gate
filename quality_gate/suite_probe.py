@@ -28,7 +28,7 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
-from .run_state import Failure, FailureKind
+from .run_state import Failure, FailureKind, read_selection
 
 
 def _relative_source(path: str | Path) -> str:
@@ -442,16 +442,7 @@ class _ProbeRequest:
     @classmethod
     def parse(cls, argv: list[str]) -> _ProbeRequest:
         kind, request, report, *arguments = argv
-        text = Path(request).read_text(encoding="utf-8")
-        if text.startswith("\ufeff"):
-            raise json.JSONDecodeError("Unexpected UTF-8 BOM (decode using utf-8-sig)", text, 0)
-        selection = json.JSONDecoder().decode(text)
-        if selection is not None and (
-            not isinstance(selection, dict)
-            or not all(isinstance(value, str) for value in selection.values())
-        ):
-            raise ValueError("expected a test selection keyed by test ID with source paths")
-        return cls(kind, selection, Path(report), arguments)
+        return cls(kind, read_selection(Path(request)), Path(report), arguments)
 
 
 def _probe_main(argv: list[str]) -> None:

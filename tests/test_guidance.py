@@ -10,7 +10,7 @@ from unittest import mock
 
 from quality_gate import adapters, checks, gate_result
 from quality_gate.adapters import ADAPTERS
-from quality_gate.json_input import load_json, mapping
+from quality_gate.json_input import JsonObject, load_json, mapping
 from support import (
     BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, stub_check_result,
 )
@@ -167,7 +167,7 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_report_guidance(report_object(json.loads(survey.read_text(encoding="utf-8"))))
 
-    def project_report(self, document: dict[str, object]) -> dict[str, object]:
+    def project_report(self, document: dict[str, object]) -> JsonObject:
         """Project a supplied run document through the saved-result boundary."""
         return gate_result.project_repository_map(
             json.dumps(document), checks.DECISION_MESSAGES, adapters=ADAPTERS,

@@ -312,7 +312,7 @@ allowed_dependencies = []
 [modules.shell]
 files = ["quality_gate/shell_lang.py", "quality_gate/shell_lint.py", "quality_gate/shell_trace.sh"]
 entry_points = ["quality_gate/shell_lang.py", "quality_gate/shell_lint.py"]
-allowed_dependencies = ["runner", "core", "crap", "policy"]
+allowed_dependencies = ["runner", "core", "crap"]
 
 [modules.clones]
 files = ["quality_gate/clones.py"]
@@ -483,7 +483,10 @@ classes = ["python", "entry", "test"]
 [checks.untyped-interior]
 adapter = "untyped_interior"
 classes = ["python", "entry"]
-sources = ["json.loads", "json.load", "tomllib.loads", "tomllib.load", "argparse.ArgumentParser.parse_args"]
+sources = [
+    "json.loads", "json.load", "json.JSONDecoder.decode", "tomllib.loads", "tomllib.load",
+    "argparse.ArgumentParser.parse_args",
+]
 
 [checks.clones]
 adapter = "clones"

@@ -487,7 +487,7 @@ def _run_limit(selected_checks: Iterable[CheckDef]) -> float:
     )
 
 
-_SignalHandler = Callable[[int, FrameType | None], object] | int | None
+_SignalHandler = Callable[[int, FrameType | None], None] | int | None
 
 
 def _arm_run_limit(limit: float) -> _SignalHandler:

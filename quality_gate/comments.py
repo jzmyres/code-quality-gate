@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Final
 
 from . import ratchet, static_findings
+from .json_input import JsonObject
 from .policy import Layer
 from .guidance import AdapterGuidance
 from .adapter_core import (
@@ -476,7 +477,7 @@ def _run_comments(context: AdapterContext) -> CheckResult:
         CommentSource(context.root, CheckDeadline.remaining, 30),
         selected, languages, driver_for=driver_for,
     )
-    measurement: static_findings.SourceMeasurement = {"findings": [row.report() for row in findings]}
+    measurement: JsonObject = {"findings": [row.report() for row in findings]}
     return static_findings.source_occurrences(
         run,
         measurement,

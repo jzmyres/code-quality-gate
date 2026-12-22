@@ -86,7 +86,7 @@ def _read_report(report: Path) -> JsonValue:
 
 def _required_object[Value](
     value: Value, report: Path, message: str
-) -> RawTable:
+) -> JsonObject:
     if not isinstance(value, dict):
         raise _no_completed(report, message)
     return value
@@ -144,7 +144,7 @@ def _sarif_path(uri: str, root: Path) -> str:
 
 def _sarif_fields[Value](
     location: Mapping[str, Value], where: str, report: Path
-) -> tuple[str, RawTable]:
+) -> tuple[str, JsonObject]:
     try:
         physical = location["physicalLocation"]
         if not isinstance(physical, dict):
@@ -153,7 +153,7 @@ def _sarif_fields[Value](
         if not isinstance(artifact, dict):
             raise TypeError("artifactLocation is not an object")
         uri = artifact["uri"]
-        region: RawTable = physical.get("region", {})
+        region: JsonObject = physical.get("region", {})
     except (KeyError, TypeError) as error:
         raise _no_completed(
             report, f"{where}: missing location data"
@@ -171,7 +171,7 @@ def _sarif_integer[Value](value: Value, name: str, where: str, report: Path) -> 
     return value
 
 
-def _sarif_lines(region: RawTable, where: str, report: Path) -> tuple[int, int]:
+def _sarif_lines(region: JsonObject, where: str, report: Path) -> tuple[int, int]:
     start = _sarif_integer(region.get("startLine"), "startLine", where, report)
     end = region.get("endLine", start)
     if end is None:

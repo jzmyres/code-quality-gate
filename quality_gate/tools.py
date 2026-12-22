@@ -17,7 +17,6 @@ import shutil
 import stat
 import sys
 import tarfile
-import tomllib
 import urllib.error
 import urllib.request
 import zipfile
@@ -31,7 +30,7 @@ from typing import IO, Literal, NamedTuple, TypeVar
 from .files import Repository
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
-from .policy import GateError, PolicyTable, UnsupportedError, UsageError
+from .policy import ConfigDocument, GateError, PolicyTable, UnsupportedError, UsageError
 from .runner import Scratch, record_missing_tool
 
 TOOL_COMPONENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\Z")
@@ -207,14 +206,7 @@ def read_lock(lock: Path) -> bytes:
 
 
 def _parse_lock(lock: Path, raw_lock: bytes) -> dict[str, Tool]:
-    try:
-        decoded = tomllib.loads(raw_lock.decode("utf-8"))
-    except (ValueError, RecursionError) as error:
-        raise UsageError(f"{lock}: expected valid TOML, got {error}") from error
-    if not isinstance(decoded, dict):
-        raise UsageError(f"{lock}: expected a TOML table, got {type(decoded).__name__}")
-    document = PolicyTable(decoded, lock)
-
+    document = ConfigDocument(lock, raw_lock).table
     tools: dict[str, Tool] = {}
     for name in document.fields:
         if TOOL_COMPONENT.fullmatch(name) is None:

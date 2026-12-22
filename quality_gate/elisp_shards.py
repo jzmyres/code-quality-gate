@@ -97,18 +97,13 @@ def selected_worker_count(path: Path, limit: int) -> int | None:
 
 def _read_request(stream: TextIO) -> tuple[Path, Path, list[list[str]], str | None]:
     match json.load(stream):
-        case [str() as directory, str() as temporary, list() as commands, str() | None as only]:
-            validated: list[list[str]] = []
-            for command in commands:
-                if not isinstance(command, list):
-                    raise ValueError("invalid Elisp shard command")
-                parts: list[str] = []
-                for part in command:
-                    if not isinstance(part, str):
-                        raise ValueError("invalid Elisp shard command")
-                    parts.append(part)
-                validated.append(parts)
-            return Path(directory), Path(temporary), validated, only
+        case [str() as directory, str() as temporary, commands, str() | None as only] if (
+            isinstance(commands, list) and all(
+                isinstance(command, list) and all(isinstance(part, str) for part in command)
+                for command in commands
+            )
+        ):
+            return Path(directory), Path(temporary), commands, only
     raise ValueError("invalid Elisp shard supervisor request")
 
 

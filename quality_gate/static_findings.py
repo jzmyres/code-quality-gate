@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TypedDict
 
 from .gate_result import CheckResult, CheckRun, measurement_payload
-from .json_input import mapping
+from .json_input import JsonObject, JsonValue, mapping
 from .policy import GateError
 from .ratchet import Finding, Location
 
@@ -68,8 +68,7 @@ def aggregate(family: str, occurrences: Iterable[Occurrence]) -> list[Finding]:
     return [_finding(subject, grouped[subject]) for subject in sorted(grouped)]
 
 
-type SourceMeasurement = dict[str, object]
-type ReportFields = Mapping[str, object]
+type ReportFields = Mapping[str, JsonValue]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -82,7 +81,7 @@ class SourceEvidence:
 
 def source_occurrences(
     run: CheckRun,
-    measurement: SourceMeasurement,
+    measurement: JsonObject,
     family: str,
     *,
     evidence: SourceEvidence,

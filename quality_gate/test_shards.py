@@ -52,10 +52,9 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .graph_evidence import SourceReadError
-from .json_input import JsonValue, array, load_json, mapping
-from .json_input import field as json_field
+from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
-from .run_state import Failure, FailureKind
+from .run_state import Failure, FailureKind, read_selection
 from .runner import ProcessSupervisor, Scratch
 from .suite_probe import describe_failure, split_selection
 
@@ -1388,6 +1387,10 @@ class _ShardOptions:
     python_prefix: list[str] | None
 
 
+def _optional_texts[Value](value: Value) -> TypeGuard[list[str] | None]:
+    return value is None or valid_ids(value)
+
+
 def _read_options(
     parser: argparse.ArgumentParser, argv: Sequence[str] | None,
 ) -> _ShardOptions:
@@ -1396,10 +1399,9 @@ def _read_options(
         case argparse.Namespace(
             start=str() as start, pattern=str() as pattern,
             workers=int() | None as workers, only=str() | None as only,
-            worker=list() | None as worker, files=list() as files,
-            result_report=Path() | None as result_report,
-            python_prefix=list() | None as python_prefix,
-        ):
+            worker=worker, files=files, result_report=Path() | None as result_report,
+            python_prefix=python_prefix,
+        ) if _optional_texts(worker) and valid_ids(files) and _optional_texts(python_prefix):
             return _ShardOptions(
                 start=start, pattern=pattern, workers=workers, only=only,
                 worker=worker, files=files, result_report=result_report,
@@ -1515,7 +1517,7 @@ def _run_unittest(argv: list[str]) -> int:
         group.add_argument("--only", metavar="ID")
         group.add_argument("--files", nargs="+", default=[], metavar="PATH")
         match parser.parse_args(selection):
-            case argparse.Namespace(only=str() | None as only, files=list() as files):
+            case argparse.Namespace(only=str() | None as only, files=files) if valid_ids(files):
                 return _run_unittest_selection(Path(report), arguments, only=only, files=files)
         raise ValueError("invalid unittest selection")
     program = unittest.TestProgram(
@@ -1770,15 +1772,7 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
     kind, request, report, *arguments = argv
-    document = load_json(Path(request).read_text(encoding="utf-8"))
-    if document is None:
-        selection: dict[str, str] | None = None
-    else:
-        selection = {
-            name: json_field(source, str, name)
-            for name, source in mapping(document, "test selection").items()
-        }
-    evidence = _unittest_probe(kind, arguments, selection)
+    evidence = _unittest_probe(kind, arguments, read_selection(Path(request)))
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 
 

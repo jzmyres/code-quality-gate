@@ -43,7 +43,7 @@ from .policy import (
 )
 from .python_syntax import read_python
 from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, CheckDeadline, run, Scratch
-from .static_findings import DIAGNOSTIC_CODE_FIELD, SourceMeasurement
+from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import tool_binary
 
 _FINDINGS_EXIT = 3
@@ -1255,7 +1255,7 @@ def _verified_secrets_result(check_run: CheckRun, scan: _VerifiedScan, budget: i
     reason = child.error
     if child.execution == ExecutionOutcome.COMPLETED and scan.unresolved:
         reason = f"Betterleaks reported {scan.unresolved} unresolved finding(s)"
-    measurement: SourceMeasurement = {
+    measurement: JsonObject = {
         "verified_sha256_provenance": scan.verified,
         "verified_tracked_file_digests": scan.tracked_file_digests,
     }

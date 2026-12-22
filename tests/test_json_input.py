@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from unittest import mock
 
 from support import GATE
 
@@ -14,6 +15,13 @@ __all__ = ()
 
 
 class JsonInputTests(unittest.TestCase):
+    def test_a_decoder_result_outside_json_is_refused(self) -> None:
+        for value in ({"rows": [object()]}, {"rows": (1, 2)}, b"text"):
+            with self.subTest(value=value):
+                with mock.patch.object(json.JSONDecoder, "decode", return_value=value):
+                    with self.assertRaisesRegex(ValueError, "expected JSON values"):
+                        load_json("{}")
+
     def test_duplicate_names_are_refused_at_every_depth(self) -> None:
         for text in ('{"failed": 1, "failed": 0}',
                      '{"failed": null, "failed": null}',

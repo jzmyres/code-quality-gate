@@ -9,7 +9,7 @@ from functools import partial
 from pathlib import Path
 
 from .graph_evidence import SourceReadError
-from .json_input import JsonObject, mapping
+from .json_input import JsonObject, load_json, mapping
 from .policy import GateError
 from .runner import (
     CheckDeadline,
@@ -29,7 +29,7 @@ _PARSE_FAILED = "shfmt parse failed"
 _SOURCE_POSITION = re.compile(r"([1-9][0-9]*):[0-9]+:")
 
 
-def _check_fields(node: JsonObject, fields: dict[str, type], filename: str) -> JsonObject:
+def _check_fields(node: JsonObject, fields: dict[str, type], filename: str) -> None:
     for field, expected in fields.items():
         first, *rest = field.split(".")
         try:
@@ -40,13 +40,14 @@ def _check_fields(node: JsonObject, fields: dict[str, type], filename: str) -> J
             raise ValueError(f"{filename}: shfmt JSON missing field {field}") from error
         if type(value) is not expected:
             raise ValueError(f"{filename}: shfmt JSON field {field} must be {expected.__name__}")
-    return node
 
 
 def _decode_tree(output: bytes, filename: str, required_fields: ShellFields) -> JsonObject:
-    decoder = json.JSONDecoder(object_hook=lambda node: _check_fields(node, required_fields(node), filename))
     try:
-        tree = decoder.decode(output.decode(json.detect_encoding(output), "surrogatepass"))
+        tree = load_json(
+            output.decode(json.detect_encoding(output), "surrogatepass"),
+            check=lambda node: _check_fields(node, required_fields(node), filename),
+        )
     except (json.JSONDecodeError, UnicodeError, RecursionError) as error:
         raise ValueError(f"{filename}: invalid shfmt JSON: {error}") from error
     if not isinstance(tree, dict):

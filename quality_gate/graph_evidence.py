@@ -8,7 +8,8 @@ from operator import itemgetter
 from pathlib import Path
 from typing import Final, NamedTuple, NotRequired, TypedDict
 
-from .policy import Config, GateError, JsonObject
+from .json_input import JsonObject
+from .policy import Config, GateError
 
 
 type EdgeRow = dict[str, str | int | list[str]]

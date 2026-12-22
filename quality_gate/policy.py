@@ -9,10 +9,11 @@ import tomllib
 from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from datetime import date, time
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
-from typing import Callable, ClassVar, Final, Literal, Protocol
+from typing import Callable, ClassVar, Final, Literal, Protocol, TypeGuard
 
 RATCHET_BUDGET_SECONDS = 600
 RULE_FIELD: Final = "rule"
@@ -36,8 +37,19 @@ _WORKERS_TOKEN = "{workers}"
 
 
 type JsonValue = None | bool | int | float | str | Sequence[JsonValue] | Mapping[str, JsonValue]
-type JsonObject = dict[str, JsonValue]
-type LanguageRegistry = Mapping[str, object]
+type RawValue = JsonValue | date | time | Sequence[RawValue] | Mapping[str, RawValue]
+type RawTable = dict[str, RawValue]
+
+
+class _LanguageRecord(Protocol):
+    """Answer which measurements one registered language declares."""
+
+    def measurement[Reader](self, kind: str) -> Reader | None:
+        """Return the reader declared for KIND, or None when the language declares none."""
+        ...
+
+
+type LanguageRegistry = Mapping[str, _LanguageRecord]
 
 
 class Builtin(StrEnum):
@@ -192,10 +204,12 @@ class PolicyTable:
         values = self.fields.get(field)
         if not isinstance(values, list):
             raise self.mismatch(field, "a list of strings")
+        texts: list[str] = []
         for index, value in enumerate(values):
             if not isinstance(value, str):
                 raise self.error(f"{field}[{index}]", "a string", _describe(value))
-        return tuple(values)
+            texts.append(value)
+        return tuple(texts)
 
     def boolean(self, field: str, *, default: bool | None = None) -> bool:
         """Read a Boolean."""
@@ -619,7 +633,6 @@ class SuiteSpec:
 
 
 type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
-type RawTable = dict[str, object]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
 
@@ -1209,15 +1222,23 @@ def _refuse_inventory_selection(path: Path, checks: dict[str, CheckDef]) -> None
             )
 
 
+def _is_raw_value[Value](value: Value) -> TypeGuard[RawValue]:
+    if isinstance(value, dict):
+        return all(isinstance(key, str) and _is_raw_value(item) for key, item in value.items())
+    if isinstance(value, list):
+        return all(map(_is_raw_value, value))
+    return isinstance(value, (str, int, float, date, time))
+
+
 def _decode(raw: bytes, label: Path | str) -> RawTable:
     """Decode configuration bytes, naming their source in a refusal."""
     try:
         decoded = tomllib.loads(raw.decode("utf-8"))
-    except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        if not _is_raw_value(decoded) or not isinstance(decoded, dict):
+            raise ValueError("a value of no TOML type")
+        return decoded
+    except (ValueError, RecursionError) as error:
         raise ConfigError(f"{label}: expected valid TOML, got {error}") from error
-    if not isinstance(decoded, dict):
-        raise ConfigError(f"{label}: expected a TOML table, got {_describe(decoded)}")
-    return decoded
 
 
 @dataclass(frozen=True)

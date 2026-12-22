@@ -53,7 +53,7 @@ from quality_gate.checks import (
 from quality_gate.files import DiffBaseOverride, InventoryClasses
 from quality_gate.gate_result import CheckResult
 from quality_gate.lint import LintSpec
-from quality_gate.policy import CheckDef, ParsedSpec
+from quality_gate.policy import CheckDef, ParsedSpec, RawTable
 from quality_gate.type_check import TypesSpec
 
 __all__ = ()
@@ -73,7 +73,7 @@ class _RequiresSpec:
     requires: str
 
 
-def _parse_requires(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
+def _parse_requires(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
     required = policy.PolicyTable(raw, path, full_key).string("requires")
     return ParsedSpec(
         _RequiresSpec(requires=required), "requires/1", ("static",),
@@ -590,7 +590,7 @@ class ConcurrentCheckTests(FixtureCase):
             )
         )
 
-        def parse_stub(_raw: dict[str, object], _root: Path, _path: Path, _key: str) -> ParsedSpec:
+        def parse_stub(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
             return ParsedSpec(_RequiresSpec(requires=""), "requires/1", ("tests",))
 
         def run_logged(context: AdapterContext) -> CheckResult:

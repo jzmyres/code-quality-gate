@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import TypedDict
 
 from . import ratchet, static_findings
 from .guidance import AdapterGuidance
@@ -32,14 +31,6 @@ class _Policy:
     sources: frozenset[str]
 
 
-class _OccurrenceDetail(TypedDict):
-    path: str
-    line: int
-    code: str
-    expression: str
-    message: str
-
-
 @dataclass(frozen=True, order=True, kw_only=True)
 class Finding:
     """Keep the expression and its stable identity with its source coordinates."""
@@ -58,9 +49,10 @@ class Finding:
             message += f": untyped value from {self.identity}"
         return static_findings.Occurrence.from_line(
             self.path, self.line, (self.code, self.identity, self.expression),
-            _OccurrenceDetail(
-                path=self.path, line=self.line, code=self.code, expression=self.expression, message=message,
-            ),
+            {
+                "path": self.path, "line": self.line, "code": self.code,
+                "expression": self.expression, "message": message,
+            },
             rule=f"{ADAPTER.name}/{self.code}",
         )
 

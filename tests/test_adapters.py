@@ -136,7 +136,7 @@ requires = "bridge"
 
 
 def parse_coverage_bridge(
-    raw: dict[str, object], _root: Path, path: Path, full_key: str,
+    raw: policy.RawTable, _root: Path, path: Path, full_key: str,
 ) -> adapters.ParsedSpec:
     requires = policy.PolicyTable(raw, path, full_key).string("requires")
     return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",), requires=requires)

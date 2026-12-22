@@ -49,7 +49,7 @@ from quality_gate.checks import (
 )
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import array
-from quality_gate.policy import CheckDef, ParsedSpec
+from quality_gate.policy import CheckDef, ParsedSpec, RawTable
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -77,7 +77,7 @@ class _ChainSpec:
     requires: str
 
 
-def _parse_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
+def _parse_chain(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy.PolicyTable(raw, path, full_key).string("requires")
     return ParsedSpec(
         _ChainSpec(requires=requires), "chain/1", ("static",),
@@ -125,7 +125,7 @@ def _chain_block(identifier: str, requires: str) -> str:
     ])
 
 
-def _parse_test_chain(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
+def _parse_test_chain(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
     requires = policy.PolicyTable(raw, path, full_key).string("requires")
     return ParsedSpec(
         _ChainSpec(requires=requires), "chain/1", ("tests",),

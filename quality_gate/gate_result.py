@@ -31,7 +31,7 @@ from .files import CheckScope, DynamicEvaluation, Repository
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, Extraction, SourceReadError
 from .guidance import Guidance
 from .json_input import field as json_field
-from .json_input import JsonObject, JsonValue, load_json, mapping, optional_field
+from .json_input import JsonObject, JsonValue, array, load_json, mapping, optional_field
 from .map_derived import LocationRange as _LocationRange
 from .map_derived import MapFinding as _MapFinding
 from .map_derived import MapFunction as _FunctionNode
@@ -876,9 +876,6 @@ def _require(*, condition: bool, field: str) -> None:
         raise ValueError(f"invalid or missing {field}")
 
 
-type _Record = dict[str, object]
-
-
 def _map_list[Input, Item](value: Input, item_type: type[Item], field: str) -> list[Item]:
     if not isinstance(value, list):
         raise ValueError(f"invalid or missing {field}")
@@ -1007,7 +1004,7 @@ def _declares_measurement(check: _MapCheck, field: str) -> bool:
     return adapter is not None and field in adapter.map_fields
 
 
-def _map_missing(reason: str) -> _Record:
+def _map_missing(reason: str) -> JsonObject:
     return {"status": "not measured", _REASON_FIELD: reason}
 
 
@@ -1217,7 +1214,7 @@ def _function_node[Value](file: MapFile, row: Mapping[str, Value]) -> _FunctionN
     ))
 
 
-def _unresolved(checks: list[_MapCheck]) -> list[_Record]:
+def _unresolved(checks: list[_MapCheck]) -> list[JsonObject]:
     return [
         {"check": check["id"], "edge": edge}
         for check in checks
@@ -1232,8 +1229,8 @@ def _map_graph_paths(check: _MapCheck) -> list[str]:
     return _map_list(paths, str, "measurement.modules")
 
 
-def _unknown_crap(checks: list[_MapCheck]) -> dict[str, _Record]:
-    missing: dict[str, _Record] = {}
+def _unknown_crap(checks: list[_MapCheck]) -> dict[str, JsonObject]:
+    missing: dict[str, JsonObject] = {}
     for check in checks:
         if not _declares_measurement(check, ResultField.FUNCTION_MEASUREMENTS):
             continue
@@ -1243,8 +1240,8 @@ def _unknown_crap(checks: list[_MapCheck]) -> dict[str, _Record]:
 
 
 def _node_overlays(node: MapFile | _FunctionNode, adapters: dict[str, PolicyAdapter | None]) -> None:
-    clones: list[_Record] = [
-        {"check": check, **item}
+    clones: list[JsonObject] = [
+        {"check": check, **mapping(item, "map finding")}
         for check, overlay in node["findings"].items()
         if (adapter := adapters[check]) is not None and adapter.reports_clone_groups
         for item in overlay["items"]
@@ -1272,7 +1269,7 @@ def _function_findings(file: MapFile, function: _FunctionNode) -> None:
 
 def _inapplicable_crap(
     name: str | None, classes: Mapping[str, _ClassReport], checks: Iterable[str],
-) -> dict[str, _Record]:
+) -> dict[str, JsonObject]:
     if name is None or name not in classes:
         return {}
     return {
@@ -1309,7 +1306,7 @@ CHURN_FIELDS = (_REVISIONS_FIELD, ResultField.ADDED, "deleted")
 _HISTORY_SOURCE = "history"
 
 
-def _churn_overlay[Value](row: Mapping[str, Value]) -> _Record:
+def _churn_overlay[Value](row: Mapping[str, Value]) -> JsonObject:
     counts = {key: _map_integer(row, key) for key in CHURN_FIELDS}
     _require(
         condition=all(type(value) is int and value >= 0 for value in counts.values()),
@@ -1350,7 +1347,7 @@ def _function_complexity(node: _FunctionNode) -> int | None:
     return None
 
 
-def _hotspot(churn: _Record, complexity: int | None) -> _Record:
+def _hotspot(churn: JsonObject, complexity: int | None) -> JsonObject:
     if churn["status"] == "not measured":
         return dict(churn)
     if complexity is None:
@@ -1375,7 +1372,7 @@ def _finish_history(file: MapFile, functions: list[_FunctionNode], history: Json
     file["hotspot"] = _hotspot(file["churn"], sum(complexities) if complexities else None)
 
 
-def _graph_edges(checks: list[_MapCheck]) -> list[_Record]:
+def _graph_edges(checks: list[_MapCheck]) -> list[JsonObject]:
     """Use the greatest count per occurrence across overlapping graph reports."""
     occurrences: Counter[tuple[str, str, int, str]] = Counter()
     for check in checks:
@@ -1410,7 +1407,7 @@ def _map_edges(checks: list[_MapCheck], history: JsonObject) -> MapEdges:
     }
 
 
-def _history_edges(measurement: JsonObject) -> list[_Record]:
+def _history_edges(measurement: JsonObject) -> list[JsonObject]:
     if measurement["status"] == "not measured":
         return []
     edges = []
@@ -1426,7 +1423,7 @@ def _history_edges(measurement: JsonObject) -> list[_Record]:
     return edges
 
 
-_DERIVED_OWNERSHIP: Final[_Record] = {"status": "derived", RULE_FIELD: "top-level folder"}
+_DERIVED_OWNERSHIP: Final[JsonObject] = {"status": "derived", RULE_FIELD: "top-level folder"}
 
 
 def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
@@ -1481,7 +1478,7 @@ def _module_files(
     return by_module
 
 
-def _module_size(files: list[MapFile]) -> _Record:
+def _module_size(files: list[MapFile]) -> JsonObject:
     text_lines = [_map_integer(file, "lines") for file in files if file.get(ResultField.KIND) == "text"]
     return {
         "status": "measured", "files": len(files), "text_files": len(text_lines), "lines": sum(text_lines),
@@ -1489,8 +1486,8 @@ def _module_size(files: list[MapFile]) -> _Record:
 
 
 def _graph_module_interfaces(
-    check: _MapCheck, undeclared: _Record,
-) -> tuple[dict[str, _Record], _Record]:
+    check: _MapCheck, undeclared: JsonObject,
+) -> tuple[dict[str, JsonObject], JsonObject]:
     measurement = check["measurement"]
     if check["execution"] != "not_run" and ResultField.MODULE_INTERFACES in measurement:
         rows = mapping(
@@ -1507,7 +1504,7 @@ def _graph_module_interfaces(
     return {}, undeclared
 
 
-def _map_module_interfaces(source: _MapInput) -> tuple[dict[str, _Record], _Record]:
+def _map_module_interfaces(source: _MapInput) -> tuple[dict[str, JsonObject], JsonObject]:
     undeclared = _map_missing("no declared entry points")
     if source.survey:
         return {}, undeclared
@@ -1525,7 +1522,7 @@ def _map_modules(
     findings: dict[str, list[_MapFinding]],
     source: _MapInput,
     edges: ModuleGraphEdges,
-    definitions: Mapping[str | None, _Record],
+    definitions: Mapping[str | None, JsonObject],
 ) -> list[MapModule]:
     by_module = _module_findings(source.owners, findings)
     incoming = _incoming_modules(edges, source.owners) if isinstance(edges, list) else {}
@@ -1548,7 +1545,7 @@ def _map_modules(
     ]
 
 
-def _incoming_modules(edges: list[_Record], owners: dict[str, str]) -> dict[str, set[str]]:
+def _incoming_modules(edges: list[JsonObject], owners: dict[str, str]) -> dict[str, set[str]]:
     incoming: dict[str, set[str]] = defaultdict(set)
     for edge in edges:
         source = owners.get(_map_text(edge, "from"))
@@ -1560,15 +1557,15 @@ def _incoming_modules(edges: list[_Record], owners: dict[str, str]) -> dict[str,
 
 def _module_fan_in(
     name: str | None, edges: ModuleGraphEdges, incoming: dict[str, set[str]],
-    definitions: Mapping[str | None, _Record], *, survey: bool,
-) -> _Record:
+    definitions: Mapping[str | None, JsonObject], *, survey: bool,
+) -> JsonObject:
     if isinstance(edges, dict) and (not survey or name in definitions):
         return edges.copy()
     modules = sorted(incoming.get(name, ())) if name is not None else []
     return {"status": "measured", "modules": modules}
 
 
-def _module_public_definitions(rows: list[tuple[str, _Record]]) -> _Record:
+def _module_public_definitions(rows: list[tuple[str, JsonObject]]) -> JsonObject:
     missing = sorted({check for check, row in rows if "public" not in row})
     if missing:
         return _map_missing(f"no public-name rule for {', '.join(missing)}")
@@ -1580,7 +1577,7 @@ def _module_public_definitions(rows: list[tuple[str, _Record]]) -> _Record:
     return _public_definitions(names)
 
 
-def _public_definitions(names: Iterable[str]) -> _Record:
+def _public_definitions(names: Iterable[str]) -> JsonObject:
     ordered = sorted(set(names))
     return {"status": "measured", "names": ordered, "count": len(ordered)}
 
@@ -1617,7 +1614,7 @@ def _map_tree(
     survey_definitions: Mapping[str, list[str] | None] | None,
 ) -> list[MapModule]:
     files: dict[str, MapFile] = {}
-    function_rows: dict[str | None, list[tuple[str, _Record]]] = defaultdict(list)
+    function_rows: dict[str | None, list[tuple[str, JsonObject]]] = defaultdict(list)
     owners = source.owners
     for path in [*source.changed_paths, *owners]:
         _file_node(files, path)
@@ -1640,7 +1637,7 @@ def _map_tree(
 
 def _attach_function_measurements(
     files: dict[str, MapFile], check: _MapCheck, owners: Mapping[str, str],
-    function_rows: dict[str | None, list[tuple[str, _Record]]],
+    function_rows: dict[str | None, list[tuple[str, JsonObject]]],
 ) -> None:
     key = check["id"]
     rows = _map_list(
@@ -1662,9 +1659,9 @@ def _attach_function_measurements(
 
 
 def _map_public_definitions(
-    owners: Mapping[str, str], function_rows: Mapping[str | None, list[tuple[str, _Record]]],
+    owners: Mapping[str, str], function_rows: Mapping[str | None, list[tuple[str, JsonObject]]],
     survey_definitions: Mapping[str, list[str] | None] | None,
-) -> dict[str | None, _Record]:
+) -> dict[str | None, JsonObject]:
     if survey_definitions is None:
         return {name: _module_public_definitions(rows) for name, rows in function_rows.items()}
     return _survey_public_definitions(owners, survey_definitions)
@@ -1672,11 +1669,11 @@ def _map_public_definitions(
 
 def _survey_public_definitions(
     owners: Mapping[str, str], observations: Mapping[str, list[str] | None],
-) -> dict[str | None, _Record]:
+) -> dict[str | None, JsonObject]:
     by_module: dict[str | None, list[list[str] | None]] = defaultdict(list)
     for path, names in observations.items():
         by_module[owners.get(path)].append(names)
-    result: dict[str | None, _Record] = {}
+    result: dict[str | None, JsonObject] = {}
     for name, sources in by_module.items():
         names = []
         for source in sources:
@@ -1689,7 +1686,7 @@ def _survey_public_definitions(
     return result
 
 
-def _clone_groups(checks: list[_MapCheck]) -> list[_Record]:
+def _clone_groups(checks: list[_MapCheck]) -> list[JsonObject]:
     return [
         dict(check=check["id"], finding=row, kind=_finding_kind(row, check["outcome"]))
         for check in checks
@@ -1698,11 +1695,11 @@ def _clone_groups(checks: list[_MapCheck]) -> list[_Record]:
     ]
 
 
-def _map_run_fields(document: JsonObject) -> _Record:
+def _map_run_fields(document: JsonObject) -> JsonObject:
     scope = _map_text(document, "scope")
     fields = ("repository", "revision", "dirty", "policy_sha256", "decision", "state", "base",
               "resolved_base", "diff_base", "policy_diff_bases", "widening_reasons")
-    run: _Record = {
+    run: JsonObject = {
         **{field: document.get(field) for field in fields},
         "result_scope": scope,
         "scope": CheckScope.MAP_NAMES[scope],
@@ -1715,11 +1712,11 @@ def _map_run_fields(document: JsonObject) -> _Record:
 @dataclass(frozen=True)
 class _MapInput:
     survey: bool
-    run: _Record
+    run: JsonObject
     classes: dict[str, _ClassReport] | None
     checks: list[_MapCheck]
     owners: dict[str, str]
-    ownership: _Record
+    ownership: JsonObject
     inventory: list[JsonObject]
     layers: list[JsonObject]
     history: JsonObject
@@ -1737,7 +1734,7 @@ def _map_inventory(checks: list[_MapCheck]) -> list[JsonObject]:
 
 def _map_ownership(
     document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck], *, survey: bool,
-) -> tuple[dict[str, str], _Record]:
+) -> tuple[dict[str, str], JsonObject]:
     if survey:
         surveyed = (_map_text(row, ResultField.PATH) for row in inventory)
         return _derive_module_owners(surveyed), _DERIVED_OWNERSHIP
@@ -1776,7 +1773,7 @@ def _read_map_input(
     )
 
 
-def _plan_churn(source: _MapInput) -> tuple[dict[str, int], _Record]:
+def _plan_churn(source: _MapInput) -> tuple[dict[str, int], JsonObject]:
     if source.worklist_churn is not None:
         evidence = source.worklist_churn
         files = mapping(evidence["files"], "worklist_churn.files")
@@ -1897,7 +1894,7 @@ def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list
 class _MapPlan(TypedDict):
     active_layer: str | None
     layers: list[PlanLayer]
-    churn: _Record
+    churn: JsonObject
     unlayered_checks: list[PlanCheck]
 
 
@@ -1946,12 +1943,14 @@ def _map_plan(source: _MapInput, findings: dict[str, list[_MapFinding]]) -> _Map
     }
 
 
-def _map_finding_summary(findings: dict[str, list[_MapFinding]]) -> _Record:
+def _map_finding_summary(findings: dict[str, list[_MapFinding]]) -> JsonObject:
     totals: dict[str, dict[str, int]] = {}
-    unlocated: list[_Record] = []
+    unlocated: list[JsonObject] = []
     for check, rows in findings.items():
         totals[check] = {"total": len(rows), **finding_counts(rows)}
-        unlocated.extend({"check": check, **row} for row in rows if not row["locations"])
+        unlocated.extend(
+            {"check": check, **mapping(row, "map finding")} for row in rows if not row["locations"]
+        )
     return {"finding_totals": totals, "unlocated_findings": unlocated}
 
 
@@ -1992,18 +1991,18 @@ class _RepositoryMapError(UsageError, ValueError):
     """A map validation failure that the CLI reports as a command error."""
 
 
-def _map_class_overlay(source: _MapInput) -> _Record:
+def _map_class_overlay(source: _MapInput) -> JsonObject:
     if source.survey:
         return _map_missing("survey has no policy")
     if source.classes is None:
         return _map_missing("no class table in result")
-    return {"status": "measured", "items": source.classes}
+    return {"status": "measured", "items": mapping(source.classes, "map classes")}
 
 
 def project_repository_map(
     result: str, success_decisions: Mapping[str, str], *, adapters: Mapping[str, PolicyAdapter],
     survey_definitions: Mapping[str, list[str] | None] | None = None,
-) -> _Record:
+) -> JsonObject:
     """Validate a run document and project its recorded evidence."""
     try:
         document = mapping(load_json(result), "check result")
@@ -2023,37 +2022,37 @@ def project_repository_map(
             edges["module_graph_edges"] = []
         reports = _map_check_reports(checks, layers)
         plan = _map_plan(parsed, findings)
-        snapshot: _Record = {
+        snapshot: JsonObject = {
             _SCHEMA_FIELD: "repo-map/3",
             "board_columns": board_column_definitions(),
             "survey": survey_definitions is not None,
             **parsed.run,
             "classes": _map_class_overlay(parsed),
-            **reports,
+            **mapping(reports, "map checks"),
             **_map_finding_summary(findings),
             "unresolved_edges": _unresolved(checks),
             "active_layer": parsed.active_layer,
             "layers": layers,
-            "plan": plan,
+            "plan": mapping(plan, "map plan"),
             "clone_groups": _clone_groups(checks),
             Builtin.INVENTORY: parsed.inventory,
             "unreported_findings": _map_missing("check result does not establish measurement for this node"),
-            **edges,
+            **mapping(edges, "map edges"),
             "hotspot_formula": dict(HOTSPOT_FORMULA),
         }
         modules = _map_tree(parsed, findings, edges["module_graph_edges"], survey_definitions)
-        snapshot["modules"] = modules
+        snapshot["modules"] = array(modules, "map modules")
         relations = MapRelationInput(modules, edges, history)
-        snapshot.update(derive_map(
+        snapshot.update(mapping(derive_map(
             {**reports, "judged_from": _change_check_bases(parsed)},
             layers, plan["layers"], findings, relations,
-        ))
+        ), "derived map"))
         return snapshot
     except (KeyError, ValueError) as error:
         raise _RepositoryMapError(f"map: cannot project check result: {error}") from error
 
 
-def _repository_map_with_rows(snapshot: _Record) -> _Record:
+def _repository_map_with_rows[Value](snapshot: Mapping[str, Value]) -> JsonObject:
     """Validate the snapshot and add its rendered rows."""
     for module in _map_list(snapshot.get("modules"), dict, "modules"):
         ownership = mapping(module.get("ownership"), "module ownership")
@@ -2102,16 +2101,17 @@ def _repository_map_with_rows(snapshot: _Record) -> _Record:
                      field="module public_definitions names")
             _require(condition=_map_integer(public_definitions, "count") == len(names),
                      field="module public_definitions count")
-    rows = build_map_rows(mapping(snapshot, "snapshot"))
-    return {**snapshot, "rows": rows}
+    validated = mapping(snapshot, "snapshot")
+    rows = build_map_rows(validated)
+    return {**validated, "rows": rows}
 
 
-def _write_repository_map_document(document: _Record, stream: TextIO) -> None:
+def _write_repository_map_document[Value](document: Mapping[str, Value], stream: TextIO) -> None:
     json.dump(document, stream, separators=(",", ":"), allow_nan=False)
     stream.write("\n")
 
 
-def write_repository_map(path: str, snapshot: _Record) -> None:
+def write_repository_map[Value](path: str, snapshot: Mapping[str, Value]) -> None:
     """Write a repository map to the requested path."""
     try:
         document = _repository_map_with_rows(snapshot)

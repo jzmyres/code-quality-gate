@@ -24,7 +24,7 @@ class StubSpec:
 
 
 def parse_stub(
-    raw: dict[str, object], root: Path, path: Path, full_key: str
+    raw: policy.RawTable, root: Path, path: Path, full_key: str
 ) -> adapters.ParsedSpec:
     count = policy.PolicyTable(raw, path, full_key).integer("count")
     return adapters.ParsedSpec(StubSpec(count), "stub/1", ("tests",), threshold=0)
@@ -62,7 +62,7 @@ class _SleepSpec:
     budget_seconds: int
 
 
-def _parse_sleep(raw: dict[str, object], root: Path, path: Path, full_key: str) -> ParsedSpec:
+def _parse_sleep(raw: policy.RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
     table = policy.PolicyTable(raw, path, full_key)
     threshold = table.number("threshold") if "threshold" in raw else None
     return ParsedSpec(

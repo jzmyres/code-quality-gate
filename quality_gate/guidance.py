@@ -156,7 +156,8 @@ def _refuse_gaming(texts: Iterable[str], table: PolicyTable) -> None:
 
 def _declared_table(guidance: AdapterGuidance | _GeneralGuidance) -> RawTable:
     """Present guidance declared in code as the table its JSON document holds."""
-    return {key: list(value) if isinstance(value, tuple) else value for key, value in guidance.items()}
+    fields = mapping(guidance, "guidance")
+    return {key: list(value) if isinstance(value, tuple) else value for key, value in fields.items()}
 
 
 def validate_advice(guidance: AdapterGuidance, owner: str) -> None:
