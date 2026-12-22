@@ -95,10 +95,7 @@ _RUN_ERROR_FIELD: Final = "error"
 _PARTIAL: Final = "partial"
 _PREFLIGHT: Final = "preflight"
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
-    Builtin.INVENTORY: (
-        *CatalogRule.catalog((), *Inventory.RULES),
-        *CatalogRule.catalog((), Inventory.UNKNOWN_CHECK, kind=CatalogRule.ALLOWANCE),
-    ),
+    Builtin.INVENTORY: CatalogRule.catalog((), *Inventory.RULES),
     Builtin.HYGIENE: CatalogRule.catalog((), *Inventory.HYGIENE_RULES),
     "profile": CatalogRule.catalog((), "ruff-floor", "names-floor", kind=CatalogRule.REFUSAL),
 }
@@ -1379,10 +1376,6 @@ def _run_builtins(
             violations=hygiene.violations, error=hygiene.error,
         ),
     )
-    result.ledger = ledger.allowance_rows(
-        Builtin.HYGIENE, Builtin.HYGIENE, config.owner_allowances(Builtin.HYGIENE),
-    )
-    ledger.unmeasured(f"check: {Builtin.HYGIENE}", result.ledger)
     progress.done(result)
     results.append(result)
     return files, classes, code
@@ -1723,19 +1716,6 @@ def _probe_refusal(root: Path) -> set[str]:
     return set()
 
 
-def _probe_allowance(root: Path, rule: str) -> set[str]:
-    kind = rule.rsplit("/", 1)[1]
-    config = load_config(root, allow_unknown=kind == Inventory.UNKNOWN_CHECK)
-    output = io.StringIO()
-    with contextlib.redirect_stdout(output):
-        Inventory(root, config).command(listing=True)
-    kinds = {
-        line.split()[2] for line in output.getvalue().splitlines()
-        if line.startswith("allowance ")
-    }
-    return {rule} if kind in kinds else set()
-
-
 def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
     repository = Repository(root)
     repository.run(["init", "-q", "--template="], "catalog fixture repository")
@@ -1846,8 +1826,6 @@ def _measure_fixture(
         base = _build_fixture(root, fixture)
         if rule.kind == CatalogRule.REFUSAL:
             return _probe_refusal(root)
-        if rule.kind == CatalogRule.ALLOWANCE:
-            return _probe_allowance(root, fixture.rule)
         identifier, only = _fixture_check(root, fixture.rule.partition("/")[0])
         return _reported_rules(_result_row(gate(root, only, base), identifier), identifier)
 
@@ -1910,7 +1888,7 @@ def _policy_bound(check: CheckDef, descriptor: AdapterDescriptor) -> str:
 
 def command_standard(root: Path) -> int:
     """Print the general principles, then each policy-enabled check's measures, bound and guidance."""
-    config = parse_config(candidate_policy(root), allow_unknown=False)
+    config = parse_config(candidate_policy(root))
     guidance = load_guidance(ADAPTERS)
     lines = general_lines(guidance)
     for check in config.checks.values():

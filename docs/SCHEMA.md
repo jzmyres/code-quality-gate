@@ -36,10 +36,6 @@ schema = 2
 max_bytes = 10485760          # optional
 forbidden_paths = ["*.log", "*/artifact/*"]  # optional
 
-[[hygiene.publication_trees]]  # optional
-pattern = "reports/*"
-reason = "Reviewed reports are explicitly published from a local output tree"
-
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python", "python-test"]
@@ -123,8 +119,8 @@ Rules:
 * Optional top-level `python_import_roots` configures Python import analysis. See
   [Python import roots](#python-import-roots).
 * Module structure is measured from the dependency graph, not declared: there are no module
-  tables, dependency allowances or entry-point lists in policy. A policy that still sets
-  `[modules]` or `[capabilities]` is refused as an unknown key, naming it.
+  tables or entry-point lists in policy. A policy that still sets `[modules]` or `[capabilities]`
+  is refused as an unknown key, naming it.
 * Each `[checks.ID]` table and the optional `[history]` table can declare a
   `reasons` table. Give each explicitly set nonzero numeric key a non-empty
   string explaining the value. A zero
@@ -193,14 +189,12 @@ measurement field for these gaps. The field is absent when there are no reader g
 
 Each run records one ledger of what was measured, not measured or excluded. It has a row for
 every check with a required rule or a language driver and every language with code of the kinds
-that check judges, one more for each class the policy leaves out, one for each allowance entry
-the check owns, and one for each dynamic evaluation in the files the check reads. The runner
-prints each row as `{prefix}: ledger {rule}/{subject}: {status} ({reason})` on stderr, where
-`subject` is the language, or the allowance subject, and adds it to the top-level `ledger`
-array with `check`, `rule` (the adapter), `language` (null for code without a detected
-language and for allowances), `status`, `reason` and `paths`. Allowance rows also carry `id`,
-`kind`, `key` (the policy key) and `subject`; dynamic evaluation rows carry `kind` and
-`subject` (`FILE:LINE`). The statuses are:
+that check judges, one more for each class the policy leaves out, and one for each dynamic
+evaluation in the files the check reads. The runner prints each row as
+`{prefix}: ledger {rule}/{subject}: {status} ({reason})` on stderr, where `subject` is the
+language or `unknown`, and adds it to the top-level `ledger` array with `check`, `rule` (the
+adapter), `language` (null for code without a detected language), `status`, `reason` and `paths`.
+Dynamic evaluation rows also carry `kind` and `subject` (`FILE:LINE`). The statuses are:
 
 * `measured` - the check read the language. The reason also names the evidence the suite did
   not supply, such as `no test assertions reader` or a shell script without a Bash trace.
@@ -208,26 +202,12 @@ language and for allowances), `status`, `reason` and `paths`. Allowance rows als
   the reader found dynamic evaluation of data. The reason names the driver, the tool, the
   failure or the dynamic construct with its file and line. A check with such a row never
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
-  and the rows' causes as its `reason`. A source file or Ruff configuration that the gate cannot
-  read for the rows below has such a row.
-* `excluded` - the policy leaves the code out of this check, the check reports
-  `not_applicable`, or an allowance entry applies. The reason names the class left out or the
-  policy allowance key and subject.
+  and the rows' causes as its `reason`. A source file the gate cannot read for the rows below
+  has such a row.
+* `excluded` - the policy leaves the code out of this check or the check reports
+  `not_applicable`. The reason names the class left out.
 
-Every policy allowance entry is an excluded row: a
-`speculative_generality` `public_entry_points` entry, a `secrets` `sha256_provenance` record and
-pointer, a `hygiene.publication_trees` pattern, and each entry that a lint check's Ruff
-configuration exempts. A Ruff setting exempts when a word of its name is `ignore`, `ignores`,
-`exclude`, `exempt`, `allow`, `allowed` or `suppress`, in any table: each listed item is one entry,
-and so is an enabled flag. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
-entry order, working directory and checkout. `inventory` prints the same entries as
-`allowance <id> <kind> <key> <subject>` lines in sorted id order; adding one entry adds one id.
-Its `--listing` mode prints only allowance lines and exits 0 for land-time comparison; it adds one
-`unknown-check` entry, key `checks.<id>.adapter` and subject `<id>:<adapter>`, for each configured
-check whose adapter this gate does not know, while still listing every other entry and never
-deciding a gate result. Plain `inventory` and `check` refuse an unknown adapter at load.
-The ledger refuses no allowance. The gate never excludes a language because it has no reader and
-has no allowance for dynamic evaluation.
+The gate never excludes a language because it has no reader and never waives dynamic evaluation.
 
 Dynamic evaluation of data is:
 
@@ -301,17 +281,10 @@ suite check assigned to each applicable suite language present in the inventory.
 
 ### Hygiene path policy
 
-`[[hygiene.publication_trees]]` declares a repository-relative path pattern and
-a nonblank reason. Names match case-sensitively against the full path with
-`fnmatchcase`, so `*` spans subdirectories. Duplicate patterns are invalid.
-The policy permits tracked ignored files matched by a declaration. It leaves
-Git's ignore and staging behavior, file classification, and size and type
-checks in force. Tracked ignored files outside the declarations fail hygiene.
-
-`[hygiene].forbidden_paths` lists optional path patterns with the same matching
-semantics. Both pattern forms reject empty, `.` or `..` components and NUL
-characters. Forbidden paths fail for tracked and stageable files, including
-inside a publication tree. Both settings come from the candidate policy.
+Tracked ignored files fail hygiene. `[hygiene].forbidden_paths` lists optional path patterns
+matched case-sensitively against the full path with `fnmatchcase`, so `*` spans subdirectories.
+Patterns reject empty, `.` or `..` components and NUL characters. Forbidden paths fail for tracked
+and stageable files. This setting comes from the candidate policy.
 
 ### Python import roots
 
@@ -579,7 +552,7 @@ Top-level keys:
   has a boolean `code` flag, an array of configured check IDs that select the class in policy order,
   and a string `description`. Preflight error documents can omit the table.
 * `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
-* `ledger` - rows per check and language, per policy allowance and per dynamic evaluation, described under
+* `ledger` - rows per check and language and per dynamic evaluation, described under
   [missing readers](#standard-profile).
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the gate's `order`, `principles`, and `refused` arrays of strings.
@@ -675,9 +648,8 @@ which fails the fixture.
 
 `catalog --complete` names every missing fixture and, when the gate records why the fixture cannot be
 built, that reason. A rule with an impossible fixture is therefore not proven and is never skipped
-silently. The catalog also records the `profile/ruff-floor` and `profile/names-floor` refusals and the
-`inventory/unknown-check` allowance kind: their fixtures are judged by loading the policy and
-listing allowances respectively instead of by a check finding.
+silently. The catalog also records the `profile/ruff-floor` and `profile/names-floor` refusals:
+their fixtures are judged by loading the policy instead of by a check finding.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.

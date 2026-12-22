@@ -945,7 +945,7 @@ def _generality_elisp_computed(
 
 
 def _generality_elisp_calls(
-    events: _GeneralityEvents, policy: generality.Policy, result: generality.Measurement
+    events: _GeneralityEvents, result: generality.Measurement
 ) -> None:
     functions = _generality_elisp_functions(events.functions)
     _generality_elisp_bind(events.calls, functions)
@@ -957,7 +957,7 @@ def _generality_elisp_calls(
         for info, _ in definitions:
             if name in events.references:
                 info.record_value_reference()
-            info.collect(policy, result)
+            info.collect(result)
 
 
 @dataclass
@@ -1014,7 +1014,7 @@ def measure_speculative_generality(
     result.errors.extend([*errors, *settings_errors])
     grouped = _elisp_group(events)
     evidence = _GeneralityElispData.from_events(grouped, _elisp_group(extra))
-    _generality_elisp_calls(grouped, context.policy, result)
+    _generality_elisp_calls(grouped, result)
     rows: list[generality.Finding] = []
     for path, line, name, default in grouped.custom:
         if evidence.unchanged(name, default):
@@ -1027,8 +1027,7 @@ def measure_speculative_generality(
                 generality.Definition(path, line, name), "single_implementation",
             ))
     rows.extend(_generality_elisp_tables(grouped, evidence))
-    for row in rows:
-        result.record(context.policy, row)
+    result.findings.extend(rows)
 
 
 def _elisp_variant_literals(sets: Sequence[JsonValue]) -> frozenset[str]:

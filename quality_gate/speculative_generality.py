@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 
-from . import policy, static_findings
+from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -24,9 +24,8 @@ from .runner import CheckDeadline
 
 
 @dataclass(frozen=True)
-class Policy:
-    """Declare externally callable definitions and the settings files permitted to supply values."""
-    public_entry_points: tuple[str, ...] = ()
+class _Policy:
+    """Name the settings files permitted to supply customization values."""
     settings_files: tuple[str, ...] = ()
 
 
@@ -34,7 +33,7 @@ class Policy:
 class Source(CommentSource):
     """Supply the repository and lookup policy needed when readers resolve concrete calls."""
     python_import_roots: tuple[str, ...]
-    policy: Policy
+    policy: _Policy
 
 
 @dataclass(frozen=True, order=True)
@@ -95,18 +94,6 @@ class Measurement:
         """Record a definition whose evidence cannot establish its behavior."""
         self.unmeasured.append(_Unmeasured(definition, reason))
 
-    def definition_is_public(self, policy: Policy, definition: Definition) -> bool:
-        """Recognize configured entry points whose use may fall outside the measured source tree."""
-        if f"{definition.path}:{definition.name}" in policy.public_entry_points:
-            self.unavailable(definition, "policy-listed public entry point")
-            return True
-        return False
-
-    def record(self, policy: Policy, row: Finding) -> None:
-        """Add a finding unless the policy declares its definition as supplied externally."""
-        if not self.definition_is_public(policy, row.definition):
-            self.findings.append(row)
-
     def report(self) -> dict[str, list[dict[str, str | int]]]:
         """Serialize findings and unavailable evidence with their source locations."""
         return {
@@ -148,10 +135,8 @@ class Calls:
         """Mark the signature as having callers beyond the resolved call sites."""
         self.unresolved = self.unresolved or "function value reference"
 
-    def collect(self, policy: Policy, result: Measurement) -> None:
+    def collect(self, result: Measurement) -> None:
         """Compare measured calls with declared options and record findings or missing evidence."""
-        if result.definition_is_public(policy, self.definition):
-            return
         if reason := self.unmeasured_reason():
             result.unavailable(self.definition, reason)
             return
@@ -183,24 +168,11 @@ def _parameter_kind(name: str, *, optional: bool, calls: list[dict[str, str | No
 
 
 def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    table, public_field = PolicyTable(raw, path, key), "public_entry_points"
-    public = table.strings(public_field, ())
+    table = PolicyTable(raw, path, key)
     settings = table.strings("settings_files", ())
-    allowances = []
-    for entry in public:
-        filename, separator, definition = entry.rpartition(":")
-        if not separator or not definition.strip():
-            raise table.error(public_field, "'path:definition'", repr(entry))
-        allowances.append(policy.Allowance(
-            "public-entry-point", table.where(public_field), entry,
-            paths=(table.exact_path(public_field, filename),),
-        ))
     for filename in settings:
         table.exact_path("settings_files", filename)
-    return ParsedSpec(
-        Policy(public, settings), "speculative-generality/1", ("static",), threshold=0,
-        allowances=tuple(allowances),
-    )
+    return ParsedSpec(_Policy(settings), "speculative-generality/1", ("static",), threshold=0)
 
 
 def _run_speculative_generality(context: AdapterContext) -> CheckResult:
@@ -208,7 +180,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
         language_measurement, context.language_drivers, ADAPTER.name,
     )
     spec, run, selected, _classes = adapter_selection(context)
-    assert isinstance(spec, Policy)
+    assert isinstance(spec, _Policy)
     languages = source_languages(context.root, selected, context.classes)
     source = Source(
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec,
@@ -227,7 +199,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "speculative_generality",
-    ("public_entry_points", "settings_files"),
+    ("settings_files",),
     _speculative_generality_spec,
     _run_speculative_generality,
     runs_suite=False,

@@ -18,7 +18,6 @@ from pathlib import Path, PurePath, PurePosixPath
 from typing import ClassVar, Final, NamedTuple, Protocol, TypedDict, runtime_checkable
 
 from .policy import (
-    Allowance,
     Builtin,
     CheckDef,
     Config,
@@ -1355,20 +1354,11 @@ def _size_violations(root: Path, entries: list[_GitFile], max_bytes: int) -> lis
     return violations
 
 
-def _publication_violations(ignored: list[str], config: Config) -> list[Violation]:
-    patterns = tuple(tree.pattern for tree in config.publication_trees)
-    return [
-        _hygiene_violation(_IGNORED_FILE, path, f"tracked file matches ignore rules: {path}")
-        for path in ignored if not _matches_patterns(path, patterns)
-    ]
-
-
 @dataclass(frozen=True)
 class Inventory:
-    """Judge the files of one repository by its policy: their classes, allowances and hygiene.
+    """Judge the files of one repository by its policy: their classes and hygiene.
 
-    RULES and HYGIENE_RULES name what the two built-in checks report. UNKNOWN_CHECK is the allowance of
-    the policy itself, for an adapter the gate lacks.
+    RULES and HYGIENE_RULES name what the two built-in checks report.
     """
     RULES: ClassVar[tuple[str, ...]] = (
         _UNSUPPORTED_FILE, _UNREADABLE_FILE, _UNCLASSIFIED_FILE, _MISPLACED_CODE, _UNUSED_DIRECTORY,
@@ -1376,7 +1366,6 @@ class Inventory:
     HYGIENE_RULES: ClassVar[tuple[str, ...]] = (
         _IGNORED_FILE, _UNREADABLE_FILE, _UNSUPPORTED_FILE, _OVERSIZED_FILE, _FORBIDDEN_PATH,
     )
-    UNKNOWN_CHECK: ClassVar[str] = "unknown-check"
 
     root: Path
     config: Config
@@ -1403,45 +1392,16 @@ class Inventory:
             for setting, entry in _ruff_table_exemptions(ConfigDocument(name, content).ruff_settings()):
                 yield name, setting, entry
 
-    def check_allowances(self, check: CheckDef) -> tuple[Allowance, ...]:
-        """List the allowances owned by one configured check or built-in."""
-        ruff_allowances = tuple(
-            Allowance(
-                "ruff-exemption", f"checks.{check.id}.ruff_config", f"{name}:{setting}:{entry}",
-                check.id, (name,),
-            )
-            for name, setting, entry in self.ruff_exemptions(check)
-        )
-        return Allowance.ordered((*self.config.owner_allowances(check.id), *ruff_allowances))
-
-    def _policy_allowances(self) -> Iterator[Allowance]:
-        for name, adapter in self.config.unknown_checks:
-            yield Allowance(
-                self.UNKNOWN_CHECK, f"checks.{name}.adapter", f"{name}:{adapter}", Builtin.INVENTORY,
-            )
-
-    def _allowance_lines(self) -> tuple[str, ...]:
-        rows = [*self.config.owner_allowances(Builtin.HYGIENE), *self._policy_allowances()]
-        for check in self.config.checks.values():
-            rows.extend(self.check_allowances(check))
-        return tuple(
-            f"allowance {row.id} {row.kind} {row.key} {row.subject}" for row in Allowance.ordered(rows)
-        )
-
     def _report(self, list_class: str | None) -> tuple[int, str, tuple[str, ...]]:
         if list_class is not None and list_class not in InventoryClasses.TABLE:
             return _inventory_outcome([], {}, [], list_class)
         files, classes, violations = self.classify()
-        allowances = self._allowance_lines() if list_class is None else ()
-        status, stream, lines = _inventory_outcome(files, classes, violations, list_class)
-        return status, stream, (*lines, *allowances)
+        return _inventory_outcome(files, classes, violations, list_class)
 
-    def command(self, list_class: str | None = None, *, listing: bool = False) -> int:
+    def command(self, list_class: str | None = None) -> int:
         """Print inventory results or the selected class's paths and return the CLI status."""
         try:
-            status, stream, lines = (
-                (0, "stdout", self._allowance_lines()) if listing else self._report(list_class)
-            )
+            status, stream, lines = self._report(list_class)
         except GateError as error:
             status, stream, lines = _inventory_lines("error", {"value": error})
         for line in lines:
@@ -1449,7 +1409,7 @@ class Inventory:
         return status
 
     def hygiene(self) -> _HygieneResult:
-        """Check path types, publication allowances and file sizes against repository policy."""
+        """Check path types, forbidden paths and file sizes against repository policy."""
         repository, config = Repository(self.root), self.config
         try:
             ignored = repository.records(
@@ -1458,7 +1418,10 @@ class Inventory:
             entries = repository.entries()
         except GateError as error:
             return _HygieneResult([], "", error)
-        unexpected = _publication_violations(ignored, config)
+        unexpected = [
+            _hygiene_violation(_IGNORED_FILE, path, f"tracked file matches ignore rules: {path}")
+            for path in ignored
+        ]
         if unexpected:
             return _HygieneResult(unexpected, "")
         violations = _size_violations(self.root, entries, config.max_bytes)

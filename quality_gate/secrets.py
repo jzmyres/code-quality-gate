@@ -31,7 +31,6 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue
 from .json_input import load_json as load_json
 from .policy import (
-    Allowance,
     ConfigError,
     GateError,
     ParsedSpec,
@@ -1242,12 +1241,7 @@ def _secrets_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpe
             raise ConfigError(f"{path}: {key}.{removed}: removed from the gate")
     table = PolicyTable(raw, path, key)
     provenance = _secrets_provenance(table)
-    return ParsedSpec(_SecretsSpec(provenance), "secrets/1", ("static",), allowances=tuple(
-        Allowance(
-            "sha256-provenance", table.where(_PROVENANCE_TABLES), f"{row.record}:/{'/'.join(row.pointer)}",
-            paths=(row.record,),
-        ) for row in provenance
-    ))
+    return ParsedSpec(_SecretsSpec(provenance), "secrets/1", ("static",))
 
 
 def _verified_secrets_result(check_run: CheckRun, scan: _VerifiedScan, budget: int) -> CheckResult:

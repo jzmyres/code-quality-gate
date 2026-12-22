@@ -11,17 +11,15 @@ from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    DynamicEvaluation, Inventory, InventoryClasses, partition_languages, selection_classes,
-    source_languages,
+    DynamicEvaluation, InventoryClasses, partition_languages, selection_classes, source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
-from .policy import Allowance, GateError, UnsupportedError
+from .policy import GateError, UnsupportedError
 from .runner import ExecutionOutcome
 from .tools import PINNED_TOOL_LANGUAGES
 
 MEASURED = "measured"
 _NOT_MEASURED = "not measured"
-_EXCLUDED = "excluded"
 _DYNAMIC_EVALUATIONS = "dynamic_evaluations"
 _DYNAMIC_KIND = "dynamic-evaluation"
 
@@ -177,12 +175,10 @@ def _entries(
 
 
 def _ledger_label(entry: LedgerEntry) -> str:
-    if entry.get("kind") not in (None, _DYNAMIC_KIND):
-        return entry.get("subject") or entry["language"] or "unknown"
     return entry["language"] or "unknown"
 
 
-def unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
+def _unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
     """Print the ledger rows and name the cause of each language that was not measured."""
     causes = []
     for entry in entries:
@@ -194,19 +190,6 @@ def unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
         if entry["status"] == _NOT_MEASURED:
             causes.append(f"{label}: {entry['reason']}")
     return causes
-
-
-def allowance_rows(
-    check_id: str, rule: str, allowances: Sequence[Allowance],
-) -> tuple[LedgerEntry, ...]:
-    """Record every policy allowance as an excluded ledger row."""
-    return tuple(
-        LedgerEntry(
-            check=check_id, rule=rule, language=None, status=_EXCLUDED,
-            reason=f"policy allowance {row.key}: {row.subject}", paths=list(row.paths),
-            id=row.id, kind=row.kind, key=row.key, subject=row.subject,
-        ) for row in allowances
-    )
 
 
 def _dynamic_entry(context: AdapterContext, language: str | None, site: DynamicEvaluation) -> LedgerEntry:
@@ -283,16 +266,7 @@ def record(
         *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
         *_site_entries(context, read, result.unmeasured_sites),
     )
-    check = context.check
-    try:
-        allowances = Inventory(context.root, context.config).check_allowances(check)
-    except GateError as error:
-        allowance_entries: tuple[LedgerEntry, ...] = (
-            _entry(context, None, (_NOT_MEASURED, f"allowances not read ({error})"), []),
-        )
-    else:
-        allowance_entries = allowance_rows(check.id, check.adapter, allowances)
-    result.ledger = (*entries, *allowance_entries)
-    causes = unmeasured(context.prefix, result.ledger)
+    result.ledger = entries
+    causes = _unmeasured(context.prefix, result.ledger)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

@@ -557,9 +557,9 @@ def candidate_policy(root: Path) -> policy.ConfigDocument:
     return policy.ConfigDocument(path, raw)
 
 
-def parse_config(document: policy.ConfigDocument, *, allow_unknown: bool) -> Config:
+def parse_config(document: policy.ConfigDocument) -> Config:
     """Validate adapter declarations and class selections without inspecting the worktree."""
-    config = document.config(ADAPTERS, allow_unknown=allow_unknown)
+    config = document.config(ADAPTERS)
     for check in config.checks.values():
         unknown = sorted(set(check.classes or ()) - InventoryClasses.TABLE.keys())
         if unknown:
@@ -571,13 +571,13 @@ def parse_config(document: policy.ConfigDocument, *, allow_unknown: bool) -> Con
 
 
 def load_config(
-    root: Path, document: policy.ConfigDocument | None = None, *, allow_unknown: bool = False,
+    root: Path, document: policy.ConfigDocument | None = None,
 ) -> Config:
     """Enforce the standard profile of the repository policy against the candidate inventory.
 
     DOCUMENT is the policy the caller has already read.
     """
-    config = parse_config(document or candidate_policy(root), allow_unknown=allow_unknown)
+    config = parse_config(document or candidate_policy(root))
     return profile.validate(root, config, LANGUAGE_DRIVERS)
 
 

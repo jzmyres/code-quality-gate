@@ -1,6 +1,6 @@
 # inventory
 
-Rules: `inventory/unsupported-file` (repository-wide); `inventory/unreadable-file` (repository-wide); `inventory/unclassified-file` (repository-wide); `inventory/misplaced-code` (repository-wide); `inventory/unused-module-directory` (repository-wide); `inventory/unknown-check` (repository-wide).
+Rules: `inventory/unsupported-file` (repository-wide); `inventory/unreadable-file` (repository-wide); `inventory/unclassified-file` (repository-wide); `inventory/misplaced-code` (repository-wide); `inventory/unused-module-directory` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
 
 Every gate run starts with this built-in check. It has no policy table of its own, so it has no
@@ -39,8 +39,3 @@ interpreter leaves the file unclassified unless the filename identifies a progra
 
 A finding has `subject`, `rule`, `message` and `blocking`. The subject is the path or the module
 directory. Each printed line starts with `inventory: inventory/<rule>: `.
-
-The inventory command also prints one `allowance <id> <kind> <key> <subject>` line for every policy
-allowance. `inventory --listing` prints only allowance lines, including one `unknown-check` entry
-with key `checks.<id>.adapter` and subject `<id>:<adapter>` for every configured check whose adapter
-the gate does not know, and exits 0 for land-time comparison without deciding a gate result.

@@ -198,17 +198,28 @@ class CatalogFixtureTests(_CatalogCase):
     def test_lint_rules(self) -> None:
         self.prove("lint", "python")
 
-    def test_profile_and_allowance_rules(self) -> None:
-        proven = self.prove_files(
-            "profile-*-any-*.toml",
-            "inventory-unknown-check-any-*.toml",
-        )
-        for rule in (
-            "profile/ruff-floor", "profile/names-floor",
-            "inventory/unknown-check",
-        ):
+    def test_profile_rules_and_no_allowance_rule(self) -> None:
+        proven = self.prove_files("profile-*-any-*.toml")
+        for rule in ("profile/ruff-floor", "profile/names-floor"):
             for expect in ("flag", "pass"):
                 self.assertIn(f"{rule} any {expect} {expect}", proven)
+        policy = (
+            "schema = 2\n\n"
+            '[checks.clones]\nadapter = "clones"\n\n'
+            '[checks.source-chars]\nadapter = "source_chars"\n\n'
+            '[checks.path-scope]\nadapter = "path_scope"\n\n'
+            '[checks.secrets]\nadapter = "secrets"\n\n'
+            '[checks.mystery]\nadapter = "mystery_adapter"\n'
+        )
+        allowance = self.cases() / "allowance.toml"
+        allowance.write_text(
+            'rule = "inventory/unknown-check"\nlanguage = "any"\nexpect = "flag"\n\n[files]\n'
+            f'"quality-gate.toml" = {json.dumps(policy)}\n',
+            encoding="utf-8",
+        )
+        result = self.catalog()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("expected a rule of this catalog", output(result))
 
     def test_a_profile_flag_fixture_needs_its_own_refusal(self) -> None:
         fixture = self.collect("profile-names-any-flag.toml")[0]
@@ -238,7 +249,7 @@ class CatalogFixtureTests(_CatalogCase):
         self.prove_files("inventory-*-file-*.toml", "inventory-*-code-*.toml")
 
     def test_inventory_policy_rules(self) -> None:
-        self.prove_files("inventory-unknown-*.toml", "inventory-unused-*.toml")
+        self.prove_files("inventory-unused-*.toml")
 
     def test_types_mypy_flag(self) -> None:
         self.prove_files("types-mypy-*-flag.toml")

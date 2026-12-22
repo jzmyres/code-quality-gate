@@ -8,7 +8,7 @@ Every gate run includes this built-in check. Its settings are the `[hygiene]` ta
 
 | Rule | Finding |
 | --- | --- |
-| `ignored-file` | A tracked file matches Git's ignore rules outside every declared publication tree. |
+| `ignored-file` | A tracked file matches Git's ignore rules. |
 | `unreadable-file` | A path's size cannot be measured. |
 | `unsupported-file` | A path is neither a regular file nor a symlink. |
 | `oversized-file` | A file is larger than `[hygiene].max_bytes`. |

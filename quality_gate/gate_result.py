@@ -233,9 +233,7 @@ class LedgerEntry(TypedDict):
     status: str
     reason: str
     paths: list[str]
-    id: NotRequired[str]
     kind: NotRequired[str]
-    key: NotRequired[str]
     subject: NotRequired[str]
 
 

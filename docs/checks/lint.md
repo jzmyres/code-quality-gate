@@ -32,8 +32,8 @@ profile while the policy loads, naming the rule or limit. A configuration that e
 name (`ignore-names` or `extend-ignore-names`) or a floor rule (an `ignore`, `extend-ignore`,
 `per-file-ignores` or `extend-per-file-ignores` entry matching a floor rule) is likewise
 refused by the standard profile while the policy loads, naming the setting and entry.
-Verification counts each remaining ignore entry of the config as a finding (see `verification`). Each entry the config exempts is an
-excluded allowance row in the ledger, with its policy key and stable id. For Emacs Lisp it runs
+Verification counts each remaining ignore entry of the config as a finding (see `verification`).
+For Emacs Lisp it runs
 the batch byte compiler and Checkdoc with the configured `load_path`, and directory-local
 variables (`.dir-locals.el`) have no effect. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as

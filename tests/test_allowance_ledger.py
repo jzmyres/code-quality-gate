@@ -1,14 +1,8 @@
-"""Every policy allowance enters the ledger and inventory with a stable id."""
+"""Dynamic evaluation and allowance-free ledger rows."""
 from __future__ import annotations
 
-import subprocess
-from pathlib import Path
 from unittest import mock
 
-from quality_gate import gate_result, ledger
-from quality_gate.adapters import ADAPTERS, load_config
-from quality_gate.files import Inventory
-from quality_gate.policy import GateError
 from support import (
     BASE_CONFIG,
     FixtureCase,
@@ -20,16 +14,13 @@ from support import (
     report_text,
 )
 
+from quality_gate import checks, gate_result, ledger, policy
+from quality_gate.adapter_core import CatalogRule
+from quality_gate.adapters import ADAPTERS, load_config
+
 __all__ = ()
 
-EVERY_ADAPTER_ALLOWANCE = BASE_CONFIG + """
-[checks.fails_first]
-adapter = "fails_first"
-
-[checks.lint]
-adapter = "lint"
-ruff_config = "ruff.toml"
-
+PROVENANCE = BASE_CONFIG + """
 [checks.secrets]
 adapter = "secrets"
 
@@ -38,184 +29,15 @@ record = "evidence/report.json"
 pointer = "/packs/0/tokens_sha256"
 payload = "evidence/pack.raw"
 payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
-
-[checks.speculative_generality]
-adapter = "speculative_generality"
-public_entry_points = ["a.py:main"]
-
-[checks.untyped_interior]
-adapter = "untyped_interior"
-sources = []
 """
-"""One entry under each adapter key that exempts code from its check."""
-
-EXEMPTS_NOTHING = {
-    f"{adapter}.{key}" for adapter, keys in {
-        "clones": "min_tokens",
-        "command": "run budget_seconds must_match tests_pattern skipped_pattern layer",
-        "crap": "requires threshold lisp bash python",
-        "lint": "load_path budget_seconds",
-        "module_depth": "threshold",
-        "module_graph": "programs",
-        "mutation": "scope base mutant_seconds function_mutants run_seconds test_runner requires",
-        "secrets": "public_vocabulary public_hardware_model_v1 public_git_revision_v1",
-        "shape": "scope base max_chain clone_min_tokens clone_similarity crap_check",
-        "source_chars": "scope base include_untracked allow deny",
-        "speculative_generality": "settings_files",
-        "test_cost": "max_test_cost_medians max_changed_test_cost_medians requires",
-        "tests": "lisp python",
-        "types": "budget_seconds",
-        "untyped_interior": "sources",
-        "variant_dispatch": "scope base",
-        "verification": "requires",
-    }.items() for key in keys.split()
-}
-"""Adapter keys that set a tool, a bound, an input or a fixed or refused value."""
 
 
 class AllowanceLedgerTests(FixtureCase):
-    def ledger_rows(
-        self, result: subprocess.CompletedProcess[str], document: dict[str, object],
-    ) -> list[dict[str, object]]:
-        self.assertEqual(result.returncode, 0, output(result))
-        return report_rows(document, "ledger")
-
-    def assert_excluded_rows(self, entries: list[dict[str, object]]) -> None:
-        for entry in entries:
-            self.assertEqual(report_text(entry, "status"), "excluded")
-            reason = report_text(entry, "reason")
-            self.assertIn(report_text(entry, "key"), reason)
-            self.assertIn(report_text(entry, "subject"), reason)
-            self.assertRegex(report_text(entry, "id"), r"^[0-9a-f]{64}$")
-
     def dynamic_rows(self, document: dict[str, object]) -> list[dict[str, object]]:
         return [
             row for row in report_rows(document, "ledger")
             if row.get("kind") == "dynamic-evaluation"
         ]
-
-    def test_public_entry_point_is_an_excluded_ledger_row(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.generality]
-adapter = "speculative_generality"
-public_entry_points = ["a.py:main"]
-""")
-        self.add_file("a.py", "def main():\n    return 1\n")
-        result, document = self.run_json("--only", "generality")
-        rows = self.ledger_rows(result, document)
-        entries = [row for row in rows if row.get("kind") == "public-entry-point"]
-        self.assertEqual(len(entries), 1)
-        entry = entries[0]
-        self.assertEqual(report_text(entry, "status"), "excluded")
-        self.assertEqual(report_text(entry, "key"), "checks.generality.public_entry_points")
-        self.assertEqual(report_text(entry, "subject"), "a.py:main")
-        self.assertEqual(report_array(entry, "paths"), ["a.py"])
-        reason = report_text(entry, "reason")
-        self.assertIn("checks.generality.public_entry_points", reason)
-        self.assertIn("a.py:main", reason)
-
-    def test_hygiene_publication_allowance_is_an_excluded_ledger_row(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[[hygiene.publication_trees]]
-pattern = "reports/*"
-reason = "Reviewed reports are published explicitly"
-""")
-        result, document = self.run_json("--only", "smoke")
-        rows = self.ledger_rows(result, document)
-        entries = [row for row in rows if row.get("kind") == "publication-path"]
-        self.assertEqual(len(entries), 1)
-        entry = entries[0]
-        self.assertEqual(
-            (
-                report_text(entry, "check"), report_text(entry, "rule"),
-                report_text(entry, "status"),
-            ),
-            ("hygiene", "hygiene", "excluded"),
-        )
-        self.assertEqual(report_text(entry, "key"), "hygiene.publication_trees")
-        self.assertEqual(report_text(entry, "subject"), "reports/*")
-        self.assertEqual(report_array(entry, "paths"), [])
-        self.assertIn(
-            "check: hygiene: ledger hygiene/reports/*: excluded "
-            "(policy allowance hygiene.publication_trees: reports/*)",
-            result.stderr.splitlines(),
-        )
-
-    def test_ruff_ignores_are_excluded_ledger_rows(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.lint]
-adapter = "lint"
-ruff_config = "ruff.toml"
-""")
-        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
-        self.add_file(
-            "ruff.toml",
-            '[lint]\nignore = ["F401"]\nper-file-ignores = { "a.py" = ["F821"] }\n',
-        )
-        result, document = self.run_json("--only", "lint", env=self.default_tool_env())
-        rows = self.ledger_rows(result, document)
-        entries = {
-            (row["kind"], row["subject"]): row for row in rows
-            if row.get("rule") == "lint"
-            and row.get("kind") == "ruff-exemption"
-        }
-        self.assertEqual(
-            set(entries),
-            {
-                ("ruff-exemption", "ruff.toml:lint.ignore:F401"),
-                ("ruff-exemption", "ruff.toml:lint.per-file-ignores:a.py:F821"),
-            },
-        )
-        for entry in entries.values():
-            self.assertEqual(report_text(entry, "status"), "excluded")
-            self.assertEqual(report_text(entry, "key"), "checks.lint.ruff_config")
-            self.assertEqual(report_array(entry, "paths"), ["ruff.toml"])
-            reason = report_text(entry, "reason")
-            self.assertIn("checks.lint.ruff_config", reason)
-            self.assertIn(report_text(entry, "subject"), reason)
-
-    def test_ruff_allowances_cover_every_config_key_and_table(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.lint]
-adapter = "lint"
-""")
-        self.add_file(
-            "ruff.toml",
-            'ignore = ["E501", 1]\n'
-            'extend-ignore = ["F401"]\n'
-            'per-file-ignores = { "a.py" = ["F821", 2], "b.py" = "W291" }\n'
-            'extend-per-file-ignores = { "c.py" = ["D103"] }\n'
-            "[lint]\n"
-            'ignore = "E999"\n'
-            'extend-ignore = ["F601"]\n'
-            'per-file-ignores = { "*" = ["ALL"] }\n'
-            'extend-per-file-ignores = { "d.py" = ["D100"] }\n'
-            "[lint.pep8-naming]\n"
-            'extend-ignore-names = ["visit_Name"]\n'
-            "[lint.flake8-annotations]\n"
-            "allow-star-arg-any = true\n"
-            "ignore-fully-untyped = false\n"
-            "[lint.pylint]\n"
-            "max-args = 5\n",
-        )
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        lines = [line for line in result.stdout.splitlines() if line.startswith("allowance ")]
-        subjects = {line.split()[4] for line in lines}
-        self.assertEqual(
-            subjects,
-            {
-                "ruff.toml:ignore:E501",
-                "ruff.toml:extend-ignore:F401",
-                "ruff.toml:per-file-ignores:a.py:F821",
-                "ruff.toml:extend-per-file-ignores:c.py:D103",
-                "ruff.toml:lint.extend-ignore:F601",
-                "ruff.toml:lint.per-file-ignores:*:ALL",
-                "ruff.toml:lint.extend-per-file-ignores:d.py:D100",
-                "ruff.toml:lint.pep8-naming.extend-ignore-names:visit_Name",
-                "ruff.toml:lint.flake8-annotations.allow-star-arg-any:true",
-            },
-        )
 
     def test_dynamic_evaluation_fails_and_names_the_file_and_line(self) -> None:
         self.add_file("a.py", 'expression = "1 + 1"\neval(expression)\n')
@@ -353,60 +175,29 @@ adapter = "lint"
         self.assertEqual(result.returncode, 1, output(result))
         self.assert_unread(document, "smoke", "dynamic evaluation not read (a.py: ")
 
-    def test_an_unreadable_ruff_config_hides_no_allowance(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.lint]
-adapter = "lint"
-ruff_config = "pyproject.toml"
-""")
-        self.add_file("pyproject.toml", "[project]\n")
-        result, document = self.run_json("--only", "lint")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assert_unread(document, "lint", "allowances not read (pyproject.toml: expected a [tool.ruff]")
-        listed = self.run_qg("inventory")
-        self.assertNotEqual(listed.returncode, 0, output(listed))
-        self.assertIn("pyproject.toml: expected a [tool.ruff] table", output(listed))
+    def test_the_gate_defines_no_allowance_type_or_catalog_kind(self) -> None:
+        self.assertNotIn("Allowance", vars(policy))
+        self.assertNotIn("ALLOWANCE", vars(CatalogRule))
+        self.assertNotIn("inventory/unknown-check", checks._catalog_entries())
 
-    def test_allowances_are_read_after_the_sources_and_listed_last(self) -> None:
+    def test_no_check_records_an_allowance_row(self) -> None:
+        self.write_config(PROVENANCE)
         self.add_file("a.py", "VALUE = 1\n")
         config = load_config(self.repo)
-        check = config.checks["smoke"]
+        check = config.checks["secrets"]
         context = fixture_context(
             root=self.repo, config=config, check=check,
             sources=_FixtureSources(files=["a.py"], classes={"a.py": "python"}),
         )
-        result = gate_result.CheckRun(check, "check: smoke").result("pass")
-        reads: list[str] = []
-
-        def read_sources(_root: Path, paths: list[str]) -> list[object]:
-            reads.extend(paths)
-            return []
-
-        def refuse_allowances(*_arguments: object) -> None:
-            reads.append("allowances")
-            raise GateError("unreadable")
-
-        with (
-            mock.patch.object(ledger, "declared_reader", return_value=read_sources),
-            mock.patch.object(Inventory, "check_allowances", side_effect=refuse_allowances),
-        ):
+        result = gate_result.CheckRun(check, "check: secrets").result("pass")
+        with mock.patch.object(ledger, "declared_reader", return_value=lambda _root, _paths: []):
             ledger.record(context, ADAPTERS[check.adapter], result, {})
-        self.assertEqual(reads, ["a.py", "allowances"])
-        self.assertEqual(result.ledger[-1]["reason"], "allowances not read (unreadable)")
+        self.assertEqual(
+            [row for row in result.ledger if "id" in row or "key" in row], [],
+            result.ledger,
+        )
 
-    def test_every_adapter_key_is_listed_or_known_to_exempt_nothing(self) -> None:
-        self.write_config(EVERY_ADAPTER_ALLOWANCE)
-        self.add_file("ruff.toml", '[lint]\nignore = ["E501"]\n')
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        listed = {
-            line.split()[3].removeprefix("checks.") for line in result.stdout.splitlines()
-            if line.startswith("allowance ")
-        }
-        declared = {f"{name}.{key}" for name, adapter in ADAPTERS.items() for key in adapter.keys}
-        self.assertEqual(declared - EXEMPTS_NOTHING, listed)
-
-    def test_inventory_lists_ruff_per_file_allowances(self) -> None:
+    def test_inventory_prints_no_allowance_lines(self) -> None:
         self.write_config(BASE_CONFIG + """
 [checks.lint]
 adapter = "lint"
@@ -414,12 +205,7 @@ adapter = "lint"
         self.add_file("ruff.toml", '[lint]\nper-file-ignores = { "a.py" = ["F821"] }\n')
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
-        lines = [line for line in result.stdout.splitlines() if line.startswith("allowance ")]
-        ruff_lines = [line for line in lines if line.split()[2] == "ruff-exemption"]
-        self.assertEqual(len(ruff_lines), 1)
-        self.assertIn("checks.lint.ruff_config", ruff_lines[0])
-        self.assertIn("ruff.toml:lint.per-file-ignores:a.py:F821", ruff_lines[0])
-        self.assertEqual(
-            [line for line in lines if line.split()[2] == "classification"],
-            [],
+        self.assertFalse(
+            [line for line in result.stdout.splitlines() if line.startswith("allowance ")],
+            result.stdout,
         )

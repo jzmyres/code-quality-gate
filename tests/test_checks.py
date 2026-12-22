@@ -350,7 +350,6 @@ class CheckHelperContractTests(unittest.TestCase):
         inventory = mock.Mock(id=Builtin.INVENTORY)
         hygiene = mock.Mock(messages=[], summary="hygiene summary", violations=[], error=None)
         config = mock.Mock()
-        config.owner_allowances.return_value = []
         progress = mock.Mock()
         results: list[CheckResult] = []
         with (
@@ -381,7 +380,6 @@ class CheckHelperContractTests(unittest.TestCase):
 
         hygiene = _HygieneResult([], "", GateError("cannot list files"))
         config = mock.Mock()
-        config.owner_allowances.return_value = []
         results: list[CheckResult] = []
         stderr = io.StringIO()
         with (

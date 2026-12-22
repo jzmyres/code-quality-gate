@@ -89,6 +89,6 @@ also records `exclusions:FILE:config-ignore:FRAGMENT` with value 1 for each cons
 ignore entry in `ignore`, `extend-ignore`, `per-file-ignores`, or
 `extend-per-file-ignores`, in the `lint` table or at Ruff's top level. The fragment is
 `<key>:<code>` for a global list entry and `<key>:<pattern>:<code>` for a per-file entry.
-An absent config contributes no findings. The ledger also lists each entry as an allowance.
+An absent config contributes no findings.
 
 Every verification metric has threshold 0. Inline and file-wide directives are measured separately.

@@ -11,6 +11,8 @@ from support import GATE, FixtureCase, output
 from support_speculative_generality import CHECK, CONFIG
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
+from quality_gate.adapters import load_config
+from quality_gate.policy import ConfigError
 
 __all__ = ()
 
@@ -155,17 +157,17 @@ metadata["y"] = 2
         self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
     def test_python_unmeasured(self) -> None:
-        self.write_config(
-            CONFIG + 'public_entry_points = ["sample.py:public", "sample.py:PublicType"]\n'
-        )
+        self.write_config(CONFIG + 'public_entry_points = ["sample.py:public"]\n')
+        with self.assertRaisesRegex(
+            ConfigError, r"checks\.speculative_generality\.public_entry_points: unknown key",
+        ):
+            load_config(self.repo)
+        self.write_config(CONFIG)
         self.add_file("sample.py", """
-class PublicType: pass
 def unused(value=1): pass
-def public(value=1): pass
 def spread(value=1): pass
 def named(value=1): pass
 def invalid(value): pass
-public()
 spread()
 spread(*items)
 named(**options)
@@ -173,9 +175,7 @@ invalid()
 """)
         self.assert_unmeasured(
             {
-                "PublicType": "policy-listed public entry point",
                 "unused": "no resolved call sites",
-                "public": "policy-listed public entry point",
                 "spread": "unpacked arguments",
                 "named": "unpacked arguments",
                 "invalid": "unresolved argument binding",
@@ -259,7 +259,7 @@ outer()
     def test_elisp_call_head_positions_are_per_file(self) -> None:
         self.add_file("first.el", "(render 3)\n")
         self.add_file("second.el", " width\n")
-        source = generality.Source(self.repo, lambda budget: budget, 30, (), generality.Policy())
+        source = generality.Source(self.repo, lambda budget: budget, 30, (), generality._Policy())
         reports = elisp_lang._generality_elisp_reports(source, ["first.el", "second.el"])
         self.assertEqual(elisp_lang._form_rows(reports, "first.el"), [[1, "call", "render", ["3"], [None]]])
         self.assertEqual(elisp_lang._form_rows(reports, "second.el"), [[1, "reference", "width"]])
@@ -377,12 +377,15 @@ settings_files = ["custom.toml"]
 
     def test_elisp_unmeasured(self) -> None:
         self.write_config(CONFIG + 'public_entry_points = ["sample.el:sample-public"]\n')
+        with self.assertRaisesRegex(
+            ConfigError, r"checks\.speculative_generality\.public_entry_points: unknown key",
+        ):
+            load_config(self.repo)
+        self.write_config(CONFIG)
         self.add_file("sample.el", """
 (defun sample-unused (&optional width) width)
-(defun sample-public (&optional width) width)
 (defun sample-apply (&optional width) width)
 (defun sample-funcall (&optional width) width)
-(sample-public)
 (sample-apply)
 (sample-funcall)
 (apply (if flag #'sample-apply #'message) args)
@@ -391,7 +394,6 @@ settings_files = ["custom.toml"]
         self.assert_unmeasured(
             {
                 "sample-unused": "no resolved call sites",
-                "sample-public": "policy-listed public entry point",
                 "sample-apply": "computed call target",
                 "sample-funcall": "computed call target",
             },
@@ -461,7 +463,7 @@ class PythonGeneralityIndexTests(unittest.TestCase):
     def setUp(self) -> None:
         self.path = "sample.py"
         self.index = python_lang._GeneralityPython(
-            generality.Source(GATE, lambda budget: budget, 30, (), generality.Policy())
+            generality.Source(GATE, lambda budget: budget, 30, (), generality._Policy())
         )
         self.tree = ast.parse("""
 from typing import Protocol
@@ -482,9 +484,8 @@ handlers = {"draw": render}
         self.paint = syntax_node(self.tree.body[5], ast.FunctionDef)
         method, = self.canvas.body
         self.draw = syntax_node(method, ast.FunctionDef)
-        self.policy = generality.Policy()
         self.result = generality.Measurement()
-        self.index.collect(self.policy, self.result)
+        self.index.collect(self.result)
 
     def test_lexical_scope_skips_class_bindings(self) -> None:
         method_scope = self.index.scopes[self.draw]
@@ -590,7 +591,7 @@ def outer():
         self.assertEqual(counts[self.renderer], 1)
         self.assertEqual(counts[self.canvas], 0)
         result = generality.Measurement()
-        self.index._collect_implementations(self.policy, result)
+        self.index._collect_implementations(result)
         expected = generality.Definition(self.path, self.renderer.lineno, self.renderer.name)
         self.assertEqual(result.findings, [generality.Finding(expected, "single_implementation")])
 
@@ -599,7 +600,7 @@ class ElispGeneralityReaderTests(unittest.TestCase):
     def test_reader_errors_name_every_requested_file(self) -> None:
         source = generality.Source(
             GATE, lambda budget: budget, 30, (),
-            generality.Policy(settings_files=("settings",)),
+            generality._Policy(settings_files=("settings",)),
         )
         paths = ["sample.el"]
         result = generality.Measurement()

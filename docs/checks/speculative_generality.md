@@ -34,8 +34,7 @@ the real implementation. A function nested in such a method is still measured,
 and the same method in any other class is measured as usual.
 Bash has no reader: a policy whose selection contains shell files is refused when it loads until
 the check's `classes` key leaves them out.
-Use `public_entry_points` for externally callable definitions and
-`settings_files` for additional Emacs Lisp settings. Reader failures give
+Use `settings_files` for additional Emacs Lisp settings. Reader failures give
 the check an `error` outcome with the reader's message. See the
 [policy schema](#speculative-generality-policy).
 
@@ -48,19 +47,11 @@ measures the code and test-flagged files its adapter judges. Its metric version 
 ```toml
 [checks.speculative_generality]
 adapter = "speculative_generality"
-public_entry_points = ["pkg/cli.py:main", "lisp/tool.el:tool-run"]
 settings_files = ["lisp/site-settings.el"]
 ```
 
-Each `public_entry_points` entry is recorded as an excluded allowance row in the ledger with
-its policy key and stable id; `inventory` lists the same id. The `public_entry_points` and
-`settings_files` keys are optional.
-Each `public_entry_points` entry uses an exact repository-relative path and
-a definition name. Use dotted names for Python methods and nested
-definitions. Listed subjects appear in `measurement.not_measured` with
-their path, line, definition, and reason. Each `settings_files` entry is an
-exact repository-relative path to Emacs Lisp read as data. Files listed
-only there contribute customization writes. Python uses the AST and configured
+`settings_files` is optional. Each entry is an exact repository-relative path to Emacs Lisp read as
+data. Files listed only there contribute customization writes. Python uses the AST and configured
 [import roots](../SCHEMA.md#python-import-roots). Python implementation counts use
 declared bases and protocol implementations evidenced by annotated
 assignments. Emacs Lisp uses the positioned batch

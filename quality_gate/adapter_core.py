@@ -40,7 +40,6 @@ class CatalogRule:
     """
     FINDING: ClassVar[str] = "finding"
     REFUSAL: ClassVar[str] = "refusal"
-    ALLOWANCE: ClassVar[str] = "allowance"
     id: str
     languages: tuple[str, ...]
     delegated: bool = field(default=False, kw_only=True)

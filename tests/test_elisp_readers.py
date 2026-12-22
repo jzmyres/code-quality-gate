@@ -137,7 +137,7 @@ def capture(name, reader):
         marker.unlink()
 
 
-source = speculative_generality.Source(root, float, 30, (), speculative_generality.Policy())
+source = speculative_generality.Source(root, float, 30, (), speculative_generality._Policy())
 shims = compat_shims.Source(root, float, 30, ())
 
 capture("comments", lambda: {
@@ -300,7 +300,7 @@ class BindingReaderTests(FixtureCase):
         self.add_file(path, BINDINGS)
         files = [path]
         source = speculative_generality.Source(
-            self.repo, float, 30, (), speculative_generality.Policy(),
+            self.repo, float, 30, (), speculative_generality._Policy(),
         )
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
@@ -408,7 +408,7 @@ class BindingReaderTests(FixtureCase):
         self.assertEqual(document["evaluated"], [])
         self.assertFalse(marker.exists())
         source = speculative_generality.Source(
-            self.repo, float, 30, (), speculative_generality.Policy(),
+            self.repo, float, 30, (), speculative_generality._Policy(),
         )
         swallowed, errors = elisp_lang.measure_swallowed_errors(source, ["source.el"])
         self.assertEqual(errors, [])
@@ -490,7 +490,7 @@ class BindingReaderTests(FixtureCase):
         ))
         files = [valid, broken]
         source = speculative_generality.Source(
-            self.repo, float, 30, (), speculative_generality.Policy(),
+            self.repo, float, 30, (), speculative_generality._Policy(),
         )
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()

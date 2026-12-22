@@ -64,12 +64,8 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     inventory = commands.add_parser(Builtin.INVENTORY.value, help="classify every file")
-    inventory_output = inventory.add_mutually_exclusive_group()
-    inventory_output.add_argument(
+    inventory.add_argument(
         "--list", dest="list_class", metavar="CLASS", help="print one class's files"
-    )
-    inventory_output.add_argument(
-        "--listing", action="store_true", help="print every allowance line"
     )
     commands.add_parser(Builtin.HYGIENE.value, help="check ignored and oversized files")
     tools = commands.add_parser(_TOOLS_COMMAND, help="manage pinned external tools")
@@ -158,7 +154,6 @@ class _Options:
     tools_dir: str | None = None
     command: str = ""
     list_class: str | None = None
-    listing: bool = False
     tools_command: str = ""
     lock: str | None = None
     check: bool = False
@@ -273,7 +268,7 @@ def _run_inventory(
     identity = RunIdentity.start(root, config, tools, judging_files(config))
     listing = io.StringIO()
     with contextlib.redirect_stdout(listing):
-        code = Inventory(root, config).command(args.list_class, listing=args.listing)
+        code = Inventory(root, config).command(args.list_class)
     if changes := identity.changes():
         raise UsageError(f"inventory: error: {changes}")
     print(listing.getvalue(), end="")
@@ -329,9 +324,8 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
 
 
 def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
-    allow_unknown = args.command == Builtin.INVENTORY and args.listing
     invocation.policy = candidate_policy(root)
-    config = load_config(root, invocation.policy, allow_unknown=allow_unknown)
+    config = load_config(root, invocation.policy)
     with RunTools.pinned(default_lock_path()) as tools:
         identified = _IDENTIFIED_COMMANDS.get(args.command)
         if identified is not None:

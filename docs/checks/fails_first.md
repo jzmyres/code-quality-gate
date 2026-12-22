@@ -33,7 +33,6 @@ The preserving rule applies when every commit in the non-empty range
 `BASE..HEAD` has a subject starting with the gate-owned prefix `refactor (` and the
 candidate has no uncommitted changes. The strict rule applies to all other changes. The
 prefix is a gate constant; a policy that sets `preserving_subjects` is refused, naming the key.
-There is no policy allowance row for the prefix.
 
 For a strict change, when all classified changes from the diff base belong
 to the test side, fails-first counts new and altered tests by discovery and

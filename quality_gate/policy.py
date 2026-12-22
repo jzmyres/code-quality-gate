@@ -5,7 +5,7 @@ import hashlib
 import json
 import math
 import tomllib
-from collections.abc import Collection, Hashable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Hashable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import date, time
@@ -28,7 +28,6 @@ _MODULE_DIRS_KEY = "module_dirs"
 _PYTHON_IMPORT_ROOTS_KEY = "python_import_roots"
 _NAMES_KEY = "names"
 _API_SHAPE_KEY = "api_shape"
-_REASON_KEY = "reason"
 _ADAPTER_KEY = "adapter"
 _WORKERS_TOKEN = "{workers}"
 
@@ -335,30 +334,6 @@ class PolicyTable:
 
 
 @dataclass(frozen=True)
-class Allowance:
-    """Identify one policy allowance entry by its kind, policy key and subject."""
-
-    kind: str
-    key: str
-    subject: str
-    owner: str = ""
-    paths: tuple[str, ...] = ()
-
-    @property
-    def id(self) -> str:
-        """Hash the kind, policy key and subject into a stable identifier."""
-        return hashlib.sha256(f"{self.kind}\0{self.key}\0{self.subject}".encode()).hexdigest()
-
-    @staticmethod
-    def ordered(rows: Iterable[Allowance]) -> tuple[Allowance, ...]:
-        """Order allowance entries by their stable identifier without duplicates."""
-        return tuple(sorted(
-            set(rows),
-            key=lambda row: (row.id, row.kind, row.key, row.subject, row.owner, row.paths),
-        ))
-
-
-@dataclass(frozen=True)
 class CheckDef:
     """Represent a validated check entry with its adapter, dependencies and effective limits."""
 
@@ -376,7 +351,6 @@ class CheckDef:
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     classes: tuple[str, ...] | None = None
-    allowances: tuple[Allowance, ...] = ()
 
     @property
     def produces_tests(self) -> bool:
@@ -408,13 +382,6 @@ class CheckDef:
         if self.descriptor is None:
             return True
         return (self.descriptor.judges_tests or not test) and (self.descriptor.judges_non_code or code)
-
-
-@dataclass(frozen=True)
-class _PublicationTree:
-    """Pair a hygiene path allowance with the reason generated output may be published."""
-    pattern: str
-    reason: str
 
 
 @dataclass(frozen=True)
@@ -457,15 +424,12 @@ class Config:
     policy_sha256: str
     schema: int = _SUPPORTED_SCHEMA
     max_bytes: int = 10 * 1024 * 1024
-    allowances: tuple[Allowance, ...] = ()
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = (".",)
-    publication_trees: tuple[_PublicationTree, ...] = ()
     forbidden_paths: tuple[str, ...] = ()
     history: _HistorySpec | None = None
     names: _NamesPolicy | None = None
     error_root: str | None = None
-    unknown_checks: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def for_survey(cls, path: Path, files: Mapping[str, str], check: CheckDef) -> Config:
@@ -475,19 +439,6 @@ class Config:
             path=path, root=path.parent,
             checks={check.id: check}, policy_sha256=hashlib.sha256(identity.encode()).hexdigest(),
             history=_HistorySpec(_SURVEY_HISTORY_COMMITS),
-        )
-
-    def policy_allowances(self) -> tuple[Allowance, ...]:
-        """List every allowance declared by the policy file."""
-        return Allowance.ordered((
-            *self.allowances,
-            *(item for check in self.checks.values() for item in check.allowances),
-        ))
-
-    def owner_allowances(self, owner: str) -> tuple[Allowance, ...]:
-        """List the policy allowances owned by one check or built-in."""
-        return Allowance.ordered(
-            item for item in self.policy_allowances() if item.owner == owner
         )
 
     @cached_property
@@ -526,7 +477,6 @@ class ParsedSpec:
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     descriptor: PolicyAdapter | None = None
-    allowances: tuple[Allowance, ...] = ()
 
 
 class _SpecField(Protocol):
@@ -556,7 +506,7 @@ class DeclaredSuite(Protocol):
         ...
 
 
-type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
+type AdapterSpec = _SpecRecord | None
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
 
@@ -814,16 +764,6 @@ def _complete_check(
         diff_reference=parts.diff_reference,
         suite_coverage=parts.suite_coverage,
         descriptor=descriptor,
-        allowances=tuple(
-            replace(allowance, owner=check.id) for allowance in parts.allowances
-        ),
-    )
-
-
-def _publication_allowances(publication_trees: tuple[_PublicationTree, ...]) -> tuple[Allowance, ...]:
-    return tuple(
-        Allowance("publication-path", "hygiene.publication_trees", tree.pattern, Builtin.HYGIENE)
-        for tree in publication_trees
     )
 
 
@@ -862,22 +802,13 @@ def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapt
     return declared
 
 
-def _unknown_adapter[Value](raw: Value, adapters: Mapping[str, PolicyAdapter]) -> str | None:
-    adapter = raw.get(_ADAPTER_KEY) if isinstance(raw, dict) else None
-    return adapter if isinstance(adapter, str) and adapter and adapter not in adapters else None
-
-
 def _parse_checks(
-    declared: PolicyTable, root: Path, *, adapters: Mapping[str, PolicyAdapter], allow_unknown: bool = False,
-) -> tuple[dict[str, CheckDef], tuple[tuple[str, str], ...]]:
-    definitions: dict[str, CheckDef] = {}
-    unknown: list[tuple[str, str]] = []
-    for name, raw in declared.fields.items():
-        adapter = _unknown_adapter(raw, adapters) if allow_unknown else None
-        if adapter is not None:
-            unknown.append((name, adapter))
-            continue
-        definitions[name] = _check_definition(name, declared.table(name), adapters)
+    declared: PolicyTable, root: Path, *, adapters: Mapping[str, PolicyAdapter],
+) -> dict[str, CheckDef]:
+    definitions = {
+        name: _check_definition(name, declared.table(name), adapters)
+        for name in declared.fields
+    }
     checks: dict[str, CheckDef] = {}
     for name, check in definitions.items():
         table = declared.table(name)
@@ -891,7 +822,7 @@ def _parse_checks(
         table.check_reasons()
         checks[name] = _complete_check(check, parsed, checks, table)
     _validate_declaration_order(checks, replace(declared, key=""))
-    return checks, tuple(unknown)
+    return checks
 
 
 def _narrow_check(check: CheckDef, table: PolicyTable) -> CheckDef:
@@ -913,22 +844,14 @@ def _declared_schema(document: PolicyTable) -> int:
     return _SUPPORTED_SCHEMA
 
 
-def _parse_hygiene(document: PolicyTable) -> tuple[int, tuple[_PublicationTree, ...], tuple[str, ...]]:
+def _parse_hygiene(document: PolicyTable) -> tuple[int, tuple[str, ...]]:
     hygiene = document.optional_table(Builtin.HYGIENE) or replace(document, fields={})
-    hygiene.check_keys(("max_bytes", "publication_trees", "forbidden_paths"))
+    hygiene.check_keys(("max_bytes", "forbidden_paths"))
     max_bytes = hygiene.integer("max_bytes", Config.max_bytes, minimum=0)
     forbidden = hygiene.strings("forbidden_paths", ())
     for index, pattern in enumerate(forbidden):
         hygiene.relative_path(f"forbidden_paths[{index}]", pattern)
-    trees: list[_PublicationTree] = []
-    seen_patterns: set[str] = set()
-    for row in hygiene.tables("publication_trees"):
-        row.check_keys(("pattern", _REASON_KEY))
-        pattern = row.string("pattern")
-        row.relative_path("pattern", pattern)
-        row.unique(seen_patterns, pattern, None, "a unique pattern")
-        trees.append(_PublicationTree(pattern, row.string(_REASON_KEY)))
-    return max_bytes, tuple(trees), forbidden
+    return max_bytes, forbidden
 
 
 def _validate_module_directory[Value](document: PolicyTable, key: str, directory: Value) -> str:
@@ -1097,7 +1020,7 @@ class ConfigDocument:
             case _:
                 raise GateError(f"{self.path}: expected a [tool.ruff] table")
 
-    def config(self, adapters: Mapping[str, PolicyAdapter], *, allow_unknown: bool) -> Config:
+    def config(self, adapters: Mapping[str, PolicyAdapter]) -> Config:
         """Validate the policy against the supplied adapter registry."""
         document = self.table
         if _CODE_KEY in document.fields:
@@ -1108,11 +1031,9 @@ class ConfigDocument:
         document.check_keys(_TOP_LEVEL_KEYS)
         schema = _declared_schema(document)
         path = Path(self.path)
-        max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document)
+        max_bytes, forbidden_paths = _parse_hygiene(document)
         declared = _configured_checks(document, adapters)
-        parsed_checks, unknown_checks = _parse_checks(
-            declared, path.parent, adapters=adapters, allow_unknown=allow_unknown,
-        )
+        parsed_checks = _parse_checks(declared, path.parent, adapters=adapters)
         checks = {
             name: _narrow_check(check, declared.table(name))
             for name, check in parsed_checks.items()
@@ -1129,9 +1050,7 @@ class ConfigDocument:
             root=path.parent,
             schema=schema,
             policy_sha256=self.sha256,
-            allowances=_publication_allowances(publication_trees),
             max_bytes=max_bytes,
-            publication_trees=publication_trees,
             forbidden_paths=forbidden_paths,
             checks=checks,
             history=_parse_history(document),
@@ -1139,5 +1058,4 @@ class ConfigDocument:
             error_root=_parse_error_root(document, required_tables),
             module_dirs=module_dirs,
             python_import_roots=_parse_python_import_roots(document),
-            unknown_checks=unknown_checks,
         )

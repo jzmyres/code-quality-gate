@@ -13,8 +13,8 @@ See [docs/checks/](docs/checks/) for each check's documentation.
 The gate is deliberately narrow. It owns the orchestration no maintained tool owns end to end:
 
 * **inventory** - the gate's fixed convention table classifies every tracked or stageable file by language, test discovery, CI location, documentation, configuration or submodule;
-* **hygiene** - tracked ignored files require an explicit publication policy, forbidden
-  paths and oversized files fail, and enumeration errors fail;
+* **hygiene** - tracked ignored files, forbidden paths and oversized files fail, and
+  enumeration errors fail;
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
 * **tools** - external tools are pinned by version, URL, archive SHA-256 and payload SHA-256,
   and fetched explicitly;
@@ -134,8 +134,7 @@ contains a language it covers, the check fails and names the classes and the det
 
 At the next gate pin bump, delete every `[modules]` and `[capabilities]` table and every
 `[checks.module-contracts]` table. Module structure is measured from the dependency graph; a policy
-that still sets module tables, dependency allowances or entry-point lists is refused as an unknown
-key.
+that still sets module tables or entry-point lists is refused as an unknown key.
 
 ## Requirements
 
@@ -282,23 +281,14 @@ The CLI reports the worker count and the check pool once on stderr at startup:
     python3 -I qg.py inventory
     python3 -I qg.py --repo /path/to/repo inventory
     python3 -I qg.py inventory --list python
-    python3 -I qg.py inventory --listing
 
-The first form prints a summary such as `inventory: 42 files classified`, followed by one line
-`allowance <id> <kind> <key> <subject>` for every policy allowance entry and every entry the Ruff
-configuration exempts. A Ruff configuration that cannot be read is an error. Each stable `id` is the
-SHA-256 of the kind, the policy key and the subject, in sorted
-order, so two checkouts or working directories list the same ids for the same tree and one added
-entry adds one id. `--list CLASS` prints the
+The first form prints a summary such as `inventory: 42 files classified`. `--list CLASS` prints the
 files of one class, one per line, and prints nothing for a known but empty class. It exits 2 for an
 unknown class, so a Makefile can use it as the single source of file lists:
 
     python_files=$(python3 -I qg.py inventory --list python)
 
-`--listing` prints only the allowance lines and exits 0 for land-time comparison, without deciding a
-gate result. It lists every check whose adapter this gate does not know as one entry of kind
-`unknown-check`, key `checks.<id>.adapter`, and subject `<id>:<adapter>`, followed by every other
-allowance entry. Plain `inventory` and `check` still refuse an unknown adapter at load.
+Plain `inventory` and `check` refuse an unknown adapter at load.
 
 The gate classifies files by a fixed convention table it owns: language by extension and content,
 tests by the test runner's discovery convention, CI by its location, documentation and licences by
@@ -332,11 +322,11 @@ list disallows all code files.
 
     python3 -I qg.py hygiene
 
-Hygiene fails (exit 1) for tracked ignored files outside declared publication trees, paths
-matching a configured forbidden pattern, files larger than `[hygiene].max_bytes` (default
-`10485760`), and FIFO, socket or device paths. Enumeration and size measurement errors also
-fail. Git supplies the tracked ignored paths. Sizes use `lstat`, including each symlink's own metadata.
-See the [publication and forbidden-path policy](docs/SCHEMA.md#hygiene-path-policy).
+Hygiene fails (exit 1) for tracked ignored files, paths matching a configured forbidden pattern,
+files larger than `[hygiene].max_bytes` (default `10485760`), and FIFO, socket or device paths.
+Enumeration and size measurement errors also fail. Git supplies the tracked ignored paths. Sizes use
+`lstat`, including each symlink's own metadata.
+See the [forbidden-path policy](docs/SCHEMA.md#hygiene-path-policy).
 
 ### Source language registry
 
@@ -601,13 +591,11 @@ object (for example `{"tests": 12}`). Any adapter can report its measured tool i
 `tool`, an object with string `name` and `version` fields; it is absent when no identity is reported.
 
 The top-level `ledger` array records what each check measured, not measured or excluded. Besides the
-per-check language rows, every policy allowance entry appears as an `excluded` row with its `id`,
-`kind`, `key`, `subject` and `paths`; inventory prints the same ids. Dynamic evaluation of data is a
-`not measured` row naming its file and line: Python `eval` and `exec`, Bash `eval` and a non-literal
-`bash -c` or `sh -c` argument, and Emacs Lisp `eval`. A file or Ruff configuration the gate cannot read
-for these rows is `not measured` too. For `surface-owner` alone, so is a process launch whose program the
-source does not spell out. A check with a `not measured` row never passes.
-The ledger makes allowances visible and countable and refuses none of them.
+per-check language rows, dynamic evaluation of data is a `not measured` row naming its file and line:
+Python `eval` and `exec`, Bash `eval` and a non-literal `bash -c` or `sh -c` argument, and Emacs Lisp
+`eval`. A file the gate cannot read for these rows is `not measured` too. For `surface-owner` alone,
+so is a process launch whose program the source does not spell out. A check with a `not measured` row
+never passes.
 
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
@@ -701,7 +689,7 @@ This repository has fixtures for every rule and language of `shape`, `speculativ
 `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`, `module_depth`,
 `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`, `fails_first`,
 `mutation` and `verification` that a fixture tree can prove, for the `profile/ruff-floor` and
-`profile/names-floor` refusals, and for the `inventory/unknown-check` allowance kind. For a rule with a standard bound, the
+`profile/names-floor` refusals. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
 language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,
@@ -1088,9 +1076,8 @@ Notes:
   The policy has no `[classes]`, `[[rule]]` or `[code]` tables: a policy that sets `classes` or
   `rule` is refused at load, naming the key. A file the table cannot place is unclassified and fails
   inventory; move or rename it to the convention.
-* Module structure is measured from the dependency graph. The policy format has no module tables,
-  dependency allowances or entry-point lists; a policy that sets `[modules]` or `[capabilities]`
-  is refused as an unknown key.
+* Module structure is measured from the dependency graph. The policy format has no module tables or
+  entry-point lists; a policy that sets `[modules]` or `[capabilities]` is refused as an unknown key.
 * A check's optional `classes` key names convention-table classes and narrows the files its adapter
   judges; an empty array or unknown class name is a configuration error. A clones check takes every
   inventory code file and accepts no `classes` key.

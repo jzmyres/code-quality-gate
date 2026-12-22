@@ -3135,13 +3135,11 @@ class _GeneralityPython(AstWalker):
         relationships.update(self._typed_implementations())
         return Counter(parent for parent, child in relationships if parent is not child)
 
-    def _collect_implementations(self, policy: generality.Policy, result: generality.Measurement) -> None:
+    def _collect_implementations(self, result: generality.Measurement) -> None:
         implementations = self._implementation_counts()
         kind = "single_implementation"
         for cls, scope in self.classes.items():
             definition = self.definition(scope, cls, cls.name)
-            if result.definition_is_public(policy, definition):
-                continue
             if implementations[cls] == 1:
                 result.findings.append(generality.Finding(definition, kind))
 
@@ -3155,7 +3153,7 @@ class _GeneralityPython(AstWalker):
             if isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)) and target in self.calls:
                 self.calls[target].record_value_reference()
 
-    def collect(self, policy: generality.Policy, result: generality.Measurement) -> None:
+    def collect(self, result: generality.Measurement) -> None:
         self.lookups: set[generality.Definition] = set()
         self.calls = {
             node: generality.Calls(
@@ -3166,11 +3164,12 @@ class _GeneralityPython(AstWalker):
             for node, signature in self.functions.items()
         }
         self._collect_uses(result)
-        for definition in self.lookups:
-            result.record(policy, generality.Finding(definition, "single_entry_dispatch"))
-        self._collect_implementations(policy, result)
+        result.findings.extend(
+            generality.Finding(definition, "single_entry_dispatch") for definition in self.lookups
+        )
+        self._collect_implementations(result)
         for info in self.calls.values():
-            info.collect(policy, result)
+            info.collect(result)
 
 
 def _generality_unpacked(call: ast.Call) -> bool:
@@ -3190,7 +3189,7 @@ def measure_speculative_generality(
     index = _GeneralityPython(context)
     for path, tree in trees:
         index.register_module(path, tree)
-    index.collect(context.policy, result)
+    index.collect(result)
 
 
 def _text_literal(node: ast.AST | None) -> str | None:
