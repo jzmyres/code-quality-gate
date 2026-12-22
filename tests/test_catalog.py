@@ -500,6 +500,91 @@ class CatalogCommandTests(_CatalogCase):
             "inventory/unclassified-file any: no flag fixture", flags=("--complete",),
         )
 
+    def test_an_adapter_without_guidance_fails_the_catalog(self) -> None:
+        """Name a fixture adapter with no guidance as a catalog failure."""
+        from dataclasses import replace
+
+        self.write_case("clean.toml", "value = 1\n", expect="pass")
+        descriptor = replace(adapters.ADAPTERS["command"], name="guidance-fixture")
+        vars(descriptor)["guidance"] = {}
+        with mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}):
+            result = self.catalog()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("catalog: adapter 'guidance-fixture': no guidance:", result.stderr)
+
+    def test_standard_gaps_name_missing_guidance_measured_quantity_and_bound(self) -> None:
+        """Name each missing standard text of a fixture adapter."""
+        self.assertTrue("_standard_gaps" in vars(checks))
+        from dataclasses import replace
+
+        descriptor = replace(adapters.ADAPTERS["command"], name="standard-fixture")
+        vars(descriptor)["guidance"] = {}
+        try:
+            gaps = checks._standard_gaps({descriptor.name: descriptor})
+            self.assertEqual(checks._adapter_standard_gaps(descriptor), gaps)
+            self.assertTrue(any("no guidance" in gap for gap in gaps), gaps)
+            self.assertIsNotNone(checks._guidance_gap(descriptor))
+            self.assertIsNone(checks._measured_gap(descriptor))
+            vars(descriptor)["rules"] = ()
+            gaps = checks._standard_gaps({descriptor.name: descriptor})
+            self.assertTrue(any("no measured quantity" in gap for gap in gaps), gaps)
+            self.assertIsNotNone(checks._measured_gap(descriptor))
+            vars(descriptor)["profile_rule"] = None
+            gaps = checks._standard_gaps({descriptor.name: descriptor})
+            self.assertTrue(any("no bound text" in gap for gap in gaps), gaps)
+            self.assertIsNotNone(checks._threshold_gap(descriptor))
+            self.assertIsNone(checks._limits_gap(descriptor))
+        except NotImplementedError as error:
+            self.fail(f"the catalog does not name missing standard text: {error}")
+
+    def test_standard_gaps_name_a_bound_without_reason_text(self) -> None:
+        """Name a nonzero standard bound whose reason text is missing."""
+        self.assertTrue("_standard_gaps" in vars(checks))
+        from dataclasses import replace
+
+        from quality_gate.adapter_core import ProfileRule
+
+        descriptor = replace(adapters.ADAPTERS["command"], name="standard-fixture")
+        profile = ProfileRule(
+            required=False, repository_wide=True, threshold=3,
+            limits=(("ceiling", 0), ("floor_tokens", 2)),
+        )
+        vars(descriptor)["profile_rule"] = profile
+        try:
+            self.assertEqual(
+                checks._threshold_gap(descriptor),
+                "adapter 'standard-fixture': no bound text for threshold 3",
+            )
+            self.assertEqual(
+                checks._limits_gap(descriptor),
+                "adapter 'standard-fixture': no bound text for floor_tokens",
+            )
+            self.assertEqual(
+                checks._standard_gaps({descriptor.name: descriptor}),
+                [
+                    "adapter 'standard-fixture': no bound text for threshold 3",
+                    "adapter 'standard-fixture': no bound text for floor_tokens",
+                ],
+            )
+            vars(descriptor)["profile_rule"] = replace(
+                profile, threshold_reason="exercise a stated bound",
+                limit_reasons={"floor_tokens": "exercise a stated limit"},
+            )
+            self.assertIsNone(checks._threshold_gap(descriptor))
+            self.assertIsNone(checks._limits_gap(descriptor))
+            self.assertEqual(checks._standard_gaps({descriptor.name: descriptor}), [])
+        except NotImplementedError as error:
+            self.fail(f"the catalog does not name a bound without reason text: {error}")
+
+    def test_shipped_adapters_have_no_standard_gaps(self) -> None:
+        """Hold every shipped adapter to having guidance, measures and bound text."""
+        self.assertTrue("_standard_gaps" in vars(checks))
+        try:
+            gaps = checks._standard_gaps(adapters.ADAPTERS)
+        except NotImplementedError as error:
+            self.fail(f"the catalog does not hold adapters to the standard: {error}")
+        self.assertEqual(gaps, [])
+
     def test_a_fixture_run_measures_no_change_cost(self) -> None:
         """The change cost proves no rule, so no fixture pays for it."""
         self.collect("module_depth-move-python-flag.toml")

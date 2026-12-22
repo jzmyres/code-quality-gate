@@ -13,6 +13,7 @@ from quality_gate.adapters import ADAPTERS
 from quality_gate.json_input import JsonObject, load_json, mapping
 from support import (
     BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, stub_check_result,
+    with_clones,
 )
 
 __all__ = ()
@@ -57,6 +58,97 @@ class GuidanceTests(FixtureCase):
             stub_check_result(fixture_check("other"), 1),
         ]
         self.assertEqual(fix_lines(catalog, failures), lines[lines.index("Fix order:"):-1])
+
+    def test_standard_prints_general_measures_bound_and_guidance(self) -> None:
+        """Print each enabled check's measures, bound and failure guidance without running checks."""
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        from dataclasses import replace
+
+        from quality_gate.guidance import advice_lines, fix_lines, general_lines, load_guidance, run_guidance
+
+        lines = result.stdout.splitlines()
+        guidance = load_guidance(ADAPTERS)
+        general = general_lines(guidance)
+        self.assertEqual(lines[:len(general)], general)
+        self.assertEqual(lines.count("Fix order:"), 1)
+        self.assertEqual(lines.count("Principles:"), 1)
+        self.assertIn(
+            "smoke: measures command/exit-status, command/output-mismatch, "
+            "command/no-test-executed; bound: no threshold",
+            lines,
+        )
+        advice = advice_lines("smoke", guidance["adapters"]["command"])
+        start = lines.index(advice[0])
+        self.assertEqual(lines[start:start + len(advice)], advice)
+        catalog = run_guidance(guidance, ("command",))
+        failure = replace(stub_check_result(fixture_check("smoke"), 1, satisfied=False), outcome="fail")
+        self.assertEqual(fix_lines(catalog, [failure])[len(general):], advice)
+        self.assertNotIn("a.py", result.stdout)
+        repeated = self.run_qg("standard")
+        self.assertEqual(repeated.stdout, result.stdout)
+        self.reject_smoke()
+        after_failure = self.run_qg("standard")
+        self.assertEqual(after_failure.returncode, 0, output(after_failure))
+        self.assertEqual(after_failure.stdout, result.stdout)
+
+    def test_standard_bounds_come_from_policy_threshold_and_limits(self) -> None:
+        """State a lowered threshold and a configured limit as the enabled checks' bounds."""
+        self.write_config(
+            with_clones(min_tokens=50)
+            + '\n[checks.module-depth]\nadapter = "module_depth"\n'
+            'threshold = 2\nreasons.threshold = "exercise a lowered bound"\n'
+        )
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        lines = result.stdout.splitlines()
+        self.assertIn(
+            "smoke: measures command/exit-status, command/output-mismatch, "
+            "command/no-test-executed; bound: no threshold",
+            lines,
+        )
+        self.assertIn(
+            "module-depth: measures module_depth/bound, module_depth/move; bound: at most 2", lines,
+        )
+        self.assertIn(
+            "clones: measures clones/clone; bound: at most 0; min_tokens at most 50", lines,
+        )
+
+    def test_command_standard_prints_the_standard_without_the_cli(self) -> None:
+        """Print the standard directly, naming the command that renders it."""
+        self.assertTrue("command_standard" in vars(checks))
+        printed = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(printed):
+                code = checks.command_standard(self.repo)
+        except NotImplementedError as error:
+            self.fail(f"the gate cannot print its standard: {error}")
+        self.assertEqual(code, 0)
+        self.assertIn("smoke: measures command/exit-status", printed.getvalue())
+
+    def test_measures_text_and_policy_bound_name_rules_and_bounds(self) -> None:
+        """Name catalog rules and policy bounds directly from their check definitions."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+
+        self.assertTrue("_measures_text" in vars(checks))
+        self.assertTrue("_policy_bound" in vars(checks))
+        try:
+            self.assertEqual(checks._measures_text(ADAPTERS["clones"]), "clones/clone")
+            self.assertEqual(
+                checks._measures_text(ADAPTERS["module_depth"]),
+                "module_depth/bound, module_depth/move",
+            )
+            lowered = fixture_check("module-depth", "module_depth", threshold=2)
+            self.assertEqual(checks._policy_bound(lowered, ADAPTERS["module_depth"]), "at most 2")
+            clones = fixture_check("clones", "clones", SimpleNamespace(min_tokens=50), threshold=0)
+            self.assertEqual(
+                checks._policy_bound(clones, ADAPTERS["clones"]), "at most 0; min_tokens at most 50",
+            )
+            unbounded = replace(fixture_check("smoke", "command"), threshold=None)
+            self.assertEqual(checks._policy_bound(unbounded, ADAPTERS["command"]), "no threshold")
+        except NotImplementedError as error:
+            self.fail(f"check definitions do not name their measures and bounds: {error}")
 
     def test_failures_rank_by_severity_with_one_command_for_each_unmeasured_check(self) -> None:
         from dataclasses import replace

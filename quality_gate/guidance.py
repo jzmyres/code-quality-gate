@@ -211,22 +211,32 @@ def _refusal_lines(items: Iterable[str], indent: str = "") -> list[str]:
     return [f"{indent}Never:", *(f"{indent}  - {item}" for item in items)]
 
 
-def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
-    """Format the general fix order, then each unsatisfied check's fixes or the command for its gap."""
+def general_lines(guidance: Guidance) -> list[str]:
+    """Format the general fix order, principles and refusals shared by every run."""
     general = guidance["general"]
-    lines = [
+    return [
         "Fix order:", *general["order"], "Principles:", *general["principles"],
         *_refusal_lines(general["refused"]),
     ]
+
+
+def advice_lines(check_id: str, advice: AdapterGuidance) -> list[str]:
+    """Format one check's principle, recommended fixes and refusals under its id."""
+    lines = [f"{check_id}: {advice['principle']}"]
+    lines.extend(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1))
+    lines.extend(_refusal_lines(advice["refused"], "  "))
+    return lines
+
+
+def fix_lines(guidance: Guidance, failures: Iterable[_Check]) -> list[str]:
+    """Format the general fix order, then each unsatisfied check's fixes or the command for its gap."""
+    lines = general_lines(guidance)
     unsatisfied = [check for check in failures if not check.is_satisfied()]
     for check in sorted(unsatisfied, key=lambda check: check.severity()):
         if gap := check.gap_lines():
             lines.extend(gap)
             continue
-        advice = guidance["adapters"][check.adapter]
-        lines.append(f"{check.id}: {advice['principle']}")
-        lines.extend(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1))
-        lines.extend(_refusal_lines(advice["refused"], "  "))
+        lines.extend(advice_lines(check.id, guidance["adapters"][check.adapter]))
     return lines
 
 

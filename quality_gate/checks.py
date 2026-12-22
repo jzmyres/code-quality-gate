@@ -27,12 +27,13 @@ from typing import Final, Literal, TextIO, TypedDict
 
 from . import gate_result as gate_result
 from . import ledger, runner
-from .adapter_core import AdapterContext, CatalogRule
+from .adapter_core import AdapterContext, CatalogRule, ProfileRule
 from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
     GraphCache,
     bounded_graph_report,
+    candidate_policy,
     check_descriptor,
     empty_class_selection,
     judging_files,
@@ -58,7 +59,7 @@ from .gate_result import (
     CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload, ResultField, tail_diagnostics,
 )
 from .graph_evidence import DependencyGraph, Direction
-from .guidance import fix_lines, load_guidance, run_guidance
+from .guidance import advice_lines, fix_lines, general_lines, load_guidance, run_guidance, validate_advice
 from .identity import RunIdentity
 from .json_input import JsonObject, array, field as json_field, load_json, mapping
 from .policy import (
@@ -1910,11 +1911,94 @@ def _read_fixtures(directory: str | None) -> dict[str, _CatalogFixture]:
     return fixtures
 
 
+def _measures_text(descriptor: AdapterDescriptor) -> str:
+    """Name the quantities DESCRIPTOR measures, one catalog rule per quantity."""
+    return ", ".join(f"{descriptor.name}/{rule.id}" for rule in descriptor.rules)
+
+
+def _policy_bound(check: CheckDef, descriptor: AdapterDescriptor) -> str:
+    """Name the bound CHECK's policy sets, from its threshold and its adapter's standard limits."""
+    parts: list[str] = []
+    if check.threshold is not None:
+        parts.append(f"at most {descriptor.display(check.threshold)}")
+    for key, standard in descriptor.profile_rule.limits:
+        value = getattr(check.spec, key, standard)
+        parts.append(f"{key} at most {descriptor.display(value)}")
+    return "; ".join(parts) if parts else "no threshold"
+
+
+def command_standard(root: Path) -> int:
+    """Print the general principles, then each policy-enabled check's measures, bound and guidance."""
+    config = candidate_policy(root).config(ADAPTERS)
+    guidance = load_guidance(ADAPTERS)
+    lines = general_lines(guidance)
+    for check in config.checks.values():
+        descriptor = ADAPTERS[check.adapter]
+        bound = _policy_bound(check, descriptor)
+        lines.append(f"{check.id}: measures {_measures_text(descriptor)}; bound: {bound}")
+        lines.extend(advice_lines(check.id, guidance["adapters"][check.adapter]))
+    print("\n".join(lines))
+    return 0
+
+
+def _guidance_gap(descriptor: AdapterDescriptor) -> str | None:
+    """Name the guidance gap in DESCRIPTOR, or nothing when its guidance is complete."""
+    try:
+        validate_advice(descriptor.guidance, f"adapter {descriptor.name!r}")
+    except (ConfigError, ValueError, TypeError, AttributeError, KeyError) as error:
+        return f"adapter {descriptor.name!r}: no guidance: {error}"
+    return None
+
+
+def _measured_gap(descriptor: AdapterDescriptor) -> str | None:
+    """Name the missing measured quantity in DESCRIPTOR, or nothing when it names its rules."""
+    if not vars(descriptor).get("rules"):
+        return f"adapter {descriptor.name!r}: no measured quantity"
+    return None
+
+
+def _threshold_gap(descriptor: AdapterDescriptor) -> str | None:
+    """Name the missing bound text for DESCRIPTOR's standard threshold, or nothing."""
+    profile = vars(descriptor).get("profile_rule")
+    if not isinstance(profile, ProfileRule):
+        return f"adapter {descriptor.name!r}: no bound text"
+    if profile.threshold and not (profile.threshold_reason or "").strip():
+        return f"adapter {descriptor.name!r}: no bound text for threshold {profile.threshold}"
+    return None
+
+
+def _limits_gap(descriptor: AdapterDescriptor) -> str | None:
+    """Name the first limit bound without reason text in DESCRIPTOR, or nothing."""
+    profile = vars(descriptor).get("profile_rule")
+    if not isinstance(profile, ProfileRule):
+        return None
+    for key, limit in profile.limits:
+        if limit and not profile.limit_reasons.get(key, "").strip():
+            return f"adapter {descriptor.name!r}: no bound text for {key}"
+    return None
+
+
+def _adapter_standard_gaps(descriptor: AdapterDescriptor) -> list[str]:
+    """Name every missing standard text in DESCRIPTOR."""
+    gaps = (
+        _guidance_gap(descriptor), _measured_gap(descriptor),
+        _threshold_gap(descriptor), _limits_gap(descriptor),
+    )
+    return [gap for gap in gaps if gap is not None]
+
+
+def _standard_gaps(registry: Mapping[str, AdapterDescriptor]) -> list[str]:
+    """Name every adapter in REGISTRY that lacks guidance, a measured quantity or bound text."""
+    return [gap for descriptor in registry.values() for gap in _adapter_standard_gaps(descriptor)]
+
+
 def command_catalog(directory: str | None, gate: str | None, *, complete: bool) -> int:
     """Prove catalog rules by judging what this gate, or the one checked out at GATE, reports on fixtures."""
     fixtures = _read_fixtures(directory)
     catalog = _catalog_languages()
-    failures = _catalog_gaps(catalog, fixtures.values()) if complete else []
+    failures = _standard_gaps(ADAPTERS)
+    if complete:
+        failures.extend(_catalog_gaps(catalog, fixtures.values()))
     run = _run_this_gate if gate is None else partial(_run_gate_at, gate=Path(gate).resolve())
     with RunTools.pinned(default_lock_path()):
         for name, fixture in fixtures.items():

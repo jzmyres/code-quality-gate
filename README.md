@@ -696,6 +696,8 @@ stderr when
 * a `pass` fixture gives any blocking finding;
 * a fixture is not measured;
 * a fixture names a rule this catalog lacks, or a language the rule does not read;
+* an adapter lacks guidance, a measured quantity (its catalog rules), or bound text (its standard
+  bound's reason);
 * `--complete` is given and a rule lacks a `flag` or a `pass` fixture for a language it reads,
   naming the rule, the missing verdict and, when the gate records why the fixture cannot be built,
   the reason.
@@ -722,6 +724,16 @@ rule and names the reason, and the gate's suite fails when any other rule or lan
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
+
+### standard
+
+    python3 -I qg.py standard
+
+`standard` prints the code standard the gate judges by, before any change is written. It prints plain
+text deterministically and offline, without running any check and without per-file findings or run
+state. It first prints the general fix order, principles and refusals. It then prints, for each check
+the repository's policy enables, what the check measures (its catalog rules), the bound its policy
+sets, and the guidance a failure of that check prints.
 
 ### External surface ownership
 

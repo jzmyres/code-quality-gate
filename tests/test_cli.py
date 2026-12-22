@@ -10,7 +10,7 @@ from unittest import mock
 from support import BASE_CONFIG, FixtureCase, output
 
 from quality_gate import checks, cli, runner
-from quality_gate.files import CheckScope
+from quality_gate.files import CheckScope, Repository
 
 __all__ = ()
 
@@ -98,6 +98,24 @@ class CliHelperContractTests(unittest.TestCase):
             invocation.scope = CheckScope("partial", "main")
             cli._resolve_check_scope(root, args, invocation)
             resolve.assert_called_once_with(invocation.scope, root, "main", "origin/main")
+
+    def test_run_recorded_command_dispatches_standard_only(self) -> None:
+        """Dispatch the standard command and leave gate commands to the caller."""
+        from types import SimpleNamespace
+
+        self.assertTrue("_run_recorded_command" in vars(cli))
+        standard_args = cli._Options(command="standard", repo="/fixture")
+        root = SimpleNamespace(root=Path("/fixture"))
+        try:
+            with (
+                mock.patch.object(Repository, "resolve", return_value=root),
+                mock.patch.object(checks, "command_standard", return_value=0) as command_standard,
+            ):
+                self.assertEqual(cli._run_recorded_command(standard_args), 0)
+                command_standard.assert_called_once_with(Path("/fixture"))
+            self.assertIsNone(cli._run_recorded_command(cli._Options(command="check")))
+        except NotImplementedError as error:
+            self.fail(f"the CLI does not dispatch the standard command: {error}")
 
     def test_run_without_repository_dispatches_tools_and_catalog(self) -> None:
         tools_args = cli._Options(

@@ -38,6 +38,7 @@ _SURVEY_COMMAND = "survey"
 _OUTLINE_COMMAND = "outline"
 _TOOLS_COMMAND = "tools"
 _CATALOG_COMMAND = "catalog"
+_STANDARD_COMMAND = "standard"
 
 
 class _Parser(argparse.ArgumentParser):
@@ -145,6 +146,9 @@ def _build_parser() -> argparse.ArgumentParser:
         "--complete", action="store_true", help="require every rule and language to have fixtures"
     )
     catalog.add_argument("--gate", metavar="DIR", help="run the gate checked out at DIR")
+    commands.add_parser(
+        _STANDARD_COMMAND, help="print the general principles and each enabled check's standard"
+    )
     return parser
 
 
@@ -354,6 +358,19 @@ def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) ->
         invocation.scope.resolve(root, args.base, args.diff_base)
 
 
+def _run_recorded_command(args: _Options) -> int | None:
+    """Run a command that only reads the repository, or return None for a gate command."""
+    if args.command == _STANDARD_COMMAND:
+        return checks.command_standard(Repository.resolve(args.repo).root)
+    if args.command == _SURVEY_COMMAND:
+        assert args.map_path is not None
+        with deferred_tools(default_lock_path()):
+            return command_survey(
+                Repository.resolve(args.repo).root, args.map_path, progress=args.progress,
+            )
+    return None
+
+
 def _main(raw: list[str], args: _Options) -> int:
     invocation = _Invocation()
     try:
@@ -361,12 +378,9 @@ def _main(raw: list[str], args: _Options) -> int:
             if args.command in (_TOOLS_COMMAND, _CATALOG_COMMAND):
                 return _run_without_repository(args)
             with ReadRecord().complete():
-                if args.command == _SURVEY_COMMAND:
-                    assert args.map_path is not None
-                    with deferred_tools(default_lock_path()):
-                        return command_survey(
-                            Repository.resolve(args.repo).root, args.map_path, progress=args.progress,
-                        )
+                recorded = _run_recorded_command(args)
+                if recorded is not None:
+                    return recorded
                 with runner.Scratch.run():
                     _requested_check_scope(args, invocation)
                     root = Repository.resolve(args.repo).root
