@@ -272,6 +272,7 @@ class CheckResult:
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
     reader_gaps: tuple[_ReaderGap, ...] = ()
+    leftovers: tuple[runner.Scratch.RunLeftover, ...] = ()
     partial_evidence: Mapping[str, str] = field(default_factory=dict)
     unmeasured_sites: tuple[DynamicEvaluation, ...] = ()
     ledger: tuple[LedgerEntry, ...] = ()
@@ -724,6 +725,29 @@ class CheckRun:
         result.satisfied = False
         result.reason = message
         result.diagnostics = tail_diagnostics([message], argv=None, exit_code=1)
+
+    def report_leftovers(
+        self, result: CheckResult, leftovers: Sequence[runner.Scratch.RunLeftover],
+    ) -> CheckResult:
+        """Keep each passing run's leaks blocking independently of other measurements."""
+        if not leftovers:
+            return result
+        rule = f"{self.check.adapter}/{runner.Scratch.LEFTOVER}"
+        findings: list[FindingDocument] = []
+        summaries = []
+        for leftover in leftovers:
+            summaries.append(leftover.summary)
+            for entry, _count in leftover.entries:
+                message = leftover.message(result.id, entry)
+                self._print(f"{rule}: {message}")
+                findings.append({
+                    ResultField.SUBJECT: entry, RULE_FIELD: rule,
+                    "message": message, ResultField.BLOCKING: True,
+                })
+        result.findings = [*result.findings, *findings]
+        result.add_failure("; ".join(summaries))
+        result.satisfied = False
+        return result
 
     def finish(self, result: CheckResult, leftover: str | None, combined: str | None = None) -> CheckResult:
         """Report a suite result with its child's output, after adding any temporary-path problem."""

@@ -303,6 +303,12 @@ class CatalogFixtureTests(_CatalogCase):
             "verification-skipped-lisp-*.toml", "verification-not-run-lisp-*.toml",
         )
 
+    def test_replay_leftovers(self) -> None:
+        self.prove_files("fails_first-leftover-*.toml")
+
+    def test_mutation_leftovers_lisp(self) -> None:
+        self.prove_files("mutation-leftover-lisp-*.toml")
+
     def test_mutation_survived_lisp(self) -> None:
         self.prove_files("mutation-SURVIVED-lisp-*.toml")
 
@@ -403,7 +409,7 @@ class CatalogBoundTests(_CatalogCase):
         for expect, (moved, problem) in moves.items():
             with self.subTest(expect=expect):
                 shutil.rmtree(self.cases())
-                fixture = self.collect(f"test_cost-*-any-{expect}.toml")[0]
+                fixture = self.collect(f"test_cost-test-cost-any-{expect}.toml")[0]
                 path = self.cases() / fixture
                 path.write_text(
                     path.read_text(encoding="utf-8").replace(

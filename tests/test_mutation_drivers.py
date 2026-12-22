@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, fixture_check, output, report_text, report_value, shape_function
+from support import BASE_CONFIG, fixture_check, output, report_rows, report_text, report_value, shape_function
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 
 from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
@@ -70,6 +70,27 @@ class RequiredSuiteDriverTests(MutationCase):
         outcomes = {row["outcome"] for row in self.mutants(check)}
         self.assertIn("killed", outcomes)
         self.assertNotIn("survived", outcomes)
+
+    def test_passing_mutation_runs_report_each_temporary_entry(self) -> None:
+        self.base_commit({
+            "pkg/app.py": "def flag():\n    return False\n",
+            "tests/test_app.py": STRONG.replace(
+                "        self.assertTrue(flag())",
+                "        import tempfile, pathlib\n"
+                "        directory = pathlib.Path(tempfile.gettempdir())\n"
+                "        self.assertFalse(list(directory.iterdir()))\n"
+                "        (directory / 'mutation.log').touch()\n"
+                "        self.assertTrue(flag())",
+            ),
+        })
+        self.commit({"pkg/app.py": "def flag():\n    return True\n"})
+        result, _, check = self.run_mutation()
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = report_rows(check, "findings")
+        self.assertEqual([row["subject"] for row in findings], ["mutation.log"])
+        self.assertEqual(findings[0]["rule"], "mutation/leftover")
+        self.assertIn("original tests", result.stderr)
+        self.assertIn("pkg/app.py:flag", result.stderr)
 
     def test_required_suite_kills_a_mutant_with_src_imports(self) -> None:
         self.write_config('python_import_roots = ["src"]\n' + mutation_config(requires="tests"))

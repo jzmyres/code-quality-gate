@@ -1,0 +1,17 @@
+rule = "fails_first/leftover"
+language = "lisp"
+expect = "pass"
+
+[files]
+"README.md" = "# fixture\n"
+".gitignore" = "__pycache__/\n"
+"quality-gate.toml" = "schema = 2\n\n[names]\nbanned = [\"x\", \"tmp\", \"temp\", \"data\", \"obj\", \"res\", \"val\", \"ret\", \"foo\", \"bar\", \"baz\", \"l\", \"s\"]\nmin_length = 2\n\n[checks.tests-lisp]\nadapter = \"tests\"\n[checks.tests-lisp.lisp]\nsuite = \"tests/salute-tests.el\"\nload_path = [\"src\"]\n\n[checks.crap-lisp]\nadapter = \"crap\"\nrequires = \"tests-lisp\"\n[checks.crap-lisp.lisp]\n\n[checks.clones]\nadapter = \"clones\"\n\n[checks.source-chars]\nadapter = \"source_chars\"\n\n[checks.path-scope]\nadapter = \"path_scope\"\n\n[checks.fails-first]\nadapter = \"fails_first\"\n\n[checks.api-shape]\nadapter = \"api_shape\"\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.lint]\nadapter = \"lint\"\nload_path = [\"src\"]\n\n[checks.shape]\nscope = \"tree\"\nadapter = \"shape\"\nbase = \"HEAD~1\"\ncrap_check = \"crap-lisp\"\n\n[checks.test-only]\nadapter = \"test_only\"\n\n[checks.variant-dispatch]\nadapter = \"variant_dispatch\"\n\n[checks.verification]\nadapter = \"verification\"\nrequires = \"tests-lisp\"\n\n[checks.module-graph]\nadapter = \"module_graph\"\n\n[checks.surface-owner]\nadapter = \"surface_owner\"\n\n[checks.env-surface]\nadapter = \"env_surface\"\n\n[checks.comments]\nadapter = \"comments\"\n\n[checks.swallowed-errors]\nadapter = \"swallowed_errors\"\n\n[checks.compat-shims]\nadapter = \"compat_shims\"\n\n[checks.speculative-generality]\nadapter = \"speculative_generality\"\n\n[checks.names]\nadapter = \"names\"\n\n[checks.secrets]\nadapter = \"secrets\"\n"
+"src/mod.el" = "(defvar mod-answer (+ 0 1))\n(provide 'mod)\n"
+"tests/salute-tests.el" = "(require 'ert)\n(require 'mod)\n(ert-deftest old-test ()\n  (should (memq mod-answer '(1 2))))\n(ert-run-tests-batch-and-exit t)\n"
+
+[[commits]]
+message = "refactor (express the same answer)"
+
+[commits.files]
+"src/mod.el" = "(defvar mod-answer 1)\n(provide 'mod)\n"
+"tests/salute-tests.el" = "(require 'ert)\n(require 'mod)\n(ert-deftest old-test ()\n  (should (memq mod-answer '(1 2))))\n(ert-deftest new-test ()\n  (delete-file (make-temp-file \"payload\"))\n  (should (equal mod-answer 1)))\n(ert-run-tests-batch-and-exit t)\n"

@@ -1,8 +1,10 @@
 # test_cost
 
 Standard profile: optional; no threshold; judges test files; skips files the inventory does not decide are code.
-Rules: `test_cost/test-cost` (repository-wide).
+Rules: `test_cost/test-cost` (repository-wide); `test_cost/leftover` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
+
+Each confirmation runs in a private temporary directory. Each entry left after a passing confirmation produces a blocking finding naming the test, regardless of its CPU cost.
 
 ## Per-test CPU budgets
 
@@ -69,23 +71,19 @@ M the run's total output size, then each tail line as `check: | LINE`. An empty 
 `check: output tail: empty`.
 See the [result schema](../SCHEMA.md#result-check---json).
 
-Every check that runs a repository's tests gives each suite process an empty `TMPDIR` in the
-explicit environment it builds: a `tests` check with a Python or Lisp runner, and a `command` check
-with `tests_pattern`. The directory has a short `qg-t-` prefix inside the gate run's scratch root.
-After the command exits, the gate lists every path left under that directory, relative to it and
-sorted. A path list holds one path for each entry left directly in the directory, plus one for
-each file and each directory inside a left directory at any depth, so a left directory counts
-itself and everything under it. After a run that passed, each entry left directly in the
-directory is a finding that names the entry and the test run, with bound zero: `tests/leak` for a
-`tests` check and `command/leftover` for a command check. The summary still names entries and
-their path counts:
-`87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...` lists at most ten
-entries, sorted, then `and N more`; an entry with one path is named without a count, and `entry`
-and `path` are singular when their count is 1. A run that failed reports its failure only; its
-leftovers are removed with the directory. The gate removes the directory whether the suite passed
-or failed, restoring the owner's read, write and search bits on every directory before removing
-its contents. A listing or removal that still fails is a decision error naming the directory and
-the operating-system error; it is never ignored. No policy key enables or disables this rule.
+Each test run receives an empty, private `TMPDIR` under the gate's scratch root. This includes
+Python and Lisp suites, commands with `tests_pattern`, mutation runs, fails-first replays and
+test-cost confirmations. Each entry left directly in that directory after a passing run produces
+a blocking finding naming the entry and the run. Native suites report `tests/leak`. The other
+checks report `command/leftover`, `mutation/leftover`, `fails_first/leftover` or `test_cost/leftover`.
+The bound is zero and no policy key can disable the rule.
+
+The summary counts each top-level entry and all the files and directories below it. For example,
+`87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...` lists up to ten
+entries in sorted order, followed by `and N more`. The limit applies only to the summary.
+A failed run reports only its failure. In either case the gate restores the owner's read, write
+and search bits on directories and removes the tree. A listing or removal error names the
+directory and the operating-system error and stops the decision.
 
 A test launcher that starts the consumer's Python programs as subprocesses uses the same prefix.
 Set `{python-prefix}` as a separate argument in the configured `run` list to pass the prefix

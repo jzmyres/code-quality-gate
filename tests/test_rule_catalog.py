@@ -386,11 +386,24 @@ _SUITE_FILES = {
     "tests/unreached.py": "",
     "tests/test_app.py": PYTHON_TEST_HEADER + """
 from pkg.app import reached_by_tests
+import tempfile
 
 
 class Sample(unittest.TestCase):
     def test_reached(self):
+        type(self).ready = True
         self.assertEqual(reached_by_tests(1), 1)
+
+    def test_negative(self):
+        self.assertEqual(reached_by_tests(-1), -1)
+
+    def test_zero(self):
+        self.assertEqual(reached_by_tests(0), 0)
+
+    def test_separate(self):
+        if not hasattr(self, "ready"):
+            tempfile.mkdtemp()
+        self.assertEqual(sum(range(1000000)) % 2, 0)
 
     def test_slow(self):
         self.assertEqual(sum(range(3000000)) % 2, 0)
@@ -488,6 +501,8 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
             "from pkg.app import survivor\n\n\nclass Sample(unittest.TestCase):\n"
             "    def test_survivor(self):\n"
+            "        import tempfile\n"
+            "        tempfile.mkdtemp()\n"
             "        self.assertIsNot(survivor, None)\n"
         ))
         self.commit_all("change")
@@ -547,8 +562,9 @@ class RuleCatalogTests(FixtureCase):
         self.commit_all("base")
         self.add_file("a.py", "answer = 1\nadded = 2\n")
         strict = _REPLAYED_TEST.format(setup="int(a.answer)")
-        for name in ("passing", "exempt"):
+        for name in ("exempt", "passing"):
             strict += _REPLAYED_CASE.format(name=name, value="a.answer", answer=1)
+        strict += "        import tempfile\n        tempfile.mkdtemp()\n"
         self.add_file("tests/test_feature.py", strict)
         self.commit_all("fix (cover the answer)\n\nCharacterization-Test: test_feature.Feature.test_exempt")
         reported = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD^")

@@ -209,6 +209,22 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
         self.assertIn("passed on the base", output)
 
+    def test_passing_replay_reports_its_temporary_entry(self) -> None:
+        self.add_file("a.py", 'answer = int("1")\n')
+        test = GREEN_TEST + (
+            "        import tempfile, pathlib\n"
+            "        (pathlib.Path(tempfile.gettempdir()) / 'replay.log').touch()\n"
+        )
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + test)
+        self.commit_all(REFACTOR_SUBJECT)
+        check = self.check()
+        self.assertEqual(check["outcome"], "fail", check)
+        findings = [row for row in report_rows(check, "findings") if row["blocking"]]
+        self.assertEqual([row["subject"] for row in findings], ["replay.log"])
+        self.assertEqual(findings[0]["rule"], "fails_first/leftover")
+        self.assertIn("unit", report_text(check, "reason"))
+        self.assertIn("replay", report_text(check, "reason"))
+
     def test_refactor_accepts_a_new_test_passing_on_base(self) -> None:
         self.assert_preserving_pass()
 

@@ -286,7 +286,7 @@ class _CollectedTestEvidence:
     deadline: float
     data_dir: Path
     report: Path | None
-    leftovers: tuple[Scratch.RunLeftover, ...] = ()
+    temporary: Path | None = None
     sampler: resources.Sampler | None = None
     file_selection: bool = False
     coverage: bool = True
@@ -686,18 +686,6 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     return SelectedRun(result=run_python_tests(context, selection=("--files", *chosen)), files=chosen)
 
 
-def _finish_temporary_run(
-    temporary: Path, result: RunResult | None,
-) -> tuple[Scratch.RunLeftover, ...]:
-    passed = (
-        result is not None
-        and result.execution == ExecutionOutcome.COMPLETED
-        and result.returncode == 0
-    )
-    paths = Scratch.finish_temporary(temporary, passed=passed)
-    return (Scratch.RunLeftover("", tuple(paths)),) if paths else ()
-
-
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, selection: tuple[str, ...] = (),
 ) -> CheckResult:
@@ -741,12 +729,10 @@ def _run_suite(
     environment = explicit_environment()
     if trace_shell:
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
-    temporary = Scratch.test_directory()
-    environment["TMPDIR"] = str(temporary)
-    command = bind_environment(_expand_run(argv, python_prefix, shards=shards), environment)
-    CheckDeadline.mark("test command")
-    run_result = None
-    try:
+    with Scratch.suite_directory() as temporary:
+        environment["TMPDIR"] = str(temporary)
+        command = bind_environment(_expand_run(argv, python_prefix, shards=shards), environment)
+        CheckDeadline.mark("test command")
         with sampler:
             run_result = run(
                 command,
@@ -754,24 +740,21 @@ def _run_suite(
                 env=environment,
                 limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
             )
-    finally:
-        leftovers = _finish_temporary_run(temporary, run_result)
-
-    return _finish_python_tests(
-        check_run,
-        run_result,
-        context,
-        translate=_suite_translator(result_report, selection=selection, coverage=coverage),
-        evidence=_CollectedTestEvidence(
-            deadline=deadline,
-            data_dir=data_dir,
-            report=result_report,
-            leftovers=leftovers,
-            sampler=sampler,
-            file_selection=selection[:1] == ("--files",),
-            coverage=coverage,
-        ),
-    )
+        return _finish_python_tests(
+            check_run,
+            run_result,
+            context,
+            translate=_suite_translator(result_report, selection=selection, coverage=coverage),
+            evidence=_CollectedTestEvidence(
+                deadline=deadline,
+                data_dir=data_dir,
+                report=result_report,
+                temporary=temporary,
+                sampler=sampler,
+                file_selection=selection[:1] == ("--files",),
+                coverage=coverage,
+            ),
+        )
 
 
 def _is_pytest_report(report: Path | None) -> bool:
@@ -825,7 +808,7 @@ def _finish_python_tests(
             sampler=evidence.sampler,
         ),
         report_files=test_results.PythonReportFiles(
-            report=evidence.report, leftovers=evidence.leftovers,
+            report=evidence.report, temporary=evidence.temporary,
             driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
             file_selection=evidence.file_selection,
         ),
@@ -909,17 +892,13 @@ def probe_suite(
             ["--_qg-unittest-probe", *environment_option(), kind, str(request), str(report), *arguments],
             prefix=python,
         )
-    temporary = Scratch.test_directory()
-    environment = explicit_environment() | {"TMPDIR": str(temporary)}
-    child = None
-    try:
+    with Scratch.suite_directory() as temporary:
+        environment = explicit_environment() | {"TMPDIR": str(temporary)}
         child = run(
             bind_environment(command, environment),
             cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
-    finally:
-        _finish_temporary_run(temporary, child)
-    evidence = test_results.read_suite_evidence(report, child)
+        evidence = test_results.read_suite_evidence(report, child, temporary=temporary)
     if kind not in suite_probe.PROBES:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence

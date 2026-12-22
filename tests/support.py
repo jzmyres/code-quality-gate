@@ -73,8 +73,11 @@ def caller_environment(environment: Mapping[str, str]) -> Iterator[None]:
 
     child, exec_path, which = runner._child_environment, os.get_exec_path, shutil.which
 
-    def inherit(env: dict[str, str] | None) -> dict[str, str] | None:
-        return child(dict(environment) if env is None else env)
+    def inherit(
+        env: dict[str, str] | Path | None,
+    ) -> tuple[dict[str, str], tuple[str, ...]]:
+        resolved, prefix = child(env)
+        return (dict(environment) if resolved is None else resolved), prefix
 
     def search(env: Mapping[str, str] | None = None) -> list[str]:
         return exec_path(environment if env is None else env)

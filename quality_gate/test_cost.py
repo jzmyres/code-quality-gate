@@ -208,6 +208,7 @@ class _ConfirmedCosts:
         candidates=0, rerun=0, confirmed=0, not_measured=0,
     ))
     reasons: list[str] = field(default_factory=list)
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
 
     def unavailable(self, row: _Cost, reason: str) -> None:
         row["alone"] = {"status": "not measured", "reason": reason}
@@ -234,7 +235,9 @@ def _alone_timing(result: CheckResult, name: str, language: str | None) -> tuple
     return measured.measured.get(name), "no CPU seconds for the selected test"
 
 
-def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | None]:
+def _alone(
+    context: AdapterContext, row: _Cost, confirmation: _ConfirmedCosts,
+) -> tuple[_Timing | None, str | None]:
     suite = context.config.checks[row["suite"]]
     driver = SuiteDriver.declared(context.language_drivers, row["language"])
     run_alone = driver.run_alone if driver is not None else None
@@ -246,7 +249,12 @@ def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | N
     with Scratch.directory(prefix="qg-test-cost-alone-") as directory:
         isolated = replace(context, check=suite, evidence_dir=Path(directory), prior={},
                            prefix=f"check: {suite.id} (alone)")
-        timing, outcome = _alone_timing(run_alone(isolated, row["id"]), row["id"], row["language"])
+        result = run_alone(isolated, row["id"])
+        confirmation.leftovers.extend(
+            replace(item, label=f"alone run of {row['subject']} {item.label}".rstrip())
+            for item in result.leftovers
+        )
+        timing, outcome = _alone_timing(result, row["id"], row["language"])
     reason = f"expected outcome passed with CPU seconds, got {outcome}" if timing is None else None
     return timing, reason
 
@@ -285,7 +293,7 @@ def _rerun_candidates(
             confirmation.unavailable(row, reason)
             continue
         try:
-            timing, alone_reason = _alone(context, row)
+            timing, alone_reason = _alone(context, row, confirmation)
         except (MeasurementUnavailableError, OSError) as error:
             confirmation.unavailable(row, f"alone run of {row['subject']}: {error}")
             continue
@@ -337,6 +345,7 @@ class _CostEvidence:
     scope: _ChangedScope
     median_cpu: float | None
     changed_ceiling: float | None
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
 
     def costs(self) -> tuple[list[_Cost], frozenset[str]]:
         if not self.median_cpu:
@@ -375,14 +384,15 @@ class _CostEvidence:
 
 def _report_unmeasured(
     run: CheckRun, reason: str, findings: list[Finding], measurement: Measurement,
+    leftovers: list[Scratch.RunLeftover],
 ) -> CheckResult:
-    result = run.not_measured(reason)
+    result = run.result("fail", reason=reason) if leftovers else run.not_measured(reason)
     result.measurement = measurement
     if findings:
         ratchet, _ = run.evaluate(findings)
         if ratchet is not None:
             result.findings = ratchet.findings
-    return result
+    return run.report_leftovers(result, leftovers)
 
 
 def _confirmed_costs(
@@ -395,6 +405,7 @@ def _confirmed_costs(
     limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, changed_subjects)
     confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
     confirmation.report(context.prefix)
+    evidence.leftovers.extend(confirmation.leftovers)
     return (
         [_finding(row, limits) for row in costs if "alone" not in row],
         measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
@@ -416,7 +427,7 @@ def _run(context: AdapterContext) -> CheckResult:
     )
     reason = ". ".join(filter(None, (median_reason, _missing_evidence(suites, scope), *confirmation_reasons)))
     if reason:
-        return _report_unmeasured(run, reason, findings, measurement)
+        return _report_unmeasured(run, reason, findings, measurement, evidence.leftovers)
     return run.judge(
         findings, f"measured CPU cost in check medians for {len(findings)} tests", measurement,
     )
@@ -450,5 +461,5 @@ ADAPTER = AdapterDescriptor(
             "Skipping assertions or raising the budget to accommodate the same work.",
         ),
     ),
-    rules=CatalogRule.catalog((), "test-cost"),
+    rules=CatalogRule.catalog((), "test-cost", Scratch.LEFTOVER),
 )

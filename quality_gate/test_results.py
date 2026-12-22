@@ -26,6 +26,7 @@ from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
 from .runner import ExecutionOutcome, RunResult, Scratch
 
+
 class Outcome(StrEnum):
     """Name the portable terminal outcomes shared by native suite adapters."""
     PASSED = "passed"
@@ -46,6 +47,14 @@ class SuiteEvidence:
     failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
     collection_failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
     input_missing: bool = False
+    leftovers: tuple[Scratch.RunLeftover, ...] = ()
+
+    def _inspect_replay(self, temporary: Path) -> SuiteEvidence:
+        """Inspect only completed replays with at least one pass and no failure."""
+        statuses = set(self.outcomes.values())
+        if self.collection_errors or statuses - {Outcome.SKIPPED} != {Outcome.PASSED}:
+            return self
+        return replace(self, leftovers=Scratch.leftovers(temporary, "replay"))
 
     @classmethod
     def missing_input(cls) -> SuiteEvidence:
@@ -95,7 +104,9 @@ def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tup
     return parsed
 
 
-def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
+def read_suite_evidence(
+    report: Path, child: RunResult, *, temporary: Path,
+) -> SuiteEvidence:
     """Validate a persisted suite receipt against the subprocess evidence."""
     if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
         raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
@@ -104,7 +115,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
         if not isinstance(document, dict):
             raise ValueError("expected a suite evidence object")
         outcomes = _suite_text_fields(document["outcomes"], "outcomes")
-        return SuiteEvidence(
+        evidence = SuiteEvidence(
             _suite_text_fields(document[ResultField.TESTS], ResultField.TESTS),
             {name: Outcome(status) for name, status in outcomes.items()},
             _suite_text_fields(document["collection_errors"], "collection_errors"),
@@ -116,6 +127,7 @@ def read_suite_evidence(report: Path, child: RunResult) -> SuiteEvidence:
         )
     except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
         raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
+    return evidence._inspect_replay(temporary)
 
 
 @dataclass(frozen=True)
@@ -409,49 +421,29 @@ def _selection_collected_no_test(
     child: RunResult, records: list[TestRecord] | None, report_files: PythonReportFiles,
 ) -> bool:
     return (
-        report_files.file_selection and not report_files.leftovers
-        and child.returncode == 5 and records == []
+        report_files.file_selection and child.returncode == 5 and records == []
+        and (report_files.temporary is None or not any(report_files.temporary.iterdir()))
     )
 
 
-def _leftover_summary(leftovers: Sequence[Scratch.RunLeftover]) -> str | None:
-    summaries = []
+def _apply_leftovers(
+    result: CheckResult, directory: Path | None, *, reference: str, label: str,
+) -> None:
+    if directory is None:
+        return
+    leftovers = Scratch.leftovers(directory, label)
+    result.leftovers += leftovers
+    findings = list(result.findings)
     for leftover in leftovers:
-        summary = Scratch.read_cleanup_errors(list(leftover.paths))
-        if summary is not None:
-            summaries.append(f"{leftover.label}: {summary}" if leftover.label else summary)
-    return "; ".join(summaries) or None
-
-
-def _leftover_findings(
-    leftovers: Sequence[Scratch.RunLeftover], *, reference: str,
-) -> list[FindingResult]:
-    findings = []
-    for leftover in leftovers:
-        location = f"{reference}: {leftover.label}" if leftover.label else reference
-        for entry, _count in Scratch.temporary_entries(leftover.paths):
+        result.add_failure(leftover.summary)
+        for entry, _count in leftover.entries:
             findings.append(FindingResult(
-                subject=entry,
-                value=1,
-                threshold=0,
-                blocking=True,
-                location=location,
-                measurement={
-                    "failure": f"{location}: {entry} left in the suite's TMPDIR", "outcome": "leak",
-                },
+                subject=entry, value=1, threshold=0, blocking=True,
+                location=leftover.location(reference),
+                measurement={"failure": leftover.message(reference, entry), "outcome": "leak"},
                 rule="tests/leak",
             ))
-    return findings
-
-
-def _apply_leftovers(
-    result: CheckResult, leftovers: Sequence[Scratch.RunLeftover], *, reference: str,
-) -> None:
-    summary = _leftover_summary(leftovers)
-    if result.outcome != "pass" or summary is None:
-        return
-    result.findings = [*result.findings, *_leftover_findings(leftovers, reference=reference)]
-    result.add_failure(summary)
+    result.findings = findings
 
 
 def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
@@ -482,7 +474,7 @@ class ErtEvidence:
     evidence: Path
     definitions: Sequence[EdebugDefinition]
     version: str
-    leftovers: tuple[Scratch.RunLeftover, ...] = ()
+    children: tuple[tuple[str, Path], ...] = ()
     sampler: Sampler | None = None
 
 
@@ -507,7 +499,7 @@ class PythonReportTools:
 class PythonReportFiles:
     """Identify a shard receipt, any leftovers from its temporary tree and whether it ran a file selection."""
     report: Path | None
-    leftovers: tuple[Scratch.RunLeftover, ...] = ()
+    temporary: Path | None = None
     driver: str = "unittest"
     file_selection: bool = False
 
@@ -523,7 +515,6 @@ def finish_ert(
     evidence_path = evidence.evidence
     definitions = evidence.definitions
     version = evidence.version
-    leftovers = evidence.leftovers
     sampler = evidence.sampler
     outcomes = _count_outcomes(records)
     counts = _Counts(len(records), outcomes[Outcome.SKIPPED])
@@ -541,7 +532,9 @@ def finish_ert(
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
     _apply_leak_evidence("lisp", result, measured=False)
-    _apply_leftovers(result, leftovers, reference=f"{run.check.id}: {spec.suite}")
+    if result.outcome == "pass":
+        for label, directory in evidence.children:
+            _apply_leftovers(result, directory, reference=f"{run.check.id}: {spec.suite}", label=label)
     if result.reason is not None:
         print(f"{run.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
     return result
@@ -654,13 +647,10 @@ def _attach_unittest_report(
 
 
 def _with_coverage(
-    result: CheckResult, run: CheckRun, leftovers: Sequence[Scratch.RunLeftover],
-    report_error: str | None, collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
+    result: CheckResult, run: CheckRun, report_error: str | None,
+    collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
 ) -> CheckResult:
-    if (
-        collect_coverage is None or result.outcome != "pass"
-        or leftovers or report_error is not None
-    ):
+    if collect_coverage is None or result.outcome != "pass" or report_error is not None:
         return result
     coverage = collect_coverage()
     if not isinstance(coverage, CoverageEvidence):
@@ -697,18 +687,17 @@ def finish_python(
 ) -> CheckResult:
     """Complete Python suite reporting from child execution, case records and coverage evidence."""
     report = report_files.report
-    leftovers = report_files.leftovers
     combined = child.combined_text
     verdict = _verdict_before_summary(
         run, child, translator=report_tools.translator, report_files=report_files,
     )
     if isinstance(verdict, CheckResult):
-        return _with_coverage(verdict, run, leftovers, None, report_tools.collect_coverage)
+        return _with_coverage(verdict, run, None, report_tools.collect_coverage)
     records, error = verdict
     failure_findings = _findings(_failures(records or []), report_files.driver)
     error = _unittest_report_error(report, child, failure_findings, error, driver=report_files.driver)
     result = _python_summary_result(run, child, report_tools.read_summary())
-    result = _with_coverage(result, run, leftovers, error, report_tools.collect_coverage)
+    result = _with_coverage(result, run, error, report_tools.collect_coverage)
     _attach_unittest_report(
         result,
         child,
@@ -722,7 +711,10 @@ def finish_python(
     _apply_leak_evidence(
         "python", result, measured=records is not None and report_files.driver == "unittest",
     )
-    _apply_leftovers(result, leftovers, reference=f"{run.check.id}: {report_files.driver}")
+    if result.outcome == "pass":
+        _apply_leftovers(
+            result, report_files.temporary, reference=f"{run.check.id}: {report_files.driver}", label="",
+        )
     if result.outcome != "pass":
         return run.finish(result, None, combined)
     return result

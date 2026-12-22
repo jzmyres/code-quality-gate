@@ -38,7 +38,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -97,6 +97,7 @@ _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scra
 class Scratch:
     """Own the run's temporary files, directories and scratch lifecycle."""
 
+    LEFTOVER = "leftover"
     TEMPORARY_PATH_LIMIT = 10
 
     class CleanupError(UsageError):
@@ -106,7 +107,33 @@ class Scratch:
     class RunLeftover:
         """Name the paths left in one test run's temporary directory."""
         label: str
-        paths: tuple[str, ...]
+        entries: tuple[tuple[str, int], ...]
+
+        @property
+        def summary(self) -> str:
+            """Bound the displayed names while counting the whole tree."""
+            shown = ", ".join(
+                name if count == 1 else f"{name} ({_temporary_count(count, 'path', 'paths')})"
+                for name, count in self.entries[:Scratch.TEMPORARY_PATH_LIMIT]
+            )
+            more = len(self.entries) - Scratch.TEMPORARY_PATH_LIMIT
+            if more > 0:
+                shown = f"{shown}, and {more} more"
+            total = sum(count for _, count in self.entries)
+            prefix = f"{self.label}: " if self.label else ""
+            return (
+                f"{prefix}{_temporary_count(len(self.entries), 'entry', 'entries')} "
+                f"({_temporary_count(total, 'path', 'paths')}) "
+                f"left in the suite's TMPDIR: {shown}"
+            )
+
+        def location(self, reference: str) -> str:
+            """Distinguish child runs of a single suite."""
+            return f"{reference}: {self.label}" if self.label else reference
+
+        def message(self, reference: str, entry: str) -> str:
+            """Identify both the offending entry and the run that left it."""
+            return f"{self.location(reference)}: {entry} left in the suite's TMPDIR"
 
     @staticmethod
     def directory(
@@ -116,85 +143,56 @@ class Scratch:
         return tempfile.TemporaryDirectory(prefix=prefix, dir=dir)
 
     @staticmethod
-    def test_directory() -> Path:
+    def test_directory(parent: Path | None = None) -> Path:
         """Create an empty directory for one test run's temporary files."""
         try:
-            return Path(tempfile.mkdtemp(prefix="qg-t-"))
+            return Path(tempfile.mkdtemp(prefix="qg-t-", dir=parent))
         except OSError as error:
             raise UsageError(f"cannot create the temporary directory: {error}") from error
 
     @staticmethod
-    def temporary_paths(directory: Path) -> list[str]:
-        """List every path left under DIRECTORY, relative to it and sorted."""
-        paths: list[str] = []
+    @contextlib.contextmanager
+    def suite_directory(parent: Path | None = None) -> Iterator[Path]:
+        """Remove the private directory even when execution or validation fails."""
+        directory = Scratch.test_directory(parent)
+        try:
+            yield directory
+        finally:
+            try:
+                if os.path.lexists(directory):
+                    Scratch.make_writable(directory)
+                    shutil.rmtree(directory)
+            except OSError as error:
+                raise UsageError(f"cannot remove the temporary directory {directory}: {error}") from error
+
+    @staticmethod
+    @contextlib.contextmanager
+    def suite_environment(environment: Mapping[str, str]) -> Iterator[dict[str, str]]:
+        """Isolate one test invocation under its configured temporary root."""
+        with Scratch.suite_directory(Path(environment["TMPDIR"])) as temporary:
+            yield {**environment, "TMPDIR": str(temporary)}
+
+    @staticmethod
+    def leftovers(directory: Path, label: str) -> tuple[Scratch.RunLeftover, ...]:
+        """Inspect a successful run before its private directory is removed."""
+        counts: Counter[str] = Counter()
 
         def fail(error: OSError) -> None:
             raise error
 
-        for current, directories, files in os.walk(directory, onerror=fail):
-            base = Path(current)
-            paths.extend(
-                str((base / name).relative_to(directory))
-                for name in (*directories, *files)
-            )
-        return sorted(paths)
-
-    @staticmethod
-    def temporary_entries(paths: Iterable[str]) -> list[tuple[str, int]]:
-        """Group paths by their top-level entry and count each entry's paths."""
-        counts: dict[str, int] = {}
-        for relative in paths:
-            entry = relative.split(os.sep, 1)[0]
-            counts[entry] = counts.get(entry, 0) + 1
-        return sorted(counts.items())
-
-    @staticmethod
-    def read_cleanup_errors(paths: list[str]) -> str | None:
-        """Summarize the paths left directly in a suite temporary directory."""
-        if len(paths) > 0:
-            entries = Scratch.temporary_entries(paths)
-            shown = ", ".join(
-                name if count == 1 else f"{name} ({_temporary_count(count, 'path', 'paths')})"
-                for name, count in entries[:Scratch.TEMPORARY_PATH_LIMIT]
-            )
-            more = len(entries) - Scratch.TEMPORARY_PATH_LIMIT
-            if more > 0:
-                shown = f"{shown}, and {more} more"
-            return (
-                f"{_temporary_count(len(entries), 'entry', 'entries')} "
-                f"({_temporary_count(len(paths), 'path', 'paths')}) "
-                f"left in the suite's TMPDIR: {shown}"
-            )
-        return None
-
-    @staticmethod
-    def remove_temporary_directory(directory: Path) -> str | None:
-        """Remove test evidence files after restoring permissions needed for cleanup."""
-        if not os.path.lexists(directory):
-            return None
         try:
-            Scratch.make_writable(directory)
-            shutil.rmtree(directory)
+            for current, directories, files in os.walk(directory, onerror=fail):
+                relative = Path(current).relative_to(directory)
+                if relative.parts:
+                    counts[relative.parts[0]] += len(directories) + len(files)
+                else:
+                    counts.update(directories)
+                    counts.update(files)
         except OSError as error:
-            return f"cannot remove the temporary directory {directory}: {error}"
-        return None
-
-    @staticmethod
-    def finish_temporary(directory: Path, *, passed: bool = True) -> list[str]:
-        """List the paths left in DIRECTORY when PASSED, then remove it."""
-        paths: list[str] = []
-        listing_error: str | None = None
-        if passed:
-            try:
-                paths = Scratch.temporary_paths(directory)
-            except OSError as error:
-                listing_error = f"cannot list the temporary directory {directory}: {error}"
-        removal_error = Scratch.remove_temporary_directory(directory)
-        if removal_error is not None:
-            raise UsageError(removal_error)
-        if listing_error is not None:
-            raise UsageError(listing_error)
-        return paths
+            raise UsageError(f"cannot list the temporary directory {directory}: {error}") from error
+        if len(counts) > 0:
+            return (Scratch.RunLeftover(label, tuple(sorted(counts.items()))),)
+        return ()
 
     @staticmethod
     def file(*, dir: Path | None = None) -> IO[bytes]:
@@ -412,16 +410,22 @@ def _owned_scratch(parent: Path) -> Iterator[_Scratch]:
                 print(message, file=sys.stderr)
 
 
-def _child_environment(env: dict[str, str] | None) -> dict[str, str] | None:
-    """Supply the run's temporary directory, retaining suite-local directories."""
+def _child_environment(
+    env: dict[str, str] | Path | None,
+) -> tuple[dict[str, str] | None, tuple[str, ...]]:
+    """Keep inherited and explicit environments separate when assigning scratch."""
     active = _scratch.get()
-    if active is None or env is None:
-        return env
+    if isinstance(env, Path):
+        return None, (_ENV_LAUNCHER, f"TMPDIR={env}")
+    if active is None:
+        return env, ()
+    if env is None:
+        return None, (_ENV_LAUNCHER, f"TMPDIR={active.directory}")
     environment = env.copy()
     candidate = Path(environment.get("TMPDIR", str(active.directory))).resolve()
     temporary = candidate if candidate.is_relative_to(active.directory) else active.directory
     environment["TMPDIR"] = str(temporary)
-    return environment
+    return environment, ()
 
 
 def _scratch_command(command: tuple[str, ...], active: _Scratch) -> tuple[str, ...]:
@@ -775,6 +779,12 @@ class RunResult:
     duration_seconds: float = 0.0
     error: str | None = None
     timed_out: bool = False
+
+    def leftovers(self, environment: Mapping[str, str], label: str) -> tuple[Scratch.RunLeftover, ...]:
+        """Inspect a mutation child's directory only after successful completion."""
+        if (self.execution, self.returncode) != (ExecutionOutcome.COMPLETED, 0):
+            return ()
+        return Scratch.leftovers(Path(environment["TMPDIR"]), label)
 
     @staticmethod
     def _text(output_bytes: bytes) -> str:
@@ -1570,23 +1580,21 @@ def _run_budget(
 def _popen(
     command: tuple[str, ...],
     cwd: os.PathLike[str] | str | None,
-    env: dict[str, str] | None,
+    env: dict[str, str] | Path | None,
     stdin: int,
 ) -> subprocess.Popen[bytes]:
     active = _scratch.get()
+    environment, prefix = _child_environment(env)
     try:
-        _require_executable(command, cwd, env)
-        environment = _child_environment(env)
+        _require_executable(command, cwd, environment)
         if active is None:
             launched = command
             inherited: tuple[int, ...] = ()
         else:
             launched = _scratch_command(command, active)
             inherited = (active.fd,)
-            if environment is None:
-                launched = (_ENV_LAUNCHER, f"TMPDIR={active.directory}", *launched)
         return subprocess.Popen(
-            [*_LAUNCHER, *launched],
+            [*_LAUNCHER, *prefix, *launched],
             cwd=cwd,
             env=environment,
             stdin=stdin,
@@ -1597,14 +1605,14 @@ def _popen(
         )
     except FileNotFoundError as error:
         if error.filename == command[0]:
-            _record_missing_command(command[0], cwd, env)
+            _record_missing_command(command[0], cwd, environment)
         raise
 
 
 def _spawn(
     argv: tuple[str, ...],
     cwd: os.PathLike[str] | str | None,
-    env: dict[str, str] | None,
+    env: dict[str, str] | Path | None,
     stdin: bytes | None,
     timing: tuple[float, float],
 ) -> tuple[subprocess.Popen[bytes] | None, RunResult | None]:
@@ -1664,11 +1672,14 @@ def run(
     argv: list[str] | tuple[str, ...],
     *,
     cwd: os.PathLike[str] | str | None = None,
-    env: dict[str, str] | None = None,
+    env: dict[str, str] | Path | None = None,
     stdin: bytes | None = None,
     limits: RunLimits,
 ) -> RunResult:
-    """Run ARGV in its own process group with optional bytes on stdin."""
+    """Run ARGV in its own process group with optional bytes on stdin.
+
+    A directory as ENV overrides only TMPDIR in the inherited environment.
+    """
     argv_tuple = tuple(argv)
     started = time.monotonic()
     subreaper_failure = _subreaper_failure()

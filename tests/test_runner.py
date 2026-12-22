@@ -562,7 +562,8 @@ class ChildProcessTests(unittest.TestCase):
         original_names = runner._child_names
 
         def popen(
-            argv: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None, stdin: int,
+            argv: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | Path | None,
+            stdin: int,
         ) -> subprocess.Popen[bytes]:
             nonlocal direct, draining
             process: subprocess.Popen[bytes] = original_popen(argv, cwd, env, stdin)

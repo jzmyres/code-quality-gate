@@ -16,7 +16,7 @@ from .graph_evidence import EdgeDriver
 from .launches import LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
 from .policy import CheckDef, Config
-from .runner import RunResult
+from .runner import RunResult, Scratch
 from .test_results import SuiteDriver
 from .type_check import TypesSpec
 
@@ -526,6 +526,7 @@ class MutationAttempt:
     import_roots: tuple[str, ...]
     environment: Mapping[str, str]
     remaining: Callable[[], float]
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     baseline: CohortResult | None = None
 
 

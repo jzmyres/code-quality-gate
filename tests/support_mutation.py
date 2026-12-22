@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -34,7 +35,7 @@ def mutation_attempt(
     return MutationAttempt(
         function=function, tests=tests, stage=stage, mode="unittest",
         copy_root=root, source_root=root, seconds=10, budget_cut=False,
-        tools_dir=Path("/tools"), import_roots=(".",), environment={},
+        tools_dir=Path("/tools"), import_roots=(".",), environment={"TMPDIR": tempfile.gettempdir()},
         remaining=remaining,
     )
 

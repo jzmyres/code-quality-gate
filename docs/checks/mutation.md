@@ -1,8 +1,10 @@
 # mutation
 
 Standard profile: optional; threshold 0; skips test files; skips files the inventory does not decide are code.
-Rules: `mutation/SURVIVED` (python, lisp, bash); `mutation/NO-TEST` (python, lisp, bash); `mutation/OVER-BUDGET` (python, lisp, bash).
+Rules: `mutation/SURVIVED` (python, lisp, bash); `mutation/NO-TEST` (python, lisp, bash); `mutation/OVER-BUDGET` (python, lisp, bash); `mutation/leftover` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
+
+Each original, reference and mutant test run gets a private temporary directory. A passing run that leaves entries produces a blocking finding per entry, independently of which mutants survived.
 
 ## Mutation testing
 

@@ -343,6 +343,7 @@ class _Evidence:
     red: set[_JudgedTest] = field(default_factory=set)
     findings: list[_TestFinding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     unsupported: list[str] = field(default_factory=list)
     duration_seconds: float = 0.0
     test_only: bool = False
@@ -375,6 +376,9 @@ class _Evidence:
         except (OSError, GateError, ValueError) as error:
             self.errors.append(f"suite {group.suite.name} overlay replay: {error}")
             return
+        self.leftovers.extend(
+            replace(item, label=f"{group.suite.name} {item.label}") for item in evidence.leftovers
+        )
         if group.can_record(evidence, preserving=self.preserving):
             self.record_suite(group, evidence)
         elif evidence.collection_errors:
@@ -839,7 +843,7 @@ def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]
     streams = dict.fromkeys(evidence.summary(run.prefix), sys.stdout)
     for line in evidence.lines(run.prefix):
         print(line, file=streams.get(line, sys.stderr))
-    return result
+    return run.report_leftovers(result, evidence.leftovers)
 
 
 def _run(
@@ -903,6 +907,6 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"),
-        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED,
+        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED, Scratch.LEFTOVER,
     ),
 )

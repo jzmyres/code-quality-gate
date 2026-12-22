@@ -61,6 +61,11 @@ def _write_status(workdir: Path, status: int | str) -> None:
     staged.rename(workdir / "exit.json")
 
 
+def child_temporary(parent: Path, index: int) -> Path:
+    """Identify the private directory shared by the launcher and the suite inspector."""
+    return parent / f"qg-t-{index}"
+
+
 def _launch(
     processes: ProcessSupervisor, shards: _ShardCommands, index: int, workers: int,
     only: str | None = None,
@@ -68,7 +73,7 @@ def _launch(
     workdir = shards.workdir(index)
     workdir.mkdir()
     try:
-        temporary = shards.temporary / f"qg-t-{index}"
+        temporary = child_temporary(shards.temporary, index)
         temporary.mkdir(mode=0o700)
         stage_worker(workdir, index, workers, shards.ready, only)
         return ProcessSupervisor.start(

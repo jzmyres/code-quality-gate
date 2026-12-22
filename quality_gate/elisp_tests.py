@@ -16,7 +16,7 @@ from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
-from quality_gate.elisp_shards import STAGE_FILENAME, selected_worker_count, stage_worker
+from quality_gate.elisp_shards import STAGE_FILENAME, child_temporary, selected_worker_count, stage_worker
 from quality_gate.files import select_files
 from quality_gate.gate_result import CheckResult, CheckRun, EdebugDefinition
 from quality_gate.json_input import JsonObject, load_json
@@ -27,7 +27,6 @@ from quality_gate.policy import (
     GateError,
     PolicyTable,
     RawTable,
-    UsageError,
 )
 from quality_gate.elisp import BATCH_PREFIX
 from quality_gate.run_state import RunState, read_result
@@ -467,7 +466,6 @@ class _ErtShard:
 class _ErtCompletion:
     limit: int
     version: str
-    leftovers: tuple[Scratch.RunLeftover, ...]
     sampler: resources.Sampler
 
 
@@ -766,25 +764,13 @@ def _finish_shards(
             evidence=evidence,
             definitions=document["definitions"],
             version=reported_version,
-            leftovers=completion.leftovers,
+            children=tuple(
+                (f"child {index}", child_temporary(shards.temporary, index))
+                for index in range(len(documents))
+            ),
             sampler=completion.sampler,
         ),
     )
-
-
-def _finish_shard_temporary(directory: Path) -> tuple[Scratch.RunLeftover, ...]:
-    leftovers = []
-    try:
-        for temporary in sorted(directory.iterdir()):
-            paths = Scratch.finish_temporary(temporary)
-            if paths:
-                index = temporary.name.removeprefix("qg-t-")
-                leftovers.append(Scratch.RunLeftover(f"child {index}", tuple(paths)))
-    finally:
-        error = Scratch.remove_temporary_directory(directory)
-        if error is not None:
-            raise UsageError(error)
-    return tuple(leftovers)
 
 
 def run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
@@ -826,10 +812,9 @@ def _run_suite(
             configuration_error=True,
             outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
         )
-    temporary = Scratch.test_directory()
-    shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only)
-    CheckDeadline.mark("Emacs test command")
-    try:
+    with Scratch.suite_directory() as temporary:
+        shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only)
+        CheckDeadline.mark("Emacs test command")
         with sampler:
             argv = ProcessSupervisor.script_command(
                 Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),
@@ -841,16 +826,10 @@ def _run_suite(
             request = [str(shards.directory), str(shards.temporary), commands, shards.only]
             group = run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
                         limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
-    finally:
-        leftovers = _finish_shard_temporary(temporary)
-    return _finish_shards(
-        check_run,
-        shards,
-        group,
-        completion=_ErtCompletion(
-            limit=limit, version=version, leftovers=leftovers, sampler=sampler
-        ),
-    )
+        return _finish_shards(
+            check_run, shards, group,
+            completion=_ErtCompletion(limit=limit, version=version, sampler=sampler),
+        )
 
 
 _SUITE_PROBE = r"""
@@ -972,10 +951,10 @@ def probe_suite(
             f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
-    with Scratch.directory(prefix="qg-ert-probe-") as temporary:
+    with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
         child = run(
             [*command[:-1], form], cwd=root, env=environment,
             limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
-    return test_results.read_suite_evidence(report, child)
+        return test_results.read_suite_evidence(report, child, temporary=temporary)

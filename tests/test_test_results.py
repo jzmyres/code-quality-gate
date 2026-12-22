@@ -3,12 +3,12 @@ import contextlib
 import io
 import tempfile
 import unittest
-from dataclasses import fields as dataclass_fields
 from pathlib import Path
 
 from support import GATE, fixture_context
+from support_python_tests import tests_config
 
-from quality_gate import adapters, elisp_tests, resources, runner, test_results
+from quality_gate import adapters, elisp_tests, python_tests, resources, runner, test_results
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
@@ -36,7 +36,6 @@ class SuiteResultsTests(unittest.TestCase):
                     evidence=Path("result.json"),
                     definitions=[],
                     version="30.1",
-                    leftovers=(),
                 ),
             )
 
@@ -127,7 +126,7 @@ class SuiteResultsTests(unittest.TestCase):
                         collect_coverage=None,
                     ),
                     report_files=test_results.PythonReportFiles(
-                        report=Path(f"{driver}-results.json"), leftovers=(), driver=driver,
+                        report=Path(f"{driver}-results.json"), driver=driver,
                     ),
                 )
             return result.reader_gaps
@@ -199,8 +198,8 @@ class SuiteResultsTests(unittest.TestCase):
         budget = RunResult(argv=(), execution=runner.ExecutionOutcome.BUDGET, returncode=None)
         record = TestRecord("t", Outcome.PASSED, 0.1, None, "native")
 
-        selection = test_results.PythonReportFiles(report=None, leftovers=(), file_selection=True)
-        whole = test_results.PythonReportFiles(report=None, leftovers=())
+        selection = test_results.PythonReportFiles(report=None, file_selection=True)
+        whole = test_results.PythonReportFiles(report=None)
         for name, child, translator, files, expected in (
             ("execution failure", budget, lambda _report: ([record], None), whole,
              ("fail", "second budget")),
@@ -271,15 +270,36 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(stderr, "")
 
     def test_finish_python_joins_child_records_and_coverage_evidence(self) -> None:
-        fields = {field.name for field in dataclass_fields(test_results.PythonReportFiles)}
-        self.assertIn("leftovers", fields)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "quality-gate.toml").write_text(tests_config(), encoding="utf-8")
+            (root / "tests").mkdir()
+            (root / "tests/test_sample.py").write_text(
+                "import pathlib, tempfile, unittest\n"
+                "class Sample(unittest.TestCase):\n"
+                "    def test_case(self):\n"
+                "        item = pathlib.Path(tempfile.gettempdir()) / 'left files'\n"
+                "        item.touch()\n"
+                "        self.assertTrue(item.exists())\n", encoding="utf-8",
+            )
+            config = adapters.load_config(root)
+            context = fixture_context(root=root, check=config.checks["tests"], config=config)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                littered = python_tests.run_python_tests(context)
+        self.assertEqual(littered.outcome, "fail")
+        self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
+        self.assertEqual(
+            [(item.subject, item.rule) for item in littered.findings if isinstance(item, FindingResult)],
+            [("left files", "tests/leak")],
+        )
+        self.assertIsNone(littered.adapter_data)
+
         check = adapters.load_config(GATE).checks["tests"]
         check_run = CheckRun(check, "check: tests")
         coverage = CoverageEvidence(Path("coverage.data"), Path("coverage.ini"), "settings")
 
         def finish(
             outcome: Outcome, returncode: int, *, assertions: int = 1,
-            leftovers: tuple[runner.Scratch.RunLeftover, ...] = (),
         ) -> CheckResult:
             record = TestRecord(
                 "test_case", outcome, 0.1, None, outcome.value, 0, expected=outcome is Outcome.PASSED,
@@ -295,7 +315,7 @@ class SuiteResultsTests(unittest.TestCase):
                         collect_coverage=lambda: coverage,
                     ),
                     report_files=test_results.PythonReportFiles(
-                        report=Path("report.json"), leftovers=leftovers,
+                        report=Path("report.json"),
                     ),
                 )
 
@@ -320,17 +340,6 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(
             (unasserted.outcome, unasserted.reason), ("fail", "test executed no assertion: test_case"),
         )
-        littered = finish(
-            Outcome.PASSED, 0,
-            leftovers=(runner.Scratch.RunLeftover("", ("left files",)),),
-        )
-        self.assertEqual(littered.outcome, "fail")
-        self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
-        self.assertEqual(
-            [(item.subject, item.rule) for item in littered.findings if isinstance(item, FindingResult)],
-            [("left files", "tests/leak")],
-        )
-        self.assertIsNone(littered.adapter_data)
 
     def test_suite_failures_parses_rows_and_refuses_malformed_evidence(self) -> None:
         document: dict[str, JsonValue] = {"failures": {"case": [

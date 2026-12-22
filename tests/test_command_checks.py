@@ -6,6 +6,7 @@ import importlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
@@ -409,6 +410,25 @@ class CommandCheckTests(FixtureCase):
         result, check = self.failed_lint()
         assert_command_leftover_finding(self, check)
         self.assertIn("command/leftover", result.stderr)
+
+    def test_a_test_command_reports_the_directory_it_cannot_remove(self) -> None:
+        self.write_config(with_command(
+            json.dumps(["bash", "-ec", 'touch "$TMPDIR/payload"; echo Ran 1 test']),
+            patterns=_OutputPatterns(tests_pattern="^Ran (\\d+) test"),
+        ))
+
+        def deny_removal(path: str | Path, **_options: object) -> object:
+            if (Path(path) / "payload").exists():
+                raise PermissionError("removal denied")
+            return mock.DEFAULT
+
+        with mock.patch.object(shutil, "rmtree", wraps=shutil.rmtree, side_effect=deny_removal):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertRegex(
+            report_text(document, "error"), "cannot remove the temporary directory .*: removal denied",
+        )
 
     def test_command_with_zero_executed_tests_fails(self) -> None:
         run = json.dumps(

@@ -137,6 +137,7 @@ class _BaselineSession:
     spec: _MutationSpec
     start: float
     tools_dir: Path
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     suite: MutationSuite | None = None
     runner: MutationRunner | None = None
 
@@ -149,6 +150,7 @@ class _MutationSession:
     copies: _Copies
     numbers: list[int]
     tools_dir: Path
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     suite: MutationSuite | None = None
     runner: MutationRunner | None = None
     source: bytes | None = None
@@ -165,6 +167,7 @@ class _MutationInputs:
     runners: Mapping[str, MutationRunner] = field(default_factory=dict)
     languages: Mapping[str, str] = field(default_factory=dict)
     mode: str = ""
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     referenced: frozenset[str] = frozenset()
 
 
@@ -359,13 +362,16 @@ def _baseline_passed(
 
 
 def _run_required(
-    suite: MutationSuite, copy_root: Path, allowance: float, *, session: _BaselineSession | _MutationSession,
+    suite: MutationSuite, copy_root: Path, allowance: float, *, label: str,
+    session: _BaselineSession | _MutationSession,
 ) -> RunResult:
-    environment = copy_environment(session.root, copy_root)
-    return run(
-        bind_environment(suite.command, environment), cwd=copy_root, env=environment,
-        limits=RunLimits(budget_seconds=allowance),
-    )
+    with Scratch.suite_environment(copy_environment(session.root, copy_root)) as environment:
+        result = run(
+            bind_environment(suite.command, environment), cwd=copy_root, env=environment,
+            limits=RunLimits(budget_seconds=allowance),
+        )
+        session.leftovers.extend(result.leftovers(environment, f"{label} ({copy_root.name})"))
+        return result
 
 
 def _suite_reason(suite: MutationSuite, result: RunResult, remaining: float) -> str | None:
@@ -409,7 +415,7 @@ def _attempt(
         copy_root=copy_root, source_root=session.root, seconds=seconds,
         budget_cut=seconds < spec.mutant_seconds, tools_dir=session.tools_dir,
         import_roots=spec.import_roots,
-        environment=copy_environment(session.root, copy_root),
+        environment=copy_environment(session.root, copy_root), leftovers=session.leftovers,
         remaining=lambda: _remaining(session.start, spec),
     )
 
@@ -504,7 +510,9 @@ def _baseline_required(
     session: _BaselineSession | _MutationSession,
 ) -> CohortResult | None:
     assert session.suite is not None
-    result = _run_required(session.suite, copy_root, allowance, session=session)
+    result = _run_required(
+        session.suite, copy_root, allowance, label=f"original tests for {function.identity}", session=session,
+    )
     _baseline_refusal(function, result)
     remaining = _remaining(session.start, session.spec)
     if remaining <= 0:
@@ -711,7 +719,10 @@ def _reached(
         if remaining <= 0:
             return None
         allowance = min(session.spec.mutant_seconds, remaining)
-        result = _run_required(session.suite, copy_root, allowance, session=session)
+        result = _run_required(
+            session.suite, copy_root, allowance,
+            label=f"reference probe for {function.identity}", session=session,
+        )
         if ExecutionOutcome.from_execution(result.execution).signal:
             raise GateError(
                 f"mutation: reference probe for {function.identity} "
@@ -768,7 +779,9 @@ def _mutant_outcome(
         )
         if allowance <= 0:
             return "timed out"
-        result = _run_required(session.suite, copy_root, allowance, session=session)
+        result = _run_required(
+            session.suite, copy_root, allowance, label=f"mutant run for {function.identity}", session=session,
+        )
         return _required_outcome(
             session.suite, function, result, lambda: _remaining(session.start, session.spec),
         )
@@ -1006,6 +1019,7 @@ def _measure(
         records, findings, unfinished = _measure_functions(
             selection, session=_MutationSession(
                 spec=spec, start=start, root=context.root, copies=copies, numbers=[0], tools_dir=tools_dir,
+                leftovers=selection.leftovers,
             ),
         )
     return records, findings, _unfinished_after_cleanup(selection.functions, unfinished, start, spec)
@@ -1248,7 +1262,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
         result.budget_seconds = original_spec.run_seconds
         return result
     CheckDeadline.mark("mutation rules")
-    return _mutation_result(
+    result = _mutation_result(
         run,
         measurement=_MutationSummary(
             functions=selection.functions,
@@ -1258,6 +1272,7 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
             findings=findings,
         ),
     )
+    return run.report_leftovers(result, selection.leftovers)
 
 
 def _mutation_budget(spec: policy.AdapterSpec) -> int:
@@ -1293,7 +1308,9 @@ ADAPTER = AdapterDescriptor(
             "Treating a runner failure or timeout as evidence that the test caught a mutation.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "SURVIVED", "NO-TEST", "OVER-BUDGET"),
+    rules=CatalogRule.catalog(
+        ("python", "lisp", "bash"), "SURVIVED", "NO-TEST", "OVER-BUDGET", Scratch.LEFTOVER,
+    ),
 )
 
 

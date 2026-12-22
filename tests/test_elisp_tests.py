@@ -509,6 +509,15 @@ requires = "legacy-tests"
             self, check, marker, failure="deliberate", subject="temporary",
         )
 
+    def test_a_failed_suite_removes_an_unreadable_tree_without_trying_to_list_it(self) -> None:
+        self.add_file("tests/suite.el", "(require 'ert)\n"
+                      "(ert-deftest temporary ()\n"
+                      "  (set-file-modes (make-temp-file \"qg-left-\" t) #o000)\n"
+                      "  (ert-fail \"deliberate\"))\n"
+                      "(ert-run-tests-batch-and-exit t)\n")
+        _, check = self.assert_outcome("fail", "deliberate")
+        self.assertNotIn("TMPDIR", report_text(check, "reason"))
+
     def test_a_read_only_temporary_tree_fails_and_is_removed(self) -> None:
         marker = self.base / "read-only-tmpdir"
         self.add_file("tests/suite.el", "(require 'ert)\n"

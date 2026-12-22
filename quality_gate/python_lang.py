@@ -109,7 +109,7 @@ from .python_syntax import (
     syntax_handlers,
 )
 from .runner import ExecutionOutcome, ProcessSupervisor, RunLimits, RunResult, Workers, CheckDeadline, run
-from .runner import copy_environment, environment_option
+from .runner import Scratch, copy_environment, environment_option
 from .launches import Entry, Launch, Words, command_entries
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
@@ -6270,10 +6270,14 @@ def _run_one_test(attempt: MutationAttempt, relative: str, deadline: float) -> R
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return _budget_result(argv)
-    return run(
-        argv, cwd=attempt.copy_root, env=dict(attempt.environment),
-        limits=RunLimits(budget_seconds=remaining),
-    )
+    with Scratch.suite_environment(attempt.environment) as environment:
+        result = run(
+            argv, cwd=attempt.copy_root, env=environment,
+            limits=RunLimits(budget_seconds=remaining),
+        )
+        label = f"{attempt.stage} for {attempt.function.identity}: {relative} ({attempt.copy_root.name})"
+        attempt.leftovers.extend(result.leftovers(environment, label))
+        return result
 
 
 def _first_failure(
@@ -6398,6 +6402,7 @@ class _PytestSession:
     import_roots: tuple[str, ...]
     environment: Mapping[str, str] | None = None
     subject_identity: str = ""
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     remaining: Callable[[], float] | None = None
 
     def over_budget(self) -> bool:
@@ -6451,25 +6456,26 @@ def _run_pytest(
 ) -> CohortResult:
     copy_root = session.copy_root
     report = copy_root.with_suffix(".pytest.json")
-    env = (
+    environment = (
         copy_environment(session.source_root, copy_root)
         if session.environment is None else dict(session.environment)
     )
     if session.over_budget():
         return CohortResult(completed=False, over_budget=True)
-    result = run(
-        ProcessSupervisor.script_command(
-            Path(__file__).with_name("pytest_mutation_run.py"),
-            [
-                str(session.source_root), str(report), target,
-                json.dumps(session.import_roots), *tests,
-            ],
-            prefix=(sys.executable, "-I", "-B", *python_tool_args(session.tools_dir)),
-        ),
-        cwd=copy_root, env=env,
-        limits=RunLimits(budget_seconds=session.seconds),
-    )
     subject = f"mutation: pytest {stage} for {session.subject_identity or target}"
+    with Scratch.suite_environment(environment) as env:
+        result = run(
+            ProcessSupervisor.script_command(
+                Path(__file__).with_name("pytest_mutation_run.py"),
+                [
+                    str(session.source_root), str(report), target,
+                    json.dumps(session.import_roots), *tests,
+                ],
+                prefix=(sys.executable, "-I", "-B", *python_tool_args(session.tools_dir)),
+            ),
+            cwd=copy_root, env=env, limits=RunLimits(budget_seconds=session.seconds),
+        )
+        session.leftovers.extend(result.leftovers(env, f"{subject} ({copy_root.name})"))
     return _pytest_result(result, report, subject, session)
 
 
@@ -6546,7 +6552,7 @@ def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
                 tools_dir=attempt.tools_dir,
                 total_budget_cut=attempt.budget_cut,
                 import_roots=attempt.import_roots,
-                environment=attempt.environment,
+                environment=attempt.environment, leftovers=attempt.leftovers,
                 subject_identity=attempt.function.identity,
                 remaining=attempt.remaining,
             ),

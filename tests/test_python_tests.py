@@ -407,21 +407,6 @@ class PythonTestsTests(FixtureCase):
         )
         self.assertTrue(all(report_text(row, "rule") == "tests/leak" for row in findings))
 
-    def test_temporary_removal_failure_is_reported_with_its_path(self) -> None:
-        self.assertIn("remove_temporary_directory", vars(runner.Scratch))
-        self.add_test(
-            "test_sample",
-            "    def test_one(self):\n        self.assertTrue(True)\n",
-        )
-        message = f"cannot remove the temporary directory {self.base}: denied"
-        with mock.patch.object(
-            runner.Scratch, "remove_temporary_directory", return_value=message
-        ):
-            result, document = self.run_tests()
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        self.assertIn(message, report_text(document, "error"))
-
     def test_a_temporary_file_removed_by_the_suite_passes(self) -> None:
         self.add_test(
             "test_temporary",
@@ -1726,7 +1711,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             child,
             context,
             evidence=python_tests._CollectedTestEvidence(
-                deadline=math.inf, data_dir=data_dir, report=None, leftovers=()
+                deadline=math.inf, data_dir=data_dir, report=None
             ),
         )
 
@@ -2284,7 +2269,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 child,
                 mock.Mock(),
                 evidence=python_tests._CollectedTestEvidence(
-                    deadline=math.inf, data_dir=report.parent, report=report, leftovers=()
+                    deadline=math.inf, data_dir=report.parent, report=report
                 ),
             )
         self.assertEqual(result.outcome, "unsupported")

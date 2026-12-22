@@ -16,7 +16,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import (
-    FixtureCase, GATE, fixture_check, fixture_context, output, report_field, report_rows, report_value,
+    FixtureCase, GATE, fixture_check, fixture_context, output, report_field, report_rows,
+    report_text, report_value,
 )
 from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
@@ -259,6 +260,24 @@ class TestCostTests(FixtureCase):
             "        self.readings['test_case_2'] = 1.0\n",
         ))
         return subject
+
+    def test_confirmation_reports_a_temporary_entry_left_only_when_run_alone(self) -> None:
+        """Keep the offending test and entry in the outer check result."""
+        self._configure(ceiling=4)
+        subject = self._add_order_dependent_test()
+        path = "tests/test_sample.py"
+        self.add_file(path, self.read_file(path).replace(
+            "def test_case_2(self):\n",
+            "def test_case_2(self):\n"
+            "        import pathlib, tempfile\n"
+            "        if self.readings['test_case_2'] == 0.01:\n"
+            "            (pathlib.Path(tempfile.gettempdir()) / 'alone.txt').touch()\n",
+        ))
+        cost = self._measure(1, "--diff-base", "HEAD")
+        findings = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual([row["subject"] for row in findings], ["alone.txt"])
+        self.assertEqual(findings[0]["rule"], "test_cost/leftover")
+        self.assertIn(subject, report_text(cost, "reason"))
 
     def test_new_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
         """Judge an order-dependent reading by its cost alone."""

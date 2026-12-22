@@ -382,13 +382,13 @@ class UnittestSelectionTests(unittest.TestCase):
                 records, error = python_tests._result_report(self.report)
                 self.assertIsNone(error)
                 report_files = test_results.PythonReportFiles(
-                    report=self.report, leftovers=(), file_selection=True,
+                    report=self.report, file_selection=True,
                 )
                 collected_no_test = test_results._selection_collected_no_test
                 self.assertIs(collected_no_test(child, records, report_files), empty)
                 for other in (
                     replace(report_files, file_selection=False),
-                    replace(report_files, leftovers=(runner.Scratch.RunLeftover("", ("left",)),)),
+                    replace(report_files, temporary=self.root),
                 ):
                     self.assertFalse(collected_no_test(child, records, other))
         for status, records in ((5, None), (1, [])):
