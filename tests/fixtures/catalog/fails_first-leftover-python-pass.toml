@@ -13,5 +13,4 @@ expect = "pass"
 message = "refactor (express the same answer)"
 
 [commits.files]
-"src/mod.py" = "answer = int(\"1\")\n"
 "tests/test_programs.py" = "import pathlib\nimport sys\nimport unittest\n\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"src\"))\nimport mod\n\n\nclass Sample(unittest.TestCase):\n    def test_old(self):\n        self.assertTrue(mod.answer in (1, 2))\n\n    def test_new(self):\n        self.assertEqual(mod.answer, 1)\n        import tempfile, pathlib\n        entry = pathlib.Path(tempfile.gettempdir()) / \"payload\"\n        entry.touch()\n        entry.unlink()\n"
