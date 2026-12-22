@@ -17,6 +17,7 @@ from support import (
     report_rows,
     report_text,
     report_value,
+    search_path,
 )
 from support_elisp_tests import MODULE, SUITE, config
 
@@ -46,7 +47,7 @@ def write_complexity_wrapper(wrapper: Path, command: str) -> dict[str, str]:
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
-    return {"PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"}
+    return {"PATH": search_path(wrapper.parent)}
 
 
 COMPLEXITY_SOURCE = """\

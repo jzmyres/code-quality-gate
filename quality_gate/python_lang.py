@@ -108,7 +108,8 @@ from .python_syntax import (
     read_python,
     syntax_handlers,
 )
-from .runner import ExecutionOutcome, RunLimits, RunResult, copy_environment, Workers, CheckDeadline, run
+from .runner import ExecutionOutcome, RunLimits, RunResult, Workers, CheckDeadline, run
+from .runner import copy_environment, environment_option
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
 
@@ -6362,6 +6363,7 @@ def _required_command_argv(
         return (
             *_script_argv(argv, import_roots, script_index),
             "--workers", str(Workers.default()), "--python-prefix", json.dumps(worker_prefix),
+            *environment_option(),
         )
     index = script_index if run[0] == "{python}" else 1
     return _unittest_bootstrap_argv(argv, import_roots, index)

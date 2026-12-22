@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import ast
-from support import syntax_node
+from support import caller_environment, syntax_node
 import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -150,9 +149,9 @@ class InheritedPathTests(unittest.TestCase):
             source_root = Path(source_directory)
             copy_root = Path(copy_directory)
             (source_root / "bin").mkdir()
-            with mock.patch.dict(os.environ, {
+            with caller_environment({
                 "PATH": f"{source_root / 'bin'}{os.pathsep}/usr/bin",
-            }, clear=True):
+            }):
                 path = runner._inherited_path(source_root, copy_root)
         self.assertEqual(
             path, f"{copy_root / 'bin'}{os.pathsep}/usr/bin"
@@ -170,11 +169,11 @@ class InheritedPathTests(unittest.TestCase):
             previous = os.getcwd()
             os.chdir(working)
             try:
-                with mock.patch.dict(os.environ, {
+                with caller_environment({
                     "PATH": os.pathsep.join(
                         ["../../../src/bin", "", "/usr/bin"]
                     ),
-                }, clear=True):
+                }):
                     path = runner._inherited_path(
                         source_root, copy_root
                     )

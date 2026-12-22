@@ -276,7 +276,8 @@ allowed_dependencies = []
 
         edges = change_cost._source_change(before, after, "outgoing_edges", adapters._source_driver)
         self.assertEqual(edges, (1, 0))
-        with self.assertRaisesRegex(
-            change_cost.MeasurementUnavailableError, "reader.py.*computed environment",
-        ):
-            change_cost._environment_change(before, after, adapters._source_driver)
+        try:
+            changed = change_cost._environment_change(before, after, adapters._source_driver)
+        except change_cost.MeasurementUnavailableError as error:
+            self.fail(str(error))
+        self.assertEqual(changed, (1, 0))

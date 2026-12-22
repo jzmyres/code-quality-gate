@@ -287,8 +287,7 @@ language and for allowances), `status`, `reason` and `paths`. Allowance rows als
   `not_applicable`, or an allowance entry applies. The reason names the class left out or the
   policy allowance key and subject.
 
-Every policy allowance entry is an excluded row: an
-`env_surface` `allow` name or prefix and its `allow_computed_python` setting, a
+Every policy allowance entry is an excluded row: a
 `speculative_generality` `public_entry_points` entry, a `fails_first` `preserving_subjects`
 prefix, a `secrets` `sha256_provenance` record and pointer, a module or capability `entry_points`
 path, a module `allowed_dependencies` target, a `hygiene.publication_trees` pattern, and each
@@ -775,7 +774,7 @@ worktree changes are outside this commit-to-commit measurement.
 | `import_edges` | Distinct outgoing dependency references from changed source files. The registry reads declared targets locally, including external targets, with no target-file measurements. |
 | `policy_keys` | Declared TOML key paths in `quality-gate.toml`, including tables and keys within indexed table arrays. |
 | `cli_options` | Unavailable because there is no language-neutral driver. |
-| `environment_reads` | Named read occurrences per file and name from the Python, Emacs Lisp, and shell `env_surface` readers. A changed computed access with uncertain direction makes the count unavailable. |
+| `environment_reads` | Read occurrences per file and name from the Python, Emacs Lisp, and shell `env_surface` readers, including computed reads. Child environment data and writes are not counted. |
 | `tool_pins` | Complete pin records in `tools.lock.toml`. A repin removes the previous record and adds its replacement. |
 
 Each count is a nonnegative integer or an object such as
@@ -1197,13 +1196,16 @@ An empty inventory gives an empty root and no rollups.
 
 Graph `selection` lists the measured supported paths from the classes that select the check.
 
-An `env_surface` check reports `measurement.findings`, an array sorted by
-repository-relative `path` and one-based `line`. Each row has `name`, `path`,
-`line`, and `access`. Access is `read`, `write`, or `computed`. A computed row
-has a null `name` because the source provides no literal name. Accesses outside
-the allowlist and computed accesses disallowed by policy count toward the
-threshold. The inventory includes allowed rows and retains rows from successfully read files
-when other files cause an error.
+An `env_surface` check reports `measurement.findings` and
+`measurement.child_environments`, arrays sorted by repository-relative `path`
+and one-based `line`. Each row has `name`, `path`, `line`, and `access`.
+Access is `read`, `write`, or `computed`. A computed row is a read with a null
+`name` because the source provides no literal name; an unnamed write is a
+`write` row. Every process-environment access is reported in
+`measurement.findings` and counts toward the threshold. Child-environment data
+rows are reported separately in `measurement.child_environments` and do not
+count. Both inventories retain rows from successfully read files when other
+files cause an error.
 
 A `names` check reports `measurement.findings` sorted by repository-relative
 `path` and one-based `line`. Each row includes `name`, `rule`, and `message`.

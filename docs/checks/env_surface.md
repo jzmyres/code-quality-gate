@@ -6,37 +6,46 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## Environment access
 
-Use `env_surface` to enforce a policy for environment reads and writes. Give
-each allowed name or prefix an owner, such as
-`allow = [{ name = "HOME", owner = "POSIX" }]`, and narrow the check with its `classes` key
-to the classes it should scan. A computed access has no statically resolved name and is blocked by
-default. `allow_computed_python = true` permits inventorying unnamed Python environment
-mappings and writes while still blocking unresolved keyed reads and enforcing the allowlist
-for known names. The gate's own policy uses this setting for process environment handling.
-The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts, and
-`.el` files. The shell driver uses the shared pinned shfmt JSON parser.
+Use `env_surface` to find every access to the process environment. The
+check has no `allow` list and no `allow_computed_python` setting; a policy
+that sets either key is refused naming the key. Every read of the process
+environment is judged, including a computed name. Building an explicit
+environment for a child process is not a read: its literal entries and
+nonliteral child mappings are measured separately as `write` rows in
+`measurement.child_environments`, not as blocking findings. Writes to the
+process environment remain blocking.
+The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts,
+and `.el` files. The shell driver uses the shared pinned shfmt JSON parser.
 Reader errors and selected files without a driver produce an `error` outcome
 with the file path in the report. A shfmt schema mismatch also names the
 mismatched field.
 
 The Python reader follows direct local aliases such as `env = os.environ`.
 A wildcard import from `os` produces a computed finding at the import line.
+Inherited mappings such as `os.environ`, `os.environ.copy()` and
+`dict(os.environ)` passed to a child process are reported as reads. Literal
+child-environment overrides and nonliteral child mappings are reported
+separately in `measurement.child_environments` as `write` rows.
 
 The Emacs Lisp reader reports `getenv` reads, `setenv` writes, and one
 write per binding in `with-environment-variables`. It reports writes to
 `process-environment` through `add-to-list`, `push`, `setq`, and `let` or
 `let*` bindings. Other references to `process-environment` are reads. A
 literal `NAME=value` supplies the name. A reference to `initial-environment`
-produces a computed read of the entire environment.
+produces a computed read of the entire environment. An unnamed write is a
+`write` row; an unnamed read is a `computed` row.
 
 The shell driver records writes from `export`, `declare -x`, `typeset -x`,
-assignments before a command, and `env NAME=value` operands. It treats a named
-parameter expansion as an environment read when no measured shell file assigns
+assignments before a command, and `env NAME=value` operands. A named
+parameter expansion is an environment read when no measured shell file assigns
 that name and the name is absent from Bash's
 [Shell Variables table](https://www.gnu.org/software/bash/manual/html_node/Shell-Variables.html).
 `printenv NAME` explicitly reads that name. Bare `env` and `printenv` are
-computed reads of the whole environment. `eval`, computed `declare` operands,
-and `printf -v` assignments are outside the parser's scope.
+computed reads of the whole environment. Prefix assignments and values passed
+to `env` are child-environment data measured as `write` rows in
+`measurement.child_environments`. `eval`,
+computed `declare` operands, and `printf -v` assignments are outside the
+parser's scope.
 
 This command prints the inventory for a policy that declares the check.
 
@@ -44,33 +53,17 @@ This command prints the inventory for a policy that declares the check.
 python3 -I qg.py check --only env_surface --json
 ```
 
-The result reports disallowed accesses in `findings`.
+The result reports every blocking process environment access in `findings`.
 Each finding contains the locations of matching occurrences. The
-`measurement.findings` array includes allowed accesses. See the
+`measurement.findings` array includes every read and process write, and
+`measurement.child_environments` holds child-environment data rows. See the
 [policy schema](#environment-access-policy) for the full table.
 
 ## Environment access policy
 
-The `env_surface` adapter reads all code and test-flagged files its adapter judges.
-Its optional `allow` array defaults to empty. Each entry specifies exactly one
-nonempty `name` or `prefix` and a nonempty `owner`. Names and prefixes match
-case-sensitively. The optional `allow_computed_python` defaults to false. When true,
-the check still reports computed Python environment mappings and writes and enforces
-named accesses and unresolved keyed reads. This policy allows `HOME` and names
-beginning with `XDG_`.
-
-```toml
-[checks.env_surface]
-adapter = "env_surface"
-allow = [
-  { name = "HOME", owner = "POSIX" },
-  { prefix = "XDG_", owner = "XDG Base Directory" },
-]
-```
-
-Each `allow` name or prefix and `allow_computed_python = true` is recorded as an excluded
-allowance row in the ledger with its policy key and stable id. The inventory lists the same
-allowance ids.
+The `env_surface` adapter reads all code and test-flagged files its adapter judges. Its only
+accepted keys are `adapter`, `classes` and `reasons`. `allow` and
+`allow_computed_python` are refused at load, naming the key.
 
 The Python AST driver reads `.py` files and Python shebang scripts. The Emacs
 reader handles `.el` files in batch mode. Shell sources use the inventory language
@@ -82,20 +75,21 @@ The Python reader follows direct local aliases such as `env = os.environ` and re
 module-level string constants with a single binding.
 A wildcard import from `os` produces a computed finding at the import line.
 
-The Python reader reports literal child-environment overrides as writes at
-their source lines when a function assigns a mapping to a local name and
+The Python reader reports literal child-environment overrides as `write` rows
+in `measurement.child_environments` at their source lines when a function
+assigns a mapping to a local name and
 immediately passes that name as `env=` to a recognized subprocess call.
 The mapping can be a dictionary literal with one `**os.environ` unpack,
 an argument-free `os.environ.copy()`, or a builtin `dict(os.environ, ...)`
-call with explicit keywords. The inheritance itself adds no finding.
-Computed keys, competing bindings, and references that can escape the
-assignment and call retain the existing computed inventory behavior.
-A dynamic name blocks this recognition only where it can reach the names
-the pair is judged by. Anywhere in the module, these reach every function:
-star imports; `eval`, `exec` or `globals` loads; namespace fields such as
-`__dict__`, `__globals__` or `modules`, as attributes or string constants;
-`vars` with an argument; stores or deletions of process attributes such as
-`run` or `environ` on `os`, `subprocess`, `builtins` or their imported
+call with explicit keywords. The inherited read itself is reported as a
+computed read. Computed keys, competing bindings, and references that can
+escape the assignment and call retain computed inventory behavior.
+A dynamic name blocks child-environment recognition only where it can reach
+the names the pair is judged by. Anywhere in the module, these reach every
+function: star imports; `eval`, `exec` or `globals` loads; namespace fields
+such as `__dict__`, `__globals__` or `modules`, as attributes or string
+constants; `vars` with an argument; stores or deletions of process attributes
+such as `run` or `environ` on `os`, `subprocess`, `builtins` or their imported
 names; and `setattr`, `delattr` (or their imported aliases) and `patch`
 calls that name one of those modules, or the `dict` builtin, by name or
 dotted string. A `locals` or argument-free `vars` load reaches only its own

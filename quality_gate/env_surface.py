@@ -9,11 +9,10 @@ import os
 import re
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar, Final, TypeGuard, override
 
-from . import policy, ratchet, static_findings
+from . import ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -29,7 +28,7 @@ from .files import (
 )
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
-from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .python_syntax import (
     AstWalker,
     DICT_GET,
@@ -41,7 +40,7 @@ from .python_syntax import (
     read_python,
     syntax_handlers,
 )
-from .json_input import JsonObject, array, load_json, mapping, optional_field
+from .json_input import JsonObject, JsonValue, array, load_json, mapping, optional_field
 from .json_input import field as json_field
 from .run_state import RunState, read_result
 from .runner import read_child, Scratch
@@ -302,7 +301,7 @@ class _ChildEnvironments:
                     return
                 inherited = _forwarded_mapping(value, names, builtin_dict=self.bindings["dict"] == 0)
                 if inherited is not None:
-                    reader.consumed.update((argument, inherited))
+                    reader.consumed.add(argument)
                     reader.child_writes(value)
 
 
@@ -356,18 +355,20 @@ class _PythonReader(AstWalker):
     def environ(self, node: ast.AST | None) -> bool:
         return self.qualified(node) in ("os.environ", "os.environb")
 
-    def record(self, node: ast.AST, key: ast.AST | str | None, access: str, *, keyed: bool = False) -> None:
+    def record(
+        self, node: ast.AST, key: ast.AST | str | None, access: str, *, child: bool = False,
+    ) -> None:
         value = key.value if isinstance(key, ast.Constant) else key
         if isinstance(key, ast.Name):
             value = self.constants.get(key.id)
         name = value if isinstance(value, str) else None
-        kind = access if name is not None else "computed"
+        kind = "computed" if access == "read" and name is None else access
         signature = _access_signature(node, key, access)
         line = vars(node).get("lineno")
         assert isinstance(line, int)
-        self.findings.append(
-            EnvironmentFinding(name, self.path, line, kind, signature, access == "read" and keyed)
-        )
+        self.findings.append(EnvironmentFinding(
+            name, self.path, line, kind, signature, read=access == "read", child=child,
+        ))
 
     @override
     def walk(self, node: ast.AST) -> None:
@@ -377,7 +378,7 @@ class _PythonReader(AstWalker):
 
     def _import_from(self, node: ast.ImportFrom) -> None:
         if not node.level and node.module == "os" and node.names[0].name == "*":
-            self.record(node, None, "read", keyed=True)
+            self.record(node, None, "read")
 
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         if node.value is not None and self.environ(node.value):
@@ -391,7 +392,7 @@ class _PythonReader(AstWalker):
     def _subscript(self, node: ast.Subscript) -> None:
         if self.environ(node.value):
             self.consumed.add(node.value)
-            self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write", keyed=True)
+            self.record(node, node.slice, "read" if isinstance(node.ctx, ast.Load) else "write")
         self._walk_children(node)
 
     def _compare(self, node: ast.Compare) -> None:
@@ -399,28 +400,19 @@ class _PythonReader(AstWalker):
         for left, op, right in zip(operands[:-1], node.ops, node.comparators, strict=True):
             if isinstance(op, (ast.In, ast.NotIn)) and self.environ(right):
                 self.consumed.add(right)
-                self.record(node, left, "read", keyed=True)
+                self.record(node, left, "read")
         self._walk_children(node)
 
     def inherited(self, value: ast.expr) -> bool:
-        if value in self.consumed:
-            return True
-        if self.environ(value):
-            self.consumed.add(value)
-            return True
-        if self.is_copy(value):
-            method = value.func
-            assert isinstance(method, ast.Attribute)
-            self.consumed.add(method.value)
-            return True
-        return False
+        return value in self.consumed or self.environ(value) or self.is_copy(value)
 
     def dict_writes(self, value: ast.Dict, *, inherited: bool) -> None:
         for key, item in zip(value.keys, value.values, strict=True):
             if inherited and key is None and self.environ(item):
                 self.consumed.add(item)
+                self.record(item, None, "read")
             else:
-                self.record(key or item, key, "write")
+                self.record(key or item, key, "write", child=inherited)
 
     def pair_writes(self, value: ast.List | ast.Tuple) -> None:
         for pair in value.elts:
@@ -437,7 +429,7 @@ class _PythonReader(AstWalker):
         elif not inherited and isinstance(value, (ast.List, ast.Tuple)):
             self.pair_writes(value)
         else:
-            self.record(call, None, "write")
+            self.record(call, None, "write", child=inherited)
 
     def is_copy(self, node: ast.expr) -> TypeGuard[ast.Call]:
         return self.environ(_copy_source(node))
@@ -447,18 +439,18 @@ class _PythonReader(AstWalker):
             case ast.Dict():
                 for key in value.keys:
                     if key is not None:
-                        self.record(key, key, "write")
+                        self.record(key, key, "write", child=True)
             case ast.Call(func=ast.Name()):
-                self.keyword_writes(value)
+                self.keyword_writes(value, child=True)
 
     def update(self, node: ast.Call) -> None:
         for value in node.args:
             self.mapping(node, value, inherited=False)
         self.keyword_writes(node)
 
-    def keyword_writes(self, node: ast.Call) -> None:
+    def keyword_writes(self, node: ast.Call, *, child: bool = False) -> None:
         for arg in node.keywords:
-            self.record(arg, arg.arg, "write")
+            self.record(arg, arg.arg, "write", child=child)
 
     def environment_method(self, node: ast.Call, method: ast.Attribute) -> None:
         if method.value in self.consumed:
@@ -469,13 +461,13 @@ class _PythonReader(AstWalker):
         else:
             access = _KEYED_METHODS.get(method.attr)
             key = _argument(node, 0, KEY_FIELD) if access else None
-            self.record(node, key, access or "read", keyed=access is not None)
+            self.record(node, key, access or "read")
 
     def _call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
             access = "read" if target.startswith("os.getenv") else "write"
-            self.record(node, _argument(node, 0, KEY_FIELD), access, keyed=True)
+            self.record(node, _argument(node, 0, KEY_FIELD), access)
         elif isinstance(node.func, ast.Attribute) and self.environ(node.func.value):
             self.environment_method(node, node.func)
         else:
@@ -518,6 +510,7 @@ def _elisp_findings(root: Path, files: list[str], budget: int) -> tuple[list[Env
                 json_field(values.get("path"), str, "environment finding path"),
                 json_field(values.get("line"), int, "environment finding line"),
                 json_field(values.get("access"), str, "environment finding access"),
+                read=json_field(values.get("read"), bool, "environment finding read"),
             )
             for row in finding_rows
             for values in (mapping(row, "environment finding"),)
@@ -564,84 +557,39 @@ def measure(
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 
-@dataclass(frozen=True)
-class _AllowEntry:
-    owner: str
-    name: str | None = None
-    prefix: str | None = None
-
-    def matches(self, name: str) -> bool:
-        if self.prefix is not None:
-            return name.startswith(self.prefix)
-        return name == self.name
-
-    @property
-    def subject(self) -> str:
-        """Name the selector this allowlist entry matches."""
-        return f"name={self.name}" if self.name is not None else f"prefix={self.prefix}"
-
-
-@dataclass(frozen=True)
-class _EnvSurfaceSpec:
-    allow: tuple[_AllowEntry, ...]
-    allow_computed_python: bool
-
-    def permits(self, row: EnvironmentFinding) -> bool:
-        if row.name is None:
-            python = row.path.endswith(SourceLanguage.PYTHON.suffix)
-            return self.allow_computed_python and not row.keyed_read and python
-        return any(entry.matches(row.name) for entry in self.allow)
-
-
-_ALLOW_OWNER = "owner"
-
-
 def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
-    """Parse an allowlist, defaulting to no allowed names."""
-    table = PolicyTable(raw, path, key)
-    allowed = []
-    for entry in table.tables("allow"):
-        entry.check_keys(("name", "prefix", _ALLOW_OWNER))
-        selectors = entry.fields.keys() & {"name", "prefix"}
-        if len(selectors) != 1:
-            raise entry.error(None, "exactly one of name or prefix", repr(entry.fields))
-        selector, = selectors
-        allowed.append(_AllowEntry(entry.string(_ALLOW_OWNER), **{selector: entry.string(selector)}))
-    computed = table.boolean("allow_computed_python", default=False)
-    allowances = [
-        policy.Allowance("env-allow", f"{key}.allow", entry.subject) for entry in allowed
-    ]
-    if computed:
-        allowances.append(policy.Allowance(
-            "env-computed", f"{key}.allow_computed_python", "allow_computed_python=true",
-        ))
-    return ParsedSpec(
-        _EnvSurfaceSpec(tuple(allowed), computed), "env-surface/1", ("static",), threshold=0,
-        allowances=tuple(allowances),
-    )
+    """Refuse every configurable key: reads have no allowed names."""
+    PolicyTable(raw, path, key).check_keys(CheckDef.COMMON_KEYS)
+    return ParsedSpec(None, "env-surface/1", ("static",), threshold=0)
 
 
 def _run_env_surface(context: AdapterContext) -> CheckResult:
-    """Report the complete inventory and fail on unapproved access or unread files."""
-    spec, run, selected, _classes = adapter_selection(context)
-    assert isinstance(spec, _EnvSurfaceSpec)
+    """Report the complete inventory and fail on every process environment access."""
+    _spec, run, selected, _classes = adapter_selection(context)
     findings, errors = _measure_environment(context, selected)
-    measurement: JsonObject = {"findings": [row.report() for row in findings]}
+    process_reports: list[JsonValue] = []
+    child_reports: list[JsonValue] = []
+    occurrences: list[static_findings.Occurrence] = []
+    for row in findings:
+        report = row.report()
+        if row.child:
+            child_reports.append(report)
+            continue
+        process_reports.append(report)
+        occurrences.append(static_findings.Occurrence(
+            row.path, (row.access, row.name, row.signature),
+            (ratchet.Location(row.path, row.line, row.line),), dict(report),
+            rule=f"{ADAPTER.name}/{row.access}",
+        ))
+    measurement: JsonObject = {
+        "findings": process_reports,
+        "child_environments": child_reports,
+    }
     return static_findings.source_occurrences(
         run,
         measurement,
         "environment",
-        evidence=static_findings.SourceEvidence(
-            rows=(
-                static_findings.Occurrence(
-                    row.path, (row.access, row.name, row.signature),
-                    (ratchet.Location(row.path, row.line, row.line),), dict(row.report()),
-                    rule=f"{ADAPTER.name}/{row.access}",
-                )
-                for row in findings if not spec.permits(row)
-            ),
-            errors=errors,
-        ),
+        evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors),
     )
 
 
@@ -670,7 +618,7 @@ def _measure_environment(
 
 ADAPTER = AdapterDescriptor(
     "env_surface",
-    ("allow", "allow_computed_python"),
+    (),
     _env_surface_spec,
     _run_env_surface,
     runs_suite=False,

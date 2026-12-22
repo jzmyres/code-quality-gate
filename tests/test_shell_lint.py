@@ -1,10 +1,9 @@
 """Exercise the ShellCheck driver of the unified lint check."""
 from __future__ import annotations
 
-import os
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text
+from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, search_path
 from support_lint import LINT_CONFIG
 
 __all__ = ()
@@ -62,7 +61,7 @@ class ShellLintTests(FixtureCase):
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
         wrapper = self.base / "bin" / "shellcheck"
         wrapper.parent.mkdir()
-        env = {"PATH": f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}"}
+        env = {"PATH": search_path(wrapper.parent)}
         row = '{"file":"other.sh","line":1,"code":1,"message":"m"}'
         for report, status, reason in (
             ('{"comments":[]}', 1, "expected a complete ShellCheck report"),

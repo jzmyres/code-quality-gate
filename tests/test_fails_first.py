@@ -26,6 +26,7 @@ from support import (
     PYTHON_TEST_HEADER,
     DrivenClock,
     FixtureCase,
+    caller_environment,
     fixture_context,
     report_field,
     report_object,
@@ -1403,6 +1404,15 @@ new_value = 2
         self.assert_strict_failure(self.check_by_id(document, identifier), TEST_ID)
         self.assertEqual((process.returncode, document["decision"]), (1, "rejected"), process.stderr)
         self.assertEqual(document["state"], "accepted")
+
+    def test_base_checkout_runs_the_callers_git_with_an_explicit_environment(self) -> None:
+        env, log = self.fake_git_recording()
+        target = self.base / "checkout"
+        with caller_environment(self.env(env)):
+            fails_first._checkout(self.repo, self.base_sha, target)
+        calls = log.read_text(encoding="utf-8").splitlines()
+        self.assertEqual([call.rpartition(" ")[2] for call in calls], ["unset", "unset"])
+        self.assertEqual(self.git("-C", str(target), "rev-parse", "HEAD").stdout.strip(), self.base_sha)
 
     def test_base_checkout_failure_is_not_measured(self) -> None:
         from quality_gate.policy import GateError

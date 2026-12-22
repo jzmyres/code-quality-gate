@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -120,22 +119,14 @@ def _external_scratch(root: Path) -> tempfile.TemporaryDirectory[str]:
 
 @contextmanager
 def _survey_scratch(root: Path) -> Iterator[None]:
-    previous = os.environ.get("TMPDIR")
-    parent = Path(previous or tempfile.gettempdir()).resolve()
+    parent = Path(tempfile.gettempdir()).resolve()
     if not parent.is_relative_to(root):
         with Scratch.run():
             yield
         return
     with _external_scratch(root) as scratch:
-        os.environ["TMPDIR"] = scratch
-        try:
-            with Scratch.run():
-                yield
-        finally:
-            if previous is None:
-                os.environ.pop("TMPDIR", None)
-            else:
-                os.environ["TMPDIR"] = previous
+        with Scratch.run(Path(scratch)):
+            yield
 
 
 def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:

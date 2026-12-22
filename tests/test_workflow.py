@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import GATE, FixtureCase, report_array, report_object, report_rows, report_text
+from support import GATE, FixtureCase, report_array, report_object, report_rows, report_text, search_path
 from quality_gate import files, runner
 
 __all__ = ()
@@ -275,7 +275,7 @@ class FullVerificationEntryTests(JudgedChangeCase):
             )
             command = ["/bin/bash", "-eu", "-c", wrapper + recipe]
         environment = self.env({
-            "PATH": os.pathsep.join([str(self.base), os.environ["PATH"]]),
+            "PATH": search_path(self.base),
             "JUDGED_COMMIT": judged,
             "GITHUB_WORKSPACE": str(self.repo),
         })

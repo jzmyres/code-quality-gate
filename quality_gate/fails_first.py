@@ -31,7 +31,7 @@ from .policy import (
     RawTable,
     Rule,
 )
-from .runner import CheckDeadline, Scratch
+from .runner import CheckDeadline, Scratch, explicit_environment
 from .run_state import Failure, FailureKind
 from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
@@ -93,8 +93,7 @@ def _probe_suite(
 
 def _checkout(root: Path, base: str, target: Path) -> None:
     CheckDeadline.mark("fails-first base checkout")
-    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+    env = explicit_environment() | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     operation = f"checkout of base {base}"
     Repository(root, env=env).run(
         ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",

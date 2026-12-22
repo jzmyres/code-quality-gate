@@ -25,6 +25,7 @@ from support import (
     assert_temporary_failure,
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
+    caller_environment,
     fixture_context,
     long_temporary_directory,
     output,
@@ -33,6 +34,7 @@ from support import (
     report_rows,
     report_text,
     report_value,
+    search_path,
     unreadable_cgroup,
     wait_until,
     written,
@@ -679,14 +681,13 @@ requires = "legacy-tests"
             executable = shutil.which(program)
             assert executable is not None
             (self.base / program).symlink_to(executable)
-        with mock.patch.dict(os.environ, PATH=str(self.base)):
+        with caller_environment(self.env({"PATH": str(self.base)})):
             self.assert_outcome("unsupported", "No such file or directory: 'emacs'", "expected")
 
     def emacs_wrapper(self) -> Path:
         wrapper = self.base / "emacs"
         if not wrapper.exists():
-            path = f"{self.base}{os.pathsep}{os.environ['PATH']}"
-            self.enterContext(mock.patch.dict(os.environ, PATH=path))
+            self.enterContext(caller_environment(self.env({"PATH": search_path(self.base)})))
         return wrapper
 
     def version_probe(self, version: str) -> tuple[Path, Path]:

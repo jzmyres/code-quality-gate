@@ -43,6 +43,7 @@ from .policy import (
 )
 from .python_syntax import read_python
 from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, CheckDeadline, run, Scratch
+from .runner import explicit_environment
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import tool_binary
 
@@ -341,11 +342,10 @@ def _checked_blob(content: bytes | None, payload: _GitPayload) -> str:
 class _GitPayloadReader:
     def __init__(self, command: _GitRun) -> None:
         self.command = command
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
-        self.env.update(
-            GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
-            GIT_GRAFT_FILE=os.devnull, GIT_NO_LAZY_FETCH="1", GIT_ALLOW_PROTOCOL="",
-        )
+        self.env = explicit_environment() | {
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_GRAFT_FILE": os.devnull, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+        }
 
     def _read(self, *args: str, limit: int = 8192, status: int = 0) -> bytes | None:
         child = self.command(args, self.env, limit)

@@ -21,7 +21,7 @@ import time
 import unittest
 import unittest.util
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from fnmatch import fnmatch
@@ -55,7 +55,7 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind, read_selection
-from .runner import ProcessSupervisor, Scratch
+from .runner import ProcessSupervisor, Scratch, explicit_environment
 from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("leak", "unexpected success", "failure", "error")
@@ -124,8 +124,35 @@ _DEFAULT_MEASUREMENTS = _StopMeasurements()
 type _InterpreterState = tuple[list[str], list[str], dict[str, str]]
 
 
+class _EnvironmentRecord:
+    """Follow the process environment from its known start through its audited changes."""
+
+    def __init__(self) -> None:
+        self.values: dict[str, str] = {}
+        self._hooked = False
+
+    def begin(self, environment: Mapping[str, str] | None) -> None:
+        """Record every later change to the environment this process started with, when that is known."""
+        if environment is None:
+            return
+        self.values = dict(environment)
+        if not self._hooked:
+            self._hooked = True
+            sys.addaudithook(self._audit)
+
+    def _audit[Arguments](self, event: str, arguments: Arguments) -> None:
+        match event, arguments:
+            case "os.putenv", (bytes() as key, bytes() as value):
+                self.values[os.fsdecode(key)] = os.fsdecode(value)
+            case "os.unsetenv", (bytes() as key,):
+                self.values.pop(os.fsdecode(key), None)
+
+
+_ENVIRONMENT = _EnvironmentRecord()
+
+
 def _interpreter_state() -> _InterpreterState:
-    return list(sys.argv), list(sys.path), dict(os.environ)
+    return list(sys.argv), list(sys.path), dict(_ENVIRONMENT.values)
 
 
 def _list_change(before: Sequence[str], after: Sequence[str]) -> str | None:
@@ -752,17 +779,21 @@ def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: S
     return None if reason is None else f"cannot load files by name: {reason}"
 
 
-def _ordered_blocks(tests: Sequence[unittest.TestCase], ids: Sequence[str]) -> list[list[int]]:
+def _ordered_blocks(
+    tests: Sequence[unittest.TestCase], ids: Sequence[str], only: str | None = None,
+) -> list[list[int]]:
+    if only is not None:
+        return [list(_selected_positions(ids, only))]
     modules = [_fixture_module(test, test_id) for test, test_id in zip(tests, ids, strict=True)]
     last = {module: index for index, module in enumerate(modules)}
     start = end = 0
-    blocks: list[range] = []
+    blocks: list[list[int]] = []
     for index, module in enumerate(modules):
         end = max(end, last[module])
         if index == end:
-            blocks.append(range(start, end + 1))
+            blocks.append(list(range(start, end + 1)))
             start = end + 1
-    return [list(block) for block in sorted(blocks, key=len, reverse=True)]
+    return sorted(blocks, key=len, reverse=True)
 
 
 def _test_ids(tests: Iterable[unittest.TestCase]) -> list[str]:
@@ -1083,6 +1114,21 @@ def _valid_prefix[Value](prefix: Value) -> TypeGuard[list[str]]:
     return isinstance(prefix, list) and bool(prefix) and all(isinstance(arg, str) and arg for arg in prefix)
 
 
+def _optional_environment[Value](value: Value) -> TypeGuard[dict[str, str] | None]:
+    return value is None or isinstance(value, dict) and all(isinstance(item, str) for item in value.values())
+
+
+def _environment(raw: str) -> dict[str, str]:
+    """Read the variables a suite's process started with."""
+    try:
+        document: object = json.loads(raw)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(f"expected a JSON environment, got {raw!r}") from error
+    if _optional_environment(document) and document is not None:
+        return document
+    raise argparse.ArgumentTypeError(f"expected a JSON object of strings, got {raw!r}")
+
+
 class _WorkerPlan(TypedDict):
     ids: list[str]
     blocks: list[list[int]]
@@ -1239,28 +1285,36 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
 
 
 def _spawn_worker(
-    processes: ProcessSupervisor, argv: list[str], log: Path,
+    processes: ProcessSupervisor, argv: list[str], log: Path, environment: dict[str, str],
 ) -> subprocess.Popen[bytes]:
     try:
         with log.open("wb") as output:
             return processes.start(
-                argv, options=ProcessSupervisor.Options(stdout=output, stderr=subprocess.STDOUT),
+                argv, options=ProcessSupervisor.Options(
+                    env=environment, stdout=output, stderr=subprocess.STDOUT,
+                ),
             )
     except OSError as error:
         raise ValueError(f"shard worker {shlex.join(argv)}: expected to start, got {error}") from error
+
+
+def _worker_command(options: _ShardOptions, environment: dict[str, str]) -> list[str]:
+    prefix = options.python_prefix or [sys.executable, "-I", "-B"]
+    selection = ["--files", *options.files] if options.files else []
+    return [
+        *prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern, *selection,
+        "--environment", json.dumps(environment),
+    ]
 
 
 def _parallel(
     options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str], *,
     blocks: list[list[int]] | None = None,
 ) -> list[_WorkerReport]:
-    assert options.workers is not None
     if blocks is None:
-        blocks = _ordered_blocks(tests, ids)
-    prefix = options.python_prefix or [sys.executable, "-I", "-B"]
-    script = str(Path(__file__).resolve())
-    selection = ["--files", *options.files] if options.files else []
-    command = [*prefix, script, "-s", options.start, "-p", options.pattern, *selection]
+        blocks = _ordered_blocks(tests, ids, options.only)
+    environment = explicit_environment() if options.environment is None else options.environment
+    command = _worker_command(options, environment)
     with (
         Scratch.directory(prefix="qg-shards-") as directory,
         ProcessSupervisor.supervise(ProcessSupervisor.Mode.INHERITED) as processes,
@@ -1270,10 +1324,10 @@ def _parallel(
         counter.touch()
         plan.write_text(json.dumps({"ids": ids, "blocks": blocks}), encoding="utf-8")
         workers = []
-        for index in range(min(options.workers, len(blocks))):
+        for index in range(min(options.processes, len(blocks))):
             argv = [*command, "--worker", str(plan), str(index)]
             path = plan.with_name(f"worker-{index}.json")
-            child = _spawn_worker(processes, argv, path.with_suffix(".log"))
+            child = _spawn_worker(processes, argv, path.with_suffix(".log"), environment)
             workers.append((child, path))
         reports = []
         for index, (child, path) in enumerate(workers):
@@ -1372,6 +1426,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--files", nargs="+", default=[], metavar="PATH")
     parser.add_argument("--result-report", type=Path, metavar="PATH")
     parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
+    parser.add_argument("--environment", type=_environment, metavar="JSON")
     return parser
 
 
@@ -1385,6 +1440,12 @@ class _ShardOptions:
     files: list[str]
     result_report: Path | None
     python_prefix: list[str] | None
+    environment: dict[str, str] | None
+
+    @property
+    def processes(self) -> int:
+        """The most processes this run may use: one selected ID always runs in one."""
+        return self.workers if self.workers is not None and self.only is None else 1
 
 
 def _optional_texts[Value](value: Value) -> TypeGuard[list[str] | None]:
@@ -1400,12 +1461,15 @@ def _read_options(
             start=str() as start, pattern=str() as pattern,
             workers=int() | None as workers, only=str() | None as only,
             worker=worker, files=files, result_report=Path() | None as result_report,
-            python_prefix=python_prefix,
-        ) if _optional_texts(worker) and valid_ids(files) and _optional_texts(python_prefix):
+            python_prefix=python_prefix, environment=environment,
+        ) if (
+            _optional_texts(worker) and valid_ids(files) and _optional_texts(python_prefix)
+            and _optional_environment(environment)
+        ):
             return _ShardOptions(
                 start=start, pattern=pattern, workers=workers, only=only,
                 worker=worker, files=files, result_report=result_report,
-                python_prefix=python_prefix,
+                python_prefix=python_prefix, environment=environment,
             )
     raise ValueError("invalid shard options")
 
@@ -1446,11 +1510,9 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
         tests = _discover(options.start, options.pattern, _loader(options.files))
         ids = _test_ids(tests)
-        if options.only is not None:
+        blocks = _parallel_blocks(tests, ids, options.processes)
+        if blocks is None and options.environment is not None:
             return ids, [_execute(tests, ids, _selected_positions(ids, options.only))]
-        blocks = _parallel_blocks(tests, ids, options.workers)
-        if blocks is None:
-            return ids, [_execute(tests, ids)]
     return ids, _parallel(options, tests, ids, blocks=blocks)
 
 
@@ -1459,6 +1521,7 @@ def main(argv: list[str] | None = None) -> int:
     options = None
     try:
         options = _options(argv)
+        _ENVIRONMENT.begin(options.environment)
         start = time.monotonic()
         if options.worker:
             _worker(options)
@@ -1509,7 +1572,8 @@ def _run_unittest_selection(
 
 def _run_unittest(argv: list[str]) -> int:
     sys.path.insert(0, str(Path.cwd()))
-    report, *command = argv
+    report, _option, environment, *command = argv
+    _ENVIRONMENT.begin(_environment(environment))
     arguments, selection = split_selection(command)
     if selection:
         parser = argparse.ArgumentParser(prog="unittest shards")
@@ -1771,7 +1835,8 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
 
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
-    kind, request, report, *arguments = argv
+    _option, environment, kind, request, report, *arguments = argv
+    _ENVIRONMENT.begin(_environment(environment))
     evidence = _unittest_probe(kind, arguments, read_selection(Path(request)))
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 

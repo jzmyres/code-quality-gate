@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 import subprocess
 import unittest
 from collections.abc import Iterator
@@ -14,6 +13,7 @@ from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
+    caller_environment,
     output,
     report_rows,
     report_text,
@@ -72,7 +72,7 @@ class ImplicitCleanHeadTests(FixtureCase):
         self.commit_all("change")
         head = self.git("rev-parse", "HEAD").stdout.strip()
 
-        with mock.patch.dict(os.environ, {"QG_DIFF_BASE": head}):
+        with caller_environment(self.env({"QG_DIFF_BASE": head})):
             self.assertIsNone(files.DiffBaseOverride.requested(self.repo, None).base)
         self.assertTrue(files.DiffBase(head, "base").is_implicit_clean_head(self.repo))
         for commit, source in ((previous, "base"), (head, "--diff-base")):

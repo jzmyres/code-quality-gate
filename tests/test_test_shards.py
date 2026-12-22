@@ -76,9 +76,11 @@ class UnittestSelectionTests(unittest.TestCase):
         self.report = self.root / "results.json"
 
     def run_selection(self, *arguments: str) -> tuple[int, str, int]:
+        environment = runner.explicit_environment()
+        command = [*arguments[:2], "--environment", json.dumps(environment), *arguments[2:]]
         with subprocess.Popen(
-            [sys.executable, "-B", str(SCRIPT), *arguments],
-            cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            [sys.executable, "-B", str(SCRIPT), *command],
+            cwd=self.root, env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         ) as process:
             output, _ = process.communicate()
         return process.returncode, output, process.pid
@@ -116,13 +118,22 @@ class UnittestSelectionTests(unittest.TestCase):
 
     def test_shards_select_with_no_worker_limit(self) -> None:
         stderr = self.enter_runner_process()
-        arguments = ["-s", "tests", "--result-report", str(self.report), "--only"]
+        arguments = ["-s", "tests", "--environment", "{}", "--result-report", str(self.report), "--only"]
         self.assertEqual(shards.main([*arguments, self.test_id]), 0)
         self.assert_selected_records(os.getpid(), [1])
         self.report.unlink()
         self.assertEqual(shards.main([*arguments, "missing.ID"]), 1)
         self.assertIn("expected a discovered test ID, got none among 3", stderr.getvalue())
         self.assertFalse(self.report.exists())
+
+    def test_a_selected_id_with_no_given_environment_runs_in_its_own_process(self) -> None:
+        self.enter_runner_process()
+        arguments = ["-s", "tests", "--result-report", str(self.report), "--only", self.test_id]
+        self.assertEqual(shards.main(arguments), 0)
+        records = json.loads(self.report.read_text(encoding="utf-8"))["records"]
+        self.assertEqual([record[:3] for record in records], [[1, self.test_id, "passed"]])
+        self.assertNotEqual(records[0][6], os.getpid())
+        self.assertFalse((self.root / "other-ran").exists())
 
     def test_unittest_entry_points_reject_an_unknown_id(self) -> None:
         for command in (
@@ -164,7 +175,10 @@ class UnittestSelectionTests(unittest.TestCase):
             ),
         ):
             with self.assertRaisesRegex(ValueError, "invalid unittest selection"):
-                shards._run_unittest([str(self.report), "discover", "-s", "tests", "--only", self.test_id])
+                shards._run_unittest([
+                    str(self.report), "--environment", "{}",
+                    "discover", "-s", "tests", "--only", self.test_id,
+                ])
 
     def assert_selected_files_ran(self) -> None:
         document = json.loads(self.report.read_text(encoding="utf-8"))
@@ -184,7 +198,8 @@ class UnittestSelectionTests(unittest.TestCase):
                 self.assert_selected_files_ran()
         with self.subTest(entry="in process"):
             stderr = self.enter_runner_process()
-            arguments = ["-s", "tests", "-j", "1", "--result-report", str(self.report), "--files", *files]
+            arguments = ["-s", "tests", "-j", "1", "--environment", "{}",
+                         "--result-report", str(self.report), "--files", *files]
             self.assertEqual(shards.main(arguments), 0, stderr.getvalue())
             self.assert_selected_files_ran()
 
@@ -417,12 +432,13 @@ class CoverageRestartTests(unittest.TestCase):
             encoding="utf-8",
         )
         prefix = python_tests._coverage_prefix(root, temporary / "data", coverage_tool.CoverageMode.LINE)
+        environment = runner.explicit_environment()
         result = subprocess.run(
             [
                 *prefix, str(SCRIPT), "--_qg-unittest-run", str(temporary / "report.json"),
-                "discover", "-s", "tests",
+                "--environment", json.dumps(environment), "discover", "-s", "tests",
             ],
-            cwd=root, env=python_tests._test_environment(), capture_output=True, text=True,
+            cwd=root, env=environment, capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Ran 3 tests in", result.stderr)
@@ -456,11 +472,14 @@ class ShardsTests(unittest.TestCase):
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, list[int]]]:
         data_dir = self.temporary / name
         prefix = python_tests._coverage_prefix(self.root, data_dir, coverage_tool.CoverageMode.LINE)
+        environment = runner.explicit_environment()
         if command[0] == str(self.script):
-            command = [*command, "--python-prefix", json.dumps(prefix)]
+            command = [
+                *command, "--python-prefix", json.dumps(prefix), "--environment", json.dumps(environment),
+            ]
         result = subprocess.run(
             [*prefix, *command], cwd=self.root,
-            env=python_tests._test_environment(), capture_output=True, text=True,
+            env=environment, capture_output=True, text=True,
         )
         self.assertEqual(len(coverage_tool._registered_datasets(data_dir)), invocations)
         combined = data_dir / "combined" / ".coverage"
@@ -705,6 +724,7 @@ class ShardsTests(unittest.TestCase):
         ):
             status = shards.main([
                 "-s", str(self.root / "tests"), "-p", "test_parameters.py", "--workers", "4",
+                "--environment", "{}",
             ])
         self.assertEqual(status, 0, output.getvalue())
         self.assertIn("Ran 4 tests in", output.getvalue())
@@ -972,6 +992,46 @@ class Releasing(unittest.TestCase):
         )
         self.assertIn("--workers: expected an integer >= 1, got 0", error.getvalue())
 
+    def test_shards_start_from_an_explicit_environment_and_follow_its_changes(self) -> None:
+        (self.root / "tests" / "review_environment.py").write_text(
+            "import os\n"
+            "import unittest\n"
+            "from unittest import mock\n\n\n"
+            "class EnvironmentCase(unittest.TestCase):\n"
+            "    def test_a_restores_every_variable(self):\n"
+            "        with mock.patch.dict(os.environ, clear=True):\n"
+            "            self.assertNotIn('PATH', os.environ)\n\n"
+            "    def test_b_sees_no_undeclared_variable(self):\n"
+            "        self.assertNotIn('CALLER_ONLY', os.environ)\n\n"
+            "    def test_c_changes_a_variable(self):\n"
+            "        os.environ['PATH'] = '/changed'\n"
+            "        self.assertIn('PATH', os.environ)\n",
+            encoding="utf-8",
+        )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(self.script), "-s", "tests", "-j", "1",
+             "-p", "review_environment.py"],
+            cwd=self.root, env={"PATH": os.defpath, "CALLER_ONLY": "1"}, capture_output=True, text=True,
+        )
+        report = result.stdout + result.stderr
+        self.assertIn("Ran 3 tests in", report)
+        self.assertIn("FAILED (failures=1)", report)
+        self.assertRegex(report, r"os\.environ: changed 'PATH': '.*' -> '/changed'")
+
+    def test_shards_refuse_an_environment_that_is_not_an_object_of_strings(self) -> None:
+        for value, reason in (
+            ("none", "expected a JSON environment"),
+            ('["PATH"]', "expected a JSON object of strings"),
+            ('{"PATH": 1}', "expected a JSON object of strings"),
+        ):
+            with (
+                self.subTest(value=value),
+                contextlib.redirect_stderr(io.StringIO()) as error,
+                self.assertRaises(SystemExit),
+            ):
+                shards._options(["-s", "tests", "-j", "1", "--environment", value])
+            self.assertIn(reason, error.getvalue())
+
     def test_shards_worker_prefix_rejects_invalid_input(self) -> None:
         for value in ("none", "[]", '["python", 1]'):
             with self.assertRaisesRegex(argparse.ArgumentTypeError, "expected.*got"):
@@ -1040,7 +1100,7 @@ class Releasing(unittest.TestCase):
         path = self.temporary / "worker.json"
         with runner.ProcessSupervisor.supervise(runner.ProcessSupervisor.Mode.INHERITED) as processes:
             with self.assertRaisesRegex(ValueError, "absent-interpreter.*expected to start"):
-                shards._spawn_worker(processes, ["absent-interpreter"], log)
+                shards._spawn_worker(processes, ["absent-interpreter"], log, {})
         log.write_text("worker diagnostic", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"worker.json.*expected exit status 0, got 7"):
             shards._read_worker(7, path, ["case.a"], [[0]])
@@ -1096,13 +1156,14 @@ class Releasing(unittest.TestCase):
         self, pattern: str, workers: int | None = None, *report_args: str,
     ) -> subprocess.CompletedProcess[str]:
         argv = [sys.executable, "-I", "-B", "-X", "faulthandler"]
+        environment = runner.explicit_environment()
         if workers is None:
             argv.extend(["-m", "unittest", "discover"])
         else:
-            argv.extend([str(self.script), "-j", str(workers)])
+            argv.extend([str(self.script), "-j", str(workers), "--environment", json.dumps(environment)])
         return subprocess.run(
             [*argv, "-s", "tests", "-p", pattern, *report_args],
-            cwd=self.root, text=True, capture_output=True,
+            cwd=self.root, env=environment, text=True, capture_output=True,
         )
 
     def test_shards_inherit_serial_warning_filters(self) -> None:
@@ -1205,7 +1266,9 @@ class UnittestShardEntryTests(unittest.TestCase):
     def test_probe_main_writes_the_unittest_collection_report(self) -> None:
         report = self.root / "report.json"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            shards._probe_main(["unittest", str(self.request), str(report), "discover", "-s", "tests"])
+            shards._probe_main([
+                "--environment", "{}", "unittest", str(self.request), str(report), "discover", "-s", "tests",
+            ])
         tests = json.loads(report.read_text(encoding="utf-8"))["tests"]
         self.assertEqual(tests, {
             "test_probe.PassingTest.test_other": "tests/test_probe.py",
@@ -1318,16 +1381,15 @@ class InterpreterLeakTests(unittest.TestCase):
     def test_environment_changes_name_added_removed_and_changed_entries(self) -> None:
         initial = {"CHANGE_KEY": "before", "REMOVE_KEY": "old", "SAME_KEY": "same"}
         replacement = {"ADD_KEY": "new", "CHANGE_KEY": "after", "SAME_KEY": "same"}
-        patcher = mock.patch.dict(os.environ, replacement, clear=True)
 
         def change() -> None:
-            patcher.start()
+            for key in initial:
+                shards._ENVIRONMENT._audit("os.unsetenv", (os.fsencode(key),))
+            for key, value in replacement.items():
+                shards._ENVIRONMENT._audit("os.putenv", (os.fsencode(key), os.fsencode(value)))
 
-        with mock.patch.dict(os.environ, initial, clear=True):
-            try:
-                outcome, message = _leak_record(change)
-            finally:
-                patcher.stop()
+        shards._ENVIRONMENT.begin(initial)
+        outcome, message = _leak_record(change)
         self.assertEqual(outcome, "leak")
         self.assertIn("os.environ: ", message)
         self.assertIn("added 'ADD_KEY': 'new'", message)
@@ -1336,22 +1398,17 @@ class InterpreterLeakTests(unittest.TestCase):
         self.assertNotIn("SAME_KEY", message)
 
     def test_interpreter_changes_names_every_changed_variable(self) -> None:
-        patcher = mock.patch.dict(os.environ, {"ENV_KEY": "value"}, clear=True)
-
         def change() -> None:
             sys.argv.append("arg")
             sys.path.append("/path")
-            patcher.start()
+            shards._ENVIRONMENT._audit("os.putenv", (b"ENV_KEY", b"value"))
 
+        shards._ENVIRONMENT.begin({})
         with (
             mock.patch.object(sys, "argv", []),
             mock.patch.object(sys, "path", list(sys.path)),
-            mock.patch.dict(os.environ, {}, clear=True),
         ):
-            try:
-                outcome, message = _leak_record(change)
-            finally:
-                patcher.stop()
+            outcome, message = _leak_record(change)
         self.assertEqual(outcome, "leak")
         self.assertIn("sys.argv: added ['arg']", message)
         self.assertIn("sys.path: added ['/path']", message)

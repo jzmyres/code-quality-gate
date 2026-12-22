@@ -5,6 +5,7 @@ import ast
 import itertools
 import os
 import re
+import sys
 from os.path import abspath
 from pathlib import Path
 from typing import ClassVar, override
@@ -201,10 +202,11 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     CheckDeadline.mark("mypy types command")
     try:
         packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
-        environment = os.environ.copy()
-        environment["MYPYPATH"] = os.pathsep.join(str(root / item) for item in spec.python_import_roots)
+        environment = {
+            "MYPYPATH": os.pathsep.join(str(root / item) for item in spec.python_import_roots),
+        }
         child = run(
-            ["python3", "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
+            [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
              "--cache-dir=/dev/null", "--explicit-package-bases", "--output=json", "--no-error-summary",
              "--", *files],
             cwd=root, env=environment,

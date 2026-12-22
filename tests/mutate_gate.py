@@ -587,11 +587,15 @@ def _run_suite(
     timeout = settings.timeout
     driver = settings.driver
     selected = settings.selected
+    from quality_gate.runner import explicit_environment
+    from quality_gate.tools import python_tool_args, tool_cache_dir
+
     failfast = settings.failfast
     result_path = work / "suite.json"
     command = [
         sys.executable,
         "-I",
+        *python_tool_args(tool_cache_dir().resolve()),
         str(driver),
         "--suite",
         str(root),
@@ -604,11 +608,7 @@ def _run_suite(
         command.extend(["--selected", str(selection_path)])
     if failfast:
         command.append("--failfast")
-    env = {
-        key: value
-        for key, value in os.environ.items()
-        if not key.startswith("COVERAGE_")
-    }
+    env = explicit_environment()
     try:
         returncode, tail = _run_child(command, root, timeout, env)
     except subprocess.TimeoutExpired:

@@ -1,8 +1,7 @@
 """Exercise the installed pre-push hook against disposable Git repositories."""
-import os
 import subprocess
 
-from support import GATE, FixtureCase, output
+from support import GATE, FixtureCase, inheriting, output, search_path
 
 __all__ = ()
 
@@ -25,14 +24,13 @@ class PrePushTests(FixtureCase):
         make.chmod(0o700)
 
     def push(self, *refs: str, check_status: int = 0) -> subprocess.CompletedProcess[str]:
+        environment = self.env({
+            "PATH": search_path(self.home),
+            "FIXTURE_MAKE_STATUS": str(check_status),
+        })
         return subprocess.run(
-            ["git", "push", "origin", *refs],
-            cwd=self.repo,
-            env=self.env({
-                "PATH": os.pathsep.join([str(self.home), os.environ["PATH"]]),
-                "FIXTURE_MAKE_STATUS": str(check_status),
-            }),
-            capture_output=True, text=True,
+            inheriting(["git", "push", "origin", *refs], environment),
+            cwd=self.repo, capture_output=True, text=True,
         )
 
     def test_main_push_runs_candidate_check_with_the_advertised_base(self) -> None:

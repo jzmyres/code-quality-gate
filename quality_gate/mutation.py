@@ -49,7 +49,8 @@ from .policy import (
     RawTable,
 )
 from .ratchet import Finding, Location
-from .runner import RunLimits, RunResult, copy_environment, ExecutionOutcome, CheckDeadline, Scratch
+from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, Scratch
+from .runner import bind_environment, copy_environment
 from .runner import run as run
 from .tools import tool_cache_dir
 
@@ -360,9 +361,9 @@ def _baseline_passed(
 def _run_required(
     suite: MutationSuite, copy_root: Path, allowance: float, *, session: _BaselineSession | _MutationSession,
 ) -> RunResult:
+    environment = copy_environment(session.root, copy_root)
     return run(
-        list(suite.command), cwd=copy_root,
-        env=copy_environment(session.root, copy_root),
+        bind_environment(suite.command, environment), cwd=copy_root, env=environment,
         limits=RunLimits(budget_seconds=allowance),
     )
 

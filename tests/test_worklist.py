@@ -5,7 +5,6 @@ import contextlib
 import dataclasses
 import io
 import json
-import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -16,10 +15,12 @@ from support import (
     BASE_CONFIG,
     PYTHON_TEST_HEADER,
     FixtureCase,
+    caller_environment,
     output,
     report_array,
     report_object,
     report_rows,
+    search_path,
 )
 from support_adapters import SLEEP_STUB, STUB_ADAPTER, still_alarm
 from support_crap import crap_config
@@ -397,7 +398,7 @@ def fake_git_failing(case: FixtureCase, failure: str = "exit 128") -> dict[str, 
     )
     script.chmod(0o755)
     env = case.default_tool_env()
-    env["PATH"] = f"{bin_dir}:{os.environ['PATH']}"
+    env["PATH"] = search_path(bin_dir)
     return env
 
 
@@ -448,7 +449,7 @@ class WorklistFileChurnTests(FixtureCase):
         for failure, wording in (("exit 128", "got 128"), ('kill -TERM "$$"', "git signal")):
             with self.subTest(failure=failure):
                 env = fake_git_failing(self, failure)
-                with mock.patch.dict(os.environ, {"PATH": env["PATH"]}):
+                with caller_environment(env):
                     message = self.churn("pkg/alpha.py")["errors"]["pkg/alpha.py"]
                 self.assertIn("log --follow --format=%H --", message)
                 self.assertIn(wording, message)

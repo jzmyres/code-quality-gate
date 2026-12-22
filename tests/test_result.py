@@ -23,6 +23,7 @@ from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
     RunOptions,
+    caller_environment,
     output,
     report_array,
     report_field,
@@ -759,7 +760,7 @@ adapter = "comments"
             None, include_repo=True,
         )
         with (
-            mock.patch.dict(os.environ, self.env(), clear=True),
+            caller_environment(self.env()),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
             mock.patch.object(checks, "_run_selected_check", side_effect=edit_policy),

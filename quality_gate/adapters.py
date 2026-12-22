@@ -159,7 +159,7 @@ def _environment_occurrences(
     if errors:
         raise GateError(errors[0])
     for row in rows:
-        if row.access in {"read", "computed"}:
+        if row.read:
             yield row.access, row.path, row.name if row.access == "read" else row.signature
 
 

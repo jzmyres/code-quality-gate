@@ -39,7 +39,7 @@ import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
@@ -75,6 +75,10 @@ DESCENDANT_ERROR = (
 _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
 _LAUNCHER = ("/usr/bin/nice", "-n", "0")
+_ENV_LAUNCHER = "/usr/bin/env"
+_ENVIRONMENT_TOKEN = "{environment}"
+_MUTATION_LANG = "C"
+_MUTATION_LC_ALL = "C.UTF-8"
 _RUN_PREFIX = "qg-run-"
 _STALE_AFTER_SECONDS = 6 * 60 * 60
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -150,20 +154,17 @@ class Scratch:
 
     @staticmethod
     @contextlib.contextmanager
-    def run() -> Iterator[None]:
+    def run(parent: Path | None = None) -> Iterator[None]:
         """Own one scratch root for the CLI and the subprocesses it starts."""
-        parent = Path(os.environ.get("TMPDIR") or tempfile.gettempdir()).resolve()
         interrupted = {signal.SIGINT, signal.SIGTERM}
         previous_handler = signal.signal(signal.SIGTERM, _terminate_run)
         previous_mask = signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
         previous_tempdir = tempfile.tempdir
-        previous_tmpdir = os.environ.get("TMPDIR")
+        parent = Path(tempfile.gettempdir() if parent is None else parent).resolve()
         try:
             with _owned_scratch(parent) as active:
                 token = _scratch.set(active)
-                name = str(active.directory)
-                tempfile.tempdir = name
-                os.environ["TMPDIR"] = name
+                tempfile.tempdir = str(active.directory)
                 try:
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
                     _collect_stale_roots(parent)
@@ -172,10 +173,6 @@ class Scratch:
                     signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
                     _scratch.reset(token)
                     tempfile.tempdir = previous_tempdir
-                    if previous_tmpdir is None:
-                        os.environ.pop("TMPDIR", None)
-                    else:
-                        os.environ["TMPDIR"] = previous_tmpdir
         finally:
             try:
                 signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
@@ -194,7 +191,7 @@ def _inherited_path(source_root: Path, copy_root: Path) -> str:
     source = Path(os.path.realpath(source_root))
     copy = Path(os.path.realpath(copy_root))
     entries = []
-    for entry in os.environ.get("PATH", "").split(os.pathsep):
+    for entry in os.get_exec_path():
         resolved = Path(os.path.realpath(entry))
         if resolved.is_relative_to(source):
             entries.append(str(copy / resolved.relative_to(source)))
@@ -204,20 +201,38 @@ def _inherited_path(source_root: Path, copy_root: Path) -> str:
 
 
 def copy_environment(source_root: Path, copy_root: Path) -> dict[str, str]:
-    """The allowlisted environment for a test running inside the copy."""
+    """Build the explicit environment for a test running inside the copy."""
     environment = {
-        name: value for name, value in (
-            ("LANG", os.getenv("LANG")), ("LC_ALL", os.getenv("LC_ALL")),
-        ) if value is not None
+        "PATH": _inherited_path(source_root, copy_root),
+        "LANG": _MUTATION_LANG,
+        "LC_ALL": _MUTATION_LC_ALL,
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PWD": str(copy_root),
     }
-    if "PATH" in os.environ:
-        environment["PATH"] = _inherited_path(source_root, copy_root)
-    environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    environment["PWD"] = str(copy_root)
     workspace = copy_root.with_name(f"{copy_root.name}-environment")
     environment["HOME"] = str(_copy_directory(workspace, "home"))
     environment["TMPDIR"] = str(_copy_directory(workspace, "tmp"))
     return environment
+
+
+def explicit_environment() -> dict[str, str]:
+    """Build the explicit environment a child starts with, searching the gate's own executable path."""
+    return {
+        "PATH": os.pathsep.join(os.get_exec_path()),
+        "TMPDIR": tempfile.gettempdir(),
+        "LC_CTYPE": "C.UTF-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+
+
+def environment_option() -> tuple[str, str]:
+    """Ask 'bind_environment' to name the child's environment in its own command."""
+    return "--environment", _ENVIRONMENT_TOKEN
+
+
+def bind_environment(command: Iterable[str], environment: Mapping[str, str]) -> list[str]:
+    """Give a child that asks for it the environment it starts with, as JSON."""
+    return [json.dumps(environment) if argument == _ENVIRONMENT_TOKEN else argument for argument in command]
 
 
 def _is_stale_root(directory: Path, cutoff: float) -> bool:
@@ -312,9 +327,9 @@ def _owned_scratch(parent: Path) -> Iterator[_Scratch]:
 def _child_environment(env: dict[str, str] | None) -> dict[str, str] | None:
     """Supply the run's temporary directory, retaining suite-local directories."""
     active = _scratch.get()
-    if active is None:
+    if active is None or env is None:
         return env
-    environment = os.environ.copy() if env is None else env.copy()
+    environment = env.copy()
     candidate = Path(environment.get("TMPDIR", str(active.directory))).resolve()
     temporary = candidate if candidate.is_relative_to(active.directory) else active.directory
     environment["TMPDIR"] = str(temporary)
@@ -1468,16 +1483,24 @@ def _popen(
     active = _scratch.get()
     try:
         _require_executable(command, cwd, env)
-        launched = command if active is None else _scratch_command(command, active)
+        environment = _child_environment(env)
+        if active is None:
+            launched = command
+            inherited: tuple[int, ...] = ()
+        else:
+            launched = _scratch_command(command, active)
+            inherited = (active.fd,)
+            if environment is None:
+                launched = (_ENV_LAUNCHER, f"TMPDIR={active.directory}", *launched)
         return subprocess.Popen(
             [*_LAUNCHER, *launched],
             cwd=cwd,
-            env=_child_environment(env),
+            env=environment,
             stdin=stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
-            pass_fds=() if active is None else (active.fd,),
+            pass_fds=inherited,
         )
     except FileNotFoundError as error:
         if error.filename == command[0]:

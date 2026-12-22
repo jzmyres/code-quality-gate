@@ -47,7 +47,6 @@ sys.dont_write_bytecode = True
 _NOTHING_RUNS = (
     "nothing from this install runs; run 'python3 -I qg.py tools fetch'"
 )
-_CORES = {False: "sysmon", True: "ctrace"}
 
 
 def _fail(message: str) -> int:
@@ -98,7 +97,7 @@ def _program(command: list[str]) -> str:
 
 def _prepared(
     argv: list[str],
-) -> tuple[Path, Path, Path, Path, Path, list[str], str]:
+) -> tuple[Path, Path, Path, Path, Path, list[str]]:
     data_dir = Path(argv[1])
     source_root = Path(argv[2])
     coverage_dir = Path(argv[3])
@@ -122,12 +121,14 @@ def _prepared(
     parser = configparser.ConfigParser(interpolation=None)
     try:
         parser.read_string(config_file.read_text(encoding="utf-8"))
-        core = _CORES[parser.getboolean("run", "branch")]
+        branch = parser.getboolean("run", "branch")
     except (OSError, UnicodeDecodeError, configparser.Error, ValueError) as error:
         raise ValueError(
             f"coverage configuration {config_file}: expected a [run] branch boolean, got {error}"
         ) from error
-    return data_dir, source_root, coverage_dir, config_file, registry, command, core
+    if branch and not any((coverage_dir / "coverage").glob("tracer*.so")):
+        raise ValueError("can't import CTracer: the pinned coverage install has no C tracer")
+    return data_dir, source_root, coverage_dir, config_file, registry, command
 
 
 class _Cover(Protocol):
@@ -234,9 +235,6 @@ def _run(argv: list[str]) -> int | None:
             "covrun.py DIR ROOT COVERAGE VERSION PAYLOAD CONFIG REGISTRY "
             "-m unittest discover -s tests"
         )
-    for name in list(os.environ):
-        if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
-            del os.environ[name]
     try:
         (
             data_dir,
@@ -245,14 +243,11 @@ def _run(argv: list[str]) -> int | None:
             config_file,
             registry,
             command,
-            core,
         ) = _prepared(argv)
     except ValueError as error:
         return _fail(str(error))
 
     sys.path.insert(0, str(coverage_dir))
-    os.environ["COVERAGE_CORE"] = core
-    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
     return _run_dataset(
         coverage_dir,

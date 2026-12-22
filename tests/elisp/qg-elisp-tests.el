@@ -641,10 +641,10 @@ gate's instrumentation."
                               (alist-get 'line row)
                               (alist-get 'access row)))
                       rows)
-              '(("ADD" 2 "write") (nil 4 "computed") ("SET" 5 "write")
+              '(("ADD" 2 "write") (nil 4 "write") ("SET" 5 "write")
                 ("LET" 6 "write") ("READ" 7 "read") (nil 8 "computed")
-                ("KNOWN" 9 "write") (nil 9 "computed")
-                (nil 10 "computed") ("NESTED" 10 "read")))))))
+                ("KNOWN" 9 "write") (nil 9 "write")
+                (nil 10 "write") ("NESTED" 10 "read")))))))
 
 (ert-deftest qg-elisp-shape-visits-symbols-in-data ()
   (let* ((symbols-with-pos-enabled t)
@@ -1087,12 +1087,13 @@ Record nil when the counter for children is unavailable."
     (should (equal (qg-env-surface--reference
                     '(list "MODE=checked" "OTHER=value" process-environment)
                     "fixture.el" 1)
-                   '(((name . "MODE") (path . "fixture.el") (line . 1) (access . "read"))
+                   '(((name . "MODE") (path . "fixture.el") (line . 1) (access . "read")
+                      (read . t))
                      ((name . "OTHER") (path . "fixture.el") (line . 1)
-                      (access . "read")))))
+                      (access . "read") (read . t)))))
     (should (equal (qg-env-surface--reference 'process-environment "fixture.el" 1)
                    '(((name) (path . "fixture.el") (line . 1)
-                      (access . "computed")))))))
+                      (access . "computed") (read . t)))))))
 
 (ert-deftest qg-elisp-tests-env-surface-setq-values ()
   "Return process environment values assigned by a setq."
@@ -1110,11 +1111,12 @@ Record nil when the counter for children is unavailable."
     (should (equal (qg-env-surface--writes
                     '("MODE=checked" (cons "OTHER=value" process-environment) unknown)
                     "fixture.el" 1)
-                   '(((name . "MODE") (path . "fixture.el") (line . 1) (access . "write"))
+                   '(((name . "MODE") (path . "fixture.el") (line . 1) (access . "write")
+                      (read . :json-false))
                      ((name . "OTHER") (path . "fixture.el") (line . 1)
-                      (access . "write"))
+                      (access . "write") (read . :json-false))
                      ((name) (path . "fixture.el") (line . 1)
-                      (access . "computed")))))))
+                      (access . "write") (read . :json-false)))))))
 
 (ert-deftest qg-elisp-tests-surface-owner-computed-head ()
   "Walk the body of a form whose head is a lambda expression."

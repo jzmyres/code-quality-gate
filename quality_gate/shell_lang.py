@@ -781,19 +781,25 @@ class _ShellEnvironment:
     inferred: list[EnvironmentFinding]
     accesses: list[EnvironmentFinding]
 
-    def record(self, name: str | None, node: JsonObject, access: str, operation: str) -> None:
+    def record(
+        self, name: str | None, node: JsonObject, access: str, operation: str, *,
+        child: bool = False,
+    ) -> None:
         line = self.fields.read(node, "Pos.Line", int)
-        row = EnvironmentFinding(name, self.fields.source, line, access, operation)
+        kind = "computed" if access == "read" and name is None else access
+        row = EnvironmentFinding(
+            name, self.fields.source, line, kind, operation, read=access == "read", child=child,
+        )
         (self.inferred if operation == "expansion" else self.accesses).append(row)
 
-    def assignment(self, node: JsonObject, operation: str | None) -> None:
+    def assignment(self, node: JsonObject, operation: str | None, *, child: bool = False) -> None:
         name, assigned = _assignment_name(node, self.fields)
         if _SHELL_NAME.fullmatch(name) is None:
             return
         if assigned:
             self.assigned.add(name)
         if operation:
-            self.record(name, node, "write", operation)
+            self.record(name, node, "write", operation, child=child)
 
     def declaration(self, node: JsonObject) -> None:
         fields = self.fields
@@ -809,7 +815,7 @@ class _ShellEnvironment:
         fields = self.fields
         args = fields.nodes(node, "Args", _SHELL_CALL)
         for assignment in fields.nodes(node, "Assigns", _SHELL_CALL):
-            self.assignment(assignment, "prefix assignment" if args else None)
+            self.assignment(assignment, "prefix assignment" if args else None, child=bool(args))
         if args:
             self.command(args, node)
 
@@ -836,14 +842,14 @@ class _ShellEnvironment:
     def environment_command(self, command: bytes, args: list[JsonObject], node: JsonObject) -> None:
         operation = command.decode()
         if not args:
-            self.record(None, node, "computed", operation)
+            self.record(None, node, "read", operation)
             return
         for arg in _shell_operands(args, self.fields, command):
             word = _shell_word(arg, self.fields)
             literal = _source_word(word, self.fields)
             if command == b"printenv":
                 if literal is None:
-                    self.record(None, arg, "computed", operation)
+                    self.record(None, arg, "read", operation)
                 else:
                     self.record(literal.decode(), arg, "read", operation)
                 continue
@@ -851,7 +857,7 @@ class _ShellEnvironment:
             if name is None:
                 break
             self.assigned.add(name)
-            self.record(name, arg, "write", operation)
+            self.record(name, arg, "write", operation, child=True)
 
 
 def _literal_assignment(word: _ShellWord, literal: bytes | None) -> str | None:

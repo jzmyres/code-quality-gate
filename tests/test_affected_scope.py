@@ -316,7 +316,7 @@ reasons.commits = "include the commits in the fixture history"
 
     def test_git_audit_hook_rejects_posix_spawn(self) -> None:
         def bypass() -> None:
-            pid = os.posix_spawnp("git", ["git", "--version"], os.environ)
+            pid = os.posix_spawnp("git", ["git", "--version"], {})
             os.waitpid(pid, 0)
 
         self.assert_git_launch_refused(bypass)

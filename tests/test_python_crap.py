@@ -5,7 +5,6 @@ import ast
 import configparser
 import importlib
 import io
-import os
 import subprocess
 import sys
 import tempfile
@@ -1376,10 +1375,9 @@ class CoverageConfigurationAttackTests(FixtureCase):
             "/project${UNDEFINED?}name", "/project${UNDEFINED}name",
             "/project${UNDEFINED-default}name", "/project$$name",
         ])
-        with mock.patch.dict(os.environ, {}, clear=True):
-            for source in corpus:
-                with self.subTest(root=source):
-                    self.assert_root_rule_matches_parsers(Path(source), coverage)
+        for source in corpus:
+            with self.subTest(root=source):
+                self.assert_root_rule_matches_parsers(Path(source), coverage)
 
     def assert_root_rule_matches_parsers(self, root: Path, coverage: types.ModuleType) -> None:
         """Construct each refused setting independently with parseable LF continuations."""

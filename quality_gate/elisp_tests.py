@@ -31,6 +31,7 @@ from quality_gate.policy import (
 )
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
+    explicit_environment,
     CheckDeadline,
     Diagnostics,
     ExecutionOutcome,
@@ -976,6 +977,9 @@ def probe_suite(
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
     with Scratch.directory(prefix="qg-ert-probe-") as temporary:
-        child = run([*command[:-1], form], cwd=root, env={**os.environ, "TMPDIR": temporary},
-                    limits=RunLimits(budget_seconds=spec.budget_seconds))
+        environment = explicit_environment() | {"TMPDIR": str(temporary)}
+        child = run(
+            [*command[:-1], form], cwd=root, env=environment,
+            limits=RunLimits(budget_seconds=spec.budget_seconds),
+        )
     return test_results.read_suite_evidence(report, child)

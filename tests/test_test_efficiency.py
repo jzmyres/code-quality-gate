@@ -244,9 +244,11 @@ class TestEvidenceTests(FixtureCase):
         report_path = self.base / "result.json"
         for workers in ("1", "2"):
             with self.subTest(workers=workers):
+                environment = self.env()
                 subprocess.run([sys.executable, "-I", "-B", str(SHARDS), "-s", "tests", "-j", workers,
+                                "--environment", json.dumps(environment),
                                 "--result-report", str(report_path)], cwd=self.repo, check=True,
-                               capture_output=True, text=True)
+                               env=environment, capture_output=True, text=True)
                 report = json.loads(report_path.read_text(encoding="utf-8"))
                 self.assert_occurrences(expected, [row[:3] for row in report["records"]])
                 self.assertEqual(report["ids"], [row[1] for row in expected])
@@ -399,10 +401,14 @@ class TestEvidenceTests(FixtureCase):
     def test_unittest_empty_discovery_writes_receipt_with_no_tests_exit(self) -> None:
         (self.repo / "tests").mkdir()
         report = self.base / "unittest-results.json"
-        arguments = ["--_qg-unittest-run", str(report), "discover", "-s", "tests"]
+        environment = self.env()
+        arguments = [
+            "--_qg-unittest-run", str(report), "--environment", json.dumps(environment),
+            "discover", "-s", "tests",
+        ]
         result = subprocess.run(
             [*self.python_prefix(), str(SHARDS), *arguments],
-            cwd=self.repo, env=self.env(), capture_output=True, text=True, check=False,
+            cwd=self.repo, env=environment, capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 5, output(result))
         receipt = json.loads(report.read_text(encoding="utf-8"))

@@ -111,8 +111,8 @@ is configured, it considers every selected test-shaped Python file. A function n
 `no test names it`: it has no tests, and mutation testing cannot show its tests can fail. Each
 mutant is written to a copy of the repository in a temporary directory; the working tree is never
 written. The mutant run, and the baseline run of the unmutated copy, get a fresh allowlisted
-environment including `PATH`, `LANG` and `LC_ALL` from the gate's environment and
-`PYTHONDONTWRITEBYTECODE` from the gate. Python mutation children receive the resolved tools
+environment: the gate's executable search path as `PATH`, and `LANG`, `LC_ALL` and
+`PYTHONDONTWRITEBYTECODE` set by the gate. Python mutation children receive the resolved tools
 directory as an interpreter argument.
 `PWD` points to the copied repository, and `HOME` and `TMPDIR` point to private directories
 alongside it. Temporary test repositories can then use their own configuration discovery. Every `PATH` entry is resolved with `os.path.realpath` and written as

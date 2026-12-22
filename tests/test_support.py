@@ -1,7 +1,6 @@
 """Tests for the fixture's in-process gate command."""
 from __future__ import annotations
 
-import os
 import re
 import signal
 import subprocess
@@ -21,7 +20,6 @@ __all__ = ()
 class InProcessRunQGTests(FixtureCase):
     def capture_state(self) -> tuple[object, ...]:
         return (
-            os.environ.copy(),
             Path.cwd(),
             sys.stdout,
             sys.stderr,
@@ -30,12 +28,11 @@ class InProcessRunQGTests(FixtureCase):
         )
 
     def assert_state_restored(self, before: tuple[object, ...]) -> None:
-        self.assertEqual(os.environ, before[0])
-        self.assertEqual(Path.cwd(), before[1])
-        self.assertIs(sys.stdout, before[2])
-        self.assertIs(sys.stderr, before[3])
-        self.assertIs(tools.default_lock_path, before[4])
-        self.assertIs(signal.getsignal(signal.SIGALRM), before[5])
+        self.assertEqual(Path.cwd(), before[0])
+        self.assertIs(sys.stdout, before[1])
+        self.assertIs(sys.stderr, before[2])
+        self.assertIs(tools.default_lock_path, before[3])
+        self.assertIs(signal.getsignal(signal.SIGALRM), before[4])
 
     def test_a_call_restores_the_process_state_it_changes(self) -> None:
         self.fixture_gate()

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 from dataclasses import replace
 from unittest import mock
 
@@ -10,6 +9,7 @@ from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
     _FixtureSources,
+    caller_environment,
     fixture_check,
     fixture_config,
     fixture_context,
@@ -639,7 +639,7 @@ description = "Native suite flagged as tests, naming no tests check"
         path = "suite.sh"
         content = {path: b"check_sample() { run sample; }\n"}
         driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
-        with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
+        with caller_environment(self.default_tool_env()):
             unregistered = driver(languages.ShapeSources(self.repo, content))
             registered = driver(languages.ShapeSources(self.repo, content, suites=frozenset({path})))
         self.assertEqual(unregistered[path].tests, frozenset())
@@ -657,7 +657,7 @@ description = "Native suite flagged as tests, naming no tests check"
 }
 """
         driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
-        with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
+        with caller_environment(self.default_tool_env()):
             index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
         function, = index.functions
         self.assertEqual(function.cc, 6)
@@ -692,7 +692,7 @@ description = "Native suite flagged as tests, naming no tests check"
             (SourceLanguage.LISP, "sample.el", b"(defun sample () 1) (sample)\n"),
             (SourceLanguage.BASH, "sample.sh", b"sample() { :; }; sample\n"),
         )
-        with mock.patch.dict(os.environ, self.default_tool_env(), clear=True):
+        with caller_environment(self.default_tool_env()):
             for language, path, source in cases:
                 with self.subTest(language=language):
                     driver = shape._shape_driver(adapters.language_drivers())(language)

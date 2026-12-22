@@ -1043,18 +1043,6 @@ class CovrunTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(expected, stderr.getvalue())
 
-    def test_run_removes_coverage_overrides_before_preparing(self) -> None:
-        with mock.patch.dict(os.environ, {"COVERAGE_CORE": "keep", "COVERAGE_EXTRA": "drop"}):
-            with contextlib.redirect_stderr(io.StringIO()):
-                code = covrun._run([
-                    "covrun.py", str(self.data_dir), str(self.source_root),
-                    str(self.coverage_dir), self.coverage.version, self.coverage.payload_sha256,
-                    str(self.config_file), str(self.registry), "--invalid",
-                ])
-            self.assertEqual(code, 2)
-            self.assertEqual(os.environ["COVERAGE_CORE"], "keep")
-            self.assertNotIn("COVERAGE_EXTRA", os.environ)
-
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-covrun-")
         self.addCleanup(self._temporary.cleanup)
@@ -1210,6 +1198,21 @@ class CovrunTests(unittest.TestCase):
         self.assertNotIn("no-ctracer", result.stderr)
         self.assertFalse(sentinel.exists())
 
+    def test_prepared_refuses_branch_mode_without_the_c_tracer(self) -> None:
+        destination = self.base / "no-tracer" / self.coverage_dir.name
+        destination.mkdir(parents=True)
+        config = self.base / "branch.ini"
+        config.write_text("[run]\nbranch = true\n", encoding="utf-8")
+        with (
+            mock.patch.object(covrun, "_verify_coverage"),
+            self.assertRaisesRegex(ValueError, "can't import CTracer"),
+        ):
+            covrun._prepared([
+                "covrun.py", str(self.data_dir), str(self.source_root), str(destination),
+                self.coverage.version, self.coverage.payload_sha256, str(config),
+                str(self.registry), "prog.py",
+            ])
+
     def test_program_imports_its_own_quality_gate_package(self) -> None:
         package = self.source_root / "quality_gate"
         package.mkdir()
@@ -1329,7 +1332,7 @@ class CovrunTests(unittest.TestCase):
 
         def run(program: str) -> SystemExit:
             with (
-                mock.patch.dict(os.environ, {"COVERAGE_TEST_OVERRIDE": "1"}),
+                mock.patch.object(os, "putenv") as putenv,
                 mock.patch.object(
                     covrun, "_coverage_class", return_value=(FakeCoverage, None)
                 ),
@@ -1347,7 +1350,7 @@ class CovrunTests(unittest.TestCase):
                             "--secret",
                         ]
                     )
-                self.assertNotIn("COVERAGE_TEST_OVERRIDE", os.environ)
+                self.assertFalse(putenv.called)
             return raised.exception
 
         self.assertEqual(run(str(script)).code, 7)
@@ -1384,7 +1387,6 @@ class CovrunTests(unittest.TestCase):
         missing = self.source_root / "absent.py"
         factory = mock.Mock(return_value=(mock.Mock(), None))
         with (
-            mock.patch.dict(os.environ),
             mock.patch.object(sys, "path", list(sys.path)),
             mock.patch.object(covrun, "_coverage_class", factory, create=True),
             contextlib.redirect_stderr(io.StringIO()) as stderr,
@@ -2030,7 +2032,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(report, coverage_bytes / "test-results.json")
         self.assertEqual(command, (
             "{python}", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
-            "--workers", "4",
+            "--workers", "4", "--environment", "{environment}",
         ))
 
     def test_missing_or_unreadable_coverage_configuration_is_reported(self) -> None:

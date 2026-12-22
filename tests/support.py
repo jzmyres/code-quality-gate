@@ -48,6 +48,50 @@ if str(GATE) not in sys.path:
     sys.path.insert(0, str(GATE))
 
 
+def inheriting(command: list[str], environment: Mapping[str, str]) -> list[str]:
+    """Start COMMAND with ENVIRONMENT set over the environment this process inherited.
+
+    Launch the result without an environment of its own, so a variable the suite was given, such as
+    the gate's Bash trace startup, reaches the child without this process reading it.
+    """
+    return ["/usr/bin/env", *(f"{name}={value}" for name, value in environment.items()), *command]
+
+
+def search_path(first: Path | str) -> str:
+    """Put one directory ahead of the directories this process searches for programs."""
+    return os.pathsep.join([str(first), *os.get_exec_path()])
+
+
+@contextlib.contextmanager
+def caller_environment(environment: Mapping[str, str]) -> Iterator[None]:
+    """Run gate code in this process as if its caller had set ENVIRONMENT.
+
+    A child launched without an environment of its own receives this one, and the lookups that depend on
+    the caller's environment use its entries.
+    """
+    from quality_gate import runner
+
+    child, exec_path, which = runner._child_environment, os.get_exec_path, shutil.which
+
+    def inherit(env: dict[str, str] | None) -> dict[str, str] | None:
+        return child(dict(environment) if env is None else env)
+
+    def search(env: Mapping[str, str] | None = None) -> list[str]:
+        return exec_path(environment if env is None else env)
+
+    def find(cmd: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
+        return which(cmd, mode, os.pathsep.join(exec_path(environment)) if path is None else path)
+
+    with (
+        mock.patch.object(runner, "_child_environment", inherit),
+        mock.patch.object(os, "get_exec_path", search),
+        mock.patch.object(shutil, "which", find),
+        mock.patch.object(tempfile, "tempdir", environment.get("TMPDIR", tempfile.gettempdir())),
+        mock.patch.object(Path, "home", lambda: Path(environment["HOME"])),
+    ):
+        yield
+
+
 class RunOptions(TypedDict):
     limits: RunLimits
     cwd: NotRequired[os.PathLike[str] | str | None]
@@ -552,36 +596,22 @@ class FixtureCase(unittest.TestCase):
         return result, self.parse_json(result)
 
     def env(self, extra: dict[str, str] | None = None) -> dict[str, str]:
-        env = os.environ.copy()
-        for key in (
-            "QG_FAKE_SARIF",
-            "QG_FAKE_EXIT",
-            "QG_FAKE_ERROR",
-            "QG_FAKE_ARGS",
-            "QG_FAKE_NO_REPORT",
-            "QG_FAKE_JSON",
-            "QG_FAKE_SIGNAL",
-            "QG_FAKE_ELIGIBILITY_REPORT",
-            "QG_FAKE_ELIGIBILITY_SIGNAL",
-        ):
-            env.pop(key, None)
-        env.update(
-            {
-                "HOME": str(self.home),
-                "XDG_CONFIG_HOME": str(self.home / ".config"),
-                "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CONFIG_SYSTEM": os.devnull,
-                "GIT_CONFIG_NOSYSTEM": "1",
-                "GIT_AUTHOR_NAME": "qg test",
-                "GIT_AUTHOR_EMAIL": "qg@example.invalid",
-                "GIT_COMMITTER_NAME": "qg test",
-                "GIT_COMMITTER_EMAIL": "qg@example.invalid",
-                "PYTHONDONTWRITEBYTECODE": "1",
-            }
-        )
-        if extra:
-            env.update(extra)
-        return env
+        return {
+            "PATH": os.pathsep.join(os.get_exec_path()),
+            "TMPDIR": tempfile.gettempdir(),
+            "LC_CTYPE": "C.UTF-8",
+            "HOME": str(self.home),
+            "XDG_CONFIG_HOME": str(self.home / ".config"),
+            "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_SYSTEM": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_AUTHOR_NAME": "qg test",
+            "GIT_AUTHOR_EMAIL": "qg@example.invalid",
+            "GIT_COMMITTER_NAME": "qg test",
+            "GIT_COMMITTER_EMAIL": "qg@example.invalid",
+            "PYTHONDONTWRITEBYTECODE": "1",
+            **(extra or {}),
+        }
 
     def python_prefix(self) -> list[str]:
         """Reuse the coverage launcher and its arguments when running under covrun."""
@@ -687,37 +717,33 @@ class FixtureCase(unittest.TestCase):
         stderr = io.TextIOWrapper(
             stderr_bytes, encoding="utf-8", errors="backslashreplace", write_through=True,
         )
-        previous_tempdir = tempfile.tempdir
-        tempfile.tempdir = None
-        try:
-            with contextlib.chdir(cwd or self.repo), mock.patch.dict(
-                os.environ, self.env(env), clear=True
-            ), contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                try:
-                    if self.gate == GATE:
+        with (
+            contextlib.chdir(cwd or self.repo), caller_environment(self.env(env)),
+            contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr),
+        ):
+            try:
+                if self.gate == GATE:
+                    code = cli.main(argv)
+                else:
+                    lock = self.gate / "tools.lock.toml"
+                    with (
+                        mock.patch.object(tools, "default_lock_path", lambda: lock),
+                        mock.patch.object(cli, "default_lock_path", lambda: lock),
+                        mock.patch.object(checks, "default_lock_path", lambda: lock),
+                    ):
                         code = cli.main(argv)
-                    else:
-                        lock = self.gate / "tools.lock.toml"
-                        with (
-                            mock.patch.object(tools, "default_lock_path", lambda: lock),
-                            mock.patch.object(cli, "default_lock_path", lambda: lock),
-                            mock.patch.object(checks, "default_lock_path", lambda: lock),
-                        ):
-                            code = cli.main(argv)
-                except SystemExit as error:
-                    status = error.code
-                    if status is not None and not isinstance(status, int):
-                        print(status, file=sys.stderr)
-                        code = 1
-                    else:
-                        code = status or 0
-                except UncheckedGitLaunchError:
-                    raise
-                except Exception:
-                    traceback.print_exc()
+            except SystemExit as error:
+                status = error.code
+                if status is not None and not isinstance(status, int):
+                    print(status, file=sys.stderr)
                     code = 1
-        finally:
-            tempfile.tempdir = previous_tempdir
+                else:
+                    code = status or 0
+            except UncheckedGitLaunchError:
+                raise
+            except Exception:
+                traceback.print_exc()
+                code = 1
         return subprocess.CompletedProcess(
             args=argv,
             returncode=code,
@@ -867,7 +893,28 @@ class FixtureCase(unittest.TestCase):
             encoding="utf-8",
         )
         script.chmod(0o755)
-        return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        return {"PATH": search_path(bin_dir)}
+
+    def fake_git_recording(self) -> tuple[dict[str, str], Path]:
+        """Put a recording Git first on the caller's search path, beside a variable only the caller sets.
+
+        Each call appends its first argument and the caller-only variable, or `unset`, to the returned log.
+        """
+        bin_dir = self.base / "recording-bin"
+        bin_dir.mkdir()
+        log = self.base / "recording-git.log"
+        log.touch()
+        real_git = shutil.which("git")
+        assert real_git is not None
+        script = bin_dir / "git"
+        script.write_text(
+            "#!/bin/bash\n"
+            f'printf "%s %s\\n" "$1" "${{QG_CALLER_ONLY:-unset}}" >> "{log}"\n'
+            f'exec "{real_git}" "$@"\n',
+            encoding="utf-8",
+        )
+        script.chmod(0o755)
+        return {"PATH": search_path(bin_dir), "QG_CALLER_ONLY": "caller"}, log
 
     def fake_git_failing_file_enumeration(self) -> dict[str, str]:
         """Fail only `ls-files` calls that do not include `-i`."""
@@ -892,7 +939,7 @@ class FixtureCase(unittest.TestCase):
             encoding="utf-8",
         )
         script.chmod(0o755)
-        return {"PATH": f"{bin_dir}:{os.environ['PATH']}"}
+        return {"PATH": search_path(bin_dir)}
 
 
 class SharedRepoCase(FixtureCase):

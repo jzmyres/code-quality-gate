@@ -1,13 +1,12 @@
 """Exercise the Emacs driver of the unified lint check."""
 from __future__ import annotations
 
-import os
 import shlex
 import shutil
 from pathlib import Path
 from unittest import mock
 
-from support import FixtureCase, output, report_rows, report_text
+from support import FixtureCase, caller_environment, output, report_rows, report_text, search_path
 from support_lint import CLEAN_MODULE, LISP_SOURCE, config
 
 from quality_gate.elisp_batch import batch_command
@@ -49,7 +48,7 @@ class ElispLintTests(FixtureCase):
         modified = git_dir.stat().st_mtime_ns
 
         environment = {"PATH": self.restricted_path("git", "emacs")}
-        with mock.patch.dict(os.environ, environment):
+        with caller_environment(self.env(environment)):
             self.assertEqual(self.check_lint(0)["outcome"], "pass")
 
         self.assertEqual(sorted(git_dir.iterdir()), entries)
@@ -153,7 +152,7 @@ reason = "Dependency fixture"
         )
         wrapper.chmod(0o755)
         fixture = wrapper.with_suffix(".fixture")
-        env = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+        env = {"PATH": search_path(bin_dir)}
         for status, message in ((0, "JSON lint report"), (7, "exit 7")):
             with self.subTest(status=status):
                 fixture.write_text(f"#!/bin/sh\nexit {status}\n", encoding="utf-8")

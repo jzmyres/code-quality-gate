@@ -6,7 +6,6 @@ import contextlib
 import inspect
 import io
 import math
-import os
 import subprocess
 import sys
 import tempfile
@@ -457,10 +456,9 @@ class MutationRunnerTests(unittest.TestCase):
             "class TestValue(unittest.TestCase):\n"
             "    def test_value(self):\n        self.assertTrue(VALUE)\n"
         )
-        with mock.patch.dict(os.environ, {"QG_MUTATION_TEST": "outer.test"}):
-            report = self.run_fixture(
-                self.decision("unattributed", "decision", "return True", operator="opposite_return")
-            )
+        report = self.run_fixture(
+            self.decision("unattributed", "decision", "return True", operator="opposite_return")
+        )
         self.assertTrue(report.passed, str(report))
         self.assertEqual(report.outcomes[0].status, "killed")
         self.assertIn("full suite (unattributed hits)", report.outcomes[0].detail)

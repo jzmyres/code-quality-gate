@@ -24,6 +24,7 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
+    caller_environment,
     output,
     report_array,
     report_object,
@@ -1358,7 +1359,7 @@ sh
             return tree
 
         with (
-            mock.patch.dict(os.environ, self.default_tool_env()),
+            caller_environment(self.default_tool_env()),
             mock.patch.object(shell_syntax, "GRAPH_SHELL_PARSER", side_effect=parse),
         ):
             return module_graph._dependencies(

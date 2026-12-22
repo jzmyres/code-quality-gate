@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, wait_until, written
+from support import BASE_CONFIG, GATE, FixtureCase, caller_environment, output, wait_until, written
 
 __all__ = ()
 
@@ -121,20 +121,20 @@ class ScratchTests(FixtureCase):
     def test_keyboard_interrupt_restores_temporary_directory(self) -> None:
         """Remove Python scratch and restore its settings when the run is interrupted."""
         import tempfile
-        from unittest.mock import patch
+        from unittest import mock
 
         from quality_gate.runner import Scratch
 
-        with patch.dict(os.environ, self.scratch_env):
+        with caller_environment(self.env(self.scratch_env)), mock.patch.object(os, "putenv") as putenv:
             previous = tempfile.tempdir
             with self.assertRaises(KeyboardInterrupt), Scratch.run():
-                root = Path(os.environ["TMPDIR"])
+                root = Path(tempfile.gettempdir())
                 self.assertEqual(root.parent, self.scratch)
                 self.assertEqual(Path(tempfile.gettempdir()), root)
                 self.assertEqual(Scratch.test_directory().parent, root)
                 raise KeyboardInterrupt
             self.assertEqual(list(self.scratch.iterdir()), [])
-            self.assertEqual(os.environ["TMPDIR"], str(self.scratch))
+            self.assertFalse(putenv.called)
             self.assertEqual(tempfile.tempdir, previous)
 
     def test_emacs_native_compilation_writes_inside_run_root(self) -> None:

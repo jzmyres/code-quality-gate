@@ -31,6 +31,7 @@ from support import (
     DrivenClock,
     RunOptions,
     SharedRepoCase,
+    caller_environment,
     report_object,
     report_text,
     report_value,
@@ -631,6 +632,16 @@ payload_sha256 = "{digest}"
         ):
             with self.subTest(invalid=invalid):
                 self.assertIsNone(reader.digest(invalid))
+
+    def test_git_payload_runs_the_callers_git_with_an_explicit_environment(self) -> None:
+        operand, digest = self._git_fixture()
+        env, log = self.fake_git_recording()
+        with caller_environment(self.env(env)):
+            reader = secrets._GitPayloadReader(partial(secrets._secrets_git_command, self.repo, 60))
+            self.assertEqual(reader.digest(operand), digest)
+        calls = log.read_text(encoding="utf-8").splitlines()
+        self.assertTrue(calls)
+        self.assertEqual({call.rpartition(" ")[2] for call in calls}, {"unset"})
 
     def test_checked_blob_refuses_missing_short_and_wrong_output(self) -> None:
         operand, _ = self._git_fixture()

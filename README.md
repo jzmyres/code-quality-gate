@@ -1243,7 +1243,7 @@ installation without a network.
 CRAP are policy checks, so the Makefile does not duplicate them.
 
 The tests call the gate's command, `quality_gate.cli.main`, in-process on disposable fixture git
-repositories. `tests/support.py`'s `run_qg` sets `os.environ`, the working directory and
+repositories. `tests/support.py`'s `run_qg` sets the environment the gate's children inherit, the working directory and
 stdout/stderr for the call, uses a fixture gate copy's lock through a patched `default_lock_path`, restores
 the temporary-directory cache and the run-limit signal handler, and turns an unexpected exception
 into exit 1 with its traceback. Tests start `qg.py` as a process through `run_qg_process` only

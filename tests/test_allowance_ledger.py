@@ -23,11 +23,6 @@ from support import (
 __all__ = ()
 
 EVERY_ADAPTER_ALLOWANCE = BASE_CONFIG + """
-[checks.env_surface]
-adapter = "env_surface"
-allow = [{name = "HOME", owner = "POSIX"}]
-allow_computed_python = true
-
 [checks.fails_first]
 adapter = "fails_first"
 preserving_subjects = ["refactor ("]
@@ -99,45 +94,6 @@ class AllowanceLedgerTests(FixtureCase):
             row for row in report_rows(document, "ledger")
             if row.get("kind") == "dynamic-evaluation"
         ]
-
-
-    def test_env_allow_and_computed_entries_are_excluded_ledger_rows(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.environment]
-adapter = "env_surface"
-allow = [
-    {name = "HOME", owner = "POSIX"},
-    {prefix = "XDG_", owner = "XDG Base Directory"},
-]
-allow_computed_python = true
-""")
-        result, document = self.run_json("--only", "environment")
-        rows = self.ledger_rows(result, document)
-        entries = {
-            (row["kind"], row["subject"]): row for row in rows
-            if row.get("check") == "environment" and "kind" in row
-        }
-        self.assertEqual(
-            set(entries),
-            {
-                ("env-allow", "name=HOME"),
-                ("env-allow", "prefix=XDG_"),
-                ("env-computed", "allow_computed_python=true"),
-            },
-        )
-        home = entries["env-allow", "name=HOME"]
-        self.assertEqual(report_text(home, "key"), "checks.environment.allow")
-        self.assertEqual(report_array(home, "paths"), [])
-        computed = entries["env-computed", "allow_computed_python=true"]
-        self.assertEqual(
-            report_text(computed, "key"), "checks.environment.allow_computed_python",
-        )
-        self.assert_excluded_rows(list(entries.values()))
-        self.assertIn(
-            "check: environment: ledger env_surface/name=HOME: excluded "
-            "(policy allowance checks.environment.allow: name=HOME)",
-            result.stderr.splitlines(),
-        )
 
     def test_public_entry_point_is_an_excluded_ledger_row(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -499,62 +455,6 @@ ruff_config = "pyproject.toml"
         declared = {f"{name}.{key}" for name, adapter in ADAPTERS.items() for key in adapter.keys}
         self.assertEqual(declared - EXEMPTS_NOTHING, listed - {"rule"})
         self.assertIn("rule", listed)
-
-    def test_inventory_lists_stable_allowance_ids(self) -> None:
-        policy_text = BASE_CONFIG + """
-[checks.environment]
-adapter = "env_surface"
-allow = [{name = "HOME", owner = "POSIX"}]
-"""
-        self.write_config(policy_text)
-        first = self.run_qg("inventory")
-        second = self.run_qg("inventory", cwd=self.base)
-        self.assertEqual(first.returncode, 0, output(first))
-        self.assertEqual(second.returncode, 0, output(second))
-        self.assertEqual(first.stdout, second.stdout)
-        lines = [line for line in first.stdout.splitlines() if line.startswith("allowance ")]
-        self.assertEqual(
-            {line.split()[2] for line in lines},
-            {"env-allow", "classification"},
-        )
-        env_lines = [line for line in lines if line.split()[2] == "env-allow"]
-        self.assertEqual(len(env_lines), 1)
-        fields = env_lines[0].split()
-        self.assertRegex(fields[1], r"^[0-9a-f]{64}$")
-        self.assertEqual(
-            fields[2:], ["env-allow", "checks.environment.allow", "name=HOME"],
-        )
-        self.write_config(policy_text.replace(
-            'allow = [{name = "HOME", owner = "POSIX"}]',
-            'allow = [{prefix = "XDG_", owner = "XDG Base Directory"}, '
-            '{name = "HOME", owner = "POSIX"}]',
-        ))
-        expanded = self.run_qg("inventory")
-        self.assertEqual(expanded.returncode, 0, output(expanded))
-        expanded_lines = [
-            line for line in expanded.stdout.splitlines() if line.startswith("allowance ")
-        ]
-        self.assertEqual(len(expanded_lines), 5)
-        previous_ids = {line.split()[1] for line in lines}
-        current_ids = {line.split()[1] for line in expanded_lines}
-        self.assertEqual(len(current_ids - previous_ids), 1)
-        previous = next(iter(previous_ids))
-        self.assertIn(previous, current_ids)
-        reversed_policy = policy_text.replace(
-            'allow = [{name = "HOME", owner = "POSIX"}]',
-            'allow = [{name = "HOME", owner = "POSIX"}, '
-            '{prefix = "XDG_", owner = "XDG Base Directory"}]',
-        )
-        self.write_config(reversed_policy)
-        reordered = self.run_qg("inventory")
-        self.assertEqual(reordered.returncode, 0, output(reordered))
-        self.assertEqual(
-            [
-                line.split()[1] for line in reordered.stdout.splitlines()
-                if line.startswith("allowance ")
-            ],
-            [line.split()[1] for line in expanded_lines],
-        )
 
     def test_inventory_lists_ruff_per_file_allowances(self) -> None:
         self.write_config(BASE_CONFIG + """

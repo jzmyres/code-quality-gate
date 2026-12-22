@@ -514,22 +514,6 @@ classes = ["python", "entry", "test", "elisp", "elisp-suite"]
 
 [checks.env_surface]
 adapter = "env_surface"
-allow_computed_python = true
-allow = [
-    {name = "HOME", owner = "POSIX"},
-    {name = "LANG", owner = "POSIX"},
-    {name = "LC_ALL", owner = "POSIX"},
-    {name = "GIT_NO_REPLACE_OBJECTS", owner = "Git"},
-    {name = "PATH", owner = "POSIX"},
-    {name = "TMPDIR", owner = "POSIX"},
-    {prefix = "XDG_", owner = "XDG Base Directory"},
-    {name = "COVERAGE_CORE", owner = "coverage.py"},
-    {name = "MYPYPATH", owner = "mypy"},
-    {name = "PYTHONDONTWRITEBYTECODE", owner = "Python"},
-    {name = "BASH_ENV", owner = "Bash"},
-    {name = "BASH_XTRACEFD", owner = "Bash"},
-    {name = "PS4", owner = "Bash"},
-]
 
 [checks.tests]
 adapter = "tests"

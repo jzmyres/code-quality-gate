@@ -16,7 +16,16 @@ from pathlib import Path
 from typing import IO
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, SECRETS_CHECK, FixtureCase, output, report_rows, report_text
+from support import (
+    BASE_CONFIG,
+    GATE,
+    SECRETS_CHECK,
+    FixtureCase,
+    output,
+    report_rows,
+    report_text,
+    search_path,
+)
 from support_lint import LINT_CONFIG
 
 from quality_gate import checks, policy, runner
@@ -286,7 +295,7 @@ class IdentityTests(FixtureCase):
         )
         script.chmod(0o755)
         env = {
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "PATH": search_path(bin_dir),
             "QG_REAL_GIT": str(shutil.which("git")),
             "QG_TEST_INPUT": str(ruff_config),
         }

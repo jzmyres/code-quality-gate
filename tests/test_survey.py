@@ -3,11 +3,10 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from collections.abc import Mapping
 from unittest import mock
 
-from support import FixtureCase, output, report_array
+from support import FixtureCase, caller_environment, output, report_array
 from support_json import report_object, report_rows
 
 from quality_gate import adapters, files, gate_result, policy, survey, tools
@@ -63,7 +62,7 @@ class SurveyTests(FixtureCase):
         """Write the survey snapshot through the command surface."""
         self.commit_all()
         path = self.base / "survey.json"
-        with contextlib.chdir(self.repo), mock.patch.dict(os.environ, self.env(), clear=True):
+        with contextlib.chdir(self.repo), caller_environment(self.env()):
             code = survey.command_survey(self.repo, str(path))
         self.assertEqual(code, 0)
         snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
@@ -73,7 +72,7 @@ class SurveyTests(FixtureCase):
     def test_command_survey_refuses_a_directory_outside_git(self) -> None:
         """Report a survey failure without writing the requested map."""
         path = self.base / "survey.json"
-        with contextlib.chdir(self.base), mock.patch.dict(os.environ, self.env(), clear=True):
+        with contextlib.chdir(self.base), caller_environment(self.env()):
             with self.assertRaises(policy.GateError) as caught:
                 survey.command_survey(self.base, str(path))
         self.assertIn("survey file enumeration", str(caught.exception))

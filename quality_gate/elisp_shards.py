@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
 import time
@@ -17,7 +16,7 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
-from .runner import ProcessSupervisor
+from .runner import ProcessSupervisor, explicit_environment
 
 
 STAGE_FILENAME = "stage.el"
@@ -75,7 +74,8 @@ def _launch(
         return processes.start(
             shards.commands[index],
             options=ProcessSupervisor.Options(
-                stdin=subprocess.DEVNULL, env={**os.environ, "TMPDIR": str(temporary)},
+                stdin=subprocess.DEVNULL,
+                env=explicit_environment() | {"TMPDIR": str(temporary)},
             ),
         )
     except OSError as error:

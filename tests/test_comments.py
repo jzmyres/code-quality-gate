@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -10,7 +9,15 @@ from importlib import import_module
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_text,
+    BASE_CONFIG,
+    GATE,
+    FixtureCase,
+    caller_environment,
+    only_finding,
+    output,
+    report_object,
+    report_rows,
+    report_text,
 )
 
 from quality_gate import adapters, comments, languages, runner, shell_lang, shell_syntax
@@ -105,7 +112,7 @@ classes = ["python"]
 
     def test_comments_none_unavailable_emacs_names_selected_file(self) -> None:
         self.add_file("sample.el", "(message \"ok\")\n")
-        with mock.patch.dict(os.environ, PATH=str(self.base)):
+        with caller_environment(self.env({"PATH": str(self.base)})):
             rows, errors = comments._measure(
                 comments.CommentSource(self.repo, runner.CheckDeadline.remaining, 30),
                 ["sample.el"], {"sample.el": "lisp"},

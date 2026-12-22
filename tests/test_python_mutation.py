@@ -23,6 +23,7 @@ from support import (
     FixtureCase,
     RunOptions,
     _FixtureSources,
+    caller_environment,
     fixture_check,
     fixture_context,
     output,
@@ -30,6 +31,7 @@ from support import (
     report_rows,
     report_text,
     report_value,
+    search_path,
     syntax_node,
 )
 from support_mutation import MutationCase, mutation_attempt, mutation_config
@@ -1285,7 +1287,7 @@ class IsolationTests(MutationCase):
         })
         result, _document, check = self.run_mutation(env={
             "PATH": (
-                f"{self.repo / 'source-bin'}{os.pathsep}{os.environ['PATH']}"
+                search_path(self.repo / "source-bin")
             ),
         })
         self.assertEqual(result.returncode, 0, output(result))
@@ -1934,14 +1936,14 @@ class ContractTests(unittest.TestCase):
             copy_root = Path(directory) / "checkout"
             copy_root.mkdir()
             (source_root / "bin").mkdir()
-            with mock.patch.dict(os.environ, {
+            with caller_environment({
                 "PATH": f"{source_root / 'bin'}{os.pathsep}/bin",
                 "LANG": "C",
                 "LC_ALL": "C.UTF-8",
                 "PWD": "/src",
                 "MY_DIR": "/src/pkg",
                 "OTHER": "/tmp",
-            }, clear=True):
+            }):
                 environment = runner.copy_environment(
                     source_root, copy_root
                 )

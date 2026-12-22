@@ -35,6 +35,12 @@ class CoverageMode(StrEnum):
     BRANCH = "branch"
 
 
+_COVERAGE_CORES = {
+    CoverageMode.LINE: "sysmon",
+    CoverageMode.BRANCH: "ctrace",
+}
+
+
 def coverage_tool_name(version: tuple[int, ...] = sys.version_info[:2]) -> str:
     """The pinned coverage tool built for the interpreter VERSION, or UnsupportedError."""
     name = f"coverage_cp{version[0]}{version[1]}"
@@ -64,6 +70,7 @@ def coverage_config_text(root: Path, mode: CoverageMode) -> str:
             )
     return (
         "[run]\n"
+        f"core = {_COVERAGE_CORES[mode]}\n"
         f"branch = {mode is CoverageMode.BRANCH}\n"
         "sigterm = true\n"
         f"source =\n    {source}\n"
@@ -94,6 +101,7 @@ def coverage_config_data(settings: str, data_file: Path) -> str:
     parser = _settings_parser(settings)
     install = import_coverage()
     config = install.config.CoverageConfig()
+    config.set_option("run:core", _COVERAGE_CORES[coverage_mode(settings)])
     config.set_option("run:branch", parser.getboolean("run", "branch"))
     config.set_option("run:sigterm", parser.getboolean("run", "sigterm"))
     config.set_option(

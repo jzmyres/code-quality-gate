@@ -209,12 +209,6 @@ def _environment_change(before: _Endpoint, after: _Endpoint, driver_for: DriverL
     old = Counter(before.source_items(ENVIRONMENT_READS, driver_for))
     new = Counter(after.source_items(ENVIRONMENT_READS, driver_for))
     added, removed = new - old, old - new
-    computed = min((
-        row[1] for row in added.keys() | removed.keys()
-        if isinstance(row, tuple) and row[0] == "computed" and isinstance(row[1], str)
-    ), default=None)
-    if computed is not None:
-        raise MeasurementUnavailableError(f"{computed}: a changed computed environment access may be a read")
     return added.total(), removed.total()
 
 

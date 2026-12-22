@@ -25,6 +25,7 @@ from support import (
     PYTHON_TEST_HEADER,
     DrivenClock,
     FixtureCase,
+    caller_environment,
     fixture_check,
     fixture_config,
     output,
@@ -32,6 +33,7 @@ from support import (
     report_rows,
     report_text,
     sarif_report,
+    search_path,
     stub_check_result,
     wait_until,
     with_clones,
@@ -271,7 +273,7 @@ if failed:
               file=sys.stderr)
 """)
         spec = LintSpec(load_path=(), budget_seconds=10)
-        with mock.patch.dict(os.environ, PATH=f"{binary.parent}{os.pathsep}{os.environ['PATH']}"):
+        with caller_environment(self.env({"PATH": search_path(binary.parent)})):
             diagnostics = elisp_lint.measure(self.repo, ["sample.el"], spec)
         self.assertEqual(len(diagnostics), 16_000)
 

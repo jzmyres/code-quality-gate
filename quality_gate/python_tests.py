@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import doctest
 import json
-import os
 import re
 import shutil
 import sys
@@ -45,6 +44,7 @@ from .policy import (
 )
 from .run_state import RunState
 from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, Workers, CheckDeadline
+from .runner import bind_environment, environment_option, explicit_environment
 from .runner import run as run
 from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
@@ -173,7 +173,10 @@ def _test_command(
         return _instrumented_command(root, argv, data_dir, selection=selection)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
-    return (*argv, "--result-report", str(report), "--workers", str(Workers.default()), *selection), report
+    return (
+        *argv, "--result-report", str(report), "--workers", str(Workers.default()),
+        *environment_option(), *selection,
+    ), report
 
 
 def _instrumented_command(
@@ -187,6 +190,7 @@ def _instrumented_command(
         report = data_dir / "unittest-results.json"
         script = str(Path(test_shards.__file__).resolve())
         mode = "--_qg-unittest-run"
+        arguments = (*environment_option(), *arguments)
     elif kind == suite_probe.PYTEST:
         report = data_dir / "pytest-results.json"
         script = str(Path(suite_probe.__file__).resolve())
@@ -505,16 +509,6 @@ def _tests_summary(
     return ran, skipped, output_patterns.capture_reason(child, error), None
 
 
-def _test_environment() -> dict[str, str]:
-    """Inherit the caller's environment with gate-owned coverage settings."""
-    environment = os.environ.copy()
-    for name in list(environment):
-        if name.startswith("COVERAGE_") and name != "COVERAGE_CORE":
-            del environment[name]
-    environment["PYTHONDONTWRITEBYTECODE"] = "1"
-    return environment
-
-
 def _tests_setup(
     root: Path,
     evidence_dir: Path,
@@ -716,12 +710,12 @@ def _run_suite(
     if isinstance(setup, CheckResult):
         return setup
     data_dir, python_prefix = setup
-    command = _expand_run(argv, python_prefix, shards=shards)
-    environment = _test_environment()
+    environment = explicit_environment()
     if trace_shell:
         environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
     temporary = temporary_test_directory()
     environment["TMPDIR"] = str(temporary)
+    command = bind_environment(_expand_run(argv, python_prefix, shards=shards), environment)
     CheckDeadline.mark("test command")
     try:
         with sampler:
@@ -883,13 +877,13 @@ def probe_suite(
         probe_kind = _PROBE_KINDS[kind, historical]
         probe = [str(Path(__file__).resolve().with_name("suite_probe.py")), probe_kind]
     else:
-        probe = [str(Path(test_shards.__file__).resolve()), "--_qg-unittest-probe", kind]
-    environment = _test_environment()
+        script = str(Path(test_shards.__file__).resolve())
+        probe = [script, "--_qg-unittest-probe", *environment_option(), kind]
     temporary = temporary_test_directory()
-    environment["TMPDIR"] = str(temporary)
+    environment = explicit_environment() | {"TMPDIR": str(temporary)}
     try:
         child = run(
-            [*python, *probe, str(request), str(report), *arguments],
+            bind_environment([*python, *probe, str(request), str(report), *arguments], environment),
             cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
     finally:

@@ -35,6 +35,8 @@ reader)` and records the row in `measurement.missing_readers` with empty `paths`
 Each Python unittest case compares `sys.argv`, `sys.path` and `os.environ` before and after it
 runs. `sys.argv` and `sys.path` are compared as lists and `os.environ` as a mapping. A case that
 leaves any of them changed fails with a `tests/leak` finding naming the changed variable and entries.
+The runner never reads the environment: it starts from the one the gate gave the suite and follows
+the `os.putenv` and `os.unsetenv` audit events of Python's own changes.
 The comparison lives in the shared unittest result used by the shards and the timed runner.
 A suite without this measurement, such as an ERT, pytest or opaque Python command suite, reports
 `no test leaks reader` and records that reader gap, never passing the leak rule silently. A case that
@@ -64,9 +66,11 @@ are recorded independently of memory. Opaque Python commands still get run-level
 The `run` value above uses the shared unittest runner from a gate submodule at
 `code-quality-gate/`. Pass `-s DIR` (`--start-directory DIR`) to select the discovery directory
 and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
-For a standalone full run, pass `-j N` (`--workers N`) with a positive worker limit. Use `-j 1` to run
-in-process. Use `--only ID` to run every occurrence of one exact discovered ID in-process. The
-worker limit is optional for a selected run. Use `--files PATH...` with at least one path to load,
+For a standalone full run, pass `-j N` (`--workers N`) with a positive worker limit. Use `--only ID`
+to run every occurrence of one exact discovered ID. The worker limit is optional for a selected run.
+`--environment JSON` gives the runner the exact environment its own process started with, as an object
+of strings. With it, `-j 1` and `--only` run in-process. Without it, every case runs in a worker that
+starts with an explicit environment: `PATH`, `TMPDIR`, `LC_CTYPE` and `PYTHONDONTWRITEBYTECODE`. Use `--files PATH...` with at least one path to load,
 instead of discovering, each given repository-relative file that discovery would load: one under
 the start directory whose base name matches the pattern. The standard unittest loader loads it by
 module name, relative to the discovery top-level directory, so it contributes exactly the tests
@@ -74,7 +78,7 @@ unittest loads from that module, including an imported test class and its own `l
 additions. Any other given file contributes no test. The adapter supplies `--only` and `--files`
 itself, after the command's own arguments, so a `run` value that passes either, or the pytest
 plugin's `--qg-files`, is refused.
-The gate adapter supplies `--workers` and `--result-report` for the command above.
+The gate adapter supplies `--workers`, `--result-report` and `--environment` for the command above.
 By default, the gate counts the logical CPUs in the process's affinity mask. With
 `check --cpu-unit physical`, it counts the distinct physical cores represented in that mask.
 The effective cgroup v2 CPU quota caps either count, with a minimum of one worker. The gate walks
@@ -129,9 +133,10 @@ whitespace, naming the root and offending character. These characters let covera
 or the analysis parser split, substitute or strip the root. A persistent test checks the rule against
 the pinned coverage parser and the analysis parser; building the settings text needs no coverage import.
 Repository `.coveragerc`, `setup.cfg`, `tox.ini` and
-`pyproject.toml` configuration is ignored, and every `COVERAGE_*` environment variable other than
-`COVERAGE_CORE` is removed before the test command and by `covrun.py`. The prefix runs `coverage run --data-file=DATA_DIR/.coverage.ID
---source=ROOT --rcfile=GATE_CONFIG` with `COVERAGE_CORE` set from that configuration's mode on the rest of the arguments, so
+`pyproject.toml` configuration is ignored. The test command starts with an explicit environment of
+`PATH`, `TMPDIR`, `LC_CTYPE` and `PYTHONDONTWRITEBYTECODE`, plus `BASH_ENV` when the suite traces Bash,
+so no `COVERAGE_*` variable of the caller reaches it. The prefix runs `coverage run --data-file=DATA_DIR/.coverage.ID
+--source=ROOT --rcfile=GATE_CONFIG` on the rest of the arguments, so
 `run` can name a script or `-m MODULE`; each invocation gets its own data file. In `coverage run`, `-m` is a flag
 and option parsing stops at the first positional argument, the program. `covrun.py` refuses a command
 unless it is an optional `-m` followed by a program name that does not start with `-`, naming the
@@ -147,8 +152,8 @@ pinned coverage version.
 
 `coverage = "line" | "branch"` chooses the mode; it defaults to `"line"`, and any other value is a
 configuration error naming the key, the value and the two allowed values. The mode chooses the
-tracer and nothing is read back from coverage: line mode sets `COVERAGE_CORE=sysmon`, branch mode
-sets `COVERAGE_CORE=ctrace`. Python 3.12's `sys.monitoring` cannot measure branches, so branch
+tracer and nothing is read back from coverage: line mode configures
+`core = sysmon`, branch mode `core = ctrace`. Python 3.12's `sys.monitoring` cannot measure branches, so branch
 mode needs coverage's C tracer, which coverage refuses to start without; the pure-Python tracer is
 never used. The tool lock therefore pins coverage's Linux x86_64 platform wheels, which contain the
 C tracer, once per supported interpreter: `coverage_cp312` and `coverage_cp313`. The gate uses the

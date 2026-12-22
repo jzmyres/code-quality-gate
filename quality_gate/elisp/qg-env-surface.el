@@ -7,12 +7,13 @@
 (require 'json)
 (require 'qg-elisp-list)
 
-(defun qg-env-surface--row (name path position access)
-  "Build a row for NAME in PATH at POSITION with ACCESS."
+(defun qg-env-surface--row (name path position access read)
+  "Build a row for NAME in PATH at POSITION with ACCESS and READ."
   `((name . ,name)
     (path . ,path)
     (line . ,(line-number-at-pos position))
-    (access . ,(if name access "computed"))))
+    (access . ,(if (and (not name) (string= access "read")) "computed" access))
+    (read . ,(if read t :json-false))))
 
 (defun qg-env-surface--assignments (form)
   "Return environment assignment names in the literal strings in FORM."
@@ -29,9 +30,9 @@
   (if (proper-list-p bindings)
       (mapcar (lambda (binding)
                 (let ((name (car-safe binding)))
-                  (qg-env-surface--row (and (stringp name) name) path position "write")))
+                  (qg-env-surface--row (and (stringp name) name) path position "write" nil)))
               bindings)
-    (list (qg-env-surface--row nil path position "write"))))
+    (list (qg-env-surface--row nil path position "write" nil))))
 
 (defun qg-env-surface--reference-p (form)
   "Return whether FORM directly refers to the environment as an operand."
@@ -42,11 +43,12 @@
 (defun qg-env-surface--named (head name path position)
   "Report the named operation HEAD on NAME at POSITION in PATH."
   (list (qg-env-surface--row (and (stringp name) name) path position
-                            (if (eq head 'getenv) "read" "write"))))
+                            (if (eq head 'getenv) "read" "write")
+                            (eq head 'getenv))))
 
 (defun qg-env-surface--reference (form path position)
   "Report the environment variables that FORM may read at POSITION in PATH."
-  (mapcar (lambda (key) (qg-env-surface--row key path position "read"))
+  (mapcar (lambda (key) (qg-env-surface--row key path position "read" t))
           (or (qg-env-surface--assignments form) '(nil))))
 
 (defun qg-env-surface--setq-values (args)
@@ -99,7 +101,7 @@
   (let (rows)
     (dolist (value values)
       (dolist (key (or (qg-env-surface--value-names value) '(nil)))
-        (push (qg-env-surface--row key path position "write") rows)))
+        (push (qg-env-surface--row key path position "write" nil) rows)))
     (nreverse rows)))
 
 (defun qg-env-surface--direct (form path position)
@@ -114,7 +116,7 @@
      ((qg-env-surface--reference-p form)
       (qg-env-surface--reference form path position))
      ((memq form '(process-environment initial-environment))
-      (list (qg-env-surface--row nil path position "read"))))))
+      (list (qg-env-surface--row nil path position "read" t))))))
 
 (defun qg-env-surface--child-context (context head index)
   "Return the role of child INDEX of HEAD in CONTEXT."

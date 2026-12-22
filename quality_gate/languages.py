@@ -160,7 +160,8 @@ class EnvironmentFinding:
     line: int
     access: str
     signature: str | None = field(default=None, compare=False, repr=False)
-    keyed_read: bool = field(default=False, compare=False, repr=False)
+    read: bool = field(default=True, compare=False, repr=False)
+    child: bool = field(default=False, compare=False, repr=False)
 
     def report(self) -> dict[str, str | int | None]:
         """Export the access kind, variable spelling and source coordinates."""
