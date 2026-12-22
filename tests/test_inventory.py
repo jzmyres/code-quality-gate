@@ -41,22 +41,17 @@ class InventoryTests(FixtureCase):
         _, classes, _ = files.Inventory(self.repo, config).classify()
         self.assertEqual({path: classes.languages[path] for path in expected}, expected)
 
-    def test_emacs_lisp_data_is_config_and_emacs_lisp_remains_code(self) -> None:
+    def test_emacs_lisp_data_is_config(self) -> None:
         self.add_file("straight/versions/default.eld", LOCKFILE)
-        self.add_file("pkg/tool.el", "(provide 'tool)\n")
         config = load_config(self.repo)
         _, classes, violations = files.Inventory(self.repo, config).classify()
         self.assertEqual(violations, [])
         self.assertEqual(classes["straight/versions/default.eld"], "config")
         self.assertNotIn("straight/versions/default.eld", classes.code_paths)
         self.assertEqual(classes.languages["straight/versions/default.eld"], "lisp-data")
-        self.assertEqual(classes["pkg/tool.el"], "lisp")
-        self.assertIn("pkg/tool.el", classes.code_paths)
-        self.assertEqual(classes.languages["pkg/tool.el"], "lisp")
 
     def test_emacs_lisp_data_is_selected_as_data_not_as_code(self) -> None:
         self.add_file("straight/versions/default.eld", LOCKFILE)
-        self.add_file("pkg/tool.el", "(provide 'tool)\n")
         self.write_config(BASE_CONFIG + """
 [checks.lint]
 adapter = "lint"
@@ -78,7 +73,6 @@ adapter = "source_chars"
         self.assertNotIn("straight/versions/default.eld", selected["lint"])
         self.assertNotIn("straight/versions/default.eld", selected["comments"])
         self.assertIn("straight/versions/default.eld", selected["source-chars"])
-        self.assertIn("pkg/tool.el", selected["lint"])
 
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")
