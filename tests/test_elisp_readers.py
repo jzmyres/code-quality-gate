@@ -106,11 +106,8 @@ from pathlib import Path
 
 time.monotonic = lambda: 0.0
 sys.path.insert(0, sys.argv[1])
-from quality_gate import (
-    adapters, compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface,
-)
+from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface
 from quality_gate.comments import CommentSource
-from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
 from quality_gate.files import SourceLanguage
@@ -120,6 +117,7 @@ from quality_gate.runner import RunLimits, run
 
 root = Path(sys.argv[2])
 marker = Path(sys.argv[3])
+fixed_positions = json.loads(sys.argv[4])
 path = "source.el"
 files = [path, "fixture.el"]
 result = {}
@@ -220,9 +218,7 @@ capture("surfaces", lambda: [
 ])
 capture("variant", lambda: {
     "owners": [[row.path, row.name, row.kind, row.start_line, row.end_line, sorted(row.literals)]
-               for row in elisp_lang.measure_variant_shapes(
-                   root, [path],
-                   adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {}).owners],
+               for row in elisp_lang.measure_variant_shapes(root, [path], fixed_positions).owners],
 })
 
 
@@ -240,14 +236,10 @@ def shape_reader():
 capture("shape", shape_reader)
 
 
-def api_reader():
-    api = ApiSources(root=root, paths=[path], selected=frozenset([path]), consumed=frozenset(),
-                     tests=frozenset(), import_roots=(), error_root="")
-    reader = adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].api_shape
-    return [[row.path, row.line, row.name, row.rule] for row in reader(api)]
-
-
-capture("api", api_reader)
+capture("api", lambda: [
+    [row.path, row.line, row.name, row.rule]
+    for row in elisp_lang.measure_api(root, [path]).findings(frozenset([path]), frozenset())
+])
 
 
 def mutation_reader():
@@ -399,8 +391,12 @@ class BindingReaderTests(FixtureCase):
         self.add_file("fixture.el", "(provide 'fixture)\n")
         probe = self.base / "reader_probe.py"
         probe.write_text(_NO_DETECTOR_PROBE, encoding="utf-8")
+        fixed_positions = adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions
         completed = subprocess.run(
-            [*self.python_prefix(), str(probe), str(gate), str(self.repo), str(marker)],
+            [
+                *self.python_prefix(), str(probe), str(gate), str(self.repo), str(marker),
+                json.dumps(fixed_positions, default=sorted),
+            ],
             cwd=self.repo, env=self.env(), capture_output=True, text=True,
         )
         self.assertEqual(completed.returncode, 0, completed.stderr)
