@@ -34,15 +34,17 @@ If the changed-test ceiling is unset, changed tests use the general ceiling.
 Without a diff base, the general ceiling applies and the report gives the reason the changed-test
 ceiling was not measured.
 
-Unchanged tests are judged on their CPU cost in the suite run. Changed tests within their
-applicable limit pass on that evidence. Test-cost re-runs changed tests outside the limit one at a
-time in sorted `SUITE:TEST_ID` order. Both unittest entry points and pytest re-run the selected ID
-in a fresh process with the suite command, environment and coverage instrumentation. The pytest
-recorder selects the node by ID while keeping the suite's configured xdist options. ERT uses the
-same suite command, environment and Edebug instrumentation as its full run, with the adapter staging
-the selected test name. Each re-run uses a temporary evidence directory, which is removed after
-reading the result. The suite's original evidence is preserved. The re-run's CPU seconds divided by
-the original check median determine whether the violation is confirmed.
+Every test starts from its CPU cost in the suite run. A test whose in-run reading does not exceed
+the ceiling that applies to it passes on that evidence. Whether a test changed selects its ceiling
+and nothing else: a test over its applicable ceiling, changed or not, is re-run alone one at a time
+in sorted `SUITE:TEST_ID` order, and the alone reading is the one judged. Both unittest entry
+points and pytest re-run the selected ID in a fresh process with the suite command, environment
+and coverage instrumentation. The pytest recorder selects the node by ID while keeping the suite's
+configured xdist options. ERT uses the same suite command, environment and Edebug instrumentation
+as its full run, with the adapter staging the selected test name. Each re-run uses a temporary
+evidence directory, which is removed after reading the result. The suite's original evidence is
+preserved. The re-run's CPU seconds divided by the original check median determine whether the
+violation is confirmed.
 
 A re-run that fails or yields unusable evidence leaves test-cost `not measured`, with the suite,
 test ID and outcome in the reason. A candidate from an adapter without single-test execution
@@ -155,11 +157,14 @@ it could not be measured. It is null when neither a diff base nor a changed-test
 the suite check ID, runner `language` (or null for a command check), native ID, subject,
 `cost_medians`, `cpu_seconds`, `wall_seconds`, and a `reading` of
 `in-run` or `alone`. Findings carry the selected reading in their `measurement`.
-Changed-test rows also carry `in_run_cost_medians`, `in_run_cpu_seconds`, and `confirmed`.
-`alone_cost_medians` appears when a re-run produces usable evidence. `confirmed` is true
-when the alone cost violates the applicable limit. An unmeasured re-run has an `alone` object
+Changed-test rows carry `in_run_cost_medians`, `in_run_cpu_seconds`, and `confirmed`. Every test
+whose in-run reading exceeds its applicable ceiling, changed or not, carries both readings: its
+in-run reading in `in_run_cost_medians` and `in_run_cpu_seconds`, and when the alone run produces
+usable evidence `alone_cost_medians` with `reading` `alone`. `confirmed` is true when the alone
+cost violates the applicable limit and false otherwise. An unmeasured re-run has an `alone` object
 with `status = "not measured"` and a reason.
 
-`measurement.confirmation` gives four counts. `candidates` counts changed tests over their
-in-run limit. `rerun` counts tests re-run alone. `confirmed` counts re-runs that confirmed a
-violation. `not_measured` counts candidates for which the alone cost could not be judged.
+`measurement.confirmation` gives four counts. `candidates` counts tests, changed or not, over
+their applicable in-run limit. `rerun` counts tests re-run alone. `confirmed` counts re-runs that
+confirmed a violation. `not_measured` counts candidates for which the alone cost could not be
+judged.

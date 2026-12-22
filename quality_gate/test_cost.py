@@ -141,11 +141,11 @@ def _suite_costs(context: AdapterContext, name: str) -> _SuiteCosts:
     return suite
 
 
-def _finding(row: _Cost, changed_ceiling: float | None) -> Finding:
-    changed = "in_run_cost_medians" in row
+def _finding(row: _Cost, limits: _CostLimits) -> Finding:
+    changed = row["subject"] in limits.changed_subjects
     return Finding(
         row["subject"], row["cost_medians"], f"suite {row['suite']}", dict(mapping(row, "test cost")),
-        threshold=changed_ceiling if changed else None,
+        threshold=limits.changed_ceiling if changed else None,
         rule=f"{ADAPTER.name}/test-cost",
     )
 
@@ -255,9 +255,10 @@ def _alone(context: AdapterContext, row: _Cost) -> tuple[_Timing | None, str | N
 class _CostLimits:
     median_cpu: float | None
     changed_ceiling: float | None
+    changed_subjects: frozenset[str]
 
     def violations(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
-        findings = [_finding(row, self.changed_ceiling) for row in rows]
+        findings = [_finding(row, self) for row in rows]
         check = context.check
         assert check.threshold is not None
         preview = evaluate(
@@ -276,6 +277,9 @@ def _rerun_candidates(
     confirmation = _ConfirmedCosts()
     confirmation.counts["candidates"] = len(candidates)
     for row in candidates:
+        row["in_run_cost_medians"] = row["cost_medians"]
+        row["in_run_cpu_seconds"] = row["cpu_seconds"]
+        row["confirmed"] = False
         if time.monotonic() >= deadline:
             reason = f"alone run of {row['subject']}: {context.check.id} budget exhausted"
             confirmation.unavailable(row, reason)
@@ -299,11 +303,14 @@ def _rerun_candidates(
 
 
 def _confirm(
-    context: AdapterContext, changed: list[_Cost], limits: _CostLimits, deadline: float,
+    context: AdapterContext, costs: list[_Cost], limits: _CostLimits, deadline: float,
 ) -> _ConfirmedCosts:
     assert limits.median_cpu is not None
-    candidate_ids = limits.violations(context, changed)
-    candidates = [row for row in changed if row["subject"] in candidate_ids]
+    candidate_ids = limits.violations(context, costs)
+    candidates = sorted(
+        (row for row in costs if row["subject"] in candidate_ids),
+        key=lambda row: row["subject"],
+    )
     confirmation = _rerun_candidates(context, candidates, limits.median_cpu, deadline)
     rerun = [row for row in candidates if "alone_cost_medians" in row]
     failures = limits.violations(context, rerun)
@@ -331,10 +338,11 @@ class _CostEvidence:
     median_cpu: float | None
     changed_ceiling: float | None
 
-    def costs(self) -> list[_Cost]:
+    def costs(self) -> tuple[list[_Cost], frozenset[str]]:
         if not self.median_cpu:
-            return []
-        rows = []
+            return [], frozenset()
+        rows: list[_Cost] = []
+        changed_subjects: set[str] = set()
         for suite in self.suites:
             changed, new = set(), set()
             if suite.language is not None:
@@ -343,12 +351,13 @@ class _CostEvidence:
                 new = self.scope.new_ids.get(key, set())
             for row in suite.costs(self.median_cpu):
                 if row["id"] in changed:
+                    changed_subjects.add(row["subject"])
                     row["in_run_cost_medians"] = row["cost_medians"]
                     row["in_run_cpu_seconds"] = row["cpu_seconds"]
                     row["confirmed"] = False
                     row["new"] = row["id"] in new
                 rows.append(row)
-        return rows
+        return rows, frozenset(changed_subjects)
 
     def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
         ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
@@ -379,13 +388,15 @@ def _report_unmeasured(
 def _confirmed_costs(
     context: AdapterContext, evidence: _CostEvidence, deadline: float,
 ) -> tuple[list[Finding], Measurement, list[str]]:
-    costs = evidence.costs()
-    changed = sorted((row for row in costs if "in_run_cost_medians" in row), key=lambda row: row["subject"])
-    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling)
-    confirmation = _confirm(context, changed, limits, deadline) if changed else _ConfirmedCosts()
+    costs, changed_subjects = evidence.costs()
+    changed = sorted(
+        (row for row in costs if row["subject"] in changed_subjects), key=lambda row: row["subject"],
+    )
+    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, changed_subjects)
+    confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
     confirmation.report(context.prefix)
     return (
-        [_finding(row, limits.changed_ceiling) for row in costs if "alone" not in row],
+        [_finding(row, limits) for row in costs if "alone" not in row],
         measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
         confirmation.reasons,
     )

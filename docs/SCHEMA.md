@@ -393,31 +393,34 @@ mutation fail when two files in their inputs provide the same dotted name.
 
 The `test_cost` adapter reports `metric_version = "test-cost/4"`. It uses the pooled
 `measurement.median_cpu_seconds` of the original suite runs as the denominator for all readings.
-The general `max_test_cost_medians` ceiling uses in-run CPU for unchanged tests. The optional
+The general `max_test_cost_medians` ceiling applies to unchanged tests. The optional
 `max_changed_test_cost_medians` applies to new, assertion-altered and setup-changed native test
 IDs as classified by fails-first. Changed tests use the general ceiling when the changed-test
-ceiling is unset. `measurement.changed_test_scope` gives the base or the reason the scope could
-not be measured. Without a judged diff base the general ceiling applies.
+ceiling is unset. Whether a test changed selects its ceiling and nothing else.
+`measurement.changed_test_scope` gives the base or the reason the scope could not be measured.
+Without a judged diff base the general ceiling applies.
 
-Only changed tests that exceed their applicable in-run limit are candidates. Re-runs execute one
-native ID at a time in subject order, in a fresh process with the suite's command, environment and
-coverage instrumentation. The temporary evidence is removed after each result is read.
-The alone CPU divided by the original check median determines the candidate's verdict.
-A failing alone run, missing adapter support, unusable evidence or an exhausted test-cost budget
-leaves the candidate and check `not measured`. Both unittest entry points and pytest support
-re-runs. A pytest re-run selects a single native node ID with the suite's configured xdist options.
+Every test whose in-run reading exceeds its applicable limit is a candidate, changed or not.
+Re-runs execute one native ID at a time in subject order, in a fresh process with the suite's
+command, environment and coverage instrumentation. The temporary evidence is removed after each
+result is read. The alone CPU divided by the original check median determines the candidate's
+verdict. A failing alone run, missing adapter support, unusable evidence or an exhausted test-cost
+budget leaves the candidate and check `not measured`. Both unittest entry points and pytest
+support re-runs. A pytest re-run selects a single native node ID with the suite's configured xdist
+options.
 
 `measurement.slowest_tests` ranks up to ten test rows and `measurement.changed_tests` lists
 measured changed tests in subject order. Test rows and finding measurements carry
 `cost_medians`, `cpu_seconds`, `wall_seconds`, and `reading` (`in-run` or `alone`).
-Changed-test rows include `in_run_cost_medians`, `in_run_cpu_seconds` and `confirmed`.
-`alone_cost_medians` appears when a re-run yields usable evidence. `confirmed` is true when
-the alone cost exceeds the applicable limit. When a candidate cannot be judged, its `alone`
-object carries a `status` of `not measured` and a reason.
+Changed-test rows include `in_run_cost_medians`, `in_run_cpu_seconds` and `confirmed`. Every
+candidate, changed or not, includes its in-run reading in `in_run_cost_medians` and
+`in_run_cpu_seconds`, and `alone_cost_medians` when a re-run yields usable evidence. `confirmed`
+is true when the alone cost exceeds the applicable limit. When a candidate cannot be judged, its
+`alone` object carries a `status` of `not measured` and a reason.
 
 | `measurement.confirmation` field | Count |
 |---|---|
-| `candidates` | Changed tests that exceed their in-run limit |
+| `candidates` | Tests, changed or not, that exceed their applicable in-run limit |
 | `rerun` | Candidates re-run alone |
 | `confirmed` | Candidates whose alone reading confirms a violation |
 | `not_measured` | Candidates whose alone reading could not be judged |

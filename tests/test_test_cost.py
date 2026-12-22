@@ -6,6 +6,7 @@ import json
 import subprocess
 import sys
 import textwrap
+import time
 import tomllib
 import unittest
 from dataclasses import replace
@@ -14,7 +15,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
-from support import FixtureCase, GATE, output, report_field, report_rows, report_value
+from support import (
+    FixtureCase, GATE, fixture_check, fixture_context, output, report_field, report_rows, report_value,
+)
 from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
 from support_python_tests import tests_config
@@ -240,7 +243,7 @@ class TestCostTests(FixtureCase):
                       + f"        {statement}\n")
         return "tests:test_sample.Sample.test_case_2"
 
-    def _add_order_dependent_test(self, *, fail_alone: bool = False) -> str:
+    def _add_order_dependent_test(self, *, fail_alone: bool = False, committed: bool = False) -> str:
         self._add_timed_cases(0.01, 0.01)
         self.commit_all()
         subject = self._add_expensive_test(
@@ -256,6 +259,8 @@ class TestCostTests(FixtureCase):
         ).replace(
             "def test_case_0(self):\n", "def test_case_0(self):\n        type(self).sibling_ran = True\n",
         ))
+        if committed:
+            self.commit_all()
         return subject
 
     def test_new_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
@@ -270,6 +275,44 @@ class TestCostTests(FixtureCase):
         self.assertEqual(row["alone_cost_medians"], 1.0)
         self.assertEqual(report_value(cost, "measurement", "confirmation"),
                          {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0})
+
+    def test_unchanged_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
+        """Judge an unchanged test over its in-run ceiling by its cost alone."""
+        self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        subject = self._add_order_dependent_test(committed=True)
+        cost = self._measure(0, "--diff-base", "HEAD")
+        row = next(
+            row for row in report_rows(cost, "measurement", "slowest_tests") if row["subject"] == subject
+        )
+        self.assertEqual(row["reading"], "alone")
+        self.assertFalse(report_field(row, bool, "confirmed"))
+        self.assertEqual(row["in_run_cost_medians"], 100.0)
+        self.assertEqual(row["in_run_cpu_seconds"], 1.0)
+        self.assertEqual(row["alone_cost_medians"], 1.0)
+        self.assertEqual(row["cpu_seconds"], 0.01)
+        self.assertEqual(
+            report_value(cost, "measurement", "confirmation"),
+            {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0},
+        )
+        self.assertEqual([row for row in report_rows(cost, "findings") if row["blocking"]], [])
+
+    def test_expensive_unchanged_test_is_confirmed_by_its_alone_reading(self) -> None:
+        """Report an unchanged test that stays over its ceiling alone."""
+        self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._add_timed_cases(0.01, 0.01, 1.0)
+        self.commit_all()
+        cost = self._measure(1, "--diff-base", "HEAD")
+        finding, = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual(finding["subject"], "tests:test_sample.Sample.test_case_2")
+        self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
+        self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
+        self.assertEqual(report_value(finding, "measurement", "in_run_cost_medians"), 100.0)
+        self.assertEqual(report_value(finding, "measurement", "alone_cost_medians"), 100.0)
+        self.assertEqual(finding["value"], 100.0)
+        self.assertEqual(
+            report_value(cost, "measurement", "confirmation"),
+            {"candidates": 1, "rerun": 1, "confirmed": 1, "not_measured": 0},
+        )
 
     def test_ert_candidate_below_the_ceiling_alone_is_not_confirmed(self) -> None:
         """Confirm ERT cost without state set by another test in the suite."""
@@ -329,6 +372,23 @@ class TestCostTests(FixtureCase):
         subject = self._add_order_dependent_test(fail_alone=True)
         cost = self._measure(1, "--diff-base", "HEAD")
         self.assertEqual(cost["outcome"], "unsupported")
+        self.assertIn(
+            f"alone run of {subject}: expected outcome passed with CPU seconds, got command exited 1",
+            str(cost["reason"]),
+        )
+        self.assertEqual(report_value(cost, "measurement", "confirmation", "not_measured"), 1)
+
+    def test_unchanged_candidate_that_fails_alone_is_not_measured(self) -> None:
+        """Expose the selected unchanged test's failing outcome."""
+        self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        subject = self._add_order_dependent_test(fail_alone=True, committed=True)
+        cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "unsupported")
+        row = next(
+            row for row in report_rows(cost, "measurement", "slowest_tests") if row["subject"] == subject
+        )
+        self.assertEqual(row["in_run_cost_medians"], 100.0)
+        self.assertEqual(report_value(row, "alone", "status"), "not measured")
         self.assertIn(
             f"alone run of {subject}: expected outcome passed with CPU seconds, got command exited 1",
             str(cost["reason"]),
@@ -572,6 +632,27 @@ class TestCostHelperTests(unittest.TestCase):
         costs._observe("case", test_cost._Timing(1.5, 3.0))
         self.assertEqual(costs.measured["case"], test_cost._Timing(1.5, 3.0))
         self.assertEqual(costs.unmeasured, {"empty"})
+
+    def test_unchanged_candidate_with_spent_budget_is_not_measured(self) -> None:
+        """Leave an over-ceiling unchanged test without a verdict when the budget is spent."""
+        check = fixture_check("test-cost", "test_cost", test_cost._TestCostSpec(None), threshold=50.0)
+        context = fixture_context(check=check, prefix="check: test-cost")
+        suite = test_cost._SuiteCosts("tests", None)
+        suite.measured["case"] = test_cost._Timing(1.0, 1.0)
+        suite.measured["fast"] = test_cost._Timing(0.01, 0.01)
+        evidence = test_cost._CostEvidence([suite], test_cost._ChangedScope(), 0.01, None)
+        with mock.patch.object(time, "monotonic", return_value=100.0):
+            findings, measurement, reasons = test_cost._confirmed_costs(context, evidence, 50.0)
+        self.assertEqual(reasons, ["alone run of tests:case: test-cost budget exhausted"])
+        self.assertEqual([finding.subject for finding in findings], ["tests:fast"])
+        row = report_rows(measurement, "slowest_tests")[0]
+        self.assertEqual(row["subject"], "tests:case")
+        self.assertEqual(
+            row["alone"],
+            {"status": "not measured", "reason": "alone run of tests:case: test-cost budget exhausted"},
+        )
+        self.assertEqual(row["in_run_cost_medians"], 100.0)
+        self.assertFalse(report_field(row, bool, "confirmed"))
 
 
 class PytestWorkerNodeTests(unittest.TestCase):
