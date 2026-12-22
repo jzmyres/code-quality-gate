@@ -979,6 +979,12 @@ payload_sha256 = "{digest}"
                 self.assertEqual(report_object(check["measurement"])["verified_tracked_file_digests"], 1)
                 self.assertNotIn(digest, result.stdout + result.stderr)
 
+    def test_verified_provenance_adds_no_exclusion_to_the_ledger(self) -> None:
+        binary, _ = self._provenance_fixture()
+        result, _ = self._run_provenance(binary, 0, 1)
+        rows = report_rows(self.parse_json(result), "ledger")
+        self.assertEqual({row["status"] for row in rows}, {"measured"}, rows)
+
     def test_untrusted_run_applies_sha256_provenance(self) -> None:
         binary, digest = self._provenance_fixture()
         result, _ = self._run_provenance(binary, 0, 1)

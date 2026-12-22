@@ -14,7 +14,7 @@ from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_s
 from quality_gate import adapters
 from quality_gate.api_contract import ApiFinding
 from quality_gate.api_shape import ApiSources
-from quality_gate.comments import ReadError
+from quality_gate.comments import CommentSource, ReadError
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
 from quality_gate.files import SourceLanguage
@@ -108,8 +108,8 @@ time.monotonic = lambda: 0.0
 sys.path.insert(0, sys.argv[1])
 from quality_gate import (
     adapters, compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface,
-    speculative_generality,
 )
+from quality_gate.comments import CommentSource
 from quality_gate.api_shape import ApiSources
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
@@ -137,26 +137,28 @@ def capture(name, reader):
         marker.unlink()
 
 
-source = speculative_generality.Source(root, float, 30, (), speculative_generality._Policy())
+source = CommentSource(root, float, 30)
 shims = compat_shims.Source(root, float, 30, ())
 
-capture("comments", lambda: {
-    "rows": [[row.path, row.line, row.text] for row in elisp_lang.measure_comments(source, [path])[0]],
-    "errors": [error.text for error in elisp_lang.measure_comments(source, [path])[1]],
-})
-capture("names", lambda: {
-    "rows": [[row.path, row.line, row.name, row.global_symbol]
-             for row in elisp_lang.measure_names(source, files)[0]],
-    "errors": [error.text for error in elisp_lang.measure_names(source, files)[1]],
-})
+
+def observations(measurement, describe):
+    rows, errors = measurement
+    return {"rows": [describe(row) for row in rows], "errors": [error.text for error in errors]}
+
+
+capture("comments", lambda: observations(
+    elisp_lang.measure_comments(source, [path]), lambda row: [row.path, row.line, row.text],
+))
+capture("names", lambda: observations(
+    elisp_lang.measure_names(source, files),
+    lambda row: [row.path, row.line, row.name, row.global_symbol],
+))
 capture("definitions", lambda: {
     "rows": [[item[0], item[1], item[2] is not None] for item in elisp_lang.definitions(root, files, 30)],
 })
-capture("shims", lambda: {
-    "rows": [[row.path, row.line, row.alias, row.target]
-             for row in elisp_lang.measure_compat_shims(shims, [path])[0]],
-    "errors": [error.text for error in elisp_lang.measure_compat_shims(shims, [path])[1]],
-})
+capture("shims", lambda: observations(
+    elisp_lang.measure_compat_shims(shims, [path]), lambda row: [row.path, row.line, row.alias, row.target],
+))
 
 
 def graph_reader():
@@ -175,11 +177,12 @@ def graph_reader():
 
 
 capture("graph", graph_reader)
-capture("env", lambda: {
-    "rows": [[row.path, row.line, row.name, row.access]
-             for row in env_surface._elisp_findings(root, [path], 30)[0]],
-    "errors": env_surface._elisp_findings(root, [path], 30)[1],
-})
+def environment_reader():
+    rows, errors = env_surface._elisp_findings(root, [path], 30)
+    return {"rows": [[row.path, row.line, row.name, row.access] for row in rows], "errors": errors}
+
+
+capture("env", environment_reader)
 
 
 def complexity_reader():
@@ -223,9 +226,10 @@ capture("variant", lambda: {
 })
 
 
+index = elisp_lang.measure_shape_facts(ShapeSources(root, {path: None}))[path]
+
+
 def shape_reader():
-    indexes = elisp_lang.measure_shape_facts(ShapeSources(root, {path: None}))
-    index = indexes[path]
     return {
         "functions": [[row.name, row.start_line, row.end_line, row.cc] for row in index.functions],
         "calls": sorted({(row.name, row.line) for row in index.calls}),
@@ -247,8 +251,7 @@ capture("api", api_reader)
 
 
 def mutation_reader():
-    indexes = elisp_lang.measure_shape_facts(ShapeSources(root, {path: None}))
-    function = next(row for row in indexes[path].functions if row.name == "source-other")
+    function = next(row for row in index.functions if row.name == "source-other")
     mutants = elisp_lang.measure_mutants(function, (root / path).read_bytes(), 10)
     return [[change.operator, change.line, change.start, change.end, change.replacement]
             for change in mutants.changes]
@@ -299,9 +302,7 @@ class BindingReaderTests(FixtureCase):
         path = "bindings.el"
         self.add_file(path, BINDINGS)
         files = [path]
-        source = speculative_generality.Source(
-            self.repo, float, 30, (), speculative_generality._Policy(),
-        )
+        source = speculative_generality.Source(self.repo, float, 30, (), ())
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
         graph = GraphSource(self.repo, files, {path: path}, DependencyEvidence(), None, 30)
@@ -407,9 +408,7 @@ class BindingReaderTests(FixtureCase):
         self.assertEqual(document["failed"], [])
         self.assertEqual(document["evaluated"], [])
         self.assertFalse(marker.exists())
-        source = speculative_generality.Source(
-            self.repo, float, 30, (), speculative_generality._Policy(),
-        )
+        source = CommentSource(self.repo, float, 30)
         swallowed, errors = elisp_lang.measure_swallowed_errors(source, ["source.el"])
         self.assertEqual(errors, [])
         self.assertEqual([(row.line, row.construct) for row in swallowed], [(30, "ignore-errors")])
@@ -489,9 +488,7 @@ class BindingReaderTests(FixtureCase):
             "  ("
         ))
         files = [valid, broken]
-        source = speculative_generality.Source(
-            self.repo, float, 30, (), speculative_generality._Policy(),
-        )
+        source = speculative_generality.Source(self.repo, float, 30, (), ())
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),

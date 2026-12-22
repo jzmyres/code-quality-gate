@@ -149,20 +149,6 @@ reasons.commits = "exercise a custom history window"
             with self.subTest(name=name):
                 self.config_error(BASE_CONFIG + declaration, f"{name}: unknown key", "allowed keys")
 
-    def test_allowance_policy_keys_use_the_unknown_key_error(self) -> None:
-        declarations = {
-            "hygiene.publication_trees": (
-                '[[hygiene.publication_trees]]\npattern = "reports/*"\nreason = "Published reports"\n'
-            ),
-            "checks.generality.public_entry_points": (
-                '[checks.generality]\nadapter = "speculative_generality"\n'
-                'public_entry_points = ["a.py:main"]\n'
-            ),
-        }
-        for key, declaration in declarations.items():
-            with self.subTest(key=key):
-                self.config_error(BASE_CONFIG + declaration, f"{key}: unknown key")
-
     def test_correctness_adapters_reject_enforcement_key(self) -> None:
         for adapter in ("tests", "secrets"):
             with self.subTest(adapter=adapter):

@@ -11,8 +11,6 @@ from support import GATE, FixtureCase, output
 from support_speculative_generality import CHECK, CONFIG
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
-from quality_gate.adapters import load_config
-from quality_gate.policy import ConfigError
 
 __all__ = ()
 
@@ -37,6 +35,9 @@ class SpeculativeGeneralityTests(FixtureCase):
     def assert_unmeasured(self, reasons: dict[str, str]) -> None:
         measurement = report_value(self.measure(0), "measurement")
         self.assertEqual(report_value(measurement, "findings"), [])
+        self.assert_reasons(measurement, reasons)
+
+    def assert_reasons(self, measurement: object, reasons: dict[str, str]) -> None:
         self.assertEqual(
             {row["definition"]: row["reason"] for row in report_rows(measurement, "not_measured")},
             reasons,
@@ -156,31 +157,40 @@ metadata["y"] = 2
 """)
         self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
+    def assert_entry_point_is_measured(
+        self, path: str, definition: str, reasons: dict[str, str],
+    ) -> None:
+        measurement = report_value(self.measure(1), "measurement")
+        self.assertEqual(
+            [(row["definition"], row["kind"]) for row in report_rows(measurement, "findings")],
+            [(definition, "unused_default")],
+        )
+        self.assert_reasons(measurement, reasons)
+        self.write_config(CONFIG + f'public_entry_points = ["{path}:{definition}"]\n')
+        result, report = self.run_json("--only", CHECK)
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn(f"checks.{CHECK}.public_entry_points: unknown key", report_text(report, "error"))
+
     def test_python_unmeasured(self) -> None:
-        self.write_config(CONFIG + 'public_entry_points = ["sample.py:public"]\n')
-        with self.assertRaisesRegex(
-            ConfigError, r"checks\.speculative_generality\.public_entry_points: unknown key",
-        ):
-            load_config(self.repo)
-        self.write_config(CONFIG)
         self.add_file("sample.py", """
+class PublicType: pass
 def unused(value=1): pass
+def public(value=1): pass
 def spread(value=1): pass
 def named(value=1): pass
 def invalid(value): pass
+public()
 spread()
 spread(*items)
 named(**options)
 invalid()
 """)
-        self.assert_unmeasured(
-            {
-                "unused": "no resolved call sites",
-                "spread": "unpacked arguments",
-                "named": "unpacked arguments",
-                "invalid": "unresolved argument binding",
-            },
-        )
+        self.assert_entry_point_is_measured("sample.py", "public", {
+            "unused": "no resolved call sites",
+            "spread": "unpacked arguments",
+            "named": "unpacked arguments",
+            "invalid": "unresolved argument binding",
+        })
 
     def test_python_scopes_and_methods(self) -> None:
         self.add_file("sample_impl.py", """
@@ -259,7 +269,7 @@ outer()
     def test_elisp_call_head_positions_are_per_file(self) -> None:
         self.add_file("first.el", "(render 3)\n")
         self.add_file("second.el", " width\n")
-        source = generality.Source(self.repo, lambda budget: budget, 30, (), generality._Policy())
+        source = generality.Source(self.repo, lambda budget: budget, 30, (), ())
         reports = elisp_lang._generality_elisp_reports(source, ["first.el", "second.el"])
         self.assertEqual(elisp_lang._form_rows(reports, "first.el"), [[1, "call", "render", ["3"], [None]]])
         self.assertEqual(elisp_lang._form_rows(reports, "second.el"), [[1, "reference", "width"]])
@@ -376,28 +386,22 @@ settings_files = ["custom.toml"]
         self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
 
     def test_elisp_unmeasured(self) -> None:
-        self.write_config(CONFIG + 'public_entry_points = ["sample.el:sample-public"]\n')
-        with self.assertRaisesRegex(
-            ConfigError, r"checks\.speculative_generality\.public_entry_points: unknown key",
-        ):
-            load_config(self.repo)
-        self.write_config(CONFIG)
         self.add_file("sample.el", """
 (defun sample-unused (&optional width) width)
+(defun sample-public (&optional width) width)
 (defun sample-apply (&optional width) width)
 (defun sample-funcall (&optional width) width)
+(sample-public)
 (sample-apply)
 (sample-funcall)
 (apply (if flag #'sample-apply #'message) args)
 (funcall (if flag #'sample-funcall #'message) 3)
 """)
-        self.assert_unmeasured(
-            {
-                "sample-unused": "no resolved call sites",
-                "sample-apply": "computed call target",
-                "sample-funcall": "computed call target",
-            },
-        )
+        self.assert_entry_point_is_measured("sample.el", "sample-public", {
+            "sample-unused": "no resolved call sites",
+            "sample-apply": "computed call target",
+            "sample-funcall": "computed call target",
+        })
 
     def test_elisp_literal_apply_and_lookup(self) -> None:
         self.add_file("sample.el", """
@@ -463,7 +467,7 @@ class PythonGeneralityIndexTests(unittest.TestCase):
     def setUp(self) -> None:
         self.path = "sample.py"
         self.index = python_lang._GeneralityPython(
-            generality.Source(GATE, lambda budget: budget, 30, (), generality._Policy())
+            generality.Source(GATE, lambda budget: budget, 30, (), ())
         )
         self.tree = ast.parse("""
 from typing import Protocol
@@ -599,8 +603,7 @@ def outer():
 class ElispGeneralityReaderTests(unittest.TestCase):
     def test_reader_errors_name_every_requested_file(self) -> None:
         source = generality.Source(
-            GATE, lambda budget: budget, 30, (),
-            generality._Policy(settings_files=("settings",)),
+            GATE, lambda budget: budget, 30, (), ("settings",),
         )
         paths = ["sample.el"]
         result = generality.Measurement()

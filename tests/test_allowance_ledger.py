@@ -1,35 +1,9 @@
-"""Dynamic evaluation and allowance-free ledger rows."""
+"""Exercise the ledger's evidence for dynamic evaluation."""
 from __future__ import annotations
 
-from unittest import mock
-
-from support import (
-    BASE_CONFIG,
-    FixtureCase,
-    _FixtureSources,
-    fixture_context,
-    output,
-    report_array,
-    report_rows,
-    report_text,
-)
-
-from quality_gate import checks, gate_result, ledger, policy
-from quality_gate.adapter_core import CatalogRule
-from quality_gate.adapters import ADAPTERS, load_config
+from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
 
 __all__ = ()
-
-PROVENANCE = BASE_CONFIG + """
-[checks.secrets]
-adapter = "secrets"
-
-[[checks.secrets.sha256_provenance]]
-record = "evidence/report.json"
-pointer = "/packs/0/tokens_sha256"
-payload = "evidence/pack.raw"
-payload_sha256 = "edeaaff3f1774ad2888673770c6d64097e391bc362d7d6fb34982ddf0efd18cb"
-"""
 
 
 class AllowanceLedgerTests(FixtureCase):
@@ -174,38 +148,3 @@ class AllowanceLedgerTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assert_unread(document, "smoke", "dynamic evaluation not read (a.py: ")
-
-    def test_the_gate_defines_no_allowance_type_or_catalog_kind(self) -> None:
-        self.assertNotIn("Allowance", vars(policy))
-        self.assertNotIn("ALLOWANCE", vars(CatalogRule))
-        self.assertNotIn("inventory/unknown-check", checks._catalog_entries())
-
-    def test_no_check_records_an_allowance_row(self) -> None:
-        self.write_config(PROVENANCE)
-        self.add_file("a.py", "VALUE = 1\n")
-        config = load_config(self.repo)
-        check = config.checks["secrets"]
-        context = fixture_context(
-            root=self.repo, config=config, check=check,
-            sources=_FixtureSources(files=["a.py"], classes={"a.py": "python"}),
-        )
-        result = gate_result.CheckRun(check, "check: secrets").result("pass")
-        with mock.patch.object(ledger, "declared_reader", return_value=lambda _root, _paths: []):
-            ledger.record(context, ADAPTERS[check.adapter], result, {})
-        self.assertEqual(
-            [row for row in result.ledger if "id" in row or "key" in row], [],
-            result.ledger,
-        )
-
-    def test_inventory_prints_no_allowance_lines(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[checks.lint]
-adapter = "lint"
-""")
-        self.add_file("ruff.toml", '[lint]\nper-file-ignores = { "a.py" = ["F821"] }\n')
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertFalse(
-            [line for line in result.stdout.splitlines() if line.startswith("allowance ")],
-            result.stdout,
-        )

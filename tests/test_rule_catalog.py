@@ -583,6 +583,11 @@ class RuleCatalogTests(FixtureCase):
         self.assertEqual(document["decision"], "error", result.stderr)
         self.assertIn("stub: finding 'a.py' names rule 'stub/unknown'", result.stderr)
 
+    def test_catalog_kinds_are_findings_and_refusals(self) -> None:
+        self.assertEqual(
+            {rule.kind for rules in CATALOG.values() for rule in rules}, {"finding", "refusal"},
+        )
+
     def test_a_clean_run_lists_the_rules_that_did_not_run(self) -> None:
         self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
         self.write_config(_UNCHECKED_CONFIG + '\n[checks.lint]\nadapter = "lint"\n')

@@ -15,31 +15,20 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePath, PurePosixPath
-from typing import ClassVar, Final, NamedTuple, Protocol, TypedDict, runtime_checkable
+from typing import ClassVar, Final, NamedTuple, TypedDict
 
 from .policy import (
     Builtin,
     CheckDef,
     Config,
-    ConfigDocument,
     ConfigError,
     GateError,
     LanguageRegistry,
-    RawTable,
     UnsupportedError,
     UsageError,
 )
 from .runner import RunLimits, RunResult, ExecutionOutcome
 from .runner import run as run
-
-@runtime_checkable
-class _RuffSpec(Protocol):
-    """Expose the Ruff configuration path a lint check owns."""
-
-    @property
-    def ruff_path(self) -> str:
-        ...
-
 
 _SHEBANG_LIMIT = 4096
 _GIT_INSPECTION_BUDGET_SECONDS = 600
@@ -900,30 +889,6 @@ def _input_kind(path: Path) -> str:
     return "a symlink" if stat.S_ISLNK(mode) else f"a {type_name(mode) or 'directory'}"
 
 
-_RUFF_EXEMPTION = re.compile(r"(?:^|-)(?:ignores?|exclude|exempt|allow(?:ed)?|suppress)(?:-|$)")
-
-
-def _ruff_items[Value](value: Value) -> list[str]:
-    items = ["true"] if value is True else value
-    return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
-
-
-def _ruff_entries[Value](value: Value) -> list[str]:
-    """Name each entry of an exempting setting: a list item, a nested table's entry or an enabled flag."""
-    if isinstance(value, dict):
-        return [f"{name}:{entry}" for name, nested in value.items() for entry in _ruff_entries(nested)]
-    return _ruff_items(value)
-
-
-def _ruff_table_exemptions(table: RawTable, prefix: str = "") -> Iterator[tuple[str, str]]:
-    for name, value in table.items():
-        setting = f"{prefix}{name}"
-        if _RUFF_EXEMPTION.search(name):
-            yield from ((setting, entry) for entry in _ruff_entries(value))
-        elif isinstance(value, dict):
-            yield from _ruff_table_exemptions(value, f"{setting}.")
-
-
 def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns)
 
@@ -1381,16 +1346,6 @@ class Inventory:
             {},
             {entry.path for entry in entries if entry.gitlink},
         ).validate()
-
-    def ruff_exemptions(self, check: CheckDef) -> Iterator[tuple[str, str, str]]:
-        """Name the config file, setting and entry of everything a lint check's Ruff config exempts."""
-        if not isinstance(check.spec, _RuffSpec):
-            return
-        name = check.spec.ruff_path
-        content = Repository(self.root).read_input(name)
-        if content is not None:
-            for setting, entry in _ruff_table_exemptions(ConfigDocument(name, content).ruff_settings()):
-                yield name, setting, entry
 
     def _report(self, list_class: str | None) -> tuple[int, str, tuple[str, ...]]:
         if list_class is not None and list_class not in InventoryClasses.TABLE:

@@ -49,6 +49,13 @@ class InventoryTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stdout, "a.py\nb.py\n")
 
+    def test_inventory_prints_only_the_summary_with_ruff_ignores(self) -> None:
+        self.write_config(BASE_CONFIG + '\n[checks.lint]\nadapter = "lint"\n')
+        self.add_file("ruff.toml", '[lint]\nper-file-ignores = { "a.py" = ["I001"] }\n')
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.stdout, "inventory: 5 files classified\n")
+
     def test_inventory_refuses_the_removed_listing_option(self) -> None:
         result = self.run_qg("inventory", "--listing")
         self.assertEqual(result.returncode, 2, output(result))

@@ -174,15 +174,11 @@ def _entries(
         yield from _rows(context, language, judged[language], read.get(language, ()), verdict)
 
 
-def _ledger_label(entry: LedgerEntry) -> str:
-    return entry["language"] or "unknown"
-
-
 def _unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
     """Print the ledger rows and name the cause of each language that was not measured."""
     causes = []
     for entry in entries:
-        label = _ledger_label(entry)
+        label = entry["language"] or "unknown"
         print(
             f"{prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
             file=sys.stderr,
@@ -262,11 +258,10 @@ def record(
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
-    entries = (
+    result.ledger = (
         *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
         *_site_entries(context, read, result.unmeasured_sites),
     )
-    result.ledger = entries
     causes = _unmeasured(context.prefix, result.ledger)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

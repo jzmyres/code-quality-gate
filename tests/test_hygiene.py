@@ -19,16 +19,21 @@ sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
 runner = importlib.import_module("quality_gate.runner")
 
+
 class HygieneTests(FixtureCase):
-    def test_publication_trees_is_an_unknown_key(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[[hygiene.publication_trees]]
-pattern = "reports/*"
-reason = "Published reports"
-""")
-        result = self.run_qg("hygiene")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("hygiene.publication_trees: unknown key", result.stderr)
+    def test_invalid_hygiene_paths_are_refused(self) -> None:
+        for config, field in (
+            (
+                '[[hygiene.publication_trees]]\npattern = "reports/*"\nreason = "Published reports"\n',
+                "hygiene.publication_trees: unknown key",
+            ),
+            ('[hygiene]\nforbidden_paths = ["/absolute/*"]\n', "hygiene.forbidden_paths[0]"),
+        ):
+            with self.subTest(field=field):
+                self.write_config(BASE_CONFIG + config)
+                result = self.run_qg("hygiene")
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(field, result.stderr)
 
     def test_clean_repository_passes(self) -> None:
         result = self.run_qg("hygiene")

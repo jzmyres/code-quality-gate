@@ -1006,7 +1006,7 @@ def measure_speculative_generality(
     context: generality.Source, files: list[str], result: generality.Measurement,
 ) -> None:
     """Update the shared report with Lisp call evidence and reader refusals."""
-    settings = sorted(set(context.policy.settings_files) - set(files))
+    settings = sorted(set(context.settings_files) - set(files))
     reports = _generality_elisp_reports(context, [*files, *settings])
     reader = partial(_generality_elisp_file, reports)
     events, errors = read_files(context.root, files, reader)
@@ -1015,19 +1015,17 @@ def measure_speculative_generality(
     grouped = _elisp_group(events)
     evidence = _GeneralityElispData.from_events(grouped, _elisp_group(extra))
     _generality_elisp_calls(grouped, result)
-    rows: list[generality.Finding] = []
     for path, line, name, default in grouped.custom:
         if evidence.unchanged(name, default):
-            rows.append(generality.Finding(
+            result.findings.append(generality.Finding(
                 generality.Definition(path, line, name), "unchanged_defcustom",
             ))
     for path, line, family, name in grouped.abstraction:
         if evidence.implementations[family, name] == 1:
-            rows.append(generality.Finding(
+            result.findings.append(generality.Finding(
                 generality.Definition(path, line, name), "single_implementation",
             ))
-    rows.extend(_generality_elisp_tables(grouped, evidence))
-    result.findings.extend(rows)
+    result.findings.extend(_generality_elisp_tables(grouped, evidence))
 
 
 def _elisp_variant_literals(sets: Sequence[JsonValue]) -> frozenset[str]:

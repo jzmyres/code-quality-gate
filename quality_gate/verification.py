@@ -8,12 +8,14 @@ from pathlib import Path
 from . import module_graph
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule
-from .files import Inventory, partition_languages, select_files
+from .files import Repository, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Languages, Suppressions
-from .lint import RUFF_IGNORE_SETTINGS
-from .policy import DeclaredSuite, CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .lint import LintSpec, RUFF_IGNORE_SETTINGS
+from .policy import (
+    CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, PolicyTable, RawTable,
+)
 from .ratchet import Finding, Location
 from .runner import Diagnostics, CheckDeadline
 from .test_results import SuiteDriver
@@ -206,14 +208,33 @@ class _CrapExclusions:
         return findings
 
 
+def _ruff_items[Value](value: Value) -> list[str]:
+    items = ["true"] if value is True else value
+    return [item for item in items if isinstance(item, str)] if isinstance(items, list) else []
+
+
+def _ruff_entries[Value](value: Value) -> list[str]:
+    """Name each entry of an exempting setting: a list item, a nested table's entry or an enabled flag."""
+    if isinstance(value, dict):
+        return [f"{name}:{entry}" for name, nested in value.items() for entry in _ruff_entries(nested)]
+    return _ruff_items(value)
+
+
+def _ruff_ignores(root: Path, name: str) -> Iterator[str]:
+    content = Repository(root).read_input(name)
+    if content is None:
+        return
+    settings = ConfigDocument(name, content).ruff_settings()
+    for table in (settings, settings.get("lint")):
+        if isinstance(table, dict):
+            for key in RUFF_IGNORE_SETTINGS:
+                yield from (f"{key}:{entry}" for entry in _ruff_entries(table.get(key)))
+
+
 def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
     """Count each Ruff config ignore of every lint check in the loaded policy."""
-    ignores = {
-        (name, f"{setting.removeprefix('lint.')}:{entry}")
-        for check in config.checks.values()
-        for name, setting, entry in Inventory(root, config).ruff_exemptions(check)
-        if setting.removeprefix("lint.") in RUFF_IGNORE_SETTINGS
-    }
+    names = (check.spec.ruff_path for check in config.checks.values() if isinstance(check.spec, LintSpec))
+    ignores = {(name, ignore) for name in dict.fromkeys(names) for ignore in _ruff_ignores(root, name)}
     return [
         Finding(
             f"exclusions:{name}:config-ignore:{ignore}", 1, name, kind="exclusion",

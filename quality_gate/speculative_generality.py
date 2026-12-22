@@ -26,14 +26,14 @@ from .runner import CheckDeadline
 @dataclass(frozen=True)
 class _Policy:
     """Name the settings files permitted to supply customization values."""
-    settings_files: tuple[str, ...] = ()
+    settings_files: tuple[str, ...]
 
 
 @dataclass(frozen=True)
 class Source(CommentSource):
     """Supply the repository and lookup policy needed when readers resolve concrete calls."""
     python_import_roots: tuple[str, ...]
-    policy: _Policy
+    settings_files: tuple[str, ...]
 
 
 @dataclass(frozen=True, order=True)
@@ -111,7 +111,7 @@ def _measure(
     """Dispatch reader work by source language and collect all observed generality evidence."""
     result = Measurement()
     batches = partition_languages(languages)
-    if source.policy.settings_files:
+    if source.settings_files:
         batches.setdefault("lisp", [])
     for language, paths in batches.items():
         try:
@@ -183,7 +183,7 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _Policy)
     languages = source_languages(context.root, selected, context.classes)
     source = Source(
-        context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec,
+        context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec.settings_files,
     )
     result = _measure(source, languages, driver_for=driver_for)
     return static_findings.source_occurrences(
