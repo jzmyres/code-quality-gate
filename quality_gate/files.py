@@ -144,9 +144,7 @@ class SourceLanguage(StrEnum):
 
 
 _LANGUAGE_BY_SUFFIX = {suffix: language.value for language in SourceLanguage for suffix in language.suffixes}
-_LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value) | {
-    ".env": SourceLanguage.PLAIN_DATA.value,
-}
+_LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value)
 _INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), SourceLanguage.BASH.value,
 ) | {"python": SourceLanguage.PYTHON.value, "emacs": SourceLanguage.LISP.value}

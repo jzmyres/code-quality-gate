@@ -10,7 +10,7 @@ import unittest
 from collections.abc import Callable
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text
 from quality_gate import adapters
 from quality_gate.adapters import load_config
 
@@ -23,6 +23,7 @@ policy = importlib.import_module("quality_gate.policy")
 LOCKFILE = (GATE / "tests" / "fixtures" / "inventory" / "straight-lockfile.eld").read_text(
     encoding="utf-8",
 )
+PLAIN_DATA_PATHS = ("requirements.txt", "upstream.patch", "changes.diff", "versions.env", "settings.conf")
 
 
 class InventoryTests(FixtureCase):
@@ -50,11 +51,8 @@ class InventoryTests(FixtureCase):
         self.assertNotIn("straight/versions/default.eld", classes.code_paths)
         self.assertEqual(classes.languages["straight/versions/default.eld"], "lisp-data")
 
-    def _data_selection(
-        self, added: dict[str, str], names: tuple[str, ...],
-    ) -> tuple[list[str], dict[str, list[str]]]:
-        for path, content in added.items():
-            self.add_file(path, content)
+    def test_emacs_lisp_data_is_selected_as_data_not_as_code(self) -> None:
+        self.add_file("straight/versions/default.eld", LOCKFILE)
         self.write_config(BASE_CONFIG + """
 [checks.lint]
 adapter = "lint"
@@ -64,70 +62,61 @@ adapter = "comments"
 
 [checks.source-chars]
 adapter = "source_chars"
-
-[checks.path-scope]
-adapter = "path_scope"
 """)
         config = load_config(self.repo)
         paths, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual(violations, [])
         drivers = adapters.language_drivers()
         selected = {
             name: files.select_files(config, config.checks[name], paths, classes, drivers)[0]
-            for name in names
+            for name in ("lint", "comments", "source-chars")
         }
-        return [violation.subject for violation in violations], selected
-
-    def test_emacs_lisp_data_is_selected_as_data_not_as_code(self) -> None:
-        violations, selected = self._data_selection(
-            {"straight/versions/default.eld": LOCKFILE},
-            ("lint", "comments", "source-chars"),
-        )
-        self.assertEqual(violations, [])
         self.assertNotIn("straight/versions/default.eld", selected["lint"])
         self.assertNotIn("straight/versions/default.eld", selected["comments"])
         self.assertIn("straight/versions/default.eld", selected["source-chars"])
 
     def test_plain_data_formats_are_config(self) -> None:
-        expected = {
-            "requirements.txt": "plain-data",
-            "upstream.patch": "plain-data",
-            "changes.diff": "plain-data",
-            "versions.env": "plain-data",
-            ".env": "plain-data",
-            "settings.conf": "plain-data",
-        }
-        for path in expected:
+        languages = dict.fromkeys(PLAIN_DATA_PATHS, "plain-data") | {".env": None}
+        for path in languages:
             self.add_file(path, "")
         config = load_config(self.repo)
         _, classes, violations = files.Inventory(self.repo, config).classify()
+        for path, language in languages.items():
+            with self.subTest(path=path):
+                self.assertEqual(classes.get(path), "config")
+                self.assertEqual(classes.languages[path], language)
+                self.assertNotIn(path, classes.code_paths)
         self.assertEqual(violations, [])
-        self.assertEqual(
-            {
-                path: (classes.get(path), classes.languages.get(path), path in classes.code_paths)
-                for path in expected
-            },
-            {path: ("config", language, False) for path, language in expected.items()},
-        )
 
     def test_plain_data_formats_are_selected_as_data_not_as_code(self) -> None:
-        expected = (
-            "requirements.txt", "upstream.patch", "changes.diff", "versions.env", "settings.conf",
-        )
-        violations, selected = self._data_selection(
-            dict.fromkeys(expected, "value\n"),
-            ("lint", "comments", "source-chars", "path-scope"),
-        )
+        for path in PLAIN_DATA_PATHS:
+            self.add_file(path, f'root = "{self.repo}"\n\x1b\n')
+        self.write_config(BASE_CONFIG + """
+[checks.lint]
+adapter = "lint"
+[checks.comments]
+adapter = "comments"
+[checks.source-chars]
+adapter = "source_chars"
+[checks.path-scope]
+adapter = "path_scope"
+""")
+        result, document = self.run_json("--only", "source-chars", "path-scope")
+        self.assertEqual(result.returncode, 1, output(result))
+        for name in ("source-chars", "path-scope"):
+            findings = report_rows(self.check_by_id(document, name), "findings")
+            self.assertCountEqual(
+                [report_text(row, "measurement", "path") for row in findings], PLAIN_DATA_PATHS,
+            )
+        config = load_config(self.repo)
+        paths, classes, violations = files.Inventory(self.repo, config).classify()
         self.assertEqual(violations, [])
-        for path in expected:
-            with self.subTest(path=path):
-                self.assertNotIn(path, selected["lint"])
-                self.assertNotIn(path, selected["comments"])
-                self.assertIn(path, selected["source-chars"])
-                self.assertIn(path, selected["path-scope"])
+        drivers = adapters.language_drivers()
+        for name in ("lint", "comments"):
+            selected, _ = files.select_files(config, config.checks[name], paths, classes, drivers)
+            self.assertFalse(set(PLAIN_DATA_PATHS).intersection(selected), name)
 
     def test_plain_data_formats_keep_shebang_and_location_precedence(self) -> None:
-        self.add_file("requirements.txt", "package==1\n")
-        self.add_file("patches/fix.patch", "--- a\n+++ b\n")
         self.add_file("script.txt", "#!/usr/bin/env python3\nprint('code')\n")
         self.add_file("mystery.patch", "#!/usr/bin/env mystery\n")
         self.add_file("README.txt", "Notes\n")
@@ -136,30 +125,34 @@ adapter = "path_scope"
         config = load_config(self.repo)
         _, classes, violations = files.Inventory(self.repo, config).classify()
         self.assertEqual([violation.subject for violation in violations], ["mystery.patch"])
+        self.assertIsNone(classes.get("mystery.patch"))
         expected = {
-            "requirements.txt": ("config", False),
-            "patches/fix.patch": ("config", False),
-            "script.txt": ("python", True),
-            "README.txt": ("doc", False),
-            "LICENSE.txt": ("doc", False),
-            "tests/data.conf": ("fixture", False),
+            "script.txt": ("python", "python", True),
+            "README.txt": ("doc", "plain-data", False),
+            "LICENSE.txt": ("doc", "plain-data", False),
+            "tests/data.conf": ("fixture", "plain-data", False),
         }
         self.assertEqual(
-            {path: (classes.get(path), path in classes.code_paths) for path in expected},
+            {
+                path: (classes.get(path), classes.languages.get(path), path in classes.code_paths)
+                for path in expected
+            },
             expected,
         )
-        self.assertIsNone(classes.get("mystery.patch"))
 
-    def test_unknown_files_stay_unclassified_while_plain_data_passes(self) -> None:
-        self.add_file("mystery", "x\n")
-        self.add_file("other.zzz", "x\n")
-        self.add_file("requirements.txt", "package==1\n")
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("mystery: unclassified", text)
-        self.assertIn("other.zzz: unclassified", text)
-        self.assertNotIn("requirements.txt", text)
+    def test_plain_data_requires_a_known_final_suffix(self) -> None:
+        for path in ("versions", "versions.env", "versions.env.bak"):
+            self.add_file(path, "version=1\n")
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = report_rows(self.check_by_id(document, "inventory"), "findings")
+        self.assertEqual(
+            [(row["subject"], row["rule"]) for row in findings],
+            [
+                ("versions", "inventory/unclassified-file"),
+                ("versions.env.bak", "inventory/unclassified-file"),
+            ],
+        )
 
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")
