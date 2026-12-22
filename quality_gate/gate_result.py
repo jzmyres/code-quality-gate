@@ -87,7 +87,6 @@ class ResultField:
     FUNCTION_MEASUREMENTS: Final = "function_measurements"
     KIND: Final = "kind"
     LINE: Final = "line"
-    MODULE_INTERFACES: Final = "module_interfaces"
     NAME: Final = "name"
     OWNERS: Final = "owners"
     PATH: Final = "path"
@@ -1426,15 +1425,6 @@ def _history_edges(measurement: JsonObject) -> list[JsonObject]:
 _DERIVED_OWNERSHIP: Final[JsonObject] = {"status": "derived", RULE_FIELD: "top-level folder"}
 
 
-def _map_owners(checks: list[_MapCheck]) -> dict[str, str] | None:
-    for check in checks:
-        value = check["measurement"].get(ResultField.OWNERS)
-        if value is not None:
-            owners = mapping(value, "measurement.owners")
-            return {path: _map_text(owners, path) for path in owners}
-    return None
-
-
 def _derive_module_owners(paths: Iterable[str]) -> dict[str, str]:
     """Assign paths to top-level folders, using root for top-level files."""
     owners = {}
@@ -1485,38 +1475,6 @@ def _module_size(files: list[MapFile]) -> JsonObject:
     }
 
 
-def _graph_module_interfaces(
-    check: _MapCheck, undeclared: JsonObject,
-) -> tuple[dict[str, JsonObject], JsonObject]:
-    measurement = check["measurement"]
-    if check["execution"] != "not_run" and ResultField.MODULE_INTERFACES in measurement:
-        rows = mapping(
-            measurement[ResultField.MODULE_INTERFACES], f"measurement.{ResultField.MODULE_INTERFACES}",
-        )
-        return {
-            name: {"status": "measured", **mapping(row, f"module interface for {name!r}")}
-            for name, row in rows.items()
-        }, undeclared
-    if _measurement_failed(check):
-        return {}, _map_missing(_check_reason(check))
-    if ResultField.OWNERS in measurement:
-        return {}, _map_missing("no interface width in the saved result")
-    return {}, undeclared
-
-
-def _map_module_interfaces(source: _MapInput) -> tuple[dict[str, JsonObject], JsonObject]:
-    undeclared = _map_missing("no declared entry points")
-    if source.survey:
-        return {}, undeclared
-    graph_id = "module-graph"
-    for check in source.checks:
-        if check["id"] == graph_id:
-            return _graph_module_interfaces(check, undeclared)
-    if any(row["check"] == graph_id for row in _not_selected(source.checks, source.layers)):
-        return {}, _map_missing("not selected")
-    return {}, undeclared
-
-
 def _map_modules(
     files: dict[str, MapFile],
     findings: dict[str, list[_MapFinding]],
@@ -1528,14 +1486,14 @@ def _map_modules(
     incoming = _incoming_modules(edges, source.owners) if isinstance(edges, list) else {}
     by_name = _module_files(files, source)
     names = sorted(by_name, key=lambda name: (name is None, name or ""))
-    interfaces, missing_interface = _map_module_interfaces(source)
+    missing_interface = _map_missing("no declared entry points")
     return [
         MapModule(
             name=name if name is not None else "unassigned",
             assigned=name is not None,
             ownership=source.ownership.copy(),
             size=_module_size(by_name[name]),
-            interface=interfaces.get(name or "", missing_interface).copy(),
+            interface=missing_interface.copy(),
             fan_in=_module_fan_in(name, edges, incoming, definitions, survey=source.survey),
             public_definitions=definitions.get(name, _public_definitions(())),
             finding_counts=finding_counts(by_module[name]),
@@ -1733,15 +1691,20 @@ def _map_inventory(checks: list[_MapCheck]) -> list[JsonObject]:
 
 
 def _map_ownership(
-    document: JsonObject, inventory: list[JsonObject], checks: list[_MapCheck], *, survey: bool,
+    inventory: list[JsonObject], checks: list[_MapCheck], changed_paths: list[str], *, survey: bool,
 ) -> tuple[dict[str, str], JsonObject]:
     if survey:
         surveyed = (_map_text(row, ResultField.PATH) for row in inventory)
         return _derive_module_owners(surveyed), _DERIVED_OWNERSHIP
-    owners = _map_owners(checks)
-    if owners is not None:
-        return owners, {"status": "measured"}
-    paths = {path for check in checks for path in _map_graph_paths(check)}
+    paths = set(changed_paths)
+    for check in checks:
+        paths.update(_map_graph_paths(check))
+        if _declares_measurement(check, ResultField.FUNCTION_MEASUREMENTS):
+            rows = _map_list(
+                check["measurement"].get(ResultField.FUNCTION_MEASUREMENTS), dict,
+                "measurement.function_measurements",
+            )
+            paths.update(_map_text(row, ResultField.PATH) for row in rows)
     return _derive_module_owners(paths | _inventory_code_paths(inventory)), _DERIVED_OWNERSHIP
 
 
@@ -1755,7 +1718,8 @@ def _read_map_input(
     survey = survey_definitions is not None
     checks = _map_validate(document, adapters, survey=survey)
     inventory = _map_inventory(checks)
-    owners, ownership = _map_ownership(document, inventory, checks, survey=survey)
+    changed_paths = _map_list(document.get("changed_paths") or [], str, "changed_paths")
+    owners, ownership = _map_ownership(inventory, checks, changed_paths, survey=survey)
     return _MapInput(
         survey=survey,
         classes=_map_classes(document),
@@ -1766,7 +1730,7 @@ def _read_map_input(
         layers=_map_list(document.get("layers", []), dict, "layers"),
         history=_history_measurement(document),
         run=_map_run_fields(document),
-        changed_paths=_map_list(document.get("changed_paths") or [], str, "changed_paths"),
+        changed_paths=changed_paths,
         active_layer=active,
         worklist_churn=(mapping(document["worklist_churn"], "worklist_churn")
                         if "worklist_churn" in document else None),
@@ -2056,9 +2020,7 @@ def _repository_map_with_rows[Value](snapshot: Mapping[str, Value]) -> JsonObjec
     """Validate the snapshot and add its rendered rows."""
     for module in _map_list(snapshot.get("modules"), dict, "modules"):
         ownership = mapping(module.get("ownership"), "module ownership")
-        _require(
-            condition=ownership in ({"status": "measured"}, _DERIVED_OWNERSHIP), field="module ownership",
-        )
+        _require(condition=ownership == _DERIVED_OWNERSHIP, field="module ownership")
         size = mapping(module.get("size"), "module size")
         count_fields = ("files", "text_files", "lines")
         _require(condition=size.keys() == {"status", *count_fields}, field="module size fields")
@@ -2066,17 +2028,9 @@ def _repository_map_with_rows[Value](snapshot: Mapping[str, Value]) -> JsonObjec
         for key in count_fields:
             _require(condition=_map_integer(size, key) >= 0, field=f"module size {key}")
         interface = mapping(module.get(_MODULE_INTERFACE_FIELD), "module interface")
-        if interface.get("status") == "not measured":
-            _require(condition=interface.keys() == {"status", _REASON_FIELD}, field="module interface fields")
-            _map_text(interface, _REASON_FIELD)
-        else:
-            _require(
-                condition=interface.keys() == {"status", "entry_files", "files"},
-                field="module interface fields",
-            )
-            _require(condition=interface["status"] == "measured", field="module interface status")
-            entry_files, files = _map_integer(interface, "entry_files"), _map_integer(interface, "files")
-            _require(condition=0 <= entry_files <= files, field="module interface counts")
+        _require(condition=interface.keys() == {"status", _REASON_FIELD}, field="module interface fields")
+        _require(condition=interface["status"] == "not measured", field="module interface status")
+        _map_text(interface, _REASON_FIELD)
         fan_in = mapping(module.get("fan_in"), "module fan_in")
         if fan_in.get("status") == "not measured":
             _require(condition=fan_in.keys() == {"status", _REASON_FIELD}, field="module fan_in fields")

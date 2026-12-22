@@ -12,7 +12,8 @@ from . import compat_shims, elisp_batch, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
-from .api_shape import ApiFinding, ApiSources, placeholder_docstring
+from .api_contract import ApiFinding, ApiSources
+from .api_shape import placeholder_docstring
 from .comments import (
     CommentPositions,
     CommentRow,
@@ -1229,9 +1230,15 @@ def is_private_name(name: str) -> bool:
 
 def _elisp_unused_public(
     row: _ApiRow, referenced: Mapping[str, Set[str]], entries: frozenset[str],
+    entry_files: frozenset[str],
 ) -> ApiFinding | None:
     path, kind, line, name, _, exempt = row
-    if kind != "definition" or exempt or name in entries or is_private_name(name):
+    if (
+        (kind, exempt) != ("definition", False)
+        or path in entry_files
+        or name in entries
+        or is_private_name(name)
+    ):
         return None
     if not (referenced.get(name, frozenset()) - {path}):
         return ApiFinding(
@@ -1241,16 +1248,20 @@ def _elisp_unused_public(
     return None
 
 
-def _api_findings(rows: list[_ApiRow], selected: frozenset[str]) -> list[ApiFinding]:
+def _api_findings(
+    rows: list[_ApiRow], selected: frozenset[str], entry_files: frozenset[str],
+) -> list[ApiFinding]:
     owners, referenced, entries = _elisp_api_indexes(rows)
     findings: list[ApiFinding] = []
     for row in rows:
         if row[0] not in selected:
             continue
-        if (finding := _elisp_interface_finding(row, owners)):
-            findings.append(finding)
-        if (finding := _elisp_unused_public(row, referenced, entries)):
-            findings.append(finding)
+        for finding in (
+            _elisp_interface_finding(row, owners),
+            _elisp_unused_public(row, referenced, entries, entry_files),
+        ):
+            if finding is not None:
+                findings.append(finding)
     return findings
 
 
@@ -1264,7 +1275,7 @@ def measure_api_shape(sources: ApiSources) -> list[ApiFinding]:
     report = _run_reader(sources.root, paths, command, _API_READER_SECONDS)
     reports = _form_reports(report, paths)
     rows = [_api_row(path, row) for path in paths for row in _form_rows(reports, path)]
-    return _api_findings(rows, sources.selected)
+    return _api_findings(rows, sources.selected, sources.entry_files)
 
 
 def _elisp_mutant(source: bytes, line_starts: list[int], row: JsonValue) -> Mutation:

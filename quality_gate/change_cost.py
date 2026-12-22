@@ -8,7 +8,7 @@ from functools import cached_property, partial
 from pathlib import Path
 from typing import Hashable
 
-from . import module_graph, policy
+from . import policy
 from .files import MeasurementUnavailableError as MeasurementUnavailableError
 from .files import Repository, Source
 from .runner import Scratch
@@ -77,6 +77,9 @@ class _Endpoint:
         records = self.repository.records(["ls-tree", "-r", "-z", self.revision], "change-cost module paths")
         return {record.partition("\t")[2] for record in records if record.startswith("100")}
 
+    def occupied_modules(self) -> set[str]:
+        return {path.partition("/")[0] if "/" in path else "root" for path in self.tree_paths}
+
     def stage_blob(self, path: str) -> Path:
         target = self.stage / path
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -103,17 +106,6 @@ class _Endpoint:
             except Exception as error:
                 reason = str(error).strip() or type(error).__name__
                 raise MeasurementUnavailableError(f"{path}: {reason}") from error
-
-    def occupied_modules(self) -> set[str]:
-        if "modules" not in self.policy_data:
-            return set()
-        contracts = self.policy_document.module_contracts()
-        patterns = self.policy_document.code_rules()
-        paths = frozenset(
-            path for path in self.tree_paths if any(rule.matches(path) for rule in patterns)
-        )
-        owners, _ = module_graph.resolve_ownership(contracts, paths, paths)
-        return set(owners.values())
 
     def tool_pins(self) -> Iterable[Hashable]:
         if self.modes[_LOCK] == "000000":
@@ -155,7 +147,7 @@ def _modules(before: _Endpoint, after: _Endpoint, paths: list[_ChangedPath]) -> 
     changed_membership = any(
         row.old_mode.startswith("100") != row.new_mode.startswith("100") for row in paths
     )
-    if not changed_membership and _POLICY not in before.modes:
+    if not changed_membership:
         return 0, 0
     return _compare(before.occupied_modules(), after.occupied_modules())
 

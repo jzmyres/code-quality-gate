@@ -172,7 +172,6 @@ class AdapterDescriptor:
     declaration_order_reason: str = ""
     required_policy_table: str | None = None
     selects_inventory_code: bool = False
-    enforces_module_contracts: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False
     metric_version: Callable[[CheckDef | None], str] | None = None

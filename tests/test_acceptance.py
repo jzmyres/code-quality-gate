@@ -154,10 +154,6 @@ pattern = ".gitignore"
 class = "support"
 reason = "ignore rules"
 
-[modules.fixture]
-files = ["src/*", "tests/*"]
-entry_points = []
-allowed_dependencies = []
 """
 
 

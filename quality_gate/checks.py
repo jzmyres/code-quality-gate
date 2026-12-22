@@ -40,7 +40,6 @@ from .adapters import (
     load_config,
     measure_change_cost,
     measure_history,
-    validate_contract_selection,
 )
 from .files import (
     CheckScope,
@@ -519,8 +518,6 @@ def _run_selected_check(
     dependencies: _DispatchDependencies,
 ) -> CheckResult:
     if workspace.inventory_code != 0:
-        if check.id == "module-graph":
-            validate_contract_selection(workspace.config, workspace.classes)
         result = _skipped(check)
         print(f"check: {check.id}: {result.reason}", file=sys.stderr)
         return result
@@ -1422,8 +1419,6 @@ def _check_command(
     selected = list(config.checks) if selection.selected is None else selection.selected
     progress.plan([Builtin.INVENTORY, Builtin.HYGIENE, *selected])
     files, classes, code = _run_builtins(root, config, results, progress)
-    if selection.selected is not None and "module-graph" not in selection.selected:
-        validate_contract_selection(config, classes)
     run_policy_checks(
         workspace=CheckInventory(
             root=root, config=config, files=files, classes=classes, inventory_code=code,
@@ -1672,10 +1667,6 @@ _NO_FLAG_FIXTURE: Final = MappingProxyType({
         "the shell surface reader supplies no command vector for duplicate launch",
     ("module_graph/suite-import", "bash"):
         "Bash has no test definition, so a Bash file is never a suite",
-    ("module_graph/module-extraction", "lisp"):
-        "an Emacs Lisp reader refusal is a check error, not a completed finding",
-    ("module_graph/module-extraction", "bash"):
-        "a shell reader failure is a check error, not a completed finding",
     ("fails_first/not_runnable_on_base", "python"): _NON_BLOCKING_ONLY,
     ("fails_first/not_runnable_on_base", "lisp"): _NON_BLOCKING_ONLY,
     ("fails_first/setup_changed", "python"): _NON_BLOCKING_ONLY,

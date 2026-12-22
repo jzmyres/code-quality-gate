@@ -26,6 +26,11 @@ class Edge:
     via: tuple[str, ...] = field(default=(), kw_only=True, compare=False)
     uses_names: bool = field(default=True, kw_only=True, compare=False)
 
+    @property
+    def runs_program(self) -> bool:
+        """Tell a run of the target as a program from an import, a source or a load of its names."""
+        return self.kind == "execute" or not self.uses_names
+
     def to_json(self) -> EdgeRow:
         """Expose the resolved target, dependency kind and source location to graph consumers."""
         row: EdgeRow = {

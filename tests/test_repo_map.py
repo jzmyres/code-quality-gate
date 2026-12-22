@@ -90,17 +90,7 @@ classes = ["python", "test"]
 """
 GRAPH_MAP_CONFIG = MAP_CONFIG.replace('"tree"]', '"tree", "module-graph"]')
 
-MODULE_MAP = MODULE_GRAPH_CHECK + """
-[modules.application]
-files = ["pkg/a:literal.py"]
-entry_points = ["pkg/loader.py"]
-allowed_dependencies = []
-
-[modules.library]
-files = ["pkg/loader.py", "tests/*.py"]
-entry_points = []
-allowed_dependencies = []
-"""
+MODULE_MAP = MODULE_GRAPH_CHECK
 
 
 def _row_text(row: dict[str, object], layouts: dict[str, object]) -> str:
@@ -123,8 +113,8 @@ def _walk_rows(rows: list[dict[str, object]]) -> Iterator[dict[str, object]]:
 
 
 def function_check(check_id: str, subjects: list[tuple[str, bool]]) -> dict[str, object]:
-    """Describe a Python CRAP check of pkg/a:literal.py with each subject's public flag."""
-    path = "pkg/a:literal.py"
+    """Describe a Python CRAP check of application/a.py with each subject's public flag."""
+    path = "application/a.py"
     return {
         "id": check_id, "adapter": "crap", "execution": "completed", "outcome": "pass",
         "satisfied": True, "reason": None, "findings": [],
@@ -948,39 +938,30 @@ class RepoMapTests(FixtureCase):
         self.assertNotIn("unassigned", names)
 
     def test_map_of_a_poor_repository_leads_with_design_debt(self) -> None:
-        self.write_config(MAP_CONFIG.replace("[checks.tree]", "[checks.module-graph]").replace(
-            '"tree"]', '"module-graph"]',
-        ) + """
-[modules.application]
-files = ["pkg/application.py", "tests/test_sample.py"]
-entry_points = ["pkg/application.py"]
-allowed_dependencies = []
-
-[modules.library]
-files = ["pkg/loader.py"]
-entry_points = ["pkg/loader.py"]
-allowed_dependencies = []
-
-[modules.api]
-files = ["pkg/a:literal.py"]
-entry_points = ["pkg/a:literal.py"]
-allowed_dependencies = []
-""")
-        self.add_file("pkg/application.py", "import pkg.loader\n")
-        self.add_file("pkg/loader.py", "import pkg.application\n")
-        self.add_file("pkg/a:literal.py", """\
-def choose(value):
-    if value > 0:
-        return 1
-    return 0
-
-
-def default():
-    return 0
-""")
+        config = MAP_CONFIG.replace("[checks.tree]", "[checks.module-graph]").replace(
+            'pattern = "pkg/*.py"', 'pattern = "[al]*/[!t]*.py"',
+        ).replace('pattern = "tests/*.py"', 'pattern = "application/test_*.py"').replace(
+            '"discover", "-s", "tests"', '"discover", "-s", "application"',
+        )
+        self.write_config(config)
+        (self.repo / "pkg/a:literal.py").unlink()
+        (self.repo / "pkg/loader.py").unlink()
+        (self.repo / "pkg").rmdir()
+        (self.repo / "tests/test_sample.py").unlink()
+        self.add_file("application/application.py", "import library.loader\n")
+        self.add_file(
+            "application/test_sample.py",
+            PYTHON_TEST_HEADER
+            + "\nclass Sample(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        self.add_file("library/loader.py", "import application.application\n")
+        self.add_file(
+            "api/a:literal.py",
+            "def choose(value):\n    if value > 0:\n        return 1\n    return 0\n\n\n"
+            "def default():\n    return 0\n",
+        )
         self.add_file("notes.md", "# Fixture notes\n")
         self.commit_all()
-
         destination = self.base / "poor-map.json"
         result = self.run_qg("check", "--full", "--map", str(destination), env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
@@ -1582,23 +1563,6 @@ run = ["true"]
         )
 
 
-    def test_modules_group_owned_files(self) -> None:
-        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
-        self.add_file("pkg/loader.py", "def load(flag):\n    if flag:\n        return 1\n    return 0\n")
-        self.commit_all()
-
-        _, snapshot = self.snapshot("--full")
-        modules = report_rows(snapshot, "modules")
-        self.assertEqual({
-            node["name"]: [file["path"] for file in report_rows(node, "files")] for node in modules
-        }, {
-            "application": ["pkg/a:literal.py"],
-            "library": ["pkg/loader.py", "tests/test_sample.py"],
-            "unassigned": [".gitignore", "README.md", "quality-gate-crap.toml", "quality-gate.toml"],
-        })
-        self.assertEqual({node["name"]: node["ownership"] for node in modules},
-                         dict.fromkeys(("application", "library", "unassigned"), {"status": "measured"}))
-
     def test_targeted_run_keeps_scope_and_lists_omissions(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()
         document, snapshot = self.snapshot("--only", "tests", "--base", "main", "--diff-base", head)
@@ -1610,49 +1574,6 @@ run = ["true"]
         self.assertEqual(snapshot["module_graph_edges"], {
             "status": "not measured", "reason": "no graph checks in the saved result",
         })
-
-    def test_module_node_reports_interface_width(self) -> None:
-        self.write_config(GRAPH_MAP_CONFIG + MODULE_GRAPH_CHECK + """
-[modules.application]
-files = ["pkg/*.py", "tests/*.py"]
-entry_points = ["pkg/loader.py"]
-allowed_dependencies = []
-""")
-        self.commit_all()
-
-        document, snapshot = self.snapshot("--only", "module-graph")
-        module = next(row for row in report_rows(snapshot, "modules") if row["name"] == "application")
-        self.assertEqual(module.get("interface"), {"status": "measured", "entry_files": 1, "files": 3})
-        check = self.check_by_id(document, "module-graph")
-        self.assertEqual(report_value(check, "measurement", "module_interfaces", "application"),
-                         {"entry_files": 1, "files": 3})
-
-        _, targeted = self.snapshot("--only", "tests")
-        self.assertTrue(report_rows(targeted, "modules"))
-        for node in report_rows(targeted, "modules"):
-            self.assertEqual(node["interface"], {"status": "not measured", "reason": "not selected"})
-
-        measurement = report_object(check, "measurement")
-        widths = measurement.pop("module_interfaces")
-        legacy = self._map_document(document)
-        module = next(row for row in report_rows(legacy, "modules") if row["name"] == "application")
-        self.assertEqual(module["interface"], {
-            "status": "not measured", "reason": "no interface width in the saved result",
-        })
-
-        measurement["module_interfaces"] = widths
-        check.update(execution="not_run", reason="inventory failed")
-        skipped = self._map_document(document)
-        module = next(row for row in report_rows(skipped, "modules") if row["name"] == "application")
-        self.assertEqual(module["interface"], {"status": "not measured", "reason": "inventory failed"})
-
-        destination = self.base / "invalid-map.json"
-        del module["interface"]
-        with self.assertRaisesRegex(ValueError, "module interface"):
-            gate_result.write_repository_map(str(destination), skipped)
-        module["interface"] = {"status": "measured", "entry_files": 4, "files": 3}
-        with self.assertRaisesRegex(ValueError, "module interface counts"):
-            gate_result.write_repository_map(str(destination), skipped)
 
     def test_survey_module_interface_is_not_measured(self) -> None:
         self.write_config(GRAPH_MAP_CONFIG + MODULE_GRAPH_CHECK)
@@ -1768,21 +1689,29 @@ allowed_dependencies = []
 
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
-        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
+        config = GRAPH_MAP_CONFIG.replace(
+            'pattern = "pkg/*.py"', 'pattern = "[al]*/*.py"',
+        ).replace('[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n\n', "")
+        self.write_config(config + "\n" + MODULE_MAP)
+        (self.repo / "pkg/a:literal.py").unlink()
+        (self.repo / "pkg/loader.py").unlink()
+        (self.repo / "pkg").rmdir()
+        (self.repo / "tests/test_sample.py").unlink()
+        self.add_file("application/a.py", "def choose():\n    return 1\n")
+        self.add_file("library/loader.py", "loader = True\n")
+        self.add_file("notes.md", "# Fixture notes\n")
         self.commit_all()
         document, _ = self.snapshot("--only", "module-graph")
         inventory = report_array(self.check_by_id(document, "inventory"), "measurement", "inventory")
-        inventory.append({"path": "pkg/data.bin", "class": None, "kind": "binary", "lines": None})
+        inventory.append({
+            "path": "application/data.bin", "class": None, "kind": "binary", "lines": None, "code": True,
+        })
         contracts = report_object(self.check_by_id(document, "module-graph"), "measurement")
-        owners = report_object(contracts, "owners")
-        del owners["tests/test_sample.py"]
-        owners["pkg/data.bin"] = "application"
-        edge = {"source": "pkg/a:literal.py", "target": "pkg/loader.py", "line": 1, "kind": "import"}
-        contracts["edges"] = [edge, {**edge, "line": 2}, {**edge, "target": "pkg/a:literal.py"}]
+        edge = {"source": "application/a.py", "target": "library/loader.py", "line": 1, "kind": "import"}
+        contracts["edges"] = [edge, {**edge, "line": 2}, {**edge, "target": "application/a.py"}]
         document["history"] = {"status": "measured", "files": {}, "functions": [], "coupling": [
-            {"left": "pkg/loader.py", "right": "pkg/a:literal.py", "shared_revisions": 1, "degree": 100},
+            {"left": "library/loader.py", "right": "application/a.py", "shared_revisions": 1, "degree": 100},
         ]}
-
         snapshot = self._map_document(document)
         application, library, unassigned = report_rows(snapshot, "modules")
         with self.subTest(overlay="size"):
@@ -1828,19 +1757,17 @@ allowed_dependencies = []
         self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
         document, _ = self.snapshot("--only", "module-graph")
-        owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")
         fixtures = (
-            ("application", "pkg/a:literal.py", "python-score",
+            ("application", "application/a.py", "python-score",
              (("run", True), ("_helper", False), ("Api.call", True), ("_Hidden.call", False)),
              {"status": "measured", "names": ["Api.call", "run"], "count": 2}),
-            ("library", "pkg/my-mod.el", "lisp-score", (("my-mod-open", True), ("my-mod--parse", False)),
+            ("library", "library/my-mod.el", "lisp-score", (("my-mod-open", True), ("my-mod--parse", False)),
              {"status": "measured", "names": ["my-mod-open"], "count": 1}),
-            ("scripts", "bin/run.sh", "bash-score", (("run", None),),
+            ("scripts", "scripts/run.sh", "bash-score", (("run", None),),
              {"status": "not measured", "reason": "no public-name rule for bash-score, legacy-scores"}),
         )
         checks = report_array(document, "checks")
-        for module, path, check_id, subjects, _ in fixtures:
-            owners[path] = module
+        for _module, path, check_id, subjects, _ in fixtures:
             checks.append({
                 "id": check_id, "adapter": "crap", "execution": "completed", "outcome": "pass",
                 "satisfied": True, "reason": None, "findings": [],
@@ -1870,8 +1797,6 @@ allowed_dependencies = []
         self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         self.commit_all()
         document, _ = self.snapshot("--only", "module-graph")
-        owners = report_object(self.check_by_id(document, "module-graph"), "measurement", "owners")
-        owners["pkg/a:literal.py"] = "application"
         report_array(document, "checks").extend(checks)
         self.add_guidance(document)
         return self._map_document(document)

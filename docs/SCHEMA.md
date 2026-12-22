@@ -32,16 +32,6 @@ The startup log on stderr contains one line,
 ```toml
 schema = 2
 
-[modules.app]
-files = ["app/*.py"]
-entry_points = []
-allowed_dependencies = ["library"]
-
-[modules.library]
-files = ["library/*.py"]
-entry_points = ["library/api.py"]
-allowed_dependencies = []
-
 [hygiene]
 max_bytes = 10485760          # optional
 forbidden_paths = ["*.log", "*/artifact/*"]  # optional
@@ -150,22 +140,9 @@ Rules:
 * `schema = 2` is mandatory. Unknown keys are configuration errors.
 * Optional top-level `python_import_roots` configures Python import analysis. See
   [Python import roots](#python-import-roots).
-* `[modules]` requires `[checks.module-graph]` with `adapter = "module_graph"`.
-  Its selection (see [Ordinary check selection](#standard-profile)) must include each owned code file.
-  A `[checks.module-contracts]` table is a configuration error.
-* Each `[modules.NAME]` requires `entry_points` and `allowed_dependencies` arrays of unique
-  strings. It also requires a nonempty `files` array of unique patterns unless the module
-  declares `residual = true`. `files` uses case-sensitive `fnmatchcase` over the full
-  repository-relative path. A wildcard can span slashes. A policy may declare at most one
-  residual module. Its `files` array must be omitted or empty. `residual` is a boolean and
-  defaults to `false`. `entry_points` names exact repository-relative files. Both path arrays reject
-  empty, `.` and `..` components and NUL characters. `allowed_dependencies` names modules anywhere
-  in the table. Invalid declarations exit 2.
-* Optional `[capabilities.NAME]` tables declare a nonblank capability name and exactly two
-  required fields. `owner` is a nonblank string naming a declared module. `entry_points` is a
-  nonempty array of distinct, exact, case-sensitive repository-relative paths. The paths reject
-  glob syntax, empty, `.` and `..` components, and NUL characters. Declaring any capability
-  requires `[modules]` and the module graph check. An omitted or empty `[capabilities]` declares none.
+* Module structure is measured from the dependency graph, not declared: there are no module
+  tables, dependency allowances or entry-point lists in policy. A policy that still sets
+  `[modules]` or `[capabilities]` is refused as an unknown key, naming it.
 * Each `[checks.ID]` table and the optional `[history]` table can declare a
   `reasons` table. Give each explicitly set nonzero numeric key a non-empty
   string explaining the value. A zero
@@ -289,8 +266,7 @@ language and for allowances), `status`, `reason` and `paths`. Allowance rows als
 
 Every policy allowance entry is an excluded row: a
 `speculative_generality` `public_entry_points` entry, a `fails_first` `preserving_subjects`
-prefix, a `secrets` `sha256_provenance` record and pointer, a module or capability `entry_points`
-path, a module `allowed_dependencies` target, a `hygiene.publication_trees` pattern, and each
+prefix, a `secrets` `sha256_provenance` record and pointer, a `hygiene.publication_trees` pattern, and each
 entry that a lint check's Ruff configuration exempts. A Ruff setting exempts when a word of its
 name is `ignore`, `ignores`, `exclude`, `exempt`, `allow`, `allowed` or `suppress`, in any table:
 each listed item is one entry, and so is an enabled flag. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
@@ -770,7 +746,7 @@ worktree changes are outside this commit-to-commit measurement.
 | `lines` | Git numstat additions and deletions. Replacements count in both directions. Binary content makes the line counts unavailable. |
 | `definitions` | Changed named Python and Emacs Lisp definitions identified by the language registry's CRAP readers. Identity includes the file and qualified name. |
 | `files` | Paths in the two commit trees, including gitlinks. A move removes the old path and adds the new path. |
-| `modules` | Module names that gain their first owned file or lose their last owned file under the policy map. Ownership uses Git path metadata and policy rules. |
+| `modules` | Top-level folder names that gain or lose their first regular file in the tree. Top-level files count under `root`. |
 | `import_edges` | Distinct outgoing dependency references from changed source files. The registry reads declared targets locally, including external targets, with no target-file measurements. |
 | `policy_keys` | Declared TOML key paths in `quality-gate.toml`, including tables and keys within indexed table arrays. |
 | `cli_options` | Unavailable because there is no language-neutral driver. |
@@ -825,8 +801,8 @@ Check keys:
   the landing decision. Fails-first is marked as a change check by its adapter.
 * `caused_by` - the root check ids this failure follows from, or null for a
   root and for a satisfied entry; see [Roots and consequences](#roots-and-consequences).
-* `duration_seconds`, `budget_seconds`. The module contract reports 600 seconds when it attempts
-  extraction, covering extraction and edge evaluation. Built-ins otherwise report a null budget.
+* `duration_seconds`, `budget_seconds`. The module graph reports 600 seconds when it attempts
+  extraction. Built-ins otherwise report a null budget.
 * `diagnostics` - `argv` (array or null), `exit_code` (integer or null),
   `signal` (integer or null), `output_bytes`, `output_tail` (at most 4 KiB),
   `output_truncated`, and `error` when execution failed. The gate reads the tool
@@ -1044,8 +1020,7 @@ checkout, discovery and replay.
 #### Module depth measurement
 
 The `module_depth` adapter records static evidence with metric version
-`module-depth/1`. Its reason is `<n> files over the bound <bound>`, followed by
-`; <n> modules split into parts` when there are any.
+`module-depth/1`. Its reason is `<n> files over the bound <bound>`.
 
 Each production file over the bound adds one finding with `subject` and `file` (the path), `count`,
 `bound`, `names`, `blocking` and `message`. `names` has one object per name that other production
@@ -1054,50 +1029,10 @@ files use, with `name` and its using `files`, the most used name first. The rule
 that the judged change moved out of it. Only module-level names count, and a use counts only when
 it resolves to the defining file. `checks.ID.threshold` may lower the bound of 18.
 
-Each module whose production files form two or more parts, at least two of them used by another
-module, adds one finding with `subject` (the module name), `parts` (the part count) and `message`.
-The message lists each used part's sorted files, at most five followed by `and <n> more`, then the
-unused parts, and names the fix. The outcome is `fail` when a finding blocks.
-
-The `measurement.modules` array contains one object per declared module, ordered by
-descending interface width and then module name. Unmeasured modules appear last.
-
-| Key | Meaning |
-|---|---|
-| `module` | Declared module name. |
-| `files` | Number of owned production source files. |
-| `lines` | Total physical lines across those files. |
-| `definitions` | Number of distinct bindings by file, scope, namespace and name. |
-| `interface` | Number of those definitions with at least one call or value reference from production source in another declared module that has a resolved dependency edge to the defining file. Uses must match the language, name and namespace. |
-| `values` | Number of bindings defined by a value form at least once. |
-| `depth` | `lines / interface`, or null for an interface of zero. |
-| `parts` | Number of connected groups of those files, joined by resolved dependency edges between two files of the module in either direction. |
-
 Python supplies values for classes and assigned names in module and class scope. Emacs Lisp
-and Bash supply value bindings in a namespace distinct from functions.
-
-The runner records languages without a `shape_facts` reader in `measurement.missing_readers`.
-A module with source in an unmeasured language has null values for all seven measurements.
-A module has null values for all seven measurements and yields no split finding if the graph
-extraction lists one of its files in its reader refusals, the `shape_facts` reader refuses a file,
-or loading a file for that reader raises a filesystem error. Other modules are still measured.
-A file in the graph reader refusals contributes no
-dependency edge in either direction to any module's interface or parts. The check prints
-`module <name> not measured: <file>: <reason>` for each such file, with `<file>:<line>` for a graph
-refusal.
-
-Unresolved references are listed in `measurement.gaps`, omitted when empty: one row per
-unresolved reference with `file`, `line`, `module`, `kind`, `operand`, `reason`, `message` and
-`possible_targets`. `module` is null for a file that no module owns, and such a row withholds
-nothing. Each row's `withheld` lists the sorted qualified measurements
-(`<module>.interface`, `<module>.depth`, `<module>.parts`, `<module>.split`) that the gap alone
-could still change. The listed measurements are reported as null, and listed split findings
-are withheld. A gap withholds another
-module's interface and depth only when a production use in the gap's own file names a
-definition there that no resolved use has reached; a gap in a test file withholds nothing.
-A gap withholds `parts` when it can join two parts of its own module, and `split` only when
-it can join parts or reach an unused part and some resolution gives the module at least two
-used parts.
+and Bash supply value bindings in a namespace distinct from functions. The runner records
+languages without a `shape_facts` reader in `measurement.missing_readers`. A file whose source
+cannot be read or parsed makes the check an error and names the file.
 
 #### Verification measurement
 
@@ -1112,28 +1047,12 @@ sources name no suite file prints `<check>: not measured (no suite file)` and re
 `driver: "suite file"` with an empty `paths` list. The two gaps are decided in this
 order: test source, suite file.
 
-#### Module contract evidence
+#### Module graph evidence
 
 The configured `module-graph` check uses `adapter = "module_graph"` and
-`metric_version = "module-graph/4"`. With `[modules]` declared, failed inventory makes it
-unsatisfied with `caused_by = ["inventory"]`. Its `findings` array retains ownership, extraction,
-interface and capability diagnostics. Reader errors include `file`, `stage`,
-`line` and `message`.
-`measurement.owners` maps file paths to their resolved module names. It is present whenever
-ownership resolution ran, including when dependency extraction was skipped or failed. An empty
-object records that no files received owners.
-Each distinct violating edge produces a `module-interface` finding ordered by source path, line,
-target path and edge kind. Its top-level `rule` is the catalog id `module_graph/module-interface`;
-it has `edge` (`source`, `line`, `target`, `kind` and `via` for a re-routed import),
-`source_module`, `target_module`, `failed_conditions` and `permitted_entry_points`.
-`failed_conditions` lists each applicable condition, `dependency-not-allowed` and
-`target-not-entry-point`. `permitted_entry_points` is sorted and can be empty.
-Invalid capability paths report `module_graph/invalid-entry-point` with `key` set to
-`capabilities.NAME.entry_points[INDEX]`, `file`, `module` (the declared owner), `reason` and
-`message`. Each `capability-owner` finding has the caller `file` and one-based `line`, `capability`,
-`owner`, `source_module`, `edge` (`source`, `line`, `target`, `kind`), and `message` naming the
-capability and owner. Findings are unique and sorted by caller path, line, target path, edge kind
-and capability name. Stderr includes the caller location.
+`metric_version = "module-graph/4"`. Its `findings` array retains cycle, folder interface,
+suite and program diagnostics. Reader errors include `file`, `stage`,
+`line` and `message`. A reader refusal makes the check an error.
 
 The module graph reports these fields in `measurement` when extraction is available.
 
@@ -1149,8 +1068,7 @@ The module graph reports these fields in `measurement` when extraction is availa
 
 A hard failure after a validated refusal can report refusal evidence without a completed
 edge report. The module graph emits ordinary diagnostics once per completed extraction
-per reuse segment, including repeats within that emission. Contract findings keep their
-own diagnostics. Targeted graph measurements report `module_count`, `edge_count` and
+per reuse segment, including repeats within that emission. Targeted graph measurements report `module_count`, `edge_count` and
 `provider_count`, preserve the findings and diagnostics, and omit the full path and edge lists.
 Where applicable they also report `fan_in_total`, `fan_out_total`, and directory rollup counts
 and cycle evidence.
@@ -1163,21 +1081,9 @@ sequence breaking ties. A component with a sourcer cycle chooses among cycles wi
 a `sourcer-call` edge. Cycle findings cover components with at least two files and
 each self-dependency. Suite and program findings include their offending `edge`.
 The reported structural rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
-`module-cycle`, `program-dependency`, `subtree-internal`, and
+`program-dependency`, `subtree-internal`, and
 `suite-import`; each finding's top-level `rule` prefixes these with `module_graph/`. The
-`measurement.rules` array lists the local structural rule IDs. When `[modules]` is declared,
-`measurement.rules` also lists the contract rule IDs.
-
-After successful ownership validation, `module-cycle` reports one finding per strongly
-connected component of at least two declared modules. Its edges come from the same resolved
-file dependencies as `module-interface`, mapped through the ownership record. The finding's
-`measurement` includes `rule`, the sorted `component`, and a `cycle` containing one witness
-file edge for each step of a cycle within that component. `locations` holds the source line
-of each witness.
-
-When ownership is measured, `measurement.module_interfaces` maps each declared module
-name to integer counts `files` for owned code files and `entry_files` for declared entry
-points among those files.
+`measurement.rules` array lists the local structural rule IDs.
 
 #### Directory measurement
 
@@ -1425,7 +1331,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `clone_groups` | Reported clone groups, each with `check`, `kind`, and the original `finding`. |
 | `inventory` | The inventory check's `measurement.inventory` array. An error result without an inventory check has an empty array. |
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
-| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map uses recorded `module-graph` ownership when present. Otherwise, it derives owners from top-level folders for the paths the inventory rows mark as code and graph module paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
+| `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map derives owners from top-level folders for the paths the inventory rows mark as code, graph module paths and function measurement paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
 | `board_columns` | Ordered descriptions of the board's 12 columns. Each entry has a `key` matching a module board cell, a display `label`, and a plain-language `meaning` also shown in the Status glossary. |
 | `rows` | The five ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
 | `row_layouts` | Layout names mapped to the ordered arrays of column roles used by `rows`. |
@@ -1446,12 +1352,12 @@ Remaining findings have kind `measurement`.
 | --- | --- | --- |
 | Module | `name` | Module name or the fallback bucket `unassigned`. In surveys, a tracked file's module is its top-level folder or `root` for a top-level file. |
 | Module | `assigned` | Boolean. True for a module with assigned files. False for the fallback bucket of files without an owner. |
-| Module | `ownership` | Exactly `{"status": "measured"}` when a check result carries an ownership record, or `{"status": "derived", "rule": "top-level folder"}` when the map derives ownership. Survey maps derive ownership for every tracked file, including Gitlinks. |
+| Module | `ownership` | Exactly `{"status": "derived", "rule": "top-level folder"}`. Survey maps derive ownership for every tracked file, including Gitlinks; check maps derive it from measured paths. |
 | Module | `size` | Required report-only object with `status: "measured"` and integer `files`, `text_files`, and `lines`. Counts cover every file in the node, including `unassigned`. All files count toward `files`. Only inventory rows with `kind: "text"` contribute to `text_files` and the sum of `lines`. |
 | Module | `fan_in` | Required report-only object with `status: "measured"` and `modules`, the sorted, distinct owners of source files with a `module_graph_edges` edge into a file owned by this module. Edges between files in the same module, edges without two owners, and history coupling are excluded. A survey module with no source files selected for graph measurement reports an empty `modules` list. Otherwise, if `module_graph_edges` has `status: "not measured"`, this object carries the same status and `reason`. |
 | Module | `uses` | `status: "measured"` with `modules`, rows of `module` and summed `count` for outgoing cross-module edges with two owners. Rows are ordered by descending count then by module name. When graph edges are unavailable, this overlay carries the status and reason from `module_graph_edges`. |
 | Module | `used_by` | `status: "measured"` with `modules`, rows of `module` and summed `count` for incoming cross-module edges with two owners. Rows are ordered by descending count then by module name. When graph edges are unavailable, this overlay carries the status and reason from `module_graph_edges`. |
-| Module | `interface` | Required report-only object with `status: "measured"`, integer `entry_files`, and integer `files` from `measurement.module_interfaces`. The counts satisfy `0 <= entry_files <= files`. Derived modules, including all survey modules, report `status: "not measured"` with reason `no declared entry points` when module ownership is not declared. If the graph check did not run, a check map reports the run's reason. Older saved results with declared ownership and no width measurement report `no interface width in the saved result`. |
+| Module | `interface` | Required report-only object. Module structure has no declared entry points, so the object reports `status: "not measured"` with reason `no declared entry points`. |
 | Module | `public_definitions` | Required report-only object with `status: "measured"`, `names` and an integer `count` when every function row in the module has a `public` flag. `names` is the sorted list of the module's unique public definition names, each the definition's name within its file: the CRAP subject with its `PATH:` prefix removed, the same form in Python and Emacs Lisp. Several rows for one definition, such as one function measured by two checks, contribute one name. `count` is always `len(names)`. A module with no function rows reports empty `names` and zero. If any row lacks the flag, including in older saved results, the object has `status: "not measured"` and reason `no public-name rule for CHECK`, listing each affected check ID once in sorted order. Survey names source definitions by the language's public-name rule and reports `not measured` when a source has no public-name rule or the definitions could not be read. |
 | Module, folder, or file | `finding_counts` | Counts keyed by `blocking` and `measurement`. A finding contributes once per distinct file, folder, and module it touches, including the `unassigned` bucket. |
 | Module, folder, file, or function | `headroom` | Object with integer `at` and `near` counts and `untested`. Every finding present on the node counts, whatever its kind; a finding without a numeric `value` and `threshold` counts in neither. `at` counts findings whose value equals their threshold. `near` counts findings within 20% of the threshold on the allowed side: `0.8 * threshold <= value < threshold`. A folder, file or module counts each distinct finding once, as `finding_counts` does. `untested` counts the node's functions whose measured `coverage` is 0. A function counts itself, and a folder, file or module sums over its functions. Each scored subject is a function, including `PATH:<module>`. A node with no function of measured coverage reports `untested` as `{"status": "not measured", "reason": ...}`, never 0. |

@@ -9,7 +9,9 @@ with `python_tests` and `elisp_tests` as its runners; `crap` is the shared CRAP 
 measure or excluded. Each check module owns its descriptor, spec parser, and runner.
 `adapter_core.py` provides the shared adapter types, registration validation, and helpers.
 `adapters.py` assembles the descriptors in registry order, loads policy, and owns the immutable
-language driver table. Imports between modules follow the module contracts in `quality-gate.toml`.
+language driver table. Module structure is measured from the dependency graph by file and folder
+cycles, folder interfaces, the per-file depth bound and the program-dependency rule; policy declares
+no module contract.
 Checks receive the drivers through their run context. The gate judges the tree it checks using
 that tree's own policy and tool configuration. Every tool of a run resolves from the tools lock
 read at its start. This repository's own

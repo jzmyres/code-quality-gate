@@ -87,10 +87,6 @@ _UNBUILT_GAPS = {
     "the shell surface reader supplies no command vector for duplicate launch",
     "module_graph/suite-import bash: no flag fixture: "
     "Bash has no test definition, so a Bash file is never a suite",
-    "module_graph/module-extraction lisp: no flag fixture: "
-    "an Emacs Lisp reader refusal is a check error, not a completed finding",
-    "module_graph/module-extraction bash: no flag fixture: "
-    "a shell reader failure is a check error, not a completed finding",
     "verification/not-run bash: no flag fixture: "
     "Bash has no native test definition, so verification reads no Bash test source",
     *(f"verification/no-cover {language}: no flag fixture: {_ONLY_PYTHON_CRAP}"
@@ -571,9 +567,11 @@ class CatalogGateTests(_CatalogCase):
         entry = gate / "qg.py"
         entry.write_text(
             entry.read_text(encoding="utf-8").replace(
-                "    from quality_gate.cli import main",
+                "    sys.dont_write_bytecode = True\n", "",
+            ).replace(
+                "    sys.exit(quality_gate.main())",
                 f"    with open({str(calls)!r}, 'a') as stream:\n        print(*sys.argv, file=stream)\n"
-                "    from quality_gate.cli import main",
+                "    sys.exit(quality_gate.main())",
             ),
             encoding="utf-8",
         )

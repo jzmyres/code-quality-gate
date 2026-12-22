@@ -5,8 +5,6 @@ import sys
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol, runtime_checkable
-
 from . import module_graph
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule
@@ -15,7 +13,7 @@ from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Languages, Suppressions
 from .lint import RUFF_IGNORE_SETTINGS
-from .policy import CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import DeclaredSuite, CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import Diagnostics, CheckDeadline
 from .test_results import SuiteDriver
@@ -79,14 +77,6 @@ def _measure_exclusions(
     ]
 
 
-@runtime_checkable
-class _DeclaredSuite(Protocol):
-    @property
-    def declared_paths(self) -> tuple[str, ...]:
-        """Name the paths the suite's own declaration lists, such as its runner or the suite file it loads."""
-        ...
-
-
 def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
     """List the test-flagged files in the language the test check's runner runs."""
     language = test_check.suite_language
@@ -110,7 +100,7 @@ def _not_run_findings(
 ) -> list[Finding]:
     """Name each suite file that no executed test, dependency edge or suite declaration accounts for."""
     spec = test_check.spec
-    assert isinstance(spec, _DeclaredSuite)
+    assert isinstance(spec, DeclaredSuite)
     files = _suite_files(context, test_check)
     candidates = files if selection is None else [path for path in files if path in selection]
     seeds = sources.intersection(context.inventory_files)

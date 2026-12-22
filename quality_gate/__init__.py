@@ -10,3 +10,11 @@ data, and python_crap.py joins coverage with ast complexity. checks.py runs the
 adapters, gate_result.py computes the decision, identity.py owns the run
 identity, and cli.py holds the command line. qg.py is only the entry point.
 """
+
+__all__ = ("main",)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run a gate command."""
+    from .cli import main as run
+    return run(argv)

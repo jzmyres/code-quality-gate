@@ -86,55 +86,6 @@ classes = ["python"]
         self.assert_finding("folder-cycle", "parent/a/x.py:1", "parent/b/x.py:1",
                             "parent/a/__init__.py", "parent/b/__init__.py")
 
-    def test_declaration_replaces_the_conventional_interface(self) -> None:
-        self.write_config(self.policy + """
-[modules.remaining]
-residual = true
-entry_points = []
-allowed_dependencies = ["public"]
-
-[modules.public]
-files = ["b/*.py"]
-entry_points = ["b/api.py"]
-allowed_dependencies = []
-""")
-        self.add_file("a/x.py", "import b\nimport b.api\n")
-        self.add_file("b/__init__.py", "")
-        self.add_file("b/api.py", "")
-        self.assert_finding("subtree-internal", "a/x.py:1", "b/__init__.py", "b/api.py")
-
-    def test_a_folder_declaration_can_expose_a_nested_entry_point(self) -> None:
-        self.write_config(self.policy + """
-[modules.remaining]
-residual = true
-entry_points = []
-allowed_dependencies = ["b"]
-
-[modules.b]
-files = ["b/*.py"]
-entry_points = ["b/internal/z.py"]
-allowed_dependencies = []
-""")
-        self.add_file("a/x.py", "import b.internal.z\n")
-        self.add_file("b/internal/z.py", "")
-        self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
-
-    def test_an_explicitly_closed_folder_rejects_its_initializer(self) -> None:
-        self.write_config(self.policy + """
-[modules.remaining]
-residual = true
-entry_points = []
-allowed_dependencies = ["b"]
-
-[modules.b]
-files = ["b/*.py"]
-entry_points = []
-allowed_dependencies = []
-""")
-        self.add_file("a/x.py", "import b\n")
-        self.add_file("b/__init__.py", "")
-        self.assert_finding("subtree-internal", "a/x.py:1", "b/__init__.py", "no entry points")
-
     def test_elisp_uses_the_folder_named_interface(self) -> None:
         self.write_config(self.policy + """
 [[rule]]

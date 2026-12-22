@@ -52,16 +52,6 @@ pattern = "*.js"
 class = "python"
 reason = "JavaScript source"
 
-[modules.python]
-files = ["a.py"]
-entry_points = []
-allowed_dependencies = []
-
-[modules.javascript]
-files = ["b.js"]
-entry_points = []
-allowed_dependencies = []
-
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]

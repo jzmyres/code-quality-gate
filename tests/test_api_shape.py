@@ -35,6 +35,7 @@ reason = "Shell fixture"
 class _ApiShapeTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
+        self.default_tool_env()
         self.add_file("errors.py", "class PackageError(Exception):\n    pass\n")
         self.add_file("fixture.sh", "#!/bin/sh\nexit 0\n")
         self.add_file("seed.el", "(provide 'seed)\n")

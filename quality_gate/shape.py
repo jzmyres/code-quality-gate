@@ -46,6 +46,7 @@ from .languages import (
 from .policy import (
     Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
 )
+from .programs import program_files
 from .ratchet import Finding, Location
 from .runner import CheckDeadline, Scratch
 
@@ -159,6 +160,7 @@ class _ShapeInput:
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
     production_functions: tuple[FunctionShape, ...] = ()
+    programs: frozenset[str] = frozenset()
 
 
 def _after_path(header: str) -> str | None:
@@ -514,6 +516,7 @@ def _shape_input(
     *,
     corpus: _ShapeCorpus,
     baseline: _ShapeBaseline,
+    programs: frozenset[str] = frozenset(),
 ) -> _ShapeInput:
     """Build the current and historical indexes shared by the rules."""
     diff = baseline.diff
@@ -534,7 +537,7 @@ def _shape_input(
     unresolved = _unresolved_sites(indexes)
     return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
                       orphans, current, spec, limit, tuple(scoped), unresolved,
-                      _selected_functions(selected, lambda item: True))
+                      _selected_functions(selected, lambda item: True), programs)
 
 
 def _unresolved_sites(indexes: _ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
@@ -718,12 +721,14 @@ def _include_historical_paths(
 
 def _shape_inputs(
     context: AdapterContext,
-    spec: _ShapeSpec,
     limit: float,
     base: DiffBase,
     *,
     driver_for: Callable[[str], ShapeDriver],
+    programs: frozenset[str] = frozenset(),
 ) -> list[_ShapeInput]:
+    spec = context.check.spec
+    assert isinstance(spec, _ShapeSpec)
     diff = diff_lines(context.root, base.commit)
     selected, _ = select_files(
         context.config, context.check, context.inventory_files, context.classes,
@@ -760,6 +765,7 @@ def _shape_inputs(
                 language=language,
             ),
             baseline=_ShapeBaseline(diff=diff, base=sources, config=context.config),
+            programs=programs,
         )
         for language in sorted(active)
     ]
@@ -1030,6 +1036,7 @@ def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
     for function in (*shape.candidates, *shape.orphans):
         if (
             function.identity in findings or function.protocol_method
+            or function.path in shape.programs
             or not _has_no_use(function, shape.uses)
         ):
             continue
@@ -1383,10 +1390,10 @@ def _run_shape(context: AdapterContext) -> CheckResult:
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(
                      context,
-                     spec,
                      limit,
                      base,
-                     driver_for=driver_for)
+                     driver_for=driver_for,
+                     programs=program_files(context))
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
     return _finish_shape(run, shapes, base, spec)

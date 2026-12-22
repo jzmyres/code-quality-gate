@@ -5,32 +5,13 @@ import math
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Final, Protocol
+from typing import Protocol
 
 from .policy import GateError as GateError
 from .policy import JsonValue, PolicyAdapter, UnsupportedError
 
 
 DUPLICATE_LAUNCH = "duplicate launch"
-
-AMBIGUOUS_OWNERSHIP: Final = "ambiguous-ownership"
-CAPABILITY_OWNER: Final = "capability-owner"
-INVALID_ENTRY_POINT: Final = "invalid-entry-point"
-MODULE_EXTRACTION: Final = "module-extraction"
-MODULE_INTERFACE: Final = "module-interface"
-UNCOVERED_FILE: Final = "uncovered-file"
-UNUSED_PATTERN: Final = "unused-pattern"
-
-MODULE_CONTRACT_RULES = (
-    AMBIGUOUS_OWNERSHIP,
-    CAPABILITY_OWNER,
-    INVALID_ENTRY_POINT,
-    MODULE_EXTRACTION,
-    MODULE_INTERFACE,
-    UNCOVERED_FILE,
-    UNUSED_PATTERN,
-)
-
 
 class _RatchetDescriptor(Protocol):
     @property

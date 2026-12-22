@@ -668,6 +668,14 @@ reason = "Unmeasured configuration"
         self.assertEqual(scanner.scan("# between recipe lines"), 0)
         self.assertEqual(scanner.scan("\t@# recipe"), 2)
 
+    def test_make_code_drops_directive_and_recipe_comments(self) -> None:
+        text = "NAME = a.py # b.py\n# c.py\nrun: d.py\n\tpython3 e.py # f.py\n"
+        try:
+            code = comments.make_code(text)
+        except NotImplementedError as error:
+            self.fail(f"the makefile reader cannot drop comments: {error}")
+        self.assertEqual(code, "NAME = a.py \n\nrun: d.py\n\tpython3 e.py \n")
+
     def test_make_reader_tracks_a_comment_on_a_continued_recipe(self) -> None:
         path = "rules.mk"
         self.add_file(path, "all:\n\t@echo \\\n\t argument # real\n")

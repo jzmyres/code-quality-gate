@@ -328,11 +328,6 @@ class GateLedgerTests(FixtureCase):
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]
-
-[modules.source]
-files = ["*.py"]
-entry_points = []
-allowed_dependencies = []
 """
 
     def expected_ids(self) -> set[str]:
@@ -556,7 +551,7 @@ reason = "Submodule configuration"
         self.write_config(_policy_with(["""
 [checks.comments]
 adapter = "comments"
-"""]) + self.module_policy.replace('"*.py"', '"missing/*.py"'))
+"""]) + self.module_policy)
         self.add_file("a.py", "print('a')\n# private comment marker\n")
         self.commit_all()
         result, document = self.run_json()

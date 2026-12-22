@@ -338,8 +338,7 @@ class SurveyTests(FixtureCase):
         config = survey._survey_policy(self.repo, {**code, "README.md": "other"}, code)
         self.assertEqual(files.selection_classes(config, config.checks["module-graph"]), ["bash", "python"])
         self.assertNotIn("checks", config.classes["other"].__dataclass_fields__)
-        self.assertEqual(config.module_contracts.modules, {})
-        self.assertIs(config.module_contracts.declared, expr2=False)
+        self.assertNotIn("module_contracts", vars(config))
 
     def test_public_definition_names_use_the_map_source(self) -> None:
         """Name recorded public functions for check maps and survey names for survey maps."""

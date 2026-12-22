@@ -10,7 +10,6 @@ from .adapter_core import (
     ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, check_read_paths,
 )
 from .files import Inventory, InventoryClasses, Repository, partition_languages, selection_classes
-from .module_graph import validate_contract_selection
 from .policy import CheckDef, Config, ConfigDocument, ConfigError, RawTable
 
 _RUFF_FLOOR = "profile/ruff-floor"
@@ -342,6 +341,5 @@ def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.
     _validate_names_standard(config)
     if root is not None and (root / ".git").exists():
         files, inventory, _ = Inventory(root, config).classify()
-        validate_contract_selection(config, inventory)
         _require_coverage(config, inventory, languages.Languages(drivers).profiled(), root=root, files=files)
     return config

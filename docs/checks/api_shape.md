@@ -21,12 +21,14 @@ standard profile requires it for Python and Emacs Lisp.
 * A Python function or class with no production import or entry-point use belongs behind a
   private name. A test-only import does not count. The shape check measures whether a function is
   called or directly tested, and API shape measures whether other production files need it exposed.
+  A definition whose file is [run as a program](#files-run-as-programs) is exempt.
   A name declared in the module's `__all__` is an intentional export and is exempt from
   `unused-public`, however `__all__` is built from literal sequences, concatenation, `+=`,
   `append`, or `extend`.
 * An Emacs Lisp public definition, one whose name has no `--`, with no reference from another
-  production file is `unused-public`. A `(defvar NAME)` declaration without a value defines
-  nothing and is not reported. Entry points used by name are exempt: interactive commands
+  production file is `unused-public`, except in a file [run as a program](#files-run-as-programs).
+  A `(defvar NAME)` declaration without a value defines nothing and is not reported. Entry points
+  used by name are exempt: interactive commands
   (an `interactive` form after the docstring and any `declare`), modes from `define-minor-mode`,
   `define-global-minor-mode` or `define-derived-mode`, `defvar-keymap` keymaps, user options from
   `defcustom`, faces from `defface`, variables named with a `-hook`, `-functions` or `-map`
@@ -62,3 +64,24 @@ Both collect evidence from production files and report findings in the check's s
   uses only words from its symbol's name after lowercasing and dropping punctuation and
   `return`, `returns`, `the`, `a`, `an`, `of`, `for`, `to` and `and`. The name
   splits at underscores and case changes.
+
+## Files run as programs
+
+The API shape and shape checks measure which files the repository runs as programs. No policy key
+names them. A file is a program when one of these launches it:
+
+* a process launch in Python or Emacs Lisp whose literal command names the file, or names its module
+  after `-m`;
+* a shell command that executes the file, or `runpy.run_path` or `runpy.run_module` with
+  `run_name="__main__"`;
+* a `command` check or a test suite the policy configures;
+* a makefile, outside its comments;
+* the `scripts`, `gui-scripts` or `entry-points` tables of the root `pyproject.toml`, by module.
+
+A path is read relative to the launching file's folder and to the repository root. Importing,
+sourcing or loading a file does not run it as a program, and neither does naming it in a comment or
+in a tool's settings.
+
+Proof boundary: every file a launched command names counts, so a file passed to another program as an
+argument is treated as a program. A command that is computed, or that only a CI workflow, `setup.py`
+or `setup.cfg` names, is not measured, so its file is judged like any other.

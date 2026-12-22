@@ -51,7 +51,7 @@ consumer's own tree. The [quick start](#quick-start-in-a-consuming-repository) a
 its path.
 
 **Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
-detection, an optional `[modules]` ownership and interface map, and one `[checks.ID]` table per
+detection, and one `[checks.ID]` table per
 configured check naming its adapter and that
 adapter’s keys, including its threshold when applicable. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
@@ -130,11 +130,12 @@ result records the outcome and the summary counts it separately, as in
 `check: passed with 1 not applicable`. If a required check selects zero files while its inventory
 contains a language it covers, the check fails and names the classes and the detected file count.
 
-### Upgrading consumer pins for module contracts
+### Upgrading consumer pins for measured module structure
 
-At the next gate pin bump, delete `[checks.module-contracts]`. With a `[modules]` declaration, include
-every class that contains owned code in the graph check. Update the policy
-together with the gate pin.
+At the next gate pin bump, delete every `[modules]` and `[capabilities]` table and every
+`[checks.module-contracts]` table. Module structure is measured from the dependency graph; a policy
+that still sets module tables, dependency allowances or entry-point lists is refused as an unknown
+key.
 
 ## Requirements
 
@@ -472,8 +473,8 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
 
 `check` runs `inventory` and `hygiene`, followed by the configured checks in policy order.
 It prints progress on stdout and failures on stderr. When inventory fails, hygiene still runs
-and subsequent checks report that inventory blocked them. A policy with `[modules]` requires
-a `[checks.module-graph]` table. See the [module declaration schema](docs/checks/module_graph.md#module-contracts-and-consumer-cutover).
+and subsequent checks report that inventory blocked them. Module structure is measured from the
+dependency graph without a declared module contract.
 
 Bare `check` requests targeted verification against the local merge base with `main`.
 `check --base REV` selects another reference for that merge base. Git resolves and pins
@@ -620,11 +621,6 @@ for these rows is `not measured` too. For `surface-owner` alone, so is a process
 source does not spell out. A check with a `not measured` row never passes.
 The ledger makes allowances visible and countable and refuses none of them.
 
-With `[modules]`, `module-graph` reports ownership, extraction and interface findings in `findings`.
-A `module-interface` finding includes the file edge with its line and kind, both module owners,
-the failed conditions and the destination's sorted public entry points. If inventory failed,
-the contract has `caused_by = ["inventory"]`.
-
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
 Later bounded and proof adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
@@ -759,8 +755,7 @@ The gate uses the same order for every repository.
    production files, rounded down; it was re-derived from the resolved counts, superseding the
    name-matching bound of 31. A policy may lower the bound and may not raise it. Names that a change
    moves out of a file still count toward that file. The rule judges one change, so it does not catch
-   a split followed by growth in a later change. A file over the bound fails the check. The check
-   also reports each declared module's interface width, size and parts.
+   a split followed by growth in a later change. A file over the bound fails the check.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
 5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 
@@ -1013,11 +1008,6 @@ and the allowed keys. The complete shape is:
     patterns = ["*.py", "*.sh", "*.el"]   # fnmatch on the repository-relative path
     shebangs = ["sh", "bash", "python*"]  # fnmatch on the first-line interpreter basename, after env
 
-    [modules.application]
-    files = ["*"]
-    entry_points = []
-    allowed_dependencies = []
-
     [hygiene]
     max_bytes = 10485760                  # optional; this is the default
 
@@ -1129,11 +1119,9 @@ Notes:
 * `pattern` is matched with `fnmatch.fnmatchcase` against the repository-relative path. `*` matches
   slashes too, so `*.py` matches Python files at any depth.
 * Every enumerated file must match exactly one rule, and every rule must match at least one file.
-* With module contracts enabled, every inventoried code file must match exactly one declared
-  module. Module `files` patterns use the same case-sensitive repository-relative matching as inventory rules. Every module pattern
-  must match code, and multiple patterns may match the same file within one module. Entry points
-  are exact owned code paths. Dependency allowances name declared modules. Use an explicit empty
-  `[modules]` table for a code-free tree.
+* Module structure is measured from the dependency graph. The policy format has no module tables,
+  dependency allowances or entry-point lists; a policy that sets `[modules]` or `[capabilities]`
+  is refused as an unknown key.
 * `reason` is mandatory and must be non-empty for every rule. `description` is mandatory and non-empty
   for every class.
 * A class with `code = true` may hold code files. A code file may not be placed in a class with

@@ -67,7 +67,6 @@ from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
 from .json_input import JsonValue
 from .languages import EnvironmentFinding
-from .module_graph import validate_contract_selection as validate_contract_selection
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
@@ -467,8 +466,6 @@ def _selection_can_skip_adapter(
     descriptor: policy.PolicyAdapter | None, context: AdapterContext,
 ) -> TypeGuard[AdapterDescriptor]:
     if not isinstance(descriptor, AdapterDescriptor):
-        return False
-    if context.config.checks_module_contracts(context.check.id):
         return False
     rule = descriptor.profile_rule
     if rule.driver == "suite":

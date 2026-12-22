@@ -20,10 +20,8 @@ from .test_results import SuiteDriver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
-    from . import (
-        api_shape, compat_shims, names,
-        speculative_generality, swallowed_errors,
-    )
+    from . import compat_shims, names, speculative_generality, swallowed_errors
+    from .api_contract import ApiDriver
     from .untyped_interior import Driver as UntypedInteriorDriver
 
 
@@ -95,7 +93,7 @@ class Language:
     suite: SuiteDriver | None = None
     names: _CommentDriver[names.Binding] | None = None
     types: DiagnosticDriver[TypesSpec] | None = None
-    api_shape: api_shape.ApiDriver | None = None
+    api_shape: ApiDriver | None = None
     untyped_interior: UntypedInteriorDriver | None = None
     module_initializer: str | None = field(default=None, metadata=_FACT)
     surfaces: SurfaceDriver | None = None

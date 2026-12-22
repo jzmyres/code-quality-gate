@@ -6,8 +6,6 @@ import json
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypedDict
-
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, JsonValue, mapping
 from .policy import GateError
@@ -18,12 +16,6 @@ DIAGNOSTIC_CODE_FIELD = "code"
 
 
 type FindingIdentity = str | int | float | None | Sequence[FindingIdentity] | ReportFields
-
-
-class FindingRule(TypedDict):
-    """Identify the rule that generated a source finding."""
-
-    rule: str
 
 
 @dataclass(frozen=True)

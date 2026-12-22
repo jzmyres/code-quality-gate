@@ -96,11 +96,6 @@ pattern = "*.sh"
 class = "shell"
 reason = "Shell source"
 
-[modules.fixture]
-files = ["*.py", "*.sh"]
-entry_points = []
-allowed_dependencies = []
-
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python", "shell"]

@@ -28,12 +28,7 @@ MODULE_CHECK = """\
 adapter = "module_graph"
 classes = ["python"]
 """
-MODULE_POLICY = BASE_CONFIG + MODULE_CHECK + """
-[modules.fixture]
-files = ["*"]
-entry_points = []
-allowed_dependencies = []
-"""
+MODULE_POLICY = BASE_CONFIG + MODULE_CHECK
 THRESHOLD_POLICY = BASE_CONFIG + r"""
 [checks.tests]
 adapter = "tests"
@@ -125,114 +120,10 @@ reasons.commits = "exercise a custom history window"
                 with self.assertRaisesRegex(policy.ConfigError, rf": {key.replace('.', '[.]')}:"):
                     load_config(self.repo)
 
-    def test_check_requires_modules_and_resolves_dependency_names(self) -> None:
-        for text, key, detail in (
-            (MODULE_POLICY.replace(MODULE_CHECK, ""), "[modules]", "module-graph"),
-            (MODULE_POLICY.replace("allowed_dependencies = []", 'allowed_dependencies = ["unknown"]'),
-             "modules.fixture.allowed_dependencies[0]", "unknown module 'unknown'"),
-        ):
-            with self.subTest(key=key):
-                self.write_config(text)
-                result = self.run_qg_process("check")
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertIn(f"{self.config_path}: {key}", result.stderr)
-                self.assertIn(detail, result.stderr)
-
-    def test_module_tables_and_fields(self) -> None:
-        for text, key in (
-            ("modules = false\n" + BASE_CONFIG, "[modules]"),
-            (BASE_CONFIG + "\n[modules]\nfixture = 1\n", "modules.fixture"),
-            (MODULE_POLICY.replace('files = ["*"]\n', ""), "modules.fixture.files"),
-            (MODULE_POLICY.replace("entry_points = []\n", ""), "modules.fixture.entry_points"),
-            (MODULE_POLICY.replace("allowed_dependencies = []\n", ""),
-             "modules.fixture.allowed_dependencies"),
-            (MODULE_POLICY.replace("entry_points = []", "extra = []"), "modules.fixture.extra"),
-            (MODULE_POLICY.replace('files = ["*"]', "files = []"), "modules.fixture.files"),
-        ):
-            with self.subTest(text=text):
-                self.config_error(text, f"{self.config_path}: {key}")
-
-    def test_module_arrays_and_items(self) -> None:
-        for field, original, repeat in (
-            ("files", '["*"]', "*"),
-            ("entry_points", "[]", "a.py"),
-            ("allowed_dependencies", "[]", "fixture"),
-        ):
-            for value, suffix in (("true", ""), ("[true]", "[0]"), (json.dumps([repeat, repeat]), "[1]")):
-                with self.subTest(field=field, value=value):
-                    text = MODULE_POLICY.replace(f"{field} = {original}", f"{field} = {value}")
-                    self.config_error(text, f"{self.config_path}: modules.fixture.{field}{suffix}")
-
-    def test_residual_module_files_are_optional_and_empty(self) -> None:
-        for declaration in ("residual = true", "residual = true\nfiles = []"):
-            with self.subTest(declaration=declaration):
-                self.write_config(MODULE_POLICY.replace('files = ["*"]', declaration))
-                module = load_config(self.repo).module_contracts.modules["fixture"]
-                self.assertTrue(module.residual)
-                self.assertEqual(module.files, ())
-
-        self.write_config(MODULE_POLICY.replace('files = ["*"]', 'residual = false\nfiles = ["*"]'))
-        module = load_config(self.repo).module_contracts.modules["fixture"]
-        self.assertFalse(module.residual)
-        self.assertEqual(module.files, ("*",))
-
-    def test_residual_module_rejects_invalid_declarations(self) -> None:
-        for declaration, field, detail in (
-            ('residual = "true"\nfiles = ["*"]', "residual", "expected a boolean"),
-            ("residual = true\nfiles = false", "files", "expected a list"),
-            ('residual = true\nfiles = ["*"]', "files", "omitted or empty files"),
-            ("residual = false", "files", "missing"),
-            ("residual = false\nfiles = []", "files", "a non-empty list of file patterns"),
-        ):
-            with self.subTest(declaration=declaration):
-                text = MODULE_POLICY.replace('files = ["*"]', declaration)
-                self.config_error(text, f"modules.fixture.{field}", detail)
-
-    def test_only_one_residual_module_is_allowed(self) -> None:
-        text = MODULE_POLICY.replace('files = ["*"]', "residual = true") + """
-
-[modules.other]
-residual = true
-entry_points = []
-allowed_dependencies = []
-"""
-        self.config_error(text, "modules.other.residual", "at most one residual module", "'fixture'")
-
-    def test_module_paths_are_canonical(self) -> None:
-        for field, original in (("files", '["*"]'), ("entry_points", "[]")):
-            for path in ("", "/a", "a/", "a//b", "./a", "a/../b", "a/./b", "a\x00b"):
-                with self.subTest(field=field, path=path):
-                    text = MODULE_POLICY.replace(f"{field} = {original}", f"{field} = {json.dumps([path])}")
-                    self.config_error(
-                        text, f"modules.fixture.{field}[0]", "canonical repository-relative path",
-                    )
-
-    def test_module_contracts_check_id_is_reserved(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace("[checks.smoke]", "[checks.module-contracts]"),
-            "checks.module-contracts",
-        )
-
     def test_module_graph_rejects_shared_base_as_an_unknown_key(self) -> None:
         self.write_config(MODULE_POLICY.replace(MODULE_CHECK, MODULE_CHECK + 'shared_base = "HEAD"\n'))
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.shared_base: unknown key"):
             load_config(self.repo)
-
-    def test_module_rejects_protected_paths_as_an_unknown_key(self) -> None:
-        self.write_config(MODULE_POLICY + 'protected_paths = ["README.md"]\n')
-        with self.assertRaisesRegex(policy.ConfigError, r"modules\.fixture\.protected_paths: unknown key"):
-            load_config(self.repo)
-
-    def test_module_graph_rejects_another_adapter_or_enforcement_key(self) -> None:
-        for original, replacement, field, detail in (
-            ('adapter = "module_graph"', 'adapter = "comments"', "adapter", "expected module_graph"),
-            (MODULE_CHECK, MODULE_CHECK + 'enforcement = "optional"\n', "enforcement", "unknown key"),
-        ):
-            with self.subTest(field=field):
-                config = MODULE_POLICY.replace(original, replacement)
-                if field == "adapter":
-                    config = config.replace('classes = ["python"]\n', "")
-                self.config_error(config, f"checks.module-graph.{field}", detail)
 
     def config_error(self, text: str, *needles: str) -> str:
         self.write_config(text)
@@ -247,6 +138,15 @@ allowed_dependencies = []
         for name in ("stages", "stage_exceptions", "levels", "not_applicable"):
             with self.subTest(name=name):
                 self.config_error(BASE_CONFIG + f"\n[[{name}]]\n", f"{name}: unknown key")
+
+    def test_removed_module_tables_use_the_unknown_key_error(self) -> None:
+        declarations = {
+            "modules": '[modules.application]\nfiles = ["*"]\nentry_points = []\nallowed_dependencies = []\n',
+            "capabilities": '[capabilities.run]\nowner = "application"\nentry_points = ["a.py"]\n',
+        }
+        for name, declaration in declarations.items():
+            with self.subTest(name=name):
+                self.config_error(BASE_CONFIG + declaration, f"{name}: unknown key", "allowed keys")
 
     def test_correctness_adapters_reject_enforcement_key(self) -> None:
         for adapter in ("tests", "secrets"):
@@ -963,23 +863,6 @@ class PolicyValueHelperTests(unittest.TestCase):
             policy._qualified_error_root(table({}))
         with self.assertRaisesRegex(policy.ConfigError, r"api_shape.*extra"):
             policy._qualified_error_root(table({"error_root": "pkg.errors.GateError", "extra": 1}))
-
-    def test_module_values_rejects_unknown_allowed_dependency(self) -> None:
-        def module(dependencies: list[str]) -> PolicyTable:
-            return PolicyTable(
-                {"allowed_dependencies": dependencies}, Path("/policy.toml"), "modules.fixture",
-            )
-
-        self.assertEqual(
-            policy._module_values(module([]), "allowed_dependencies", {}),
-            (),
-        )
-        with self.assertRaisesRegex(
-            policy.ConfigError,
-            r"modules\.fixture\.allowed_dependencies\[0\]: expected a declared module, "
-            r"got unknown module 'missing'",
-        ):
-            policy._module_values(module(["missing"]), "allowed_dependencies", {})
 
     def test_refuse_inventory_selection_rejects_classes_for_inventory_code_check(self) -> None:
         path = Path("/policy.toml")

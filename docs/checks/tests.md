@@ -41,7 +41,7 @@ The comparison lives in the shared unittest result used by the shards and the ti
 A suite without this measurement, such as an ERT, pytest or opaque Python command suite, reports
 `no test leaks reader` and records that reader gap, never passing the leak rule silently. A case that
 also fails, errors or unexpectedly succeeds keeps that outcome, and its failure text names the leak.
-The gate's module contracts give each suite runner its own dependency boundary. Both depend on
+Each suite runner resolves its language through its own driver. Both depend on
 core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
 
 The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux

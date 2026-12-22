@@ -115,45 +115,6 @@ public_entry_points = ["a.py:main"]
         self.assertIn("checks.generality.public_entry_points", reason)
         self.assertIn("a.py:main", reason)
 
-    def test_module_and_capability_allowances_are_excluded_ledger_rows(self) -> None:
-        self.add_file("b.py", "print('b')\n")
-        self.write_config(BASE_CONFIG + """
-[modules.alpha]
-files = ["a.py"]
-entry_points = ["a.py"]
-allowed_dependencies = ["beta"]
-
-[modules.beta]
-files = ["b.py"]
-entry_points = []
-allowed_dependencies = []
-
-[capabilities.run]
-owner = "alpha"
-entry_points = ["a.py"]
-
-[checks.module-graph]
-adapter = "module_graph"
-classes = ["python"]
-""")
-        result, document = self.run_json("--only", "module-graph")
-        rows = self.ledger_rows(result, document)
-        entries = {
-            (row["kind"], row["key"], row["subject"]): row for row in rows
-            if row.get("rule") == "module_graph" and "kind" in row
-        }
-        expected = {
-            ("public-entry-point", "modules.alpha.entry_points", "a.py"),
-            ("dependency-allowance", "modules.alpha.allowed_dependencies", "beta"),
-            ("public-entry-point", "capabilities.run.entry_points", "a.py"),
-        }
-        self.assertEqual(set(entries), expected)
-        self.assert_excluded_rows(list(entries.values()))
-        alpha = entries["public-entry-point", "modules.alpha.entry_points", "a.py"]
-        self.assertEqual(report_array(alpha, "paths"), ["a.py"])
-        beta = entries["dependency-allowance", "modules.alpha.allowed_dependencies", "beta"]
-        self.assertEqual(report_array(beta, "paths"), [])
-
     def test_hygiene_publication_allowance_is_an_excluded_ledger_row(self) -> None:
         self.write_config(BASE_CONFIG + """
 [[hygiene.publication_trees]]

@@ -57,7 +57,8 @@ threshold of `0`.
   strings to `S`, and keeps keywords and operators; an f-string's data is not structure. The upper
   bound keeps the rule in the gap the 50-token clone check does not cover.
 * **UNCALLED**, no outside use. An outside production call, a direct test, or a function value
-  reference in production or test code counts as a use. A Python name or attribute used as an
+  reference in production or test code counts as a use. A definition in a file
+  [run as a program](api_shape.md#files-run-as-programs) is exempt. A Python name or attribute used as an
   argument (including a keyword argument), registry or mapping entry, assignment, or return value
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
   counts, including quoted data, `pcase` patterns, and property lists. A production string literal

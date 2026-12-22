@@ -4,11 +4,15 @@ from __future__ import annotations
 import re
 import sys
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 
 from . import static_findings
+from .api_contract import ApiDriver as ApiDriver
+from .api_contract import ApiFinding as ApiFinding
+from .api_contract import ApiSources as ApiSources
+from .programs import program_files
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -35,32 +39,6 @@ def placeholder_docstring(name: str, docstring: str | None) -> bool:
     return words <= names
 
 
-@dataclass(frozen=True, kw_only=True)
-class ApiSources:
-    """Carry the repository context and the files where findings may be reported."""
-
-    root: Path
-    paths: list[str]
-    selected: frozenset[str]
-    entry_files: frozenset[str]
-    tests: frozenset[str]
-    import_roots: tuple[str, ...]
-    error_root: str
-
-
-@dataclass(frozen=True, order=True)
-class ApiFinding:
-    """Locate an interface violation at its definition or its cross-file reference."""
-
-    path: str
-    line: int
-    name: str
-    rule: str
-    message: str
-
-
-type ApiDriver = Callable[[ApiSources], list[ApiFinding]]
-
 
 def _collect(
     context: AdapterContext, selected: list[str], driver_for: Callable[[str | None], ApiDriver],
@@ -68,9 +46,7 @@ def _collect(
     config = context.config
     assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
-    entry_files = frozenset(
-        path for module in config.module_contracts.modules.values() for path in module.entry_points
-    )
+    entry_files = program_files(context)
     active = frozenset(selected)
     findings: list[ApiFinding] = []
     for language, paths in partition_languages(files).items():

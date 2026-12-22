@@ -1,7 +1,7 @@
 # module_graph
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
-Rules: `module_graph/ancestor-internal` (python, lisp, bash); `module_graph/cycle` (python, lisp, bash); `module_graph/folder-cycle` (python, lisp, bash); `module_graph/module-cycle` (python, lisp, bash); `module_graph/program-dependency` (python, lisp, bash); `module_graph/subtree-internal` (python, lisp, bash); `module_graph/suite-import` (python, lisp, bash); `module_graph/ambiguous-ownership` (python, lisp, bash); `module_graph/capability-owner` (python, lisp, bash); `module_graph/invalid-entry-point` (python, lisp, bash); `module_graph/module-extraction` (python, lisp, bash); `module_graph/module-interface` (python, lisp, bash); `module_graph/uncovered-file` (python, lisp, bash); `module_graph/unused-pattern` (python, lisp, bash).
+Rules: `module_graph/ancestor-internal` (python, lisp, bash); `module_graph/cycle` (python, lisp, bash); `module_graph/folder-cycle` (python, lisp, bash); `module_graph/program-dependency` (python, lisp, bash); `module_graph/subtree-internal` (python, lisp, bash); `module_graph/suite-import` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Module graph
@@ -13,7 +13,7 @@ The extractor also resolves direct calls bound to `importlib.import_module`, inc
 aliases imported from `importlib` and aliases for the `importlib` module itself.
 Relative names can use `__package__` or a literal package name. A computed module name
 or unresolved loader binding produces a `dynamic import not measured` diagnostic
-with its file and line and fails module contracts.
+with its file and line.
 Files with a Python shebang are read as Python even when their names end in `.el`.
 
 For a project with packages under `src/`, add `python_import_roots = ["src"]` at the top level of
@@ -52,7 +52,7 @@ code assigns or destructures a loader into an alias, the diagnostic points to th
 original loader spelling. Later references using only the alias and dynamic namespace
 writes are outside the static analysis. A `runpy.run_path` or `runpy.run_module` call with
 `run_name="__main__"` on an unresolved location is still an unresolved path load, but its
-loaded names are not used by the caller and it withholds no interface or depth measurement.
+loaded names are not used by the caller.
 
 The graph parses files classified as shell by the inventory using the shared shfmt reader.
 A literal path argument to `source` or `.` gives a `source` edge. A literal command name containing `/`
@@ -165,8 +165,6 @@ to its defining file. The edge lists the intermediary files in `via`, starting w
 the file named by the caller. Imports of modules and symbols with other bindings
 retain their direct targets.
 
-Subprocess dependency discovery is tracked in `GATE-MODULE-GRAPH-SUBPROCESS`.
-
 ### Folder interfaces and cycles
 
 The graph evaluates the three folder rules from the same dependency extraction as its file rules.
@@ -180,53 +178,26 @@ rules, and `measurement.value` counts findings.
 | `ancestor-internal` | An edge reaches into an ancestor folder through a file outside its interface. |
 | `folder-cycle` | One finding per cyclic folder component, with the source lines, targets, and destination interfaces of its edges. |
 
-Each folder is a module. A folder exposes its Python `__init__.py`
-and any source file named after the folder, such as `tools/tools.el` or `scripts/scripts.sh`.
-Declared `[modules.*].entry_points` replace the convention in their containing folders.
-A module whose name is the repository-relative folder path can also declare entry points
-deeper in that subtree or close its interface with an empty list. Each intervening folder
-still controls entry across its boundary.
+Each folder is a module. A folder exposes its Python `__init__.py`, any source file named after
+the folder, such as `tools/tools.el` or `scripts/scripts.sh`, and the checkout directory's own
+name. A module has no declared interface: the measured convention alone decides it.
 
 An edge can reach files in its own folder. An edge that enters another subtree must target
 an entry point at each boundary it crosses. For example, `a/x.py` can import `b/__init__.py`,
 while importing `b/internal/z.py` directly bypasses `b`'s interface. An edge from a child
 into an ancestor folder must likewise target that folder's interface. Test files may reach
-internals. All edges, including edges from tests and edges through public interfaces,
-participate in folder cycle detection at every depth.
+internals. All edges, including edges from tests and edges through public interfaces, participate
+in folder cycle detection at every depth.
 
 If the consumer still configures the removed `module_tree` adapter, delete
 `[checks.module-tree]` at the next gate pin bump.
 
-### Declared module structure
+### Measured module structure
 
-`module-cycle` reports one finding per strongly connected component of two or more
-declared modules. It uses resolved file dependencies projected onto their owning modules.
-The subject lists the component's sorted module names, and the locations identify one
-witness file edge for each step of a cycle within the component.
-
-The rule appears in `measurement.rules`. The repository map reports interface width for each declared
-module with the number of owned code files and how many are declared entry points.
-
-### Declared module contracts
-
-When policy declares `[modules]`, the `module-graph` check also applies the
-following rules to its inventory and dependency graph. It reports the catalog rule id on each finding's `rule` field
-and includes the ownership map in `measurement.owners`. Ownership findings stop evaluation
-of cross-module edges. Class selection must include every owned code file.
-Test files may import any file of another module listed in their module's `allowed_dependencies`.
-Production files must import through the destination module's declared entry points.
-
-| Rule | Finding |
-| --- | --- |
-| `unused-pattern` | A declared file pattern matches no inventoried code. |
-| `invalid-entry-point` | A module or capability entry point is absent, is non-code, or lacks the required unique owner. |
-| `ambiguous-ownership` | More than one module claims a code file. |
-| `uncovered-file` | An inventoried code file has no declared owner. |
-| `module-interface` | A cross-module edge lacks a dependency allowance, or a production edge targets a private file. |
-| `capability-owner` | A different module invokes a capability entry point. |
-| `module-extraction` | The extractor cannot fully read dependency evidence. |
-
-Module contract findings always fail the check. See the [module graph policy](#module-graph-policy).
+There is no declared module contract in policy. File cycles, folder cycles, the folder
+interfaces, the per-file depth bound and the program dependency rule are measured from the
+dependency graph. A policy that still sets `[modules]` or `[capabilities]`, including module
+`files`, `allowed_dependencies` or `entry_points`, is refused as an unknown key.
 
 ## Module graph policy
 
@@ -280,11 +251,7 @@ lists the evaluated rule IDs in sorted order, including rules that produced no f
 
 Every folder containing measured sources directly or transitively has an interface.
 It exposes Python `__init__.py` and measured files whose name or stem matches the folder
-basename. The checkout directory supplies the root folder name. Exact paths from
-`[modules.*].entry_points` replace the convention in their containing folders. A module
-whose key is a repository-relative folder path can expose descendants of that folder or
-declare an empty interface. Each folder crossed on the way to a descendant must expose
-that target. `.` is the root's policy key.
+basename. The checkout directory supplies the root folder name.
 
 Each finding has a value of 1. A bypass finding represents a distinct source, target,
 dependency kind, and first bypassed folder. Its `location` describes the source path and
@@ -307,8 +274,8 @@ occurrence within that component.
 
 ## Static dependency extraction
 
-The graph uses the classes that select it and the inventory's language classification. File, folder
-and contract rules share the same extraction. Configured graph checks can reuse completed
+The graph uses the classes that select it and the inventory's language classification. File and
+folder rules share the same extraction. Configured graph checks can reuse completed
 evidence for matching language partitions and effective Python roots. Dispatching another
 adapter invalidates extraction and diagnostic reuse. Later consumers reread sources from the
 same inventory.
@@ -326,61 +293,10 @@ A valid Emacs preparation or reader refusal replaces a file's outgoing evidence 
 providers with one located refusal. Incoming literal path edges may still resolve.
 A computed Python dynamic import produces an unresolved reference at the call site.
 Its possible targets reflect the portion of the name the resolver could establish. Other
-imports in the file remain measurable. Reader refusals and unresolved Python dynamic imports
-produce a contract finding when `[modules]` is declared. Inventory or policy failure can
+imports in the file remain measurable. Reader refusals make the check an error; unresolved
+Python dynamic imports are reported as located diagnostic rows. Inventory or policy failure can
 prevent extraction.
 
 A preflight selects the tests of each suite check from the first `module_graph` check's
 measured `modules` and `edges` in the same run, so that check must come before the suite check in
 policy order. A failed extraction, an unresolved import or a reader refusal makes the suite run whole.
-
-## Module contracts and consumer cutover
-
-With `[modules]` declared, `module-graph` assigns each inventoried code file exactly one module. It uses present tracked
-and staged files and nonignored untracked files, excluding gitlinks and non-code files. Each
-pattern must match code. Patterns within one module may overlap. A match in multiple modules is
-an ownership error. The optional residual module owns exactly the code files that match no module
-pattern. A file with no matching pattern or residual module is an ownership error. An empty
-`[modules]` requires a code-free tree.
-
-```toml
-[modules.application]
-files = ["app/*.py"]
-entry_points = ["app/api.py"]
-allowed_dependencies = []
-
-[modules.remaining]
-residual = true
-entry_points = []
-allowed_dependencies = ["application"]
-```
-
-Every module and capability `entry_points` path and every module `allowed_dependencies` target is
-recorded as an excluded allowance row in the ledger with its policy key and stable id; `inventory`
-lists the same ids.
-
-Entry points must be present, uniquely owned code files of the declaring module. The residual
-module uses the same entry point, dependency and capability rules as other modules.
-Capability entry points are validated during the same ownership pass, including in a single-module
-map. Each must be an inventoried code file uniquely owned by the capability's `owner`. The file
-can be private to that module, and multiple capabilities can name the same file with that owner.
-
-A cross-module direct edge requires the source module to list the destination in
-`allowed_dependencies`. Test files may import any file of an allowed module. Production edges
-must target a file in the destination's `entry_points`. The configured graph runs in policy order
-and measures its full class selection, including on an empty diff. Ownership findings stop
-interface and capability edge evaluation.
-The ownership rules are `unused-pattern`, `invalid-entry-point`, `ambiguous-ownership` and
-`uncovered-file`. Cross-module interface violations use `module-interface`. Required extraction
-failures, including Emacs preparation and reader errors, use `module-extraction`. The findings
-always reject. Ordinary unresolved dependency records do not fail the check.
-
-Only the declared owner can invoke a capability entry point. The `capability-owner` rule matches
-the exact resolved target on `path-load` edges from Python `runpy.run_path`,
-`runpy.run_module` and `importlib.util.spec_from_file_location`, `require` edges from Emacs
-Lisp, and `source` and `execute` edges from the shell. Python `import` edges follow the module interface rule. The rule
-uses only resolved graph edges, so an unresolved operand produces no capability finding. Capability
-violations are checked across the full graph, regardless of the diff, allowed
-dependencies or module entry points. A call can violate both the interface and capability rules.
-
-At their next gate pin bump, consumers delete `[checks.module-contracts]`.

@@ -108,29 +108,15 @@ class ChangeCostTests(FixtureCase):
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]
-
-[modules.old]
-files = ["old*.py"]
-entry_points = []
-allowed_dependencies = []
-
-[modules.new]
-files = ["new*.py"]
-entry_points = []
-allowed_dependencies = []
-
-[modules.retained]
-files = ["a.py", "retained.py"]
-entry_points = []
-allowed_dependencies = []
 """
         self.write_config(config)
         lock = TOOLS_LOCK.read_text(encoding="utf-8")
         self.add_file("tools.lock.toml", lock)
-        self.add_file("old.py", "import os\n")
+        self.add_file("old/old.py", "import os\n")
         self.commit_all()
-        (self.repo / "old.py").unlink()
-        self.add_file("new.py", "import sys\n")
+        (self.repo / "old/old.py").unlink()
+        (self.repo / "old").rmdir()
+        self.add_file("new/new.py", "import sys\n")
         self.add_file("retained.py", "")
         self.add_file("tools.lock.toml", lock.replace('version = "5.4.1"', 'version = "5.4.2"'))
         self.commit_all()
@@ -233,16 +219,19 @@ allowed_dependencies = []
             "the candidate revision is unavailable",
         })
 
-    def test_an_undecodable_policy_raises_the_decoder_error_for_modules_and_keys(self) -> None:
+    def test_an_undecodable_policy_leaves_folder_modules_measured(self) -> None:
         self.write_config("[invalid\n")
         self.commit_all()
         endpoint = change_cost._Endpoint(
             self.repo, "HEAD", self.base / "stage", {"quality-gate.toml": "100644"},
         )
         with self.assertRaises(tomllib.TOMLDecodeError):
-            endpoint.occupied_modules()
-        with self.assertRaises(tomllib.TOMLDecodeError):
             _ = endpoint.policy_data
+        try:
+            modules = endpoint.occupied_modules()
+        except tomllib.TOMLDecodeError as error:
+            self.fail(f"module occupancy read the policy: {error}")
+        self.assertEqual(modules, {"root"})
 
     def test_policy_and_tool_deltas_when_files_are_removed(self) -> None:
         self.add_file("tools.lock.toml", TOOLS_LOCK.read_bytes())
@@ -260,7 +249,7 @@ allowed_dependencies = []
         self.assertEqual(after.policy_data, {})
         self.assertIn("quality-gate.toml", before.tree_paths)
         self.assertNotIn("quality-gate.toml", after.tree_paths)
-        self.assertEqual(before.policy_document.module_contracts().modules, {})
+        self.assertNotIn("module_contracts", vars(type(before.policy_document)))
         self.assertEqual(change_cost._modules(before, after, paths), (0, 0))
         self.assertEqual(change_cost._policy_change(before, after),
                          (0, len(set(change_cost._policy_keys(before.policy_data)))))

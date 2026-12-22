@@ -295,25 +295,6 @@ _GRAPH_CONFIG = _SUITE_CONFIG + """
 adapter = "module_graph"
 classes = ["python", "test"]
 programs = ["library/cli.py"]
-
-[modules.app]
-files = ["app/*"]
-entry_points = ["app/api.py"]
-allowed_dependencies = ["library"]
-
-[modules.library]
-files = ["library/*"]
-entry_points = ["library/api.py"]
-allowed_dependencies = ["app"]
-
-[modules.tests]
-files = ["tests/*"]
-entry_points = []
-allowed_dependencies = []
-
-[capabilities.launch]
-owner = "library"
-entry_points = ["library/api.py"]
 """
 _GRAPH_FILES = {
     "app/api.py": "import app.other\n",
@@ -331,9 +312,6 @@ _GRAPH_FILES = {
     "tests/test_one.py": "import tests.test_two\n\n\ndef test_one():\n    pass\n",
     "tests/test_two.py": "def test_two():\n    pass\n",
 }
-_OWNERSHIP_CONFIG = _GRAPH_CONFIG.replace(
-    'files = ["app/*"]', 'files = ["app/*", "library/private.py", "absent/*"]',
-).replace('entry_points = ["app/api.py"]', 'entry_points = ["app/missing.py"]')
 _SUITE_CHECKS = _SUITE_CONFIG + TEST_CHECK.replace(
     "[checks.tests.python]\n", "[checks.tests.python]\nskipped_pattern = 'skipped=([0-9]+)'\n",
 ) + """
@@ -372,16 +350,6 @@ reasons.threshold = "make two used names over the bound"
 
 [checks.lint]
 adapter = "lint"
-
-[modules.pkg]
-files = ["pkg/*"]
-entry_points = ["pkg/app.py", "pkg/island.py"]
-allowed_dependencies = []
-
-[modules.outside]
-files = ["main.py", "tests/*"]
-entry_points = []
-allowed_dependencies = ["pkg"]
 """
 _REPLAY_CONFIG = _SUITE_CONFIG + TEST_CHECK.replace(
     '["{python}", "-m", "unittest", "discover", "-s", "tests"]', SHARD_COMMAND,
@@ -590,9 +558,6 @@ class RuleCatalogTests(FixtureCase):
         self.write_config(_GRAPH_CONFIG)
         self.commit_all("tangled tree")
         reported = self.reported_rules("--only", "module-graph")
-        self.write_config(_OWNERSHIP_CONFIG)
-        self.add_file("orphan.py", "")
-        reported["module_graph"] |= self.reported_rules("--only", "module-graph")["module_graph"]
         self.assert_every_rule(("module_graph",), reported)
 
     def test_suite_checks_name_every_rule(self) -> None:

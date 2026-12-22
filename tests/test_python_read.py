@@ -274,10 +274,6 @@ adapter = "lint"
 [checks.types]
 adapter = "types"
 
-[modules.pkg]
-files = ["pkg/*.py"]
-entry_points = ["pkg/good.py"]
-allowed_dependencies = []
 """)
         self.add_file("pkg/good.py", "VALUE = 1\n")
         self.commit_all("base")

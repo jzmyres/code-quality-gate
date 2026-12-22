@@ -410,10 +410,9 @@ class _MakeComments:
             self.prefix = setting[1] or "\t"
 
 
-def _make_comments(source: Path, path: str) -> list[Finding]:
-    findings = []
+def _make_lines(text: str) -> Iterator[tuple[int, str, int | None]]:
+    """Number each logical makefile line and locate its comment."""
     scan = _MakeComments()
-    text = source.read_text(encoding="utf-8")
     chunks: list[tuple[int, str]] = []
     first, lines = 1, []
     for number, line in enumerate(text.split("\n"), 1):
@@ -424,7 +423,18 @@ def _make_comments(source: Path, path: str) -> list[Finding]:
     if lines:
         chunks.append((first, "\n".join(lines)))
     for number, line in chunks:
-        if (index := scan.scan(line)) is not None:
+        yield number, line, scan.scan(line)
+
+
+def make_code(text: str) -> str:
+    """Drop the comments of a makefile."""
+    return "\n".join(line[:index] for _, line, index in _make_lines(text))
+
+
+def _make_comments(source: Path, path: str) -> list[Finding]:
+    findings = []
+    for number, line, index in _make_lines(source.read_text(encoding="utf-8")):
+        if index is not None:
             number += line.count("\n", 0, index)
             findings.append(Finding.from_text(path, number, line[index:].partition("\n")[0]))
     return findings

@@ -13,14 +13,13 @@ from datetime import date, time
 from enum import StrEnum
 from functools import cached_property
 from pathlib import Path
-from typing import Callable, ClassVar, Final, Literal, Protocol, TypeGuard
+from typing import Callable, ClassVar, Final, Literal, Protocol, TypeGuard, runtime_checkable
 
 RATCHET_BUDGET_SECONDS = 600
 RULE_FIELD: Final = "rule"
 _SUITE_BUDGET_SECONDS = 900
 _SUPPORTED_SCHEMA = 2
 _HISTORY_KEY = "history"
-_MODULES_KEY = "modules"
 _REASONS_KEY = "reasons"
 _CLASSES_KEY = "classes"
 _CODE_KEY = "code"
@@ -30,7 +29,6 @@ _MODULE_DIRS_KEY = "module_dirs"
 _PYTHON_IMPORT_ROOTS_KEY = "python_import_roots"
 _NAMES_KEY = "names"
 _API_SHAPE_KEY = "api_shape"
-_CAPABILITIES_KEY = "capabilities"
 _REASON_KEY = "reason"
 _ADAPTER_KEY = "adapter"
 _WORKERS_TOKEN = "{workers}"
@@ -80,8 +78,6 @@ _TOP_LEVEL_KEYS = (
     _NAMES_KEY,
     _API_SHAPE_KEY,
     _HISTORY_KEY,
-    _MODULES_KEY,
-    _CAPABILITIES_KEY,
 )
 
 
@@ -440,43 +436,6 @@ class CheckDef:
 
 
 @dataclass(frozen=True)
-class _ModuleDef:
-    """Describe a module's owned paths, public entry files and allowed direct dependencies."""
-    files: tuple[str, ...]
-    entry_points: tuple[str, ...]
-    allowed_dependencies: tuple[str, ...]
-    residual: bool = False
-
-
-@dataclass(frozen=True)
-class _CapabilityDef:
-    """Identify the module and public files that provide a named capability."""
-    owner: str
-    entry_points: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class ModuleContracts:
-    """Hold the modules and capabilities a policy declares and the files that may enter them."""
-
-    modules: Mapping[str, _ModuleDef] = dataclass_field(default_factory=dict)
-    capabilities: Mapping[str, _CapabilityDef] = dataclass_field(default_factory=dict)
-    declared: bool = False
-
-    @property
-    def residual(self) -> str | None:
-        """Name the module that owns every code file no other module claims."""
-        return next((name for name, module in self.modules.items() if module.residual), None)
-
-    def entry_points(self) -> Iterator[tuple[str, str, tuple[str, ...]]]:
-        """List the policy key, owning module and entry files of each module, then of each capability."""
-        for name, module in sorted(self.modules.items()):
-            yield f"modules.{name}", name, module.entry_points
-        for name, capability in sorted(self.capabilities.items(), key=lambda item: item[0]):
-            yield f"capabilities.{name}", capability.owner, capability.entry_points
-
-
-@dataclass(frozen=True)
 class _PublicationTree:
     """Pair a hygiene path allowance with the reason generated output may be published."""
     pattern: str
@@ -526,7 +485,6 @@ class Config:
     policy_sha256: str
     schema: int = _SUPPORTED_SCHEMA
     max_bytes: int = 10 * 1024 * 1024
-    module_contracts: ModuleContracts = dataclass_field(default_factory=ModuleContracts)
     allowances: tuple[Allowance, ...] = ()
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = (".",)
@@ -575,10 +533,6 @@ class Config:
         return Allowance.ordered(
             item for item in self.policy_allowances() if item.owner == owner
         )
-
-    def checks_module_contracts(self, identifier: str) -> bool:
-        """Identify the configured check responsible for the declared contracts."""
-        return self.module_contracts.declared and identifier == "module-graph"
 
     @property
     def test_classes(self) -> frozenset[str]:
@@ -630,6 +584,16 @@ class SuiteSpec:
     """Identify the runner that parsed a native suite configuration."""
 
     runner_language: ClassVar[str]
+
+
+@runtime_checkable
+class DeclaredSuite(Protocol):
+    """Name the paths a suite declaration runs or loads."""
+
+    @property
+    def declared_paths(self) -> tuple[str, ...]:
+        """Name the paths the suite declaration runs or loads."""
+        ...
 
 
 type AdapterSpec = _SpecRecord | tuple[_PublicationTree, ...] | None
@@ -737,11 +701,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def enforces_module_contracts(self) -> bool:
-        """Indicate whether this adapter can enforce the declared module contracts."""
-        ...
-
-    @property
     def reports_clone_groups(self) -> bool:
         """Indicate whether the repository map treats findings as clone groups."""
         ...
@@ -815,53 +774,6 @@ class PolicyAdapter(Protocol):
     def resolve_metric_version(self, default: str, required: CheckDef | None) -> str:
         """Resolve this check's metric version from its parsed default and its validated required check."""
         ...
-
-
-def _module_values(module: PolicyTable, field: str, modules: Collection[str]) -> tuple[str, ...]:
-    values = module.strings(field)
-    if field == "files" and not values:
-        raise module.error(field, "a non-empty list of file patterns", "an empty list")
-    seen: set[str] = set()
-    for index, value in enumerate(values):
-        item = f"{field}[{index}]"
-        module.unique(seen, value, item, "a unique value")
-        if field != "allowed_dependencies":
-            module.relative_path(item, value)
-        elif value not in modules:
-            raise module.error(item, "a declared module", f"unknown module {value!r}")
-    return values
-
-
-def _parse_capability(capability: PolicyTable, modules: Collection[str]) -> _CapabilityDef:
-    capability.check_keys(("owner", "entry_points"))
-    owner = capability.string("owner")
-    if owner not in modules:
-        raise capability.error("owner", "a declared module", f"unknown module {owner!r}")
-    entry_points = capability.strings("entry_points")
-    if not entry_points:
-        raise capability.error("entry_points", "a non-empty list of exact paths", "an empty list")
-    seen: set[str] = set()
-    for index, value in enumerate(entry_points):
-        item = f"entry_points[{index}]"
-        capability.exact_path(item, value)
-        capability.unique(seen, value, item, "a unique value")
-    return _CapabilityDef(owner, entry_points)
-
-
-def _parse_capabilities(
-    document: PolicyTable, modules: Collection[str],
-) -> dict[str, _CapabilityDef]:
-    declarations = document.optional_table(_CAPABILITIES_KEY)
-    if declarations is None or not declarations.fields:
-        return {}
-    if _MODULES_KEY not in document.fields:
-        raise document.error(_CAPABILITIES_KEY, "[modules] and [checks.module-graph]", "missing")
-    capabilities = {}
-    for name in declarations.fields:
-        if not name.strip():
-            raise declarations.error(name, "a non-empty string", _describe(name))
-        capabilities[name] = _parse_capability(declarations.table(name), modules)
-    return capabilities
 
 
 def _parse_classes(document: PolicyTable) -> dict[str, _ClassDef]:
@@ -977,21 +889,6 @@ def _publication_allowances(publication_trees: tuple[_PublicationTree, ...]) -> 
     )
 
 
-def _policy_allowances(
-    contracts: ModuleContracts, publication_trees: tuple[_PublicationTree, ...],
-) -> tuple[Allowance, ...]:
-    """List module, capability and hygiene allowances declared by the policy file."""
-    rows = [
-        Allowance("public-entry-point", f"{key}.entry_points", path, "module-graph", (path,))
-        for key, _, paths in contracts.entry_points() for path in paths
-    ]
-    rows.extend(
-        Allowance("dependency-allowance", f"modules.{name}.allowed_dependencies", target, "module-graph")
-        for name, module in contracts.modules.items() for target in module.allowed_dependencies
-    )
-    return (*rows, *_publication_allowances(publication_trees))
-
-
 def _validate_declaration_order(checks: dict[str, CheckDef], document: PolicyTable) -> None:
     latest_consumers: dict[str, CheckDef] = {}
     for check in checks.values():
@@ -1013,8 +910,6 @@ def _validate_declaration_order(checks: dict[str, CheckDef], document: PolicyTab
 
 
 def _reject_builtin_check(name: str, path: Path | str) -> None:
-    if name == "module-contracts":
-        raise ConfigError(f"{path}: checks.{name}: use [checks.module-graph] for declared module contracts")
     if name in Builtin:
         configured = f"configured check {name!r} conflicts with built-in check {name!r}"
         raise ConfigError(f"{path}: checks.{name}: {configured}")
@@ -1026,8 +921,6 @@ def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapt
         if not name.strip():
             raise declared.error("", "a non-empty check id", "an empty key")
         _reject_builtin_check(name, document.path)
-    if _MODULES_KEY in document.fields:
-        _require_module_contract_check(declared, adapters)
     return declared
 
 
@@ -1196,18 +1089,6 @@ def _parse_error_root(document: PolicyTable, required_tables: set[str]) -> str |
     return None
 
 
-def _require_module_contract_check(
-    declared: PolicyTable, adapters: Mapping[str, PolicyAdapter],
-) -> None:
-    if "module-graph" not in declared.fields:
-        raise replace(declared, key="").error("[modules]", "[checks.module-graph]", "missing")
-    check = declared.table("module-graph")
-    adapter = check.fields.get(_ADAPTER_KEY)
-    descriptor = adapters.get(adapter) if isinstance(adapter, str) else None
-    if descriptor is None or not descriptor.enforces_module_contracts:
-        raise check.error(_ADAPTER_KEY, "module_graph", _describe(adapter))
-
-
 def _refuse_inventory_selection(path: Path, checks: dict[str, CheckDef]) -> None:
     """Refuse class selections for checks that select every inventory code file themselves."""
     for check in checks.values():
@@ -1249,6 +1130,7 @@ class ConfigDocument:
     """
 
     POLICY_NAME: ClassVar[str] = "quality-gate.toml"
+    PROJECT_NAME: ClassVar[str] = "pyproject.toml"
 
     path: Path | str
     raw: bytes
@@ -1300,39 +1182,10 @@ class ConfigDocument:
             if (row := rows[rule.class_name]) is not None and row.fields.get(_CODE_KEY) is True
         )
 
-    def module_contracts(self) -> ModuleContracts:
-        """Read the declared modules, which own files, without the capabilities they provide."""
-        document = self.table
-        declared = PolicyTable.of(document.fields.get(_MODULES_KEY, {}), document.path, f"[{_MODULES_KEY}]")
-        names = replace(declared, key=_MODULES_KEY)
-        modules: dict[str, _ModuleDef] = {}
-        contracts = ModuleContracts(modules, declared=_MODULES_KEY in document.fields)
-        for name in names.fields:
-            module = names.table(name)
-            module.check_keys(("files", "entry_points", "allowed_dependencies", "residual"))
-            residual = module.boolean("residual", default=False)
-            if not residual:
-                files = _module_values(module, "files", names.fields)
-            elif contracts.residual is not None:
-                raise module.error(
-                    "residual", "at most one residual module", f"already declared by {contracts.residual!r}",
-                )
-            elif files := module.strings("files", ()):
-                raise module.error(
-                    "files", "omitted or empty files for a residual module", repr(module.fields["files"]),
-                )
-            modules[name] = _ModuleDef(
-                files=files,
-                entry_points=_module_values(module, "entry_points", names.fields),
-                allowed_dependencies=_module_values(module, "allowed_dependencies", names.fields),
-                residual=residual,
-            )
-        return contracts
-
     def ruff_settings(self) -> RawTable:
         """Return a Ruff configuration, which pyproject.toml holds in its [tool.ruff] table."""
         document = self.table.fields
-        if self.path != "pyproject.toml":
+        if self.path != self.PROJECT_NAME:
             return document
         match document:
             case {"tool": {"ruff": dict(settings)}}:
@@ -1354,7 +1207,6 @@ class ConfigDocument:
         classes = _parse_classes(document)
         rules = self.rules()
         max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document)
-        contracts = self.module_contracts()
         declared = _configured_checks(document, adapters)
         parsed_checks, unknown_checks = _parse_checks(
             declared, path.parent, adapters=adapters, allow_unknown=allow_unknown,
@@ -1370,13 +1222,12 @@ class ConfigDocument:
             for check in checks.values()
             if (descriptor := check.descriptor) is not None and descriptor.required_policy_table is not None
         }
-        contracts = replace(contracts, capabilities=_parse_capabilities(document, contracts.modules))
         return Config(
             path=path,
             root=path.parent,
             schema=schema,
             policy_sha256=self.sha256,
-            allowances=_policy_allowances(contracts, publication_trees),
+            allowances=_publication_allowances(publication_trees),
             classes=classes,
             rules=rules,
             max_bytes=max_bytes,
@@ -1387,7 +1238,6 @@ class ConfigDocument:
             names=_parse_names(document, required_tables),
             error_root=_parse_error_root(document, required_tables),
             module_dirs=module_dirs,
-            module_contracts=contracts,
             python_import_roots=_parse_python_import_roots(document),
             unknown_checks=unknown_checks,
         )

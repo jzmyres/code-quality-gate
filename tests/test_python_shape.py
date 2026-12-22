@@ -1394,6 +1394,34 @@ class UncalledTests(ShapeCase):
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "added"), 0)
 
+    def test_a_makefile_launched_script_is_not_reported_uncalled(self) -> None:
+        self.write_config(tested_shape_config(
+            extra='\n[[rule]]\npattern = "Makefile"\nclass = "config"\nreason = "Make commands"\n',
+        ))
+        self.base_commit()
+        self.commit({
+            "pkg/__init__.py": "",
+            "pkg/defs.py": "shared = 1\n",
+            "pkg/face.py": "from .defs import shared as shared\n",
+            "script.py": (
+                "from pkg.face import shared\n"
+                "import importlib\n"
+                "import importlib.util\n"
+                "import runpy\n"
+                "def main():\n"
+                '    """Run the documented script."""\n'
+                '    runpy.run_path("loaded.py").main(shared)\n'
+                '    importlib.import_module("loaded").main(shared)\n'
+                '    spec = importlib.util.spec_from_file_location("loaded", "loaded.py")\n'
+                "    loaded = importlib.util.module_from_spec(spec)\n"
+                "    return loaded.main(shared)\n"
+            ),
+            "loaded.py": "value = 1\n",
+            "Makefile": "run:\n\tpython3 script.py\n",
+        })
+        check = self.accepted()
+        self.assertEqual(report_value(check, "measurement", "added"), 1)
+
 
 class DiffBaseTests(ShapeCase):
     """--diff-base names the change, and the measurement says which one."""
@@ -2379,7 +2407,6 @@ class HelperInputTests(ShapeCase):
         with mock.patch.object(python_lang, "read_python", wraps=python_syntax.read_python) as parse:
             measured, = _shape_inputs(
                 context,
-                SHAPE_SPEC,
                 6,
                 base,
                 driver_for=shape._shape_driver(language_drivers()),
@@ -2410,7 +2437,6 @@ class HelperInputTests(ShapeCase):
         with self.assertRaisesRegex(policy.GateError, r"^pkg/broken\.py:"):
             _shape_inputs(
                 self.shape_context([]),
-                SHAPE_SPEC,
                 6,
                 base,
                 driver_for=shape._shape_driver(language_drivers()),
@@ -2426,7 +2452,6 @@ class HelperInputTests(ShapeCase):
         with self.assertRaisesRegex(policy.GateError, r"pkg/deep\.py.*recursion"):
             _shape_inputs(
                 self.shape_context([]),
-                SHAPE_SPEC,
                 6,
                 base,
                 driver_for=shape._shape_driver(language_drivers()),
@@ -2441,7 +2466,6 @@ class HelperInputTests(ShapeCase):
             with self.assertRaisesRegex(policy.GateError, r"pkg/app\.py.*recursion"):
                 _shape_inputs(
                     self.shape_context([path]),
-                    SHAPE_SPEC,
                     6,
                     base,
                     driver_for=shape._shape_driver(language_drivers()),
@@ -2484,19 +2508,6 @@ class HelperInputTests(ShapeCase):
 
 
 SHIPPED_POLICY = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
-
-SHIPPED_FIXTURE_MODULES = """\
-[modules.gate]
-files = ["qg.py", "quality_gate/*.py", "quality_gate/elisp/helper.el", "scripts/pre-push"]
-entry_points = ["quality_gate/elisp/helper.el", "scripts/pre-push"]
-allowed_dependencies = []
-
-[modules.tests]
-files = ["tests/test_mod.py", "tests/elisp/qg-elisp-tests.el"]
-entry_points = []
-allowed_dependencies = ["gate"]
-
-"""
 
 SHIPPED_FILES = {
     "qg.py": "VALUE = 1\n",
@@ -2543,9 +2554,7 @@ class ShippedPolicyTests(FixtureCase):
 
     def setUp(self) -> None:
         super().setUp()
-        start = SHIPPED_POLICY.index("[modules.core]")
-        end = SHIPPED_POLICY.index("[checks.secrets]", start)
-        self.write_config(SHIPPED_POLICY[:start] + SHIPPED_FIXTURE_MODULES + SHIPPED_POLICY[end:])
+        self.write_config(SHIPPED_POLICY)
         (self.repo / "a.py").unlink()
         for relative, content in SHIPPED_FILES.items():
             self.add_file(relative, content)

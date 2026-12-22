@@ -634,7 +634,7 @@ class FixtureCase(unittest.TestCase):
         shutil.copy2(QG, entry)
         if not self.enforce_profile:
             text = entry.read_text(encoding="utf-8")
-            exit_main = "    sys.exit(main())"
+            exit_main = "    sys.exit(quality_gate.main())"
             isolated = textwrap.indent(_ISOLATE_ADAPTERS, "    ") + exit_main
             entry.write_text(text.replace(exit_main, isolated), encoding="utf-8")
         shutil.copy2(TOOLS_LOCK, destination / "tools.lock.toml")

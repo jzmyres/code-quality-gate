@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from importlib.util import resolve_name
 from pathlib import Path
 
-from .api_shape import ApiFinding, ApiSources, placeholder_docstring
+from .api_contract import ApiFinding, ApiSources
+from .api_shape import placeholder_docstring
 from .files import Repository
 from .graph_evidence import SourceReadError
 from .module_graph import PythonImports
@@ -247,7 +248,11 @@ def _public_definitions(tree: ast.Module) -> Iterator[_Definition]:
     return (node for node in tree.body if isinstance(node, _DEFINITIONS) and not node.name.startswith("_"))
 
 
-def _unused_public(module: _Module, used: set[_Target]) -> Iterator[ApiFinding]:
+def _unused_public(
+    module: _Module, used: set[_Target], entry_files: frozenset[str],
+) -> Iterator[ApiFinding]:
+    if module.path in entry_files:
+        return
     entry_names = _entry_names(module.tree)
     exported = declared_exports(module.tree)
     for node in _public_definitions(module.tree):
@@ -283,7 +288,7 @@ def measure(sources: ApiSources) -> list[ApiFinding]:
     rows, consumed = _interface_references(modules, providers, sources.selected, root)
     for module in modules:
         if module.path in sources.selected:
-            rows.extend(_unused_public(module, consumed))
+            rows.extend(_unused_public(module, consumed, sources.entry_files))
             rows.extend(_docstring_findings(module))
     rows.extend(_foreign_errors(modules, providers, sources, root))
     return rows

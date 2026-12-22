@@ -121,10 +121,6 @@ JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.tom
 banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
-[modules.fixture]
-files = ["*.py"]
-entry_points = []
-allowed_dependencies = []
 """ + "".join(
     f'\n[checks.{identifier}]\nadapter = "{adapter}"\n'
     for identifier, adapter in (PROFILE_CHECKS | {"clones": "clones"}).items()

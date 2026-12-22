@@ -445,24 +445,6 @@ class ModuleGraphTests(_GraphFixture):
         row, = [item for item in report_rows(graph, "unresolved") if item.get("extraction_finding")]
         self.assertEqual(row["possible_targets"], [target])
 
-    def test_unresolved_dynamic_import_keeps_the_contract_extraction_finding(self) -> None:
-        self.configure_graph("""
-[modules.app]
-files = ["a.py", "client.py"]
-entry_points = []
-allowed_dependencies = []
-""")
-        self.add_file("client.py", "import importlib\nimportlib.import_module(name)\n")
-        check = self.tree(1)
-        unresolved_row, = report_rows(check, "measurement", "unresolved")
-        self.assertEqual(unresolved_row["possible_targets"], ["a.py", "client.py"])
-        self.assertEqual(report_rows(check, "measurement", "reader_refusals"), [])
-        self.assertEqual(report_rows(check, "findings"), [{
-            "rule": "module_graph/module-extraction", "file": "client.py", "line": 2, "kind": "import",
-            "operand": "importlib.import_module", "reason": "module name must be a string literal",
-            "message": "dynamic import not measured: module name must be a string literal",
-        }])
-
     def test_a_python_file_with_a_syntax_error_is_a_reader_refusal(self) -> None:
         bad, good, other = "pkg/bad.py", "pkg/good.py", "pkg/other.py"
         self.add_file(bad, "from pkg import other\ndef broken(:")
@@ -1892,7 +1874,7 @@ reason = "Shell option lookalike measured by the graph"
             "value": 0,
             "threshold": 0,
             "rules": [
-                "ancestor-internal", "cycle", "folder-cycle", "module-cycle",
+                "ancestor-internal", "cycle", "folder-cycle",
                 "program-dependency", "subtree-internal", "suite-import",
             ],
             "tree": {
@@ -2922,7 +2904,7 @@ reason = "Suite files"
         self.assertEqual(_measurement(result), {
             **measurement, "tree": {"path": ".", "directories": [], "files": []}, "directory_rollups": [],
             "rules": [
-                "ancestor-internal", "cycle", "folder-cycle", "module-cycle",
+                "ancestor-internal", "cycle", "folder-cycle",
                 "program-dependency", "subtree-internal", "suite-import",
             ],
         })
