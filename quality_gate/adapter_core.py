@@ -8,8 +8,8 @@ from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_
 
 from . import ratchet
 from .files import (
-    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages, select_files,
-    source_languages,
+    CLASSES, DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages,
+    select_files, source_languages,
 )
 from .gate_result import CheckResult, CheckRun
 from .graph_evidence import GraphCache
@@ -403,8 +403,10 @@ class AdapterContext:
     @property
     def test_paths(self) -> frozenset[str]:
         """List the inventory files that a test-flagged class holds."""
-        flagged = self.config.test_classes
-        return frozenset(path for path in self.inventory_files if self.classes.get(path) in flagged)
+        return frozenset(
+            path for path in self.inventory_files
+            if (item := CLASSES.get(self.classes.get(path, ""))) is not None and item.test
+        )
 
     def test_files(self, language: str) -> list[str]:
         """List the test paths written in LANGUAGE."""
@@ -413,12 +415,7 @@ class AdapterContext:
         return [path for path in paths if kinds[path] == language]
 
     def registered_languages(self, paths: list[str]) -> dict[str, str]:
-        """Keep the paths whose language has a driver, propagating cached classification errors."""
-        if self.graph_cache is not None:
-            errors = self.graph_cache.classification_errors
-            blocked = errors.keys() & paths
-            if blocked:
-                raise errors[min(blocked)]
+        """Keep the paths whose language has a driver."""
         classified = source_languages(self.root, paths, self.classes)
         return {
             path: kind for path, kind in classified.items()
@@ -430,7 +427,7 @@ def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> 
     """Return the paths a check reads grouped by language before driver filtering."""
     files, _ = select_files(context.config, context.check, context.files, context.classes)
     selected = partition_languages(
-        source_languages(context.root, files, context.classes, resolve_links=False),
+        source_languages(context.root, files, context.classes),
     )
     read_languages = descriptor.read_languages
     if read_languages is None:

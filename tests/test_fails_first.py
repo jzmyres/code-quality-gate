@@ -41,7 +41,7 @@ CHECK = """
 [checks.fails-first]
 adapter = "fails_first"
 """
-SHARDS = GATE / "quality_gate" / "test_shards.py"
+SHARDS = GATE / "quality_gate" / "suite_shards.py"
 SUITE = r"""
 [checks.unit]
 adapter = "tests"
@@ -61,28 +61,6 @@ run = @RUN@
 tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
 """.replace("@RUN@", json.dumps(["{python}", "-m", "doctest", "-v", DOCTEST_FILE]))
 
-DOCTEST_TEXT_RULE = """
-[classes.fixture]
-code = false
-test = true
-description = "Test inputs"
-
-[[rule]]
-pattern = "tests/*.txt"
-class = "fixture"
-reason = "Doctest fixtures"
-"""
-TEST_RULE = """
-[classes.test]
-code = true
-test = true
-description = "Python test sources and support"
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "Python test side"
-"""
 OLD_TEST = """
 import a
 
@@ -105,44 +83,12 @@ adapter = "tests"
 [checks.ert.lisp]
 suite = "tests/suite.el"
 
-[classes.suites]
-code = true
-test = true
-description = "ERT suites and runners"
-
-[[rule]]
-pattern = "[!t]*.el"
-class = "python"
-reason = "ERT fixture sources"
-
-[[rule]]
-pattern = "tests/*.el"
-class = "suites"
-reason = "ERT test side"
 """
 ERT_LAUNCHER = """\
 (require 'ert)
 (load (expand-file-name "a.el") nil t)
 (load (expand-file-name "tests/cases.el") nil t)
 (ert-run-tests-batch-and-exit t)
-"""
-PRESERVING_KEY = 'preserving_subjects = ["refactor ("]\n'
-UNREAD_RULES = """
-[[rule]]
-pattern = "run.sh"
-class = "python"
-reason = "Code whose language has no public-name rule"
-
-[[rule]]
-pattern = "launch"
-class = "python"
-reason = "Code in an unknown language"
-"""
-ELISP_RULE = """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Emacs Lisp code"
 """
 REFACTOR_SUBJECT = "refactor (move the answer)"
 FIX_SUBJECT = "fix (adjust the answer)"
@@ -158,7 +104,7 @@ class FailsFirstTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         config = BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first"]')
-        self.write_config(config.replace('"*.py"\nclass', '"[!t]*.py"\nclass') + SUITE + CHECK + TEST_RULE)
+        self.write_config(config + SUITE + CHECK)
         self.add_file("a.py", "answer = 1\n")
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST)
         self.commit_all()
@@ -213,8 +159,6 @@ class FailsFirstTests(FixtureCase):
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
 
-        config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
-        self.write_config(config)
         answer = 2 if assertion == "failing" else 1
         moved = "moved_answer" if assertion == "import" else "_moved_answer"
         source = (
@@ -268,6 +212,11 @@ class FailsFirstTests(FixtureCase):
     def test_refactor_accepts_a_new_test_passing_on_base(self) -> None:
         self.assert_preserving_pass()
 
+    def test_refactor_label_is_owned_by_the_gate(self) -> None:
+        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "commit_kind"), "preserving")
+
     def test_ert_refactor_accepts_a_new_test_passing_on_base(self) -> None:
         self.assert_preserving_pass(ert=True)
 
@@ -302,11 +251,9 @@ class FailsFirstTests(FixtureCase):
         self.assert_missing_definition("gpw-new", ert=True)
 
     def preserve(
-        self, before: dict[str, str], after: dict[str, str], rules: str = "",
+        self, before: dict[str, str], after: dict[str, str],
     ) -> tuple[dict[str, object], str]:
         """Judge a refactor that replaces the files BEFORE with the files AFTER."""
-        config = self.read_file("quality-gate.toml").replace(CHECK, CHECK + PRESERVING_KEY)
-        self.write_config(config + rules)
         for path, source in before.items():
             self.add_file(path, source)
         self.commit_all()
@@ -380,7 +327,6 @@ class FailsFirstTests(FixtureCase):
             {"a.el": "(defvar gpw-mode nil)\n(cl-defun gpw-mode () 1)\n(defvar gpw-elsewhere)\n"
                      "(defconst gpw-value 1)\n(defun gpw--kept () 1)\n",
              "b.el": moved},
-            rules=ELISP_RULE,
         )
         self.assertEqual(result["outcome"], "fail", result)
         interface, tests = self.interface_findings(result)
@@ -424,14 +370,13 @@ class FailsFirstTests(FixtureCase):
 
     def test_refactor_reports_code_without_a_public_name_reader_as_not_measured(self) -> None:
         result, _ = self.preserve(
-            {"run.sh": "value=1\n", "launch": "one\n"}, {"run.sh": "value=2\n", "launch": "two\n"},
-            rules=UNREAD_RULES,
+            {"run.sh": "value=1\n", "tool.js": "one\n"}, {"run.sh": "value=2\n", "tool.js": "two\n"},
         )
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
         self.assertEqual(
             report_text(result, "reason"),
-            "launch: public names not measured (unknown language); "
-            "run.sh: public names not measured (bash)",
+            "run.sh: public names not measured (bash); "
+            "tool.js: public names not measured (javascript)",
         )
 
     def test_refactor_allows_a_missing_import_during_collection(self) -> None:
@@ -501,14 +446,6 @@ class FailsFirstTests(FixtureCase):
     def test_untracked_changes_use_the_strict_rule(self) -> None:
         result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="untracked")
         self.assert_strict_failure(result, TEST_ID)
-
-    def test_undeclared_refactor_uses_the_strict_rule(self) -> None:
-        self.add_file("a.py", 'answer = int("1")\n')
-        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
-        self.commit_all(REFACTOR_SUBJECT)
-        result = self.check()
-        self.assert_strict_failure(result, TEST_ID)
-        self.assertEqual(report_value(result, "measurement", "commit_kind"), "strict")
 
     def test_new_test_fails_on_the_base(self) -> None:
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
@@ -624,30 +561,9 @@ class Feature(unittest.TestCase):
         self.assertEqual(changes.ids, {("unit", "python"): {OLD_TEST_ID, TEST_ID}})
         self.assertEqual(changes.new_ids(), {("unit", "python"): {TEST_ID}})
 
-    def test_class_named_tests_can_keep_base_files(self) -> None:
-        config = self.read_file("quality-gate.toml").replace("[classes.python]", "[classes.tests]")
-        config = config.replace('class = "python"', 'class = "tests"')
-        config = config.replace('classes = ["python"]', 'classes = ["tests"]')
-        self.write_config(config)
-        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
-        self.add_file("a.py", "answer = 2\n")
-
-        result = self.assert_passes(1)
-        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
-
     def test_replay_installs_files_of_test_flagged_classes(self) -> None:
         config = self.read_file("quality-gate.toml")
-        config = config.replace('pattern = "tests/*.py"', 'pattern = "tests/test_*.py"')
         self.write_config(config + """
-[classes.harness]
-code = true
-test = true
-description = "Support for the test suite"
-
-[[rule]]
-pattern = "tests/support.py"
-class = "harness"
-reason = "Test support"
 """)
         self.add_file("tests/support.py", "old_helper = 1\n")
         self.commit_all()
@@ -668,7 +584,7 @@ reason = "Test support"
 
         source = DOCTEST_FILE
         config = self.read_file("quality-gate.toml")
-        self.write_config(config.replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE))
+        self.write_config(config.replace(SUITE, DOCTEST_SUITE))
         setup = ">>> from a import answer\n"
         self.add_file(source, setup)
         self.commit_all()
@@ -760,11 +676,11 @@ reason = "Test support"
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
         reason = report_text(result, "reason")
         self.assertIn(repr(tuple(command)), reason)
-        for kind in ("unittest", "test_shards.py", "pytest", "doctest"):
+        for kind in ("unittest", "suite_shards.py", "pytest", "doctest"):
             self.assertIn(kind, reason)
 
     def test_unittest_module_command_replays_native_ids(self) -> None:
-        from quality_gate import test_shards
+        from quality_gate import suite_shards as test_shards
         from quality_gate.run_state import Failure, FailureKind
 
         run = json.dumps(["{python}", "-I", "-m", "unittest", "discover", "-s", "tests"])
@@ -801,7 +717,7 @@ reason = "Test support"
         })
 
     def test_unittest_replay_classifies_a_missing_definition_in_module_setup(self) -> None:
-        from quality_gate import test_shards
+        from quality_gate import suite_shards as test_shards
         from quality_gate.run_state import Failure, FailureKind
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST + (
@@ -929,7 +845,7 @@ reason = "Test support"
         from quality_gate import suite_probe
 
         config = self.read_file("quality-gate.toml")
-        self.write_config(config.replace(SUITE, DOCTEST_SUITE + DOCTEST_TEXT_RULE))
+        self.write_config(config.replace(SUITE, DOCTEST_SUITE))
         setup = ">>> from a import answer\n"
         self.add_file(DOCTEST_FILE, setup + ">>> answer\n1\n")
         self.commit_all()
@@ -959,7 +875,7 @@ reason = "Test support"
 
     def test_changed_tests_require_comparable_definitions_for_existing_ids(self) -> None:
         from quality_gate.fails_first import _TestDefinition, _changed_tests
-        from quality_gate.test_results import SuiteEvidence
+        from quality_gate.suite_results import SuiteEvidence
 
         files = dict.fromkeys((TEST_ID, OLD_TEST_ID, "unchanged"), TEST_FILE)
         definitions = {OLD_TEST_ID: "after", "unchanged": "same"}
@@ -993,7 +909,7 @@ reason = "Test support"
     def test_preserving_verdict_requires_a_failed_assertion_or_a_missing_definition(self) -> None:
         from quality_gate.fails_first import _BaseResult, _DefinitionChanges
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
+        from quality_gate.suite_results import Outcome
 
         missing = Failure(FailureKind.MISSING_DEFINITION, "move")
         assertion = Failure(FailureKind.ASSERTION)
@@ -1041,7 +957,7 @@ reason = "Test support"
     def test_preserving_finding_includes_the_missing_names_on_the_test(self) -> None:
         from quality_gate.fails_first import _BaseResult, _DefinitionChanges, _JudgedTest, _preserving_finding
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
+        from quality_gate.suite_results import Outcome
 
         test = _JudgedTest(TEST_ID, TEST_FILE, "new")
         definitions = _DefinitionChanges({}, {"render": {"a.py:"}})
@@ -1057,7 +973,7 @@ reason = "Test support"
     def test_replay_attributes_startup_failures_only_to_tests_they_prevent(self) -> None:
         from quality_gate.fails_first import _BaseResult, _JudgedTest, _Replay, _Suite
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome, SuiteEvidence
+        from quality_gate.suite_results import Outcome, SuiteEvidence
 
         moved = _JudgedTest("moved", TEST_FILE, "new")
         passed = _JudgedTest("passed", "tests/test_other.py", "new")
@@ -1086,7 +1002,7 @@ reason = "Test support"
     def test_replay_evidence_requires_assertion_failures_for_red(self) -> None:
         from quality_gate import fails_first
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome, SuiteEvidence
+        from quality_gate.suite_results import Outcome, SuiteEvidence
 
         file, other = TEST_FILE, "tests/test_other.py"
         altered = fails_first._JudgedTest(OLD_TEST_ID, file, "altered")
@@ -1129,7 +1045,7 @@ reason = "Test support"
     def test_strict_record_proves_red_only_on_an_assertion_failure(self) -> None:
         from quality_gate import fails_first
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
+        from quality_gate.suite_results import Outcome
 
         assertion = fails_first._JudgedTest("assertion", TEST_FILE, "new")
         missing = fails_first._JudgedTest("missing", TEST_FILE, "new")
@@ -1178,7 +1094,7 @@ reason = "Test support"
     def test_evidence_lines_render_findings_red_tests_and_summary(self) -> None:
         from quality_gate import fails_first
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
+        from quality_gate.suite_results import Outcome
 
         altered = fails_first._JudgedTest("a", TEST_FILE, "altered")
         new = fails_first._JudgedTest("b", TEST_FILE, "new")
@@ -1289,11 +1205,6 @@ reason = "Test support"
         self.add_file("tests/support.py", "def new_helper():\n    return 2\n")
 
     def test_python_replays_candidate_importers_support_and_fixture_deletion(self) -> None:
-        config = self.read_file("quality-gate.toml")
-        fixture_rule = DOCTEST_TEXT_RULE.replace('"fixture"', '"harness-data"').replace(
-            "[classes.fixture]", "[classes.harness-data]",
-        )
-        self.write_config(config + fixture_rule.replace("*.txt", "obsolete.txt"))
         self.add_file("tests/obsolete.txt", "old fixture\n")
         self.add_file("tests/test_a.py", "from test_b import old_value as value\n")
         source = "tests/test_b.py"
@@ -1305,7 +1216,6 @@ reason = "Test support"
         self.add_file("tests/support.py", "def old_helper():\n    return 1\n")
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        self.write_config(config + fixture_rule.replace("*.txt", "current.txt"))
         (self.repo / "tests/obsolete.txt").unlink()
         self.add_file("tests/current.txt", "candidate fixture\n")
         self.add_file("tests/test_a.py", "from test_b import new_value as value\n")
@@ -1339,28 +1249,6 @@ new_value = 2
                 result = self.assert_passes(1)
                 self.assertEqual(report_value(result, "measurement", "red_tests"), ["test_b.Cases.test_new"])
                 self.assertNotIn("startup_proofs", report_object(result, "measurement"))
-
-    def test_legacy_base_uses_current_rules_for_fixture_deletions(self) -> None:
-        config = self.read_file("quality-gate.toml")
-        base_config = config.replace("test = true\n", "")
-        self.write_config(base_config + DOCTEST_TEXT_RULE.replace('class = "fixture"', 'class = "doc"'))
-        self.add_file("tests/obsolete.txt", "obsolete fixture\n")
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-
-        self.write_config(config + DOCTEST_TEXT_RULE)
-        (self.repo / "tests/obsolete.txt").unlink()
-        self.add_file("tests/current.txt", "current fixture\n")
-        self.add_file("a.py", "answer = 2\n")
-        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + """
-    def test_new(self):
-        if pathlib.Path("tests/obsolete.txt").exists():
-            self.skipTest("obsolete fixture was replayed")
-        self.assertEqual(a.answer, 2)
-""")
-
-        result = self.assert_passes(1)
-        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
 
     def test_defining_file_import_error_does_not_prove_new_tests_red(self) -> None:
         self.add_replay_fixture()
@@ -1508,10 +1396,7 @@ new_value = 2
         self.assertIn("base helper is missing", "".join(discovery.errors))
 
     def test_shell_summary_is_reported_as_not_measured(self) -> None:
-        flagged = BASE_CONFIG.replace(
-            "[classes.python]\ncode = true\n", "[classes.python]\ncode = true\ntest = true\n",
-        )
-        self.write_config(flagged + CHECK)
+        self.write_config(BASE_CONFIG + CHECK)
         result = self.check()
         self.assertEqual(result["outcome"], "unsupported", result)
         self.assertEqual(report_value(result, "measurement", "unmeasured_suites"), ["smoke"])
@@ -1695,7 +1580,7 @@ new_value = 2
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
 
     def test_native_probe_discovers_and_runs_only_requested_unittest(self) -> None:
-        from quality_gate import test_shards
+        from quality_gate import suite_shards as test_shards
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         args = ["discover", "-s", "tests"]
@@ -1720,7 +1605,7 @@ new_value = 2
         self.assertEqual(test_shards._unittest_replay_outcomes(duplicate), {TEST_ID: "passed"})
 
     def test_unittest_and_sharder_startup_errors_are_reported(self) -> None:
-        from quality_gate import test_shards
+        from quality_gate import suite_shards as test_shards
 
         with contextlib.chdir(self.repo), mock.patch.object(sys, "path", list(sys.path)):
             launches = (("unittest", ["discover", "-s", "absent"]), ("shards", ["-s", "absent"]))
@@ -1755,16 +1640,6 @@ new_value = 2
                          (str(python), "pytest", ()))
         with self.assertRaisesRegex(MeasurementUnavailableError, "expected unittest"):
             python_tests._probe_command(self.repo, ("{python}", "-c", "print(1)"))
-
-    def test_no_test_class_is_a_configuration_error(self) -> None:
-        self.write_config(self.read_file("quality-gate.toml").replace("test = true\n", ""))
-
-        result = self.run_qg("check", "--only", "fails-first", "--diff-base", self.base_sha)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        expected = (
-            "classes: expected at least one class with test = true for check fails-first, got none"
-        )
-        self.assertIn(expected, result.stderr)
 
     def test_python_assertion_digest_preserves_literals_and_normalizes_formatting(self) -> None:
         from quality_gate.suite_probe import assertion_digests
@@ -1942,7 +1817,7 @@ literal""", str(value))
         """Exercise collection, replay and startup errors without loading ancestor conftests."""
         from quality_gate import python_tests
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
+        from quality_gate.suite_results import Outcome
 
         pytest_python = create_pytest_venv(self.base / "pytest-venv")
         sample = "tests/test_sample.py"
@@ -2117,7 +1992,7 @@ class FailsFirstHelperTests(unittest.TestCase):
         from quality_gate import fails_first
         from quality_gate.adapters import language_drivers, load_config
         from quality_gate.languages import Languages
-        from quality_gate.test_results import SuiteEvidence
+        from quality_gate.suite_results import SuiteEvidence
 
         config = load_config(GATE)
         check = config.checks["tests"]

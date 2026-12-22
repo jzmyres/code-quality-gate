@@ -15,9 +15,7 @@ from quality_gate import (
 __all__ = ()
 
 CHECK = "compat_shims"
-CONFIG = BASE_CONFIG.replace(
-    'pattern = "*.py"', 'pattern = "[as]*"',
-) + f"""
+CONFIG = BASE_CONFIG + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
 """
@@ -202,14 +200,6 @@ class CompatShimsTests(FixtureCase):
 
     def test_policy_exception_covers_only_the_selected_public_file(self) -> None:
         configured = (CONFIG + """
-[classes.public]
-code = true
-description = "Public entry point"
-
-[[rule]]
-pattern = "public.py"
-class = "public"
-reason = "A supported public name"
 """).replace(
             f'[checks.{CHECK}]\nadapter = "{CHECK}"\n',
             f'[checks.{CHECK}]\nadapter = "{CHECK}"\nclasses = ["python"]\n',
@@ -217,7 +207,7 @@ reason = "A supported public name"
         )
         self.write_config(configured)
         alias = "def old(): pass\nnew = old\n"
-        for path in ("public.py", "sample.py"):
+        for path in ("test_public.py", "sample.py"):
             self.add_file(path, alias)
         rejected = self.check_shims(1)
         finding, = report_rows(rejected, "findings")

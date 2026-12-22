@@ -407,7 +407,7 @@ class DecisionHelperTests(unittest.TestCase):
         )
         config = policy.Config(
             path=Path("quality-gate.toml"), root=Path("."),
-            classes={}, rules=(), max_bytes=1024,
+            max_bytes=1024,
             checks={"inventory": inventory, "tests": tests, "detail": detail},
             policy_sha256="0" * 64,
         )

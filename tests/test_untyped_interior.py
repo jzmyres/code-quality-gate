@@ -600,14 +600,6 @@ class Command:
         self.configure()
         config = self.read_file("quality-gate.toml")
         self.write_config(config + """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Exercise the unsupported reader"
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "Exercise the unsupported reader"
 """)
         self.add_file("demo.el", "(message \"hi\")\n")
         self.add_file("demo.sh", "#!/bin/sh\nexit 0\n")

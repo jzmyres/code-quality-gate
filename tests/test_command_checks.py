@@ -216,7 +216,7 @@ class CommandCheckTests(FixtureCase):
         self.write_config(
             with_command(
                 '["python3", "-c", "print(\'x\')", "{files}"]',
-                selection=_CommandSelection(classes=("empty",)),
+                selection=_CommandSelection(classes=("bash",)),
             )
         )
         result, document = self.run_json()

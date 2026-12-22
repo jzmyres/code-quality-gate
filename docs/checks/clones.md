@@ -10,8 +10,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
 `check` runs every configured check, including those whose adapter is `clones`. The inventory alone
 decides which files are code: a file is code when its detected language is a programming language, or
-when it sits in a `code = true` class. Each clone check takes every code file from the inventory,
-including test files, whatever any class declares; no policy setting, class flag, or pattern
+when it sits in a code class of the inventory's convention table. Each clone check takes every code file from the inventory,
+including test files, whatever class the convention gives them; no policy setting or pattern
 excludes a code file from a clone check, and giving
 it a `classes` key is refused at policy load. Each clone check runs jscpd with its JSON and SARIF reporters
 in a temporary directory, groups the SARIF clone fingerprints into subjects, and sends every fingerprint

@@ -78,27 +78,9 @@ PROFILE_POLICY = BASE_CONFIG + r'''
 banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
-[classes.shell]
-code = true
-description = "Shell source"
-
-[classes.empty]
-code = true
-description = "A class without files"
-
-[classes.suite]
-code = true
-test = true
-description = "Test suites"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell source"
-
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "shell"]
+classes = ["python", "bash"]
 
 [checks.lint]
 adapter = "lint"
@@ -134,7 +116,7 @@ adapter = "variant_dispatch"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-classes = ["python", "shell"]
+classes = ["python", "bash"]
 
 [checks.tests]
 adapter = "tests"
@@ -174,64 +156,19 @@ adapter = "path_scope"
 
 [checks.unused]
 adapter = "command"
-classes = ["empty"]
+classes = ["lisp"]
 layer = "detail"
 run = ["missing-command", "{files}"]
 ''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
 
 
-LEGACY_BLOB = """import sys
-
-try:
-    eval(sys.argv[1])
-except:
-    pass
-"""
-
-
-def legacy_policy() -> str:
-    """Add class legacy, a code class that lists only tests and chars, for the file legacy/blob.py."""
-    return PROFILE_POLICY.replace(
-        'pattern = "*.py"', 'pattern = "[!l]*.py"',
-    ).replace(
-        'files = ["*.py", "*.sh"]', 'files = ["[!l]*.py", "*.sh"]',
-    ) + '''
-[classes.legacy]
-code = true
-description = "Legacy source"
-
-[[rule]]
-pattern = "legacy/*.py"
-class = "legacy"
-reason = "Legacy source"
-'''
-
-
 def mixed_policy() -> str:
-    """Add a test file in class suite and a Python file in non-code class data."""
+    """Narrow every narrowed check to the classes of the Python, Bash and Python test files."""
     return PROFILE_POLICY.replace(
-        'pattern = "*.py"', 'pattern = "[!dt]*.py"',
+        'classes = ["python", "bash"]', 'classes = ["python", "bash", "python-test"]',
     ).replace(
-        'files = ["*.py", "*.sh"]', 'files = ["[!d]*.py", "*.sh"]',
-    ).replace(
-        'classes = ["python", "shell"]', 'classes = ["python", "shell", "suite", "data"]',
-    ).replace(
-        'classes = ["python"]', 'classes = ["python", "suite", "data"]',
-    ) + '''
-[classes.data]
-code = false
-description = "Data files"
-
-[[rule]]
-pattern = "data/*.py"
-class = "data"
-reason = "Data files"
-
-[[rule]]
-pattern = "test_*.py"
-class = "suite"
-reason = "Test files"
-'''
+        'classes = ["python"]', 'classes = ["python", "python-test"]',
+    )
 
 
 def _drivers_without_shell_lint() -> dict[str, languages.Language]:
@@ -252,7 +189,7 @@ class ProfileTests(FixtureCase):
         self.add_file("pkg/mod.py", "VALUE = 1\n")
         self.write_config(PROFILE_POLICY.replace(
             'adapter = "lint"\n',
-            'adapter = "lint"\nclasses = ["shell"]\n',
+            'adapter = "lint"\nclasses = ["bash"]\n',
         ))
         with self.assertRaisesRegex(
             ConfigError, r"lint check selecting python .* in class 'python' is not selected",
@@ -285,7 +222,7 @@ class ProfileTests(FixtureCase):
     def test_test_only_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(
             'adapter = "test_only"',
-            'adapter = "test_only"\nclasses = ["shell"]',
+            'adapter = "test_only"\nclasses = ["bash"]',
         ))
         with self.assertRaisesRegex(
             ConfigError, r"test_only check.*python.*1 file.*a\.py in class 'python' is not selected",
@@ -317,13 +254,13 @@ class ProfileTests(FixtureCase):
         self.write_config(PROFILE_POLICY + '''
 [checks.empty-variants]
 adapter = "variant_dispatch"
-classes = ["empty"]
+classes = ["lisp"]
 ''')
         result, document = self.run_json("--only", "empty-variants")
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "empty-variants")
         self.assertEqual(check["outcome"], "fail")
-        self.assertRegex(report_text(check, "reason"), r"empty.*bash.*1 file")
+        self.assertRegex(report_text(check, "reason"), r"lisp.*bash.*1 file")
 
     def test_empty_optional_check_is_not_applicable(self) -> None:
         from support import report_rows
@@ -347,7 +284,7 @@ classes = ["empty"]
         self.write_config(text + '''
 [checks.empty-command]
 adapter = "command"
-classes = ["empty"]
+classes = ["lisp"]
 run = ["missing-command", "{files}"]
 ''')
         result, document = self.run_json("--only", "empty-command")
@@ -359,7 +296,7 @@ run = ["missing-command", "{files}"]
     def test_empty_class_selection_distinguishes_populated_and_empty_classes(self) -> None:
         config = load_config(self.repo)
         files, classes, _ = Inventory(self.repo, config).classify()
-        for name, empty in (("lint", None), ("unused", (["empty"], None))):
+        for name, empty in (("lint", None), ("unused", (["lisp"], None))):
             with self.subTest(check=name):
                 context = adapter_core.AdapterContext(
                     self.repo, config, config.checks[name], files, classes, name, {}, self.base,
@@ -409,7 +346,7 @@ run = ["missing-command", "{files}"]
     def test_fails_first_must_select_python(self) -> None:
         self.write_config(PROFILE_POLICY.replace(
             'adapter = "fails_first"',
-            'adapter = "fails_first"\nclasses = ["shell"]',
+            'adapter = "fails_first"\nclasses = ["bash"]',
         ))
         with self.assertRaisesRegex(ConfigError, r"fails_first check.*python.*1 file"):
             load_config(self.repo)
@@ -435,13 +372,9 @@ run = ["missing-command", "{files}"]
         drivers = _drivers_without_shell_lint()
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
         (self.repo / "a.py").unlink()
-        policy = PROFILE_POLICY.replace(
-            '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n', "",
-        )
-        self.write_config(policy.replace('files = ["*.py", "*.sh"]', 'files = ["*.sh"]'))
         with self.assertRaisesRegex(
             ConfigError,
-            r"lint check that measures bash code .*entry\.sh in class 'shell' is not measured",
+            r"lint check that measures bash code .*entry\.sh in class 'bash' is not measured",
         ):
             load_config(self.repo)
 
@@ -465,7 +398,7 @@ run = ["missing-command", "{files}"]
         drivers = dict(adapters.language_drivers())
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], surfaces=None)
         context = adapter_core.AdapterContext(
-            self.repo, config, check, ["entry.sh"], {"entry.sh": "shell"}, "check: surface-owner", {},
+            self.repo, config, check, ["entry.sh"], {"entry.sh": "bash"}, "check: surface-owner", {},
             self.base, language_drivers=drivers, inventory_files=["entry.sh"],
         )
         run = adapters.ADAPTERS["surface_owner"].run
@@ -512,16 +445,8 @@ run = ["missing-command", "{files}"]
     def test_a_configuration_reader_leaves_its_files_outside_the_standard_profile(self) -> None:
         self.add_file("settings.yaml", "key: 1\n")
         self.write_config(PROFILE_POLICY.replace(
-            'adapter = "comments"\n', 'adapter = "comments"\nclasses = ["python", "shell"]\n',
+            'adapter = "comments"\n', 'adapter = "comments"\nclasses = ["python", "bash"]\n',
         ) + '''
-[classes.settings]
-code = false
-description = "Configuration"
-
-[[rule]]
-pattern = "*.yaml"
-class = "settings"
-reason = "Configuration"
 ''')
         config = load_config(self.repo)
         drivers = adapters.language_drivers()
@@ -674,45 +599,13 @@ reason = "Configuration"
         self.add_file("test_a.py", "print('a')\n")
         self.add_file("data/seed.py", "SEED = 1\n")
 
-    def test_a_class_narrowed_away_from_a_required_check_fails_for_its_file(self) -> None:
-        self.add_file("legacy/blob.py", LEGACY_BLOB)
-        self.write_config(legacy_policy().replace(
-            'adapter = "api_shape"\nclasses = ["python"]',
-            'adapter = "api_shape"\nclasses = ["python", "shell"]',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"api_shape check selecting python .*legacy/blob\.py in class 'legacy'",
-        ):
-            load_config(self.repo)
-
     def test_a_check_narrowed_away_from_a_test_class_fails(self) -> None:
         self.add_mixed_files()
         self.write_config(mixed_policy().replace(
-            'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "shell", "data"]',
+            'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "bash"]',
         ))
         with self.assertRaisesRegex(
-            ConfigError, r"comments check selecting python .*test_a\.py in class 'suite'",
-        ):
-            load_config(self.repo)
-
-    def test_a_check_narrowed_away_from_a_non_code_class_fails(self) -> None:
-        self.add_mixed_files()
-        self.write_config(mixed_policy().replace(
-            'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "shell", "suite"]',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"comments check selecting python .*data/seed\.py in class 'data'",
-        ):
-            load_config(self.repo)
-
-    def test_a_python_file_in_a_code_false_class_needs_the_checks_that_judge_it(self) -> None:
-        self.add_mixed_files()
-        self.write_config(mixed_policy().replace(
-            'adapter = "api_shape"\nclasses = ["python", "suite", "data"]',
-            'adapter = "api_shape"\nclasses = ["python", "shell", "suite"]',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"api_shape check selecting python .*data/seed\.py in class 'data'",
+            ConfigError, r"comments check selecting python .*test_a\.py in class 'python-test'",
         ):
             load_config(self.repo)
 
@@ -722,59 +615,26 @@ reason = "Configuration"
         load_config(self.repo)
 
     def test_a_code_file_no_required_check_measures_fails(self) -> None:
-        for name, reason in (
-            (
-                "main.go",
-                r"api_shape check that measures go code .*main\.go in class 'python' is not measured "
-                r"\(no api_shape reader\)",
-            ),
-            (
-                "conf.yaml",
-                r"api_shape check that measures yaml code .*conf\.yaml in class 'python' is not measured "
-                r"\(no api_shape reader\)",
-            ),
-            (
-                "tool.zig",
-                r"api_shape check that measures unknown language code .*tool\.zig "
-                r"in class 'python' is not measured",
-            ),
+        self.add_file("main.go", "package main\n")
+        with self.assertRaisesRegex(
+            ConfigError,
+            r"api_shape check that measures go code .*main\.go in class 'go' is not measured "
+            r"\(no api_shape reader\)",
         ):
-            with self.subTest(file=name):
-                self.add_file(name, "package main\n")
-                self.write_config(
-                    PROFILE_POLICY
-                    + f'\n[[rule]]\npattern = "{name}"\nclass = "python"\nreason = "fixture"\n'
-                )
-                with self.assertRaisesRegex(ConfigError, reason):
-                    load_config(self.repo)
-                (self.repo / name).unlink()
+            load_config(self.repo)
 
     def test_narrowing_every_check_does_not_let_an_unmeasurable_language_load(self) -> None:
         narrowed = re.sub(
             r'(adapter = "(?!clones|secrets|source_chars|path_scope|command)\w+"\n)(?!classes)',
-            r'\1classes = ["python", "shell"]\n', PROFILE_POLICY,
+            r'\1classes = ["python", "bash"]\n', PROFILE_POLICY,
         )
         self.write_config(narrowed)
         load_config(self.repo)
-        for name, language in (("main.go", "go"), ("tool.zig", "unknown language")):
-            with self.subTest(file=name):
-                self.add_file(name, "package main\n")
-                self.write_config(narrowed + f'''
-[classes.foreign]
-code = true
-description = "Source no required rule reads"
-
-[[rule]]
-pattern = "{name}"
-class = "foreign"
-reason = "fixture"
-''')
-                with self.assertRaisesRegex(
-                    ConfigError,
-                    rf"api_shape check that measures {language} code .*{name} in class 'foreign'",
-                ):
-                    load_config(self.repo)
-                (self.repo / name).unlink()
+        self.add_file("main.go", "package main\n")
+        with self.assertRaisesRegex(
+            ConfigError, r"api_shape check that measures go code .*main.go in class 'go'",
+        ):
+            load_config(self.repo)
 
 
 if __name__ == "__main__":

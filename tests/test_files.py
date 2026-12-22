@@ -10,19 +10,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, with_clones
+from support import BASE_CONFIG, FixtureCase, output
 from quality_gate.adapters import load_config
-from quality_gate.policy import Config, ConfigError, GateError, UsageError
+from quality_gate.policy import ConfigError, GateError, UsageError
 
 __all__ = ()
-ALLOWED_CLASSIFICATIONS = (
-    "allowance 47b870833d9e41435fba8d08037de0b3f5d9e57c67551f610365cd4688baa544 "
-    "classification rule *.toml:config\n"
-    "allowance 8e58c1a51c6141bea9f6421f71a24531ec6624755e1a725d45e7c438b8f2a475 "
-    "classification rule *.md:doc\n"
-    "allowance e6f6ef279e6112fe1ddfecdf48d0576422f3319bf4877fbf5ac8c3f1034589da "
-    "classification rule .gitignore:config\n"
-)
 
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
@@ -105,20 +97,6 @@ class ShebangInventoryTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("a.py: unsupported shebang env option '--unknown=NAME'", result.stderr)
 
-    def test_clones_selects_source_in_a_non_code_class_that_lists_no_check(self) -> None:
-        self.write_config(with_clones().replace('class = "python"', 'class = "doc"', 1))
-        try:
-            config: Config | None = load_config(self.repo)
-        except ConfigError:
-            config = None
-        self.assertIsNotNone(config)
-        assert config is not None
-        paths, classes, _ = files.Inventory(self.repo, config).classify()
-        self.assertEqual(
-            files.select_files(config, config.checks["clones"], paths, classes), (["a.py"], ["doc"]),
-        )
-
-
 class ModuleDirectoryInventoryTests(FixtureCase):
     def test_code_outside_modules_names_each_file_and_all_declared_modules(self) -> None:
         self.write_config('module_dirs = ["src", "tools"]\n' + BASE_CONFIG)
@@ -133,8 +111,7 @@ class ModuleDirectoryInventoryTests(FixtureCase):
             "inventory: inventory/misplaced-code: a.py: code file outside declared module directories "
             "('src', 'tools')\n"
             "inventory: inventory/misplaced-code: tools-extra/run.py: "
-            "code file outside declared module directories ('src', 'tools')\n"
-            + ALLOWED_CLASSIFICATIONS,
+            "code file outside declared module directories ('src', 'tools')\n",
         )
 
     def test_code_in_nested_module_passes_with_non_code_at_root(self) -> None:
@@ -159,8 +136,7 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.assertEqual(
             result.stderr,
             "inventory: inventory/unused-module-directory: "
-            "module_dirs: unused module directory 'lib' (contains no tracked file)\n"
-            + ALLOWED_CLASSIFICATIONS,
+            "module_dirs: unused module directory 'lib' (contains no tracked file)\n",
         )
 
     def test_omitting_module_dirs_preserves_inventory(self) -> None:
@@ -171,28 +147,8 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.write_config()
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "inventory: 4 files match 4 rules\n" + ALLOWED_CLASSIFICATIONS)
+        self.assertEqual(result.stdout, "inventory: 4 files classified\n")
         self.assertEqual(result.stderr, "")
-
-    def test_unclassified_shebang_code_outside_module_also_fails_placement(self) -> None:
-        self.write_config('module_dirs = ["src"]\n' + BASE_CONFIG)
-        self.add_file("scripts/run", "#!/bin/sh\ntrue\n")
-        config = load_config(self.repo)
-        entries = [files._GitFile("scripts/run", None)]
-        validator = files._InventoryValidator(
-            self.repo, config, entries, [], [0] * len(config.rules), {}, set()
-        )
-        validator._classify_files()
-        validator._check_module_placement({"scripts/run"}, ("src",))
-        self.assertEqual(
-            list(map(str, validator.violations)),
-            [
-                "inventory/unclassified-file: scripts/run: unclassified (no rule matches)",
-                "inventory/misplaced-code: scripts/run: "
-                "code file outside declared module directories ('src')",
-            ],
-        )
-
 
 class FileHelperContractTests(unittest.TestCase):
     def test_known_names_joins_names_or_reports_none(self) -> None:
@@ -253,16 +209,16 @@ class FileHelperContractTests(unittest.TestCase):
             script.write_text("#!/usr/bin/env python3\n", encoding="utf-8")
             link = root / "link"
             link.symlink_to(script)
-            selection = files.Source._of_link(link)
+            selection = files.Source.of_file(link)
             self.assertEqual((selection.language, selection.code), ("python", True))
             dangling = root / "dangling"
             dangling.symlink_to(root / "missing")
-            missing = files.Source._of_link(dangling)
+            missing = files.Source.of_file(dangling)
             self.assertEqual((missing.language, missing.code), (None, False))
             (root / "folder").mkdir()
             directory_link = root / "folder-link"
             directory_link.symlink_to(root / "folder")
-            folder = files.Source._of_link(directory_link)
+            folder = files.Source.of_file(directory_link)
             self.assertEqual((folder.language, folder.code), (None, False))
 
     def test_resolve_preflight_scope_sets_commit_and_changed_paths_or_requires_a_base(self) -> None:

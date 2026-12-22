@@ -502,27 +502,9 @@ class NativeMutationTests(FixtureCase):
         self, source_path: str, source: str, test_path: str, suite: str, tests: str,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         self.add_file(test_path, tests)
-        ert_class = f"""
-[classes.ert-suite]
-code = true
-test = true
-description = "ERT suite fixture"
-
-[[rule]]
-pattern = "{test_path}"
-class = "ert-suite"
-reason = "Required ERT suite"
+        ert_class = """
 """ if test_path.endswith(".el") else ""
         self.write_config(BASE_CONFIG + ert_class + f"""
-[classes.native]
-code = true
-description = "Native mutation fixture"
-
-[[rule]]
-pattern = "{source_path}"
-class = "native"
-reason = "Native production source"
-
 [checks.native-tests]
 {suite}
 

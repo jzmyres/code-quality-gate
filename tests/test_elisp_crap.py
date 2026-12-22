@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -146,18 +145,10 @@ def simple_suite(body: str = "(should t)") -> str:
 
 
 def uncovered_config() -> str:
-    text = crap_config().replace(
+    return crap_config().replace(
         '[checks.legacy-tests]\nadapter = "tests"\n',
-        '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["module"]\n',
+        '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["lisp-test"]\n',
     )
-    return text + '''\n[classes.extra]
-code = true
-description = "not instrumented"
-[[rule]]
-pattern = "other/*.el"
-class = "extra"
-reason = "additional source"
-'''
 
 
 def by_subject(check: dict[str, object]) -> dict[str, dict[str, object]]:
@@ -415,48 +406,6 @@ class ElispCrapTests(FixtureCase):
         second = report_object(findings["src/second.el:bravo"], "measurement")
         self.assertEqual(second["hits"], second["points"])
 
-    def test_attribution_matches_an_instrumented_alias_to_the_selected_file(self) -> None:
-        self.add_file(
-            "tests/suite.el",
-            "(require 'ert)\n"
-            "(ert-deftest sample-one () (should (= (sample-used 1) 2)))\n"
-            "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
-            "(ert-run-tests-batch-and-exit t)\n",
-        )
-        text = crap_config().replace(
-            'pattern = "src/*.el"', 'pattern = "src/core.el"',
-        ).replace(
-            '[checks.crap]\nadapter = "crap"\n',
-            '[checks.crap]\nadapter = "crap"\nclasses = ["module"]\n',
-        )
-        self.write_config(text + '''\n[classes.alias]
-code = true
-description = "The same file selected only for tests"
-[[rule]]
-pattern = "src/alias.el"
-class = "alias"
-reason = "another path to the instrumented file"
-''')
-        alias = self.repo / "src/alias.el"
-        for hard_link in (False, True):
-            with self.subTest(hard_link=hard_link):
-                if hard_link:
-                    os.link(self.repo / "src/core.el", alias)
-                else:
-                    alias.symlink_to("core.el")
-                try:
-                    result, document, check = self.run_crap()
-                    self.assertEqual(result.returncode, 0, output(result))
-                    evidence = self.check_by_id(document, "legacy-tests")["definitions"]
-                    self.assertEqual(
-                        {report_value(item, "file") for item in report_array(evidence)}, {"src/alias.el"}
-                    )
-                    used = report_object(by_subject(check)["src/core.el:sample-used"], "measurement")
-                    self.assertGreater(report_field(used, int, "points"), 0)
-                    self.assertGreater(report_field(used, int, "hits"), 0)
-                finally:
-                    alias.unlink()
-
     def test_empty_and_docstring_only_definitions_are_unmeasured(self) -> None:
         self.add_file("src/core.el", '(defun empty ())\n(defun documented () "Only a docstring.")\n')
         self.add_file("tests/suite.el", simple_suite())
@@ -519,14 +468,10 @@ reason = "another path to the instrumented file"
         self.assertEqual(result.outcome, "pass", result.reason)
 
     def test_no_selected_files_fails(self) -> None:
-        text = crap_config().replace(
+        self.write_config(crap_config().replace(
             '[checks.crap]\nadapter = "crap"\n',
-            '[checks.crap]\nadapter = "crap"\nclasses = ["empty"]\n',
-        )
-        self.write_config(text + '''\n[classes.empty]
-code = true
-description = "empty selection"
-''')
+            '[checks.crap]\nadapter = "crap"\nclasses = ["bash"]\n',
+        ))
         result, document = self.run_json()
         check = self.check_by_id(document, "crap")
         self.assertIn("no files selected", result.stderr)

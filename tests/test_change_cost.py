@@ -53,8 +53,6 @@ class ChangeCostTests(FixtureCase):
         self.assertIn("change_cost", with_base)
 
     def test_missing_language_driver_marks_source_counts_unavailable(self) -> None:
-        self.write_config(BASE_CONFIG
-                          + '[[rule]]\npattern = "*.js"\nclass = "python"\nreason = "fixture"\n')
         self.commit_all()
         self.add_file("unsupported.js", "const example = 1;\n")
         self.commit_all()
@@ -129,8 +127,6 @@ classes = ["python"]
             self.assertEqual((cost[f"{field}_added"], cost[f"{field}_removed"]), (1, 1))
 
     def test_elisp_reads_declared_targets_without_a_provider_snapshot(self) -> None:
-        config = BASE_CONFIG + '[[rule]]\npattern = "*.el"\nclass = "python"\nreason = "fixture"\n'
-        self.write_config(config)
         self.add_file("program.el", "(provide 'program)\n")
         self.add_file("provider.el", "(provide 'provider)\n")
         self.commit_all()

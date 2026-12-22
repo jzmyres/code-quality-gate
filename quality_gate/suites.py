@@ -13,7 +13,7 @@ from .adapter_core import (
     CatalogRule,
 )
 from .gate_result import CheckResult
-from .test_results import SuiteDriver
+from .suite_results import SuiteDriver
 
 NAME = "tests"
 

@@ -51,13 +51,11 @@ _DEFAULT_SHELL_TIMING = _ShellTiming()
 class CommentsTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
-        config = BASE_CONFIG
-        config = config.replace('pattern = "*.py"', 'pattern = "[Mapsz]*"')
-        config = config.replace('pattern = "*.toml"', 'pattern = "quality-gate.toml"')
-        self.write_config(config + '''
+        (self.repo / ".gitignore").unlink()
+        self.write_config(BASE_CONFIG + '''
 [checks.comments]
 adapter = "comments"
-classes = ["python"]
+classes = ["python", "lisp", "bash", "javascript", "config"]
 ''')
 
     def check_comments_none(self, expected: int) -> dict[str, object]:
@@ -237,15 +235,15 @@ classes = ["python"]
         self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read sample.el", report_text(check, "reason"))
 
-    def test_comments_none_unknown_files_report_missing_readers_with_findings(self) -> None:
-        self.add_file("a.unknown", "unknown source\n")
+    def test_comments_none_unread_languages_report_missing_readers_with_findings(self) -> None:
+        self.add_file("a.js", "let value = 1;\n")
         self.add_file("a.py", "# first\n# second\n")
         self.add_file("z.py", "x = 1  # c\n")
-        self.add_file("z.unknown", "unknown source\n")
+        self.add_file("z.js", "let value = 1;\n")
         check = self.check_comments_none(1)
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": None, "driver": "comments", "paths": ["a.unknown", "z.unknown"]},
+            {"language": "javascript", "driver": "comments", "paths": ["a.js", "z.js"]},
         ])
         self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "a.py", "line": 1, "text": "# first"},
@@ -442,36 +440,13 @@ classes = ["python"]
         with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
             _, classes, violations = inventory.Inventory(self.repo, config).classify()
             self.assertEqual(violations, [])
-            self.assertNotIn(mock.call(link), reads.call_args_list)
+            self.assertIn(mock.call(link), reads.call_args_list)
             for _ in range(2):
                 self.assertEqual(
                     inventory.source_languages(self.repo, ["sample"], classes),
                     {"sample": "python"},
                 )
         self.assertEqual(reads.call_args_list.count(mock.call(link)), 1)
-
-    def test_inventory_does_not_open_unselected_extensionless_symlink(self) -> None:
-        config = self.read_file("quality-gate.toml") + """
-[[rule]]
-pattern = "linked"
-class = "doc"
-reason = "Reference outside the repository"
-"""
-        self.write_config(config)
-        target = self.base / "unreadable"
-        target.write_text(fixture_source("python"), encoding="utf-8")
-        target.chmod(0)
-        link = self.repo / "linked"
-        link.symlink_to(target)
-
-        with mock.patch.object(inventory, "_shebang_line", wraps=inventory._shebang_line) as reads:
-            paths, classes, violations = inventory.Inventory(
-                self.repo, load_config(self.repo),
-            ).classify()
-        self.assertEqual(violations, [])
-        self.assertIn("linked", paths)
-        self.assertEqual(classes["linked"], "doc")
-        self.assertNotIn(mock.call(link), reads.call_args_list)
 
     def test_comments_none_shell_deadline_already_spent(self) -> None:
         result = self.shell_check("sample.sh", "true\n", {}, timing=_ShellTiming(elapsed=31))
@@ -558,13 +533,7 @@ reason = "Reference outside the repository"
         self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
 
     def test_comments_yaml_reports_comment_locations(self) -> None:
-        self.add_file("workflow.yaml", "# unselected\n")
-        self.write_config(self.read_file("quality-gate.toml") + '''
-[[rule]]
-pattern = "*.yaml"
-class = "doc"
-reason = "Unmeasured configuration"
-''')
+        self.add_file(".github/workflows/workflow.yaml", "# unselected\n")
         self.add_file("sample.yml", (
             "# full line\n"
             "url: https://example.org/path#fragment # trailing\n"

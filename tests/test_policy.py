@@ -9,7 +9,8 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, with_clones
+from support_json import report_object
 from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.command import CommandSpec
@@ -20,7 +21,7 @@ __all__ = ()
 
 sys.path.insert(0, str(GATE))
 policy = importlib.import_module("quality_gate.policy")
-shards = importlib.import_module("quality_gate.test_shards")
+shards = importlib.import_module("quality_gate.suite_shards")
 files = importlib.import_module("quality_gate.files")
 
 MODULE_CHECK = """\
@@ -266,31 +267,11 @@ reasons.commits = "exercise a custom history window"
             with self.subTest(value=value):
                 self.config_error(f"python_import_roots = {value}\n" + BASE_CONFIG, key, "expected")
 
-    def test_unknown_class_key(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                'description = "Python source"',
-                'description = "Python source"\nextra = true',
-            ),
-            "classes.python.extra",
-            "allowed keys",
-        )
-
     def test_code_table_is_refused(self) -> None:
         self.config_error(
             BASE_CONFIG + '\n[code]\nextra = true\n',
             "top-level key 'code'",
             "expected",
-        )
-
-    def test_unknown_rule_key(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                'reason = "Python source"',
-                'reason = "Python source"\nextra = true',
-            ),
-            "rule[0].extra",
-            "allowed keys",
         )
 
     def test_unknown_check_key(self) -> None:
@@ -362,21 +343,6 @@ reasons.commits = "exercise a custom history window"
             ),
             "checks.smoke.budget_seconds",
             ">= 1",
-        )
-
-    def test_class_checks_list_is_refused(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                "[classes.python]\n", '[classes.python]\nchecks = ["smoke"]\n'
-            ),
-            "classes.python.checks",
-            "refused",
-        )
-
-    def test_class_test_flag_must_be_boolean(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace("[classes.python]\n", '[classes.python]\ntest = "yes"\n'),
-            "classes.python.test: expected a boolean",
         )
 
     def test_test_classes_key_is_unknown(self) -> None:
@@ -611,7 +577,7 @@ reasons.commits = "exercise a custom history window"
             spec = check.spec
             run = spec.run if isinstance(spec, (_PythonTestsSpec, CommandSpec)) else ()
             for position, arg in enumerate(run):
-                if Path(arg).parts[-2:] == ("quality_gate", "test_shards.py"):
+                if Path(arg).parts[-2:] == ("quality_gate", "suite_shards.py"):
                     options = shards._read_options(parser, run[position + 1:])
                     self.assertEqual(options.workers, parser.get_default("workers"), identifier)
                     break
@@ -623,7 +589,7 @@ reasons.commits = "exercise a custom history window"
         config = BASE_CONFIG.replace('"smoke"', '"tests"').replace(
             '[checks.smoke]\nadapter = "command"', '[checks.tests]\nadapter = "tests"',
         )
-        run = ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"]
+        run = ["{python}", "-I", "quality_gate/suite_shards.py", "-s", "tests"]
         original_run = 'run = ["python3", "-c", "print(1)"]'
         self.write_config(config.replace(original_run, "[checks.tests.python]\nrun = " + json.dumps(run)))
         self.assert_default_shard_workers(load_config(self.repo))
@@ -644,36 +610,54 @@ reasons.commits = "exercise a custom history window"
         self.assertEqual(result.returncode, 0, output(result))
 
 
+    def reported_classes(self, check: str) -> list[str]:
+        """List the classes the gate's result assigns to a check."""
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        classes = report_object(document["classes"])
+        return sorted(
+            name for name in classes
+            if check in report_array(report_object(classes[name])["checks"])
+        )
+
+    def test_policy_refuses_classification_rules_and_preserving_subjects(self) -> None:
+        for name, extra, key in (
+            ("classes", '[classes.python]\ncode = true\ndescription = "Python"\n', "classes"),
+            (
+                "rules",
+                '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python"\n',
+                "rule",
+            ),
+            (
+                "preserving_subjects",
+                '\n[checks.fails-first]\nadapter = "fails_first"\n'
+                'preserving_subjects = ["refactor ("]\n',
+                "checks.fails-first.preserving_subjects",
+            ),
+        ):
+            with self.subTest(name=name):
+                self.config_error(BASE_CONFIG + extra, key, "unknown key")
+
     def test_check_classes_key_narrows_selection(self) -> None:
         self.write_config(BASE_CONFIG)
+        self.assertEqual(self.reported_classes("smoke"), ["python"])
         config = load_config(self.repo)
         check = config.checks["smoke"]
-        self.assertEqual(files.selection_classes(config, check), ["python"])
         selected, names = files.select_files(
             config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
         )
         self.assertEqual((selected, names), (["tool.py"], ["python"]))
         self.write_config(BASE_CONFIG.replace('classes = ["python"]', 'classes = ["python", "doc"]'))
+        self.assertEqual(self.reported_classes("smoke"), ["doc", "python"])
         config = load_config(self.repo)
         check = config.checks["smoke"]
-        self.assertEqual(files.selection_classes(config, check), ["doc", "python"])
         selected, names = files.select_files(
             config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
         )
         self.assertEqual((selected, names), (["README.md", "tool.py"], ["doc", "python"]))
 
     def test_each_check_selects_the_kinds_its_adapter_judges(self) -> None:
-        self.write_config(BASE_CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1) + """
-[classes.test]
-code = true
-test = true
-description = "Python tests"
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "Python tests"
-
+        self.write_config(BASE_CONFIG + """
 [checks.api-shape]
 adapter = "api_shape"
 
@@ -695,12 +679,12 @@ error_root = "app.errors.AppError"
 """)
         loaded = load_config(self.repo)
         paths = ["tool.py", "tests/test_tool.py", "README.md"]
-        classes = {"tool.py": "python", "tests/test_tool.py": "test", "README.md": "doc"}
+        classes = {"tool.py": "python", "tests/test_tool.py": "python-test", "README.md": "doc"}
         expected = {
             "api-shape": (["tool.py"], ["python"]),
-            "names": (["tests/test_tool.py", "tool.py"], ["python", "test"]),
-            "comments": (["README.md", "tests/test_tool.py", "tool.py"], ["config", "doc", "python", "test"]),
-            "chars": (["README.md", "tests/test_tool.py", "tool.py"], ["config", "doc", "python", "test"]),
+            "names": (["tests/test_tool.py", "tool.py"], ["python", "python-test"]),
+            "comments": (["README.md", "tests/test_tool.py", "tool.py"], ["doc", "python", "python-test"]),
+            "chars": (["README.md", "tests/test_tool.py", "tool.py"], ["doc", "python", "python-test"]),
         }
         for identifier, selected_expected in expected.items():
             with self.subTest(check=identifier):
@@ -807,17 +791,6 @@ class PolicyValueHelperTests(unittest.TestCase):
                 with mock.patch.object(tomllib, "loads", return_value=value):
                     with self.assertRaisesRegex(policy.ConfigError, "/policy.toml: expected valid TOML"):
                         self.assertIsNone(document.table)
-
-    def test_code_rules_keep_only_the_rules_of_declared_code_classes(self) -> None:
-        rules = "".join(
-            f'[[rule]]\npattern = "{name}/*"\nclass = "{name}"\nreason = "fixture"\n'
-            for name in ("source", "other", "undeclared")
-        )
-        classes = "[classes.source]\ncode = true\n[classes.other]\ncode = false\n"
-        for declared, expected in ((classes, ["source/*"]), ("", [])):
-            with self.subTest(declared=declared):
-                document = ConfigDocument(Path("/policy.toml"), (rules + declared).encode())
-                self.assertEqual([rule.pattern for rule in document.code_rules()], expected)
 
     def test_number_value_accepts_finite_numbers_and_rejects_invalid_values(self) -> None:
         def number(value: object, minimum: float) -> float:

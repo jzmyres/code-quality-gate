@@ -443,11 +443,7 @@ class PythonCrapTests(FixtureCase):
         self.assert_only_unexecuted(check, "pkg/untested.py:only")
 
     def test_repository_coverage_configuration_is_ignored(self) -> None:
-        self.write_config(
-            crap_config()
-            + '\n[[rule]]\npattern = ".coveragerc"\n'
-            'class = "config"\nreason = "repository coverage configuration"\n'
-        )
+        self.write_config(crap_config())
         self.add_file(
             ".coveragerc",
             "[run]\n"
@@ -519,14 +515,7 @@ class PythonCrapTests(FixtureCase):
     def test_no_files_selected_fails(self) -> None:
         self.add_default_test()
         self.write_config(
-            crap_config()
-            .replace(
-                "[classes.test]",
-                '[classes.empty]\ncode = true\n'
-                'description = "Empty"\n\n'
-                "[classes.test]",
-            )
-            .replace('requires = "tests"', 'requires = "tests"\nclasses = ["empty"]')
+            crap_config().replace('requires = "tests"', 'requires = "tests"\nclasses = ["lisp"]')
         )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))

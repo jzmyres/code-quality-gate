@@ -20,19 +20,6 @@ min_length = 2
 [checks.names]
 adapter = "names"
 
-[classes.other]
-code = true
-description = "Elisp and shell fixtures"
-
-[[rule]]
-pattern = "*.el"
-class = "other"
-reason = "Elisp fixture"
-
-[[rule]]
-pattern = "*.sh"
-class = "other"
-reason = "Shell fixture"
 '''
 
 LINT_POLICY = BASE_CONFIG + '''

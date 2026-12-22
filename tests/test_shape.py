@@ -24,7 +24,6 @@ from quality_gate import adapters, elisp_lang, languages, runner, shape, shell_l
 from quality_gate.files import SourceLanguage
 from quality_gate.json_input import JsonObject
 from quality_gate.languages import CallSite, FileIndex, FunctionShape
-from quality_gate.policy import _ClassDef
 from quality_gate.ratchet import FindingResult
 
 __all__ = ()
@@ -246,41 +245,34 @@ class SharedShapeTests(FixtureCase):
 
     def test_test_only_definitions_read_the_selected_files_and_their_suite(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n\n\ndef used():\n    return 2\n\n\nused()\n")
-        self.add_file("suite.py", PYTHON_TEST_HEADER + (
+        self.add_file("tests/suite.py", PYTHON_TEST_HEADER + (
             "from sample import helper\n\n\nclass Sample(unittest.TestCase):\n"
             "    def test_helper(self):\n        self.assertEqual(helper(), 1)\n"
         ))
-        classes = {
-            "source": _ClassDef("source", "Source", code=True),
-            "suite": _ClassDef("suite", "Suite", code=True, test=True),
-        }
         context = fixture_context(
             root=self.repo,
             check=fixture_check("test-only", "test_only"),
-            config=replace(fixture_config(self.repo), classes=classes),
+            config=fixture_config(self.repo),
             sources=_FixtureSources(
-                files=["sample.py", "suite.py"], classes={"sample.py": "source", "suite.py": "suite"},
+                files=["sample.py", "tests/suite.py"],
+                classes={"sample.py": "python", "tests/suite.py": "python-test"},
             ),
         )
         reached = [(function.identity, test) for function, test in shape.test_only_definitions(context)]
-        self.assertEqual(reached, [("sample.py:helper", "suite.py")])
+        self.assertEqual(reached, [("sample.py:helper", "tests/suite.py")])
 
     def test_current_indexes_include_references_from_other_classes(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n")
         self.add_file("consumer.py", "from sample import helper\ncallbacks = [helper]\n")
         check = fixture_check("shape", "shape")
-        classes = {
-            "selected": _ClassDef("selected", "Selected", code=True),
-            "consumer": _ClassDef("consumer", "Consumer", code=True),
-        }
         context = fixture_context(
             root=self.repo,
             check=check,
-            config=replace(fixture_config(self.repo), classes=classes),
+            config=fixture_config(self.repo),
             sources=_FixtureSources(
                 files=["sample.py"],
                 inventory_files=["sample.py", "consumer.py"],
-                classes={"sample.py": "selected", "consumer.py": "consumer"},
+                classes={"sample.py": "python", "consumer.py": "bash"},
             ),
         )
 
@@ -301,7 +293,7 @@ class SharedShapeTests(FixtureCase):
                 root=self.repo,
                 check=config.checks["shape"],
                 config=config,
-                sources=_FixtureSources(files=[path], inventory_files=[path], classes={path: "native"}),
+                sources=_FixtureSources(files=[path], inventory_files=[path], classes={path: "lua"}),
             ),
             language_drivers={
                 **adapters.language_drivers(),
@@ -317,14 +309,10 @@ class SharedShapeTests(FixtureCase):
         self.assertEqual(len(result.findings), 1)
 
     def test_a_file_without_a_language_is_not_read_as_python(self) -> None:
-        path = "src/tool"
+        path = "src/tool.lua"
         code = self.read_file("quality-gate.toml")
         python_shape = code
-        self.write_config(python_shape + shape_checks("shape") + f"""
-[[rule]]
-pattern = "{path}"
-class = "python"
-reason = "Suffixless source"
+        self.write_config(python_shape + shape_checks("shape") + """
 """)
         self.commit_all("fixture base")
         self.add_file(path, "def helper():\n    return 1\n")
@@ -335,7 +323,7 @@ reason = "Suffixless source"
         self.assertEqual(report_field(check, int, "measurement", "functions"), 0, output(result))
         self.assertEqual(report_rows(check, "findings"), [], output(result))
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": None, "driver": "shape_facts", "paths": [path]},
+            {"language": "lua", "driver": "shape_facts", "paths": [path]},
         ], output(result))
 
     def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
@@ -350,25 +338,7 @@ reason = "Suffixless source"
 
     def configure_shape(self, suffix: str, *, adapter: str = "shape") -> None:
         code = self.read_file("quality-gate.toml")
-        self.write_config(code + f"""
-[classes.native]
-code = true
-description = "Native shape fixtures"
-
-[[rule]]
-pattern = "src/*.{suffix}"
-class = "native"
-reason = "Native source"
-
-[[rule]]
-pattern = "tests/*.{suffix}"
-class = "native-suite"
-reason = "Native suite"
-
-[classes.native-suite]
-code = true
-test = true
-description = "Native suite"
+        self.write_config(code + """
 """ + shape_checks(adapter))
 
     def assert_rules(self, cases: dict[str, tuple[str, str]]) -> None:
@@ -437,24 +407,6 @@ description = "Native suite"
 
     def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
         self.write_config(self.read_file("quality-gate.toml") + """
-[classes.native]
-code = true
-description = "Native shape fixtures"
-
-[[rule]]
-pattern = "src/*.el"
-class = "native"
-reason = "Native source"
-
-[[rule]]
-pattern = "tests/*.el"
-class = "native-suite"
-reason = "Native suite"
-
-[classes.native-suite]
-code = true
-test = true
-description = "Native suite flagged as tests, naming no tests check"
 """ + shape_checks("shape"))
         self.commit_all("fixture base")
         self.add_file("src/wrap.el", '(defun wrap-value (item) (format "%s" item))\n')
@@ -470,9 +422,9 @@ description = "Native suite flagged as tests, naming no tests check"
                 files=["src/wrap.el"],
                 inventory_files=["src/wrap.el", "tests/one.el", "tests/two.el"],
                 classes={
-                    "src/wrap.el": "native",
-                    "tests/one.el": "native-suite",
-                    "tests/two.el": "native-suite",
+                    "src/wrap.el": "lisp",
+                    "tests/one.el": "lisp-test",
+                    "tests/two.el": "lisp-test",
                 },
             ),
         )

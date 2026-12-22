@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import FixtureCase, caller_environment, output, report_rows, report_text, search_path
-from support_lint import CLEAN_MODULE, LISP_SOURCE, config
+from support_lint import CLEAN_MODULE, LINT_CONFIG, LISP_SOURCE, config
 
 from quality_gate.elisp import _batch_command
 from quality_gate import elisp_lint, runner
@@ -39,9 +39,7 @@ class ElispLintTests(FixtureCase):
         self.assertIn("emacs", result.stderr)
 
     def test_lint_leaves_git_directory_unchanged(self) -> None:
-        classes, _, checks = config().partition("[checks.smoke]")
-        _, rule_header, rules = checks.partition("[[rule]]")
-        self.write_config(classes.replace('"smoke", "lint"', '"lint"') + rule_header + rules)
+        self.write_config("schema = 2\n" + LINT_CONFIG)
         self.commit_all()
         git_dir = self.repo / ".git"
         entries = sorted(git_dir.iterdir())
@@ -64,19 +62,10 @@ class ElispLintTests(FixtureCase):
         self.assertLess(vc_index, command.index(form))
 
     def test_load_path_resolves_dependency_and_compilation_leaves_no_artifacts(self) -> None:
-        self.add_file("lib/dependency.el", "(defun dependency-value () 42)\n(provide 'dependency)\n")
+        self.add_file("tests/lib/dependency.el", "(defun dependency-value () 42)\n(provide 'dependency)\n")
         self.add_file("src/lint-sample.el", CLEAN_MODULE.replace("(defun", "(require 'dependency)\n\n(defun")
                       .replace("42)", "(dependency-value))"))
-        extra_rules = """
-[classes.support]
-code = true
-description = "Unmeasured support code"
-[[rule]]
-pattern = "lib/*.el"
-class = "support"
-reason = "Dependency fixture"
-"""
-        self.write_config(config('classes = ["python"]\nload_path = ["lib", "src"]\n', extra_rules))
+        self.write_config(config('classes = ["lisp"]\nload_path = ["tests/lib", "src"]\n'))
         self.commit_all()
         self.assertEqual(report_rows(self.check_lint(0), "measurement", "diagnostics"), [])
         self.assertEqual(list(self.repo.rglob("*.elc")), [])

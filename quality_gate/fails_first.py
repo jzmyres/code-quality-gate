@@ -6,12 +6,15 @@ import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
-from .files import MeasurementUnavailableError, Repository, Source, SourceLanguage, partition_languages
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec
+from .files import (
+    CLASSES, MeasurementUnavailableError, Repository, Source, SourceLanguage, partition_languages,
+)
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
@@ -20,22 +23,17 @@ from .json_input import mapping
 from .languages import Languages, ShapeSources
 from .policy import (
     AdapterSpec,
-    Allowance,
     CheckDef,
     Config,
     ConfigDocument,
-    ConfigError,
     GateError as GateError,
-    ParsedSpec,
-    PolicyTable,
-    RawTable,
-    Rule,
 )
 from .runner import CheckDeadline, Scratch, explicit_environment
 from .run_state import Failure, FailureKind
-from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
+from .suite_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
 
+_PRESERVING_SUBJECT: Final = "refactor ("
 _TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 _BLOCKING_LABELS = {("altered",): "altered", ("new",): "new", ("altered", "new"): "new and altered"}
 _PASSED_ON_BASE: Final = "passed_on_base"
@@ -56,11 +54,6 @@ _INTERFACE_TEXT = (
     "{change} public name {name} in {file}: the preserving commit range changes the public interface, "
     "so its commits must be labelled behaviour change"
 )
-
-
-@dataclass(frozen=True)
-class _FailsFirstSpec:
-    preserving_subjects: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -129,12 +122,10 @@ def _characterizations(root: Path, base: str) -> dict[str, str]:
     return commits
 
 
-def _is_preserving(root: Path, base: str, prefixes: tuple[str, ...]) -> bool:
-    if not prefixes:
-        return False
+def _is_preserving(root: Path, base: str) -> bool:
     operation = "fails-first commit kind"
     subjects = _range_log(root, base, "%s", operation).removesuffix("\0").split("\0")
-    if not all(subject.startswith(prefixes) for subject in subjects):
+    if not all(subject.startswith(_PRESERVING_SUBJECT) for subject in subjects):
         return False
     repository = Repository(root)
     status = repository.run(
@@ -184,42 +175,33 @@ def _install_test_file(source: Path, target: Path, relative: str) -> None:
         destination.chmod(0o755 if mode == "100755" else 0o644)
 
 
-def _matching_classes(path: str, rules: tuple[Rule, ...], historic_rules: tuple[Rule, ...]) -> list[str]:
-    """Name the class of each rule that matches PATH, taking the historic rules when no current one does."""
-    matches = [rule.class_name for rule in rules if rule.matches(path)]
-    return matches or [rule.class_name for rule in historic_rules if rule.matches(path)]
+def _base_class(base: Path, path: str) -> str | None:
+    target = base / path
+    if not os.path.lexists(target):
+        return None
+    gitlink = target.is_dir() and not target.is_symlink()
+    source = Source(None) if gitlink else Source.for_file(base, path)
+    return source.file_class(path, gitlink=gitlink)
 
 
-def _classified_test_paths(
-    context: AdapterContext, paths: set[str], historic_rules: tuple[Rule, ...],
-    test_classes: frozenset[str],
-) -> set[str]:
+def _changed_classes(context: AdapterContext, base: Path, paths: set[str]) -> dict[str, str]:
+    """Class each changed path by the candidate's inventory, or by the base for a path only it holds."""
     return {
-        path for path in paths
-        if len(names := _matching_classes(path, context.config.rules, historic_rules)) == 1
-        and names[0] in test_classes
+        path: name for path in paths
+        if (name := context.classes.get(path) or _base_class(base, path)) is not None
     }
 
 
-def _overlay(context: AdapterContext, base: Path, policy_path: Path) -> None:
-    test_classes = context.config.test_classes
-    historic_rules = _base_policy(policy_path).rules()
+def _overlay(context: AdapterContext, base: Path) -> None:
     base_files = {entry.path for entry in Repository(base).entries() if not entry.gitlink}
     removed = base_files.difference(context.inventory_files)
-    for path in sorted(_classified_test_paths(context, removed, historic_rules, test_classes)):
+    for path in sorted(
+        path for path in removed
+        if (item := CLASSES.get(_base_class(base, path) or "")) is not None and item.test
+    ):
         _test_destination(base, path).unlink()
-    for path, name in sorted(context.classes.items()):
-        if name in test_classes:
-            _install_test_file(context.root, base, path)
-
-
-def _test_only_change(
-    context: AdapterContext, paths: set[str], test_classes: frozenset[str], historic_rules: tuple[Rule, ...],
-) -> bool:
-    classes = {
-        name for path in paths for name in _matching_classes(path, context.config.rules, historic_rules)
-    }
-    return bool(classes) and classes <= test_classes
+    for path in sorted(context.test_paths):
+        _install_test_file(context.root, base, path)
 
 
 type _Definitions = dict[str, set[str]]
@@ -686,7 +668,7 @@ def _replay_changed(
     if not pending:
         return
     _checkout(context.root, sha, replay)
-    _overlay(context, replay, replay / context.config.path.name)
+    _overlay(context, replay)
     _install_stubs(replay, pending)
     for group in pending:
         evidence.replay(group, replay)
@@ -730,20 +712,9 @@ def discover_changed_tests(
         return _discover_changed(context.root, suites.values(), historic, _Evidence())
 
 
-def _code_paths(
-    context: AdapterContext, paths: set[str], base_policy: ConfigDocument,
-) -> list[str]:
-    code = {rule.class_name for rule in base_policy.code_rules()}
-    code.update(name for name, definition in context.config.classes.items() if definition.code)
-    rules, historic_rules = context.config.rules, base_policy.rules()
-    return sorted(
-        path for path in paths if not code.isdisjoint(_matching_classes(path, rules, historic_rules))
-    )
-
-
 def _languages(root: Path, paths: list[str]) -> dict[str, list[str]]:
     return partition_languages({
-        path: Source.of_file(root / path, selected=True).language or "unknown language"
+        path: Source.of_file(root / path).language or "unknown language"
         for path in paths if (root / path).is_file()
     })
 
@@ -786,28 +757,30 @@ def _interface_changes(
 
 def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Evidence:
     evidence = _Evidence()
-    spec = context.check.spec
-    assert isinstance(spec, _FailsFirstSpec)
     if not suites:
         evidence.errors.append("no configured suites with native test IDs")
         return evidence
     try:
-        evidence.preserving = _is_preserving(context.root, sha, spec.preserving_subjects)
+        evidence.preserving = _is_preserving(context.root, sha)
         with Scratch.directory(prefix="qg-fails-first-") as directory:
             base = Path(directory) / "repo"
             _checkout(context.root, sha, base)
             policy_path = base / context.config.path.name
             base_policy = _base_policy(policy_path)
-            historic_rules = base_policy.rules()
             operation = "fails-first changed files"
             repository = Repository(context.root)
             paths = repository.changed_paths(sha, operation)
             paths.update(repository.untracked_files(operation))
-            test_classes = context.config.test_classes
-            evidence.test_only = _test_only_change(context, paths, test_classes, historic_rules)
-            tests = _classified_test_paths(context, paths, historic_rules, test_classes)
+            changed = _changed_classes(context, base, paths)
+            tests = {
+                path for path, name in changed.items()
+                if (item := CLASSES.get(name)) is not None and item.test
+            }
+            evidence.test_only = bool(changed) and len(tests) == len(changed)
             if evidence.preserving:
-                production = _code_paths(context, paths - tests, base_policy)
+                production = sorted(
+                    path for path, name in changed.items() if CLASSES[name].code and path not in tests
+                )
                 findings, errors = _interface_changes(context, base, production)
                 evidence.findings.extend(findings)
                 evidence.errors.extend(errors)
@@ -868,11 +841,6 @@ def _run(
 ) -> CheckResult:
     """Compare changed tests with their executions on a disposable checkout of the judged base."""
     run = CheckRun(context.check, context.prefix)
-    if not context.config.test_classes:
-        raise ConfigError(
-            f"{context.config.path}: classes: expected at least one class with test = true "
-            f"for check {context.check.id}, got none"
-        )
     choice = context.base_override
     if choice.error is not None:
         return run.not_measured(str(choice.error))
@@ -889,21 +857,11 @@ def _run(
     return _report(run, sha, evidence, unsupported)
 
 
-def _fails_first_spec(raw: RawTable, _root: Path, path: Path, key: str) -> ParsedSpec:
-    table, field = PolicyTable(raw, path, key), "preserving_subjects"
-    prefixes = table.strings(field, ())
-    if "" in prefixes:
-        raise table.error(field, "a list of non-empty commit subject prefixes", repr(list(prefixes)))
-    return ParsedSpec(
-        _FailsFirstSpec(prefixes), "fails-first/1", ("static",), threshold=0,
-        allowances=tuple(Allowance("preserving-subject", table.where(field), prefix) for prefix in prefixes),
-    )
-
-
+_fails_first_spec = partial(occurrence_spec, metric_version="fails-first/1")
 
 ADAPTER = AdapterDescriptor(
     "fails_first",
-    ("preserving_subjects",),
+    (),
     _fails_first_spec,
     _run,
     runs_suite=True,

@@ -14,7 +14,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
-from itertools import product
 from pathlib import Path, PurePath, PurePosixPath
 from typing import ClassVar, Final, NamedTuple, Protocol, TypedDict, runtime_checkable
 
@@ -27,13 +26,11 @@ from .policy import (
     ConfigError,
     GateError,
     LanguageRegistry,
-    RULE_FIELD,
     RawTable,
-    Rule,
     UnsupportedError,
     UsageError,
 )
-from .runner import RunLimits, RunResult, ExecutionOutcome
+from .runner import RunLimits, RunResult, ExecutionOutcome, type_name
 from .runner import run as run
 
 @runtime_checkable
@@ -50,15 +47,9 @@ _GIT_INSPECTION_BUDGET_SECONDS = 600
 
 _UNSUPPORTED_FILE: Final = "unsupported-file"
 _UNREADABLE_FILE: Final = "unreadable-file"
-_EMPTY_PATTERN: Final = "empty-pattern"
-_EMPTY_REASON: Final = "empty-reason"
-_UNKNOWN_CLASS: Final = "unknown-class"
 _UNCLASSIFIED_FILE: Final = "unclassified-file"
-_AMBIGUOUS_FILE: Final = "ambiguous-file"
-_MISCLASSIFIED_CODE: Final = "misclassified-code"
 _MISPLACED_CODE: Final = "misplaced-code"
 _UNUSED_DIRECTORY: Final = "unused-module-directory"
-_UNUSED_RULE: Final = "unused-rule"
 _IGNORED_FILE: Final = "ignored-file"
 _OVERSIZED_FILE: Final = "oversized-file"
 _FORBIDDEN_PATH: Final = "forbidden-path"
@@ -172,14 +163,6 @@ _DATA_LANGUAGES = frozenset({
     SourceLanguage.MAKE,
 })
 _SHEBANG_ENV = "env"
-_TYPE_NAMES = {
-    stat.S_IFIFO: "FIFO",
-    stat.S_IFSOCK: "socket",
-    stat.S_IFCHR: "character device",
-    stat.S_IFBLK: "block device",
-}
-
-
 @dataclass(frozen=True)
 class _GitFile:
     """Hold the repository-relative name and index mode returned by Git enumeration."""
@@ -712,25 +695,19 @@ def _scope_paths(repository: Repository, commit: str, operation: str) -> frozens
         raise UsageError(str(error)) from error
 
 
-def _held_kinds(name: str, classes: Mapping[str, str] | None, *, declared: bool) -> set[bool]:
-    """Tell whether a class holds code, other files or both; an empty class counts as its DECLARED kind."""
-    if not isinstance(classes, InventoryClasses):
-        return {declared}
-    held = {path in classes.code_paths for path, owner in classes.items() if owner == name}
-    return held or {declared}
-
-
-def selection_classes(
-    config: Config, check: CheckDef, classes: Mapping[str, str] | None = None,
-) -> list[str]:
-    """Return the classes whose file kinds a check's adapter judges, narrowed by its classes key."""
-    return sorted(
-        name for name, class_def in config.classes.items()
-        if (check.classes is None or name in check.classes) and any(
-            check.judges(test=class_def.test, code=code)
-            for code in _held_kinds(name, classes, declared=class_def.code)
-        )
+def _selects_class(check: CheckDef, name: str) -> bool:
+    """Tell whether a check's adapter judges the files of a class and its classes key keeps them."""
+    item = CLASSES.get(name)
+    return (
+        item is not None and (check.classes is None or name in check.classes)
+        and check.judges(test=item.test, code=item.code)
     )
+
+
+def selection_classes(check: CheckDef, classes: Mapping[str, str]) -> list[str]:
+    """Return the classes a check selects, of those its classes key names, else of those the files hold."""
+    names = classes.values() if check.classes is None else check.classes
+    return sorted(name for name in set(names) if _selects_class(check, name))
 
 
 def _driver_supported(check: CheckDef, language: str | None, drivers: LanguageRegistry | None) -> bool:
@@ -760,13 +737,8 @@ def _file_selected(
     drivers: LanguageRegistry | None,
 ) -> bool:
     """Report whether one file passes a check's narrowing, kind, language binding and driver rule."""
-    name = classes.get(path, "")
-    class_def = config.classes.get(name)
-    if class_def is None or (check.classes is not None and name not in check.classes):
-        return False
-    code = path in classes.code_paths if isinstance(classes, InventoryClasses) else class_def.code
     return (
-        check.judges(test=class_def.test, code=code)
+        _selects_class(check, classes.get(path, ""))
         and _language_selected(config, check, path, classes, drivers)
     )
 
@@ -784,7 +756,7 @@ def select_files(
         assert isinstance(classes, InventoryClasses)
         selected = sorted(classes.code_paths.intersection(files))
         return selected, sorted({classes[path] for path in selected})
-    names = selection_classes(config, check, classes)
+    names = selection_classes(check, classes)
     selected = sorted(
         path for path in files if _file_selected(config, check, path, classes, drivers)
     )
@@ -853,11 +825,6 @@ def _shebang_interpreter(first_line: str, path: PurePath | str = "<shebang>") ->
     if name != _SHEBANG_ENV:
         return name
     return _env_interpreter(words[1] if len(words) == 2 else "", path)
-
-
-def type_name(mode: int) -> str | None:
-    """Describe a filesystem mode in a diagnostic for unsupported entries."""
-    return _TYPE_NAMES.get(stat.S_IFMT(mode))
 
 
 class _InputError(UsageError):
@@ -951,9 +918,9 @@ def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
 
 @dataclass(frozen=True)
 class Source:
-    """Hold a file's detected language; a symlink that names none defers until a check selects it."""
+    """Hold a file's detected language, and whether its shebang names an interpreter of no known one."""
     language: str | None
-    deferred: bool = field(default=False, kw_only=True)
+    foreign: bool = field(default=False, kw_only=True)
 
     @property
     def code(self) -> bool:
@@ -971,15 +938,36 @@ class Source:
         return cls._of_regular(cls.first_line(content), PurePosixPath(relative))
 
     @classmethod
-    def of_file(cls, path: Path, *, selected: bool = False) -> Source:
-        """Classify a file by its interpreter, basename, or suffix."""
+    def of_file(cls, path: Path) -> Source:
+        """Classify a file by its interpreter, basename, or suffix, and a link without them by its target."""
         fallback = cls._of_path(path)
         mode = path.lstat().st_mode
-        if stat.S_ISREG(mode):
+        unnamed_link = stat.S_ISLNK(mode) and fallback.language is None and path.is_file()
+        if stat.S_ISREG(mode) or unnamed_link:
             return cls._of_regular(_shebang_line(path), path)
-        if stat.S_ISLNK(mode) and fallback.language is None:
-            return cls._of_link(path) if selected else cls(None, deferred=True)
         return fallback
+
+    @classmethod
+    def for_file(cls, root: Path, path: str) -> Source:
+        """Detect the language of one file of the tree, naming it when it cannot be read."""
+        try:
+            return cls.of_file(root / path)
+        except OSError as error:
+            raise GateError(f"cannot read shebang of {path}: {error}") from error
+
+    def file_class(self, path: str, *, gitlink: bool = False) -> str | None:
+        """Name the class the convention places PATH in, or None when it places it in none.
+
+        A file whose content is code is placed in a code class and nowhere else.
+        """
+        if gitlink:
+            return _SUBMODULE_CLASS
+        name = PurePosixPath(path)
+        if self.code:
+            return _code_class(name, self.language)
+        if self.foreign:
+            return None
+        return next((kind for kind, holds in _NON_CODE_PLACES if holds(name, self)), None)
 
     @classmethod
     def _of_path(cls, path: PurePosixPath | Path) -> Source:
@@ -987,12 +975,11 @@ class Source:
 
     @classmethod
     def _of_regular(cls, first_line: str, path: PurePosixPath | Path) -> Source:
-        language = _shebang_language(first_line, path)
-        return cls._of_path(path) if language is None else cls(language)
-
-    @classmethod
-    def _of_link(cls, path: Path) -> Source:
-        return cls(_shebang_language(_shebang_line(path), path) if path.is_file() else None)
+        interpreter = _shebang_interpreter(first_line, path)
+        if interpreter is None:
+            return cls._of_path(path)
+        language = SourceLanguage.of_interpreter(interpreter)
+        return cls(cls._of_path(path).language, foreign=True) if language is None else cls(language)
 
 
 def _shebang_line(path: Path) -> str:
@@ -1000,9 +987,73 @@ def _shebang_line(path: Path) -> str:
         return Source.first_line(stream.read(_SHEBANG_LIMIT))
 
 
-def _shebang_language(first_line: str, path: PurePath | str) -> str | None:
-    """Return the language a shebang launches when its interpreter is a known one."""
-    return SourceLanguage.of_interpreter(_shebang_interpreter(first_line, path) or "")
+_TEST_SUFFIX: Final = "-test"
+_TEST_DIRECTORY = re.compile(r"^(?:test|tests)$")
+_TEST_NAMES: Final = ("test*.py", "*_test.py", "conftest.py", "*-test.el", "*-tests.el")
+_DOCUMENT_CLASS: Final = "doc"
+_CONFIG_CLASS: Final = "config"
+_CI_CLASS: Final = "ci"
+_FIXTURE_CLASS: Final = "fixture"
+_SUBMODULE_CLASS: Final = "submodule"
+
+
+@dataclass(frozen=True)
+class _FileClass:
+    """Say what the files of one class of the convention table are; a code class holds one language."""
+    description: str
+    language: str | None = None
+    test: bool = field(default=False, kw_only=True)
+
+    @property
+    def code(self) -> bool:
+        """Report whether the class holds source code."""
+        return self.language is not None
+
+
+CLASSES: Final[Mapping[str, _FileClass]] = {
+    **{
+        f"{language}{suffix}": _FileClass(f"{language} {noun}", language, test=bool(suffix))
+        for language in SourceLanguage if language not in _DATA_LANGUAGES
+        for suffix, noun in (("", "code"), (_TEST_SUFFIX, "tests"))
+    },
+    _DOCUMENT_CLASS: _FileClass("Documentation and licences"),
+    _CONFIG_CLASS: _FileClass("Configuration, lock files and ignore rules"),
+    _CI_CLASS: _FileClass("CI workflows"),
+    _FIXTURE_CLASS: _FileClass("Data in a test directory", test=True),
+    _SUBMODULE_CLASS: _FileClass("Submodules"),
+}
+
+_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc"})
+_DOCUMENT_NAMES: Final = frozenset({"README", "LICENSE", "LICENCE", "COPYING", "NOTICE"})
+_CI_DIRECTORY: Final = (".github", "workflows")
+
+
+def _is_document(path: PurePosixPath) -> bool:
+    if path.suffix.lower() in _DOCUMENT_SUFFIXES:
+        return True
+    return path.name.upper().removesuffix(".TXT") in _DOCUMENT_NAMES
+
+
+def _in_test_directory(path: PurePosixPath) -> bool:
+    return any(_TEST_DIRECTORY.fullmatch(part) for part in path.parts[:-1])
+
+
+_NON_CODE_PLACES: Final[tuple[tuple[str, Callable[[PurePosixPath, Source], bool]], ...]] = (
+    (_FIXTURE_CLASS, lambda path, source: _in_test_directory(path)),
+    (_CI_CLASS, lambda path, source: path.parts[:len(_CI_DIRECTORY)] == _CI_DIRECTORY),
+    (_DOCUMENT_CLASS, lambda path, source: _is_document(path)),
+    (_CONFIG_CLASS, lambda path, source: source.language in _DATA_LANGUAGES or path.name.startswith(".")),
+)
+
+
+def _is_test_name(path: PurePosixPath) -> bool:
+    return _in_test_directory(path) or any(
+        fnmatch.fnmatchcase(path.name, name) for name in _TEST_NAMES
+    )
+
+
+def _code_class(path: PurePosixPath, language: str | None) -> str:
+    return f"{language}{_TEST_SUFFIX if _is_test_name(path) else ''}"
 
 
 @dataclass(frozen=True, order=True)
@@ -1019,28 +1070,13 @@ class InventoryClasses(dict[str, str]):
 
     def __init__(
         self, classes: dict[str, str], sources: dict[str, Source], tracked: set[str],
-        *, gitlinks: set[str], code_classes: frozenset[str] = frozenset(),
+        *, gitlinks: set[str],
     ) -> None:
         super().__init__(classes)
         self.gitlinks = gitlinks
-        self.code_paths = frozenset(
-            path for path, source in sources.items()
-            if source.code or classes.get(path) in code_classes
-        )
+        self.code_paths = frozenset(path for path, source in sources.items() if source.code)
         self.tracked_code_paths = self.code_paths & tracked
-        self.languages: dict[str, str | None] = {}
-        self.deferred_links: set[str] = set()
-        for path, source in sources.items():
-            if source.deferred:
-                self.deferred_links.add(path)
-            else:
-                self.languages[path] = source.language
-
-    def resolve_links(self, root: Path, paths: list[str]) -> None:
-        """Read the language of each deferred link among the selected PATHS."""
-        for path in sorted(self.deferred_links.intersection(paths)):
-            self.languages[path] = _selected_language(root, path)
-            self.deferred_links.remove(path)
+        self.languages: dict[str, str | None] = {path: source.language for path, source in sources.items()}
 
     def detected_languages(self) -> dict[str, list[str]]:
         """Group the inventoried source files by their known language."""
@@ -1048,13 +1084,6 @@ class InventoryClasses(dict[str, str]):
             language: paths for language, paths in partition_languages(self.languages).items()
             if language is not None
         }
-
-
-def _selected_language(root: Path, path: str) -> str | None:
-    try:
-        return Source.of_file(root / path, selected=True).language
-    except OSError as error:
-        raise GateError(f"cannot read shebang of {path}: {error}") from error
 
 
 class MeasurementUnavailableError(UnsupportedError):
@@ -1069,15 +1098,11 @@ def partition_languages[Language: str | None](sources: Mapping[str, Language]) -
     return groups
 
 
-def source_languages(
-    root: Path, paths: list[str], classes: dict[str, str], *, resolve_links: bool = True,
-) -> dict[str, str | None]:
-    """Return recorded languages, resolving the links inventory deferred or leaving them out."""
+def source_languages(root: Path, paths: list[str], classes: dict[str, str]) -> dict[str, str | None]:
+    """Return the languages inventory recorded, reading each file when there is no inventory."""
     if not isinstance(classes, InventoryClasses):
-        return {path: _selected_language(root, path) for path in paths}
-    if resolve_links:
-        classes.resolve_links(root, paths)
-    return {path: classes.languages.get(path) for path in paths if path not in classes.deferred_links}
+        return {path: Source.for_file(root, path).language for path in paths}
+    return {path: classes.languages.get(path) for path in paths}
 
 
 def _reject_special_files(
@@ -1110,103 +1135,39 @@ def _known_names(names: Iterable[str]) -> str:
     return ", ".join(names) or "none"
 
 
-_FILE_HIT_MESSAGES = {
-    0: (_UNCLASSIFIED_FILE, "{relative}: unclassified (no rule matches)"),
-    1: None,
-    2: (_AMBIGUOUS_FILE, "{relative}: matches {count} rules ({patterns})"),
-}
-
-_RULE_CHECKS = (
-    (
-        _EMPTY_PATTERN,
-        lambda rule, config: not rule.pattern,
-        "rule[{index}]: empty pattern (expected a non-empty pattern)",
-    ),
-    (
-        _EMPTY_REASON,
-        lambda rule, config: not rule.reason.strip(),
-        "rule[{index}] (pattern {pattern}): empty reason "
-        "(expected a non-empty reason)",
-    ),
-    (
-        _UNKNOWN_CLASS,
-        lambda rule, config: rule.class_name not in config.classes,
-        "rule[{index}] (pattern {pattern}): unknown class {class_name} "
-        "(known classes: {known_classes})",
-    ),
-)
-
-
 @dataclass
 class _InventoryValidator:
     root: Path
     config: Config
     entries: list[_GitFile]
     violations: list[Violation]
-    matched: list[int]
     classes: dict[str, str]
     gitlinks: set[str]
     sources: dict[str, Source] = field(default_factory=dict)
 
     def validate(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
         files = [entry.path for entry in self.entries]
-        self._check_rules()
-        self._classify_files()
+        for relative in files:
+            gitlink = relative in self.gitlinks
+            source = Source(None) if gitlink else self._record_source(relative)
+            if source is None:
+                continue
+            name = source.file_class(relative, gitlink=gitlink)
+            if name is None:
+                self.violations.append(_inventory_violation(
+                    _UNCLASSIFIED_FILE, relative,
+                    f"{relative}: unclassified (the convention places it in no class; move or rename it)",
+                ))
+                continue
+            self.classes[relative] = name
         modules = self.config.module_dirs
         if modules is not None:
             self._check_module_placement(set(files) - self.gitlinks, modules)
             self.violations.extend(_unused_module_violations(self.entries, self.gitlinks, modules))
-        self.violations.extend(_unused_rule_violations(self.config.rules, self.matched))
         classes = InventoryClasses(
             self.classes, self.sources, _tracked_paths(self.entries), gitlinks=self.gitlinks,
-            code_classes=frozenset(
-                name for name, class_def in self.config.classes.items() if class_def.code
-            ),
         )
         return files, classes, self.violations
-
-    def _check_rules(self) -> None:
-        known = _known_names(sorted(self.config.classes))
-        for rule, (kind, invalid, message) in product(
-            self.config.rules, _RULE_CHECKS
-        ):
-            if invalid(rule, self.config):
-                self.violations.append(_inventory_violation(kind, f"rule[{rule.index}]", message.format(
-                    index=rule.index,
-                    pattern=repr(rule.pattern),
-                    class_name=repr(rule.class_name),
-                    known_classes=known,
-                )))
-
-    def _classify_files(self) -> None:
-        for entry in self.entries:
-            rules = self.config.matching_rules(entry.path)
-            for rule in rules:
-                self.matched[rule.index] += 1
-            patterns = ", ".join(repr(rule.pattern) for rule in rules)
-            problem = _FILE_HIT_MESSAGES[min(len(rules), 2)]
-            if problem is not None:
-                kind, message = problem
-                self.violations.append(_inventory_violation(kind, entry.path, message.format(
-                    relative=entry.path, count=len(rules), patterns=patterns,
-                )))
-                continue
-            self._classify(entry, rules[0])
-
-    def _classify(self, entry: _GitFile, rule: Rule) -> None:
-        relative = entry.path
-        class_def = self.config.classes.get(rule.class_name)
-        if class_def is None:
-            return
-        self.classes[relative] = rule.class_name
-        if relative in self.gitlinks:
-            return
-        source = self._record_source(relative)
-        if source is not None and source.code and not class_def.code:
-            self.violations.append(_inventory_violation(
-                _MISCLASSIFIED_CODE, relative,
-                f"{relative}: code file classified as {rule.class_name!r} (rule {rule.pattern!r})",
-            ))
 
     def _record_source(self, relative: str) -> Source | None:
         try:
@@ -1222,8 +1183,6 @@ class _InventoryValidator:
     def _check_module_placement(self, paths: set[str], modules: tuple[str, ...]) -> None:
         declared = _known_names(map(repr, modules))
         for relative in _outside_module_paths(paths, modules):
-            if relative not in self.classes:
-                self._record_source(relative)
             source = self.sources.get(relative)
             if source is not None and source.code:
                 self.violations.append(_inventory_violation(
@@ -1239,17 +1198,6 @@ def _outside_module_paths(paths: set[str], modules: tuple[str, ...]) -> list[str
 
 def _tracked_paths(entries: list[_GitFile]) -> set[str]:
     return {entry.path for entry in entries if entry.mode is not None}
-
-
-def _unused_rule_violations(rules: tuple[Rule, ...], matched: list[int]) -> list[Violation]:
-    return [
-        _inventory_violation(
-            _UNUSED_RULE, f"rule[{rule.index}]",
-            f"rule[{rule.index}] (pattern {rule.pattern!r}): matches no file",
-        )
-        for rule, hits in zip(rules, matched, strict=True)
-        if hits == 0
-    ]
 
 
 def _unused_module_violations(
@@ -1293,7 +1241,7 @@ _INVENTORY_OUTCOMES = {
     "summary": _InventoryOutcome(
         0,
         "stdout",
-        ("inventory: {files} files match {rules} rules",),
+        ("inventory: {files} files classified",),
     ),
 }
 
@@ -1325,10 +1273,9 @@ def _inventory_outcome(
     files: list[str],
     classes: dict[str, str],
     violations: Sequence[Violation],
-    config: Config,
     list_class: str | None,
 ) -> tuple[int, str, tuple[str, ...]]:
-    unknown = list_class not in (None, *config.classes)
+    unknown = list_class not in (None, *CLASSES)
     violations_lines = [
         f"inventory: {violation}" for violation in violations
     ]
@@ -1344,9 +1291,8 @@ def _inventory_outcome(
         kind,
         {
             "files": len(files),
-            "rules": len(config.rules),
             "value": repr(list_class),
-            "known": _known_names(sorted(config.classes)),
+            "known": _known_names(sorted(CLASSES)),
             "violations_lines": violations_lines,
             "listing_lines": listing_lines,
         },
@@ -1393,19 +1339,16 @@ def _publication_violations(ignored: list[str], config: Config) -> list[Violatio
 class Inventory:
     """Judge the files of one repository by its policy: their classes, allowances and hygiene.
 
-    RULES and HYGIENE_RULES name what the two built-in checks report. ALLOWANCE_KINDS name the
-    allowances of the policy itself, and UNKNOWN_CHECK is the one for an adapter the gate lacks.
+    RULES and HYGIENE_RULES name what the two built-in checks report. UNKNOWN_CHECK is the allowance of
+    the policy itself, for an adapter the gate lacks.
     """
     RULES: ClassVar[tuple[str, ...]] = (
-        _UNSUPPORTED_FILE, _UNREADABLE_FILE, _EMPTY_PATTERN, _EMPTY_REASON, _UNKNOWN_CLASS,
-        _UNCLASSIFIED_FILE, _AMBIGUOUS_FILE, _MISCLASSIFIED_CODE, _MISPLACED_CODE, _UNUSED_DIRECTORY,
-        _UNUSED_RULE,
+        _UNSUPPORTED_FILE, _UNREADABLE_FILE, _UNCLASSIFIED_FILE, _MISPLACED_CODE, _UNUSED_DIRECTORY,
     )
     HYGIENE_RULES: ClassVar[tuple[str, ...]] = (
         _IGNORED_FILE, _UNREADABLE_FILE, _UNSUPPORTED_FILE, _OVERSIZED_FILE, _FORBIDDEN_PATH,
     )
     UNKNOWN_CHECK: ClassVar[str] = "unknown-check"
-    ALLOWANCE_KINDS: ClassVar[tuple[str, ...]] = ("classification", UNKNOWN_CHECK)
 
     root: Path
     config: Config
@@ -1418,7 +1361,6 @@ class Inventory:
             self.config,
             entries,
             violations,
-            [0] * len(self.config.rules),
             {},
             {entry.path for entry in entries if entry.gitlink},
         ).validate()
@@ -1445,16 +1387,9 @@ class Inventory:
         return Allowance.ordered((*self.config.owner_allowances(check.id), *ruff_allowances))
 
     def _policy_allowances(self) -> Iterator[Allowance]:
-        classification, unknown_check = self.ALLOWANCE_KINDS
-        for rule in self.config.rules:
-            definition = self.config.classes.get(rule.class_name)
-            if definition is not None and (definition.test or not definition.code):
-                yield Allowance(
-                    classification, RULE_FIELD, f"{rule.pattern}:{rule.class_name}", Builtin.INVENTORY,
-                )
         for name, adapter in self.config.unknown_checks:
             yield Allowance(
-                unknown_check, f"checks.{name}.adapter", f"{name}:{adapter}", Builtin.INVENTORY,
+                self.UNKNOWN_CHECK, f"checks.{name}.adapter", f"{name}:{adapter}", Builtin.INVENTORY,
             )
 
     def _allowance_lines(self) -> tuple[str, ...]:
@@ -1466,11 +1401,11 @@ class Inventory:
         )
 
     def _report(self, list_class: str | None) -> tuple[int, str, tuple[str, ...]]:
-        if list_class is not None and list_class not in self.config.classes:
-            return _inventory_outcome([], {}, [], self.config, list_class)
+        if list_class is not None and list_class not in CLASSES:
+            return _inventory_outcome([], {}, [], list_class)
         files, classes, violations = self.classify()
         allowances = self._allowance_lines() if list_class is None else ()
-        status, stream, lines = _inventory_outcome(files, classes, violations, self.config, list_class)
+        status, stream, lines = _inventory_outcome(files, classes, violations, list_class)
         return status, stream, (*lines, *allowances)
 
     def command(self, list_class: str | None = None, *, listing: bool = False) -> int:

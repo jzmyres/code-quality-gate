@@ -269,22 +269,13 @@ class TestFilesTests(unittest.TestCase):
     def test_base_only_test_path_is_a_test_by_its_class_flag(self) -> None:
         from support import _FixtureSources, fixture_config
 
-        from quality_gate.policy import Rule, _ClassDef
-
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "tests").mkdir()
             (root / "tests" / "live_test.py").write_text("", encoding="utf-8")
-            config = replace(
-                fixture_config(root),
-                classes={
-                    "suite": _ClassDef("suite", "Suite inputs", code=True, test=True),
-                    "python": _ClassDef("python", "Source", code=True),
-                },
-                rules=(Rule(0, "tests/*", "suite", "suite"),),
-            )
+            config = fixture_config(root)
             inventory = ["tests/live_test.py"]
-            classes = {"tests/live_test.py": "suite"}
+            classes = {"tests/live_test.py": "python-test"}
             live = fixture_context(
                 root=root, config=config,
                 sources=_FixtureSources(files=inventory, inventory_files=inventory, classes=classes),

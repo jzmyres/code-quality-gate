@@ -17,7 +17,7 @@ from .json_input import mapping
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, RatchetCriteria, evaluate
 from .runner import Scratch
-from .test_results import Outcome, SuiteDriver, reported_test_rows
+from .suite_results import Outcome, SuiteDriver, reported_test_rows
 
 
 @dataclass(frozen=True)

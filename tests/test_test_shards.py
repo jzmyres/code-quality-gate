@@ -31,14 +31,14 @@ if TYPE_CHECKING:
     from quality_gate.runner import ProcessSupervisor
 
 sys.path.insert(0, str(GATE))
-shards = importlib.import_module("quality_gate.test_shards")
+shards = importlib.import_module("quality_gate.suite_shards")
 python_tests = importlib.import_module("quality_gate.python_tests")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 runner = importlib.import_module("quality_gate.runner")
-test_results = importlib.import_module("quality_gate.test_results")
+test_results = importlib.import_module("quality_gate.suite_results")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "shards" / "project.toml"
-SCRIPT = GATE / "quality_gate" / "test_shards.py"
+SCRIPT = GATE / "quality_gate" / "suite_shards.py"
 EXPECTED = {
     "unittest.loader._FailedTest.test_broken": "error",
     "test_output.OutputCase.test_failure": "failure",

@@ -252,7 +252,6 @@ class GraphCache:
     """Keep graph work reusable while the candidate source snapshot remains unchanged."""
     completed: dict[GraphKey, Extraction] = field(default_factory=dict)
     diagnosed: set[int] = field(default_factory=set)
-    classification_errors: dict[str, GateError] = field(default_factory=dict)
 
     def clear(self) -> None:
         """Discard cached graph measurements when a check may have mutated their inputs."""

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -11,25 +12,27 @@ from . import checks, gate_result, policy
 from .policy import Builtin
 from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_names, survey_graph_check
 from .files import (
+    CLASSES,
     CheckScope,
     InventoryClasses,
     ReadRecord,
     Repository,
     Source,
-    SourceLanguage,
 )
 from .guidance import load_guidance, run_guidance
 from .runner import ExecutionOutcome, Scratch
 
 _GRAPH = "module-graph"
-_OTHER = "other"
+_UNCLASSIFIED = "unclassified"
 _POLICY_FILE = "quality-gate.toml"
 
 
-def _survey_policy(root: Path, classified: dict[str, str], code: dict[str, str]) -> policy.Config:
+def _survey_policy(root: Path, classified: dict[str, str]) -> policy.Config:
     path = root / _POLICY_FILE
-    check = survey_graph_check(root, path, sorted(set(code.values())))
-    return policy.Config.for_survey(path, classified, check, other=_OTHER)
+    supported = {name for name, driver in language_drivers().items() if driver.module_edges is not None}
+    classes = [name for name, item in CLASSES.items() if item.language in supported]
+    check = survey_graph_check(root, path, classes)
+    return policy.Config.for_survey(path, classified, check)
 
 
 def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str, str | int | bool | None]:
@@ -80,28 +83,19 @@ def _tracked_paths(root: Path) -> tuple[set[str], set[str]]:
     return tracked, gitlinks
 
 
-def _source_suffixes() -> dict[str, str]:
-    supported = {name for name, driver in language_drivers().items() if driver.module_edges is not None}
-    return {
-        suffix: language.value for language in SourceLanguage if language in supported
-        for suffix in language.suffixes
-    }
-
-
 def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
     tracked, gitlinks = _tracked_paths(root)
-    suffixes = _source_suffixes()
-    code = {
-        path: suffixes[suffix] for path in sorted(tracked - gitlinks)
-        if (suffix := Path(path).suffix.lower()) in suffixes
+    sources = {
+        path: Source.for_file(root, path)
+        for path in sorted(tracked - gitlinks)
+        if os.path.lexists(root / path)
     }
-    classified = {path: code.get(path, _OTHER) for path in sorted(tracked)}
-    config = _survey_policy(root, classified, code)
-    sources = {path: Source.of_file(root / path) for path in code}
-    return config, InventoryClasses(
-        classified, sources, tracked, gitlinks=gitlinks,
-        code_classes=frozenset(code.values()),
-    )
+    classified = {
+        path: sources.get(path, Source(None)).file_class(path, gitlink=path in gitlinks) or _UNCLASSIFIED
+        for path in sorted(tracked)
+    }
+    config = _survey_policy(root, classified)
+    return config, InventoryClasses(classified, sources, tracked, gitlinks=gitlinks)
 
 
 def _external_scratch(root: Path) -> tempfile.TemporaryDirectory[str]:
@@ -159,7 +153,7 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
             document = {**document, **CheckScope(CheckScope.FULL).report()}
             document["history"] = measure_history(config, document["revision"], results)
             definitions = {
-                path: public_definition_names(root, path, classes[path])
+                path: public_definition_names(root, path, str(classes.languages[path]))
                 for path in sorted(classes.code_paths)
             }
             projection = gate_result.project_repository_map(

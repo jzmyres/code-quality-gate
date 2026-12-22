@@ -12,7 +12,7 @@ from pathlib import Path
 from . import shape, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
-from .files import Repository
+from .files import CLASSES, Repository
 from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .ratchet import FindingResult
@@ -77,7 +77,7 @@ def _file_occurrences(
 
 
 def _occurrences(
-    context: AdapterContext, selected: list[str], test_classes: frozenset[str], diff: shape.Diff | None,
+    context: AdapterContext, selected: list[str], diff: shape.Diff | None,
 ) -> Iterator[static_findings.Occurrence]:
     root = context.root.resolve()
     for relative in selected:
@@ -86,7 +86,7 @@ def _occurrences(
         elif not (added := diff.added.get(relative)):
             continue
         yield from _file_occurrences(
-            root, relative, added, test_file=context.classes[relative] in test_classes,
+            root, relative, added, test_file=CLASSES[context.classes[relative]].test,
         )
 
 
@@ -95,7 +95,7 @@ def _measure(context: AdapterContext, selected: list[str]) -> list[static_findin
     if choice.error is not None:
         raise choice.error
     diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
-    return list(_occurrences(context, selected, context.config.test_classes, diff))
+    return list(_occurrences(context, selected, diff))
 
 
 def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:

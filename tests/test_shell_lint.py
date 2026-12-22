@@ -16,7 +16,7 @@ class ShellLintTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(BASE_CONFIG.replace('pattern = "*.py"', 'pattern = "*.sh"') + LINT_CONFIG)
+        self.write_config(BASE_CONFIG + LINT_CONFIG)
 
     def lint(self, env: dict[str, str] | None = None) -> dict[str, object]:
         result, document = self.run_json("--only", "lint", env={**self.default_tool_env(), **(env or {})})

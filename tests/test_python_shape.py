@@ -155,18 +155,6 @@ def shape_config(*, extra: str = "", table: str = SHAPE_TABLE) -> str:
     return _add_check_to_class(text, "python", "shape")
 
 
-TEST_CLASS = (
-    "\n[classes.test]\ncode = true\ntest = true\n"
-    'description = "Python tests"\n'
-    '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "Python tests"\n'
-)
-
-
-def tested_shape_config(*, extra: str = "") -> str:
-    """shape_config with tests/*.py classified as test files; the config needs a tests/ file to match."""
-    return shape_config(extra=extra).replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + TEST_CLASS
-
-
 COMPLEX_BASE = """\
 def process(items, flag):
     total = 0
@@ -771,7 +759,7 @@ class ShapeCase(FixtureCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(tested_shape_config())
+        self.write_config(shape_config())
         self.add_file("tests/test_placeholder.py", "")
 
     def base_commit(self, files: dict[str, str] | None = None) -> None:
@@ -1186,10 +1174,7 @@ class UncalledTests(ShapeCase):
                 and name not in direct_tests
             })
 
-        self.write_config(tested_shape_config(extra="".join(
-            f'\n[[rule]]\npattern = "{pattern}"\nclass = "python"\nreason = "suffixless Python"\n'
-            for pattern in (f"{deleted_caller}*", "pkg/commands-*", archive)
-        )))
+        self.write_config(shape_config())
         sources: dict[str, str] = {}
         for identity in definitions:
             path, qualified = identity.split(":")
@@ -1261,9 +1246,7 @@ class UncalledTests(ShapeCase):
 
     def test_an_orphan_base_blob_without_a_language_is_not_read(self) -> None:
         tool = "pkg/tool"
-        self.write_config(shape_config(
-            extra=f'\n[[rule]]\npattern = "{tool}"\nclass = "python"\nreason = "suffixless Python"\n',
-        ))
+        self.write_config(shape_config())
         self.base_commit({tool: "helper ( {\n", "pkg/legacy.py": "helper()\n"})
         self.git("rm", "--", "pkg/legacy.py")
         self.commit({tool: "#!/usr/bin/env python3\ndef helper():\n    return None\n"})
@@ -1395,9 +1378,7 @@ class UncalledTests(ShapeCase):
         self.assertEqual(report_value(check, "measurement", "added"), 0)
 
     def test_a_makefile_launched_script_is_not_reported_uncalled(self) -> None:
-        self.write_config(tested_shape_config(
-            extra='\n[[rule]]\npattern = "Makefile"\nclass = "config"\nreason = "Make commands"\n',
-        ))
+        self.write_config(shape_config())
         self.base_commit()
         self.commit({
             "pkg/__init__.py": "",
@@ -1728,15 +1709,7 @@ class ScopeTests(ShapeCase):
 class CallSiteTests(ShapeCase):
     """A selected Python file counts its call sites whatever its name."""
 
-    HELPER = "VALUE = 0\n"
-
-    def suffixless_config(self) -> None:
-        self.write_config(shape_config(extra=(
-            "\n[[rule]]\n"
-            'pattern = "pkg/helper"\n'
-            'class = "python"\n'
-            'reason = "a Python program without the suffix"\n'
-        )))
+    HELPER = "#!/usr/bin/env python3\nVALUE = 0\n"
 
     def caller(self) -> str:
         return (
@@ -1751,7 +1724,7 @@ class CallSiteTests(ShapeCase):
 
         The existing caller contributes only a mention of render_json.
         """
-        self.suffixless_config()
+        self.write_config(shape_config())
         self.base_commit({"pkg/app.py": PTW_BASE, "pkg/helper": self.caller()})
         self.commit({"pkg/app.py": PTW_WRAPPED})
         check = self.accepted()
@@ -1761,7 +1734,7 @@ class CallSiteTests(ShapeCase):
         )
 
     def test_the_helper_without_the_caller_is_single_use(self) -> None:
-        self.suffixless_config()
+        self.write_config(shape_config())
         self.base_commit({"pkg/app.py": PTW_BASE, "pkg/helper": self.HELPER})
         self.commit({"pkg/app.py": PTW_WRAPPED, "pkg/helper": self.HELPER})
         finding = self.rejected()
@@ -2487,9 +2460,7 @@ class HelperInputTests(ShapeCase):
         self.assertEqual(classified("pkg/legacy.py", b""), "python")
 
     def test_orphan_base_index_classifies_regular_blobs(self) -> None:
-        self.write_config(shape_config(extra=(
-            '\n[[rule]]\npattern = "pkg/policy"\nclass = "python"\nreason = "suffixless Python"\n'
-        )))
+        self.write_config(shape_config())
         (self.repo / "pkg").mkdir()
         (self.repo / "pkg/link.py").symlink_to("policy")
         self.base_commit({
@@ -2575,7 +2546,7 @@ class ShippedPolicyTests(FixtureCase):
             config, check, inventory_files, classes, language_drivers(),
         )
         self.assertEqual({classes[path] for path in selected},
-                         {"entry", "python", "test", "elisp", "elisp-suite", "hooks"})
+                         {"python", "python-test", "lisp", "lisp-test", "bash"})
 
     def run_shipped_shape(
         self, *args: str

@@ -1,8 +1,0 @@
-rule = "inventory/ambiguous-file"
-language = "any"
-expect = "pass"
-
-[files]
-"quality-gate.toml" = "schema = 2\n\n[classes.support]\ncode = false\ndescription = \"Configuration and documentation\"\n\n[[rule]]\npattern = \"*.toml\"\nclass = \"support\"\nreason = \"configuration\"\n\n[[rule]]\npattern = \"*.txt\"\nclass = \"support\"\nreason = \"text\"\n\n[[rule]]\npattern = \"*.md\"\nclass = \"support\"\nreason = \"documentation\"\n\n[checks.clones]\nadapter = \"clones\"\n\n[checks.source-chars]\nadapter = \"source_chars\"\n\n[checks.path-scope]\nadapter = \"path_scope\"\n\n[checks.secrets]\nadapter = \"secrets\"\n"
-"note.txt" = "x\n"
-"README.md" = "# x\n"

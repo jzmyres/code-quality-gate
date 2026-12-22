@@ -709,14 +709,14 @@ def _read_current_shape(
 def _include_historical_paths(
     context: AdapterContext, historical: Mapping[str, Mapping[str, bytes]],
 ) -> AdapterContext:
-    """Apply the same inventory rules to sources that only exist in the base."""
-    paths = set(itertools.chain.from_iterable(historical.values()))
-    added = sorted(paths.difference(context.inventory_files))
+    """Apply the same convention to sources that only exist in the base."""
+    blobs = dict(itertools.chain.from_iterable(files.items() for files in historical.values()))
+    added = sorted(blobs.keys() - set(context.inventory_files))
     classes = dict(context.classes)
     for path in added:
-        names = [rule.class_name for rule in context.config.matching_rules(path)]
-        if len(names) == 1:
-            classes[path] = names[0]
+        name = Source.of_blob(path, blobs[path]).file_class(path)
+        if name is not None:
+            classes[path] = name
     return replace(context, inventory_files=[*context.inventory_files, *added], classes=classes)
 
 

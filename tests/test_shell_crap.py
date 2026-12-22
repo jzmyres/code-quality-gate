@@ -11,15 +11,6 @@ __all__ = ()
 
 
 SHELL_CHECK = '''
-[classes.shell]
-code = true
-description = "Shell scripts exercised by the suite"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "shell script"
-
 [checks.shell-crap]
 adapter = "crap"
 requires = "tests"
@@ -163,7 +154,7 @@ decisions() {
         self.assertEqual(check["reason"], "coverage unreliable: tests did not pass")
 
     def test_tracing_is_inherited_by_nested_bash_and_kept_out_of_test_output(self) -> None:
-        command = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
+        command = ["{python}", str(GATE / "quality_gate" / "suite_shards.py"), "-s", "tests"]
         self.write_config(tests_config(run=json.dumps(command)) + SHELL_CHECK)
         script = SIMPLE_SCRIPT.replace("hello\n", "bash -c '[[ $- == *x* ]]'\ncd tests\nhello\n")
         self.add_file("example.sh", script)
@@ -181,44 +172,12 @@ BASH_SUITE_CONFIG = '''
 schema = 2
 
 
-[classes.shell]
-code = true
-test = true
-description = "Shell suite"
-
-[classes.config]
-code = false
-description = "Configuration"
-
-[classes.doc]
-code = false
-description = "Documentation"
-
 [checks.tests]
 adapter = "tests"
 [checks.tests.python]
 run = ["bash", "tests/suite.sh"]
 tests_pattern = "^Ran (\\\\d+) tests? in"
 
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "shell suite"
-
-[[rule]]
-pattern = "*.toml"
-class = "config"
-reason = "configuration"
-
-[[rule]]
-pattern = "*.md"
-class = "doc"
-reason = "documentation"
-
-[[rule]]
-pattern = ".gitignore"
-class = "config"
-reason = "ignore rules"
 '''
 
 BASH_SUITE = "#!/bin/bash\nprintf 'Ran 1 test in 0.001s\\n'\n"
@@ -258,8 +217,8 @@ class BashOnlySuiteTests(FixtureCase):
         )
 
     def test_extensionless_bash_source_is_traced_without_the_coverage_wheel(self) -> None:
-        source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
-        self.write_config(BASH_SUITE_CONFIG + source.replace('class = "shell"', 'class = "source"'))
+        source = SHELL_CHECK.replace("shell]", "source]")
+        self.write_config(BASH_SUITE_CONFIG + source)
         result, document = self.run_bash_only_example(commit=False)
         self.assertEqual(result.returncode, 0, output(result))
         functions = report_rows(self.check_by_id(document, "shell-crap"), "findings")
@@ -269,8 +228,7 @@ class BashOnlySuiteTests(FixtureCase):
         )
 
     def test_bash_only_clean_source_passes_shape_and_crap(self) -> None:
-        source = SHELL_CHECK.replace('pattern = "*.sh"', 'pattern = "example"').replace("shell]", "source]")
-        source = source.replace('class = "shell"', 'class = "source"')
+        source = SHELL_CHECK.replace("shell]", "source]")
         self.write_config(BASH_SUITE_CONFIG + source + """
 [checks.shape]
 adapter = "shape"

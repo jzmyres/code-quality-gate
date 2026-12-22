@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 
-from support import PYTHON_COMMON_RULE_LINES, tests_config_lines
+from support import tests_config_lines
 
 __all__ = ()
 
@@ -27,19 +27,4 @@ def verification_config(
     ]
     if requires is not None:
         lines.append(f"requires = {json.dumps(requires)}")
-    lines.extend(
-        [
-            "",
-            "[[rule]]",
-            'pattern = "tests/*.py"',
-            'class = "test"',
-            'reason = "tests"',
-            "",
-            "[[rule]]",
-            'pattern = "pkg/*.py"',
-            'class = "python"',
-            'reason = "source"',
-        ]
-    )
-    lines.extend(PYTHON_COMMON_RULE_LINES)
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"

@@ -53,27 +53,13 @@ _JAILED_MODEL = (
     "--chdir", "/workspace", "--", "/usr/bin/model",
 )
 _POLICY = BASE_CONFIG + """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Selected Emacs Lisp source"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell source a test may select"
-
-[classes.shell]
-code = true
-description = "Shell source"
-
 [checks.surface-owner]
 adapter = "surface_owner"
-classes = ["python"]
+classes = ["python", "lisp"]
 """
 
 
-_SHELL_POLICY = _POLICY.replace('classes = ["python"]', 'classes = ["python", "shell"]')
+_SHELL_POLICY = _POLICY.replace('classes = ["python", "lisp"]', 'classes = ["python", "lisp", "bash"]')
 _PYTHON_LAUNCHES: tuple[tuple[str, list[str | None]], ...] = (
     ("for command in TABLE.values(): os.execvp(command[0], command)", ["claude", "codex"]),
     ("for name in TABLE: subprocess.run(TABLE[name])", ["claude", "codex"]),
@@ -187,15 +173,7 @@ class SurfaceOwnerTests(FixtureCase):
                 ])
 
     def _test_file(self, suffix: str, forms: dict[str, str], test_path: str) -> None:
-        policy = _POLICY.replace(
-            'pattern = "*.py"', 'pattern = "[!t]*.py"', 1,
-        ).replace(
-            'pattern = "*.el"', 'pattern = "[!t]*.el"', 1,
-        ).replace(
-            "[classes.doc]",
-            '[classes.suite]\ncode = true\ntest = true\ndescription = "Suite fixture"\n\n[classes.doc]', 1,
-        ) + f'\n[[rule]]\npattern = "tests/*.{suffix}"\nclass = "suite"\nreason = "Suite fixture"\n'
-        self.write_config(policy)
+        self.write_config(_POLICY)
         for role, source in forms.items():
             with self.subTest(role=role):
                 self.add_file(f"owner.{suffix}", source)
@@ -260,7 +238,7 @@ class SurfaceOwnerTests(FixtureCase):
         self.assertIn("ledger", report)
         self.assertIn({
             "check": "surface-owner", "rule": "surface_owner", "language": "bash", "status": "excluded",
-            "reason": "the policy of checks.surface-owner leaves out class shell", "paths": ["example.sh"],
+            "reason": "the policy of checks.surface-owner leaves out class bash", "paths": ["example.sh"],
         }, report_rows(report, "ledger"))
 
     def test_python_reads_definition_headers_and_respects_parameter_shadowing(self) -> None:

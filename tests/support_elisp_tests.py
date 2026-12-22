@@ -37,25 +37,9 @@ COST_CASES = """\
 """
 
 
-def config(
-    extra: str = "", *, extra_rules: str = "", instrument_suite: bool = False, test: bool = True,
-) -> str:
-    suite_class = "module" if instrument_suite else "suite"
+def config(extra: str = "") -> str:
     return f'''\
 schema = 2
-[classes.module]
-code = true
-description = "Measured modules"
-[classes.suite]
-code = true
-test = {"true" if test else "false"}
-description = "Suite and supporting files"
-[classes.config]
-code = false
-description = "Configuration"
-[classes.doc]
-code = false
-description = "Documentation"
 [checks.legacy-tests]
 adapter = "tests"
 [checks.legacy-tests.lisp]
@@ -65,25 +49,4 @@ suite = "tests/suite.el"
 adapter = "command"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
-[[rule]]
-pattern = "src/*.el"
-class = "module"
-reason = "measured modules"
-[[rule]]
-pattern = "tests/*.el"
-class = "{suite_class}"
-reason = "suite"
-[[rule]]
-pattern = "*.toml"
-class = "config"
-reason = "configuration"
-[[rule]]
-pattern = "*.md"
-class = "doc"
-reason = "documentation"
-[[rule]]
-pattern = ".gitignore"
-class = "config"
-reason = "ignore rules"
-{extra_rules}
 '''

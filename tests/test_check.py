@@ -111,44 +111,7 @@ def _prerequisite_config() -> str:
 
 
 def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
-    lines = [
-        "schema = 2",
-        "",
-        "",
-        "",
-        "[classes.python]",
-        "code = true",
-        'description = "Python source"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[[rule]]",
-        'pattern = "*.py"',
-        'class = "python"',
-        'reason = "Python source"',
-        "",
-        "[[rule]]",
-        'pattern = "*.md"',
-        'class = "doc"',
-        'reason = "Documentation"',
-        "",
-        "[[rule]]",
-        'pattern = "*.toml"',
-        'class = "config"',
-        'reason = "Configuration"',
-        "",
-        "[[rule]]",
-        'pattern = ".gitignore"',
-        'class = "config"',
-        'reason = "Ignore rules"',
-        "",
-    ]
+    lines = ["schema = 2", ""]
     for name, sleep, budget in entries:
         lines.extend([
             f"[checks.{name}]",
@@ -309,7 +272,7 @@ class CheckTests(FixtureCase):
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
         self.assertIn("check: inventory", text)
-        self.assertIn("inventory: 4 files match 4 rules", text)
+        self.assertIn("inventory: 4 files classified", text)
         self.assertIn("check: hygiene", text)
         self.assertIn("hygiene: 4 files within 10485760 bytes", text)
         self.assertIn("check: smoke (command)", text)
@@ -327,15 +290,12 @@ class CheckTests(FixtureCase):
 
     def test_check_reports_hygiene_failure(self) -> None:
         self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.python]",
-                "[hygiene]\nmax_bytes = 10\n\n[classes.python]",
-            )
+            BASE_CONFIG + "\n[hygiene]\nmax_bytes = 10\n"
         )
         result = self.run_qg("check")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
-        self.assertIn("inventory: 4 files match 4 rules", text)
+        self.assertIn("inventory: 4 files classified", text)
         self.assertIn("exceeds max_bytes 10", text)
         self.assertIn("check: failed (hygiene)", text)
 
@@ -581,11 +541,8 @@ class ConcurrentCheckTests(FixtureCase):
         return {identifier: int(pid) for identifier, pid in entries}
 
     def configure_checks(self, entries: dict[str, str], run: Callable[[AdapterContext], CheckResult]) -> None:
-        prefix, checks_and_rules = BASE_CONFIG.split("[checks.smoke]", 1)
-        _, rules = checks_and_rules.split("[[rule]]", 1)
         self.write_config(
-            prefix
-            + "[[rule]]" + rules
+            BASE_CONFIG.split("[checks.smoke]", 1)[0]
             + "".join(
                 f'\n[checks.{name}]\n{settings}\n'
                 for name, settings in entries.items()
@@ -804,7 +761,7 @@ class ConcurrentCheckTests(FixtureCase):
         self.assert_check_runs("first", "graph-one", "graph-two")
         self.assertEqual(result.stderr.splitlines().count("graph diagnostic"), 1)
 
-    def test_deferred_link_language_is_resolved_before_first_check(self) -> None:
+    def test_link_language_is_read_before_the_first_check(self) -> None:
         target = self.add_file("script.py", "#!/usr/bin/env python3\n")
         link = "script.data"
         (self.repo / link).symlink_to(target.name)
@@ -813,15 +770,11 @@ class ConcurrentCheckTests(FixtureCase):
         def run(context: AdapterContext) -> CheckResult:
             classes = context.classes
             assert isinstance(classes, InventoryClasses)
-            self.assertNotIn(link, classes.deferred_links)
             self.assertEqual(classes.languages[link], "python")
             self.assertEqual(classes.languages["script.toml"], "toml")
             return stub_check_result(context.check, 60)
 
         self.configure_checks({"first": 'adapter = "pooled-stub"'}, run)
-        self.write_config(self.config_path.read_text(encoding="utf-8") + (
-            f'\n[[rule]]\npattern = "{link}"\nclass = "config"\nreason = "Deferred link fixture"\n'
-        ))
         result = self.run_qg("check")
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first")
@@ -1239,6 +1192,7 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
         ):
             root = Path(directory)
             (root / "runs").mkdir()
+            (root / "a.py").write_text("", encoding="utf-8")
             check = fixture_check("unit", "requires-stub", _RequiresSpec(requires="static"))
             dispatch = self.dispatch_for(root, check)
             with contextlib.ExitStack() as stack:

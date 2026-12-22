@@ -25,7 +25,6 @@ __all__ = ()
 EVERY_ADAPTER_ALLOWANCE = BASE_CONFIG + """
 [checks.fails_first]
 adapter = "fails_first"
-preserving_subjects = ["refactor ("]
 
 [checks.lint]
 adapter = "lint"
@@ -215,9 +214,6 @@ adapter = "lint"
                 "ruff.toml:lint.extend-per-file-ignores:d.py:D100",
                 "ruff.toml:lint.pep8-naming.extend-ignore-names:visit_Name",
                 "ruff.toml:lint.flake8-annotations.allow-star-arg-any:true",
-                "*.md:doc",
-                "*.toml:config",
-                ".gitignore:config",
             },
         )
 
@@ -269,12 +265,9 @@ adapter = "lint"
         self.assertEqual([row["subject"] for row in self.dynamic_rows(document)], ["a.py:2"])
 
     def test_shell_dynamic_evaluation_is_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "Shell source"
-""")
+        self.write_config(BASE_CONFIG.replace(
+            'classes = ["python"]', 'classes = ["python", "bash"]',
+        ))
         self.add_file(
             "script.sh",
             "#!/bin/bash\n"
@@ -317,12 +310,9 @@ reason = "Shell source"
         self.assertIn("script.sh:2", result.stderr)
 
     def test_elisp_dynamic_evaluation_is_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG + """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Lisp source"
-""")
+        self.write_config(BASE_CONFIG.replace(
+            'classes = ["python"]', 'classes = ["python", "lisp"]',
+        ))
         self.add_file(
             "script.el",
             '; (eval comment)\n'
@@ -414,8 +404,7 @@ ruff_config = "pyproject.toml"
             if line.startswith("allowance ")
         }
         declared = {f"{name}.{key}" for name, adapter in ADAPTERS.items() for key in adapter.keys}
-        self.assertEqual(declared - EXEMPTS_NOTHING, listed - {"rule"})
-        self.assertIn("rule", listed)
+        self.assertEqual(declared - EXEMPTS_NOTHING, listed)
 
     def test_inventory_lists_ruff_per_file_allowances(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -431,6 +420,6 @@ adapter = "lint"
         self.assertIn("checks.lint.ruff_config", ruff_lines[0])
         self.assertIn("ruff.toml:lint.per-file-ignores:a.py:F821", ruff_lines[0])
         self.assertEqual(
-            {line.split()[4] for line in lines if line.split()[2] == "classification"},
-            {"*.md:doc", "*.toml:config", ".gitignore:config"},
+            [line for line in lines if line.split()[2] == "classification"],
+            [],
         )

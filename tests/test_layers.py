@@ -211,7 +211,7 @@ class RatchetArchitectureTests(unittest.TestCase):
 
         modules = (
             "policy", "ratchet", "gate_result", "checks", "adapter_core", "profile", "files",
-            "test_results", "static_findings", "worklist", "map_derived", "map_rows", "survey",
+            "suite_results", "static_findings", "worklist", "map_derived", "map_rows", "survey",
             "outline", "identity", "languages", "crap",
         )
         comparisons = []
@@ -248,7 +248,7 @@ class RatchetArchitectureTests(unittest.TestCase):
         banned_suffixes = ("-test.el", "-tests.el", "_test.sh")
         offenders = []
         for path in sorted((GATE / "quality_gate").glob("*.py")):
-            if path.name == "policy.py":
+            if path.name == "files.py":
                 continue
             tree = ast.parse(path.read_text(encoding="utf-8"))
             for node in ast.walk(tree):
@@ -277,19 +277,14 @@ class RatchetArchitectureTests(unittest.TestCase):
                 rest = text[index + len(needle):].lstrip()
                 if not rest or rest[0] not in "\"'{]":
                     continue
-                if path.name == "test_policy.py" and "[classes.python]" in text and '"smoke"' in text:
-                    continue
                 offenders.append(f"tests/{path.name}:{number}: {text.strip()}")
         offenders.extend(
             f"tests/{skip}: declare its reason in _ALLOWED_SKIPS" for skip in undeclared_skips(GATE / "tests")
         )
         self.assertEqual("", "\n".join(sorted(offenders)))
-        refused = BASE_CONFIG.replace(
-            "[classes.python]\n",
-            "[classes.python]\n" + "checks" + ' = ["smoke"]\n',
-        )
+        refused = BASE_CONFIG + "[classes.python]\n" + "checks" + ' = ["smoke"]\n'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "quality-gate.toml").write_text(refused, encoding="utf-8")
-            with self.assertRaisesRegex(policy.ConfigError, "classes.python.checks"):
+            with self.assertRaisesRegex(policy.ConfigError, "classes: unknown key"):
                 adapters.load_config(root)

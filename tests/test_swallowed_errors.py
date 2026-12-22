@@ -12,9 +12,7 @@ __all__ = ()
 
 
 CHECK = "swallowed_errors"
-CONFIG = BASE_CONFIG.replace(
-    'pattern = "*.py"', 'pattern = "[as]*"',
-) + f"""
+CONFIG = BASE_CONFIG + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
 """
@@ -379,14 +377,6 @@ class SwallowedErrorsTests(FixtureCase):
 
     def test_exception_class_does_not_exempt_its_file(self) -> None:
         self.write_config(CONFIG + """
-[classes.exception]
-code = true
-description = "One legacy file with its own check"
-
-[[rule]]
-pattern = "legacy.py"
-class = "exception"
-reason = "The legacy file intentionally ignores errors"
 """)
         source = "try:\n    work()\nexcept:\n    pass  # swallowed_errors: ignore\n"
         self.add_file("legacy.py", source)

@@ -23,7 +23,7 @@ from support import (
 )
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, env_surface, policy, python_syntax, runner, shell_lang, shell_syntax
+from quality_gate import adapters, env_surface, files, policy, python_syntax, runner, shell_lang, shell_syntax
 from quality_gate.adapters import load_config
 from quality_gate.languages import EnvironmentFinding
 
@@ -39,16 +39,11 @@ def fixture_source(language: str) -> str:
 
 
 class EnvSurfaceTests(FixtureCase):
-    def configure(self, *, shell: bool = False) -> None:
+    def configure(self) -> None:
         self.write_config(BASE_CONFIG + '''
 [checks.env_surface]
 adapter = "env_surface"
-''' + ('''
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "selected shell fixture"
-''' if shell else ""))
+''')
 
     def inventory(self, expected: int) -> dict[str, object]:
         self.git("add", "-A")
@@ -624,7 +619,7 @@ def local(argv):
         ])
 
     def test_env_surface_shell_constructs(self) -> None:
-        self.configure(shell=True)
+        self.configure()
         cases = (
             ("shell-export", [(1, "EXPORTED", "write"), (1, "DECLARED_ONLY", "write")], 1),
             ("shell-declare", [(1, "DECLARED", "write"), (2, "QUOTED_DECLARED", "write")], 1),
@@ -656,7 +651,7 @@ def local(argv):
                     self.assertEqual(report_rows(check, "measurement", "child_environments"), [])
 
     def test_env_surface_shell_assignments_cover_the_measured_set(self) -> None:
-        self.configure(shell=True)
+        self.configure()
         path = "read.sh"
         self.add_file("assignment.sh", fixture_source("shell-assignment"))
         self.add_file(path, fixture_source("shell-shared-read"))
@@ -699,7 +694,7 @@ def local(argv):
         self.assertEqual(errors, ["cannot read broken.sh: shfmt JSON field Naked must be bool"])
 
     def test_env_surface_shell_unparsable_names_the_file(self) -> None:
-        self.configure(shell=True)
+        self.configure()
         self.add_file("broken.sh", fixture_source("shell-broken"))
         check = self.inventory(1)
         self.assertEqual(check["outcome"], "error")
@@ -707,7 +702,7 @@ def local(argv):
         self.assertIn("shfmt parse failed", report_text(check, "reason"))
 
     def test_env_surface_shell_schema_error_names_the_field(self) -> None:
-        self.configure(shell=True)
+        self.configure()
         self.add_file("sample.sh", "echo $EXTERNAL\n")
         config = load_config(self.repo)
         check = config.checks["env_surface"]
@@ -733,13 +728,12 @@ def local(argv):
 
     def test_env_surface_unknown_files_report_missing_readers(self) -> None:
         self.configure()
-        self.write_config(self.config_path.read_text().replace('pattern = "*.py"', 'pattern = "a.*"'))
         self.add_file("a.py", 'import subprocess\nsubprocess.run([], env={"CHILD": "value"})\n')
-        self.add_file("a.unknown", "data\n")
+        self.add_file("a.js", "export const flag = true;\n")
         check = self.inventory(1)
         self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": None, "driver": "env_surface", "paths": ["a.unknown"]},
+            {"language": "javascript", "driver": "env_surface", "paths": ["a.js"]},
         ])
         self.assertEqual(
             env_surface.measure(self.repo, ["a.unknown"]), ([], ["a.unknown: no env_surface driver"]),
@@ -807,12 +801,8 @@ adapter = "env_surface"
         self.assertEqual([row for row in rows if row.read], [])
 
     def test_self_policy_enforces_elisp_environment_surface(self) -> None:
-        paths = sorted({
-            source.relative_to(GATE).as_posix()
-            for rule in load_config(GATE).rules
-            for source in GATE.glob(rule.pattern)
-            if source.is_file() or source.is_symlink()
-        })
+        classified, _classes, _violations = files.Inventory(GATE, load_config(GATE)).classify()
+        paths = sorted(classified)
         elisp_paths = sorted(path for path in paths if path.endswith(".el"))
         self.assertTrue(elisp_paths)
 

@@ -2026,7 +2026,8 @@ class ContractTests(unittest.TestCase):
                 files=["pkg/app.py"],
                 inventory_files=["pkg/app.py", "specs/test_widget.py", "tests/test_app.py"],
                 classes={
-                    "pkg/app.py": "python", "specs/test_widget.py": "test", "tests/test_app.py": "python",
+                    "pkg/app.py": "python", "specs/test_widget.py": "python-test",
+                    "tests/test_app.py": "python",
                 },
             ),
         )
@@ -2044,8 +2045,8 @@ class ContractTests(unittest.TestCase):
                 inventory_files=["pkg/check_app.py", "tests/test_app.py", "tests/check_app.py"],
                 classes={
                     "pkg/check_app.py": "python",
-                    "tests/test_app.py": "test",
-                    "tests/check_app.py": "test",
+                    "tests/test_app.py": "python-test",
+                    "tests/check_app.py": "python-test",
                 },
             ),
         )

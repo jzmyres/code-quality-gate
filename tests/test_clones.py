@@ -309,12 +309,7 @@ class CloneGateTests(FixtureCase):
     def test_jscpd_is_invoked_with_the_gate_options_and_files(self) -> None:
         self.add_file("a.sh", SHELL_SOURCE)
         arguments = self.clone_arguments(
-            with_clones(min_tokens=77)
-            .replace('pattern = "*.py"', 'pattern = "a.*"')
-            .replace(
-                "[classes.python]",
-                "[hygiene]\nmax_bytes = 12345\n\n[classes.python]",
-            )
+            with_clones(min_tokens=77) + "\n[hygiene]\nmax_bytes = 12345\n"
         )
         self.assertIn("--fail-on-empty", arguments)
         self.assertIn("--reporters", arguments)
@@ -333,14 +328,6 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(arguments[index + 1], "bash,python")
         separator = arguments.index("--")
         self.assertEqual(arguments[separator + 1:], ["a.py", "a.sh"])
-
-    def test_jscpd_refuses_a_selected_file_without_an_inventory_language(self) -> None:
-        args_file = self.base / "jscpd-args.txt"
-        self.add_file("a.xml", "<root />\n")
-        self.write_config(with_clones().replace("*.py", "a.*"))
-        env = self.install_fake_jscpd(args_file=args_file)
-        self.clone_failure(env, "a.xml", "inventory language", "None")
-        self.assertFalse(args_file.exists())
 
     def test_unmapped_inventory_language_refuses_the_input(self) -> None:
         self.add_file("a.xml", "<root />\n")
@@ -487,10 +474,7 @@ class CloneGateTests(FixtureCase):
         self.clone_failure(env, "tools fetch")
 
     def test_no_code_files_is_not_a_pass(self) -> None:
-        self.write_config(with_clones().replace(
-            '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python source"\n',
-            "",
-        ))
+        self.write_config(with_clones())
         (self.repo / "a.py").unlink()
         self.clone_failure({}, "no files selected")
 
@@ -536,36 +520,6 @@ class CloneGateTests(FixtureCase):
         self.assertEqual(arguments[arguments.index("--") + 1:], ["a.py", "b.py"])
         self.assertEqual(lookups, [("_prepare_clones", "jscpd")])
 
-    def test_a_data_file_in_a_code_class_is_selected(self) -> None:
-        arguments = self.clone_arguments(with_clones().replace(
-            '[classes.doc]\ncode = false\ndescription = "Documentation"',
-            '[classes.doc]\ncode = true\ndescription = "Documentation"',
-        ))
-        separator = arguments.index("--")
-        self.assertEqual(arguments[separator + 1:], ["README.md", "a.py"])
-
-    def test_an_unnamed_link_in_a_non_code_class_is_not_selected(self) -> None:
-        self.add_file("a.py", "#!/usr/bin/env python3\nprint('a')\n")
-        (self.repo / "tool").symlink_to("a.py")
-        arguments = self.clone_arguments(
-            with_clones() + '\n[[rule]]\npattern = "tool"\nclass = "doc"\nreason = "link to the program"\n'
-        )
-        separator = arguments.index("--")
-        self.assertEqual(arguments[separator + 1:], ["a.py"])
-
-    def test_a_code_file_without_a_jscpd_format_is_not_measured(self) -> None:
-        self.add_file("tool.zig", "pub fn main() void {}\n")
-        self.write_config(
-            with_clones()
-            + '\n[[rule]]\npattern = "tool.zig"\nclass = "python"\nreason = "Zig source"\n'
-        )
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "clones")
-        self.assertEqual(check["outcome"], "error")
-        reason = report_text(check, "reason")
-        self.assertIn("tool.zig: not measured: no jscpd format", reason)
-
     def test_clones_with_a_classes_key_is_refused(self) -> None:
         self.write_config(with_clones().replace(
             'adapter = "clones"', 'adapter = "clones"\nclasses = ["python"]',
@@ -590,38 +544,6 @@ class CloneGateTests(FixtureCase):
         self.write_config(
             """\
 schema = 2
-
-[classes.lisp]
-code = true
-description = "Emacs Lisp"
-
-[classes.shell]
-code = true
-description = "Bash"
-
-[classes.config]
-code = false
-description = "Configuration"
-
-[[rule]]
-pattern = "*.el"
-class = "lisp"
-reason = "Emacs Lisp source"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Bash source"
-
-[[rule]]
-pattern = "*.toml"
-class = "config"
-reason = "Configuration"
-
-[[rule]]
-pattern = ".gitignore"
-class = "config"
-reason = "Ignore rules"
 
 [checks.clones]
 adapter = "clones"

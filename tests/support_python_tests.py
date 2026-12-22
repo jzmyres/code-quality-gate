@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from support import PYTHON_COMMON_RULE_LINES
-
 __all__ = ()
 
 PROBE_SUITE = """\
@@ -31,14 +29,6 @@ def write_probe_suite(root: Path) -> Path:
 
 
 PRODUCTION_SOURCE = """
-[classes.python]
-code = true
-description = "Python source"
-
-[[rule]]
-pattern = "sample.py"
-class = "python"
-reason = "source"
 """
 
 
@@ -55,19 +45,6 @@ def tests_config(
         "",
         "",
         "",
-        "[classes.test]",
-        "code = true",
-        "test = true",
-        'description = "Python tests"',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
-        "",
         "[checks.tests]",
         f'adapter = "{adapter}"',
         *(["[checks.tests.python]"] if adapter == "tests" else []),
@@ -80,14 +57,4 @@ def tests_config(
         lines.append(f"budget_seconds = {budget}")
         if budget:
             lines.append('reasons.budget_seconds = "exercise the configured timeout"')
-    lines.extend(
-        [
-            "",
-            "[[rule]]",
-            'pattern = "tests/*.py"',
-            'class = "test"',
-            'reason = "tests"',
-        ]
-    )
-    lines.extend(PYTHON_COMMON_RULE_LINES)
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"

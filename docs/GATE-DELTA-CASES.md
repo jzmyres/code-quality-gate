@@ -24,7 +24,6 @@ caught or not caught.
 | `tool-change` | The tool lock changes independently of the policy. | Caught: `lint` reports `ruff missing-fixture-version is not installed`. |
 | `gate-change` | The gate program changes independently of the policy and tools. | Not caught: the preflight judges the consumer's diff under its pinned gate, so the changed gate source in `gate/` does not run. The new gate is judged by its own full check and by the consumer's full gate after the pin bump. |
 | `newly-resolved-import` | A new provider makes an untouched import resolve and closes a cycle. | Caught: `graph` reports the cycle with `component [pkg/b.py, pkg/new_provider.py]`. |
-| `deletion-of-a-rules-last-match` | Removing the only match for an inventory rule makes the rule unused. | Caught: `inventory` reports `rule[5] (pattern 'last.txt'): matches no file`. |
 | `dependency-sensitive-lint` | Changing what an Emacs dependency defines causes compilation to fail for an untouched caller. | Caught: `lint` reports the `byte-compile` failure of the untouched caller at `src/lint-sample.el:12` about `fixture-variable`. |
 
 The acceptance suite also checks fresh measurement on an empty diff, changed-file selection,

@@ -76,7 +76,7 @@ def instrumentation_failure(
     """Reject the first selected file whose class the prerequisite suite does not select."""
     requires, = context.check.required
     required = context.config.checks[requires]
-    selected_classes = set(selection_classes(context.config, required, context.classes))
+    selected_classes = set(selection_classes(required, context.classes))
     for path in selected:
         if context.classes[path] not in selected_classes:
             message = (

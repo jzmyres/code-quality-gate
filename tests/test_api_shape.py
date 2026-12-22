@@ -16,19 +16,6 @@ error_root = "errors.PackageError"
 [checks.api-shape]
 adapter = "api_shape"
 
-[classes.native]
-code = true
-description = "Native fixture sources"
-
-[[rule]]
-pattern = "*.el"
-class = "native"
-reason = "Lisp fixture"
-
-[[rule]]
-pattern = "*.sh"
-class = "native"
-reason = "Shell fixture"
 """
 
 
@@ -98,10 +85,8 @@ class _ApiShapeTests(FixtureCase):
 
     def test_lisp_unused_public_ignores_declarations(self) -> None:
         self.write_config(_CONFIG.replace(
-            'pattern = "*.sh"\nclass = "native"', 'pattern = "*.sh"\nclass = "shell"',
-        ).replace(
-            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["native", "python"]\n',
-        ) + '\n[classes.shell]\ncode = true\ndescription = "Shell fixture"\n')
+            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["lisp", "python"]\n',
+        ))
         self.add_file("sample.el", '''
 (defvar sample-declared)
 (defun sample-helper () 4)
@@ -118,10 +103,8 @@ class _ApiShapeTests(FixtureCase):
 
     def test_lisp_unused_public_exempts_customization_entry_points(self) -> None:
         self.write_config(_CONFIG.replace(
-            'pattern = "*.sh"\nclass = "native"', 'pattern = "*.sh"\nclass = "shell"',
-        ).replace(
-            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["native", "python"]\n',
-        ) + '\n[classes.shell]\ncode = true\ndescription = "Shell fixture"\n')
+            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["lisp", "python"]\n',
+        ))
         self.add_file("sample.el", '''
 (defcustom sample-option 4 "Choose the sample option.")
 (defface sample-face ((t (:weight bold))) "Highlight the sample face.")
@@ -130,25 +113,11 @@ class _ApiShapeTests(FixtureCase):
         self.assertEqual(self._findings(0), set())
 
     def flag_test_files(self, *, elisp: bool = False) -> None:
-        config = _CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1)
+        config = _CONFIG
         extra = """
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "test_*.py"
-class = "suite"
-reason = "Suite files"
 """
         if elisp:
-            config = config.replace('pattern = "*.el"', 'pattern = "[!t]*.el"', 1)
             extra += """
-[[rule]]
-pattern = "test-*.el"
-class = "suite"
-reason = "Suite files"
 """
         self.write_config(config + extra)
 
@@ -245,12 +214,13 @@ if __name__ == "__main__":
         self.flag_test_files(elisp=True)
         self.add_file("test_helpers.py", "from helpers import _detail\n")
         self.add_file("sample.el", "(defun sample--detail () 4)\n(sample--detail)\n")
-        self.add_file("test-sample.el", "(sample--detail)\n")
+        self.add_file("tests/test-sample.el", "(sample--detail)\n")
         selecting_shell = self.config_path.read_text(encoding="utf-8")
         without_shell = selecting_shell.replace(
-            'pattern = "*.sh"\nclass = "native"', 'pattern = "*.sh"\nclass = "shell"',
-        ).replace('adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["native", "python"]\n')
-        self.write_config(without_shell + '\n[classes.shell]\ncode = true\ndescription = "Shell fixture"\n')
+            'adapter = "api_shape"\n',
+            'adapter = "api_shape"\nclasses = ["lisp", "python"]\n',
+        )
+        self.write_config(without_shell)
         self.assertEqual(self._findings(0), set())
         self.write_config(selecting_shell)
         result, document = self.run_json("--only", "api-shape")

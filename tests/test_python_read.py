@@ -298,11 +298,6 @@ adapter = "types"
 
     def test_one_unreadable_shell_file_is_the_same_error_in_graph_and_non_graph_checks(self) -> None:
         self.write_config(BASE_CONFIG + """
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "Shell source"
-
 [checks.comments]
 adapter = "comments"
 
@@ -333,10 +328,6 @@ adapter = "module_graph"
             f'\n[checks.{check}]\nadapter = "{check.replace("-", "_")}"\n' for check in checks
         )
         self.write_config(BASE_CONFIG + """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Lisp source"
 """ + tables + 'scope = "tree"\n')
         self.commit_all("base")
         self.add_file("bad.el", "(defun broken (\n")

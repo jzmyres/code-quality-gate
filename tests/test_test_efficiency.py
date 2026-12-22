@@ -19,7 +19,6 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
-    PYTHON_COMMON_RULE_LINES,
     FixtureCase,
     RunOptions,
     output,
@@ -36,52 +35,23 @@ from quality_gate.runner import RunResult
 __all__ = ()
 
 
-SHARDS = GATE / "quality_gate" / "test_shards.py"
-shards = python_tests.test_shards
+SHARDS = GATE / "quality_gate" / "suite_shards.py"
+shards = python_tests.suite_shards
 
 PYTHON_POLICY = r"""
 schema = 2
-[classes.test]
-code = true
-test = true
-description = "Unittest suite"
-[classes.config]
-code = false
-description = "Configuration"
-[classes.doc]
-code = false
-description = "Documentation"
 [checks.tests]
 adapter = "{adapter}"
 {runner_table}run = {run}
 tests_pattern = '^Ran (\d+) tests? in'
 {skipped_line}
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "unittest discovery"
 """
 
 ERT_POLICY = BASE_CONFIG + """
-[classes.elisp-module]
-code = true
-description = "Instrumented Elisp"
-[classes.ert-suite]
-code = true
-test = true
-description = "ERT suite"
 [checks.legacy-tests]
 adapter = "tests"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"
-[[rule]]
-pattern = "src/*.el"
-class = "elisp-module"
-reason = "instrumented code"
-[[rule]]
-pattern = "tests/*.el"
-class = "ert-suite"
-reason = "ERT entry point"
 """
 
 ERT_MODULE = "(defun fixture-increment (value) (1+ value))\n"
@@ -193,7 +163,7 @@ def python_policy(
     check = PYTHON_POLICY.format(
         adapter=adapter, runner_table=runner_table, run=json.dumps(argv), skipped_line=skipped_line,
     )
-    return "\n".join([check, *PYTHON_COMMON_RULE_LINES])
+    return check + "\n"
 
 
 class TestEvidenceTests(FixtureCase):

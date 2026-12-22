@@ -82,7 +82,7 @@ class RequiredSuiteDriverTests(MutationCase):
 
     def required_shard_config(self) -> str:
         shard_runner = (
-            Path(__file__).resolve().parents[1] / "quality_gate" / "test_shards.py"
+            Path(__file__).resolve().parents[1] / "quality_gate" / "suite_shards.py"
         ).as_posix()
         return 'python_import_roots = ["src"]\n' + mutation_config(requires="tests").replace(
             'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
@@ -175,27 +175,18 @@ class RequiredSuiteDriverTests(MutationCase):
 
     def test_language_without_a_mutation_site_driver_is_reported_missing(self) -> None:
         self.write_config(BASE_CONFIG + """
-[classes.build]
-code = true
-description = "Make mutation fixture"
-
-[[rule]]
-pattern = "Makefile"
-class = "build"
-reason = "Detect Make as production code"
-
 [checks.mutation]
 adapter = "mutation"
 base = "HEAD"
 """)
         self.base_commit()
-        self.add_file("Makefile", "all:\n\t@echo changed\n")
+        self.add_file("tool.js", "export const flag = true;\n")
         result, _document, check = self.run_mutation()
         self.assertEqual(check["outcome"], "unsupported", output(result))
         self.assertEqual(report_value(check, "measurement", "mutants"), [])
         self.assertEqual(
             report_value(check, "measurement", "missing_readers"),
-            [{"language": "make", "driver": "mutants", "paths": ["Makefile"]}],
+            [{"language": "javascript", "driver": "mutants", "paths": ["tool.js"]}],
         )
 
     def test_discovery_helper_with_no_cases_cannot_cancel_a_kill(self) -> None:
@@ -304,7 +295,7 @@ class SignalDriverTests(MutationCase):
         self.assert_signal_error("mutant run")
 
     def test_required_shard_worker_signal_is_a_check_error(self) -> None:
-        shard_runner = (Path(__file__).resolve().parents[1] / "quality_gate" / "test_shards.py").as_posix()
+        shard_runner = (Path(__file__).resolve().parents[1] / "quality_gate" / "suite_shards.py").as_posix()
         config = mutation_config(requires="tests").replace(
             '"-m", "unittest", "discover"', f'"{shard_runner}"',
         )

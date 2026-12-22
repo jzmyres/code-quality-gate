@@ -28,16 +28,7 @@ class ModuleDepthTests(FixtureCase):
             self.add_file(path, content)
         if not any(path.endswith(".py") for path in files):
             self.add_file("fixture.py", "")
-        config = BASE_CONFIG
-        for suffix in ("el", "sh", "js"):
-            if any(path.endswith(f".{suffix}") for path in files):
-                config += f"""
-[[rule]]
-pattern = "*.{suffix}"
-class = "python"
-reason = "Native source"
-"""
-        self.write_config(config + """
+        self.write_config(BASE_CONFIG + """
 [checks.module-depth]
 adapter = "module_depth"
 """ + ("threshold = 0\n" if outcome is None else ""))
@@ -347,35 +338,18 @@ adapter = "module_depth"
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def test_names_moved_out_of_a_deleted_test_file_do_not_count_against_it(self) -> None:
-        suite = """
-[classes.suite]
-code = true
-test = true
-description = "Test sources"
-
-[[rule]]
-pattern = "suite/*"
-class = "suite"
-reason = "test sources"
-"""
         check = self._judge_change({
-            "suite/defs": "#!/usr/bin/env python3\ndef one(): return 1\ndef two(): return 2\n",
-            "suite/kept": "#!/usr/bin/env python3\n",
+            "tests/defs": "#!/usr/bin/env python3\ndef one(): return 1\ndef two(): return 2\n",
+            "tests/kept": "#!/usr/bin/env python3\n",
         }, {
-            "suite/defs": None,
+            "tests/defs": None,
             "c/first.py": "def one(): return 1\n",
             "c/second.py": "def two(): return 2\n",
             "b/user.py": "from c.first import one\nfrom c.second import two\none()\ntwo()\n",
-        }, _BOUND_OF_ONE + suite)
+        }, _BOUND_OF_ONE)
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def test_a_changed_file_without_a_reader_leaves_the_move_rule_measured(self) -> None:
-        script = """
-[[rule]]
-pattern = "*.js"
-class = "python"
-reason = "Native source"
-"""
         check = self._judge_change({
             "a/defs.py": "def one(): return 1\ndef two(): return 2\n",
             "b/user.py": "from a.defs import one, two\none()\ntwo()\n",
@@ -385,7 +359,7 @@ reason = "Native source"
             "c/moved.py": "def two(): return 2\n",
             "b/user.py": "from a.defs import one\nfrom c.moved import two\none()\ntwo()\n",
             "b/unread.js": "function changed() {}\n",
-        }, _BOUND_OF_ONE + script)
+        }, _BOUND_OF_ONE)
         self.assertEqual(only_finding(check)["rule"], "module_depth/move")
 
     def test_an_over_bound_fixture_file_in_the_gate_tree_fails(self) -> None:

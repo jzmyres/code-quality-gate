@@ -18,22 +18,6 @@ __all__ = ()
 
 def config(options: str = "") -> str:
     return BASE_CONFIG + LINT_CONFIG + options + """
-[classes.elisp]
-code = true
-description = "Elisp fixture"
-
-[classes.shell]
-code = true
-description = "Shell fixture"
-
-[[rule]]
-pattern = "*.el"
-class = "elisp"
-reason = "Elisp fixture"
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell fixture"
 """
 
 
@@ -248,12 +232,12 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
         self.assertIn("check: lint: ledger lint/bash: measured (read by checks.lint)", result.stderr)
 
-        self.write_config(config('classes = ["elisp", "python"]\n'))
+        self.write_config(config('classes = ["lisp", "python"]\n'))
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
         excluded = {
             "check": "lint", "rule": "lint", "language": "bash", "status": "excluded",
-            "reason": "the policy of checks.lint leaves out class shell", "paths": ["sample.sh"],
+            "reason": "the policy of checks.lint leaves out class bash", "paths": ["sample.sh"],
         }
         self.assertIn(excluded, report_rows(document, "ledger"))
         self.assertIn(f"check: lint: ledger lint/bash: excluded ({excluded['reason']})", result.stderr)

@@ -12,7 +12,7 @@ See [docs/checks/](docs/checks/) for each check's documentation.
 
 The gate is deliberately narrow. It owns the orchestration no maintained tool owns end to end:
 
-* **inventory** - every tracked or stageable file matches exactly one class rule, with a reason;
+* **inventory** - the gate's fixed convention table classifies every tracked or stageable file by language, test discovery, CI location, documentation, configuration or submodule;
 * **hygiene** - tracked ignored files require an explicit publication policy, forbidden
   paths and oversized files fail, and enumeration errors fail;
 * **checks** - checks are declared in policy and run in policy order; adapters measure, the core decides;
@@ -47,13 +47,13 @@ Any repository adopts the gate by meeting the same six-part protocol; this repos
 configuration is one instance of it, and the three examples below are the others.
 
 **Pin.** The gate is a submodule at a commit, so the revision a consumer uses is recorded in that
-consumer's own tree. The [quick start](#quick-start-in-a-consuming-repository) adds it and classifies
-its path.
+consumer's own tree. The [quick start](#quick-start-in-a-consuming-repository) adds it; the gate's
+convention table classifies the submodule as `submodule`.
 
-**Policy.** `quality-gate.toml` declares the classes and rules that classify every file, `[code]`
-detection, and one `[checks.ID]` table per
+**Policy.** `quality-gate.toml` declares one `[checks.ID]` table per
 configured check naming its adapter and that
-adapter’s keys, including its threshold when applicable. The shape is in
+adapter’s keys, including its threshold when applicable. The gate owns the file convention table and
+the refactor label. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
 **Tools.** `tools fetch` installs the pinned tools once, and every later run is offline and verifies
@@ -70,14 +70,14 @@ document. See [Exit codes](#exit-codes) and [the result contract](docs/SCHEMA.md
 **Languages.** A language plugs in through an adapter, or through the generic `command` adapter for
 any tool that reports its result through an exit status. See [Configuration](#configuration).
 
-The three consumers differ in language, in how `[code]` is detected, in their classes and checks, and
-in how each one invokes the gate.
+The three consumers differ in language, in the checks they configure, and in how each one invokes
+the gate.
 
-| Consumer | Language | `[code]` | Classes, then checks | How it runs the gate |
-| --- | --- | --- | --- | --- |
-| This repository | Python, with Emacs Lisp helpers and a Git hook | `*.py`, `*.sh`, `*.el`; shebangs `sh`, `bash`, `python*` | `python`, `entry`, `test`, `hooks`, `elisp`, `elisp-suite`, `config`, `ci`, `make-toml`, `doc`, `fixture`. Checks in policy order are `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
-| A shell and Python agent harness | Shell and Python | `*.py`, `*.sh`; shebangs `sh`, `bash`, `python*` | `python`, `test`, `shell-tested`, `shell-sourced`, `shell-probe`, `config`, `build`, `doc`, `gate`; command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
-| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | Emacs Lisp sources and their shell helpers | `modules`, `tools`, `suites`, `startup`, `shell`, `config`, `data`, `docs`, `fixture`, `gate`; `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
+| Consumer | Language | Checks | How it runs the gate |
+| --- | --- | --- | --- |
+| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| A shell and Python agent harness | Shell and Python | command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
+| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
 ### Standard profile and consumer migration
 
@@ -115,10 +115,10 @@ Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files
 The candidate policy must cover the candidate tree.
 When upgrading the gate pin, add a `secrets` check to every consumer policy and install
 the pinned Betterleaks scanner. Consumers with Python also need a `types` check assigned
-to their Python classes. They also need an [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-entry)
+to their Python convention classes. They also need an [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-entry)
 selecting Python. Consumers with Python or Emacs Lisp must configure
 the [naming policy](docs/checks/names.md#source-names), assign `names` and `api_shape` checks
-to their source classes, and declare the package error root under `[api_shape]`.
+to their source convention classes, and declare the package error root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 
 The `secrets` check scans a private snapshot directory offline and
@@ -238,23 +238,9 @@ and run the gate:
     $EDITOR quality-gate.toml
     python3 -I code-quality-gate/qg.py check
 
-A submodule is a gitlink: it is never opened, read for a shebang, or sized, so it needs exactly one
-class rule and may live in a class with `code = false`. The quick-start configuration therefore also
-classifies the submodule path and `.gitmodules`:
-
-    [classes.gate]
-    code = false
-    description = "The pinned code-quality-gate submodule"
-
-    [[rule]]
-    pattern = "code-quality-gate"
-    class = "gate"
-    reason = "the gate is pinned as a submodule"
-
-    [[rule]]
-    pattern = ".gitmodules"
-    class = "config"
-    reason = "submodule declarations"
+A submodule is a gitlink: the convention table places every gitlink in `submodule`, and it is
+never opened, read for a shebang, or sized. A dotfile such as `.gitmodules` is `config`. No policy
+table declares either class.
 
 `check` never downloads a tool. If a configured check needs a pinned tool and it is missing, the check's
 outcome is `unsupported` and the message names `python3 -I code-quality-gate/qg.py tools fetch`.
@@ -270,14 +256,13 @@ All commands accept the repository selector before the command:
 `git ls-files --others --exclude-standard -z`; the two record types are parsed separately, so tracked
 and stageable untracked files are checked, ignored files are not, and an untracked name shaped like a
 staged record cannot become a gitlink. Tracked entries deleted from the working tree
-(`git ls-files --deleted -z`) are excluded: a deletion is not inspected, sized or classified, and a
-rule that then matches no file still fails as stale. A tracked path whose worktree entry was replaced
+(`git ls-files --deleted -z`) are excluded: a deletion is not inspected, sized or classified. A tracked path whose worktree entry was replaced
 by something else (for example a directory) is not deleted and keeps its usual handling. Only staged
-records carry a git mode; mode `160000` identifies a gitlink, which matches exactly one rule like any
-other enumerated path but is never opened or measured as a file. Every other entry is inspected with
+records carry a git mode; mode `160000` identifies a gitlink, which the convention table places in
+`submodule` and is never opened or measured as a file. Every other entry is inspected with
 `lstat`. FIFOs, sockets and devices are rejected with a message. Code detection by shebang
 reads at most 4096 bytes and is limited to regular files. For language dispatch, a symlink
-selected by its inventory class can still use the Python shebang of its regular target.
+selected by the inventory can still use the Python shebang of its regular target.
 
 ### Worker count
 
@@ -299,11 +284,9 @@ The CLI reports the worker count and the check pool once on stderr at startup:
     python3 -I qg.py inventory --list python
     python3 -I qg.py inventory --listing
 
-The first form prints a summary such as `inventory: 42 files match 7 rules`, followed by one line
-`allowance <id> <kind> <key> <subject>` for every policy allowance entry, every entry the Ruff
-configuration exempts, and every inventory classification rule whose class is not code or is a test
-class. Classification entries have kind `classification`, key `rule`, and subject
-`<pattern>:<class>`. A Ruff configuration that cannot be read is an error. Each stable `id` is the
+The first form prints a summary such as `inventory: 42 files classified`, followed by one line
+`allowance <id> <kind> <key> <subject>` for every policy allowance entry and every entry the Ruff
+configuration exempts. A Ruff configuration that cannot be read is an error. Each stable `id` is the
 SHA-256 of the kind, the policy key and the subject, in sorted
 order, so two checkouts or working directories list the same ids for the same tree and one added
 entry adds one id. `--list CLASS` prints the
@@ -317,14 +300,19 @@ gate result. It lists every check whose adapter this gate does not know as one e
 `unknown-check`, key `checks.<id>.adapter`, and subject `<id>:<adapter>`, followed by every other
 allowance entry. Plain `inventory` and `check` still refuse an unknown adapter at load.
 
-Inventory fails (exit 1) and prints every violation when a file matches no rule, a file matches more
-than one rule, a rule matches no file, a rule has an empty reason, a rule names a class that does not
-exist, or a code file (by pattern or shebang) is placed in a class whose `code` is not true.
+The gate classifies files by a fixed convention table it owns: language by extension and content,
+tests by the test runner's discovery convention, CI by its location, documentation and licences by
+name, and configuration and submodules by their standard forms. See the
+[convention table](docs/checks/inventory.md#convention-table). A file the table cannot place is
+reported as unclassified and fails inventory. A file whose content is code is placed in a code
+class and nowhere else, so a classification cannot hide code.
 
-A `[classes.NAME].checks` list is refused at load, naming the key: each check selects files by the kinds its adapter judges, narrowed by its optional `classes` key.
-A code file is detected by fnmatch against
-`[code].patterns` or by a recognized shebang interpreter matching `[code].shebangs` after
-removing any `env` launcher and options, taking the interpreter basename, and stripping its version.
+Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
+file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
+a path is unsupported or unreadable. The policy has no classification rules and no preserving
+subject prefixes: a policy that sets `classes`, `rule`, or a fails-first `preserving_subjects` is
+refused at load, naming the key. Each check selects files by the kinds its adapter judges, narrowed
+by its optional `classes` key, whose values are convention-table class names.
 
 Set the optional top-level `module_dirs` field in `quality-gate.toml` to enforce where code lives.
 For example, add this before the first TOML table.
@@ -713,8 +701,7 @@ This repository has fixtures for every rule and language of `shape`, `speculativ
 `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`, `module_depth`,
 `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`, `fails_first`,
 `mutation` and `verification` that a fixture tree can prove, for the `profile/ruff-floor` and
-`profile/names-floor` refusals, and for the `inventory/classification` and `inventory/unknown-check`
-allowance kinds. For a rule with a standard bound, the
+`profile/names-floor` refusals, and for the `inventory/unknown-check` allowance kind. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
 language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,
@@ -1016,29 +1003,12 @@ and the allowed keys. The complete shape is:
 
     schema = 2
 
-    [code]
-    patterns = ["*.py", "*.sh", "*.el"]   # fnmatch on the repository-relative path
-    shebangs = ["sh", "bash", "python*"]  # fnmatch on the first-line interpreter basename, after env
-
     [hygiene]
     max_bytes = 10485760                  # optional; this is the default
 
-    [classes.python]
-    code = true                           # may hold code files
-    description = "Python programs and tests"
-
-    [classes.test]
-    code = true
-    test = true                           # true when the class holds test files
-    description = "Python tests"
-
-    [classes.config]
-    code = false
-    description = "Configuration and pinned data"
-
     [checks.module-graph]
     adapter = "module_graph"
-    classes = ["python", "test"]  # optional: narrows the files the adapter judges to these classes
+    classes = ["python", "python-test"]  # optional: narrows the files the adapter judges to these convention classes
 
     [checks.lint]
     adapter = "lint"
@@ -1106,20 +1076,6 @@ and the allowed keys. The complete shape is:
     adapter = "verification"
     requires = "tests"                    # optional; an earlier test-producing check
 
-    [[rule]]
-    pattern = "*.py"                      # fnmatch on the repository-relative path
-    class = "python"
-    reason = "Python source and tests"
-
-    [[rule]]
-    pattern = "*.toml"
-    class = "config"
-    reason = "configuration"
-
-This example is a shape, not a universal inventory: delete a rule if your repository has no matching
-file, and add a rule for every other file it does have (for example a README or a Makefile).
-The configuration file itself is enumerated, so it needs a rule too.
-
 Give each explicitly configured nonzero numeric key in a check or in `[history]`
 a non-empty entry in its `reasons` table, as shown by `reasons.min_tokens` above.
 A zero threshold allows no findings and
@@ -1128,18 +1084,18 @@ editor adds them at EHC.
 
 Notes:
 
-* `pattern` is matched with `fnmatch.fnmatchcase` against the repository-relative path. `*` matches
-  slashes too, so `*.py` matches Python files at any depth.
-* Every enumerated file must match exactly one rule, and every rule must match at least one file.
+* File classes are fixed by the gate's [convention table](docs/checks/inventory.md#convention-table).
+  The policy has no `[classes]`, `[[rule]]` or `[code]` tables: a policy that sets `classes` or
+  `rule` is refused at load, naming the key. A file the table cannot place is unclassified and fails
+  inventory; move or rename it to the convention.
 * Module structure is measured from the dependency graph. The policy format has no module tables,
   dependency allowances or entry-point lists; a policy that sets `[modules]` or `[capabilities]`
   is refused as an unknown key.
-* `reason` is mandatory and must be non-empty for every rule. `description` is mandatory and non-empty
-  for every class.
-* A class with `code = true` may hold code files. A code file may not be placed in a class with
-  `code = false`.
-* Every class named by a rule must exist in `[classes]`. A class may exist without any file.
-* No class declares a `checks` list; a policy carrying one is refused at load, naming the key.
+* A check's optional `classes` key names convention-table classes and narrows the files its adapter
+  judges; an empty array or unknown class name is a configuration error. A clones check takes every
+  inventory code file and accepts no `classes` key.
+* The behaviour-preserving commit prefix is the gate constant `refactor (` for every repository. A
+  policy that sets `preserving_subjects` is refused, naming the key.
 * A command check's `run` is an argument list. The token `{files}` expands in place to the sorted files
   this check selects, as separate arguments. A selected path beginning with `-` is
   passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
@@ -1276,7 +1232,7 @@ dispatched CI mutation job. Its shipped policy contains no mutation checks, so `
 runs no mutants. Record surviving mutants as backlog items.
 
 `make mutation` runs Python decision mutations and uses the `mutation` adapter for the Emacs Lisp
-and shell hook classes. For the native classes it compares against the empty Git tree and tries
+and shell hook files. For the native classes it compares against the empty Git tree and tries
 up to three mutants per function. Emacs Lisp runs the configured ERT suite. The shell hooks run
 `tests/test_pre_push.py`. Any surviving mutant or execution error fails the command.
 

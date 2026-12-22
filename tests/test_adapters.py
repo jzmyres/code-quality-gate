@@ -79,10 +79,6 @@ STUB_CONFIG = """\
 schema = 2
 
 
-[classes.python]
-code = true
-description = "Python source"
-
 [checks.stub]
 adapter = "stub"
 """ + STUB_COUNT
@@ -91,10 +87,6 @@ adapter = "stub"
 VERIFICATION_CONFIG = f"""\
 schema = 2
 
-
-[classes.python]
-code = true
-description = "Python source"
 
 [checks.stub]
 adapter = "stub"
@@ -180,7 +172,7 @@ class ArchitectureTests(unittest.TestCase):
             crap.ADAPTER,
         )
         bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER, "mutation": mutation.ADAPTER}
-        occurrence_adapters = {"comments", "compat_shims", "swallowed_errors"}
+        occurrence_adapters = {"comments", "compat_shims", "swallowed_errors", "fails_first"}
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
                 parse = (
@@ -357,18 +349,10 @@ reasons.min_cross_module_changes = "configure the retired check on main"
     def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
             '[checks.python-measure]\nadapter = "crap"',
-            '[checks.python-measure]\nadapter = "crap"\nclasses = ["left", "python"]',
+            '[checks.python-measure]\nadapter = "crap"\nclasses = ["bash", "python"]',
         )
         self.write_config(text + r"""
 threshold = 0
-
-[classes.left]
-code = true
-description = "First CRAP selection"
-
-[classes.right]
-code = true
-description = "Second CRAP selection"
 
 [checks.other-suite]
 adapter = "tests"
@@ -378,7 +362,7 @@ tests_pattern = 'Ran (\d+) tests'
 
 [checks.other-measure]
 adapter = "crap"
-classes = ["right", "python"]
+classes = ["lisp", "python"]
 python = {}
 requires = "other-suite"
 
@@ -463,7 +447,7 @@ requires = "python-suite"
             "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
             "\n# Outside all subjects\n"
         )
-        classes = {"shared.py": "python", "clean.py": "left", "empty.py": "left", "right.py": "right"}
+        classes = {"shared.py": "python", "clean.py": "bash", "empty.py": "bash", "right.py": "lisp"}
         ownership = {path: set() if path == "empty.py" else {1, 2, 3, 4} for path in classes}
         for path, lines in ownership.items():
             self.add_file(path, source if lines else "# No measured subjects\n")
@@ -471,7 +455,7 @@ requires = "python-suite"
             "python-suite": {"shared.py": [6, 3, 3], "clean.py": [6]},
             "other-suite": {"shared.py": [4], "right.py": [3]},
         }
-        selections = {"python-measure": {"left", "python"}, "other-measure": {"right", "python"}}
+        selections = {"python-measure": {"bash", "python"}, "other-measure": {"lisp", "python"}}
         prior = self.crap_evidence(config, analyses)
         expected_union: dict[str, set[int]] = {}
         with self.fake_coverage(analyses):
@@ -571,15 +555,6 @@ requires = "python-suite"
 
     def test_bash_mutants_run_the_registered_driver_command(self) -> None:
         self.write_config(BASE_CONFIG + """
-[classes.shell]
-code = true
-description = "Shell source"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Bash mutation fixture"
-
 [checks.mutation]
 adapter = "mutation"
 base = "HEAD"
@@ -605,7 +580,7 @@ reasons.function_mutants = "exercise one mutant per function"
         )
         registry["bash"] = bash
         with mock.patch.object(checks, "language_drivers", return_value=registry):
-            result = self.run_adapter(config, "mutation", {"value.sh": "shell"})
+            result = self.run_adapter(config, "mutation", {"value.sh": "bash"})
         self.assertEqual(result.outcome, "pass", result.reason)
         rows = report_rows(result.measurement, "mutants")
         self.assertEqual([report_value(row, "outcome") for row in rows], ["killed", "killed"])

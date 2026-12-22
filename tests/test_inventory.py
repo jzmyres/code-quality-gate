@@ -10,10 +10,8 @@ import unittest
 from collections.abc import Callable
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
 from quality_gate.adapters import load_config
-from quality_gate.files import _GitFile, _InventoryValidator
-from quality_gate.policy import Config
 
 __all__ = ()
 
@@ -34,10 +32,6 @@ class InventoryTests(FixtureCase):
         }
         for path in expected:
             self.add_file(path, "")
-        self.write_config(BASE_CONFIG + "".join(
-            f'\n[[rule]]\npattern = "{path}"\nclass = "config"\nreason = "configuration input"\n'
-            for path in expected if path != "b.toml"
-        ))
         config = load_config(self.repo)
         _, classes, _ = files.Inventory(self.repo, config).classify()
         self.assertEqual({path: classes.languages[path] for path in expected}, expected)
@@ -47,168 +41,13 @@ class InventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("inventory: 5 files match 4 rules", result.stdout)
+        self.assertIn("inventory: 5 files classified", result.stdout)
 
     def test_list_class_prints_one_file_per_line(self) -> None:
         self.add_file("b.py", "print('b')\n")
         result = self.run_qg("inventory", "--list", "python")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stdout, "a.py\nb.py\n")
-
-    def test_inventory_validator_is_the_one_validation_owner(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace('class = "python"', 'class = "mystery"')
-        )
-        config = load_config(self.repo)
-        entries, violations = files._reject_special_files(
-            self.repo, files.Repository(self.repo).entries()
-        )
-        validator = files._InventoryValidator(
-            self.repo,
-            config,
-            entries,
-            violations,
-            [0] * len(config.rules),
-            {},
-            {entry.path for entry in entries if entry.gitlink},
-        )
-        names, classes, reported = validator.validate()
-        self.assertIn("a.py", names)
-        self.assertNotIn("a.py", classes)
-        self.assertEqual(
-            list(map(str, reported)),
-            [
-                "inventory/unknown-class: rule[0] (pattern '*.py'): unknown class 'mystery' "
-                "(known classes: config, doc, python)"
-            ],
-        )
-
-    def inventory_validator(
-        self, config: Config, entries: list[_GitFile] | None = None
-    ) -> _InventoryValidator:
-        entries = [] if entries is None else entries
-        return _InventoryValidator(
-            self.repo,
-            config,
-            entries,
-            [],
-            [0] * len(config.rules),
-            {},
-            {entry.path for entry in entries if entry.gitlink},
-        )
-
-    def test_validator_check_rules_names_every_invalid_rule(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace('class = "python"', 'class = "mystery"', 1)
-        )
-        validator = self.inventory_validator(load_config(self.repo))
-        validator._check_rules()
-        self.assertEqual(
-            list(map(str, validator.violations)),
-            [
-                "inventory/unknown-class: rule[0] (pattern '*.py'): unknown class 'mystery' "
-                "(known classes: config, doc, python)"
-            ],
-        )
-
-    def test_validator_classify_files_records_hits_and_unclassified(
-        self,
-    ) -> None:
-        validator = self.inventory_validator(
-            load_config(self.repo),
-            [
-                files._GitFile("a.py", "100644"),
-                files._GitFile("mystery.zzz", None),
-            ],
-        )
-        validator._classify_files()
-        self.assertEqual(validator.classes, {"a.py": "python"})
-        self.assertEqual(validator.matched, [1, 0, 0, 0])
-        self.assertEqual(
-            list(map(str, validator.violations)),
-            ["inventory/unclassified-file: mystery.zzz: unclassified (no rule matches)"],
-        )
-
-    def test_validator_classify_skips_a_path_with_a_gitlink_stage(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "script"\nclass = "doc"\n'
-            'reason = "an unmerged shell script"\n'
-        )
-        self.add_file("script", "#!/bin/sh\necho hi\n")
-        config = load_config(self.repo)
-        entries = [
-            files._GitFile("script", "100644"),
-            files._GitFile("script", "160000"),
-        ]
-        validator = self.inventory_validator(config, entries)
-        validator._classify(entries[0], config.rules[-1])
-        self.assertEqual(validator.classes, {"script": "doc"})
-        self.assertEqual(validator.violations, [])
-
-    def test_inventory_outcome_is_the_one_output_chooser(self) -> None:
-        self.write_config(BASE_CONFIG)
-        config = load_config(self.repo)
-        status, stream, lines = files._inventory_outcome(
-            ["a.py"], {"a.py": "python"}, [], config, "python"
-        )
-        self.assertEqual((status, stream, lines), (0, "stdout", ("a.py",)))
-        status, stream, lines = files._inventory_outcome(
-            ["a.py"], {}, ["bad"], config, None
-        )
-        self.assertEqual((status, stream), (1, "stderr"))
-        self.assertEqual(lines, ("inventory: bad",))
-        status, stream, lines = files._inventory_outcome(
-            [], {}, [], config, "missing"
-        )
-        self.assertEqual(
-            (status, stream, lines),
-            (
-                2,
-                "stderr",
-                (
-                    "inventory: unknown class 'missing'; "
-                    "known classes: config, doc, python",
-                ),
-            ),
-        )
-        status, stream, lines = files._inventory_outcome(
-            [], {}, [], config, None
-        )
-        self.assertEqual(status, 0)
-        self.assertEqual(stream, "stdout")
-        self.assertEqual(
-            lines,
-            (f"inventory: 0 files match {len(config.rules)} rules",),
-        )
-
-    def test_classification_rules_are_listed_as_allowances(self) -> None:
-        baseline = self.run_qg("inventory", "--listing")
-        self.assertEqual(baseline.returncode, 0, output(baseline))
-        baseline_ids = {line.split()[1] for line in baseline.stdout.splitlines()}
-        self.add_file("tests/test_a.py", "print('a')\n")
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.doc]",
-                '[classes.test]\ncode = true\ntest = true\ndescription = "Tests"\n\n[classes.doc]',
-            )
-            + '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "Tests"\n'
-        )
-        listed = self.run_qg("inventory", "--listing")
-        self.assertEqual(listed.returncode, 0, output(listed))
-        lines = listed.stdout.splitlines()
-        new_lines = [line for line in lines if line.split()[1] not in baseline_ids]
-        self.assertEqual(len(new_lines), 1, output(listed))
-        fields = new_lines[0].split()
-        self.assertEqual(fields[2:], ["classification", "rule", "tests/*.py:test"])
-        self.assertEqual(
-            {
-                line.split()[4]
-                for line in lines
-                if line.split()[2] == "classification"
-            },
-            {"*.md:doc", "*.toml:config", ".gitignore:config", "tests/*.py:test"},
-        )
 
     def test_unknown_adapter_is_listed_only_with_listing_mode(self) -> None:
         baseline = self.run_qg("inventory", "--listing")
@@ -259,21 +98,80 @@ class InventoryTests(FixtureCase):
         self.assertEqual(
             result.stderr,
             "inventory: unknown class 'missing'; "
-            "known classes: config, doc, python\n",
+            "known classes: "
+            "bash, bash-test, c, c-header, c-header-test, c-test, ci, clojure, clojure-test, "
+            "config, cpp, cpp-test, csharp, csharp-test, doc, elixir, elixir-test, erlang, "
+            "erlang-test, fixture, go, go-test, haskell, haskell-test, java, java-test, "
+            "javascript, javascript-test, jsx, jsx-test, kotlin, kotlin-test, lisp, lisp-test, "
+            "lua, lua-test, ocaml, ocaml-test, perl, perl-test, php, php-test, python, "
+            "python-test, r, r-test, ruby, ruby-test, rust, rust-test, scala, scala-test, sql, "
+            "sql-test, submodule, swift, swift-test, tsx, tsx-test, typescript, typescript-test\n",
         )
         self.assertEqual(result.stdout, "")
 
     def test_list_known_but_empty_class_prints_nothing(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.python]",
-                '[classes.empty]\ncode = true\ndescription = "Empty"\n'
-                "[classes.python]",
-            )
-        )
-        result = self.run_qg("inventory", "--list", "empty")
+        result = self.run_qg("inventory", "--list", "lisp")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stdout, "")
+
+    def test_convention_table_classifies_files_by_location_name_and_language(self) -> None:
+        expected = {
+            "tests/test_case.py": ("python-test", True),
+            "pkg/test_widget.py": ("python-test", True),
+            "pkg/widget_test.py": ("python-test", True),
+            "pkg/testdiscovery.py": ("python-test", True),
+            "pkg/conftest.py": ("python-test", True),
+            "pkg/cases-test.el": ("lisp-test", True),
+            "pkg/cases-tests.el": ("lisp-test", True),
+            "pkg/helper.py": ("python", True),
+            "scripts/launch": ("bash", True),
+            "tests/input.txt": ("fixture", False),
+            ".github/workflows/check.yml": ("ci", False),
+            "README.md": ("doc", False),
+            "LICENSE": ("doc", False),
+            "NOTICE.txt": ("doc", False),
+            "settings.json": ("config", False),
+            "Makefile": ("config", False),
+            ".editorconfig": ("config", False),
+        }
+        for path in expected:
+            self.add_file(path, "#!/bin/sh\ntrue\n" if path == "scripts/launch" else "")
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = {
+            row["path"]: (row["class"], row["code"])
+            for row in report_rows(self.check_by_id(document, "inventory"), "measurement", "inventory")
+        }
+        self.assertEqual({path: rows[path] for path in expected}, expected)
+
+    def test_file_content_code_is_never_classified_as_other_kind(self) -> None:
+        paths = (
+            "README.md", "docs/guide.md", "tests/note.txt", ".github/workflows/check.yml",
+        )
+        for path in paths:
+            self.add_file(path, "#!/usr/bin/env python3\nprint('code')\n")
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = {
+            row["path"]: row["class"]
+            for row in report_rows(self.check_by_id(document, "inventory"), "measurement", "inventory")
+        }
+        self.assertEqual(
+            {path: rows[path] for path in paths},
+            {
+                "README.md": "python",
+                "docs/guide.md": "python",
+                "tests/note.txt": "python-test",
+                ".github/workflows/check.yml": "python",
+            },
+        )
+
+    def test_unknown_shebang_document_is_unclassified(self) -> None:
+        self.add_file("docs/notes.md", "#!/usr/bin/env mystery\n")
+        result = self.run_qg("inventory")
+        text = output(result)
+        self.assertEqual(result.returncode, 1, text)
+        self.assertIn("docs/notes.md: unclassified", result.stderr)
 
     def test_unclassified_file_fails(self) -> None:
         self.add_file("mystery.txt", "x\n")
@@ -283,40 +181,11 @@ class InventoryTests(FixtureCase):
         self.assertIn("mystery.txt", text)
         self.assertIn("unclassified", text)
 
-    def test_file_matching_two_rules_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "*.py"\nclass = "python"\n'
-            'reason = "too broad"\n'
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("a.py", text)
-        self.assertIn("matches 2 rules", text)
-
-    def test_a_rule_with_an_empty_pattern_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = ""\nclass = "config"\n'
-            'reason = "an empty pattern"\n'
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("empty pattern", text)
-
     def test_shebang_detection_needs_no_patterns(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "script"\nclass = "doc"\n'
-            'reason = "a shell script"\n'
-        )
         self.add_file("script", "#!/bin/sh\necho hi\n")
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("script: code file classified as 'doc'", text)
+        result = self.run_qg("inventory", "--list", "bash")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.stdout, "script\n")
 
     def test_a_blob_is_classified_like_its_file(self) -> None:
         content = "#!/usr/bin/env --debug python3\nprint(1)\n"
@@ -338,70 +207,6 @@ class InventoryTests(FixtureCase):
         self.assertTrue(disk.startswith("GateError: "), disk)
         self.assertTrue(blob.startswith("GateError: "), blob)
 
-    def test_rule_matching_no_file_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "missing/*.zzz"\nclass = "config"\n'
-            'reason = "matches nothing"\n'
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("missing/*.zzz", text)
-        self.assertIn("matches no file", text)
-
-    def test_empty_reason_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'reason = "Python source"', 'reason = "   "'
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("empty reason", text)
-
-    def test_unknown_rule_class_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace('class = "python"', 'class = "mystery"')
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("unknown class 'mystery'", text)
-
-    def test_code_file_by_pattern_in_non_code_class_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace('class = "python"', 'class = "doc"', 1)
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("a.py", text)
-        self.assertIn("code file classified as 'doc'", text)
-
-    def test_code_file_by_shebang_in_non_code_class_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "script*"\nclass = "doc"\n'
-            'reason = "shebang scripts"\n'
-        )
-        self.add_file(
-            "script-env",
-            "#!/usr/bin/env -S python3 -u\nprint('x')\n",
-        )
-        self.add_file(
-            "script-assignment",
-            "#!/usr/bin/env VAR=1 bash\necho hi\n",
-        )
-        self.add_file("script-direct", "#!/bin/sh -e\necho hi\n")
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        for name in ("script-env", "script-assignment", "script-direct"):
-            self.assertIn(name, text)
-        self.assertIn("code file classified as 'doc'", text)
-
     def test_inventory_alone_decides_code(self) -> None:
         def inventory_code_paths() -> frozenset[str]:
             try:
@@ -413,13 +218,7 @@ class InventoryTests(FixtureCase):
             paths: frozenset[str] = classes.code_paths
             return paths
 
-        self.write_config(BASE_CONFIG.replace('class = "python"', 'class = "doc"', 1))
         self.assertIn("a.py", inventory_code_paths())
-        self.write_config(BASE_CONFIG.replace(
-            "[classes.doc]\ncode = false", "[classes.doc]\ncode = true",
-        ))
-        self.assertIn("README.md", inventory_code_paths())
-        self.write_config(BASE_CONFIG)
         self.assertNotIn("README.md", inventory_code_paths())
 
     def test_shebang_interpreter_skips_env_options_and_assignments(
@@ -452,51 +251,13 @@ class InventoryTests(FixtureCase):
         self.assertIsNone(files._env_interpreter(["-i"]))
         self.assertIsNone(files._env_interpreter([]))
 
-    def test_non_code_shebang_in_non_code_class_passes(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "tool"\nclass = "doc"\n'
-            'reason = "a perl script"\n'
-        )
-        self.add_file("tool", "#!/usr/bin/env perl\nprint 1;\n")
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("inventory: 5 files match 5 rules", result.stdout)
-
     def test_code_file_by_shebang_in_code_class_passes(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "script*"\nclass = "python"\n'
-            'reason = "code scripts"\n'
-        )
         self.add_file("script", "#!/usr/bin/env python3\nprint('x')\n")
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("inventory: 5 files match 5 rules", result.stdout)
-
-    def test_symlink_is_recorded_and_never_followed(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "script*"\nclass = "doc"\n'
-            'reason = "links"\n'
-        )
-        target = self.base / "outside-script"
-        target.write_text("#!/bin/sh\necho outside\n", encoding="utf-8")
-        (self.repo / "script-external").symlink_to(target)
-        (self.repo / "script-dangling").symlink_to(self.base / "missing")
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        entries = files.Repository(self.repo).entries()
-        links = {entry.path for entry in entries if entry.path.startswith("script-")}
-        self.assertEqual(links, {"script-external", "script-dangling"})
-        self.assertTrue((self.repo / "script-external").is_symlink())
+        self.assertIn("inventory: 5 files classified", result.stdout)
 
     def test_a_fifo_is_rejected(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "pipe"\nclass = "doc"\n'
-            'reason = "a fifo"\n'
-        )
         self.add_file("pipe", "regular\n")
         self.git("add", "pipe")
         (self.repo / "pipe").unlink()
@@ -508,11 +269,6 @@ class InventoryTests(FixtureCase):
         self.assertIn("unsupported file type FIFO", text)
 
     def test_a_socket_is_rejected(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "sock"\nclass = "doc"\n'
-            'reason = "a socket"\n'
-        )
         self.add_file("sock", "regular\n")
         self.git("add", "sock")
         (self.repo / "sock").unlink()
@@ -551,22 +307,7 @@ class InventoryTests(FixtureCase):
                 text = output(result)
                 self.assertEqual(result.returncode, 0, text)
                 self.assertNotIn("gone.md", text)
-                self.assertIn("inventory: 4 files match 4 rules", result.stdout)
-
-    def test_a_deletion_makes_its_rule_stale(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "gone.md"\nclass = "doc"\n'
-            'reason = "a deleted file"\n'
-        )
-        for staged in (False, True):
-            with self.subTest(staged=staged):
-                result = self._inventory_after_deletion(staged=staged)
-                text = output(result)
-                self.assertEqual(result.returncode, 1, text)
-                self.assertIn("gone.md", text)
-                self.assertIn("matches no file", text)
-                self.assertNotIn("cannot inspect", text)
+                self.assertIn("inventory: 4 files classified", result.stdout)
 
     def test_a_replaced_worktree_entry_is_not_a_deletion(self) -> None:
         self.add_file("gone.md", "# gone\n")
@@ -588,17 +329,7 @@ class InventoryTests(FixtureCase):
         self.assertTrue(line.startswith("#!/usr/bin/env python3"))
         self.assertLessEqual(len(line.encode("utf-8")), files._SHEBANG_LIMIT)
 
-    def test_gitlink_is_never_opened_and_needs_one_rule(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.doc]",
-                '[classes.gate]\ncode = false\n'
-                'description = "Pinned submodule"\n\n'
-                "[classes.doc]",
-            )
-            + '\n[[rule]]\npattern = "code-quality-gate"\n'
-            'class = "gate"\nreason = "the pinned gate"\n'
-        )
+    def test_gitlink_is_never_opened_and_is_a_submodule(self) -> None:
         self.git(
             "update-index",
             "--add",
@@ -609,14 +340,9 @@ class InventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("inventory: 5 files match 5 rules", result.stdout)
+        self.assertIn("inventory: 5 files classified", result.stdout)
 
     def test_a_gitlink_stage_excludes_the_path_from_shebang_reads(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[[rule]]\npattern = "script"\nclass = "doc"\n'
-            'reason = "an unmerged shell script"\n'
-        )
         self.add_file("script", "#!/bin/sh\necho hi\n")
         self.git("add", "script")
         blob = self.git("hash-object", "-w", "script").stdout.strip()
@@ -667,18 +393,6 @@ class InventoryTests(FixtureCase):
             str(source),
             "code-quality-gate",
         )
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.doc]",
-                '[classes.gate]\ncode = false\n'
-                'description = "Pinned submodule"\n\n'
-                "[classes.doc]",
-            )
-            + '\n[[rule]]\npattern = ".gitmodules"\n'
-            'class = "config"\nreason = "submodule declarations"\n'
-            '\n[[rule]]\npattern = "code-quality-gate"\n'
-            'class = "gate"\nreason = "the pinned gate"\n'
-        )
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
         hygiene = self.run_qg("hygiene")
@@ -686,22 +400,12 @@ class InventoryTests(FixtureCase):
 
     def test_every_violation_is_printed(self) -> None:
         self.add_file("mystery.txt", "x\n")
-        self.write_config(
-            BASE_CONFIG.replace(
-                'reason = "Python source"', 'reason = "   "'
-            )
-            + '\n[[rule]]\npattern = "*.py"\nclass = "python"\n'
-            'reason = "too broad"\n'
-            + '\n[[rule]]\npattern = "missing/*.zzz"\nclass = "config"\n'
-            'reason = "matches nothing"\n'
-        )
+        self.add_file("other.zzz", "x\n")
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
-        self.assertIn("mystery.txt", text)
-        self.assertIn("matches 2 rules", text)
-        self.assertIn("empty reason", text)
-        self.assertIn("matches no file", text)
+        self.assertIn("mystery.txt: unclassified", text)
+        self.assertIn("other.zzz: unclassified", text)
 
     def test_enumeration_failure_fails_inventory(self) -> None:
         env = self.fake_git_failing_ls_files()
@@ -760,7 +464,7 @@ class InventoryTests(FixtureCase):
     def test_default_repo_is_the_current_directory(self) -> None:
         result = self.run_qg("inventory", include_repo=False, cwd=self.repo)
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("inventory: 4 files match 4 rules", result.stdout)
+        self.assertIn("inventory: 4 files classified", result.stdout)
 
     def test_missing_config_exits_2(self) -> None:
         self.config_path.unlink()
@@ -782,20 +486,13 @@ class InventoryTests(FixtureCase):
     def test_missing_code_section_is_accepted(self) -> None:
         self.write_config(
             'schema = 2\n'
-            '[classes.python]\ncode = true\ndescription = "Python"\n'
-            '[classes.doc]\ncode = false\ndescription = "Documentation"\n'
-            '[classes.config]\ncode = false\ndescription = "Configuration"\n'
             '[checks.smoke]\nadapter = "command"\n'
             'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'\n'
-            '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python"\n'
-            '[[rule]]\npattern = "*.md"\nclass = "doc"\nreason = "Documentation"\n'
-            '[[rule]]\npattern = "*.toml"\nclass = "config"\nreason = "Configuration"\n'
-            '[[rule]]\npattern = ".gitignore"\nclass = "config"\nreason = "Ignore rules"\n'
         )
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("files match", text)
+        self.assertIn("files classified", text)
 
     def test_code_table_is_refused(self) -> None:
         for name, table in (
@@ -814,108 +511,8 @@ class InventoryTests(FixtureCase):
                 self.assertIn("top-level key 'code'", text)
                 self.assertIn("inventory alone decides", text)
 
-    def test_missing_classes_section_exits_2(self) -> None:
-        self.write_config(
-            'schema = 2\n'
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("classes:", text)
-        self.assertIn("expected a table", text)
-
-    def test_class_missing_code_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'code = true\ndescription = "Python source"',
-                'description = "Python source"',
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("classes.python.code", text)
-        self.assertIn("missing", text)
-
-    def test_class_code_wrong_type_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'code = true\ndescription = "Python source"',
-                'code = "yes"\ndescription = "Python source"',
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("classes.python.code", text)
-        self.assertIn("expected a boolean", text)
-
-    def test_class_description_empty_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'description = "Python source"', 'description = ""'
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("classes.python.description", text)
-        self.assertIn("non-empty string", text)
-
-    def test_rule_missing_pattern_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'pattern = "*.py"\nclass = "python"\nreason = "Python source"',
-                'class = "python"\nreason = "Python source"',
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("rule[0].pattern", text)
-        self.assertIn("missing", text)
-
-    def test_rule_missing_class_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'class = "python"\nreason = "Python source"',
-                'reason = "Python source"',
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("rule[0].class", text)
-        self.assertIn("missing", text)
-
-    def test_rule_reason_wrong_type_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                'reason = "Python source"', "reason = 1"
-            )
-        )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("rule[0].reason", text)
-        self.assertIn("expected a string", text)
-
-    def test_rule_wrong_type_exits_2(self) -> None:
-        config = BASE_CONFIG.split("[[rule]]", 1)[0]
-        self.write_config('rule = "not a table"\n' + config)
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("rule:", text)
-        self.assertIn("array of tables", text)
-
     def test_hygiene_max_bytes_wrong_type_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.python]",
-                '[hygiene]\nmax_bytes = "big"\n\n[classes.python]',
-            )
-        )
+        self.write_config(BASE_CONFIG + '\n[hygiene]\nmax_bytes = "big"\n')
         result = self.run_qg("hygiene")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
@@ -923,12 +520,7 @@ class InventoryTests(FixtureCase):
         self.assertIn("expected an integer", text)
 
     def test_hygiene_max_bytes_negative_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.python]",
-                "[hygiene]\nmax_bytes = -1\n\n[classes.python]",
-            )
-        )
+        self.write_config(BASE_CONFIG + "\n[hygiene]\nmax_bytes = -1\n")
         result = self.run_qg("hygiene")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
@@ -943,55 +535,9 @@ class InventoryTests(FixtureCase):
                 "top-level key 'code'",
             ),
             (
-                "classes is not a table",
-                'schema = 2\nclasses = "x"\n',
-                "classes:",
-            ),
-            (
-                "class entry is not a table",
-                'schema = 2\nclasses = { python = "x" }\n',
-                "classes.python",
-            ),
-            (
-                "class description is not a string",
-                BASE_CONFIG.replace(
-                    'description = "Python source"', "description = 1"
-                ),
-                "classes.python.description",
-            ),
-            (
                 "hygiene is not a table",
                 'hygiene = "x"\n' + BASE_CONFIG,
                 "hygiene:",
-            ),
-            (
-                "class description missing",
-                BASE_CONFIG.replace(
-                    'description = "Python source"\n', ""
-                ),
-                "classes.python.description",
-            ),
-            (
-                "rule entry is not a table",
-                'rule = [1]\n' + BASE_CONFIG.split("[[rule]]", 1)[0],
-                "rule[0]",
-            ),
-            (
-                "rule pattern is not a string",
-                BASE_CONFIG.replace('pattern = "*.py"', "pattern = 1"),
-                "rule[0].pattern",
-            ),
-            (
-                "rule class is not a string",
-                BASE_CONFIG.replace('class = "python"', "class = 1"),
-                "rule[0].class",
-            ),
-            (
-                "rule reason missing",
-                BASE_CONFIG.replace(
-                    'reason = "Python source"\n', ""
-                ),
-                "rule[0].reason",
             ),
         ]
         for name, config, key in cases:

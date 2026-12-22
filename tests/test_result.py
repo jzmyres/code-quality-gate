@@ -361,7 +361,7 @@ classes = ["python"]
         return document
 
     def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self) -> None:
-        argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
+        argv = ["{python}", str(GATE / "quality_gate" / "suite_shards.py"), "-s", "tests"]
         self.write_config(_policy_with([rf"""
 [checks.suite]
 adapter = "tests"
@@ -425,15 +425,6 @@ class Discovery(unittest.TestCase):
             subprocess.run(["git", *args], cwd=source, env=self.env(), check=True, capture_output=True)
         self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", str(source), "vendor")
         self.write_config(BASE_CONFIG + """
-[[rule]]
-pattern = "vendor"
-class = "config"
-reason = "Pinned submodule"
-
-[[rule]]
-pattern = ".gitmodules"
-class = "config"
-reason = "Submodule configuration"
 """)
         self.commit_all()
         self.git("config", "submodule.vendor.ignore", "all")
@@ -634,7 +625,7 @@ adapter = "comments"
         self.assertEqual(document["decision"], "accepted")
         self.assertRegex(
             result.stderr.splitlines()[-1],
-            r"^check: passed \(3 checks\); 19 rules ran: inventory/.*, hygiene/.*, command/exit-status, .*; "
+            r"^check: passed \(3 checks\); 13 rules ran: inventory/.*, hygiene/.*, command/exit-status, .*; "
             r"\d+ rules not run: .*mutation/SURVIVED",
         )
 

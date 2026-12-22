@@ -47,11 +47,6 @@ class LanguageEvidenceTests(FixtureCase):
     def test_module_depth_reports_a_missing_shape_reader_once(self) -> None:
         config = BASE_CONFIG
         self.write_config(config.replace('"*.el"]', '"*.el", "*.js"]') + """
-[[rule]]
-pattern = "*.js"
-class = "python"
-reason = "JavaScript source"
-
 [checks.module-graph]
 adapter = "module_graph"
 classes = ["python"]
@@ -94,10 +89,6 @@ adapter = "module_depth"
 [checks.fails-first]
 adapter = "fails_first"
 
-[[rule]]
-pattern = "tests/*.sh"
-class = "test"
-reason = "Shell input to the Python tests"
 """)
         self.add_file("tests/input.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("tests/test_input.py", "import unittest\n\n"
@@ -127,15 +118,8 @@ reason = "Shell input to the Python tests"
 [checks.source-chars]
 adapter = "source_chars"
 
-[[rule]]
-pattern = "tests/*.sh"
-class = "test"
-reason = "Shell test inputs"
-
-[[rule]]
-pattern = "tests/*.example"
-class = "test"
-reason = "Test inputs without a detected language"
+[checks.comments]
+adapter = "comments"
 """)
         self.add_file("tests/test_example.py", "import unittest\n\n"
                       "class Example(unittest.TestCase):\n"
@@ -148,7 +132,7 @@ reason = "Test inputs without a detected language"
         drivers, reader = _mocked_lint_drivers()
         with mock.patch.object(checks, "language_drivers", return_value=drivers):
             result, document = self.run_json(
-                "--only", "lint", "tests", "source-chars", env=self.default_tool_env(),
+                "--only", "lint", "tests", "source-chars", "comments", env=self.default_tool_env(),
             )
 
         notice = "bash: not measured (no lint reader)"
@@ -161,20 +145,16 @@ reason = "Test inputs without a detected language"
         self.assertEqual(_ledger_rows(document, "lint"), [
             ("bash", "not measured", "no lint reader", ["tests/one.sh", "tests/two.sh"]),
             ("python", "measured", "read by checks.lint", ["tests/test_example.py"]),
-            (None, "not measured", "no lint reader for 2 files: tests/one.example, tests/two.example",
-             ["tests/one.example", "tests/two.example"]),
         ], result.stderr)
         self.assertEqual(_ledger_rows(document, "source-chars"), [
             ("bash", "measured", "read by checks.source-chars", ["tests/one.sh", "tests/two.sh"]),
             ("python", "measured", "read by checks.source-chars", ["tests/test_example.py"]),
-            (None, "measured", "read by checks.source-chars", ["tests/one.example", "tests/two.example"]),
         ], result.stderr)
-        unknown_notice = "check: lint: unknown language: not measured"
-        expected = f"{unknown_notice} (2 files: tests/one.example, tests/two.example)"
+        unknown_notice = "check: comments: unknown language: not measured"
+        expected = f"{unknown_notice} (3 files: .gitignore, tests/one.example, tests/two.example)"
         self.assertEqual(lines.count(expected), 1, result.stderr)
         self.assertEqual(report_array(check, "measurement", "missing_readers"), [
             {"language": "bash", "driver": "lint", "paths": ["tests/one.sh", "tests/two.sh"]},
-            {"language": None, "driver": "lint", "paths": ["tests/one.example", "tests/two.example"]},
         ])
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertNotIn("lint not measured", result.stderr)
@@ -188,32 +168,24 @@ reason = "Test inputs without a detected language"
         for path in reversed(extra_paths):
             self.add_file(path, "more input\n")
         with mock.patch.object(checks, "language_drivers", return_value=drivers):
-            result, document = self.run_json("--only", "lint", env=self.default_tool_env())
+            result, document = self.run_json("--only", "comments", env=self.default_tool_env())
 
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         self.assertIn(
-            f"{unknown_notice} (12 files: {', '.join(extra_paths)} and 2 more)",
+            f"{unknown_notice} (13 files: .gitignore, {', '.join(extra_paths[:9])} and 3 more)",
             result.stderr.splitlines(),
         )
-        check = self.check_by_id(document, "lint")
+        check = self.check_by_id(document, "comments")
         self.assertIn({
             "language": None,
-            "driver": "lint",
-            "paths": [*extra_paths, "tests/one.example", "tests/two.example"],
+            "driver": "comments",
+            "paths": [".gitignore", *extra_paths, "tests/one.example", "tests/two.example"],
         }, report_array(check, "measurement", "missing_readers"))
 
     def test_a_missing_reader_for_a_code_language_fails_and_names_rule_and_language(self) -> None:
         from quality_gate import checks
 
         self.write_config(BASE_CONFIG + LINT_CONFIG + """
-[classes.javascript]
-code = true
-description = "JavaScript source"
-
-[[rule]]
-pattern = "*.js"
-class = "javascript"
-reason = "JavaScript source"
 """)
         self.add_file("b.js", "function example() {}\n")
         drivers, _reader = _mocked_lint_drivers()

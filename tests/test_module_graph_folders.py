@@ -19,7 +19,7 @@ class FolderRuleTests(FixtureCase):
         self.policy = BASE_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
+classes = ["python", "lisp", "bash"]
 """
         self.write_config(self.policy)
 
@@ -87,68 +87,28 @@ classes = ["python"]
                             "parent/a/__init__.py", "parent/b/__init__.py")
 
     def test_elisp_uses_the_folder_named_interface(self) -> None:
-        self.write_config(self.policy + """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Measure Emacs Lisp dependencies"
-""")
         self.add_file("a/start.el", "(require 'b)\n(require 'helper)\n")
         self.add_file("b/b.el", "(provide 'b)\n")
         self.add_file("b/helper.el", "(provide 'helper)\n")
         self.assert_finding("subtree-internal", "a/start.el:2", "b/helper.el", "b/b.el")
 
     def test_shell_uses_the_folder_named_interface(self) -> None:
-        self.write_config(self.policy + """
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "Measure shell dependencies"
-""")
         self.add_file("a/start.sh", ". ../b/b.sh\n. ../b/helper.sh\n")
         self.add_file("b/b.sh", "")
         self.add_file("b/helper.sh", "")
         self.assert_finding("subtree-internal", "a/start.sh:2", "b/helper.sh", "b/b.sh", shell=True)
 
-    def flag_test_files(self, extra: str) -> None:
-        policy = self.policy.replace('pattern = "*.py"', 'pattern = "[!a]*.py"', 1)
-        head, separator, tail = policy.rpartition('classes = ["python"]')
-        policy = head + 'classes = ["python", "suite"]' + tail if separator else policy
-        self.write_config(policy + extra)
+    def flag_test_files(self) -> None:
+        self.write_config(self.policy.replace('"bash"]', '"bash", "python-test"]'))
 
     def test_tests_can_reach_internals(self) -> None:
-        self.flag_test_files("""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "a/test_*.py"
-class = "suite"
-reason = "Suite files"
-""")
+        self.flag_test_files()
         self.add_file("a/test_x.py", "import b.internal.z\n")
         self.add_file("b/internal/z.py", "")
         self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
 
     def test_tests_still_contribute_to_folder_cycles(self) -> None:
-        self.flag_test_files("""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "a/test_*.py"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "a/[!t]*.py"
-class = "python"
-reason = "Python source"
-""")
+        self.flag_test_files()
         self.add_file("a/test_x.py", "import b.helper\n")
         self.add_file("a/a.py", "")
         self.add_file("b/helper.py", "import a.a\n")

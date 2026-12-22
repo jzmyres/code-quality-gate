@@ -16,7 +16,7 @@ whose parent-directory segments resolve outside the checkout from the containing
 Standard system paths such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp` are allowed, as
 are URLs with a scheme.
 
-In test-flagged classes (`test = true`), only absolute checkout paths fail. Fixtures may
+In convention test classes, only absolute checkout paths fail. Fixtures may
 use home-root paths and escaping relative paths.
 With `--diff-base REV`, the check judges added lines. Without a diff base, it scans the whole
 selected tree. The standard profile requires this check. A class outside the check's
@@ -41,7 +41,7 @@ with a parent segment fails if it resolves outside the checkout from the directo
 file that contains it. The standard system paths `/dev/null`, `/bin/sh`, `/usr/bin/env`,
 and `/tmp`, and URLs of the form `scheme://…`, are allowed.
 
-In test-flagged classes (`[classes.NAME].test = true`), only absolute checkout paths fail.
+In convention test classes, only absolute checkout paths fail.
 Home-root paths and escaping relative paths are allowed.
 With `--diff-base REV`, the adapter judges only added lines, including all lines in new files.
 With no diff base, it scans the whole selected tree.

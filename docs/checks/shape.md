@@ -85,7 +85,7 @@ Each language supplies function spans, complexity, calls, bodies and direct-test
   A one-command wrapper can forward `"$@"` or consecutive quoted positional parameters.
   Shell direct-test references come from test-flagged shell files (Bash has no suite runner).
 
-A file is a test for shape when its class has `test = true`, in any language, whether or not a
+A file is a test for shape when its convention class is a test class, in any language, whether or not a
 tests check is configured. The Python and ERT suites, and verification's not-run rule, use only the
 test-flagged files of their own language.
 Test files contribute no candidate definitions or production calls. Calls and test references are

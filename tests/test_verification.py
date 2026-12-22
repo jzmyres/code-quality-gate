@@ -14,7 +14,6 @@ from support import report_array, report_field
 from support import report_object
 from support import report_rows, report_text
 from support import (
-    PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
     _FixtureSources,
@@ -77,11 +76,7 @@ def verification_with_crap_after_config() -> str:
     """A verification policy whose Python CRAP check is declared after it."""
     text = verification_config()
     text = text.replace("[checks.verification]", "[checks.audit]")
-    return text.replace(
-        "[[rule]]",
-        crap_check_block("risk") + "[[rule]]",
-        1,
-    )
+    return text + crap_check_block("risk")
 
 
 def verification_with_later_tests_and_crap_config() -> str:
@@ -99,7 +94,7 @@ def verification_with_later_tests_and_crap_config() -> str:
     crap = crap_check_block("risk").replace(
         'requires = "tests"', 'requires = "tests2"'
     )
-    return text.replace("[[rule]]", tests2 + crap + "[[rule]]", 1)
+    return text + tests2 + crap
 
 
 def verification_with_two_crap_config() -> str:
@@ -112,49 +107,12 @@ def verification_with_two_crap_config() -> str:
     )
 
 
-def with_crap_only_class(text: str) -> str:
-    classes = (
-        "[classes.crap-only]\n"
-        "code = true\n"
-        'description = "Measured only by CRAP"\n'
-        "\n"
-    )
-    rule = (
-        "[[rule]]\n"
-        'pattern = "lib/*.py"\n'
-        'class = "crap-only"\n'
-        'reason = "only CRAP measures it"\n'
-        "\n"
-    )
-    text = text.replace("[classes.config]", classes + "[classes.config]", 1)
-    text = text.replace(
+def with_test_only_verification(text: str) -> str:
+    return text.replace(
         '[checks.verification]\nadapter = "verification"',
-        '[checks.verification]\nadapter = "verification"\nclasses = ["python", "test"]',
+        '[checks.verification]\nadapter = "verification"\nclasses = ["python-test"]',
         1,
     )
-    return text.replace("[[rule]]", rule + "[[rule]]", 1)
-
-
-def with_pyw_pattern(text: str) -> str:
-    text = text.replace(
-        'patterns = ["*.py"]', 'patterns = ["*.py", "*.pyw"]', 1
-    )
-    rule = (
-        "[[rule]]\n"
-        'pattern = "*.pyw"\n'
-        'class = "python"\n'
-        'reason = "windowed Python program"\n'
-        "\n"
-    )
-    return text.replace("[[rule]]", rule + "[[rule]]", 1)
-
-
-
-
-
-
-
-
 
 
 class VerificationTests(FixtureCase):
@@ -274,9 +232,16 @@ class VerificationTests(FixtureCase):
 
     def test_a_test_check_without_test_flagged_files_is_not_measured(self) -> None:
         self.write_config(verification_config().replace(
-            "test = true\n", "",
+            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
+            'run = ["{python}", "-m", "unittest", "suite_run"]',
         ))
-        self.add_test()
+        self.add_file(
+            "suite_run.py",
+            PYTHON_TEST_HEADER
+            + "\nclass Sample(unittest.TestCase):\n"
+            "    def test_0(self):\n"
+            "        self.assertTrue(True)\n",
+        )
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn(":not-run:", json.dumps(check["findings"]))
@@ -447,7 +412,7 @@ class VerificationTests(FixtureCase):
 
 
     def test_crap_only_files_count_no_cover_but_not_noqa(self) -> None:
-        self.enable_crap(with_crap_only_class(verification_with_crap_config()))
+        self.enable_crap(with_test_only_verification(verification_with_crap_config()))
         self.add_test()
         self.add_file(
             "lib/secret.py",
@@ -462,7 +427,7 @@ class VerificationTests(FixtureCase):
         self.assertIn("exclusions:lib/secret.py:no-cover", result.stderr)
 
     def test_a_pyw_file_counts_its_no_cover_lines(self) -> None:
-        self.enable_crap(with_pyw_pattern(verification_with_crap_config()))
+        self.enable_crap(verification_with_crap_config())
         self.add_test()
         self.add_file(
             "pkg/windowed.pyw",
@@ -581,23 +546,7 @@ class VerificationTests(FixtureCase):
             ]
         )
 
-    def shell_config(self) -> str:
-        """Add a class of Bash production sources to the verification policy."""
-        return verification_config().replace(
-            'patterns = ["*.py"]', 'patterns = ["*.py", "*.sh"]', 1
-        ).replace(
-            "[classes.config]",
-            '[classes.shell]\ncode = true\ndescription = "Bash source"\n\n[classes.config]',
-            1,
-        ).replace(
-            "[[rule]]",
-            '[[rule]]\npattern = "*.sh"\nclass = "shell"\n'
-            'reason = "shell source"\n\n[[rule]]',
-            1,
-        )
-
     def test_bash_suppressions_are_counted_by_their_scope(self) -> None:
-        self.write_config(self.shell_config())
         self.add_test()
         self.add_file(
             "one.sh",
@@ -617,7 +566,6 @@ class VerificationTests(FixtureCase):
             self.assertEqual(self.finding(check, f"exclusions:two.sh:{kind}")["value"], 0)
 
     def test_an_unreadable_bash_file_is_an_error_naming_it(self) -> None:
-        self.write_config(self.shell_config())
         self.add_test()
         self.add_file("one.sh", "#!/bin/bash\nif true; then\n")
         result, _document, check = self.run_verification()
@@ -628,7 +576,6 @@ class VerificationTests(FixtureCase):
         drivers = dict(language_drivers())
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], suppressions=None)
         self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
-        self.write_config(self.shell_config())
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("two.sh", "#!/bin/bash\nexit 0\n")
         self.add_test()
@@ -679,18 +626,6 @@ class VerificationTests(FixtureCase):
             [(2, 2)],
         )
 
-    def add_rule(self, *patterns: str) -> None:
-        self.write_config(
-            verification_config()
-            + "".join(
-                f'\n[[rule]]\npattern = "{pattern}"\n'
-                'class = "python"\nreason = "selected program"\n'
-                for pattern in patterns
-            )
-        )
-
-
-
     def test_shebang_python_programs_without_a_suffix_are_scanned(self) -> None:
         self.add_test()
         interpreters = {
@@ -700,7 +635,6 @@ class VerificationTests(FixtureCase):
         }
         for name, interpreter in interpreters.items():
             self.add_file(name, f"#!{interpreter}\nimport os  # noqa: F401\nVALUE = 1\n")
-        self.add_rule(*interpreters)
         result, _document, check = self.failed_verification()
         counts = {row["subject"]: row["value"] for row in report_rows(check, "findings")}
         for name in interpreters:
@@ -729,12 +663,10 @@ class VerificationTests(FixtureCase):
             "harness.sh",
             "#!/bin/sh\n# noqa: E501\nVALUE=1\n",
         )
-        self.add_rule("harness.sh")
         self.assert_no_suppression("harness.sh")
 
     def test_a_shell_polyglot_with_a_python_suffix_is_read_as_shell(self) -> None:
         self.add_test()
-        self.add_rule()
         self.add_file(
             "pkg/polyglot.py",
             '#!/bin/sh\n""":"\nexit 0\n":"""\nimport os  # noqa: F401\n',
@@ -751,7 +683,6 @@ class VerificationTests(FixtureCase):
             "windowed",
             "#!/usr/bin/env pythonw\nimport os  # noqa: F401\nVALUE = 1\n",
         )
-        self.add_rule("configure", "windowed")
         self.assert_not_scanned("configure", "windowed")
 
     def test_an_unreadable_selected_program_is_an_error_naming_it(self) -> None:
@@ -760,7 +691,6 @@ class VerificationTests(FixtureCase):
             "pkg/unreadable.py",
             "#!/usr/bin/env python3.12\nVALUE = 1  # noqa: E501\n",
         )
-        self.add_rule()
         read_text = Path.read_text
 
         def deny_program_read(path: Path, *args: str | None, **kwargs: str | None) -> str:
@@ -781,7 +711,6 @@ class VerificationTests(FixtureCase):
         target.write_text("#!/usr/bin/env python3\nVALUE = 1\n", encoding="utf-8")
         program = self.repo / "program"
         program.symlink_to(target)
-        self.add_rule("program")
 
         def deny_program_shebang(path: Path) -> str:
             if path == program:
@@ -789,11 +718,15 @@ class VerificationTests(FixtureCase):
             return _shebang_line(path)
 
         with mock.patch("quality_gate.files._shebang_line", side_effect=deny_program_shebang):
-            result, _document, check = self.run_verification()
+            result, document, _check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("cannot read shebang of program", _field(check["reason"], str))
-        self.assertIn("cannot read shebang of program", result.stderr)
+        inventory = self.check_by_id(document, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertIn(
+            "inventory: inventory/unreadable-file: program: cannot read shebang: "
+            "fixture denied the shebang read",
+            result.stderr,
+        )
 
 
 
@@ -960,29 +893,11 @@ class VerificationTests(FixtureCase):
         text = """\
 schema = 2
 
-
-
-[classes.python]
-code = true
-description = "Python source"
-
-[classes.config]
-code = false
-description = "Configuration"
-
-[classes.doc]
-code = false
-description = "Documentation"
-
 [checks.verification]
 adapter = "verification"
 
-[[rule]]
-pattern = "pkg/*.py"
-class = "python"
-reason = "source"
 """
-        self.write_config(text + "\n".join(PYTHON_COMMON_RULE_LINES))
+        self.write_config(text)
         result, _document, check = self.run_verification()
         self.assertEqual(check["outcome"], "unsupported")
         self.assertIn("no test adapter check to measure", _field(check["reason"], str))

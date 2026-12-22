@@ -9,9 +9,7 @@ __all__ = ()
 CHECK = "speculative_generality"
 
 
-CONFIG = BASE_CONFIG.replace(
-    'pattern = "*.py"', 'pattern = "[as]*"',
-) + f"""
+CONFIG = BASE_CONFIG + f"""
 [checks.{CHECK}]
 adapter = "{CHECK}"
 """

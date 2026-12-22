@@ -50,18 +50,4 @@ def create_pytest_venv(destination: Path) -> Path:
 
 def pytest_config(*, run: str) -> str:
     """Build a minimal quality-gate.toml configured for a pytest suite."""
-    base = tests_config(run=run, tests_pattern=r"(\d+) passed")
-    extra = "\n".join(
-        [
-            "",
-            "[classes.python]",
-            "code = true",
-            'description = "Python source"',
-            "",
-            "[[rule]]",
-            'pattern = "a.py"',
-            'class = "python"',
-            'reason = "fixture source"',
-        ]
-    )
-    return base + extra + "\n"
+    return tests_config(run=run, tests_pattern=r"(\d+) passed")

@@ -227,7 +227,7 @@ class ElispTests(FixtureCase):
         check = policy_config.checks["legacy-tests"]
         files = ["src/core.el"]
         context = AdapterContext(
-            self.repo, policy_config, check, files, {files[0]: "module"}, "fixture", {}, self.base,
+            self.repo, policy_config, check, files, {files[0]: "lisp"}, "fixture", {}, self.base,
             language_drivers=adapters.language_drivers(), inventory_files=files,
         )
         name = "missing-ert-case"
@@ -711,7 +711,7 @@ requires = "legacy-tests"
         text += """
 [checks.lint]
 adapter = "lint"
-classes = ["module"]
+classes = ["lisp"]
 """
         self.write_config(text)
         return wrapper, log
@@ -998,13 +998,15 @@ classes = ["module"]
             self.assertEqual(status.read_text(encoding="utf-8").split()[2], "Z")
 
     def test_instrumented_suite_is_configuration_error(self) -> None:
+        suite, alias = self.repo / "tests/suite.el", self.repo / "src/alias.el"
         for hard_link in (False, True):
             with self.subTest(hard_link=hard_link):
-                self.write_config(config(instrument_suite=not hard_link))
                 if hard_link:
-                    suite = self.repo / "tests/suite.el"
+                    alias.unlink()
                     suite.unlink()
                     os.link(self.repo / "src/core.el", suite)
+                else:
+                    alias.symlink_to("../tests/suite.el")
                 result, document = self.run_json()
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(document["decision"], "error")
@@ -1013,9 +1015,6 @@ classes = ["module"]
 
     def test_empty_class_still_runs_the_suite(self) -> None:
         (self.repo / "src/core.el").unlink()
-        text = config().replace('[[rule]]\npattern = "src/*.el"\nclass = "module"\n'
-                                'reason = "measured modules"\n', "")
-        self.write_config(text)
         self.add_file("tests/suite.el", "(require 'ert)\n(ert-deftest only () (should t))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
@@ -1031,14 +1030,12 @@ classes = ["module"]
         self.assertEqual(report_rows(check, "definitions"), [])
 
     def test_load_path_and_load_file_context(self) -> None:
-        self.add_file("lib/dependency.el", "(defun dependency-function () t)\n(provide 'dependency)\n")
+        self.add_file("tests/lib/dependency.el", "(defun dependency-function () t)\n(provide 'dependency)\n")
         self.add_file("src/core.el", '(require \'dependency)\n'
                       '(unless (equal (file-name-nondirectory load-file-name) "core.el") '
                       '(error "bad load context"))\n' + MODULE)
-        rules = '[[rule]]\npattern = "lib/*.el"\nclass = "suite"\nreason = "dependency"\n'
-        self.write_config(config(extra_rules=rules))
         self.assert_outcome("fail", "src/core.el", "dependency")
-        self.write_config(config('load_path = ["lib"]', extra_rules=rules))
+        self.write_config(config('load_path = ["tests/lib"]'))
         _result, check = self.assert_outcome("pass")
         self.assertNotIn(
             "dependency-function", [item["symbol"] for item in report_rows(check, "definitions")]
@@ -1047,26 +1044,25 @@ classes = ["module"]
     def test_load_path_order_and_quoted_file_names(self) -> None:
         (self.repo / "src/core.el").unlink()
         self.add_file('src/module "one".el', "(require 'choice)\n(defun chosen () (choice))\n")
-        self.add_file("lib first/choice.el", "(defun choice () 'first)\n(provide 'choice)\n")
-        self.add_file("lib second/choice.el", "(defun choice () 'second)\n(provide 'choice)\n")
+        self.add_file("tests/lib first/choice.el", "(defun choice () 'first)\n(provide 'choice)\n")
+        self.add_file("tests/lib second/choice.el", "(defun choice () 'second)\n(provide 'choice)\n")
         self.add_file('tests/suite "one".el', "(require 'ert)\n"
                       "(ert-deftest choice-test () (should (eq (chosen) 'first)))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        rules = '[[rule]]\npattern = "lib*/*.el"\nclass = "suite"\nreason = "libraries"\n'
-        text = config('load_path = ["lib first", "lib second"]', extra_rules=rules)
+        text = config('load_path = ["tests/lib first", "tests/lib second"]')
         text = text.replace('suite = "tests/suite.el"', 'suite = ' + json.dumps('tests/suite "one".el'))
         self.write_config(text)
         _result, check = self.assert_outcome("pass")
         self.assertEqual(report_rows(check, "definitions")[0]["file"], 'src/module "one".el')
 
     def verify_ert(self, *, suite: str = "tests/suite.el", test: bool = True) -> _ErtRun:
-        text = config(test=test).replace(
+        text = config().replace(
             'suite = "tests/suite.el"', f'suite = "{suite}"',
         )
         if not test:
             text = text.replace(
                 '[checks.legacy-tests]\nadapter = "tests"\n',
-                '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["module"]\n',
+                '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["lisp-test"]\n',
                 1,
             )
         text += ('\n[checks.verification]\nadapter = "verification"\n'
@@ -1077,15 +1073,22 @@ classes = ["module"]
 
     def verify_unrun(self, *names: str, test: bool = True) -> _ErtRun:
         """Verify a runner that loads only the suite, with one ERT file per name beside it."""
+        directory = "tests" if test else "src"
+        if not test:
+            (self.repo / "tests/suite.el").unlink()
+            self.add_file(
+                "src/suite.el", "(require 'ert)\n(ert-deftest only () (should t))\n"
+                "(ert-run-tests-batch-and-exit t)\n",
+            )
         self.add_file(
-            "tests/runner.el",
+            f"{directory}/runner.el",
             '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
         )
         for name in names:
             self.add_file(
-                f"tests/{name}.el", f"(require 'ert)\n(ert-deftest {name} () (should t))\n",
+                f"{directory}/{name}.el", f"(require 'ert)\n(ert-deftest {name} () (should t))\n",
             )
-        return self.verify_ert(suite="tests/runner.el", test=test)
+        return self.verify_ert(suite=f"{directory}/runner.el", test=test)
 
     def test_verification_consumes_ert_counts_and_test_files(self) -> None:
         result, check = self.verify_ert()

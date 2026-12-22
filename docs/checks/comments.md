@@ -9,8 +9,8 @@ Each finding carries its catalog rule id in the `rule` field.
 Use the `comments` check to reject comments in every selected file. It judges every kind, so it
 selects every inventoried file its language drivers read, narrowed only by an optional `classes`
 key. Inventory records the language once for the comments, module graph,
-and clone adapters. A configured shebang match for a recognized interpreter
-takes precedence over the suffix. The shell family includes `sh`, `bash`,
+and clone adapters. A recognized shebang takes precedence over the suffix.
+The shell family includes `sh`, `bash`,
 `rbash`, `dash`, `ksh`, `mksh`, and `posh`, and the shell suffixes are
 `.sh` and `.bash`. Python's tokenizer reads Python files, and batch Emacs
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
@@ -21,8 +21,7 @@ In Makefiles the reader counts Make comments outside recipes and shell comments
 in recipes. In TOML it counts hashes outside
 basic, literal, and multiline strings. In YAML it counts full-line and trailing
 comments and treats hashes in quoted scalars, block scalars, and unbroken plain
-scalars such as URL fragments as content. The gate's own workflow is selected
-through its `build` class.
+scalars such as URL fragments as content. The gate's own workflow is its convention `ci` class.
 Parser errors, timeouts, and missing drivers produce an `error` outcome and
 name the file.
 

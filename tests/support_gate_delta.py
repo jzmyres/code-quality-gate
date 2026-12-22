@@ -23,7 +23,7 @@ __all__ = ()
 
 
 def shard_command(gate: Path) -> str:
-    return json.dumps(["{python}", str(gate / "quality_gate" / "test_shards.py"), "-s", "tests"])
+    return json.dumps(["{python}", str(gate / "quality_gate" / "suite_shards.py"), "-s", "tests"])
 
 
 SHARD_COMMAND = shard_command(GATE)
@@ -31,44 +31,6 @@ SHARD_COMMAND = shard_command(GATE)
 CONFIG = r"""
 schema = 2
 
-
-[classes.source]
-code = true
-description = "Sources"
-
-[classes.test]
-code = true
-test = true
-description = "Test sources"
-
-[classes.data]
-code = false
-description = "Data and configuration"
-
-[[rule]]
-pattern = "pkg/*"
-class = "source"
-reason = "Source modules"
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "Tests"
-
-[[rule]]
-pattern = "*.toml"
-class = "data"
-reason = "Configuration"
-
-[[rule]]
-pattern = "README.md"
-class = "data"
-reason = "Fixture data"
-
-[[rule]]
-pattern = ".gitignore"
-class = "data"
-reason = "Ignore rules"
 
 [checks.lint]
 adapter = "command"
@@ -106,14 +68,14 @@ crap_check = "crap"
 GRAPH_CHECKS = """
 [checks.graph]
 adapter = "module_graph"
-classes = ["source"]
+classes = ["python"]
 
 """
 
 SUITE_GRAPH = """
 [checks.graph]
 adapter = "module_graph"
-classes = ["source", "test"]
+classes = ["python", "python-test"]
 """
 
 
@@ -159,7 +121,6 @@ EXPECTED_CASES = {
     "tool-change",
     "gate-change",
     "newly-resolved-import",
-    "deletion-of-a-rules-last-match",
     "dependency-sensitive-lint",
 }
 
@@ -449,10 +410,7 @@ class GateDeltaFixture:
         shutil.copy2(TOOLS_LOCK, gate / "tools.lock.toml")
         shutil.copy2(GATE / "quality_gate" / "source_chars.py", gate / "quality_gate" / "source_chars.py")
         self.test.gate = gate
-        self.test.write_config(
-            policy + '\n[classes.gate]\ncode = true\ndescription = "Gate checkout"\n'
-            + '\n[[rule]]\npattern = "gate/quality_gate/*"\nclass = "gate"\nreason = "Gate checkout"\n',
-        )
+        self.test.write_config(policy)
         self.accept_base()
         change()
 
@@ -554,15 +512,6 @@ class GateDeltaFixture:
             original,
             'return _rejected_findings(relative, text.replace("value", "\\x1balue"), _REJECTED)',
         ), encoding="utf-8")
-
-    def seed_deletion_of_a_rules_last_match(self) -> Callable[..., _CheckRun]:
-        self.test.write_config(
-            CONFIG + '\n[[rule]]\npattern = "last.txt"\nclass = "data"\nreason = "fixture"\n',
-        )
-        self.test.add_file("last.txt", "last match\n")
-        self.accept_base()
-        (self.test.repo / "last.txt").unlink()
-        return self.run_gate
 
     def seed_dependency_sensitive_lint(self) -> Callable[..., _CheckRun]:
         from support_lint import CLEAN_MODULE, config

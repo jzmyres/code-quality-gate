@@ -165,7 +165,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.delta.source_policy()
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
             '[checks.chars]\nadapter = "source_chars"',
-            '[checks.chars]\nadapter = "source_chars"\nclasses = ["source"]', 1,
+            '[checks.chars]\nadapter = "source_chars"\nclasses = ["python"]', 1,
         ))
         self.delta.process_runner = True
         before = self.delta.verify_base()
@@ -176,13 +176,6 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         findings = self.check_by_id(targeted[1], "chars")["findings"]
         self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
         self.delta.compare_rejected_candidate("gate-change", targeted)
-
-    def test_owner_case_deletion_of_a_rules_last_match(self) -> None:
-        self.delta.seed_deletion_of_a_rules_last_match()
-        report = self.delta.compare_rejected_candidate("deletion-of-a-rules-last-match")
-        inventory = self.check_by_id(report, "inventory")
-        self.assertIn("last.txt", report_text(inventory, "reason"))
-        self.assertIn("matches no file", report_text(inventory, "reason"))
 
     def test_owner_case_dependency_sensitive_lint(self) -> None:
         self.delta.seed_dependency_sensitive_lint()
@@ -380,10 +373,8 @@ reasons.commits = "include the commits in the fixture history"
         self.assertIsNone(document["resolved_base"])
 
     def test_empty_targeted_diff_reports_zero_file_command_as_not_applicable(self) -> None:
-        lint = '[checks.lint]\nadapter = "command"\nclasses = ["unused"]'
-        policy = CONFIG.replace('[checks.lint]\nadapter = "command"', lint, 1) + (
-            '\n[classes.unused]\ncode = true\ndescription = "Unused fixture class"\n'
-        )
+        lint = '[checks.lint]\nadapter = "command"\nclasses = ["lisp"]'
+        policy = CONFIG.replace('[checks.lint]\nadapter = "command"', lint, 1)
         self.write_config(policy)
         self.commit_all()
         result, document = self.delta.run_gate("--base", "HEAD")
@@ -412,7 +403,7 @@ reasons.commits = "include the commits in the fixture history"
         adapters = {"comments": "comments", "env_surface": "env_surface", "variants": "variant_dispatch"}
         blocks = [
             f'\n[checks.{name}]\nadapter = "{adapters[name]}"\n'
-            'classes = ["source"]\n'
+            'classes = ["python"]\n'
             for name in checks_to_add
         ]
         self.write_config(CONFIG + "".join(blocks))

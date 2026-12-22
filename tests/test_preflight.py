@@ -40,15 +40,6 @@ run = ["python3", "-c", "print('Ran 2 tests in 1s')"]
 tests_pattern = '^Ran (\d+) tests? in'
 """
 SHELL_CRAP = """
-[classes.shell]
-code = true
-description = "Shell scripts the suite starts"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell scripts"
-
 [checks.shell-crap]
 adapter = "crap"
 requires = "tests"
@@ -217,9 +208,8 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
         self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
 
     def test_preflight_rejects_a_crap_check_that_selects_no_file_of_the_repository(self) -> None:
-        crap = CRAP.replace('requires = "tests"', 'requires = "tests"\nclasses = ["void"]')
-        void = '\n[classes.void]\ncode = true\ndescription = "Holds no file"\n'
-        self.delta.seed_suite_selection(suite_policy() + void + crap)
+        crap = CRAP.replace('requires = "tests"', 'requires = "tests"\nclasses = ["bash"]')
+        self.delta.seed_suite_selection(suite_policy() + crap)
         self.add_file("pkg/c.py", "value = 3\nother = 4\n")
         result, document = self._preflight()
         self.assertEqual(self._outcomes(document, "crap"), {"crap": "fail"}, output(result))
@@ -265,7 +255,7 @@ reasons.max_test_cost_medians = "allow the selected suite"
 
     def _seed_shell_launch(self) -> None:
         policy = (suite_policy() + SHELL_CRAP).replace(
-            'classes = ["source", "test"]', 'classes = ["source", "test", "shell"]',
+            'classes = ["python", "python-test"]', 'classes = ["python", "python-test", "bash", "bash-test"]',
         )
         self.add_file("run.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
         self.add_file("tests/other.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
@@ -388,20 +378,10 @@ reasons.max_test_cost_medians = "allow the selected suite"
 class FileLocalWideningTests(support_gate_delta.GateDeltaCase):
     def test_file_local_check_widens_for_shared_inputs(self) -> None:
         content = {
-            "quality-gate.toml": CONFIG + '''
-[[rule]]
-pattern = "gate/quality_gate/*.py"
-class = "source"
-reason = "Gate source"
-
-[[rule]]
-pattern = "gate/notes.txt"
-class = "data"
-reason = "Gate notes"
-''',
+            "quality-gate.toml": CONFIG,
             "gate/tools.lock.toml": "schema = 1\n",
             "gate/quality_gate/source_chars.py": "value = 1\n",
-            "gate/notes.txt": "notes\n",
+            "gate/notes.md": "notes\n",
         }
         for path, source in content.items():
             self.add_file(path, source)
@@ -448,18 +428,10 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
         policy = suite_policy(run=UNITTEST_COMMAND).replace(
-            '[checks.tests]\nadapter = "tests"', '[checks.tests]\nadapter = "tests"\nclasses = ["test"]', 1,
+            '[checks.tests]\nadapter = "tests"',
+            '[checks.tests]\nadapter = "tests"\nclasses = ["python-test"]',
+            1,
         )
-        policy += '''
-[classes.shell]
-code = true
-description = "Shell sources judged by the suite"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell sources"
-'''
         self.delta.seed_suite_selection(policy.replace('"*.py"', '"*.py", "*.sh"', 1))
         self.delta.write_case("from pkg import c", "self.assertEqual(c.value, -1)")
         self.add_file("source.sh", "#!/bin/bash\ntrue\n")
@@ -584,7 +556,7 @@ reason = "Shell sources"
             (self.repo / relative).unlink()
         policy = elisp_config().replace(
             "[checks.legacy-tests]",
-            '[checks.graph]\nadapter = "module_graph"\nclasses = ["module", "suite"]\n\n'
+            '[checks.graph]\nadapter = "module_graph"\nclasses = ["lisp", "lisp-test"]\n\n'
             "[checks.legacy-tests]",
             1,
         )

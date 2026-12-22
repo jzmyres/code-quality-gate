@@ -301,7 +301,7 @@ class SurveyTests(FixtureCase):
         snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
         inventory = {row["path"]: row for row in report_rows(snapshot, "inventory")}
         self.assertEqual(inventory["odd[dir]/module.PY"]["class"], "python")
-        self.assertEqual(inventory["extra.rs"]["class"], "other")
+        self.assertEqual(inventory["extra.rs"]["class"], "rust")
         self.assertEqual(inventory["quality-gate.toml"]["kind"], "unmeasured")
         self.assertNotIn("untracked.py", inventory)
         self.assertEqual(self.git("status", "--porcelain").stdout, "?? survey.json\n?? untracked.py\n")
@@ -330,14 +330,15 @@ class SurveyTests(FixtureCase):
     def test_derived_policy_assigns_each_source_to_its_language_and_module(self) -> None:
         """Select the graph check by language and leave module ownership to the map."""
 
-        suffixes = survey._source_suffixes()
-        self.assertEqual(suffixes[".py"], "python")
-        self.assertEqual(suffixes[".sh"], "bash")
-        self.assertNotIn(".rs", suffixes)
-        code = {"a/one.py": suffixes[".py"], "script.sh": suffixes[".sh"]}
-        config = survey._survey_policy(self.repo, {**code, "README.md": "other"}, code)
-        self.assertEqual(files.selection_classes(config, config.checks["module-graph"]), ["bash", "python"])
-        self.assertNotIn("checks", config.classes["other"].__dataclass_fields__)
+        classified = {
+            "a/one.py": "python", "script.sh": "bash", "README.md": "doc", "extra.rs": "rust",
+        }
+        config = survey._survey_policy(self.repo, classified)
+        self.assertEqual(
+            files.selection_classes(config.checks["module-graph"], classified),
+            ["bash", "bash-test", "lisp", "lisp-test", "python", "python-test"],
+        )
+        self.assertNotIn("classes", vars(config))
         self.assertNotIn("module_contracts", vars(config))
 
     def test_public_definition_names_use_the_map_source(self) -> None:

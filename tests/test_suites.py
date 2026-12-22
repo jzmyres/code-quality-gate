@@ -45,12 +45,11 @@ class Sample(unittest.TestCase):
         """Reject an absent, ambiguous or unsupported runner table."""
 
         header, runner = tests_config().split("\n[checks.tests.python]\n", 1)
-        runner, rules = runner.split("\n[[rule]]", 1)
         python = "[checks.tests.python]\n" + runner
         lisp = '[checks.tests.lisp]\nsuite = "tests/suite.el"\n'
         for tables in ("", python + lisp, "[checks.tests.bash]\n"):
             with self.subTest(tables=tables):
-                self.write_config(f"{header}\n{tables}\n[[rule]]{rules}")
+                self.write_config(f"{header}\n{tables}")
                 with self.assertRaisesRegex(
                     policy.ConfigError,
                     r"checks\.tests: expected exactly one suite runner table \(lisp, python\)",
@@ -61,11 +60,10 @@ class Sample(unittest.TestCase):
         """Report an unknown check-level scalar before choosing the runner table."""
         config = tests_config()
         heading = "[checks.tests.python]\n"
-        header, runner = config.split(heading, 1)
-        _, rules = runner.split("\n[[rule]]", 1)
+        header, _ = config.split(heading, 1)
         for key, invalid in (
             ("thresold", config.replace(heading, f"thresold = 7\n{heading}")),
-            ("python", f'{header}python = "unittest"\n\n[[rule]]{rules}'),
+            ("python", f'{header}python = "unittest"\n'),
         ):
             with self.subTest(key=key):
                 self.write_config(invalid)

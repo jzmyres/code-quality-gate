@@ -43,6 +43,7 @@ from .adapters import (
     measure_history,
 )
 from .files import (
+    CLASSES,
     CheckScope,
     DiffBaseOverride,
     GitInspectionError,
@@ -53,7 +54,6 @@ from .files import (
     SourceLanguage,
     Violation,
     selection_classes,
-    source_languages,
 )
 from .gate_result import (
     CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload, ResultField, tail_diagnostics,
@@ -97,7 +97,7 @@ _PREFLIGHT: Final = "preflight"
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
     Builtin.INVENTORY: (
         *CatalogRule.catalog((), *Inventory.RULES),
-        *CatalogRule.catalog((), *Inventory.ALLOWANCE_KINDS, kind=CatalogRule.ALLOWANCE),
+        *CatalogRule.catalog((), Inventory.UNKNOWN_CHECK, kind=CatalogRule.ALLOWANCE),
     ),
     Builtin.HYGIENE: CatalogRule.catalog((), *Inventory.HYGIENE_RULES),
     "profile": CatalogRule.catalog((), "ruff-floor", "names-floor", kind=CatalogRule.REFUSAL),
@@ -306,12 +306,6 @@ class _GraphReach:
         graph = self.completed[self.check_id].graph
         assert graph is not None
         return frozenset(DependencyGraph(graph.edges).reachable(changed, Direction.REVERSE))
-
-
-@dataclass(frozen=True, kw_only=True)
-class _InventoryCodes:
-    classes: dict[str, str]
-    inventory_code: int
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -537,21 +531,6 @@ def _run_selected_check(
         ),
         destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
     )
-
-
-def _policy_graph_cache(root: Path, *, inventory: _InventoryCodes) -> GraphCache:
-    cache = GraphCache()
-    if inventory.inventory_code != 0:
-        return cache
-    classes = inventory.classes
-    if not isinstance(classes, InventoryClasses):
-        return cache
-    for path in sorted(classes.deferred_links):
-        try:
-            source_languages(root, [path], classes)
-        except GateError as error:
-            cache.classification_errors[path] = error
-    return cache
 
 
 _Unit = tuple[CheckDef, ...]
@@ -947,14 +926,10 @@ def _prepare_dispatch(
     selection: _PolicySelection,
     results: list[CheckResult],
 ) -> _ConfiguredDispatch:
-    graph_cache = _policy_graph_cache(
-        workspace.root,
-        inventory=_InventoryCodes(classes=workspace.classes, inventory_code=workspace.inventory_code),
-    )
     return _ConfiguredDispatch(
         directory, workspace,
         _DispatchDependencies(
-            diff=_pinned_diff_base(workspace.root, selection), graph_cache=graph_cache,
+            diff=_pinned_diff_base(workspace.root, selection), graph_cache=GraphCache(),
             changed_only=selection.changed_only or _NO_NARROWING,
         ),
         {result.id: result for result in results if result.id == Builtin.INVENTORY},
@@ -1043,7 +1018,7 @@ def _class_checks(config: Config, name: str) -> list[str]:
     """List the checks whose adapters judge files of one inventory class."""
     return [
         check.id for check in config.checks.values()
-        if name in selection_classes(config, check)
+        if name in selection_classes(check, {name: name})
     ]
 
 
@@ -1053,14 +1028,18 @@ def _result_document(
     *,
     evidence: _ResultEvidence,
     selection: _FinalizeSelection,
+    inventoried: Iterable[str],
 ) -> gate_result.RunDocument:
     document = gate_result.run_document(root, config.policy_sha256)
     document.update(gate_result.RunDocument(
         decision=evidence.decision,
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
         classes={
-            name: {"code": item.code, "checks": _class_checks(config, name), "description": item.description}
-            for name, item in config.classes.items()
+            name: {
+                "code": CLASSES[name].code, "checks": _class_checks(config, name),
+                "description": CLASSES[name].description,
+            }
+            for name in sorted(set(inventoried))
         },
         checks=[result.to_json() for result in evidence.results],
         ledger=list(chain.from_iterable(result.ledger for result in evidence.results)),
@@ -1119,7 +1098,7 @@ def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str],
     for message in messages:
         print(message, file=sys.stderr)
     if not messages:
-        print(f"inventory: {len(files)} files match {len(config.rules)} rules")
+        print(f"inventory: {len(files)} files classified")
     result = _builtin_result(
         Builtin.INVENTORY, messages=messages,
         completion=_BuiltinCompletion(
@@ -1416,7 +1395,7 @@ def _check_command(
     *,
     selection: _FinalizeSelection,
     progress: CheckProgress,
-) -> None:
+) -> dict[str, str]:
     selected = list(config.checks) if selection.selected is None else selection.selected
     progress.plan([Builtin.INVENTORY, Builtin.HYGIENE, *selected])
     files, classes, code = _run_builtins(root, config, results, progress)
@@ -1432,6 +1411,7 @@ def _check_command(
         results=results,
         progress=progress,
     )
+    return classes
 
 
 def _unsatisfied(result: CheckResult | None) -> bool:
@@ -1543,7 +1523,7 @@ def _run_check_engine(
             selected=selected, scope=scope,
             preflight=preflight, changed_only=changed_only,
         )
-        _check_command(root, config, results, selection=finalize_selection, progress=progress)
+        classes = _check_command(root, config, results, selection=finalize_selection, progress=progress)
         causes = _check_causes(config, results)
         for result in results:
             result.caused_by = causes[result.id]
@@ -1557,6 +1537,7 @@ def _run_check_engine(
             config,
             evidence=_ResultEvidence(decision=decision, results=results),
             selection=finalize_selection,
+            inventoried=classes.values(),
         )
         if configuration_error is not None:
             document["error"] = configuration_error

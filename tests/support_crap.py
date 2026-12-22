@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from support import PYTHON_COMMON_RULE_LINES, tests_config_lines
+from support import tests_config_lines
 
 if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterDescriptor
@@ -44,16 +44,6 @@ def crap_config(
             "",
             "[checks.crap.python]",
             "",
-            "[[rule]]",
-            'pattern = "tests/*.py"',
-            'class = "test"',
-            'reason = "tests"',
-            "",
-            "[[rule]]",
-            'pattern = "pkg/*.py"',
-            'class = "python"',
-            'reason = "source"',
         ]
     )
-    lines.extend(PYTHON_COMMON_RULE_LINES)
-    return "\n".join(lines)
+    return "\n".join(lines) + "\n"

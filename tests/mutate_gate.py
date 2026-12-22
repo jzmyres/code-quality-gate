@@ -150,7 +150,7 @@ DECISIONS = (
     ),
     Decision(
         "no_executed_tests",
-        "quality_gate/test_results.py",
+        "quality_gate/suite_results.py",
         "_zero_tests_reason",
         "comparison",
         "counts.executed == 0",
@@ -166,7 +166,7 @@ DECISIONS = (
     ),
     Decision(
         "tests_temporary_paths",
-        "quality_gate/test_results.py",
+        "quality_gate/suite_results.py",
         "read_cleanup_errors",
         "negate",
         "len(paths) > 0",
@@ -1039,8 +1039,8 @@ def _run_native_mutations(root: Path) -> bool:
     config = replace(config, checks={**config.checks, hook_tests.id: hook_tests})
     results = []
     with tempfile.TemporaryDirectory(prefix="qg-native-mutation-") as directory:
-        for source_class, suite in (("elisp", "elisp-tests"), ("hooks", hook_tests.id)):
-            check_id = f"{source_class}-mutation"
+        for name, source_class, suite in (("elisp", "lisp", "elisp-tests"), ("hooks", "bash", hook_tests.id)):
+            check_id = f"{name}-mutation"
             parsed = native.parse(
                 {"base": "HEAD", "requires": suite, "function_mutants": 3},
                 root, config.path, f"checks.{check_id}",

@@ -75,8 +75,6 @@ class ProgramFileTests(FixtureCase):
     def test_a_makefile_launches_what_its_commands_name_and_not_what_its_comments_name(self) -> None:
         self.default_tool_env()
         self.add_script()
-        self.write_config(_API_CONFIG + '[[rule]]\npattern = "Makefile"\nclass = "config"\n'
-                          'reason = "Fixture make commands"\n')
         self.add_file("Makefile", "# replaces orphan.py\nrun:\n\tpython3 script.py # not orphan.py\n")
         self.assertEqual(self.findings(), {
             ("orphan.py", "dead", "unused-public"),
@@ -175,14 +173,6 @@ class ProgramFileTests(FixtureCase):
     def add_shell(self, content: str) -> None:
         self.write_config(_API_CONFIG + '''classes = ["python"]
 
-[classes.shell]
-code = true
-description = "Shell fixture"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell fixture"
 ''')
         self.add_file("start.sh", content)
 
@@ -227,15 +217,6 @@ reason = "Shell fixture"
         self.add_file("script.el", '(defun script-entry ()\n  "Run the documented entry."\n  1)\n')
         self.add_file("orphan.el", '(defun orphan-entry ()\n  "Unused fixture helper."\n  1)\n')
         self.write_config(_API_CONFIG + '''
-[classes.native]
-code = true
-description = "Lisp fixture"
-
-[[rule]]
-pattern = "*.el"
-class = "native"
-reason = "Lisp fixture"
-
 [checks.lisp-suite]
 adapter = "tests"
 [checks.lisp-suite.lisp]

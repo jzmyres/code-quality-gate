@@ -22,7 +22,7 @@ from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
 from quality_gate.policy import ConfigDocument
-from quality_gate.test_results import reported_test_rows
+from quality_gate.suite_results import reported_test_rows
 
 __all__ = ()
 
@@ -169,7 +169,7 @@ class PytestRealTests(FixtureCase):
             config=config,
             check=config.checks["tests"],
             files=files,
-            classes=dict.fromkeys(files, "test"),
+            classes=dict.fromkeys(files, "python-test"),
             prefix=f"check: tests ({label})",
             prior={},
             evidence_dir=evidence_dir,
@@ -224,7 +224,7 @@ class PytestRealTests(FixtureCase):
 
     def test_selection_without_tests_passes_on_every_runner(self) -> None:
         """Pass and say so, without the zero-tests line, when the selected files define no test."""
-        shards = Path(python_tests.__file__).with_name("test_shards.py")
+        shards = Path(python_tests.__file__).with_name("suite_shards.py")
         self.add_file("tests/helper.py", "value = 1\n")
         self.add_file(
             "tests/test_other.py", "def test_other() -> None:\n    raise AssertionError('must not run')\n",
@@ -280,8 +280,8 @@ class PytestRealTests(FixtureCase):
             ("doctest", '["{python}", "-m", "doctest", "a.py"]',
              "the suite command '{python} -m doctest a.py' (doctest) cannot select files"),
             ("opaque", '["{python}", "run_suite.py"]', "the suite command cannot select files: "),
-            ("sharder", '["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
-             "'{python} quality_gate/test_shards.py -s tests' (shards) cannot select files"),
+            ("sharder", '["{python}", "quality_gate/suite_shards.py", "-s", "tests"]',
+             "'{python} quality_gate/suite_shards.py -s tests' (shards) cannot select files"),
         ):
             with self.subTest(runner=label):
                 self.write_config(pytest_config(run=run))
@@ -459,23 +459,12 @@ class PytestRealTests(FixtureCase):
         policy = tests_config(
             run='["{python}", "-m", "pytest", "-n", "1", "-q", "tests"]',
             tests_pattern=r"(\d+) passed",
-        ).replace(
-            'pattern = "tests/*.py"', 'pattern = "*.sh"',
         ) + '''
-[classes.suite]
-code = true
-test = true
-description = "Suite implementation"
-
 [checks.smoke]
 adapter = "command"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
-[[rule]]
-pattern = "tests/*.py"
-class = "suite"
-reason = "Suite implementation"
 '''
         self.write_config(policy)
         self.use_tool_cache(self.base / "empty-tools")

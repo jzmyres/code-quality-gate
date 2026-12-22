@@ -34,24 +34,6 @@ run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 """, "")
 _SOURCE_CONFIG = _UNCHECKED_CONFIG + SECRETS_CHECK + """
-[classes.lisp]
-code = true
-description = "Emacs Lisp source"
-
-[classes.shell]
-code = true
-description = "Shell source"
-
-[[rule]]
-pattern = "*.el"
-class = "lisp"
-reason = "Emacs Lisp source"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell source"
-
 [api_shape]
 error_root = "app.GateError"
 
@@ -245,55 +227,11 @@ _LISP = """(defun wrong-prefix ()
 (defun tool-internal-step () nil)
 (defcustom tool-mode 1 "" :type 'integer)
 """
-_SUITE_RULES = """
-[classes.test]
-code = true
-test = true
-description = "Python tests"
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "tests"
-"""
-_SUITE_CONFIG = _UNCHECKED_CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1) + _SUITE_RULES
-_INVENTORY_CONFIG = BASE_CONFIG.replace(
-    "[classes.python]", 'module_dirs = ["src", "missing"]\n\n[classes.python]', 1,
-) + """
-[[rule]]
-pattern = ""
-class = "doc"
-reason = ""
-
-[[rule]]
-pattern = "*.sh"
-class = "unknown"
-reason = "a class nobody declares"
-
-[[rule]]
-pattern = "README.*"
-class = "doc"
-reason = "a second rule for the readme"
-
-[[rule]]
-pattern = "tool"
-class = "doc"
-reason = "code in a class that holds none"
-
-[[rule]]
-pattern = "pipe"
-class = "doc"
-reason = "not a regular file"
-
-[[rule]]
-pattern = "locked"
-class = "doc"
-reason = "a file nobody can read"
-"""
-_GRAPH_CONFIG = _SUITE_CONFIG + """
+_INVENTORY_CONFIG = 'module_dirs = ["src", "missing"]\n' + BASE_CONFIG
+_GRAPH_CONFIG = _UNCHECKED_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "test"]
+classes = ["python", "python-test"]
 programs = ["library/cli.py"]
 """
 _GRAPH_FILES = {
@@ -312,7 +250,7 @@ _GRAPH_FILES = {
     "tests/test_one.py": "import tests.test_two\n\n\ndef test_one():\n    pass\n",
     "tests/test_two.py": "def test_two():\n    pass\n",
 }
-_SUITE_CHECKS = _SUITE_CONFIG + TEST_CHECK.replace(
+_SUITE_CHECKS = _UNCHECKED_CONFIG + TEST_CHECK.replace(
     "[checks.tests.python]\n", "[checks.tests.python]\nskipped_pattern = 'skipped=([0-9]+)'\n",
 ) + """
 [checks.crap]
@@ -341,7 +279,7 @@ adapter = "verification"
 
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "test"]
+classes = ["python", "python-test"]
 
 [checks.depth]
 adapter = "module_depth"
@@ -351,12 +289,11 @@ reasons.threshold = "make two used names over the bound"
 [checks.lint]
 adapter = "lint"
 """
-_REPLAY_CONFIG = _SUITE_CONFIG + TEST_CHECK.replace(
+_REPLAY_CONFIG = _UNCHECKED_CONFIG + TEST_CHECK.replace(
     '["{python}", "-m", "unittest", "discover", "-s", "tests"]', SHARD_COMMAND,
 ) + """
 [checks.fails-first]
 adapter = "fails_first"
-preserving_subjects = ["refactor ("]
 """
 _REPLAYED_TEST = PYTHON_TEST_HEADER + """
 import a
@@ -656,8 +593,11 @@ class RuleCatalogTests(FixtureCase):
         ran, not_run = set(rules.get("ran", ())), set(rules.get("not_run", ()))
         self.assertLessEqual({"mutation/SURVIVED", "mutation/NO-TEST", "mutation/OVER-BUDGET"}, not_run)
         self.assertLessEqual({"lint/shellcheck", "lint/byte-compile", "lint/checkdoc"}, not_run)
-        self.assertLessEqual({"lint/ruff", "inventory/unused-rule", "hygiene/oversized-file"}, ran)
+        self.assertLessEqual(
+            {"lint/ruff", "inventory/unused-module-directory", "hygiene/oversized-file"}, ran,
+        )
         self.assertEqual(
-            ran | not_run, {f"{adapter}/{rule.id}" for adapter, rules in CATALOG.items() for rule in rules},
+            ran | not_run,
+            {f"{adapter}/{rule.id}" for adapter, rules in CATALOG.items() for rule in rules},
         )
         self.assertFalse(ran & not_run)

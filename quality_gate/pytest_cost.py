@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
 from .coverage_tool import coverage_config_path
-from .test_shards import assertion_counter, cpu_time
+from .suite_shards import assertion_counter, cpu_time
 
 
 class _Item(Protocol):

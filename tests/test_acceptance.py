@@ -135,25 +135,6 @@ schema = 2
 banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
 
-[classes.support]
-code = false
-description = "Configuration and documentation"
-
-[[rule]]
-pattern = "*.toml"
-class = "support"
-reason = "configuration"
-
-[[rule]]
-pattern = "*.md"
-class = "support"
-reason = "documentation"
-
-[[rule]]
-pattern = ".gitignore"
-class = "support"
-reason = "ignore rules"
-
 """
 
 
@@ -162,15 +143,6 @@ def _patterns(language: str, files: dict[str, str]) -> dict[str, str]:
     suffix = SOURCES[language].suffix
     patterns = {language: f"src/*.{suffix}", f"{language}-test": f"tests/*.{suffix}"}
     return {name: pattern for name, pattern in patterns.items() if fnmatch.filter(files, pattern)}
-
-
-def _classes(patterns: dict[str, str]) -> str:
-    return "".join(
-        f'\n[classes.{name}]\ncode = true\ntest = {json.dumps(name.endswith("-test"))}\n'
-        f'description = "{name} files"\n'
-        f'\n[[rule]]\npattern = "{pattern}"\nclass = "{name}"\nreason = "{name} files"\n'
-        for name, pattern in patterns.items()
-    )
 
 
 def _suite_check(language: str) -> str:
@@ -211,7 +183,6 @@ def policy_for(files: dict[str, str], selected: tuple[str, ...], suites: tuple[s
     """Compose the standard profile's checks for the selected languages from the shipped registry."""
     return (
         "".join(SOURCES[name].policy for name in selected) + COMMON_POLICY
-        + "".join(_classes(_patterns(name, files)) for name in selected)
         + "".join(map(_suite_check, suites)) + "".join(_crap_check(name, suites) for name in selected)
         + "".join(
             _check(descriptor, selected, files) for descriptor in adapters.ADAPTERS.values()

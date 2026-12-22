@@ -8,18 +8,17 @@ Each finding carries its catalog rule id in the `rule` field.
 
     [checks.fails-first]
     adapter = "fails_first"
-    preserving_subjects = ["refactor ("]
 
 In `check --preflight`, fails-first consumes the suite run the preflight already selects and judges
 only the changed files and selected tests.
 
-The test classes are the classes with `test = true` in `[classes.NAME]`; the policy must
-declare at least one.
+The test classes are the convention table's test classes (see [inventory](inventory.md)); the
+policy does not declare them.
 
-The standard profile requires this check for Python and Emacs Lisp. List it
-in the relevant code classes and supply the judged base with `--diff-base REV`.
+The standard profile requires this check for Python and Emacs Lisp. Narrow it
+with `classes` to the relevant convention code classes, and supply the judged base with `--diff-base REV`.
 The check compares native IDs discovered by configured
-`python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
+`python -m unittest`, bundled `suite_shards.py`, pytest (module or executable),
 `python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and
 existing IDs whose assertions changed. Discovery compares Python `assert`,
 `self.assert*` and `pytest.raises`, and ERT `should`, `should-not` and
@@ -30,12 +29,11 @@ the same is reported as `setup changed` and excluded from replay. Aggregate
 shell summary counts are unmeasured. An unsupported Python test launcher
 leaves the check unmeasured and reports the command and supported launcher kinds.
 
-The optional `preserving_subjects` array lists Git commit-subject prefixes
-that declare a behaviour-preserving change. The preserving rule applies
-when every commit in the non-empty range `BASE..HEAD` starts with one of
-those prefixes and the candidate has no uncommitted changes. The strict rule
-applies to all other changes and when the array is absent or empty. Each prefix is an excluded
-allowance row in the ledger with its policy key and stable id; `inventory` lists the same id.
+The preserving rule applies when every commit in the non-empty range
+`BASE..HEAD` has a subject starting with the gate-owned prefix `refactor (` and the
+candidate has no uncommitted changes. The strict rule applies to all other changes. The
+prefix is a gate constant; a policy that sets `preserving_subjects` is refused, naming the key.
+There is no policy allowance row for the prefix.
 
 For a strict change, when all classified changes from the diff base belong
 to the test side, fails-first counts new and altered tests by discovery and
@@ -50,11 +48,9 @@ If a configured suite file, load directory, or test discovery root is absent on 
 the check has no base tests.
 
 Replay starts from a temporary checkout of the base's production code and
-applies the candidate's entire test side. The test-flagged classes (`test = true`)
-are the inventory classes that contain test sources, support files, suite runners,
-and fixtures. Flag every class that supplies these files so each suite starts
-with all of its candidate test dependencies. Replay copies files in the listed
-classes and removes test-side files deleted by the candidate. Doctest replay
+applies the candidate's entire test side. The convention table's test classes
+contain the test sources, support files, suite runners, and fixtures; replay copies
+their candidate files and removes test-side files deleted by the candidate. Doctest replay
 also runs earlier examples in the same doctest to preserve shared state.
 When pytest-xdist is loaded, a replay runs its selected tests serially whatever the suite's
 worker setting (`-n`, `--dist` or `--tx`): the check appends `-n 0`, so the verdict is the same

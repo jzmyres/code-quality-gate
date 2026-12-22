@@ -16,9 +16,9 @@ from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 
-from .files import type_name
 from .json_input import JsonObject, load_json
 from .policy import GateError, UnsupportedError, UsageError
+from .runner import type_name
 from .tools import installed_tool
 
 

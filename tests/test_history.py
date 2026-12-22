@@ -54,17 +54,6 @@ class HistoryReportTests(FixtureCase):
         (self.repo / "a.py").unlink()
         policy = BASE_CONFIG
         policy = policy.replace('[[rule]]\npattern = "*.py"', """
-[classes.test]
-code = true
-description = "Python tests"
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "tests"
-
-[[rule]]
-pattern = "pkg/*.py"
 """.rstrip())
         self.write_config(policy + HISTORY + r"""
 min_revs = 2

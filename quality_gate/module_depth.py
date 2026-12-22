@@ -14,7 +14,8 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, declared_reader, optional_driver,
 )
 from .files import (
-    InventoryClasses, Repository, Source, SourceLanguage, partition_languages, source_languages,
+    CLASSES, InventoryClasses, Repository, Source, SourceLanguage, partition_languages,
+    source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
 from .guidance import AdapterGuidance
@@ -95,7 +96,6 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     assert isinstance(classes, InventoryClasses)
     return partition_languages({
         path: classes.languages.get(path) for path in _production_paths(context, classes)
-        if path not in classes.deferred_links
     })
 
 
@@ -195,10 +195,11 @@ def _measure_graph(context: AdapterContext) -> tuple[_NameUsers, list[str]]:
 def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -> dict[str, bytes]:
     """Read the changed files that the base tree held, deleted files included, without its test files."""
     sources = BaseSources(context.root, base)
-    suites = context.config.test_classes
+    blobs = {path: sources.blob(path) for path in sorted(changed & sources.regular_paths)}
     return {
-        path: sources.blob(path) for path in sorted(changed & sources.regular_paths)
-        if not any(rule.class_name in suites for rule in context.config.matching_rules(path))
+        path: blob for path, blob in blobs.items()
+        if not (item := CLASSES.get(Source.of_blob(path, blob).file_class(path) or ""))
+        or not item.test
     }
 
 

@@ -53,24 +53,6 @@ schema = 2
 banned = ["tmp"]
 min_length = 2
 
-[classes.python]
-code = true
-description = "Python source"
-
-[classes.config]
-code = false
-description = "Configuration"
-
-[[rule]]
-pattern = "*.py"
-class = "python"
-reason = "Python source"
-
-[[rule]]
-pattern = "*.toml"
-class = "config"
-reason = "Configuration"
-
 [checks.names]
 adapter = "names"
 """
@@ -219,12 +201,11 @@ class CatalogFixtureTests(_CatalogCase):
     def test_profile_and_allowance_rules(self) -> None:
         proven = self.prove_files(
             "profile-*-any-*.toml",
-            "inventory-classification-any-*.toml",
             "inventory-unknown-check-any-*.toml",
         )
         for rule in (
             "profile/ruff-floor", "profile/names-floor",
-            "inventory/classification", "inventory/unknown-check",
+            "inventory/unknown-check",
         ):
             for expect in ("flag", "pass"):
                 self.assertIn(f"{rule} any {expect} {expect}", proven)
@@ -257,7 +238,7 @@ class CatalogFixtureTests(_CatalogCase):
         self.prove_files("inventory-*-file-*.toml", "inventory-*-code-*.toml")
 
     def test_inventory_policy_rules(self) -> None:
-        self.prove_files("inventory-empty-*.toml", "inventory-unknown-*.toml", "inventory-unused-*.toml")
+        self.prove_files("inventory-unknown-*.toml", "inventory-unused-*.toml")
 
     def test_types_mypy_flag(self) -> None:
         self.prove_files("types-mypy-*-flag.toml")

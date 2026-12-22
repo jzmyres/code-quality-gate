@@ -16,7 +16,6 @@ from quality_gate.map_rows import build_map_rows
 from quality_gate.policy import Layer
 from support import (
     GATE,
-    PYTHON_COMMON_RULE_LINES,
     PYTHON_TEST_HEADER,
     FixtureCase,
     output,
@@ -36,25 +35,6 @@ MAP_STRUCTURE = ("repo-map/3", "eaade7b76c4afb8a2d3e3f98d5aa5b6cd246e576e1c51979
 MAP_CONFIG = """\
 schema = 2
 
-
-
-[classes.python]
-code = true
-description = "Python source"
-
-[classes.test]
-code = true
-test = true
-description = "Python tests"
-
-[classes.config]
-code = false
-description = "Configuration"
-
-[classes.doc]
-code = false
-description = "Documentation"
-
 [checks.tests]
 adapter = "tests"
 [checks.tests.python]
@@ -70,23 +50,13 @@ reasons.threshold = "make the small coverage fixture produce a finding"
 
 [checks.tree]
 adapter = "module_graph"
-classes = ["python", "test"]
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "tests"
-
-[[rule]]
-pattern = "pkg/*.py"
-class = "python"
-reason = "source"
-""" + "\n".join(PYTHON_COMMON_RULE_LINES)
+classes = ["python", "python-test"]
+"""
 
 MODULE_GRAPH_CHECK = """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "test"]
+classes = ["python", "python-test"]
 """
 GRAPH_MAP_CONFIG = MAP_CONFIG.replace('"tree"]', '"tree", "module-graph"]')
 
@@ -792,11 +762,7 @@ class RepoMapTests(FixtureCase):
         self.add_file("leaf/target.py", "pass\n")
         self.add_file("other/source.py", "pass\n")
         self.add_file("quiet/isolated.py", "pass\n")
-        rules = [
-            f'\n[[rule]]\npattern = "{folder}/*.py"\nclass = "python"\nreason = "module row fixtures"\n'
-            for folder in ("leaf", "other", "quiet")
-        ]
-        self.write_config(MAP_CONFIG + "".join(rules))
+        self.write_config(MAP_CONFIG)
         self.commit_all()
         path, snapshot = self.outline_snapshot("--only", "tree")
         modules = report_rows(snapshot, "modules")
@@ -939,8 +905,6 @@ class RepoMapTests(FixtureCase):
 
     def test_map_of_a_poor_repository_leads_with_design_debt(self) -> None:
         config = MAP_CONFIG.replace("[checks.tree]", "[checks.module-graph]").replace(
-            'pattern = "pkg/*.py"', 'pattern = "[al]*/[!t]*.py"',
-        ).replace('pattern = "tests/*.py"', 'pattern = "application/test_*.py"').replace(
             '"discover", "-s", "tests"', '"discover", "-s", "application"',
         )
         self.write_config(config)
@@ -1488,10 +1452,15 @@ run = ["true"]
     def test_run_and_snapshot_carry_policy_classes(self) -> None:
         document, snapshot = self.snapshot("--only", "tree")
         classes = {
-            "python": {"code": True, "checks": ["tests", "crap", "tree"], "description": "Python source"},
-            "test": {"code": True, "checks": ["tree"], "description": "Python tests"},
-            "config": {"code": False, "checks": [], "description": "Configuration"},
-            "doc": {"code": False, "checks": [], "description": "Documentation"},
+            "python": {
+                "code": True, "checks": ["tests", "crap", "tree"], "description": "python code",
+            },
+            "python-test": {"code": True, "checks": ["tree"], "description": "python tests"},
+            "config": {
+                "code": False, "checks": [],
+                "description": "Configuration, lock files and ignore rules",
+            },
+            "doc": {"code": False, "checks": [], "description": "Documentation and licences"},
         }
         with self.subTest(output="run document"):
             self.assertEqual(document.get("classes"), classes)
@@ -1508,7 +1477,7 @@ run = ["true"]
             for module in report_rows(snapshot, "modules") for file in report_rows(module, "files")
         }
         self.assertEqual(report_value(files["tests/test_sample.py"], "crap", "crap"), {
-            "status": "not applicable", "reason": "class test does not take check crap",
+            "status": "not applicable", "reason": "class python-test does not take check crap",
         })
         self.assertEqual(report_value(files["pkg/empty.py"], "crap", "crap"), {
             "status": "not measured", "reason": "no function measurement in result for this node",
@@ -1690,8 +1659,8 @@ run = ["true"]
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
         config = GRAPH_MAP_CONFIG.replace(
-            'pattern = "pkg/*.py"', 'pattern = "[al]*/*.py"',
-        ).replace('[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n\n', "")
+            '[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n\n', "",
+        )
         self.write_config(config + "\n" + MODULE_MAP)
         (self.repo / "pkg/a:literal.py").unlink()
         (self.repo / "pkg/loader.py").unlink()
@@ -1852,16 +1821,7 @@ run = ["true"]
                     gate_result.write_repository_map(str(destination), snapshot)
 
     def test_inventory_only_files_record_their_kind_in_the_result_and_map(self) -> None:
-        self.write_config(MAP_CONFIG + '''
-[classes.fixture]
-code = false
-description = "Test data"
-
-[[rule]]
-pattern = "tests/data/*"
-class = "fixture"
-reason = "Test data"
-''')
+        self.write_config(MAP_CONFIG)
         self.add_file("README.md", "# Fixture\nUnterminated last line")
         self.add_file("settings.toml", "[fixture]\nenabled = true\n")
         self.add_file("tests/data/example.txt", "first\nsecond\nthird\n")
@@ -1885,7 +1845,7 @@ reason = "Test data"
             ("tests/data/example.txt", {"class": "fixture", "lines": 3, "kind": "text"}),
             ("tests/data/binary.dat", {"class": "fixture", "lines": None, "kind": "binary"}),
             ("tests/data/link.txt", {"class": "fixture", "lines": None, "kind": "not_regular"}),
-            ("tests/data/submodule", {"class": "fixture", "lines": None, "kind": "gitlink"}),
+            ("tests/data/submodule", {"class": "submodule", "lines": None, "kind": "gitlink"}),
         ):
             with self.subTest(path=path):
                 self.assertEqual(by_path[path], {"path": path, **fields, "code": False})

@@ -1,7 +1,6 @@
 """Configuration loading and the policy data types."""
 from __future__ import annotations
 
-import fnmatch
 import hashlib
 import json
 import math
@@ -32,8 +31,6 @@ _API_SHAPE_KEY = "api_shape"
 _REASON_KEY = "reason"
 _ADAPTER_KEY = "adapter"
 _WORKERS_TOKEN = "{workers}"
-
-
 type JsonValue = None | bool | int | float | str | Sequence[JsonValue] | Mapping[str, JsonValue]
 type RawValue = JsonValue | date | time | Sequence[RawValue] | Mapping[str, RawValue]
 type RawTable = dict[str, RawValue]
@@ -71,8 +68,6 @@ _TOP_LEVEL_KEYS = (
     _SCHEMA_KEY,
     _MODULE_DIRS_KEY,
     _PYTHON_IMPORT_ROOTS_KEY,
-    _CLASSES_KEY,
-    RULE_FIELD,
     Builtin.HYGIENE,
     _CHECKS_KEY,
     _NAMES_KEY,
@@ -338,19 +333,6 @@ class PolicyTable:
 
 
 @dataclass(frozen=True)
-class Rule:
-    """Preserve the inventory rule's document index, path glob, destination class and reason."""
-    index: int
-    pattern: str
-    class_name: str
-    reason: str
-
-    def matches(self, path: str) -> bool:
-        """Tell whether the rule's path pattern selects a repository-relative name."""
-        return fnmatch.fnmatchcase(path, self.pattern)
-
-
-@dataclass(frozen=True)
 class Allowance:
     """Identify one policy allowance entry by its kind, policy key and subject."""
 
@@ -372,15 +354,6 @@ class Allowance:
             set(rows),
             key=lambda row: (row.id, row.kind, row.key, row.subject, row.owner, row.paths),
         ))
-
-
-@dataclass(frozen=True)
-class _ClassDef:
-    """Associate an inventory class with its code and test classification."""
-    name: str
-    code: bool = dataclass_field(kw_only=True)
-    test: bool = dataclass_field(kw_only=True, default=False)
-    description: str
 
 
 @dataclass(frozen=True)
@@ -471,7 +444,6 @@ class _NamesPolicy:
 
 
 _SURVEY_HISTORY_COMMITS = 500
-_GLOB_LITERALS = str.maketrans({"[": "[[]", "*": "[*]", "?": "[?]"})
 
 
 @dataclass(frozen=True)
@@ -479,8 +451,6 @@ class Config:
     """Store the validated policy snapshot, repository root and all effective check selections."""
     path: Path
     root: Path
-    classes: dict[str, _ClassDef]
-    rules: tuple[Rule, ...]
     checks: dict[str, CheckDef]
     policy_sha256: str
     schema: int = _SUPPORTED_SCHEMA
@@ -496,23 +466,11 @@ class Config:
     unknown_checks: tuple[tuple[str, str], ...] = ()
 
     @classmethod
-    def for_survey(cls, path: Path, files: Mapping[str, str], check: CheckDef, *, other: str) -> Config:
-        """Build the policy a survey judges a tree by, with one class for each language.
-
-        FILES maps each tracked path to its class; every class but OTHER holds source code.
-        """
+    def for_survey(cls, path: Path, files: Mapping[str, str], check: CheckDef) -> Config:
+        """Build the policy a survey judges a tree by, from FILES and the class the convention gives each."""
         identity = json.dumps([check.metric_version, files], sort_keys=True)
-        languages = sorted(set(files.values()) - {other})
         return cls(
             path=path, root=path.parent,
-            classes={
-                **{name: _ClassDef(name=name, code=True, description=name) for name in languages},
-                other: _ClassDef(name=other, code=False, description="Other tracked files"),
-            },
-            rules=tuple(
-                Rule(index, name.translate(_GLOB_LITERALS), class_name, "tracked file")
-                for index, (name, class_name) in enumerate(files.items())
-            ),
             checks={check.id: check}, policy_sha256=hashlib.sha256(identity.encode()).hexdigest(),
             history=_HistorySpec(_SURVEY_HISTORY_COMMITS),
         )
@@ -524,20 +482,11 @@ class Config:
             *(item for check in self.checks.values() for item in check.allowances),
         ))
 
-    def matching_rules(self, path: str) -> list[Rule]:
-        """List the inventory rules whose pattern selects a repository-relative name."""
-        return [rule for rule in self.rules if rule.matches(path)]
-
     def owner_allowances(self, owner: str) -> tuple[Allowance, ...]:
         """List the policy allowances owned by one check or built-in."""
         return Allowance.ordered(
             item for item in self.policy_allowances() if item.owner == owner
         )
-
-    @property
-    def test_classes(self) -> frozenset[str]:
-        """Name the classes whose files are tests, the one fact every check reads to select test files."""
-        return frozenset(name for name, definition in self.classes.items() if definition.test)
 
     def scored_languages(self, suite: CheckDef) -> frozenset[str]:
         """Return the languages whose CRAP checks score the coverage SUITE records."""
@@ -776,28 +725,6 @@ class PolicyAdapter(Protocol):
         ...
 
 
-def _parse_classes(document: PolicyTable) -> dict[str, _ClassDef]:
-    declared = document.table(_CLASSES_KEY)
-    classes: dict[str, _ClassDef] = {}
-    for name in declared.fields:
-        table = declared.table(name)
-        if _CHECKS_KEY in table.fields:
-            raise ConfigError(
-                f"{table.path}: {table.where(_CHECKS_KEY)}: "
-                f"a class {_CHECKS_KEY!r} list is refused: "
-                "checks select files by the kinds their adapters judge and languages they "
-                f"read; narrow a check with its {_CLASSES_KEY!r} key instead"
-            )
-        table.check_keys((_CODE_KEY, "description", "test"))
-        classes[name] = _ClassDef(
-            name=name,
-            code=table.boolean(_CODE_KEY),
-            test=table.boolean("test", default=False),
-            description=table.string("description"),
-        )
-    return classes
-
-
 def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str | None:
     required_descriptor = required.descriptor
     assert required_descriptor is not None
@@ -956,22 +883,13 @@ def _parse_checks(
     return checks, tuple(unknown)
 
 
-def _narrow_check(
-    check: CheckDef, table: PolicyTable, classes: Mapping[str, _ClassDef],
-) -> CheckDef:
-    """Apply a check's classes key once the class table is known."""
+def _narrow_check(check: CheckDef, table: PolicyTable) -> CheckDef:
+    """Apply a check's classes key; the profile refuses a name the convention lacks."""
     if _CLASSES_KEY not in table.fields:
         return check
     names = table.strings(_CLASSES_KEY)
     if not names:
         raise table.error(_CLASSES_KEY, "at least one inventory class", "an empty list")
-    unknown = sorted(set(names) - classes.keys())
-    if unknown:
-        known = ", ".join(sorted(classes))
-        raise ConfigError(
-            f"{table.path}: {table.where(_CLASSES_KEY)}: expected inventory classes from [{known}], "
-            f"got unknown classes {unknown}"
-        )
     return replace(check, classes=names)
 
 
@@ -1157,31 +1075,6 @@ class ConfigDocument:
         """Decode the document's top-level table."""
         return PolicyTable(_decode(self.raw, self.path), self.path)
 
-    def rules(self) -> tuple[Rule, ...]:
-        """Read inventory rules in document order for later path classification."""
-        rules: list[Rule] = []
-        for index, row in enumerate(self.table.tables(RULE_FIELD)):
-            row.check_keys(("pattern", "class", _REASON_KEY))
-            rules.append(Rule(
-                index=index,
-                pattern=row.text("pattern"),
-                class_name=row.string("class"),
-                reason=row.text(_REASON_KEY),
-            ))
-        return tuple(rules)
-
-    def code_rules(self) -> tuple[Rule, ...]:
-        """Read the inventory rules whose class the document declares as code."""
-        rules = self.rules()
-        classes = self.table.optional_table(_CLASSES_KEY)
-        if classes is None:
-            return ()
-        rows = {rule.class_name: classes.optional_table(rule.class_name) for rule in rules}
-        return tuple(
-            rule for rule in rules
-            if (row := rows[rule.class_name]) is not None and row.fields.get(_CODE_KEY) is True
-        )
-
     def ruff_settings(self) -> RawTable:
         """Return a Ruff configuration, which pyproject.toml holds in its [tool.ruff] table."""
         document = self.table.fields
@@ -1204,15 +1097,13 @@ class ConfigDocument:
         document.check_keys(_TOP_LEVEL_KEYS)
         schema = _declared_schema(document)
         path = Path(self.path)
-        classes = _parse_classes(document)
-        rules = self.rules()
         max_bytes, publication_trees, forbidden_paths = _parse_hygiene(document)
         declared = _configured_checks(document, adapters)
         parsed_checks, unknown_checks = _parse_checks(
             declared, path.parent, adapters=adapters, allow_unknown=allow_unknown,
         )
         checks = {
-            name: _narrow_check(check, declared.table(name), classes)
+            name: _narrow_check(check, declared.table(name))
             for name, check in parsed_checks.items()
         }
         _refuse_inventory_selection(path, checks)
@@ -1228,8 +1119,6 @@ class ConfigDocument:
             schema=schema,
             policy_sha256=self.sha256,
             allowances=_publication_allowances(publication_trees),
-            classes=classes,
-            rules=rules,
             max_bytes=max_bytes,
             publication_trees=publication_trees,
             forbidden_paths=forbidden_paths,

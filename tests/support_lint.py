@@ -32,7 +32,5 @@ adapter = "lint"
 CLEAN_MODULE = LISP_SOURCE.replace('value"', 'value."').replace("lint-sample-missing-value)", "42)")
 
 
-def config(options: str = "", extra_rules: str = "") -> str:
-    return BASE_CONFIG.replace(
-        'pattern = "*.py"', 'pattern = "src/*.el"',
-    ) + LINT_CONFIG + options + extra_rules
+def config(options: str = "") -> str:
+    return BASE_CONFIG + LINT_CONFIG + options

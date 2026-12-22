@@ -168,50 +168,16 @@ def reachable(pairs: set[tuple[str, str]], start: str, end: str) -> bool:
 
 class _GraphFixture(FixtureCase):
     def configure_graph(
-        self, options: str = "", *, elisp: bool = False, shell: bool = False, suite_options: str = "",
+        self, options: str = "", *, elisp: bool = False, shell: bool = False, suite: bool = False,
     ) -> None:
-        config = BASE_CONFIG
-        if suite_options and not elisp:
-            config = config.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1)
-        selected = 'classes = ["python", "suite"]' if suite_options else 'classes = ["python"]'
-        config += f"""
+        classes = ["python", *(["lisp"] if elisp else []), *(["bash"] if shell else [])]
+        if suite:
+            classes += [f"{name}-test" for name in classes]
+        self.write_config(BASE_CONFIG + f"""
 [checks.module-graph]
 adapter = "module_graph"
-{selected}
-""" + options
-        if elisp and not suite_options:
-            config += """
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Elisp measured by the graph"
-"""
-        if shell and not suite_options:
-            config += """
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "Shell measured by the graph"
-"""
-        self.write_config(config + suite_options)
-
-    def shell_suite_options(self, pattern: str, extra: str = "") -> str:
-        return f"""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "caller_test.sh"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "{pattern}"
-class = "python"
-reason = "Shell measured by the graph"
-{extra}"""
+classes = {json.dumps(classes)}
+""" + options)
 
     @contextmanager
     def mock_shell_parser(
@@ -816,27 +782,8 @@ class ModuleGraphTests(_GraphFixture):
 
     def configure_out_of_scope_submodule(self) -> None:
         self.configure_graph()
-        config = self.read_file("quality-gate.toml")
-        rule = """
-[classes.other]
-code = true
-description = "Python outside the graph"
-
-[[rule]]
-pattern = "lib/outside.py"
-class = "other"
-reason = "excluded from the graph"
-
-"""
-        config = config.replace('pattern = "*.py"', 'pattern = "[ac]*.py"')
-        self.write_config(config + rule + """
-[[rule]]
-pattern = "lib/__init__.py"
-class = "python"
-reason = "package measured by the graph"
-""")
         self.add_file("lib/__init__.py", "")
-        self.add_file("lib/outside.py", "invalid Python source")
+        self.add_file("lib/outside.py", "#!/bin/sh\ninvalid Python source")
         self.add_file("caller.py", "from lib import outside\nimport lib.outside\nfrom lib import *\n")
 
     def assert_out_of_scope_submodule_graph(self) -> _Row:
@@ -853,17 +800,7 @@ reason = "package measured by the graph"
         self.assert_out_of_scope_submodule_graph()
 
     def test_module_graph_suite_edges(self) -> None:
-        self.configure_graph(suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "test_*.py"
-class = "suite"
-reason = "Suite files"
-""")
+        self.configure_graph(suite=True)
         self.add_file("test_alpha.py", "import helper\nimport test_beta\n\ndef test_alpha():\n    pass\n")
         self.add_file("test_beta.py", "def test_beta():\n    pass\n")
         self.add_file("helper.py", "import test_beta\n")
@@ -1489,7 +1426,7 @@ reason = "Suite files"
             ("python_lang.py", "pytest_mutation_run.py"),
             ("python_tests.py", "covrun.py"),
             ("python_tests.py", "suite_probe.py"),
-            ("python_tests.py", "test_shards.py"),
+            ("python_tests.py", "suite_shards.py"),
         }
         sources = {
             f"quality_gate/{path}": "lisp" if path.endswith(".el") else "python"
@@ -1812,10 +1749,6 @@ source "$(dirname "$0")/sibling.sh"
 
     def test_module_graph_shell_rejects_tildes_options_and_words_changed_by_parser(self) -> None:
         self.configure_graph("""
-[[rule]]
-pattern = "scripts/--"
-class = "python"
-reason = "Shell option lookalike measured by the graph"
 """, shell=True)
         self.add_file("scripts/name=~/sibling.sh", "")
         self.add_file("scripts/--", "#!/bin/sh\n")
@@ -1880,10 +1813,6 @@ reason = "Shell option lookalike measured by the graph"
 
     def test_module_graph_shell_plus_option_words(self) -> None:
         self.configure_graph("""
-[[rule]]
-pattern = "+e"
-class = "python"
-reason = "Shell option lookalike measured by the graph"
 """, shell=True)
         self.add_file("sibling.sh", "")
         self.add_file("+e", "#!/bin/sh\n")
@@ -2169,27 +2098,7 @@ reason = "Shell option lookalike measured by the graph"
         ])
 
     def test_checkout_relative_elisp_load_edges(self) -> None:
-        self.configure_graph(elisp=True, suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "tests/runner.el"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "tests/init.el"
-class = "python"
-reason = "Elisp measured by the graph"
-
-[[rule]]
-pattern = "[!t]*.el"
-class = "python"
-reason = "Elisp measured by the graph"
-""")
+        self.configure_graph(elisp=True, suite=True)
         self.add_file("tests/runner.el", (
             "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
             '(defvar sibling-root (expand-file-name "../fixtures/"\n'
@@ -2225,27 +2134,7 @@ reason = "Elisp measured by the graph"
         ])
 
     def test_checkout_relative_elisp_load_selects_only_the_reaching_suite(self) -> None:
-        self.configure_graph(elisp=True, suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "tests/*-suite.el"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "tests/fixture-directory.el"
-class = "python"
-reason = "Elisp measured by the graph"
-
-[[rule]]
-pattern = "[!t]*.el"
-class = "python"
-reason = "Elisp measured by the graph"
-""")
+        self.configure_graph(elisp=True, suite=True)
         reaching, unrelated = "tests/reaching-suite.el", "tests/unrelated-suite.el"
         self.add_file(reaching, "(require 'fixture-directory)\n(require 'fixture-loader)\n")
         self.add_file(unrelated, "(require 'fixture-directory)\n")
@@ -2798,10 +2687,6 @@ reason = "Elisp measured by the graph"
 
     def test_module_graph_elisp_dotted_literal_filename_with_two_candidates(self) -> None:
         self.configure_graph("""
-[[rule]]
-pattern = "odd.name"
-class = "python"
-reason = "Python script measured by the graph"
 """, elisp=True)
         self.add_file("a.el", '(require \'dotted-fixture "odd.name")\n')
         self.add_file("odd.name", "#!/usr/bin/env python3\n")
@@ -2985,7 +2870,7 @@ reason = "Python script measured by the graph"
         ])
 
     def test_shell_shebang_controls_graph_and_clone_dispatch(self) -> None:
-        self.configure_graph()
+        self.configure_graph(shell=True)
         comments = '\n[checks.comments]\nadapter = "comments"\n'
         config = self.read_file("quality-gate.toml") + comments + """
 [checks.clones]
@@ -3062,24 +2947,14 @@ adapter = "clones"
                 self.assertEqual(_measurement(result)["modules"], expected)
 
     def test_module_graph_program_dependency(self) -> None:
-        self.configure_graph(suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "test_*.py"
-class = "suite"
-reason = "Suite files"
-""")
+        self.configure_graph(suite=True)
         self.add_file("library.py", "import guarded\nimport program_cli\n")
         self.add_file("guarded.py", 'if __name__ == "__main__":\n    pass\n')
         self.add_file("program_cli.py", "")
         self.add_file("test_library.py", "import program_cli\n")
         files = ["library.py", "guarded.py", "program_cli.py", "test_library.py"]
         context = self.graph_context(files, ("program_*.py",))
-        context.classes["test_library.py"] = "suite"
+        context.classes["test_library.py"] = "python-test"
         result = module_graph._run_module_graph(context)
         self.assertEqual(result.outcome, "fail")
         finding, = _ratchet_rows(result)
@@ -3258,60 +3133,35 @@ reason = "Suite files"
 
     def assert_continued_python_import(self, statement: str) -> None:
         self.configure_graph(
-            'programs = ["pkg/program.py"]\n',
-            suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "caller.py"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "pkg/program.py"
-class = "suite"
-reason = "Suite files"
-""",
+            'programs = ["pkg/program_test.py"]\n',
+            suite=True,
         )
-        configured = self.read_file("quality-gate.toml").replace(
-            'pattern = "[!t]*.py"', 'pattern = "[!cp]*.py"', 1,
-        )
-        configured += """
-[[rule]]
-pattern = "pkg/[!p]*.py"
-class = "python"
-reason = "Python source"
-"""
-        self.write_config(configured)
-        self.add_file("caller.py", statement + "\n\ndef test_fixture():\n    pass\n")
+        self.add_file("caller_test.py", statement + "\n\ndef test_fixture():\n    pass\n")
         self.add_file("pkg/__init__.py", "")
-        self.add_file("pkg/program.py", "import caller\n\n\ndef test_fixture():\n    pass\n")
+        self.add_file("pkg/program_test.py", "import caller_test\n\n\ndef test_fixture():\n    pass\n")
         result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(report_value(check, "measurement", "value"), 4)
-        forward = edge("caller.py", "pkg/program.py", 1)
-        reverse = edge("pkg/program.py", "caller.py", 1)
+        forward = edge("caller_test.py", "pkg/program_test.py", 1)
+        reverse = edge("pkg/program_test.py", "caller_test.py", 1)
         witness = [forward, reverse]
         occurrences = [forward, forward, reverse]
         self.assertEqual(report_value(check, "measurement", "edges"), occurrences)
         direct, *_ = _measure_python_graph(
-            self.repo, ["a.py", "caller.py", "pkg/__init__.py", "pkg/program.py"],
-            module_graph._GraphSpec(("pkg/program.py",)),
+            self.repo, ["a.py", "caller_test.py", "pkg/__init__.py", "pkg/program_test.py"],
+            module_graph._GraphSpec(("pkg/program_test.py",)),
         )
         self.assertEqual(direct["edges"], occurrences)
         expected: list[tuple[str, Sequence[_Row], _Row]] = [
             (
-                "Cyclic import (caller.py -> pkg/program.py -> caller.py), "
-                "component [caller.py, pkg/program.py]",
-                witness, {"component": ["caller.py", "pkg/program.py"], "cycle": witness},
+                "Cyclic import (caller_test.py -> pkg/program_test.py -> caller_test.py), "
+                "component [caller_test.py, pkg/program_test.py]",
+                witness, {"component": ["caller_test.py", "pkg/program_test.py"], "cycle": witness},
             ),
-            ("Suite import (caller.py -> pkg/program.py) at line 1", [forward], {"edge": forward}),
-            ("Suite import (pkg/program.py -> caller.py) at line 1", [reverse], {"edge": reverse}),
+            ("Suite import (caller_test.py -> pkg/program_test.py) at line 1", [forward], {"edge": forward}),
+            ("Suite import (pkg/program_test.py -> caller_test.py) at line 1", [reverse], {"edge": reverse}),
         ]
         self.assert_legacy_graph_findings(check, result, expected)
 
@@ -3458,24 +3308,24 @@ reason = "Python source"
             result, document = self.run_json("--only", "wide-graph", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertCountEqual([list(call.args[1]) for call in extract.call_args_list],
-                              [["a.py", "provider.el"], ["a.py", "b.py", "provider.el"]])
+                              [["a.py", "provider.el"], ["a.py", "b_test.py", "provider.el"]])
         return result, document
 
 
     def test_module_graph_multiline_from_import_preserves_legacy_findings(self) -> None:
-        statement = "from pkg.program import (\n    first as one,\n    first as two,\n)\n"
+        statement = "from pkg.program_test import (\n    first as one,\n    first as two,\n)\n"
         self.assert_continued_python_import(statement)
 
     def test_module_graph_backslash_continued_import_preserves_legacy_findings(self) -> None:
         continuation = "\\\n"
-        self.assert_continued_python_import(f"import {continuation}    pkg.program, pkg.program\n")
+        self.assert_continued_python_import(f"import {continuation}    pkg.program_test, pkg.program_test\n")
 
     def test_module_graph_out_of_scope_submodule_falls_back_to_measured_parent(self) -> None:
         self.configure_out_of_scope_submodule()
         graph = self.assert_out_of_scope_submodule_graph()
         self.assertEqual(graph["unresolved"], [])
         self.declare_check(
-            "wide-graph", "module_graph", classes=["python", "other"],
+            "wide-graph", "module_graph", classes=["python", "bash"],
         )
         self.add_file("lib/outside.py", "")
         _, document = self.run_json("--only", "wide-graph")
@@ -3531,22 +3381,18 @@ reason = "Python source"
 
     def test_module_graph_same_line_kind_collisions_preserve_legacy_findings(self) -> None:
         self.configure_graph(
-            'programs = ["program.el"]\n', elisp=True, suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "*.el"
-class = "suite"
-reason = "Suite files"
-""",
+            'programs = ["program-test.el"]\n', elisp=True, suite=True,
         )
-        caller, program = "caller.el", "program.el"
-        self.add_file(caller, "(load-file \"program.el\") (require 'program \"program.el\")\n"
-                              "(ert-deftest fixture-caller () t)\n")
-        self.add_file(program, "(require 'caller \"caller.el\")\n(ert-deftest fixture-program () t)\n")
+        caller, program = "caller-test.el", "program-test.el"
+        self.add_file(
+            caller,
+            "(load-file \"program-test.el\") (require 'program-test \"program-test.el\")\n"
+            "(ert-deftest fixture-caller () t)\n",
+        )
+        self.add_file(
+            program,
+            "(require 'caller-test \"caller-test.el\")\n(ert-deftest fixture-program () t)\n",
+        )
         result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
@@ -3560,11 +3406,12 @@ reason = "Suite files"
         self.assertEqual(report_value(check, "measurement", "value"), 3)
         self.assert_legacy_graph_findings(check, result, [
             (
-                "Cyclic require (caller.el -> program.el -> caller.el), component [caller.el, program.el]",
+                "Cyclic require (caller-test.el -> program-test.el -> caller-test.el), "
+                "component [caller-test.el, program-test.el]",
                 witness, {"component": [caller, program], "cycle": witness},
             ),
-            ("Suite require (caller.el -> program.el) at line 1", [forward], {"edge": forward}),
-            ("Suite require (program.el -> caller.el) at line 1", [reverse], {"edge": reverse}),
+            ("Suite require (caller-test.el -> program-test.el) at line 1", [forward], {"edge": forward}),
+            ("Suite require (program-test.el -> caller-test.el) at line 1", [reverse], {"edge": reverse}),
         ])
 
     def test_module_graph_dependency_occurrence_coverage(self) -> None:
@@ -3737,7 +3584,7 @@ reason = "Suite files"
 
     def test_module_graph_and_tree_share_completed_extraction(self) -> None:
         self.configure_graph(elisp=True)
-        self.declare_check("wide-graph", "module_graph", classes=["python"])
+        self.declare_check("wide-graph", "module_graph", classes=["python", "lisp"])
         self.add_file("a.py", "runpy.run_path('missing'); runpy.run_path('missing')\n")
         self.add_file("provider.el", "(provide 'fixture)\n")
         with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
@@ -3756,27 +3603,16 @@ reason = "Suite files"
         original_diagnostic = "a.py:1: unresolved path load runpy.run_path"
         self.assertEqual(result.stderr.count(original_diagnostic), 2)
 
-        config = self.read_file("quality-gate.toml").replace('pattern = "*.py"', 'pattern = "a.py"')
-        self.write_config(config + """
-[classes.other]
-description = "Additional tree inputs"
-code = true
-
-[[rule]]
-pattern = "b.py"
-class = "other"
-reason = "Tree-only source"
-""")
         config = self.read_file("quality-gate.toml")
         narrow, wide = config.split("[checks.wide-graph]", 1)
-        expanded = wide.replace('["python"]', '["python", "other"]', 1)
+        expanded = wide.replace('["python", "lisp"]', '["python", "lisp", "python-test"]', 1)
         self.write_config(narrow + "[checks.wide-graph]" + expanded)
-        self.add_file("b.py", "importlib.util.spec_from_file_location('fixture', 'absent.py')\n")
+        self.add_file("b_test.py", "importlib.util.spec_from_file_location('fixture', 'absent.py')\n")
         _, document = self.run_graph_and_tree_with_distinct_inputs()
         graph = self.check_by_id(document, "module-graph")["measurement"]
         tree = self.check_by_id(document, "wide-graph")["measurement"]
         self.assertEqual(report_value(graph, "modules"), ["a.py", "provider.el"])
-        self.assertEqual(report_value(tree, "modules"), ["a.py", "b.py", "provider.el"])
+        self.assertEqual(report_value(tree, "modules"), ["a.py", "b_test.py", "provider.el"])
         tree_only = "importlib.util.spec_from_file_location"
         self.assertEqual([row["operand"] for row in report_rows(tree, "unresolved")], [*repeated, tree_only])
 
@@ -3834,24 +3670,16 @@ run = {command}
                 self.assertEqual(result.stderr.count("diagnostic.py:1: unresolved path load"), 2)
 
     def configure_extensionless_python_link(self) -> None:
-        self.configure_graph("""
-[classes.link]
-code = true
-description = "Extensionless executable link"
-
-[[rule]]
-pattern = "launcher"
-class = "link"
-reason = "Extensionless executable link"
-""")
+        self.configure_graph()
         self.add_file("target.py", "#!/usr/bin/env python3\n")
-        (self.repo / "launcher").symlink_to("target.py")
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/launcher").symlink_to("../target.py")
 
-    def test_tree_keeps_deferred_inventory_language_after_command(self) -> None:
+    def test_tree_keeps_the_inventory_language_after_command(self) -> None:
         self.configure_extensionless_python_link()
         self.declare_rewrite_command("target.py", "import a\n")
         self.declare_check(
-            "wide-graph", "module_graph", classes=["python", "link"],
+            "wide-graph", "module_graph", classes=["python", "python-test"],
         )
         result, document = self.run_json("--only", "module-graph", "rewrite", "wide-graph")
         self.assertEqual(result.returncode, 0, output(result))
@@ -3859,26 +3687,10 @@ reason = "Extensionless executable link"
         self.assertEqual(report_value(graph, "modules"), ["a.py", "target.py"])
         self.assertEqual(report_value(graph, "edges"), [])
         tree = self.check_by_id(document, "wide-graph")["measurement"]
-        self.assertEqual(report_value(tree, "modules"), ["a.py", "launcher", "target.py"])
+        self.assertEqual(report_value(tree, "modules"), ["a.py", "target.py", "tests/launcher"])
         self.assertEqual(
-            report_value(tree, "edges"), [edge("launcher", "a.py", 1), edge("target.py", "a.py", 1)]
+            report_value(tree, "edges"), [edge("target.py", "a.py", 1), edge("tests/launcher", "a.py", 1)]
         )
-
-    def test_deferred_language_error_blocks_only_consumer_that_measures_the_path(self) -> None:
-        self.configure_extensionless_python_link()
-        self.declare_check(
-            "wide-graph", "module_graph", classes=["python", "link"],
-        )
-        error = policy.GateError("launcher: cannot read shebang")
-        with mock.patch.object(inventory, "_selected_language", side_effect=error) as classify:
-            result, document = self.run_json("--only", "module-graph", "wide-graph")
-        self.assertEqual(result.returncode, 1, output(result))
-        classify.assert_called_once()
-        self.assertEqual(self.check_by_id(document, "module-graph")["outcome"], "pass")
-        tree = self.check_by_id(document, "wide-graph")
-        self.assertEqual(tree["outcome"], "error")
-        self.assertEqual(tree["reason"], str(error))
-        self.assertIsNone(tree.get("measurement"))
 
     def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:
         forward = module_graph.Edge("left/a.sh", "right/b.py", 1, "source")
@@ -4012,17 +3824,17 @@ sh ./caller.sh
         )
 
     def test_module_graph_shell_unsupported_words_are_evidence(self) -> None:
-        self.configure_graph(shell=True, suite_options=self.shell_suite_options("scripts/*.sh"))
+        self.configure_graph(shell=True, suite=True)
         declarations = (
-            (r"$'scripts/has\8.sh'", r"scripts/has\8.sh"),
-            (r"$'scripts/has\9.sh'", r"scripts/has\9.sh"),
-            (r"$'scripts/has\c\\x.sh'", "scripts/has\x1cx.sh"),
-            (r"$'scripts/hex-\x619.sh'", "scripts/hex-a9.sh"),
-            (r"scripts/has\ space.sh", "scripts/has space.sh"),
-            ('"$script"', "scripts/variable.sh"),
-            ("scripts/{x{y}z,foo}.sh", "scripts/{x{y}z,foo}.sh"),
-            ("scripts/[]a].sh", "scripts/[]a].sh"),
-            ("scripts/[!]]-option.sh", "scripts/[!]]-option.sh"),
+            (r"$'scripts/has\8.sh'", r"tests/scripts/has\8.sh"),
+            (r"$'scripts/has\9.sh'", r"tests/scripts/has\9.sh"),
+            (r"$'scripts/has\c\\x.sh'", "tests/scripts/has\x1cx.sh"),
+            (r"$'scripts/hex-\x619.sh'", "tests/scripts/hex-a9.sh"),
+            (r"scripts/has\ space.sh", "tests/scripts/has space.sh"),
+            ('"$script"', "tests/scripts/variable.sh"),
+            ("scripts/{x{y}z,foo}.sh", "tests/scripts/{x{y}z,foo}.sh"),
+            ("scripts/[]a].sh", "tests/scripts/[]a].sh"),
+            ("scripts/[!]]-option.sh", "tests/scripts/[!]]-option.sh"),
         )
         lines: list[str] = []
         edges: list[_Row] = []
@@ -4030,17 +3842,17 @@ sh ./caller.sh
         for number, (word, target) in enumerate(declarations, 1):
             self.add_file(target, "")
             head = '"source"' if number % 2 else "'.'"
-            lines.append(f"{head} {word}\n{head} '{target}'\n")
-            edges.append(edge("caller_test.sh", target, 2 * number, "source"))
+            lines.append(f"{head} {word}\n{head} '{target.removeprefix('tests/')}'\n")
+            edges.append(edge("tests/caller.sh", target, 2 * number, "source"))
             unresolved.append({
-                "file": "caller_test.sh", "line": 2 * number - 1, "kind": "source", "operand": word,
+                "file": "tests/caller.sh", "line": 2 * number - 1, "kind": "source", "operand": word,
                 "reason": "path word is computed or cannot be verified",
                 "message": "shell source: target is outside the parser",
                 "possible_targets": sorted({
-                    *(target for _, target in declarations), "caller_test.sh", "a.py",
+                    *(target for _, target in declarations), "tests/caller.sh", "a.py",
                 }),
             })
-        self.add_file("caller_test.sh", "".join(lines))
+        self.add_file("tests/caller.sh", "".join(lines))
         check = self.tree(0, env=self.default_tool_env())
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(check["findings"], [])
@@ -4051,7 +3863,7 @@ sh ./caller.sh
         self.assertNotIn("boundary_incomplete", report_object(report))
 
     def test_module_graph_shell_assignment_tilde_requires_proof(self) -> None:
-        self.configure_graph(shell=True, suite_options=self.shell_suite_options("N*.sh"))
+        self.configure_graph(shell=True, suite=True)
         leaf = "leaf.sh"
         declarations = (
             (f"NAME=prefix:~+{os.sep}{leaf}", f"NAME=prefix:'~+'{os.sep}{leaf}"),
@@ -4059,18 +3871,18 @@ sh ./caller.sh
         )
         for index, (computed, literal) in enumerate(declarations):
             with self.subTest(computed=computed):
-                self.add_file(computed, "")
-                self.add_file("caller_test.sh", f'"source" {literal}\n')
+                self.add_file(f"tests/{computed}", "")
+                self.add_file("tests/caller.sh", f'"source" {literal}\n')
                 result, document = self.run_json("--only", "module-graph", env=self.default_tool_env())
                 self.assertEqual(result.returncode, 0, output(result))
                 report = self.check_by_id(document, "module-graph")["measurement"]
                 self.assertIn("subtree-internal", report_array(report, "rules"))
                 self.assertEqual(
-                    report_value(report, "edges"), [edge("caller_test.sh", computed, 1, "source")]
+                    report_value(report, "edges"), [edge("tests/caller.sh", f"tests/{computed}", 1, "source")]
                 )
                 self.assertEqual(report_value(report, "unresolved"), [])
 
-                self.add_file("caller_test.sh", f'"source" {computed}\n')
+                self.add_file("tests/caller.sh", f'"source" {computed}\n')
                 result, document = self.run_json("--only", "module-graph", env=self.default_tool_env())
                 self.assertEqual(result.returncode, 0, output(result))
                 check = self.check_by_id(document, "module-graph")
@@ -4080,11 +3892,14 @@ sh ./caller.sh
                 self.assertEqual(report_value(report, "edges"), [])
                 unresolved, = report_rows(report, "unresolved")
                 self.assertEqual(unresolved, {
-                    "file": "caller_test.sh", "line": 1, "kind": "source", "operand": computed,
+                    "file": "tests/caller.sh", "line": 1, "kind": "source", "operand": computed,
                     "reason": "path word is computed or cannot be verified",
                     "message": "shell source: target is outside the parser",
                     "possible_targets": sorted(
-                        [*(name for name, _ in declarations[: index + 1]), "caller_test.sh", "a.py"],
+                        [
+                            *(f"tests/{name}" for name, _ in declarations[: index + 1]),
+                            "tests/caller.sh", "a.py",
+                        ],
                     ),
                 })
 
@@ -4109,27 +3924,7 @@ sh ./caller.sh
 
 
     def test_module_graph_provide_evidence_and_require_resolution(self) -> None:
-        self.configure_graph(elisp=True, suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "caller-test.el"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "lib/*.el"
-class = "python"
-reason = "Elisp measured by the graph"
-
-[[rule]]
-pattern = "open.el"
-class = "python"
-reason = "Elisp measured by the graph"
-""")
+        self.configure_graph(elisp=True, suite=True)
         declarations = {
             "lib/arity.el": "(provide 'arity nil nil)",
             "lib/number.el": "(provide 'number 1)",
@@ -4343,22 +4138,7 @@ reason = "Elisp measured by the graph"
         self.assertNotIn("measurement", check)
 
     def test_module_graph_elisp_load_normalizes_names_and_refuses_escape(self) -> None:
-        self.configure_graph(elisp=True, suite_options="""
-[classes.suite]
-code = true
-test = true
-description = "Suite fixture"
-
-[[rule]]
-pattern = "lisp/nested/caller-test.el"
-class = "suite"
-reason = "Suite files"
-
-[[rule]]
-pattern = "lib/*.el"
-class = "python"
-reason = "Elisp measured by the graph"
-""")
+        self.configure_graph(elisp=True, suite=True)
         caller = "lisp/nested/caller-test.el"
         target = "lib/space name.py"
         self.add_file(target, "")
@@ -4404,24 +4184,27 @@ reason = "Elisp measured by the graph"
             self.assertTrue(reason.endswith(suffix), reason)
 
     def test_module_graph_shell_options_expansions_and_mismatched_parts(self) -> None:
-        extra = '\n[[rule]]\npattern = "cmd/*.sh"\nclass = "python"\nreason = "Shell measured by the graph"\n'
-        self.configure_graph(shell=True, suite_options=self.shell_suite_options("[!c]*.sh", extra))
-        caller = "caller_test.sh"
+        self.configure_graph(shell=True, suite=True)
+        caller = "tests/caller.sh"
         computed = "path word is computed or cannot be verified"
         cases = [
-            ("-flag.sh", "'-flag.sh'", "path operand is an option"),
-            ("+flag.sh", '"+"flag.sh', "path operand is an option"),
-            ("vars/$item.sh", "vars/$item.sh", computed),
-            ("cmd/$(echo x).sh", "cmd/$(echo x).sh", computed),
-            ("wild/*.sh", "wild/*.sh", computed),
-            ("brace/{a,b}.sh", "brace/{a,b}.sh", computed),
-            ("~/home.sh", "~/home.sh", computed),
-            ("name=prefix:~/assignment.sh", "name=prefix:~/assignment.sh", computed),
+            ("tests/-flag.sh", "'-flag.sh'", "path operand is an option"),
+            ("tests/+flag.sh", '"+"flag.sh', "path operand is an option"),
+            ("tests/vars/$item.sh", "vars/$item.sh", computed),
+            ("tests/cmd/$(echo x).sh", "cmd/$(echo x).sh", computed),
+            ("tests/wild/*.sh", "wild/*.sh", computed),
+            ("tests/brace/{a,b}.sh", "brace/{a,b}.sh", computed),
+            ("tests/~/home.sh", "~/home.sh", computed),
+            ("tests/name=prefix:~/assignment.sh", "name=prefix:~/assignment.sh", computed),
         ]
         for filename, _, _ in cases:
             self.add_file(filename, "")
         commands = [f"source {operand}" for _, operand, _ in cases]
-        commands.extend(f"source '{filename}'" for filename, _, why in cases if why == computed)
+        commands.extend(
+            f"source '{filename.removeprefix('tests/')}'"
+            for filename, _, why in cases
+            if why == computed
+        )
         self.add_file(caller, "\n".join(commands) + "\n")
         report = self.tree(0, env=self.default_tool_env())["measurement"]
         self.assertIn("subtree-internal", report_array(report, "rules"))
@@ -4437,7 +4220,7 @@ reason = "Elisp measured by the graph"
             for line, (_, operand, why) in enumerate(cases, 1)
         ])
 
-        decoy = "madeup.sh"
+        decoy = "tests/madeup.sh"
         self.add_file(decoy, "")
         script = 'source "./real".sh\nsource "./madeup".sh\n'
         self.add_file(caller, script)

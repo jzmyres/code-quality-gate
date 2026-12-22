@@ -11,7 +11,6 @@ from support import (
 
 from quality_gate import python_tests
 from quality_gate.adapter_core import SelectedRun
-from quality_gate.policy import _ClassDef
 
 __all__ = ()
 
@@ -19,19 +18,9 @@ __all__ = ()
 class TestOnlyTests(FixtureCase):
     def findings(self, *, native: bool = False, discovery: bool = False) -> list[dict[str, object]]:
         config = self.read_file("quality-gate.toml")
-        config = config.replace('pattern = "*.py"', 'pattern = "[!t]*.py"') + """
+        config = config + """
 [checks.test-only]
 adapter = "test_only"
-
-[classes.suite]
-code = true
-test = true
-description = "Test runner inputs"
-
-[[rule]]
-pattern = "tests/*"
-class = "suite"
-reason = "Explicit fixture suite class"
 
 [checks.suite]
 adapter = "tests"
@@ -44,46 +33,17 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
         if discovery:
             config = config.replace(
                 '"-m", "unittest"]',
-                '"-m", "unittest", "discover", "--start-directory", "cases", "--pattern", "verify*.py"]',
-            ).replace('pattern = "[!t]*.py"', 'pattern = "[!tc]*.py"') + """
-[[rule]]
-pattern = "cases/verify*.py"
-class = "suite"
-reason = "Discovered suite files"
-
-[[rule]]
-pattern = "cases/test_*.py"
-class = "python"
-reason = "Production helper beside the discovered suite"
+                '"-m", "unittest", "discover", "--start-directory", "tests", "--pattern", "verify*.py"]',
+            ) + """
 """
         if native:
-            config = config.replace('pattern = "tests/*"', 'pattern = "tests/*.py"')
             config += """
 [checks.ert]
 adapter = "tests"
 
 [checks.ert.lisp]
-suite = "suite.el"
+suite = "tests/suite.el"
 
-[[rule]]
-pattern = "sample.el"
-class = "python"
-reason = "Elisp fixture"
-
-[[rule]]
-pattern = "suite.el"
-class = "suite"
-reason = "The declared ERT suite is a test"
-
-[[rule]]
-pattern = "sample.sh"
-class = "python"
-reason = "Shell fixture"
-
-[[rule]]
-pattern = "tests/*.sh"
-class = "suite"
-reason = "Shell suite companion selected by class"
 """
         self.write_config(config)
         result, document = self.run_json("--only", "test-only", env=self.default_tool_env())
@@ -114,7 +74,7 @@ def test_consumer_only():
 def production_consumer():
     return 2
 """)
-        self.add_file("cases/verify_callbacks.py", """\
+        self.add_file("tests/verify_callbacks.py", """\
 import unittest
 
 from sample import production_consumer, test_consumer_only
@@ -126,13 +86,13 @@ class BehaviorTests(unittest.TestCase):
         self.assertEqual(production_consumer(), 2)
 """)
         self.add_file(
-            "cases/test_runtime.py", "from sample import production_consumer\nproduction_consumer()\n",
+            "cases/runtime.py", "from sample import production_consumer\nproduction_consumer()\n",
         )
         findings = self.findings(discovery=True)
         self.assertEqual(
             [(report_text(row, "measurement", "name"), report_text(row, "measurement", "test"))
              for row in findings],
-            [("test_consumer_only", "cases/verify_callbacks.py")],
+            [("test_consumer_only", "tests/verify_callbacks.py")],
         )
 
     def test_affected_runner_uses_the_same_declared_test_files(self) -> None:
@@ -148,14 +108,11 @@ class BehaviorTests(unittest.TestCase):
             self.repo / "quality-gate.toml", "checks.suite",
         )
         check = fixture_check("suite", "tests", spec)
-        config = replace(fixture_config(self.repo), classes={
-            "suite": _ClassDef("suite", "Suite inputs", code=True, test=True),
-            "python": _ClassDef("python", "Production measured by the suite", code=True),
-        })
+        config = fixture_config(self.repo)
         context = fixture_context(
             root=self.repo, check=check, config=config,
             sources=_FixtureSources(files=inventory, inventory_files=inventory,
-                                    classes={test_path: "suite", source_path: "python"}),
+                                    classes={test_path: "python-test", source_path: "python"}),
         )
         with mock.patch.object(python_tests, "run_python_tests") as run:
             outcome = python_tests.run_selection(context, frozenset(inventory))
@@ -330,7 +287,7 @@ test_string_only() { return 0; }
 printf '%s' "run py_helper with $options"
 """)
         self.add_file("tests/test_sample.py", "def test_sample():\n    py_helper()\n")
-        self.add_file("suite.el", "(ert-deftest example () (elisp-helper))\n")
+        self.add_file("tests/suite.el", "(ert-deftest example () (elisp-helper))\n")
         self.add_file("tests/test_sample.sh", """\
 shell_helper
 comment_only
@@ -376,7 +333,7 @@ def protocol_helper():
 (defun cycle-first () (cycle-second))
 (defun cycle-second () (cycle-first))
 """)
-        self.add_file("suite.el", "(ert-deftest example () (chain-first) (cycle-first))\n")
+        self.add_file("tests/suite.el", "(ert-deftest example () (chain-first) (cycle-first))\n")
         self.add_file("tests/test_sample.sh", "")
         self.assertEqual(
             {report_text(row, "measurement", "name") for row in self.findings(native=True)},
@@ -390,7 +347,7 @@ chain_second() { return 2; }
 cycle_first() { cycle_second; }
 cycle_second() { cycle_first; }
 """)
-        self.add_file("suite.el", "")
+        self.add_file("tests/suite.el", "")
         self.add_file("tests/test_sample.sh", "chain_first\ncycle_first\n")
         self.assertEqual(
             {report_text(row, "measurement", "name") for row in self.findings(native=True)},
@@ -400,9 +357,9 @@ cycle_second() { cycle_first; }
     def test_elisp_and_shell_definitions_are_measured(self) -> None:
         self.add_file("sample.el", "(defun elisp-helper () 1)\n")
         self.add_file("sample.sh", "shell_helper() { return 0; }\n")
-        self.add_file("suite.el", "(ert-deftest example () (should (elisp-helper)))\n")
+        self.add_file("tests/suite.el", "(ert-deftest example () (should (elisp-helper)))\n")
         self.add_file("tests/test_sample.sh", "shell_helper\n")
         self.assertEqual({
             report_text(row, "measurement", "name"): report_text(row, "measurement", "test")
             for row in self.findings(native=True)
-        }, {"elisp-helper": "suite.el", "shell_helper": "tests/test_sample.sh"})
+        }, {"elisp-helper": "tests/suite.el", "shell_helper": "tests/test_sample.sh"})

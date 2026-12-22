@@ -40,22 +40,9 @@ forbidden_paths = ["*.log", "*/artifact/*"]  # optional
 pattern = "reports/*"
 reason = "Reviewed reports are explicitly published from a local output tree"
 
-[classes.python]
-code = true
-description = "Python programs"
-
-[classes.test]
-code = true
-test = true                   # optional boolean; true when the class holds test files
-description = "Python tests"
-
-[classes.config]
-code = false
-description = "Configuration"
-
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
+classes = ["python", "python-test"]
 
 [checks.lint]
 adapter = "lint"
@@ -124,11 +111,6 @@ reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
 [checks.verification]
 adapter = "verification"
 requires = "tests"            # optional; defaults to every earlier test-producing check
-
-[[rule]]
-pattern = "*.py"
-class = "python"
-reason = "Python source"
 ```
 
 Each `tests` check requires exactly one runner table. Use `[checks.<id>.python]` for
@@ -150,8 +132,10 @@ Rules:
   Every reason must refer to an explicitly set nonzero numeric key that requires one.
   For example, `reasons.min_tokens` in `[checks.clones]` records the reason
   for that check's configured `min_tokens`.
-* Every class named by a rule and every check named by a class must exist.
-  Every code class must list at least one check.
+* File classes are fixed by the gate's convention table (see
+  [inventory](checks/inventory.md#convention-table)). A policy that sets `classes` or `rule` is
+  refused as an unknown top-level key, naming it. A check's optional `classes` key names classes
+  from that table.
 
 ### Standard profile
 
@@ -159,65 +143,32 @@ The gate validates the effective policy against the languages detected in the tr
 The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). A coverage
 requirement means a check for the adapter must select
 every file of each applicable detected language that the adapter judges. The inventory alone decides
-which files are code: a file is code when its detected language is a programming language, or when it
-sits in a `code = true` class; the class flag can add code files but never remove them. The adapter's
-descriptor states whether it judges test-flagged files and whether it judges files that are not code;
-a file it does not judge is not required. A coverage error names the adapter, the
-language, the file and its class. A policy under which a required rule's check reads code in a
-language the rule has no driver for is refused when it loads. The `classes` key may leave that
-code out of the rule only while another required per-file rule has a driver for the language: code
-in a language no such rule measures is refused whatever the checks select. The refusal names the
-rule, the language (`unknown language` when none is detected), one file and its class.
+which files are code: a file is code when its language, name or shebang names a programming
+language; the fixed convention table places it in a code class and never hides code in another
+class. The adapter's descriptor states whether it judges test-flagged files and whether it judges
+files that are not code; a file it does not judge is not required. A coverage error names the
+adapter, the language, the file and its class. A policy under which a required rule's check reads
+code in a language the rule has no driver for is refused when it loads. The `classes` key may leave
+that code out of the rule only while another required per-file rule has a driver for the language:
+code in a language no such rule measures is refused whatever the checks select. The refusal names
+the rule, the language (`unknown language` when none is detected), one file and its class.
 Ordinary check selection comes from the kinds each adapter judges: production code files are
 selected by every check whose driver reads their language; test-flagged files are selected only by
 adapters that judge tests, and non-code files only by adapters that judge non-code. The check's
-optional `[checks.ID].classes` key narrows that selection to named classes; a clones check is the
-exception: it takes every inventory code file and accepts no `classes` key. A policy that still
-carries a `[classes.NAME].checks` list is refused at load, naming the key. The `classes` key is an
-array of inventory class names on any check; an empty array or an unknown class name is a
-configuration error. Narrowing can split files between checks but never drops a file the profile
-requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
-Whether a file is a test is the boolean `test` flag of its class
-(`[classes.NAME].test`, default `false`); path-scope, fails-first, shape, module_graph,
-surface_owner, variant_dispatch, mutation, the native test runners and verification all read that
-one flag, and no other module decides test-ness by path or suffix.
-Consumer behaviour changes from this flag, taking effect at each consumer's pin bump:
-safe-agent-harness's Python suite files are its test-flagged files instead of unittest discovery
-(this adds `tests/support.py`), and its preflight `--files` selection is the reached test-flagged
-files; emacs-config's two Lisp test checks each see every test-flagged Lisp file instead of their
-one declared suite; emacs-config's doctest `shell-tests` check has no test-flagged Python file, so
-its `scripts/*.sh` count as production files for shape and module depth.
-The per-file requirement changes two more consumers at their pin bumps: safe-agent-harness (pin
-876acee) loads unchanged; emacs-config (pin 5adb939) fails until `emacs/straight-lockfile.el`
-(Lisp, class `data`, `code = false`) is in a code class selected by a check whose driver reads Lisp, because detected source
-is code whatever its class declares, and
-`emacs/early-init.el`, `emacs/init.el` and `emacs/local.example.el` (class `startup`) are selected
-by its Lisp tests and CRAP checks (`emacs-tests`, `emacs-crap`). Those class edits and the checks'
-results on those files are emacs-config's work at its pin bump.
-The same change removes the retired policy keys: `tier`, `required_tiers`, `[levels]` and `[[not_applicable]]`.
-A policy that still has one is refused with the generic unknown-key error, so each consumer deletes them in the
-change that takes this pin: safe-agent-harness its 21 `tier = 1` lines; emacs-config its `[levels]` and
-`required_tiers`, 27 `tier = 1` lines and both `[[not_applicable]]` entries (`suites` and `startup`), and the
-`[levels]` and `tier = 1` lines of `tests/emacs-test-support.el`'s fixture policy. Under guarantee 3 that
-fixture's code classes `test` and `text` hold `.txt` files that no required
-per-file check measures, so the profile refuses the fixture until those classes are `code = false` or hold
-a measured language.
-
-Every consumer deletes its `[code]` table and every `[classes.NAME].checks` list in the change that
-takes this pin: a policy that still has one is refused by name. Each check instead selects the files
-by the kinds its adapter judges, narrowed by its optional `classes` key; a clones check takes every
-inventory code file and accepts no `classes` key. Intentional exclusions stay visible through that
-narrowing or through `missing_readers`, never through a class check list.
-
-Consumer changes from the narrowing key on any check, taking effect at each consumer's pin bump:
-a consumer that bumps past GFB1C in the same step makes only GFB1C's edits.
-emacs-config: its `module-graph` `classes` names `modules`, `tools`, `suites`, `startup` and `shell`;
-the graph selects the code and test-flagged files its adapter judges within those classes, so
-nothing is added to any class. Its fixture policy in `tests/emacs-test-support.el` likewise selects
-by kind within its `module-graph` `classes`.
-safe-agent-harness: nothing changes; selection follows the adapters' judged kinds.
-Both consumers delete the `suites` key of their `module-graph` check, which is refused as an unknown key:
-the suites are the test-flagged files that define tests.
+optional `[checks.ID].classes` key narrows that selection to named convention classes; a clones
+check is the exception: it takes every inventory code file and accepts no `classes` key. The
+`classes` key is an array of inventory class names on any check; an empty array or an unknown class
+name is a configuration error. Narrowing can split files between checks but never drops a file the
+profile requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
+Whether a file is a test is the convention table's test flag on its class: a `test` or `tests`
+directory, a Python discovery name (`test*.py`, `*_test.py`, `conftest.py`), or an Emacs Lisp
+`*-test.el` or `*-tests.el` name. Path-scope, fails-first, shape, module_graph, surface_owner,
+variant_dispatch, mutation, the native test runners and verification all read that one flag, and no
+other module decides test-ness by path or suffix. A policy that still declares `[classes]`,
+`[[rule]]`, `[code]` or other retired tables is refused with the unknown-key error naming it;
+consumers delete them and move or rename files the convention table cannot place at their next pin
+bump. A policy that sets a `fails_first` `preserving_subjects` key is likewise refused, naming it;
+the preserving prefix is the gate constant `refactor (`.
 
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.
@@ -265,19 +216,17 @@ language and for allowances), `status`, `reason` and `paths`. Allowance rows als
   policy allowance key and subject.
 
 Every policy allowance entry is an excluded row: a
-`speculative_generality` `public_entry_points` entry, a `fails_first` `preserving_subjects`
-prefix, a `secrets` `sha256_provenance` record and pointer, a `hygiene.publication_trees` pattern, and each
-entry that a lint check's Ruff configuration exempts. A Ruff setting exempts when a word of its
-name is `ignore`, `ignores`, `exclude`, `exempt`, `allow`, `allowed` or `suppress`, in any table:
-each listed item is one entry, and so is an enabled flag. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
+`speculative_generality` `public_entry_points` entry, a `secrets` `sha256_provenance` record and
+pointer, a `hygiene.publication_trees` pattern, and each entry that a lint check's Ruff
+configuration exempts. A Ruff setting exempts when a word of its name is `ignore`, `ignores`,
+`exclude`, `exempt`, `allow`, `allowed` or `suppress`, in any table: each listed item is one entry,
+and so is an enabled flag. Its `id` is the SHA-256 of `kind`, `key` and `subject`, independent of
 entry order, working directory and checkout. `inventory` prints the same entries as
 `allowance <id> <kind> <key> <subject>` lines in sorted id order; adding one entry adds one id.
-Inventory also prints one `classification` entry for every `[[rule]]` whose target class has
-`code = false` or `test = true`, with key `rule` and subject `<pattern>:<class>`. Its `--listing`
-mode prints only allowance lines and exits 0 for land-time comparison; it adds one `unknown-check`
-entry, key `checks.<id>.adapter` and subject `<id>:<adapter>`, for each configured check whose
-adapter this gate does not know, while still listing every other entry and never deciding a gate
-result. Plain `inventory` and `check` refuse an unknown adapter at load.
+Its `--listing` mode prints only allowance lines and exits 0 for land-time comparison; it adds one
+`unknown-check` entry, key `checks.<id>.adapter` and subject `<id>:<adapter>`, for each configured
+check whose adapter this gate does not know, while still listing every other entry and never
+deciding a gate result. Plain `inventory` and `check` refuse an unknown adapter at load.
 The ledger refuses no allowance. The gate never excludes a language because it has no reader and
 has no allowance for dynamic evaluation.
 
@@ -627,9 +576,9 @@ Top-level keys:
   and checks without the adapter's change-check designation.
   Change checks are excluded. This field is required, including in error
   documents. A result reader refuses an input with missing `state`.
-* `classes` - the effective policy's class table, keyed by class name. Each entry has a boolean
-  `code` flag, an array of configured check IDs in policy order, and a string `description`.
-  Preflight error documents can omit the table.
+* `classes` - the convention-table classes seen in the inventory, keyed by class name. Each entry
+  has a boolean `code` flag, an array of configured check IDs that select the class in policy order,
+  and a string `description`. Preflight error documents can omit the table.
 * `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
 * `ledger` - rows per check and language, per policy allowance and per dynamic evaluation, described under
   [missing readers](#standard-profile).
@@ -728,8 +677,8 @@ which fails the fixture.
 `catalog --complete` names every missing fixture and, when the gate records why the fixture cannot be
 built, that reason. A rule with an impossible fixture is therefore not proven and is never skipped
 silently. The catalog also records the `profile/ruff-floor` and `profile/names-floor` refusals and the
-`inventory/classification` and `inventory/unknown-check` allowance kinds: their fixtures are judged
-by loading the policy and listing allowances respectively instead of by a check finding.
+`inventory/unknown-check` allowance kind: their fixtures are judged by loading the policy and
+listing allowances respectively instead of by a check finding.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
@@ -828,7 +777,7 @@ Check keys:
   The inventory check requires `measurement.inventory`, an array with one row per inventoried
   path. Each row has `path`, `class`, `code`, `lines`, and `kind`. `class` is the inventory class name, or null
   when classification fails for that path. The required boolean `code` is the inventory's decision whether
-  the file is code; a symlink whose own name gives no language is code only in a `code = true` class. The required `kind` determines the value of `lines`.
+  the file is code; a link without a known language is not code. The required `kind` determines the value of `lines`.
 
   | `kind` | Entry | `lines` |
   | --- | --- | --- |
@@ -923,14 +872,12 @@ locations are incomplete.
 #### Failing-first test evidence
 
 `fails_first` is an adapter with no layer. Its metric
-version is `fails-first/1`. Its test classes are the classes whose `test` flag is
-`true`; the policy must declare at least one, or the check is a configuration
-error. The optional `preserving_subjects`
-array contains non-empty commit-subject prefixes, for example
-`["refactor ("]`. The rule is preserving when the resolved `BASE..HEAD`
-range contains at least one commit, every subject starts with a listed prefix,
-and the index and working tree have no uncommitted changes. All other changes
-use the strict rule, including when the array is absent or empty.
+version is `fails-first/1`. Its test classes are the convention table's test classes (see
+[inventory](checks/inventory.md#convention-table)); no policy table declares them. The
+preserving rule applies when the resolved `BASE..HEAD` range contains at least one commit, every
+subject starts with the gate constant `refactor (`, and the index and working tree have no
+uncommitted changes. All other changes use the strict rule. A policy that sets
+`preserving_subjects` is refused as an unknown key naming it.
 It uses the run's resolved `--diff-base`. For each language
 the registry discovers native test IDs from the candidate and base suite
 declarations. Python supports the bundled sharder, `python -m unittest`,
@@ -954,10 +901,11 @@ definition with the same assertion digest yields a non-blocking
 A missing test definition or assertion digest for a shared ID leaves the
 check unmeasured.
 
-If the diff from the base changes at least one file in a test-flagged class and every
-class matched by a changed path is test-flagged, the result records
+If the diff from the base changes at least one file in a convention test class and every
+class matched by a changed path is a test class, the result records
 `test_only = true`. Unclassified paths count as neither side.
-Classification uses the current rules with the base rules as a fallback.
+Classification uses the fixed convention table for each path, reading a removed path's base blob
+when the candidate lacks it.
 For a strict change, after successful discovery, the check skips replay and passes with the reason
 `test-only change: no production file changed, nothing to prove red`. The
 human output also gives the new and altered test counts. Other strict changes
@@ -966,11 +914,10 @@ exemptions. Preserving changes replay new and altered IDs regardless of
 `test_only`.
 
 The replay checkout combines base production files with the candidate's inventory
-files of test-flagged classes. Declare classes containing defining files, support
-files, suite runners, and fixtures so all test dependencies come from the same
-revision. Replay removes deleted files in those classes. It classifies deleted
-paths with the current inventory rules and falls back to the base rules when
-the current rules have no match. Replay measures only selected IDs. Doctest
+files of convention test classes. Those classes contain defining files, support
+files, suite runners, and fixtures, so all test dependencies come from the same
+revision. Replay removes deleted files in those classes, classifying each deleted
+path from the base tree's blob. Replay measures only selected IDs. Doctest
 replay also runs preceding examples in the same doctest to preserve shared state.
 
 Under the strict rule, replay first appends to the base checkout a stub for each
@@ -1307,7 +1254,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | --- | --- |
 | `schema` | The string `repo-map/3`. |
 | `survey` | Boolean. True for `survey --map` and false for `check --map`. |
-| `classes` | `{"status": "measured", "items": {...}}` with the saved policy class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
+| `classes` | `{"status": "measured", "items": {...}}` with the result's class table. Surveys report `{"status": "not measured", "reason": "survey has no policy"}`. Older results without a class table report `not measured` with reason `no class table in result`. |
 | `repository` | The consumer root's directory basename from the run document, or null when absent in the result. |
 | `revision`, `dirty`, `policy_sha256`, `decision`, `state` | The corresponding gate result fields. |
 | `scope` | `full` for full runs, and `targeted` for targeted, partial or preflight runs. |
@@ -1378,7 +1325,7 @@ Remaining findings have kind `measurement`.
 | File | `changes_with` | `status: "measured"` with `files`, rows of `path`, `degree`, and `shared_revisions` for history coupling pairs with two owners that include this file. Rows are ordered by descending degree then descending shared revisions. When the file's churn is unavailable, this overlay carries the churn overlay's status and reason. |
 | Function | `subject`, `start_line`, `end_line` | Literal subject identifier and its inclusive source span. |
 | Function | `name` | The subject with the leading file path and `:` removed when present. |
-| File or function | `crap` | Object keyed by recorded check IDs whose adapters declare function measurements. A file whose policy class omits the check and all its functions have `status: "not applicable"` with reason `class CLASS does not take check CHECK`. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason, including when the file has no known policy class. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
+| File or function | `crap` | Object keyed by recorded check IDs whose adapters declare function measurements. A file whose convention class omits the check and all its functions have `status: "not applicable"` with reason `class CLASS does not take check CHECK`. A file with a scored subject has `status: "measured"`. A scored subject has that status and the original measurement row. Missing evidence has `status: "not measured"` and a reason, including when the file has no known convention class. The map requires `measurement.function_measurements` on every recorded CRAP check. The array is empty when no scores were recorded. |
 | File or function | `churn` | `status: "measured"` with integer `revisions`, `added` and `deleted`. A function also has `stopped` from its history row. An evidenced file untouched during a measured history window has zero counts. A function with no matching history row has an unavailable overlay. |
 | File or function | `hotspot` | `status: "measured"` with the integer `score` from the formula when both churn and measured complexity are available. A file sums complexity once per distinct subject and span. An unavailable overlay explains missing churn or complexity. |
 | Module, file, or function | `findings` | Object keyed by check ID. Each entry has `status: "measured"` and `items`. Each item contains `kind`, the original `finding`, all `locations` for the node and the first of those locations in `location`. Each location gives `path`, `start_line`, and `end_line`. A module receives each finding that touches one of its files once, with locations restricted to its files. A function receives each finding with at least one overlapping span once. A missing key means `not measured` for this overlay. |

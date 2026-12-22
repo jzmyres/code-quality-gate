@@ -17,7 +17,7 @@ from .launches import LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
 from .policy import CheckDef, Config
 from .runner import RunResult
-from .test_results import SuiteDriver
+from .suite_results import SuiteDriver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:

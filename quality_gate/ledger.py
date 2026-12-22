@@ -45,14 +45,14 @@ def _by_name(language: str | None) -> tuple[bool, str]:
 
 def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, list[str]]:
     return partition_languages(
-        source_languages(context.root, paths, context.classes, resolve_links=False),
+        source_languages(context.root, paths, context.classes),
     )
 
 
 def _judged_code(context: AdapterContext) -> _Paths:
     """Return the code of the classes the adapter judges by language, before the policy narrows them."""
     classes = context.classes
-    names = selection_classes(context.config, replace(context.check, classes=None), classes)
+    names = selection_classes(replace(context.check, classes=None), classes)
     code = classes.code_paths if isinstance(classes, InventoryClasses) else classes.keys()
     return _partition(context, [path for path in context.files if path in code and classes[path] in names])
 

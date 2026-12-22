@@ -11,138 +11,6 @@ min_length = 2
 [api_shape]
 error_root = "quality_gate.policy.GateError"
 
-[classes.python]
-code = true
-description = "Python programs: the gate command itself"
-
-[classes.entry]
-code = true
-description = "Python entry point and its environment surface"
-
-[classes.test]
-code = true
-test = true
-description = "Python tests that execute the gate on fixture repositories"
-
-[classes.hooks]
-code = true
-description = "Git hooks and Bash startup code for the Python integration tests"
-
-[classes.elisp]
-code = true
-description = "Emacs Lisp measurement helpers, measured by the gate's own Elisp checks"
-
-[classes.elisp-suite]
-code = true
-test = true
-description = "The ERT suite that exercises the Emacs Lisp helpers"
-
-[classes.config]
-code = false
-description = "Configuration, lock files and ignore rules"
-
-[classes.ci]
-code = false
-description = "CI workflows declare paths in their own disposable container layout"
-
-[classes.make-toml]
-code = false
-description = "Makefile and TOML policy sources"
-
-[classes.doc]
-code = false
-description = "Documentation and plans"
-
-[classes.fixture]
-code = false
-test = true
-description = "Data consumed only by the tests"
-
-[[rule]]
-pattern = "qg.py"
-class = "entry"
-reason = "the entry point"
-
-[[rule]]
-pattern = "quality_gate/*.py"
-class = "python"
-reason = "the gate implementation, one module per concern"
-
-[[rule]]
-pattern = "quality_gate/elisp/*.el"
-class = "elisp"
-reason = "the gate's Emacs Lisp measurement helpers"
-
-[[rule]]
-pattern = "tests/*.py"
-class = "test"
-reason = "tests execute the gate against disposable fixture repositories"
-
-[[rule]]
-pattern = "tests/elisp/*.el"
-class = "elisp-suite"
-reason = "the ERT suite for the Emacs Lisp helpers, never instrumented"
-
-[[rule]]
-pattern = "Makefile"
-class = "make-toml"
-reason = "the one check entry point"
-
-[[rule]]
-pattern = ".github/workflows/check.yml"
-class = "ci"
-reason = "CI runs the self-check"
-
-[[rule]]
-pattern = "*/*sh"
-class = "hooks"
-reason = "Git executes pre-push and Bash sources shell_trace.sh"
-
-[[rule]]
-pattern = "[!dt]*.toml"
-class = "make-toml"
-reason = "gate configuration and pinned tool data"
-
-[[rule]]
-pattern = "tools.lock.toml"
-class = "make-toml"
-reason = "pinned tool data"
-
-[[rule]]
-pattern = "[CR]*.md"
-class = "doc"
-reason = "repository README and agent guide"
-
-[[rule]]
-pattern = "docs/*.md"
-class = "doc"
-reason = "gate documentation"
-
-[[rule]]
-pattern = "plans/*.md"
-class = "doc"
-reason = "historical plans and reviews"
-
-[[rule]]
-pattern = "tests/fixtures/*.md"
-class = "fixture"
-reason = "Markdown inputs to the tests"
-
-[[rule]]
-pattern = "tests/fixtures/*/*.toml"
-class = "fixture"
-reason = "TOML inputs to the tests"
-
-[[rule]]
-pattern = ".gitignore"
-class = "config"
-reason = "repository ignore rules"
-
-[[rule]]
-pattern = "LICENSE"
-class = "doc"
-reason = "AGPL-3.0 licence text"
-
 [checks.secrets]
 adapter = "secrets"
 
@@ -154,11 +22,11 @@ adapter = "module_depth"
 
 [checks.surface-owner]
 adapter = "surface_owner"
-classes = ["python", "entry", "elisp", "hooks"]
+classes = ["python", "lisp", "bash"]
 
 [checks.api-shape]
 adapter = "api_shape"
-classes = ["python", "entry", "elisp"]
+classes = ["python", "lisp"]
 
 [checks.lint]
 adapter = "lint"
@@ -166,15 +34,15 @@ load_path = ["quality_gate/elisp"]
 
 [checks.names]
 adapter = "names"
-classes = ["python", "entry", "test", "elisp", "elisp-suite"]
+classes = ["python", "python-test", "lisp", "lisp-test"]
 
 [checks.types]
 adapter = "types"
-classes = ["python", "entry", "test"]
+classes = ["python", "python-test"]
 
 [checks.untyped-interior]
 adapter = "untyped_interior"
-classes = ["python", "entry"]
+classes = ["python"]
 sources = [
     "json.loads", "json.load", "json.JSONDecoder.decode", "tomllib.loads", "tomllib.load",
     "argparse.ArgumentParser.parse_args",
@@ -202,7 +70,7 @@ adapter = "compat_shims"
 
 [checks.speculative_generality]
 adapter = "speculative_generality"
-classes = ["python", "entry", "test", "elisp", "elisp-suite"]
+classes = ["python", "python-test", "lisp", "lisp-test"]
 
 [checks.env_surface]
 adapter = "env_surface"
@@ -211,7 +79,7 @@ adapter = "env_surface"
 adapter = "tests"
 
 [checks.tests.python]
-run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]
+run = ["{python}", "quality_gate/suite_shards.py", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"
 skipped_pattern = "skipped=(\\d+)"
 budget_seconds = 3000
@@ -236,14 +104,14 @@ adapter = "test_only"
 
 [checks.shape]
 adapter = "shape"
-classes = ["python", "entry"]
+classes = ["python"]
 scope = "tree"
 base = "HEAD"
 crap_check = "crap"
 
 [checks.native-shape]
 adapter = "shape"
-classes = ["hooks", "elisp"]
+classes = ["bash", "lisp"]
 scope = "tree"
 base = "HEAD"
 crap_check = "elisp-crap"
@@ -279,7 +147,6 @@ reasons = { max_test_cost_medians = "GCOSTBOUND 12-19: twice the 99.9th percenti
 
 [checks.fails-first]
 adapter = "fails_first"
-preserving_subjects = ["refactor ("]
 
 [history]
 commits = 500

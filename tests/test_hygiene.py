@@ -117,10 +117,7 @@ class HygieneTests(FixtureCase):
 
     def test_file_exceeding_max_bytes_fails(self) -> None:
         self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.python]",
-                "[hygiene]\nmax_bytes = 5000\n\n[classes.python]",
-            )
+            BASE_CONFIG + "\n[hygiene]\nmax_bytes = 5000\n"
         )
         self.add_file("big.txt", "x" * 5001)
         result = self.run_qg("hygiene")
@@ -165,10 +162,7 @@ class HygieneTests(FixtureCase):
 
     def test_symlink_size_is_not_followed(self) -> None:
         self.write_config(
-            BASE_CONFIG.replace(
-                "[classes.python]",
-                "[hygiene]\nmax_bytes = 5000\n\n[classes.python]",
-            )
+            BASE_CONFIG + "\n[hygiene]\nmax_bytes = 5000\n"
         )
         target = self.base / "big-outside"
         target.write_text("x" * 6000, encoding="utf-8")

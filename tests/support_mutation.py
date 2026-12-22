@@ -40,10 +40,6 @@ def mutation_attempt(
 
 
 def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> str:
-    text = BASE_CONFIG.replace('pattern = "*.py"', 'pattern = "[!t]*.py"', 1) + (
-        '\n[classes.test]\ncode = true\ntest = true\ndescription = "Python tests"\n'
-        '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n'
-    )
     base = values.pop("base", "HEAD^")
     lines = [
         "",
@@ -59,7 +55,7 @@ def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> 
             lines.append(f"{key} = {value}")
             if type(value) is int and value:
                 lines.append(f'reasons.{key} = "exercise the configured mutation limit"')
-    text = text + (TEST_CHECK if tests_check else "") + "\n".join(lines) + "\n"
+    text = BASE_CONFIG + (TEST_CHECK if tests_check else "") + "\n".join(lines) + "\n"
     text = _add_check_to_class(text, "python", "mutation")
     if tests_check:
         text = _add_check_to_class(text, "python", "tests")

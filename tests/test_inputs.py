@@ -114,9 +114,7 @@ PROFILE_CHECKS = {
     )},
     "module-graph": "module_graph",
 }
-JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
-    "code = true", "code = true\ntest = true", 1,
-) + """
+JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml") + """
 [names]
 banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
 min_length = 2
@@ -125,11 +123,12 @@ min_length = 2
     f'\n[checks.{identifier}]\nadapter = "{adapter}"\n'
     for identifier, adapter in (PROFILE_CHECKS | {"clones": "clones"}).items()
 ).replace('adapter = "path_scope"', 'adapter = "path_scope"\nclasses = ["python"]') + SECRETS_CHECK
+JUDGED_POLICY = JUDGED_POLICY.replace('classes = ["python"]', 'classes = ["python-test"]')
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
-    "a.py": '"""Print the fixture value."""\nprint(\'a\')\n',
+    "tests/a.py": '"""Print the fixture value."""\nprint(\'a\')\n',
 }
 
 
@@ -144,6 +143,7 @@ class CandidateJudgedTests(FixtureCase):
     enforce_profile = True
 
     def write_tree(self, changes: dict[str, str]) -> None:
+        (self.repo / "a.py").unlink(missing_ok=True)
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
 
@@ -165,7 +165,7 @@ class CandidateJudgedTests(FixtureCase):
         self.assertEqual(result.returncode, int(bool(refused)), output(result))
 
     def test_the_candidate_is_judged_with_its_own_policy(self) -> None:
-        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["a.py"]\n'
+        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["tests/a.py"]\n'
         self.assert_candidate_judged("quality-gate.toml", forbidding_policy, JUDGED_POLICY, [])
 
     def test_the_candidate_is_judged_with_its_own_ruff_config(self) -> None:
@@ -178,14 +178,14 @@ class CandidateJudgedTests(FixtureCase):
         self.assert_candidate_judged("review/baseline.toml", "floor = 10\n", "floor = 1\n", [])
 
     def test_the_candidate_is_refused_for_its_own_violation(self) -> None:
-        self.assert_candidate_judged("a.py", JUDGED_TREE["a.py"], "import os\n", ["lint"])
+        self.assert_candidate_judged("tests/a.py", JUDGED_TREE["tests/a.py"], "import os\n", ["lint"])
 
     def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
-        self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "a.py": "import os\n"})
+        self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "tests/a.py": "import os\n"})
         (self.repo / "ruff.toml").unlink()
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("check: lint: a.py:1: F401", result.stderr)
+        self.assertIn("check: lint: tests/a.py:1: F401", result.stderr)
         self.assertEqual(self.check_by_id(document, "lint")["outcome"], "fail")
 
 

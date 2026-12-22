@@ -26,8 +26,8 @@ unmatched summary leaves the counts unmeasured and makes verification
 unsupported, regardless of the source file selection.
 
 Every test file the suite defines must have run. For each native suite check,
-verification takes the suite's test files: the files of test-flagged classes
-(`test = true`) in the runner's language. A file is
+verification takes the suite's test files: the files of convention test classes
+in the runner's language. A file is
 satisfied when:
 
 * an executed test, neither skipped nor not run, was defined in it;

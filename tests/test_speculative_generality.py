@@ -325,14 +325,10 @@ outer()
 
     def add_settings(self, source: str) -> None:
         self.write_config(CONFIG + """
-settings_files = ["custom.conf"]
+settings_files = ["custom.toml"]
 
-[[rule]]
-pattern = "custom.conf"
-class = "doc"
-reason = "Settings read explicitly by the check"
 """)
-        self.add_file("custom.conf", source)
+        self.add_file("custom.toml", source)
 
     def test_elisp_defcustom_given_only_default(self) -> None:
         self.add_file("sample-calls.el", "(setq-default sample-width 3)\n")

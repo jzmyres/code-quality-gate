@@ -255,14 +255,6 @@ def computed(value: object, name: str) -> object:
 
     def test_shell_and_elisp_are_not_measured(self) -> None:
         self.write_config(TYPES_POLICY + """
-[[rule]]
-pattern = "*.sh"
-class = "python"
-reason = "Mixed measurement fixture"
-[[rule]]
-pattern = "*.el"
-class = "python"
-reason = "Mixed measurement fixture"
 """)
         self.add_file("sample.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("sample.el", "(message \"hi\")\n")

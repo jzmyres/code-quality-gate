@@ -9,7 +9,9 @@ from . import languages, lint, names
 from .adapter_core import (
     ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, check_read_paths,
 )
-from .files import Inventory, InventoryClasses, Repository, partition_languages, selection_classes
+from .files import (
+    CLASSES, Inventory, InventoryClasses, Repository, partition_languages, selection_classes,
+)
 from .policy import CheckDef, Config, ConfigDocument, ConfigError, RawTable
 
 _RUFF_FLOOR = "profile/ruff-floor"
@@ -39,7 +41,7 @@ def _configured_coverage(
     for check in config.checks.values():
         selections = adapters.setdefault(check.adapter, {})
         for language in config.evidence_languages(check) or {None}:
-            selections.setdefault(language, set()).update(selection_classes(config, check, inventory))
+            selections.setdefault(language, set()).update(selection_classes(check, inventory))
     return adapters
 
 
@@ -111,13 +113,12 @@ def _unmeasured_code(descriptor: AdapterDescriptor, sources: _LanguageFiles) -> 
     language, so narrowing every check never lets unreadable code load.
     """
     inventory, rule = sources.inventory, descriptor.profile_rule
-    tests = sources.config.test_classes
     candidates = (_read_files(descriptor, sources) | sources.unreadable) & inventory.code_paths
     supported = {language for language in sources.groups if rule.supports(language, sources.drivers)}
     return partition_languages({
         path: inventory.languages[path] for path in sorted(candidates)
         if inventory.languages[path] not in supported
-        and not _excused_file(descriptor, inventory, path, tests)
+        and not _excused_file(descriptor, inventory, path)
     })
 
 
@@ -145,13 +146,13 @@ class _LanguageFiles:
     unreadable: frozenset[str]
 
 
-def _excused_file(
-    descriptor: AdapterDescriptor, inventory: InventoryClasses, path: str, tests: frozenset[str],
-) -> bool:
+def _excused_file(descriptor: AdapterDescriptor, inventory: InventoryClasses, path: str) -> bool:
     """Report whether a check need not select a file whose language it judges."""
     if not descriptor.judges_non_code and path not in inventory.code_paths:
         return True
-    return not descriptor.judges_tests and inventory.get(path) in tests
+    return not descriptor.judges_tests and (
+        (item := CLASSES.get(inventory.get(path, ""))) is not None and item.test
+    )
 
 
 def _require_language_coverage(
@@ -165,14 +166,13 @@ def _require_language_coverage(
     rule = descriptor.profile_rule
     inventory = inventory_sources.inventory
     shared = selected.get(None, set())
-    tests = inventory_sources.config.test_classes
     for language, paths in inventory_sources.groups.items():
         if not rule.supports(language, drivers):
             continue
         allowed = selected.get(language, shared)
         for path in paths:
             class_name = inventory.get(path)
-            if class_name not in allowed and not _excused_file(descriptor, inventory, path, tests):
+            if class_name not in allowed and not _excused_file(descriptor, inventory, path):
                 raise ConfigError(
                     f"{requirement} selecting {language} ({len(paths)} files detected): "
                     f"{path} in class {class_name!r} is not selected",

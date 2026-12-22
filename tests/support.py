@@ -163,43 +163,12 @@ class UncheckedGitLaunchError(AssertionError):
 BASE_CONFIG = """\
 schema = 2
 
-[classes.python]
-code = true
-description = "Python source"
-
-[classes.doc]
-code = false
-description = "Documentation"
-
-[classes.config]
-code = false
-description = "Configuration"
-
 [checks.smoke]
 adapter = "command"
 classes = ["python"]
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
-[[rule]]
-pattern = "*.py"
-class = "python"
-reason = "Python source"
-
-[[rule]]
-pattern = "*.md"
-class = "doc"
-reason = "Documentation"
-
-[[rule]]
-pattern = "*.toml"
-class = "config"
-reason = "Configuration"
-
-[[rule]]
-pattern = ".gitignore"
-class = "config"
-reason = "Ignore rules"
 """
 
 SECRETS_CHECK = """
@@ -220,48 +189,9 @@ PYTHON_TEST_HEADER = (
     "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))\n"
 )
 
-PYTHON_COMMON_RULE_LINES = [
-    "",
-    "[[rule]]",
-    'pattern = "*.toml"',
-    'class = "config"',
-    'reason = "configuration"',
-    "",
-    "[[rule]]",
-    'pattern = "*.md"',
-    'class = "doc"',
-    'reason = "documentation"',
-    "",
-    "[[rule]]",
-    'pattern = ".gitignore"',
-    'class = "config"',
-    'reason = "ignore rules"',
-    "",
-]
-
-
 def tests_config_lines(tests_pattern: str) -> list[str]:
     return [
         "schema = 2",
-        "",
-        "",
-        "",
-        "[classes.python]",
-        "code = true",
-        'description = "Python source"',
-        "",
-        "[classes.test]",
-        "code = true",
-        "test = true",
-        'description = "Python tests"',
-        "",
-        "[classes.config]",
-        "code = false",
-        'description = "Configuration"',
-        "",
-        "[classes.doc]",
-        "code = false",
-        'description = "Documentation"',
         "",
         "[checks.tests]",
         'adapter = "tests"',
@@ -330,13 +260,6 @@ else:
 
 def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
     """Narrow a check to an inventory class through its classes key; its table must already exist."""
-    if f"[classes.{class_name}]" not in text:
-        block = (
-            f"[classes.{class_name}]\n"
-            "code = true\n"
-            'description = "Extra code class"\n\n'
-        )
-        text = text.replace("[classes.doc]", block + "[classes.doc]", 1)
     marker = f"[checks.{check_id}]"
     start = text.index(marker)
     following = re.search(r"\n\[", text[start + len(marker):])
@@ -1161,7 +1084,7 @@ def fixture_config(
     from quality_gate.policy import Config
 
     return Config(
-        path=root / "quality-gate.toml", root=root, classes={}, rules=(),
+        path=root / "quality-gate.toml", root=root,
         checks=checks or {}, policy_sha256="",
     )
 

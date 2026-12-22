@@ -41,9 +41,7 @@ class CrapCheckTests(FixtureCase):
             "(ert-deftest sample-two () (should (= (sample-unused 1) 3)))\n"
             "(ert-run-tests-batch-and-exit t)\n",
         )
-        self.write_config(BASE_CONFIG.replace(
-            'pattern = "*.py"', 'pattern = "a.py"',
-        ) + r"""
+        self.write_config(BASE_CONFIG + r"""
 [checks.python-tests]
 adapter = "tests"
 [checks.python-tests.python]
@@ -55,21 +53,6 @@ adapter = "tests"
 [checks.lisp-tests.lisp]
 suite = "tests/suite.el"
 
-[classes.lisp]
-code = true
-description = "Lisp source"
-[classes.suite]
-code = true
-test = true
-description = "Test suites"
-[[rule]]
-pattern = "src/*.el"
-class = "lisp"
-reason = "Lisp source"
-[[rule]]
-pattern = "tests/*"
-class = "suite"
-reason = "Test suites"
 """ + CRAP_CHECK + """
 [checks.crap.python]
 

@@ -11,7 +11,6 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     FixtureCase,
-    _add_check_to_class,
     _FixtureSources,
     fixture_check,
     fixture_context,
@@ -39,14 +38,6 @@ __all__ = ()
 
 VARIANT_CHECK = "variant-dispatch"
 
-LANGUAGE_RULE = (
-    "\n[[rule]]\n"
-    'pattern = "*.{suffix}"\n'
-    'class = "python"\n'
-    'reason = "additional variant dispatch fixture source"\n'
-)
-
-
 def variant_config(
     *, scope: str = "tree", base: str | None = None, extra: str = ""
 ) -> str:
@@ -54,10 +45,11 @@ def variant_config(
         "\n[checks.variant-dispatch]\n"
         'adapter = "variant_dispatch"\n'
         f'scope = "{scope}"\n'
+        'classes = ["python", "lisp", "bash"]\n'
     )
     if base is not None:
         table += f'base = "{base}"\n'
-    return _add_check_to_class(BASE_CONFIG + table + extra, "python", VARIANT_CHECK)
+    return BASE_CONFIG + table + extra
 
 
 PY_COMPARE = """\
@@ -571,7 +563,7 @@ class ComparisonTests(VariantCase):
 class AssertionTests(VariantCase):
     def test_expected_results_do_not_own_dispatch_literals(self) -> None:
         self.add_file("app.py", PY_LABEL_RESULT)
-        self.add_file("test_app.py", PY_ASSERT_RESULTS)
+        self.add_file("app_checks.py", PY_ASSERT_RESULTS)
         self.add_file("observer.py", PY_ASSERT_RESULTS.replace(
             '    observed = label_result("alpha")',
             '    try:\n'
@@ -588,7 +580,7 @@ class AssertionTests(VariantCase):
             PY_ASSERT_AFTER_CATCH, PY_ASSERT_CONTEXT,
         ):
             with self.subTest(dispatch=dispatch):
-                self.add_file("test_app.py", PY_ASSERT_RESULTS + dispatch)
+                self.add_file("app_checks.py", PY_ASSERT_RESULTS + dispatch)
                 findings = self.rejected()
                 self.assertEqual(len(findings), 1)
                 measurement = findings[0]["measurement"]
@@ -720,7 +712,7 @@ class VocabularyLiteralTests(VariantCase):
 
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="el")))
+        self.write_config(variant_config())
         self.add_file("init.el", ";; Emacs Lisp fixture\n")
 
     def test_keywords_neither_declare_nor_match_members(self) -> None:
@@ -918,7 +910,7 @@ class VocabularyReferenceTests(unittest.TestCase):
 class LispDispatchTests(VariantCase):
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="el")))
+        self.write_config(variant_config())
 
     def test_repeated_branches(self) -> None:
         self.add_file(
@@ -1032,7 +1024,7 @@ class LispDispatchTests(VariantCase):
 
     def test_changed_lisp_owner_links_to_python(self) -> None:
         self.write_config(variant_config(
-            scope="changed", base="HEAD^", extra=LANGUAGE_RULE.format(suffix="el"),
+            scope="changed", base="HEAD^",
         ))
         self.base_commit({
             "pkg/app.py": PY_COMPARE_ONE,
@@ -1080,7 +1072,7 @@ class LispDispatchTests(VariantCase):
 class ShellDispatchTests(VariantCase):
     def setUp(self) -> None:
         super().setUp()
-        self.write_config(variant_config(extra=LANGUAGE_RULE.format(suffix="sh")))
+        self.write_config(variant_config())
         self.default_tool_env()
 
     def test_shell_branch_readers_group_literals_by_subject(self) -> None:

@@ -36,7 +36,7 @@ class MutationScheduleTests(unittest.TestCase):
         assert native is not None
         hook = "scripts/pre-push"
         elisp = "quality_gate/elisp/qg-elisp-mutation.el"
-        classes = {hook: "hooks", elisp: "elisp"}
+        classes = {hook: "bash", elisp: "lisp"}
         runs: dict[str, tuple[tuple[str, ...], list[str]]] = {}
 
         def run(context: AdapterContext) -> CheckResult:
