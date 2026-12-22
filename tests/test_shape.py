@@ -249,17 +249,13 @@ class SharedShapeTests(FixtureCase):
             "from sample import helper\n\n\nclass Sample(unittest.TestCase):\n"
             "    def test_helper(self):\n        self.assertEqual(helper(), 1)\n"
         ))
-        context = fixture_context(
-            root=self.repo,
-            check=fixture_check("test-only", "test_only"),
-            config=fixture_config(self.repo),
-            sources=_FixtureSources(
-                files=["sample.py", "tests/suite.py"],
-                classes={"sample.py": "python", "tests/suite.py": "python-test"},
-            ),
+        self.write_config(self.read_file("quality-gate.toml") + '\n[checks.only]\nadapter = "test_only"\n')
+        result, document = self.run_json("--only", "only")
+        findings = report_rows(self.check_by_id(document, "only"), "findings")
+        self.assertEqual(
+            [(row["subject"], report_text(row, "measurement", "test")) for row in findings],
+            [("TEST-ONLY sample.py:helper (used by tests/suite.py)", "tests/suite.py")], output(result),
         )
-        reached = [(function.identity, test) for function, test in shape.test_only_definitions(context)]
-        self.assertEqual(reached, [("sample.py:helper", "tests/suite.py")])
 
     def test_current_indexes_include_references_from_other_classes(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n")

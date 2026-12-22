@@ -33,9 +33,8 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
         if discovery:
             config = config.replace(
                 '"-m", "unittest"]',
-                '"-m", "unittest", "discover", "--start-directory", "tests", "--pattern", "verify*.py"]',
-            ) + """
-"""
+                '"-m", "unittest", "discover", "--start-directory", "cases", "--pattern", "verify*.py"]',
+            )
         if native:
             config += """
 [checks.ert]
@@ -74,7 +73,7 @@ def test_consumer_only():
 def production_consumer():
     return 2
 """)
-        self.add_file("tests/verify_callbacks.py", """\
+        self.add_file("cases/verify_callbacks.py", """\
 import unittest
 
 from sample import production_consumer, test_consumer_only
@@ -86,13 +85,13 @@ class BehaviorTests(unittest.TestCase):
         self.assertEqual(production_consumer(), 2)
 """)
         self.add_file(
-            "cases/runtime.py", "from sample import production_consumer\nproduction_consumer()\n",
+            "cases/test_runtime.py", "from sample import production_consumer\nproduction_consumer()\n",
         )
         findings = self.findings(discovery=True)
         self.assertEqual(
             [(report_text(row, "measurement", "name"), report_text(row, "measurement", "test"))
              for row in findings],
-            [("test_consumer_only", "tests/verify_callbacks.py")],
+            [("test_consumer_only", "cases/verify_callbacks.py")],
         )
 
     def test_affected_runner_uses_the_same_declared_test_files(self) -> None:

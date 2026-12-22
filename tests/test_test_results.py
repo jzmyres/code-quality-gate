@@ -7,14 +7,14 @@ from pathlib import Path
 
 from support import GATE, fixture_context
 
-from quality_gate import adapters, elisp_tests, resources, runner, suite_results as test_results
+from quality_gate import adapters, elisp_tests, resources, runner, test_results
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
 from quality_gate.run_state import Failure, FailureKind
 from quality_gate.runner import RunResult
 from quality_gate.ratchet import FindingResult
-from quality_gate.suite_results import Outcome, TestRecord
+from quality_gate.test_results import Outcome, TestRecord
 
 __all__ = ()
 

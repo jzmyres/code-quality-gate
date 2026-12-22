@@ -1471,7 +1471,8 @@ run = ["true"]
         self.add_file("pkg/empty.py", "")
         self.commit_all()
 
-        _, snapshot = self.snapshot("--full")
+        self.default_tool_env()
+        _, snapshot = self.outline_snapshot("--full")
         files = {
             report_text(file, "path"): file
             for module in report_rows(snapshot, "modules") for file in report_rows(module, "files")
@@ -1658,10 +1659,7 @@ run = ["true"]
 
 
     def test_module_size_and_fan_in_use_inventory_and_graph_edges(self) -> None:
-        config = GRAPH_MAP_CONFIG.replace(
-            '[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n\n', "",
-        )
-        self.write_config(config + "\n" + MODULE_MAP)
+        self.write_config(GRAPH_MAP_CONFIG + "\n" + MODULE_MAP)
         (self.repo / "pkg/a:literal.py").unlink()
         (self.repo / "pkg/loader.py").unlink()
         (self.repo / "pkg").rmdir()

@@ -13,7 +13,7 @@ from typing import Final, Literal, NotRequired, TypedDict
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec
 from .files import (
-    CLASSES, MeasurementUnavailableError, Repository, Source, SourceLanguage, partition_languages,
+    InventoryClasses, MeasurementUnavailableError, Repository, Source, SourceLanguage, partition_languages,
 )
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
@@ -30,7 +30,7 @@ from .policy import (
 )
 from .runner import CheckDeadline, Scratch, explicit_environment
 from .run_state import Failure, FailureKind
-from .suite_results import Definition, Outcome, SuiteDriver, SuiteEvidence
+from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
 
 _PRESERVING_SUBJECT: Final = "refactor ("
@@ -175,30 +175,43 @@ def _install_test_file(source: Path, target: Path, relative: str) -> None:
         destination.chmod(0o755 if mode == "100755" else 0o644)
 
 
-def _base_class(base: Path, path: str) -> str | None:
+def _base_class(base: Path, path: str, config: Config) -> str | None:
     target = base / path
     if not os.path.lexists(target):
         return None
     gitlink = target.is_dir() and not target.is_symlink()
     source = Source(None) if gitlink else Source.for_file(base, path)
-    return source.file_class(path, gitlink=gitlink)
+    return source.file_class(path, discovery=config.discovery, gitlink=gitlink)
 
 
-def _changed_classes(context: AdapterContext, base: Path, paths: set[str]) -> dict[str, str]:
-    """Class each changed path by the candidate's inventory, or by the base for a path only it holds."""
-    return {
-        path: name for path in paths
-        if (name := context.classes.get(path) or _base_class(base, path)) is not None
-    }
+class _Changes:
+    """Partition changed paths using candidate classes and the original files for deletions."""
+
+    def __init__(self, context: AdapterContext, base: Path, paths: set[str]) -> None:
+        self.tests: set[str] = set()
+        self.production: list[str] = []
+        self._has_other = False
+        for path in sorted(paths):
+            name = context.classes.get(path) or _base_class(base, path, context.config)
+            if name is None:
+                continue
+            kind = InventoryClasses.TABLE[name]
+            if kind.test:
+                self.tests.add(path)
+            else:
+                self._has_other = True
+                if kind.code:
+                    self.production.append(path)
+
+    @property
+    def test_only(self) -> bool:
+        return bool(self.tests) and not self._has_other
 
 
 def _overlay(context: AdapterContext, base: Path) -> None:
     base_files = {entry.path for entry in Repository(base).entries() if not entry.gitlink}
     removed = base_files.difference(context.inventory_files)
-    for path in sorted(
-        path for path in removed
-        if (item := CLASSES.get(_base_class(base, path) or "")) is not None and item.test
-    ):
+    for path in sorted(_Changes(context, base, removed).tests):
         _test_destination(base, path).unlink()
     for path in sorted(context.test_paths):
         _install_test_file(context.root, base, path)
@@ -771,17 +784,10 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             repository = Repository(context.root)
             paths = repository.changed_paths(sha, operation)
             paths.update(repository.untracked_files(operation))
-            changed = _changed_classes(context, base, paths)
-            tests = {
-                path for path, name in changed.items()
-                if (item := CLASSES.get(name)) is not None and item.test
-            }
-            evidence.test_only = bool(changed) and len(tests) == len(changed)
+            changed = _Changes(context, base, paths)
+            evidence.test_only = changed.test_only
             if evidence.preserving:
-                production = sorted(
-                    path for path, name in changed.items() if CLASSES[name].code and path not in tests
-                )
-                findings, errors = _interface_changes(context, base, production)
+                findings, errors = _interface_changes(context, base, changed.production)
                 evidence.findings.extend(findings)
                 evidence.errors.extend(errors)
             historic = _discover_base(base, base_policy, suites)
@@ -789,7 +795,7 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
             groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
                 groups = _with_definitions(
-                    context.root, base, groups, paths - tests, stubbed=not evidence.preserving,
+                    context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
                 )
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
     except SourceReadError:

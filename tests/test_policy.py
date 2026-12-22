@@ -21,7 +21,7 @@ __all__ = ()
 
 sys.path.insert(0, str(GATE))
 policy = importlib.import_module("quality_gate.policy")
-shards = importlib.import_module("quality_gate.suite_shards")
+shards = importlib.import_module("quality_gate.test_shards")
 files = importlib.import_module("quality_gate.files")
 
 MODULE_CHECK = """\
@@ -577,7 +577,7 @@ reasons.commits = "exercise a custom history window"
             spec = check.spec
             run = spec.run if isinstance(spec, (_PythonTestsSpec, CommandSpec)) else ()
             for position, arg in enumerate(run):
-                if Path(arg).parts[-2:] == ("quality_gate", "suite_shards.py"):
+                if Path(arg).parts[-2:] == ("quality_gate", "test_shards.py"):
                     options = shards._read_options(parser, run[position + 1:])
                     self.assertEqual(options.workers, parser.get_default("workers"), identifier)
                     break
@@ -589,7 +589,7 @@ reasons.commits = "exercise a custom history window"
         config = BASE_CONFIG.replace('"smoke"', '"tests"').replace(
             '[checks.smoke]\nadapter = "command"', '[checks.tests]\nadapter = "tests"',
         )
-        run = ["{python}", "-I", "quality_gate/suite_shards.py", "-s", "tests"]
+        run = ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"]
         original_run = 'run = ["python3", "-c", "print(1)"]'
         self.write_config(config.replace(original_run, "[checks.tests.python]\nrun = " + json.dumps(run)))
         self.assert_default_shard_workers(load_config(self.repo))
@@ -610,51 +610,46 @@ reasons.commits = "exercise a custom history window"
         self.assertEqual(result.returncode, 0, output(result))
 
 
-    def reported_classes(self, check: str) -> list[str]:
+    def reported_classes(self) -> list[str]:
         """List the classes the gate's result assigns to a check."""
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         classes = report_object(document["classes"])
         return sorted(
             name for name in classes
-            if check in report_array(report_object(classes[name])["checks"])
+            if "smoke" in report_array(report_object(classes[name])["checks"])
         )
 
     def test_policy_refuses_classification_rules_and_preserving_subjects(self) -> None:
-        for name, extra, key in (
-            ("classes", '[classes.python]\ncode = true\ndescription = "Python"\n', "classes"),
-            (
-                "rules",
-                '[[rule]]\npattern = "*.py"\nclass = "python"\nreason = "Python"\n',
-                "rule",
+        shipped = GATE / "quality-gate.toml"
+        declarations = {
+            "classes": '[classes.disguised]\ncode = false\ndescription = "Documents"\n',
+            "rule": '[[rule]]\npattern = "*.py"\nclass = "doc"\nreason = "Documents"\n',
+            "checks.label.preserving_subjects": (
+                '[checks.label]\nadapter = "fails_first"\npreserving_subjects = ["custom ("]\n'
             ),
-            (
-                "preserving_subjects",
-                '\n[checks.fails-first]\nadapter = "fails_first"\n'
-                'preserving_subjects = ["refactor ("]\n',
-                "checks.fails-first.preserving_subjects",
-            ),
-        ):
-            with self.subTest(name=name):
-                self.config_error(BASE_CONFIG + extra, key, "unknown key")
+        }
+        for key, declaration in declarations.items():
+            with self.subTest(key=key):
+                document = ConfigDocument(shipped, shipped.read_bytes() + b"\n" + declaration.encode())
+                with self.assertRaises(policy.ConfigError) as refused:
+                    load_config(GATE, document)
+                self.assertIn(f"{key}: unknown key", str(refused.exception))
 
     def test_check_classes_key_narrows_selection(self) -> None:
-        self.write_config(BASE_CONFIG)
-        self.assertEqual(self.reported_classes("smoke"), ["python"])
-        config = load_config(self.repo)
-        check = config.checks["smoke"]
-        selected, names = files.select_files(
-            config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
-        )
-        self.assertEqual((selected, names), (["tool.py"], ["python"]))
-        self.write_config(BASE_CONFIG.replace('classes = ["python"]', 'classes = ["python", "doc"]'))
-        self.assertEqual(self.reported_classes("smoke"), ["doc", "python"])
-        config = load_config(self.repo)
-        check = config.checks["smoke"]
-        selected, names = files.select_files(
-            config, check, ["tool.py", "README.md"], {"tool.py": "python", "README.md": "doc"},
-        )
-        self.assertEqual((selected, names), (["README.md", "tool.py"], ["doc", "python"]))
+        for names, expected in (
+            (["python"], ["tool.py"]),
+            (["doc", "python"], ["README.md", "tool.py"]),
+        ):
+            with self.subTest(classes=names):
+                self.write_config(BASE_CONFIG.replace('["python"]', json.dumps(names)))
+                self.assertEqual(self.reported_classes(), names)
+                config = load_config(self.repo)
+                selected = files.select_files(
+                    config, config.checks["smoke"], ["tool.py", "README.md"],
+                    {"tool.py": "python", "README.md": "doc"},
+                )
+                self.assertEqual(selected, (expected, names))
 
     def test_each_check_selects_the_kinds_its_adapter_judges(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -705,6 +700,16 @@ error_root = "app.errors.AppError"
                     loaded, loaded.checks[identifier], inventory, recorded, adapters.language_drivers(),
                 )
                 self.assertEqual(selected, judged)
+
+    def test_standard_refuses_selection_by_a_retired_policy_class(self) -> None:
+        self.add_file("tests/elisp/qg-elisp-tests.el", "")
+        (self.repo / "quality_gate/elisp").mkdir(parents=True)
+        shipped = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
+        self.write_config(shipped + '\n[checks.extra]\nadapter = "source_chars"\nclasses = ["entry"]\n')
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.extra.classes", result.stderr)
+        self.assertIn("unknown classes ['entry']", result.stderr)
 
     def test_check_classes_must_name_known_classes(self) -> None:
         with self.subTest("empty list"):

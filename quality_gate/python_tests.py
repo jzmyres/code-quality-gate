@@ -14,8 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar, TypedDict, TypeGuard
 
-from . import output_patterns, resources, shell_syntax, suite_probe, suite_results
-from . import suite_shards as suite_shards
+from . import output_patterns, resources, shell_syntax, suite_probe, test_results
+from . import test_shards as test_shards
 from .adapter_core import (
     AdapterContext,
     SelectedRun,
@@ -47,7 +47,7 @@ from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunLimits,
 from .runner import CheckDeadline
 from .runner import bind_environment, environment_option, explicit_environment
 from .runner import run as run
-from .suite_results import finish_temporary, read_cleanup_errors, temporary_test_directory
+from .test_results import finish_temporary, read_cleanup_errors, temporary_test_directory
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
 
 
@@ -84,6 +84,7 @@ def parse_spec(
             "coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
         )
     assert isinstance(mode, str)
+    runner = _python_runner(path.parent, run)
     return _PythonTestsSpec(
         run,
         pattern_text,
@@ -92,7 +93,21 @@ def parse_spec(
         skipped_pattern,
         budget,
         CoverageMode(mode),
+        discovery=test_shards.discovery_start(*runner) if runner else None,
     )
+
+
+def _python_runner(root: Path, run: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
+    """Identify the module or bundled sharder and the arguments its discovery parser receives."""
+    arguments = run[python_argument_start(run, 1):]
+    if arguments[:2] in _MODULE_PROBE_PREFIXES:
+        return arguments[1], arguments[2:]
+    if arguments and (
+        arguments[0] == "quality_gate/test_shards.py"
+        or (root / arguments[0]).resolve() == Path(test_shards.__file__).resolve()
+    ):
+        return "shards", arguments[1:]
+    return None
 
 
 def _python_prefix() -> list[str]:
@@ -129,7 +144,7 @@ def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
     if len(command) < 2 or command[0] != "{python}":
         return False
     try:
-        return (root / command[1]).samefile(Path(__file__).with_name("suite_shards.py"))
+        return (root / command[1]).samefile(Path(__file__).with_name("test_shards.py"))
     except OSError:
         return False
 
@@ -189,10 +204,10 @@ def _instrumented_command(
         python = argv[:python_argument_start(argv, 1)]
     else:
         python = (executable,)
-    if kind == suite_shards.UNITTEST_KIND:
+    if kind == test_shards.UNITTEST_KIND:
         report = data_dir / "unittest-results.json"
         command = ProcessSupervisor.script_command(
-            Path(__file__).with_name("suite_shards.py"),
+            Path(__file__).with_name("test_shards.py"),
             ["--_qg-unittest-run", str(report), *environment_option(), *arguments, *selection],
             prefix=python,
         )
@@ -210,7 +225,7 @@ def _instrumented_command(
 
 class _UnittestReport(TypedDict):
     ids: list[str]
-    records: list[suite_shards.ReportRecord]
+    records: list[test_shards.ReportRecord]
     fixtures: list[Sequence[str]]
 
 
@@ -239,11 +254,11 @@ def _validate_result_document(document: JsonObject, *, only: str | None = None) 
     if set(document) != {"ids", "records", "fixtures"}:
         return False
     ids = document["ids"]
-    if not suite_shards.valid_ids(ids):
+    if not test_shards.valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
-    suite_shards.validate_records(
+    test_shards.validate_records(
         document["records"], document["fixtures"],
-        selection=suite_shards.ExpectedOccurrences(ids=ids, expected=_report_positions(ids, only)),
+        selection=test_shards.ExpectedOccurrences(ids=ids, expected=_report_positions(ids, only)),
     )
     return True
 
@@ -285,20 +300,20 @@ def _unittest_record(
     text: str | None,
     *,
     boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
-) -> suite_results.TestRecord:
+) -> test_results.TestRecord:
     if native == ExecutionOutcome.RUN_ERROR:
-        outcome = suite_results.Outcome.ERRORED
-    elif native in suite_shards.FAILED_OUTCOMES:
-        outcome = suite_results.Outcome.FAILED
+        outcome = test_results.Outcome.ERRORED
+    elif native in test_shards.FAILED_OUTCOMES:
+        outcome = test_results.Outcome.FAILED
     else:
-        fixture = suite_shards.FIXTURE_OUTCOMES.get(native, native)
+        fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
         if fixture == ExecutionOutcome.RUN_ERROR:
-            outcome = suite_results.Outcome.NOT_RUN
-        elif fixture == suite_results.Outcome.SKIPPED.value:
-            outcome = suite_results.Outcome.SKIPPED
+            outcome = test_results.Outcome.NOT_RUN
+        elif fixture == test_results.Outcome.SKIPPED.value:
+            outcome = test_results.Outcome.SKIPPED
         else:
-            outcome = suite_results.Outcome.PASSED
-    return suite_results.TestRecord(
+            outcome = test_results.Outcome.PASSED
+    return test_results.TestRecord(
         name,
         outcome,
         duration,
@@ -313,7 +328,7 @@ def _unittest_record(
     )
 
 
-def _fixture_worker(native: suite_shards.ReportRecord) -> int:
+def _fixture_worker(native: test_shards.ReportRecord) -> int:
     pid, started_at, ended_at = native[6:9]
     worker_pid = resources.worker_pid(pid)
     for label, value in (("started_at", started_at), ("ended_at", ended_at)):
@@ -322,8 +337,8 @@ def _fixture_worker(native: suite_shards.ReportRecord) -> int:
     return worker_pid
 
 
-def _unittest_terminal_record(native: suite_shards.ReportRecord) -> suite_results.TestRecord:
-    position = suite_shards.record_position(native)
+def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.TestRecord:
+    position = test_shards.record_position(native)
     _, name, outcome, events, duration, fixture, worker_pid, started_at, ended_at = native[:9]
     assert isinstance(name, str) and isinstance(outcome, str)
     try:
@@ -338,7 +353,7 @@ def _unittest_terminal_record(native: suite_shards.ReportRecord) -> suite_result
         interval = resources.boundary(worker_pid, started_at, ended_at)
     except ValueError as error:
         raise ValueError(f"position {position + 1} ({name!r}): {error}") from error
-    assert suite_shards.valid_events(events, suite_shards.EVENT_OUTCOMES)
+    assert test_shards.valid_events(events, test_shards.EVENT_OUTCOMES)
     assert type(duration) is int or type(duration) is float
     return _unittest_record(
                name,
@@ -346,13 +361,13 @@ def _unittest_terminal_record(native: suite_shards.ReportRecord) -> suite_result
                duration,
                "\n".join(event[2] for event in events),
                boundary_details=_TestOccurrence(
-                   position=position, boundary=interval, cpu_seconds=suite_shards.record_cpu(native),
-                   source=suite_shards.record_source(native),
-                   assertions=suite_shards.record_assertions(native),
+                   position=position, boundary=interval, cpu_seconds=test_shards.record_cpu(native),
+                   source=test_shards.record_source(native),
+                   assertions=test_shards.record_assertions(native),
                ))
 
 
-def _result_report(path: Path | None, *, only: str | None = None) -> suite_results.UnittestEvidence:
+def _result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
     """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
         return None, None
@@ -382,23 +397,23 @@ def _pytest_source(row: JsonObject, label: str, name: str) -> tuple[str, int]:
     return path, line
 
 
-def _pytest_record(row: JsonObject, position: int) -> suite_results.TestRecord:
+def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
-    outcome = suite_results.Outcome(field(row["outcome"], str, label))
+    outcome = test_results.Outcome(field(row["outcome"], str, label))
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
     optional_field(row["xdist_worker"], str, label)
     assertions = row["assertions"]
-    if assertions is not None and not suite_shards.valid_assertion_count(assertions):
+    if assertions is not None and not test_shards.valid_assertion_count(assertions):
         raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
-    if (cpu, duration, outcome) == (None, None, suite_results.Outcome.NOT_RUN):
-        return suite_results.TestRecord(name, outcome, None, condition, outcome.value, position)
+    if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
+        return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
     source = _pytest_source(row, label, name)
-    if not suite_shards.valid_duration(cpu) or not suite_shards.valid_duration(duration):
+    if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
-    return suite_results.TestRecord(
+    return test_results.TestRecord(
         name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
         source=source, assertions=assertions,
     )
@@ -412,13 +427,13 @@ def _pytest_selection_error(path: Path, only: str, rows: str) -> str:
 
 
 def _pytest_selected_result(
-    path: Path, only: str, records: list[suite_results.TestRecord],
-) -> suite_results.UnittestEvidence:
+    path: Path, only: str, records: list[test_results.TestRecord],
+) -> test_results.UnittestEvidence:
     ran = [
         record for record in records
-        if (record.outcome, record.cpu_seconds) != (suite_results.Outcome.NOT_RUN, None)
+        if (record.outcome, record.cpu_seconds) != (test_results.Outcome.NOT_RUN, None)
     ]
-    seen = [(record.name, record.outcome is suite_results.Outcome.NOT_RUN) for record in ran]
+    seen = [(record.name, record.outcome is test_results.Outcome.NOT_RUN) for record in ran]
     if seen == [(only, False)]:
         return ran, None
     rows = [(record.name, record.outcome.value) for record in records]
@@ -439,7 +454,7 @@ def _workers_without_coverage(
 
 def _pytest_result_report(
     path: Path | None, *, only: str | None = None, coverage: bool = True
-) -> suite_results.UnittestEvidence:
+) -> test_results.UnittestEvidence:
     assert path is not None
     document: JsonValue = None
     try:
@@ -462,7 +477,7 @@ def _pytest_result_report(
 
 def _read_unittest_run(
     path: Path | None, child: RunResult, driver: _Translator,
-) -> suite_results.UnittestEvidence:
+) -> test_results.UnittestEvidence:
     if child.returncode and path is not None and not path.exists():
         return None, None
     return driver(path)
@@ -473,7 +488,7 @@ def _tests_summary(
     deadline: float,
     *,
     status: _PythonTestStatus,
-) -> suite_results.PythonSummary:
+) -> test_results.PythonSummary:
     spec = status.spec
     diagnostics = child.diagnostics()
     matches, evaluation = output_patterns.pattern_matches(
@@ -506,7 +521,7 @@ def _tests_summary(
         )
     CheckDeadline.mark("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get(ResultField.TESTS, []), matches.get(suite_results.Outcome.SKIPPED.value, []),
+        spec, matches.get(ResultField.TESTS, []), matches.get(test_results.Outcome.SKIPPED.value, []),
     )
     return ran, skipped, output_patterns.capture_reason(child, error), None
 
@@ -562,7 +577,7 @@ def _tests_evidence(
     diagnostics: Diagnostics,
     *,
     status: _PythonTestStatus,
-) -> suite_results.CoverageEvidence | CheckResult:
+) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
     settings = coverage_config_text(root, status.spec.coverage)
@@ -585,10 +600,10 @@ def _tests_evidence(
             f"coverage combination failed: {error}",
             outcome="unsupported", diagnostics=diagnostics, report=False,
         )
-    return suite_results.CoverageEvidence(combined_file, config_file, settings)
+    return test_results.CoverageEvidence(combined_file, config_file, settings)
 
 
-type _Translator = Callable[[Path | None], suite_results.UnittestEvidence]
+type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
 
 
 def run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()) -> CheckResult:
@@ -599,7 +614,7 @@ def run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()
     assert isinstance(spec, _PythonTestsSpec)
     if result.measurement is not None:
         result.measurement = {**result.measurement, "coverage_mode": spec.coverage}
-    return suite_results.report_resources(context, result, sampler)
+    return test_results.report_resources(context, result, sampler)
 
 
 def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | str:
@@ -609,7 +624,7 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     if _uses_shard_runner(context.root, spec.run):
         return "shards", spec.run[2:]
     _, kind, arguments = _probe_command(context.root, spec.run)
-    if kind in (suite_shards.UNITTEST_KIND, suite_probe.PYTEST):
+    if kind in (test_shards.UNITTEST_KIND, suite_probe.PYTEST):
         return kind, arguments
     return f"{' '.join(spec.run)!r} ({kind})"
 
@@ -645,7 +660,7 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
         unexecuted = [str(context.root / path) for path in sorted(reached)]
         write_unexecuted_coverage(combined, settings, unexecuted)
         result.evidence_path = combined
-        result.adapter_data = suite_results.CoverageEvidence(combined, configuration, settings)
+        result.adapter_data = test_results.CoverageEvidence(combined, configuration, settings)
     return result
 
 
@@ -663,7 +678,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     chosen = sorted(reached.intersection(context.test_files(SourceLanguage.PYTHON)))
     reason = (
         None if kind == suite_probe.PYTEST
-        else suite_shards.selection_widening(context.root, kind, arguments, chosen)
+        else test_shards.selection_widening(context.root, kind, arguments, chosen)
     )
     if reason is not None:
         return f"the suite command {' '.join(spec.run)!r} {reason}"
@@ -772,10 +787,10 @@ def _finish_python_tests(
     spec = check_run.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     diagnostics = child.diagnostics()
-    return suite_results.finish_python(
+    return test_results.finish_python(
         check_run,
         child,
-        report_tools=suite_results.PythonReportTools(
+        report_tools=test_results.PythonReportTools(
             translator=(
                 partial(_read_unittest_run, child=child, driver=translate)
                 if evidence.report is not None and evidence.report.name == "unittest-results.json"
@@ -798,7 +813,7 @@ def _finish_python_tests(
             ) if evidence.coverage else None,
             sampler=evidence.sampler,
         ),
-        report_files=suite_results.PythonReportFiles(
+        report_files=test_results.PythonReportFiles(
             report=evidence.report, temporary_reason=evidence.temporary_reason,
             driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
             file_selection=evidence.file_selection,
@@ -825,7 +840,7 @@ def _pytest_executable(root: Path, launcher: str) -> str:
 
 
 def _unsupported_probe(argv: tuple[str, ...]) -> MeasurementUnavailableError:
-    return MeasurementUnavailableError(f"expected unittest, suite_shards.py, pytest or doctest: {argv!r}")
+    return MeasurementUnavailableError(f"expected unittest, test_shards.py, pytest or doctest: {argv!r}")
 
 
 _MODULE_PROBE_PREFIXES = {("-m", name) for name in (unittest.__name__, *suite_probe.PROBES)}
@@ -840,14 +855,9 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
     if Path(launcher).name in {suite_probe.PYTEST, "py.test"}:
         return _pytest_executable(root, launcher), suite_probe.PYTEST, argv[1:]
     executable = _python_executable(argv)
-    arguments = argv[python_argument_start(argv, 1):]
-    if arguments[:2] in _MODULE_PROBE_PREFIXES:
-        return executable, arguments[1], arguments[2:]
-    if arguments and (
-        arguments[0] == "quality_gate/suite_shards.py"
-        or (root / arguments[0]).resolve() == Path(suite_shards.__file__).resolve()
-    ):
-        return executable, "shards", arguments[1:]
+    runner = _python_runner(root, argv)
+    if runner:
+        return executable, *runner
     raise _unsupported_probe(argv)
 
 
@@ -857,20 +867,20 @@ def _missing_suite_input(root: Path, kind: str, arguments: tuple[str, ...]) -> b
         return any(not (root / file).exists() for file in files)
     if kind == suite_probe.PYTEST:
         return False
-    start = suite_shards.discovery_start(kind, arguments)
-    return start is not None and not (root / start).exists()
+    start = test_shards.discovery_start(kind, arguments)
+    return start is not None and not (root / start[0]).exists()
 
 
 def probe_suite(
     root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
     *, historical: bool = False,
-) -> suite_results.SuiteEvidence:
+) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _probe_command(root, spec.run)
     arguments = PolicyTable.expand_workers(arguments, Workers.default)
     if historical and _missing_suite_input(root, kind, arguments):
-        return suite_results.SuiteEvidence.missing_input()
+        return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)
@@ -884,7 +894,7 @@ def probe_suite(
         )
     else:
         command = ProcessSupervisor.script_command(
-            Path(__file__).with_name("suite_shards.py"),
+            Path(__file__).with_name("test_shards.py"),
             ["--_qg-unittest-probe", *environment_option(), kind, str(request), str(report), *arguments],
             prefix=python,
         )
@@ -897,7 +907,7 @@ def probe_suite(
         )
     finally:
         finish_temporary(temporary)
-    evidence = suite_results.read_suite_evidence(report, child)
+    evidence = test_results.read_suite_evidence(report, child)
     if kind not in suite_probe.PROBES:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence

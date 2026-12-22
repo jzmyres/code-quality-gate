@@ -143,7 +143,8 @@ class CandidateJudgedTests(FixtureCase):
     enforce_profile = True
 
     def write_tree(self, changes: dict[str, str]) -> None:
-        (self.repo / "a.py").unlink(missing_ok=True)
+        self.accept_types_of(["tests/a.py"])
+        (self.repo / "a.py").unlink()
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
 

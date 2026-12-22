@@ -150,7 +150,7 @@ DECISIONS = (
     ),
     Decision(
         "no_executed_tests",
-        "quality_gate/suite_results.py",
+        "quality_gate/test_results.py",
         "_zero_tests_reason",
         "comparison",
         "counts.executed == 0",
@@ -166,7 +166,7 @@ DECISIONS = (
     ),
     Decision(
         "tests_temporary_paths",
-        "quality_gate/suite_results.py",
+        "quality_gate/test_results.py",
         "read_cleanup_errors",
         "negate",
         "len(paths) > 0",

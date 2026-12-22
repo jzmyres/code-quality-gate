@@ -31,14 +31,14 @@ if TYPE_CHECKING:
     from quality_gate.runner import ProcessSupervisor
 
 sys.path.insert(0, str(GATE))
-shards = importlib.import_module("quality_gate.suite_shards")
+shards = importlib.import_module("quality_gate.test_shards")
 python_tests = importlib.import_module("quality_gate.python_tests")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 runner = importlib.import_module("quality_gate.runner")
-test_results = importlib.import_module("quality_gate.suite_results")
+test_results = importlib.import_module("quality_gate.test_results")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "shards" / "project.toml"
-SCRIPT = GATE / "quality_gate" / "suite_shards.py"
+SCRIPT = GATE / "quality_gate" / "test_shards.py"
 EXPECTED = {
     "unittest.loader._FailedTest.test_broken": "error",
     "test_output.OutputCase.test_failure": "failure",
@@ -1492,13 +1492,13 @@ class ShardHelperContractTests(unittest.TestCase):
 
     def test_discovery_start_reads_start_and_refuses_other_commands(self) -> None:
         self.assertEqual(
-            shards.discovery_start("shards", ["-s", "tests", "-p", "test*.py"]), "tests",
+            shards.discovery_start("shards", ["-s", "tests", "-p", "verify*.py"]), ("tests", "verify*.py"),
         )
         self.assertEqual(
-            shards.discovery_start("unittest", ["discover", "-s", "tests", "-t", "."]), "tests",
+            shards.discovery_start("unittest", ["discover", "-s", "tests", "-t", "."]), ("tests", "test*.py"),
         )
-        self.assertEqual(shards.discovery_start("shards", ["-p", "test*.py"]), ".")
-        self.assertEqual(shards.discovery_start("unittest", ["discover", "tests"]), "tests")
+        self.assertEqual(shards.discovery_start("shards", ["-p", "test*.py"]), (".", "test*.py"))
+        self.assertEqual(shards.discovery_start("unittest", ["discover", "tests"]), ("tests", "test*.py"))
         self.assertIsNone(shards.discovery_start("unittest", ["tests.test_b"]))
         self.assertIsNone(shards.discovery_start("shards", ["-s"]))
 

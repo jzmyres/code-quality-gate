@@ -66,7 +66,7 @@ The new over-bound list that GDEPTHFIX takes as input is:
 - Gate at `93aabf7`: `quality_gate/policy.py` (90), `quality_gate/gate_result.py` (82),
   `quality_gate/files.py` (72), `quality_gate/languages.py` (49), `quality_gate/runner.py` (40),
   `quality_gate/adapter_core.py` (29), `quality_gate/python_lang.py` (23),
-  `quality_gate/suite_results.py` (21), `quality_gate/graph_evidence.py` (20),
+  `quality_gate/test_results.py` (21), `quality_gate/graph_evidence.py` (20),
   `quality_gate/tools.py` (19), `quality_gate/map_derived.py` (19) and
   `quality_gate/elisp/qg-elisp-list.el` (19).
 - Harness at `b3058fe`: no file is over the bound.

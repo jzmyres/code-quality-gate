@@ -46,7 +46,7 @@ from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
 
 from quality_gate import (
-    output_patterns, pytest_cost, python_tests, regexrun, suite_probe, suite_results as test_results,
+    output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results,
 )
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
@@ -588,7 +588,7 @@ class PythonTestsTests(FixtureCase):
         self.failed_tests("command exited 1", "deliberate")
 
     def use_shard_runner(self, start: str = "tests") -> None:
-        script = GATE / "quality_gate" / "suite_shards.py"
+        script = GATE / "quality_gate" / "test_shards.py"
         self.write_config(tests_config(run=json.dumps([
             "{python}", str(script), "-s", start,
         ])))
@@ -627,7 +627,7 @@ class PackageOrigin(unittest.TestCase):
     def test_probe_suite_expands_the_workers_token(self) -> None:
         from quality_gate.adapters import load_config
 
-        script = GATE / "quality_gate" / "suite_shards.py"
+        script = GATE / "quality_gate" / "test_shards.py"
         self.write_config(tests_config(run=json.dumps([
             "{python}", str(script), "-s", "tests", "--workers", "{workers}",
         ])))
@@ -692,7 +692,7 @@ class PackageOrigin(unittest.TestCase):
         )
 
     def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
-        script = GATE / "quality_gate" / "suite_shards.py"
+        script = GATE / "quality_gate" / "test_shards.py"
         self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
         for arguments, detail in (
             (["-j", "7"], "-j '7'"),
@@ -714,7 +714,7 @@ class PackageOrigin(unittest.TestCase):
                 self.assertIn("the adapter supplies the worker count", result.stderr)
 
     def test_python_tests_refuses_a_policy_selection(self) -> None:
-        script = GATE / "quality_gate" / "suite_shards.py"
+        script = GATE / "quality_gate" / "test_shards.py"
         test_id = "test_sample.Sample.test_passes"
         self.add_test("test_sample", "    def test_passes(self):\n        pass\n")
         for command, selection in (
@@ -1684,10 +1684,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             Path("/repo"), ("python3", "-m", "unittest", "tests"), data_dir
         )
         self.assertEqual(unittest_command[:1], ("python3",))
-        self.assertEqual(
-            unittest_command[1],
-            str(Path(python_tests.__file__).resolve().with_name("suite_shards.py")),
-        )
+        self.assertEqual(unittest_command[1], str(Path(python_tests.test_shards.__file__).resolve()))
         self.assertEqual(unittest_command[2], "--_qg-unittest-run")
         self.assertEqual(unittest_report, data_dir / "unittest-results.json")
         doctest_command = ("{python}", "-m", "doctest", "sample.py")
@@ -2030,11 +2027,11 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         coverage_bytes = self.result_report_path().parent
         with mock.patch.object(runner.Workers, "default", return_value=4):
             command, report = python_tests._test_command(
-                GATE, ("{python}", "quality_gate/suite_shards.py", "-s", "tests"), coverage_bytes,
+                GATE, ("{python}", "quality_gate/test_shards.py", "-s", "tests"), coverage_bytes,
             )
         self.assertEqual(report, coverage_bytes / "test-results.json")
         self.assertEqual(command, (
-            "{python}", "quality_gate/suite_shards.py", "-s", "tests", "--result-report", str(report),
+            "{python}", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
             "--workers", "4", "--environment", "{environment}",
         ))
 

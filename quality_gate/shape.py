@@ -714,7 +714,7 @@ def _include_historical_paths(
     added = sorted(blobs.keys() - set(context.inventory_files))
     classes = dict(context.classes)
     for path in added:
-        name = Source.of_blob(path, blobs[path]).file_class(path)
+        name = Source.of_blob(path, blobs[path]).file_class(path, discovery=context.config.discovery)
         if name is not None:
             classes[path] = name
     return replace(context, inventory_files=[*context.inventory_files, *added], classes=classes)

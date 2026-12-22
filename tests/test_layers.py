@@ -211,7 +211,7 @@ class RatchetArchitectureTests(unittest.TestCase):
 
         modules = (
             "policy", "ratchet", "gate_result", "checks", "adapter_core", "profile", "files",
-            "suite_results", "static_findings", "worklist", "map_derived", "map_rows", "survey",
+            "test_results", "static_findings", "worklist", "map_derived", "map_rows", "survey",
             "outline", "identity", "languages", "crap",
         )
         comparisons = []

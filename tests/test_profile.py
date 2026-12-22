@@ -629,7 +629,8 @@ run = ["missing-command", "{files}"]
             r'\1classes = ["python", "bash"]\n', PROFILE_POLICY,
         )
         self.write_config(narrowed)
-        load_config(self.repo)
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 0, output(result))
         self.add_file("main.go", "package main\n")
         with self.assertRaisesRegex(
             ConfigError, r"api_shape check that measures go code .*main.go in class 'go'",

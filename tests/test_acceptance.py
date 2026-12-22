@@ -5,11 +5,10 @@ import fnmatch
 import json
 import unittest
 from dataclasses import dataclass, field
-from unittest import mock
 
 from support import FixtureCase, report_rows
 
-from quality_gate import adapters, python_types
+from quality_gate import adapters
 from quality_gate.files import SourceLanguage
 
 __all__ = ()
@@ -240,19 +239,6 @@ class AcceptanceTests(FixtureCase):
         selected = (SourceLanguage.BASH,)
         unmeasured = self.unmeasured_rules(selected, selected, SOURCES[SourceLanguage.BASH].files)
         self.assertEqual(unmeasured, {SourceLanguage.BASH: UNREAD[SourceLanguage.BASH]})
-
-    def accept_types_of(self, files: list[str]) -> None:
-        """Answer the type checker's launch at once, accepting exactly FILES; test_types runs the real one."""
-        package = self.base / "checker/mypy"
-        package.mkdir(parents=True)
-        (package / "__init__.py").write_text("", encoding="utf-8")
-        (package / "__main__.py").write_text(
-            f"import sys\nraise SystemExit(sys.argv[sys.argv.index('--') + 1:] != {files!r})\n",
-            encoding="utf-8",
-        )
-        self.enterContext(
-            mock.patch.object(python_types, "installed_tool", return_value=(None, package.parent)),
-        )
 
     def test_a_clean_mixed_repository_leaves_only_the_rules_without_a_reader(self) -> None:
         files = {

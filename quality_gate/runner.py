@@ -52,19 +52,6 @@ from typing import IO, ClassVar, Generic, NotRequired, TypedDict, TypeVar
 
 from .policy import UsageError
 
-_TYPE_NAMES = {
-    stat.S_IFIFO: "FIFO",
-    stat.S_IFSOCK: "socket",
-    stat.S_IFCHR: "character device",
-    stat.S_IFBLK: "block device",
-}
-
-
-def type_name(mode: int) -> str | None:
-    """Describe a filesystem mode in a diagnostic for unsupported entries."""
-    return _TYPE_NAMES.get(stat.S_IFMT(mode))
-
-
 CGROUP_ROOT = Path("/sys/fs/cgroup")
 CGROUP_MEMBERSHIP = Path("/proc/self/cgroup")
 CPU_TOPOLOGY_ROOT = Path("/sys/devices/system/cpu")

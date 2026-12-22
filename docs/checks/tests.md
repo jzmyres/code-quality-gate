@@ -20,7 +20,7 @@ suite settings, regardless of the adapter declared on the base. A missing suite 
 load directory, or test discovery root gives that check an empty base suite.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
-`quality_gate/suite_results.py` owns outcome classes, counts, verdicts, findings and report fields
+`quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
 for both runners. A suite with zero executed tests fails, including when every selected
 test is skipped. The report retains native outcomes and ERT expectedness and conditions.
 A passing test must execute an assertion. Python workers observe instructions at
@@ -57,7 +57,7 @@ are recorded independently of memory. Opaque Python commands still get run-level
     adapter = "tests"
 
     [checks.tests.python]
-    run = ["{python}", "code-quality-gate/quality_gate/suite_shards.py", "-s", "tests"]
+    run = ["{python}", "code-quality-gate/quality_gate/test_shards.py", "-s", "tests"]
     tests_pattern = "^Ran (\\d+) tests? in"
     skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
     budget_seconds = 900                  # optional; this is the default
@@ -162,7 +162,7 @@ check is `unsupported` and names the running version and the pinned names. The m
 `coverage_mode`.
 
 When `run` starts with `{python}` immediately followed by this gate installation's
-`suite_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
+`test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
 data directory and `--workers` with the host worker limit. A policy `run` for the shard runner
 that includes `-j` or `--workers` is a usage error because the adapter supplies the worker count.
 The adapter supplies test selection through `--only`. A policy `run` may not use this option.

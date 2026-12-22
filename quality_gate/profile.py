@@ -10,7 +10,7 @@ from .adapter_core import (
     ADAPTERS, AdapterContext, AdapterDescriptor, ProfileRule, check_read_paths,
 )
 from .files import (
-    CLASSES, Inventory, InventoryClasses, Repository, partition_languages, selection_classes,
+    Inventory, InventoryClasses, Repository, partition_languages, selection_classes,
 )
 from .policy import CheckDef, Config, ConfigDocument, ConfigError, RawTable
 
@@ -150,9 +150,7 @@ def _excused_file(descriptor: AdapterDescriptor, inventory: InventoryClasses, pa
     """Report whether a check need not select a file whose language it judges."""
     if not descriptor.judges_non_code and path not in inventory.code_paths:
         return True
-    return not descriptor.judges_tests and (
-        (item := CLASSES.get(inventory.get(path, ""))) is not None and item.test
-    )
+    return not descriptor.judges_tests and InventoryClasses.is_test(inventory.get(path))
 
 
 def _require_language_coverage(

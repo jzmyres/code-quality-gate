@@ -261,8 +261,8 @@ by something else (for example a directory) is not deleted and keeps its usual h
 records carry a git mode; mode `160000` identifies a gitlink, which the convention table places in
 `submodule` and is never opened or measured as a file. Every other entry is inspected with
 `lstat`. FIFOs, sockets and devices are rejected with a message. Code detection by shebang
-reads at most 4096 bytes and is limited to regular files. For language dispatch, a symlink
-selected by the inventory can still use the Python shebang of its regular target.
+reads at most 4096 bytes from a regular file, including the regular target of a symlink.
+A recognized interpreter takes precedence over the filename.
 
 ### Worker count
 

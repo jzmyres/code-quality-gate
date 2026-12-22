@@ -12,7 +12,7 @@ from pathlib import Path
 from . import shape, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
-from .files import CLASSES, Repository
+from .files import InventoryClasses, Repository
 from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .ratchet import FindingResult
@@ -86,7 +86,7 @@ def _occurrences(
         elif not (added := diff.added.get(relative)):
             continue
         yield from _file_occurrences(
-            root, relative, added, test_file=CLASSES[context.classes[relative]].test,
+            root, relative, added, test_file=InventoryClasses.is_test(context.classes[relative]),
         )
 
 

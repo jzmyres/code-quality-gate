@@ -12,7 +12,6 @@ from . import checks, gate_result, policy
 from .policy import Builtin
 from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_names, survey_graph_check
 from .files import (
-    CLASSES,
     CheckScope,
     InventoryClasses,
     ReadRecord,
@@ -30,7 +29,7 @@ _POLICY_FILE = "quality-gate.toml"
 def _survey_policy(root: Path, classified: dict[str, str]) -> policy.Config:
     path = root / _POLICY_FILE
     supported = {name for name, driver in language_drivers().items() if driver.module_edges is not None}
-    classes = [name for name, item in CLASSES.items() if item.language in supported]
+    classes = [name for name, item in InventoryClasses.TABLE.items() if item.language in supported]
     check = survey_graph_check(root, path, classes)
     return policy.Config.for_survey(path, classified, check)
 
@@ -91,7 +90,8 @@ def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
         if os.path.lexists(root / path)
     }
     classified = {
-        path: sources.get(path, Source(None)).file_class(path, gitlink=path in gitlinks) or _UNCLASSIFIED
+        path: sources.get(path, Source(None)).file_class(path, discovery=(), gitlink=path in gitlinks)
+        or _UNCLASSIFIED
         for path in sorted(tracked)
     }
     config = _survey_policy(root, classified)

@@ -6591,7 +6591,7 @@ def _required_command_argv(
 def _uses_unittest_shards(root: Path, run: tuple[str, ...]) -> bool:
     if len(run) < 2 or run[0] != "{python}":
         return False
-    shard_runner = Path(__file__).with_name("suite_shards.py")
+    shard_runner = Path(__file__).with_name("test_shards.py")
     try:
         return (root / run[1]).samefile(shard_runner)
     except OSError:

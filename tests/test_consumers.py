@@ -14,51 +14,12 @@ error_root = "errors.PackageError"
 
 [checks.api-shape]
 adapter = "api_shape"
-classes = ["python", "native"]
+classes = ["python", "lisp"]
 
 [checks.test-only]
 adapter = "test_only"
-classes = ["python", "native"]
+classes = ["python", "lisp"]
 
-[classes.native]
-code = true
-description = "Lisp fixture sources"
-
-[classes.suite]
-code = true
-test = true
-description = "Lisp fixture suite"
-
-[classes.shell]
-code = true
-description = "Shell fixture"
-
-[[rule]]
-pattern = "[!t]*.el"
-class = "native"
-reason = "Lisp fixture"
-
-[[rule]]
-pattern = "test-*.el"
-class = "suite"
-reason = "Lisp suite"
-
-[[rule]]
-pattern = "*.sh"
-class = "shell"
-reason = "Shell fixture"
-
-[[rule]]
-pattern = "Makefile"
-class = "config"
-reason = "Fixture make commands"
-"""
-
-_PYTHON_SUITE_CONFIG = _CONFIG.replace('pattern = "*.py"', 'pattern = "[!c]*.py"') + """
-[[rule]]
-pattern = "check_*.py"
-class = "suite"
-reason = "Python suite"
 """
 
 _PACKAGE = """\
@@ -73,7 +34,7 @@ _IDLE_FILES = {
     "Makefile": "run:\n\ttrue\n",
     "start.sh": "#!/bin/sh\nexit 0\n",
     "seed.el": "(provide 'seed)\n",
-    "test-seed.el": "(provide 'test-seed)\n",
+    "seed-tests.el": "(provide 'test-seed)\n",
 }
 
 _PREPARE = ("pkg.el", "pkg-prepare", "unused-public")
@@ -121,7 +82,7 @@ class LaunchConsumerTests(_ConsumerCase):
     def setUp(self) -> None:
         super().setUp()
         self.add_file("pkg.el", _PACKAGE)
-        self.add_file("test-pkg.el", _SUITE)
+        self.add_file("pkg-tests.el", _SUITE)
 
     def test_a_makefile_launch_consumes_the_function_it_names_and_only_with_the_launch(self) -> None:
         self.add_file("Makefile", "EMACS ?= emacs\nBATCH = $(EMACS) -Q --batch\n"
@@ -199,9 +160,8 @@ class LaunchConsumerTests(_ConsumerCase):
     def test_a_launch_consumes_only_definitions_of_the_language_it_runs(self) -> None:
         self.add_file("tool.py", "def pkg_entry():\n    return 1\n")
         self.add_file("pkg.el", _PACKAGE + "(defun pkg_entry () 4)\n")
-        self.write_config(_PYTHON_SUITE_CONFIG)
-        self.add_file("check_tool.py", "from tool import pkg_entry\npkg_entry()\n")
-        self.add_file("test-pkg.el", _SUITE + "(ert-deftest pkg-entry-test () (should (pkg_entry)))\n")
+        self.add_file("test_tool.py", "from tool import pkg_entry\npkg_entry()\n")
+        self.add_file("pkg-tests.el", _SUITE + "(ert-deftest pkg-entry-test () (should (pkg_entry)))\n")
         self.add_file("Makefile", "run:\n\temacs --batch -f pkg-prepare -f pkg_entry\n")
         self.assertEqual(self.measured_test_only(), ["tool.py:1"])
 
@@ -214,8 +174,7 @@ class LaunchConsumerTests(_ConsumerCase):
                          {("start.sh", "script"), ("Makefile", "script")})
 
     def test_a_launch_from_a_test_file_counts_nothing(self) -> None:
-        self.write_config(_PYTHON_SUITE_CONFIG)
-        self.add_file("check_launch.py", 'import subprocess\n'
+        self.add_file("test_launch.py", 'import subprocess\n'
                       'subprocess.run(["emacs", "-l", "pkg.el", "-f", "pkg-prepare"])\n')
         self.add_file("Makefile", "run:\n\temacs --batch -f pkg-idle\n")
         self.assertEqual(self.api_shape(), ({_PREPARE}, set()))
@@ -253,7 +212,7 @@ class DeclaredInterfaceTests(_ConsumerCase):
 (defvar sample-declared-elsewhere)
 (provide 'sample)
 ''')
-        self.add_file("test-sample.el", "(ert-deftest sample-command-test () (sample-command))\n")
+        self.add_file("sample-tests.el", "(ert-deftest sample-command-test () (sample-command))\n")
         found, _ = self.api_shape()
         self.assertEqual(found, {
             ("sample.el", name, "unused-public")
@@ -309,8 +268,7 @@ else:
     undeclared()
 ''')
         self.add_file("Makefile", "run:\n\tpython3 tool.py\n")
-        self.write_config(_PYTHON_SUITE_CONFIG)
-        self.add_file("check_tool.py", "from tool import exported, guarded\nexported()\nguarded()\n")
+        self.add_file("test_tool.py", "from tool import exported, guarded\nexported()\nguarded()\n")
         found, _ = self.api_shape()
         self.assertEqual(found, {("tool.py", "undeclared", "unused-public")})
 

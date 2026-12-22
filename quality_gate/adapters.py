@@ -50,9 +50,9 @@ from . import (
     surface_owner,
     suites,
     swallowed_errors,
-    suite_cost,
-    suite_only,
-    suite_results,
+    test_cost,
+    test_only,
+    test_results,
     type_check,
     untyped_interior,
     variant_dispatch,
@@ -63,7 +63,7 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, LispDeclarations
 from .elisp import list_command
-from .files import CLASSES, Repository, SourceLanguage, select_files
+from .files import InventoryClasses, Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
@@ -199,7 +199,7 @@ _NOT_IMPLEMENTED = 'def {name}(*args, **kwargs):\n    raise NotImplementedError(
 
 def _python_suite_definitions(
     _spec: policy.AdapterSpec, root: Path, files: list[str],
-) -> Iterator[suite_results.Definition]:
+) -> Iterator[test_results.Definition]:
     for path in files:
         if path.endswith(".py"):
             for name, scope in python_syntax.definition_names(root, path):
@@ -211,17 +211,17 @@ def _python_suite_definitions(
                         f"{_NOT_IMPLEMENTED.format(name=placeholder)}"
                         f"{scope}.{name} = {placeholder}\ndel {placeholder}\n"
                     )
-                yield suite_results.Definition(name, f"{path}:{scope}", path, stub)
+                yield test_results.Definition(name, f"{path}:{scope}", path, stub)
 
 
 def _elisp_suite_definitions(
     spec: policy.AdapterSpec, root: Path, files: list[str],
-) -> Iterator[suite_results.Definition]:
+) -> Iterator[test_results.Definition]:
     assert isinstance(spec, adapter_core.ElispTestsSpec)
     sources = [path for path in files if path.endswith(".el")]
     if sources:
         for path, name, stub in elisp_lang.definitions(root, sources, spec.budget_seconds):
-            yield suite_results.Definition(name, "", path, stub)
+            yield test_results.Definition(name, "", path, stub)
 
 
 _ELISP_DECLARATIONS = LispDeclarations(
@@ -294,7 +294,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
             "sort-key": frozenset({"tabulated-list-sort-key"}),
         },
         lint=elisp_lint.measure,
-        suite=suite_results.SuiteDriver(
+        suite=test_results.SuiteDriver(
             keys=("suite", "load_path", "budget_seconds"),
             parse=elisp_tests.parse_spec,
             run=elisp_tests.run_tests,
@@ -374,7 +374,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
             "logger": frozenset({"logging.getLogger", "logging.Logger", "logging.LoggerAdapter"}),
         },
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
-        suite=suite_results.SuiteDriver(
+        suite=test_results.SuiteDriver(
             keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
             parse=lambda raw, _root, path, key: python_tests.parse_spec(raw, path, key),
             run=python_tests.run_python_tests,
@@ -489,14 +489,14 @@ for _descriptor in (
     source_chars.ADAPTER,
     path_scope.ADAPTER,
     suites.bind(LANGUAGE_DRIVERS),
-    suite_cost.ADAPTER,
+    test_cost.ADAPTER,
     fails_first.ADAPTER,
     api_shape.ADAPTER,
     lint.ADAPTER,
     type_check.ADAPTER,
     crap.bind(LANGUAGE_DRIVERS),
     shape.ADAPTER,
-    suite_only.ADAPTER,
+    test_only.ADAPTER,
     mutation.bind(LANGUAGE_DRIVERS),
     variant_dispatch.ADAPTER,
     verification.ADAPTER,
@@ -557,6 +557,19 @@ def candidate_policy(root: Path) -> policy.ConfigDocument:
     return policy.ConfigDocument(path, raw)
 
 
+def parse_config(document: policy.ConfigDocument, *, allow_unknown: bool) -> Config:
+    """Validate adapter declarations and class selections without inspecting the worktree."""
+    config = document.config(ADAPTERS, allow_unknown=allow_unknown)
+    for check in config.checks.values():
+        unknown = sorted(set(check.classes or ()) - InventoryClasses.TABLE.keys())
+        if unknown:
+            raise ConfigError(
+                f"{config.path}: checks.{check.id}.classes: expected inventory classes from "
+                f"[{', '.join(sorted(InventoryClasses.TABLE))}], got unknown classes {unknown}"
+            )
+    return config
+
+
 def load_config(
     root: Path, document: policy.ConfigDocument | None = None, *, allow_unknown: bool = False,
 ) -> Config:
@@ -564,14 +577,7 @@ def load_config(
 
     DOCUMENT is the policy the caller has already read.
     """
-    config = (document or candidate_policy(root)).config(ADAPTERS, allow_unknown=allow_unknown)
-    for check in config.checks.values():
-        unknown = sorted(set(check.classes or ()) - CLASSES.keys())
-        if unknown:
-            raise ConfigError(
-                f"{config.path}: checks.{check.id}.classes: expected inventory classes from "
-                f"[{', '.join(sorted(CLASSES))}], got unknown classes {unknown}"
-            )
+    config = parse_config(document or candidate_policy(root), allow_unknown=allow_unknown)
     return profile.validate(root, config, LANGUAGE_DRIVERS)
 
 

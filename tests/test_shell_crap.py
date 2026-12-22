@@ -154,7 +154,7 @@ decisions() {
         self.assertEqual(check["reason"], "coverage unreliable: tests did not pass")
 
     def test_tracing_is_inherited_by_nested_bash_and_kept_out_of_test_output(self) -> None:
-        command = ["{python}", str(GATE / "quality_gate" / "suite_shards.py"), "-s", "tests"]
+        command = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
         self.write_config(tests_config(run=json.dumps(command)) + SHELL_CHECK)
         script = SIMPLE_SCRIPT.replace("hello\n", "bash -c '[[ $- == *x* ]]'\ncd tests\nhello\n")
         self.add_file("example.sh", script)

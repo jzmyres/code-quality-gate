@@ -52,10 +52,7 @@ class HistoryReportTests(FixtureCase):
 
     def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
         (self.repo / "a.py").unlink()
-        policy = BASE_CONFIG
-        policy = policy.replace('[[rule]]\npattern = "*.py"', """
-""".rstrip())
-        self.write_config(policy + HISTORY + r"""
+        self.write_config(BASE_CONFIG + HISTORY + r"""
 min_revs = 2
 reasons.min_revs = "include files changed in two fixture commits"
 min_shared_revs = 2

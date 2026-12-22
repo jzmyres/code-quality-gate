@@ -23,7 +23,7 @@ __all__ = ()
 
 
 def shard_command(gate: Path) -> str:
-    return json.dumps(["{python}", str(gate / "quality_gate" / "suite_shards.py"), "-s", "tests"])
+    return json.dumps(["{python}", str(gate / "quality_gate" / "test_shards.py"), "-s", "tests"])
 
 
 SHARD_COMMAND = shard_command(GATE)

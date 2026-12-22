@@ -12,7 +12,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 
-from quality_gate import lint, resources, suite_results
+from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
@@ -45,7 +45,7 @@ from quality_gate.runner import (
 from quality_gate.runner import (
     run as run,
 )
-from quality_gate.suite_results import (
+from quality_gate.test_results import (
     finish_temporary,
     read_cleanup_errors,
     remove_temporary_directory,
@@ -57,11 +57,11 @@ _VERSION_TEXT_LIMIT = 128
 _ERT_SKIPPED = "ert-test-skipped"
 _EXECUTION_ERROR = ExecutionOutcome.RUN_ERROR
 _ERT_OUTCOMES = {
-    "ert-test-passed": (suite_results.Outcome.PASSED, suite_results.Outcome.FAILED),
-    "ert-test-failed": (suite_results.Outcome.PASSED, suite_results.Outcome.FAILED),
-    _ERT_SKIPPED: (suite_results.Outcome.SKIPPED, suite_results.Outcome.SKIPPED),
-    "ert-test-quit": (suite_results.Outcome.NOT_RUN, suite_results.Outcome.ERRORED),
-    "ert-test-aborted-with-non-local-exit": (suite_results.Outcome.NOT_RUN, suite_results.Outcome.ERRORED),
+    "ert-test-passed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
+    "ert-test-failed": (test_results.Outcome.PASSED, test_results.Outcome.FAILED),
+    _ERT_SKIPPED: (test_results.Outcome.SKIPPED, test_results.Outcome.SKIPPED),
+    "ert-test-quit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
+    "ert-test-aborted-with-non-local-exit": (test_results.Outcome.NOT_RUN, test_results.Outcome.ERRORED),
 }
 
 
@@ -214,7 +214,7 @@ class _ErtReport(TypedDict):
     definitions: list[EdebugDefinition]
 
 
-def _ert_records(rows: list[_ErtResult]) -> list[suite_results.TestRecord]:
+def _ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
     """Translate native ERT outcomes and timing into the common test evidence model."""
     return [_ert_record(row) for row in rows]
 
@@ -352,12 +352,12 @@ def _validate_result_file(row: JsonObject, label: str) -> None:
         raise ValueError(f"{label}: invalid test file {file!r}")
 
 
-def _ert_record(row: _ErtResult) -> suite_results.TestRecord:
+def _ert_record(row: _ErtResult) -> test_results.TestRecord:
     interval = resources.Boundary(row["worker_pid"], float(row["started_at"]), float(row["ended_at"]))
     native, expected = row["outcome"], row["expected"]
     expected_outcome, unexpected_outcome = _ERT_OUTCOMES[native]
     outcome = expected_outcome if expected else unexpected_outcome
-    return suite_results.TestRecord(
+    return test_results.TestRecord(
         row["id"],
         outcome,
         row["duration_seconds"],
@@ -404,7 +404,7 @@ def _validate_result_totals(
             resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
         except ValueError as error:
             raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
-    counts = suite_results.ert_native_counts(_ert_records(rows))
+    counts = test_results.ert_native_counts(_ert_records(rows))
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
         raise ValueError("ERT result counts disagree with native totals: "
@@ -764,10 +764,10 @@ def _finish_shards(
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
     records = _ert_records(document["test_results"])
-    return suite_results.finish_ert(
+    return test_results.finish_ert(
         check_run,
         _child_status(shards, 0, group),
-        evidence=suite_results.ErtEvidence(
+        evidence=test_results.ErtEvidence(
             records=records,
             evidence=evidence,
             definitions=document["definitions"],
@@ -797,7 +797,7 @@ def run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResul
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, only=only)
-    return suite_results.report_resources(
+    return test_results.report_resources(
         context, result, sampler, sharded=True,
     )
 
@@ -960,11 +960,11 @@ _SUITE_PROBE = r"""
 def probe_suite(
     root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
     *, historical: bool = False,
-) -> suite_results.SuiteEvidence:
+) -> test_results.SuiteEvidence:
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
     assert isinstance(spec, ElispTestsSpec)
     if historical and any(not (root / path).exists() for path in (spec.suite, *spec.load_path)):
-        return suite_results.SuiteEvidence.missing_input()
+        return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)
     report = state.result
     stage = directory / STAGE_FILENAME
@@ -984,4 +984,4 @@ def probe_suite(
             [*command[:-1], form], cwd=root, env=environment,
             limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
-    return suite_results.read_suite_evidence(report, child)
+    return test_results.read_suite_evidence(report, child)

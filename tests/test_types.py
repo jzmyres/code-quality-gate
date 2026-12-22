@@ -254,8 +254,7 @@ def computed(value: object, name: str) -> object:
             )
 
     def test_shell_and_elisp_are_not_measured(self) -> None:
-        self.write_config(TYPES_POLICY + """
-""")
+        self.accept_types_of(["a.py"])
         self.add_file("sample.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("sample.el", "(message \"hi\")\n")
         result, document = self.run_json("--only", "types", env=self.default_tool_env())

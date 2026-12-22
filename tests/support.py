@@ -419,6 +419,13 @@ class FixtureCase(unittest.TestCase):
             path.write_text(content, encoding="utf-8")
         return path
 
+    def track_fifo(self) -> None:
+        """Replace a tracked regular file with a pipe, which Git itself cannot stage."""
+        path = self.add_file("pipe", "regular\n")
+        self.git("add", "pipe")
+        path.unlink()
+        os.mkfifo(path)
+
     def read_file(self, relative: str) -> str:
         return (self.repo / relative).read_text(encoding="utf-8")
 
@@ -696,6 +703,21 @@ class FixtureCase(unittest.TestCase):
             text=True,
             encoding="utf-8",
             errors="replace",
+        )
+
+    def accept_types_of(self, files: list[str]) -> None:
+        """Require the type checker to receive exactly FILES in tests of file selection."""
+        from quality_gate import python_types
+
+        package = self.base / "checker/mypy"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "__main__.py").write_text(
+            f"import sys\nraise SystemExit(sys.argv[sys.argv.index('--') + 1:] != {files!r})\n",
+            encoding="utf-8",
+        )
+        self.enterContext(
+            mock.patch.object(python_types, "installed_tool", return_value=(None, package.parent)),
         )
 
     def install_fake_jscpd(

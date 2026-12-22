@@ -802,18 +802,14 @@ adapter = "env_surface"
 
     def test_self_policy_enforces_elisp_environment_surface(self) -> None:
         classified, _classes, _violations = files.Inventory(GATE, load_config(GATE)).classify()
-        paths = sorted(classified)
-        elisp_paths = sorted(path for path in paths if path.endswith(".el"))
+        elisp_paths = sorted(path for path in classified if path.endswith(".el"))
         self.assertTrue(elisp_paths)
 
         (self.repo / "a.py").unlink()
-        for relative in paths:
+        for relative in [*elisp_paths, "quality-gate.toml", "ruff.toml"]:
             destination = self.repo / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if destination.suffix == ".py":
-                destination.write_bytes(b"")
-            else:
-                shutil.copy2(GATE / relative, destination, follow_symlinks=False)
+            shutil.copy2(GATE / relative, destination, follow_symlinks=False)
         self.git("add", "-A", "-f")
 
         args = ("check", "--only", "env_surface", "--json")

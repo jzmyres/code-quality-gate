@@ -22,17 +22,20 @@ The first matching row places a file. No policy key changes the table.
 | Class | Files |
 | --- | --- |
 | `submodule` | A gitlink. |
-| `<language>-test` | Code in a `test` or `tests` directory, a Python file named `test*.py`, `*_test.py` or `conftest.py`, or an Emacs Lisp file named `*-test.el` or `*-tests.el`. |
+| `<language>-test` | Code in a `test` or `tests` directory, a Python file matching the runner's discovery directory and pattern, or an Emacs Lisp file named `*-test.el` or `*-tests.el`. |
 | `<language>` | Any other code. |
 | `fixture` | A file that is not code, in a `test` or `tests` directory. |
 | `ci` | A file under `.github/workflows`. |
 | `doc` | A file with suffix `.md`, `.rst`, `.org` or `.adoc`, or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
 | `config` | A JSON, TOML, YAML or Make file, or a file whose name starts with a dot. |
 
-A file is code when its suffix, name or shebang names a programming language; a shebang decides for a
-file whatever its name says, and a link without a suffix takes its target's shebang. A file whose
-content is code is placed in a code class and nowhere else. A shebang naming an interpreter the gate
-does not know leaves a file whose suffix and name name no language unclassified.
+Python files outside test directories follow the start directory and filename pattern of each
+unittest discovery command or bundled sharder. When no such runner is declared, the Python
+discovery names are `test*.py`, `*_test.py` and `conftest.py`.
+
+A programming language suffix or a recognized shebang places a file in a code class. A recognized
+shebang takes precedence over the filename, including for links to regular files. An unknown
+interpreter leaves the file unclassified unless the filename identifies a programming language.
 
 A finding has `subject`, `rule`, `message` and `blocking`. The subject is the path or the module
 directory. Each printed line starts with `inventory: inventory/<rule>: `.

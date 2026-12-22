@@ -150,14 +150,12 @@ class InventoryTests(FixtureCase):
         )
         for path in paths:
             self.add_file(path, "#!/usr/bin/env python3\nprint('code')\n")
-        result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
-        rows = {
-            row["path"]: row["class"]
-            for row in report_rows(self.check_by_id(document, "inventory"), "measurement", "inventory")
-        }
+        self.commit_all()
+        from quality_gate import survey
+
+        _, classes = survey._survey_inventory(self.repo)
         self.assertEqual(
-            {path: rows[path] for path in paths},
+            {path: classes[path] for path in paths},
             {
                 "README.md": "python",
                 "docs/guide.md": "python",
@@ -208,18 +206,12 @@ class InventoryTests(FixtureCase):
         self.assertTrue(blob.startswith("GateError: "), blob)
 
     def test_inventory_alone_decides_code(self) -> None:
-        def inventory_code_paths() -> frozenset[str]:
-            try:
-                config = load_config(self.repo)
-            except policy.ConfigError:
-                return frozenset()
-            _, classes, _ = files.Inventory(self.repo, config).classify()
-            assert isinstance(classes, files.InventoryClasses)
-            paths: frozenset[str] = classes.code_paths
-            return paths
-
-        self.assertIn("a.py", inventory_code_paths())
-        self.assertNotIn("README.md", inventory_code_paths())
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        inventory = self.check_by_id(document, "inventory")
+        code = {row["path"] for row in report_rows(inventory, "measurement", "inventory") if row["code"]}
+        self.assertIn("a.py", code)
+        self.assertNotIn("README.md", code)
 
     def test_shebang_interpreter_skips_env_options_and_assignments(
         self,
@@ -258,10 +250,7 @@ class InventoryTests(FixtureCase):
         self.assertIn("inventory: 5 files classified", result.stdout)
 
     def test_a_fifo_is_rejected(self) -> None:
-        self.add_file("pipe", "regular\n")
-        self.git("add", "pipe")
-        (self.repo / "pipe").unlink()
-        os.mkfifo(self.repo / "pipe")
+        self.track_fifo()
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
@@ -337,10 +326,9 @@ class InventoryTests(FixtureCase):
             "160000,1111111111111111111111111111111111111111,"
             "code-quality-gate",
         )
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 0, text)
-        self.assertIn("inventory: 5 files classified", result.stdout)
+        result = self.run_qg("inventory", "--list", "submodule")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.stdout, "code-quality-gate\n")
 
     def test_a_gitlink_stage_excludes_the_path_from_shebang_reads(self) -> None:
         self.add_file("script", "#!/bin/sh\necho hi\n")

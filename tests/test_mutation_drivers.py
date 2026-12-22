@@ -82,7 +82,7 @@ class RequiredSuiteDriverTests(MutationCase):
 
     def required_shard_config(self) -> str:
         shard_runner = (
-            Path(__file__).resolve().parents[1] / "quality_gate" / "suite_shards.py"
+            Path(__file__).resolve().parents[1] / "quality_gate" / "test_shards.py"
         ).as_posix()
         return 'python_import_roots = ["src"]\n' + mutation_config(requires="tests").replace(
             'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
@@ -120,8 +120,6 @@ class RequiredSuiteDriverTests(MutationCase):
     def test_required_command_suite_kills_a_python_mutant_as_it_does_for_bash(self) -> None:
         self.write_config(mutation_config(tests_check=False, requires="smoke").replace(
             'run = ["python3", "-c", "print(1)"]', 'run = ["python3", "-I", "checks/run_checks.py"]',
-        ).replace(
-            '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n', "",
         ))
         self.assert_suite_kills({
             "checks/run_checks.py": (
@@ -295,7 +293,7 @@ class SignalDriverTests(MutationCase):
         self.assert_signal_error("mutant run")
 
     def test_required_shard_worker_signal_is_a_check_error(self) -> None:
-        shard_runner = (Path(__file__).resolve().parents[1] / "quality_gate" / "suite_shards.py").as_posix()
+        shard_runner = (Path(__file__).resolve().parents[1] / "quality_gate" / "test_shards.py").as_posix()
         config = mutation_config(requires="tests").replace(
             '"-m", "unittest", "discover"', f'"{shard_runner}"',
         )

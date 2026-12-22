@@ -41,7 +41,7 @@ CHECK = """
 [checks.fails-first]
 adapter = "fails_first"
 """
-SHARDS = GATE / "quality_gate" / "suite_shards.py"
+SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
 [checks.unit]
 adapter = "tests"
@@ -213,9 +213,20 @@ class FailsFirstTests(FixtureCase):
         self.assert_preserving_pass()
 
     def test_refactor_label_is_owned_by_the_gate(self) -> None:
-        result, _ = self.judge_commit_kind(REFACTOR_SUBJECT)
-        self.assertEqual(result["outcome"], "pass", result)
-        self.assertEqual(report_value(result, "measurement", "commit_kind"), "preserving")
+        from quality_gate.languages import Languages
+        from quality_gate.policy import ConfigDocument
+
+        shipped = GATE / "quality-gate.toml"
+        declaration = CHECK.replace("checks.fails-first", "checks.label")
+        document = ConfigDocument(shipped, shipped.read_bytes() + (SUITE + declaration).encode())
+        config = load_config(GATE, document)
+        context = fixture_context(root=self.repo, config=config, check=config.checks["label"])
+        drivers = Languages(context.language_drivers).suites()
+        suites, _ = fails_first._configured_suites(config, drivers, ("unit",))
+        self.add_file("a.py", 'answer = int("1")\n')
+        self.commit_all(REFACTOR_SUBJECT)
+        evidence = fails_first._measure(context, self.base_sha, suites)
+        self.assertTrue(evidence.preserving, evidence.errors)
 
     def test_ert_refactor_accepts_a_new_test_passing_on_base(self) -> None:
         self.assert_preserving_pass(ert=True)
@@ -562,9 +573,6 @@ class Feature(unittest.TestCase):
         self.assertEqual(changes.new_ids(), {("unit", "python"): {TEST_ID}})
 
     def test_replay_installs_files_of_test_flagged_classes(self) -> None:
-        config = self.read_file("quality-gate.toml")
-        self.write_config(config + """
-""")
         self.add_file("tests/support.py", "old_helper = 1\n")
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
@@ -676,11 +684,11 @@ class Feature(unittest.TestCase):
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
         reason = report_text(result, "reason")
         self.assertIn(repr(tuple(command)), reason)
-        for kind in ("unittest", "suite_shards.py", "pytest", "doctest"):
+        for kind in ("unittest", "test_shards.py", "pytest", "doctest"):
             self.assertIn(kind, reason)
 
     def test_unittest_module_command_replays_native_ids(self) -> None:
-        from quality_gate import suite_shards as test_shards
+        from quality_gate import test_shards
         from quality_gate.run_state import Failure, FailureKind
 
         run = json.dumps(["{python}", "-I", "-m", "unittest", "discover", "-s", "tests"])
@@ -717,7 +725,7 @@ class Feature(unittest.TestCase):
         })
 
     def test_unittest_replay_classifies_a_missing_definition_in_module_setup(self) -> None:
-        from quality_gate import suite_shards as test_shards
+        from quality_gate import test_shards
         from quality_gate.run_state import Failure, FailureKind
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST + (
@@ -875,7 +883,7 @@ class Feature(unittest.TestCase):
 
     def test_changed_tests_require_comparable_definitions_for_existing_ids(self) -> None:
         from quality_gate.fails_first import _TestDefinition, _changed_tests
-        from quality_gate.suite_results import SuiteEvidence
+        from quality_gate.test_results import SuiteEvidence
 
         files = dict.fromkeys((TEST_ID, OLD_TEST_ID, "unchanged"), TEST_FILE)
         definitions = {OLD_TEST_ID: "after", "unchanged": "same"}
@@ -909,7 +917,7 @@ class Feature(unittest.TestCase):
     def test_preserving_verdict_requires_a_failed_assertion_or_a_missing_definition(self) -> None:
         from quality_gate.fails_first import _BaseResult, _DefinitionChanges
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome
+        from quality_gate.test_results import Outcome
 
         missing = Failure(FailureKind.MISSING_DEFINITION, "move")
         assertion = Failure(FailureKind.ASSERTION)
@@ -957,7 +965,7 @@ class Feature(unittest.TestCase):
     def test_preserving_finding_includes_the_missing_names_on_the_test(self) -> None:
         from quality_gate.fails_first import _BaseResult, _DefinitionChanges, _JudgedTest, _preserving_finding
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome
+        from quality_gate.test_results import Outcome
 
         test = _JudgedTest(TEST_ID, TEST_FILE, "new")
         definitions = _DefinitionChanges({}, {"render": {"a.py:"}})
@@ -973,7 +981,7 @@ class Feature(unittest.TestCase):
     def test_replay_attributes_startup_failures_only_to_tests_they_prevent(self) -> None:
         from quality_gate.fails_first import _BaseResult, _JudgedTest, _Replay, _Suite
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome, SuiteEvidence
+        from quality_gate.test_results import Outcome, SuiteEvidence
 
         moved = _JudgedTest("moved", TEST_FILE, "new")
         passed = _JudgedTest("passed", "tests/test_other.py", "new")
@@ -1002,7 +1010,7 @@ class Feature(unittest.TestCase):
     def test_replay_evidence_requires_assertion_failures_for_red(self) -> None:
         from quality_gate import fails_first
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome, SuiteEvidence
+        from quality_gate.test_results import Outcome, SuiteEvidence
 
         file, other = TEST_FILE, "tests/test_other.py"
         altered = fails_first._JudgedTest(OLD_TEST_ID, file, "altered")
@@ -1045,7 +1053,7 @@ class Feature(unittest.TestCase):
     def test_strict_record_proves_red_only_on_an_assertion_failure(self) -> None:
         from quality_gate import fails_first
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome
+        from quality_gate.test_results import Outcome
 
         assertion = fails_first._JudgedTest("assertion", TEST_FILE, "new")
         missing = fails_first._JudgedTest("missing", TEST_FILE, "new")
@@ -1094,7 +1102,7 @@ class Feature(unittest.TestCase):
     def test_evidence_lines_render_findings_red_tests_and_summary(self) -> None:
         from quality_gate import fails_first
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome
+        from quality_gate.test_results import Outcome
 
         altered = fails_first._JudgedTest("a", TEST_FILE, "altered")
         new = fails_first._JudgedTest("b", TEST_FILE, "new")
@@ -1580,7 +1588,7 @@ new_value = 2
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
 
     def test_native_probe_discovers_and_runs_only_requested_unittest(self) -> None:
-        from quality_gate import suite_shards as test_shards
+        from quality_gate import test_shards
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         args = ["discover", "-s", "tests"]
@@ -1605,7 +1613,7 @@ new_value = 2
         self.assertEqual(test_shards._unittest_replay_outcomes(duplicate), {TEST_ID: "passed"})
 
     def test_unittest_and_sharder_startup_errors_are_reported(self) -> None:
-        from quality_gate import suite_shards as test_shards
+        from quality_gate import test_shards
 
         with contextlib.chdir(self.repo), mock.patch.object(sys, "path", list(sys.path)):
             launches = (("unittest", ["discover", "-s", "absent"]), ("shards", ["-s", "absent"]))
@@ -1817,7 +1825,7 @@ literal""", str(value))
         """Exercise collection, replay and startup errors without loading ancestor conftests."""
         from quality_gate import python_tests
         from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.suite_results import Outcome
+        from quality_gate.test_results import Outcome
 
         pytest_python = create_pytest_venv(self.base / "pytest-venv")
         sample = "tests/test_sample.py"
@@ -1992,7 +2000,7 @@ class FailsFirstHelperTests(unittest.TestCase):
         from quality_gate import fails_first
         from quality_gate.adapters import language_drivers, load_config
         from quality_gate.languages import Languages
-        from quality_gate.suite_results import SuiteEvidence
+        from quality_gate.test_results import SuiteEvidence
 
         config = load_config(GATE)
         check = config.checks["tests"]

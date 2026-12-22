@@ -428,9 +428,7 @@ class SelectionTests(MutationCase):
 
     def test_mutation_rejects_duplicate_module_providers_across_import_roots(self) -> None:
         self.write_config(
-            'python_import_roots = ["src", "vendor"]\n' + mutation_config().replace(
-                '\n[[rule]]\npattern = "tests/*.py"\nclass = "test"\nreason = "tests"\n', "",
-            )
+            'python_import_roots = ["src", "vendor"]\n' + mutation_config()
         )
         MutationCase.base_commit(self, {"vendor/pkg/app.py": "value = 1\n"})
         self.commit({"src/pkg/app.py": CLASSIFY})

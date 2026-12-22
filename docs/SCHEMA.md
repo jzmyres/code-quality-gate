@@ -160,9 +160,8 @@ check is the exception: it takes every inventory code file and accepts no `class
 `classes` key is an array of inventory class names on any check; an empty array or an unknown class
 name is a configuration error. Narrowing can split files between checks but never drops a file the
 profile requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
-Whether a file is a test is the convention table's test flag on its class: a `test` or `tests`
-directory, a Python discovery name (`test*.py`, `*_test.py`, `conftest.py`), or an Emacs Lisp
-`*-test.el` or `*-tests.el` name. Path-scope, fails-first, shape, module_graph, surface_owner,
+The [convention table](checks/inventory.md#convention-table) assigns the test flag from the
+test directory, the Python runner's discovery scope or the Emacs Lisp test filename. Path-scope, fails-first, shape, module_graph, surface_owner,
 variant_dispatch, mutation, the native test runners and verification all read that one flag, and no
 other module decides test-ness by path or suffix. A policy that still declares `[classes]`,
 `[[rule]]`, `[code]` or other retired tables is refused with the unknown-key error naming it;

@@ -79,7 +79,7 @@ adapter = "env_surface"
 adapter = "tests"
 
 [checks.tests.python]
-run = ["{python}", "quality_gate/suite_shards.py", "-s", "tests"]
+run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]
 tests_pattern = "^Ran (\\d+) tests? in"
 skipped_pattern = "skipped=(\\d+)"
 budget_seconds = 3000

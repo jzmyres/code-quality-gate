@@ -333,12 +333,15 @@ class SurveyTests(FixtureCase):
         classified = {
             "a/one.py": "python", "script.sh": "bash", "README.md": "doc", "extra.rs": "rust",
         }
-        config = survey._survey_policy(self.repo, classified)
+        for path in classified:
+            self.add_file(path, "")
+        self.commit_all()
+        config, inventory = survey._survey_inventory(self.repo)
+        self.assertEqual({path: inventory[path] for path in classified}, classified)
         self.assertEqual(
-            files.selection_classes(config.checks["module-graph"], classified),
+            files.selection_classes(config.checks["module-graph"], inventory),
             ["bash", "bash-test", "lisp", "lisp-test", "python", "python-test"],
         )
-        self.assertNotIn("classes", vars(config))
         self.assertNotIn("module_contracts", vars(config))
 
     def test_public_definition_names_use_the_map_source(self) -> None:

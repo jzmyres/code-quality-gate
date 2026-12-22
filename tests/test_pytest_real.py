@@ -21,8 +21,7 @@ from quality_gate import adapters, python_tests
 from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
-from quality_gate.policy import ConfigDocument
-from quality_gate.suite_results import reported_test_rows
+from quality_gate.test_results import reported_test_rows
 
 __all__ = ()
 
@@ -161,7 +160,7 @@ class PytestRealTests(FixtureCase):
             return run_alone(context, name)
 
     def _tests_context(self, label: str, files: list[str]) -> AdapterContext:
-        config = ConfigDocument.read(self.repo / "quality-gate.toml").config(adapters.ADAPTERS)
+        config = adapters.load_config(self.repo)
         evidence_dir = self.base / f"{label}-evidence"
         evidence_dir.mkdir()
         return AdapterContext(
@@ -224,7 +223,7 @@ class PytestRealTests(FixtureCase):
 
     def test_selection_without_tests_passes_on_every_runner(self) -> None:
         """Pass and say so, without the zero-tests line, when the selected files define no test."""
-        shards = Path(python_tests.__file__).with_name("suite_shards.py")
+        shards = Path(python_tests.__file__).with_name("test_shards.py")
         self.add_file("tests/helper.py", "value = 1\n")
         self.add_file(
             "tests/test_other.py", "def test_other() -> None:\n    raise AssertionError('must not run')\n",
@@ -280,8 +279,8 @@ class PytestRealTests(FixtureCase):
             ("doctest", '["{python}", "-m", "doctest", "a.py"]',
              "the suite command '{python} -m doctest a.py' (doctest) cannot select files"),
             ("opaque", '["{python}", "run_suite.py"]', "the suite command cannot select files: "),
-            ("sharder", '["{python}", "quality_gate/suite_shards.py", "-s", "tests"]',
-             "'{python} quality_gate/suite_shards.py -s tests' (shards) cannot select files"),
+            ("sharder", '["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
+             "'{python} quality_gate/test_shards.py -s tests' (shards) cannot select files"),
         ):
             with self.subTest(runner=label):
                 self.write_config(pytest_config(run=run))

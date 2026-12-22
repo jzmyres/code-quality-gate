@@ -14,7 +14,7 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, declared_reader, optional_driver,
 )
 from .files import (
-    CLASSES, InventoryClasses, Repository, Source, SourceLanguage, partition_languages,
+    InventoryClasses, Repository, Source, SourceLanguage, partition_languages,
     source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
@@ -198,8 +198,9 @@ def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -
     blobs = {path: sources.blob(path) for path in sorted(changed & sources.regular_paths)}
     return {
         path: blob for path, blob in blobs.items()
-        if not (item := CLASSES.get(Source.of_blob(path, blob).file_class(path) or ""))
-        or not item.test
+        if not InventoryClasses.is_test(Source.of_blob(path, blob).file_class(
+            path, discovery=context.config.discovery,
+        ))
     }
 
 

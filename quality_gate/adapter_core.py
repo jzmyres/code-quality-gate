@@ -8,7 +8,7 @@ from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_
 
 from . import ratchet
 from .files import (
-    CLASSES, DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages,
+    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages,
     select_files, source_languages,
 )
 from .gate_result import CheckResult, CheckRun
@@ -405,7 +405,7 @@ class AdapterContext:
         """List the inventory files that a test-flagged class holds."""
         return frozenset(
             path for path in self.inventory_files
-            if (item := CLASSES.get(self.classes.get(path, ""))) is not None and item.test
+            if InventoryClasses.is_test(self.classes.get(path))
         )
 
     def test_files(self, language: str) -> list[str]:

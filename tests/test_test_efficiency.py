@@ -35,8 +35,8 @@ from quality_gate.runner import RunResult
 __all__ = ()
 
 
-SHARDS = GATE / "quality_gate" / "suite_shards.py"
-shards = python_tests.suite_shards
+SHARDS = GATE / "quality_gate" / "test_shards.py"
+shards = python_tests.test_shards
 
 PYTHON_POLICY = r"""
 schema = 2

@@ -161,16 +161,12 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.delta.compare_rejected_candidate("tool-change", targeted)
 
     def test_owner_case_gate_change(self) -> None:
-        self.fixture_gate()
-        self.delta.source_policy()
-        self.write_config(self.config_path.read_text(encoding="utf-8").replace(
-            '[checks.chars]\nadapter = "source_chars"',
-            '[checks.chars]\nadapter = "source_chars"\nclasses = ["python"]', 1,
-        ))
-        self.delta.process_runner = True
+        self.write_config('schema = 2\n[checks.chars]\nadapter = "source_chars"\nclasses = ["python"]\n')
         before = self.delta.verify_base()
         self.assertEqual(self.check_by_id(before, "chars")["outcome"], "pass")
+        self.fixture_gate()
         self.delta.change_gate_source()
+        self.delta.process_runner = True
         targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
         self.assertEqual(targeted[1]["changed_paths"], [])
         findings = self.check_by_id(targeted[1], "chars")["findings"]

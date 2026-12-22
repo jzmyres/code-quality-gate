@@ -16,7 +16,7 @@ from .lint import RUFF_IGNORE_SETTINGS
 from .policy import DeclaredSuite, CheckDef, Config, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 from .ratchet import Finding, Location
 from .runner import Diagnostics, CheckDeadline
-from .suite_results import SuiteDriver
+from .test_results import SuiteDriver
 
 
 @dataclass(frozen=True)

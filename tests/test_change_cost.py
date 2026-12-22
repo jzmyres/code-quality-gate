@@ -43,6 +43,31 @@ class ChangeCostTests(FixtureCase):
              "policy_keys_added=1, environment_reads_added=1"],
         )
 
+    def test_removing_classification_policy_counts_each_retired_key(self) -> None:
+        self.write_config(BASE_CONFIG + """
+[classes.doc]
+code = false
+description = "Documentation"
+
+[[rule]]
+pattern = "*.md"
+class = "doc"
+reason = "Markdown documents"
+
+[[rule]]
+pattern = "LICENSE"
+class = "doc"
+reason = "Licence text"
+""")
+        self.commit_all()
+        self.write_config(BASE_CONFIG)
+        self.commit_all()
+
+        run, result = self.run_json("--full", "--diff-base", "HEAD^")
+        self.assertEqual(run.returncode, 0, run.stderr)
+        cost = report_object(result, "change_cost")
+        self.assertEqual((cost["policy_keys_added"], cost["policy_keys_removed"]), (0, 11))
+
     def test_omits_change_cost_without_a_base(self) -> None:
         self.commit_all()
         run, result = self.run_json("--full")

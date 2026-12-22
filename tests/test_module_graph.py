@@ -1426,7 +1426,7 @@ class ModuleGraphTests(_GraphFixture):
             ("python_lang.py", "pytest_mutation_run.py"),
             ("python_tests.py", "covrun.py"),
             ("python_tests.py", "suite_probe.py"),
-            ("python_tests.py", "suite_shards.py"),
+            ("python_tests.py", "test_shards.py"),
         }
         sources = {
             f"quality_gate/{path}": "lisp" if path.endswith(".el") else "python"

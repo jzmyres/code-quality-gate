@@ -31,6 +31,8 @@ _API_SHAPE_KEY = "api_shape"
 _REASON_KEY = "reason"
 _ADAPTER_KEY = "adapter"
 _WORKERS_TOKEN = "{workers}"
+
+
 type JsonValue = None | bool | int | float | str | Sequence[JsonValue] | Mapping[str, JsonValue]
 type RawValue = JsonValue | date | time | Sequence[RawValue] | Mapping[str, RawValue]
 type RawTable = dict[str, RawValue]
@@ -488,6 +490,14 @@ class Config:
             item for item in self.policy_allowances() if item.owner == owner
         )
 
+    @cached_property
+    def discovery(self) -> tuple[tuple[str, str], ...]:
+        """Collect the directories and filename patterns the suite runners discover."""
+        return tuple(
+            check.spec.discovery for check in self.checks.values()
+            if isinstance(check.spec, SuiteSpec) and check.spec.discovery is not None
+        )
+
     def scored_languages(self, suite: CheckDef) -> frozenset[str]:
         """Return the languages whose CRAP checks score the coverage SUITE records."""
         return frozenset(
@@ -533,6 +543,7 @@ class SuiteSpec:
     """Identify the runner that parsed a native suite configuration."""
 
     runner_language: ClassVar[str]
+    discovery: tuple[str, str] | None = dataclass_field(default=None, kw_only=True)
 
 
 @runtime_checkable
@@ -884,7 +895,7 @@ def _parse_checks(
 
 
 def _narrow_check(check: CheckDef, table: PolicyTable) -> CheckDef:
-    """Apply a check's classes key; the profile refuses a name the convention lacks."""
+    """Apply a check's classes key; the registry checks each name against the convention."""
     if _CLASSES_KEY not in table.fields:
         return check
     names = table.strings(_CLASSES_KEY)
@@ -1086,7 +1097,7 @@ class ConfigDocument:
             case _:
                 raise GateError(f"{self.path}: expected a [tool.ruff] table")
 
-    def config(self, adapters: Mapping[str, PolicyAdapter], *, allow_unknown: bool = False) -> Config:
+    def config(self, adapters: Mapping[str, PolicyAdapter], *, allow_unknown: bool) -> Config:
         """Validate the policy against the supplied adapter registry."""
         document = self.table
         if _CODE_KEY in document.fields:

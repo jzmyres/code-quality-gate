@@ -18,7 +18,7 @@ policy does not declare them.
 The standard profile requires this check for Python and Emacs Lisp. Narrow it
 with `classes` to the relevant convention code classes, and supply the judged base with `--diff-base REV`.
 The check compares native IDs discovered by configured
-`python -m unittest`, bundled `suite_shards.py`, pytest (module or executable),
+`python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
 `python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and
 existing IDs whose assertions changed. Discovery compares Python `assert`,
 `self.assert*` and `pytest.raises`, and ERT `should`, `should-not` and

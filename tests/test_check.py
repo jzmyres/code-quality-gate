@@ -771,7 +771,7 @@ class ConcurrentCheckTests(FixtureCase):
             classes = context.classes
             assert isinstance(classes, InventoryClasses)
             self.assertEqual(classes.languages[link], "python")
-            self.assertEqual(classes.languages["script.toml"], "toml")
+            self.assertEqual(classes.languages["script.toml"], "python")
             return stub_check_result(context.check, 60)
 
         self.configure_checks({"first": 'adapter = "pooled-stub"'}, run)

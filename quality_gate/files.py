@@ -30,7 +30,7 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .runner import RunLimits, RunResult, ExecutionOutcome, type_name
+from .runner import RunLimits, RunResult, ExecutionOutcome
 from .runner import run as run
 
 @runtime_checkable
@@ -163,6 +163,14 @@ _DATA_LANGUAGES = frozenset({
     SourceLanguage.MAKE,
 })
 _SHEBANG_ENV = "env"
+_TYPE_NAMES = {
+    stat.S_IFIFO: "FIFO",
+    stat.S_IFSOCK: "socket",
+    stat.S_IFCHR: "character device",
+    stat.S_IFBLK: "block device",
+}
+
+
 @dataclass(frozen=True)
 class _GitFile:
     """Hold the repository-relative name and index mode returned by Git enumeration."""
@@ -697,7 +705,7 @@ def _scope_paths(repository: Repository, commit: str, operation: str) -> frozens
 
 def _selects_class(check: CheckDef, name: str) -> bool:
     """Tell whether a check's adapter judges the files of a class and its classes key keeps them."""
-    item = CLASSES.get(name)
+    item = InventoryClasses.TABLE.get(name)
     return (
         item is not None and (check.classes is None or name in check.classes)
         and check.judges(test=item.test, code=item.code)
@@ -827,6 +835,11 @@ def _shebang_interpreter(first_line: str, path: PurePath | str = "<shebang>") ->
     return _env_interpreter(words[1] if len(words) == 2 else "", path)
 
 
+def type_name(mode: int) -> str | None:
+    """Describe a filesystem mode in a diagnostic for unsupported entries."""
+    return _TYPE_NAMES.get(stat.S_IFMT(mode))
+
+
 class _InputError(UsageError):
     """A file the gate reads cannot be read safely or completely."""
 
@@ -939,11 +952,11 @@ class Source:
 
     @classmethod
     def of_file(cls, path: Path) -> Source:
-        """Classify a file by its interpreter, basename, or suffix, and a link without them by its target."""
+        """Classify a file by its interpreter, basename, or suffix, reading regular link targets too."""
         fallback = cls._of_path(path)
         mode = path.lstat().st_mode
-        unnamed_link = stat.S_ISLNK(mode) and fallback.language is None and path.is_file()
-        if stat.S_ISREG(mode) or unnamed_link:
+        linked_file = stat.S_ISLNK(mode) and path.is_file()
+        if stat.S_ISREG(mode) or linked_file:
             return cls._of_regular(_shebang_line(path), path)
         return fallback
 
@@ -955,7 +968,9 @@ class Source:
         except OSError as error:
             raise GateError(f"cannot read shebang of {path}: {error}") from error
 
-    def file_class(self, path: str, *, gitlink: bool = False) -> str | None:
+    def file_class(
+        self, path: str, *, discovery: tuple[tuple[str, str], ...], gitlink: bool = False,
+    ) -> str | None:
         """Name the class the convention places PATH in, or None when it places it in none.
 
         A file whose content is code is placed in a code class and nowhere else.
@@ -964,10 +979,11 @@ class Source:
             return _SUBMODULE_CLASS
         name = PurePosixPath(path)
         if self.code:
-            return _code_class(name, self.language)
+            suffix = _TEST_SUFFIX if _is_test_name(name, discovery) else ""
+            return f"{self.language}{suffix}"
         if self.foreign:
             return None
-        return next((kind for kind, holds in _NON_CODE_PLACES if holds(name, self)), None)
+        return _non_code_class(name, self.language)
 
     @classmethod
     def _of_path(cls, path: PurePosixPath | Path) -> Source:
@@ -1010,19 +1026,6 @@ class _FileClass:
         return self.language is not None
 
 
-CLASSES: Final[Mapping[str, _FileClass]] = {
-    **{
-        f"{language}{suffix}": _FileClass(f"{language} {noun}", language, test=bool(suffix))
-        for language in SourceLanguage if language not in _DATA_LANGUAGES
-        for suffix, noun in (("", "code"), (_TEST_SUFFIX, "tests"))
-    },
-    _DOCUMENT_CLASS: _FileClass("Documentation and licences"),
-    _CONFIG_CLASS: _FileClass("Configuration, lock files and ignore rules"),
-    _CI_CLASS: _FileClass("CI workflows"),
-    _FIXTURE_CLASS: _FileClass("Data in a test directory", test=True),
-    _SUBMODULE_CLASS: _FileClass("Submodules"),
-}
-
 _DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc"})
 _DOCUMENT_NAMES: Final = frozenset({"README", "LICENSE", "LICENCE", "COPYING", "NOTICE"})
 _CI_DIRECTORY: Final = (".github", "workflows")
@@ -1038,22 +1041,27 @@ def _in_test_directory(path: PurePosixPath) -> bool:
     return any(_TEST_DIRECTORY.fullmatch(part) for part in path.parts[:-1])
 
 
-_NON_CODE_PLACES: Final[tuple[tuple[str, Callable[[PurePosixPath, Source], bool]], ...]] = (
-    (_FIXTURE_CLASS, lambda path, source: _in_test_directory(path)),
-    (_CI_CLASS, lambda path, source: path.parts[:len(_CI_DIRECTORY)] == _CI_DIRECTORY),
-    (_DOCUMENT_CLASS, lambda path, source: _is_document(path)),
-    (_CONFIG_CLASS, lambda path, source: source.language in _DATA_LANGUAGES or path.name.startswith(".")),
-)
+def _non_code_class(path: PurePosixPath, language: str | None) -> str | None:
+    if _in_test_directory(path):
+        return _FIXTURE_CLASS
+    if path.parts[:len(_CI_DIRECTORY)] == _CI_DIRECTORY:
+        return _CI_CLASS
+    if _is_document(path):
+        return _DOCUMENT_CLASS
+    if language in _DATA_LANGUAGES or path.name.startswith("."):
+        return _CONFIG_CLASS
+    return None
 
 
-def _is_test_name(path: PurePosixPath) -> bool:
-    return _in_test_directory(path) or any(
-        fnmatch.fnmatchcase(path.name, name) for name in _TEST_NAMES
-    )
-
-
-def _code_class(path: PurePosixPath, language: str | None) -> str:
-    return f"{language}{_TEST_SUFFIX if _is_test_name(path) else ''}"
+def _is_test_name(path: PurePosixPath, discovery: tuple[tuple[str, str], ...]) -> bool:
+    if _in_test_directory(path):
+        return True
+    if path.suffix == ".py" and discovery:
+        return any(
+            path.is_relative_to(root) and fnmatch.fnmatchcase(path.name, pattern)
+            for root, pattern in discovery
+        )
+    return _matches_patterns(path.name, _TEST_NAMES)
 
 
 @dataclass(frozen=True, order=True)
@@ -1067,6 +1075,24 @@ class DynamicEvaluation:
 
 class InventoryClasses(dict[str, str]):
     """Inventory classes and the source languages decided alongside them."""
+
+    TABLE: ClassVar[Mapping[str, _FileClass]] = {
+        **{
+            f"{language}{suffix}": _FileClass(f"{language} {noun}", language, test=bool(suffix))
+            for language in SourceLanguage if language not in _DATA_LANGUAGES
+            for suffix, noun in (("", "code"), (_TEST_SUFFIX, "tests"))
+        },
+        _DOCUMENT_CLASS: _FileClass("Documentation and licences"),
+        _CONFIG_CLASS: _FileClass("Configuration, lock files and ignore rules"),
+        _CI_CLASS: _FileClass("CI workflows"),
+        _FIXTURE_CLASS: _FileClass("Data in a test directory", test=True),
+        _SUBMODULE_CLASS: _FileClass("Submodules"),
+    }
+
+    @classmethod
+    def is_test(cls, name: str | None) -> bool:
+        """Return whether the class belongs to the suite, including its non-code fixtures."""
+        return name is not None and cls.TABLE[name].test
 
     def __init__(
         self, classes: dict[str, str], sources: dict[str, Source], tracked: set[str],
@@ -1146,13 +1172,14 @@ class _InventoryValidator:
     sources: dict[str, Source] = field(default_factory=dict)
 
     def validate(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
-        files = [entry.path for entry in self.entries]
-        for relative in files:
-            gitlink = relative in self.gitlinks
-            source = Source(None) if gitlink else self._record_source(relative)
+        files = []
+        for entry in self.entries:
+            relative = entry.path
+            files.append(relative)
+            source = Source(None) if entry.gitlink else self._record_source(relative)
             if source is None:
                 continue
-            name = source.file_class(relative, gitlink=gitlink)
+            name = source.file_class(relative, discovery=self.config.discovery, gitlink=entry.gitlink)
             if name is None:
                 self.violations.append(_inventory_violation(
                     _UNCLASSIFIED_FILE, relative,
@@ -1275,7 +1302,7 @@ def _inventory_outcome(
     violations: Sequence[Violation],
     list_class: str | None,
 ) -> tuple[int, str, tuple[str, ...]]:
-    unknown = list_class not in (None, *CLASSES)
+    unknown = list_class not in (None, *InventoryClasses.TABLE)
     violations_lines = [
         f"inventory: {violation}" for violation in violations
     ]
@@ -1292,7 +1319,7 @@ def _inventory_outcome(
         {
             "files": len(files),
             "value": repr(list_class),
-            "known": _known_names(sorted(CLASSES)),
+            "known": _known_names(sorted(InventoryClasses.TABLE)),
             "violations_lines": violations_lines,
             "listing_lines": listing_lines,
         },
@@ -1401,7 +1428,7 @@ class Inventory:
         )
 
     def _report(self, list_class: str | None) -> tuple[int, str, tuple[str, ...]]:
-        if list_class is not None and list_class not in CLASSES:
+        if list_class is not None and list_class not in InventoryClasses.TABLE:
             return _inventory_outcome([], {}, [], list_class)
         files, classes, violations = self.classify()
         allowances = self._allowance_lines() if list_class is None else ()

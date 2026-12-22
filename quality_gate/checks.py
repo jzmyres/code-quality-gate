@@ -41,9 +41,9 @@ from .adapters import (
     load_config,
     measure_change_cost,
     measure_history,
+    parse_config,
 )
 from .files import (
-    CLASSES,
     CheckScope,
     DiffBaseOverride,
     GitInspectionError,
@@ -1036,8 +1036,8 @@ def _result_document(
         state=_state_decision(config, evidence.results, unevaluated=selection.unevaluated),
         classes={
             name: {
-                "code": CLASSES[name].code, "checks": _class_checks(config, name),
-                "description": CLASSES[name].description,
+                "code": InventoryClasses.TABLE[name].code, "checks": _class_checks(config, name),
+                "description": InventoryClasses.TABLE[name].description,
             }
             for name in sorted(set(inventoried))
         },
@@ -1910,7 +1910,7 @@ def _policy_bound(check: CheckDef, descriptor: AdapterDescriptor) -> str:
 
 def command_standard(root: Path) -> int:
     """Print the general principles, then each policy-enabled check's measures, bound and guidance."""
-    config = candidate_policy(root).config(ADAPTERS)
+    config = parse_config(candidate_policy(root), allow_unknown=False)
     guidance = load_guidance(ADAPTERS)
     lines = general_lines(guidance)
     for check in config.checks.values():

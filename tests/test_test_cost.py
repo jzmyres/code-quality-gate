@@ -22,10 +22,10 @@ from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
 from support_python_tests import tests_config
 
-from quality_gate import coverage_tool, pytest_cost, runner, suite_cost as test_cost, tools
+from quality_gate import coverage_tool, pytest_cost, runner, test_cost, tools
 
 
-_SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "suite_shards.py"), "-s", "tests"])
+_SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
 _UNITTEST_RUN = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
 _CPU_BURN = """\
     import subprocess
@@ -201,7 +201,7 @@ class TestCostTests(FixtureCase):
 
     def test_pytest_selection_rejects_failed_sibling_without_cpu_timing(self) -> None:
         """A failed sibling invalidates single-node evidence even without timing."""
-        from quality_gate import python_tests, suite_results as test_results
+        from quality_gate import python_tests, test_results
 
         report = self.base / "pytest-results.json"
         name = "test_sample.py::test_selected"

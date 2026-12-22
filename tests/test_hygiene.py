@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import importlib
 import io
-import os
 import stat
 import sys
 import unittest
@@ -127,10 +126,7 @@ class HygieneTests(FixtureCase):
         self.assertIn("5001 bytes exceeds max_bytes 5000", text)
 
     def test_a_fifo_is_rejected(self) -> None:
-        self.add_file("pipe", "regular\n")
-        self.git("add", "pipe")
-        (self.repo / "pipe").unlink()
-        os.mkfifo(self.repo / "pipe")
+        self.track_fifo()
         result = self.run_qg("hygiene")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
