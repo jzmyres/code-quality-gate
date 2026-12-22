@@ -38,7 +38,8 @@ the batch byte compiler and Checkdoc with the configured `load_path`, and direct
 variables (`.dir-locals.el`) have no effect. It reads the Emacs
 byte-compile output in full. Each file compiles in a fresh Emacs process, with warnings treated as
 errors and generated `.elc` files written to a temporary directory. Checkdoc runs once on the
-selected Elisp batch. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
+selected Elisp batch. Emacs Lisp data files with suffix `.eld` are data and are never selected for
+compilation or Checkdoc. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
 contains Emacs Lisp files. For Bash it runs the `shellcheck` found on PATH over the selected
 shell files together, with its default rules, and reports each comment under its `SC` code.
 Neither a `.shellcheckrc` file nor `SHELLCHECK_OPTS` has an effect; `verification` counts the

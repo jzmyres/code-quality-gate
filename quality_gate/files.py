@@ -94,6 +94,7 @@ class SourceLanguage(StrEnum):
     PYTHON = "python", (".py", ".pyi", ".pyw"), "module", "module"
     BASH = "bash", (".sh", ".bash"), "function", "variable"
     LISP = "lisp", (".el", ".lisp"), "function", "value"
+    LISP_DATA = "lisp-data", (".eld",)
     JAVASCRIPT = "javascript", (".js", ".mjs", ".cjs")
     JSX = "jsx", (".jsx",)
     TYPESCRIPT = "typescript", (".ts",)
@@ -148,7 +149,7 @@ _INTERPRETER_LANGUAGE = dict.fromkeys(
 ) | {"python": SourceLanguage.PYTHON.value, "emacs": SourceLanguage.LISP.value}
 _DATA_LANGUAGES = frozenset({
     SourceLanguage.MARKDOWN, SourceLanguage.JSON, SourceLanguage.TOML, SourceLanguage.YAML,
-    SourceLanguage.MAKE,
+    SourceLanguage.MAKE, SourceLanguage.LISP_DATA,
 })
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {

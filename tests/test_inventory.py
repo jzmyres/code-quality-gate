@@ -11,6 +11,7 @@ from collections.abc import Callable
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
+from quality_gate import adapters
 from quality_gate.adapters import load_config
 
 __all__ = ()
@@ -18,6 +19,10 @@ __all__ = ()
 sys.path.insert(0, str(GATE))
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
+
+LOCKFILE = (GATE / "tests" / "fixtures" / "inventory" / "straight-lockfile.eld").read_text(
+    encoding="utf-8",
+)
 
 
 class InventoryTests(FixtureCase):
@@ -35,6 +40,45 @@ class InventoryTests(FixtureCase):
         config = load_config(self.repo)
         _, classes, _ = files.Inventory(self.repo, config).classify()
         self.assertEqual({path: classes.languages[path] for path in expected}, expected)
+
+    def test_emacs_lisp_data_is_config_and_emacs_lisp_remains_code(self) -> None:
+        self.add_file("straight/versions/default.eld", LOCKFILE)
+        self.add_file("pkg/tool.el", "(provide 'tool)\n")
+        config = load_config(self.repo)
+        _, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["straight/versions/default.eld"], "config")
+        self.assertNotIn("straight/versions/default.eld", classes.code_paths)
+        self.assertEqual(classes.languages["straight/versions/default.eld"], "lisp-data")
+        self.assertEqual(classes["pkg/tool.el"], "lisp")
+        self.assertIn("pkg/tool.el", classes.code_paths)
+        self.assertEqual(classes.languages["pkg/tool.el"], "lisp")
+
+    def test_emacs_lisp_data_is_selected_as_data_not_as_code(self) -> None:
+        self.add_file("straight/versions/default.eld", LOCKFILE)
+        self.add_file("pkg/tool.el", "(provide 'tool)\n")
+        self.write_config(BASE_CONFIG + """
+[checks.lint]
+adapter = "lint"
+
+[checks.comments]
+adapter = "comments"
+
+[checks.source-chars]
+adapter = "source_chars"
+""")
+        config = load_config(self.repo)
+        paths, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual(violations, [])
+        drivers = adapters.language_drivers()
+        selected = {
+            name: files.select_files(config, config.checks[name], paths, classes, drivers)[0]
+            for name in ("lint", "comments", "source-chars")
+        }
+        self.assertNotIn("straight/versions/default.eld", selected["lint"])
+        self.assertNotIn("straight/versions/default.eld", selected["comments"])
+        self.assertIn("straight/versions/default.eld", selected["source-chars"])
+        self.assertIn("pkg/tool.el", selected["lint"])
 
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")

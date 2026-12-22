@@ -27,13 +27,15 @@ The first matching row places a file. No policy key changes the table.
 | `fixture` | A file that is not code, in a `test` or `tests` directory. |
 | `ci` | A file under `.github/workflows`. |
 | `doc` | A file with suffix `.md`, `.rst`, `.org` or `.adoc`, or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
-| `config` | A JSON, TOML, YAML or Make file, or a file whose name starts with a dot. |
+| `config` | A JSON, TOML, YAML, Make or Emacs Lisp data (`.eld`) file, or a file whose name starts with a dot. |
 
 Python files outside test directories follow the start directory and filename pattern of each
 unittest discovery command or bundled sharder. When no such runner is declared, the Python
 discovery names are `test*.py`, `*_test.py` and `conftest.py`.
 
-A programming language suffix or a recognized shebang places a file in a code class. A recognized
+A programming language suffix or a recognized shebang places a file in a code class. Emacs Lisp code
+uses `.el` or `.lisp`; `.eld` is Emacs Lisp data, so the convention table places it in a data class
+and no check compiles, lints or measures it as code. A recognized
 shebang takes precedence over the filename, including for links to regular files. An unknown
 interpreter leaves the file unclassified unless the filename identifies a programming language.
 
