@@ -1336,7 +1336,7 @@ def _bash_accepts(text: str, path: str) -> bool:
 
 
 def _shell_program_definitions(text: str, path: str) -> int:
-    if "(" not in text and "function" not in text:
+    if "(" not in text and "function" not in text.replace("\\\n", ""):
         return 0
     if not _bash_accepts(text, path):
         return 0

@@ -270,6 +270,33 @@ class EmbeddedProgramsTests(FixtureCase):
         self.assertEqual(shell_definitions, 2)
         self.assertEqual(shell_prose, 0)
 
+    def test_shell_line_continued_function_is_counted(self) -> None:
+        from quality_gate.shell_lang import _shell_program_definitions
+
+        self.assertEqual(_shell_program_definitions("func\\\ntion f { :; }", "sample.sh:1"), 1)
+        self.assertEqual(_shell_program_definitions("fu\\\nn\\\nc\\\ntion f { :; }", "sample.sh:2"), 1)
+
+    def test_bash_syntax_check_failure_is_an_error(self) -> None:
+        from quality_gate import shell_lang
+        from quality_gate.runner import RunResult
+        from quality_gate.shell_lang import _bash_accepts
+
+        failures = (
+            RunResult(("bash", "-n"), "completed", 1, stderr=b"boom"),
+            RunResult(("bash", "-n"), "completed", 127, stderr=b"missing"),
+            RunResult(("bash", "-n"), "error", None, error="cannot start"),
+            RunResult(("bash", "-n"), "budget", None, timed_out=True),
+        )
+        for result in failures:
+            with (
+                self.subTest(execution=result.execution, returncode=result.returncode),
+                mock.patch.object(shell_lang, "run", return_value=result),
+            ):
+                with self.assertRaisesRegex(ValueError, r"sample\.sh:1: cannot run bash:"):
+                    _bash_accepts("f() { :; }", "sample.sh:1")
+                with self.assertRaisesRegex(ValueError, r"sample\.sh:1: cannot run bash:"):
+                    shell_lang._shell_program_definitions("f() { :; }", "sample.sh:1")
+
     def test_bootstrap_runs_modes_and_counts_completed_cases(self) -> None:
         try:
             from quality_gate import unittest_bootstrap

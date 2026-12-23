@@ -28,7 +28,7 @@ coverage, complexity, lint and vocabulary checks.
 Bash reads single-quoted strings (including ANSI-C `$'...'` literals), double-quoted strings (including
 locale `$"..."` and interpolated literals, rendering each expanded part as `$1`), and here-document bodies
 as string text (stripping leading tabs for `<<-`). A Bash function definition needs `(` or the `function`
-keyword, so only texts containing one are checked. Bash's own syntax check (`bash -n`, which runs nothing of
+keyword (possibly split by backslash-newline continuations), so only texts containing one are checked. Bash's own syntax check (`bash -n`, which runs nothing of
 the text) decides whether each checked text is valid Bash, and a Bash that cannot run is an error of the
 check. The pinned shfmt parser counts the function definitions in each text Bash accepts, and a text the
 parser refuses counts as zero. There is no separate rule about a function's body. A language without a
