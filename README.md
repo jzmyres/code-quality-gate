@@ -179,7 +179,11 @@ with complexity from shfmt, `crap.py` defines the score for all three languages,
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
 `elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp decision rules,
-`elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc,
+`elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc.
+The gate's own Emacs Lisp readers live as `.el` source files under `quality_gate/elisp/`
+and are judged by the same Emacs Lisp checks as consumer code; Python only launches them.
+The embedded-program check reads Python, Emacs Lisp and shell literals through separate
+drivers and asks every language program parser about each extracted string in a batch.
 `verification.py` measures test counts and source exclusions,
 `source_chars.py` rejects invisible control characters in selected source,
 `path_scope.py` detects hard-coded home paths and escaping relative paths outside test files,

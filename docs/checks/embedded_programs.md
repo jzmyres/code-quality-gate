@@ -2,7 +2,7 @@
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
 Rules: `embedded_programs/embedded-program` (python, lisp, bash).
-Each finding carries its catalog rule id in the `rule` field.
+Each finding carries its catalog rule id in the `rule` field and names the program language in its message and `language` field.
 
 ## Embedded programs
 
@@ -10,18 +10,31 @@ Each finding carries its catalog rule id in the `rule` field.
     adapter = "embedded_programs"
 
 The check rejects a production string literal, plain or formatted, whose text is a program that defines a
-function or a class. A language driver supplies the string literals of its source files, and the language's
-parser of the gate decides whether the text is a program and counts its function and class definitions. No
-name list, marker or size threshold decides what is a program. Prose, regular expressions, templates, data
-and one-line commands are not findings, and string literals in test and fixture files are not measured.
-A finding names the file, line and definition count and tells the author to put the program in a source file
-of its own and pass that file or its text to the process.
+function or a class in any language the gate can parse. A language driver supplies two separate things:
+the string literals its source files contain, and a separate program parser for text in that language.
+The check asks every registered program parser about all extracted literals in one batch, then reports one
+finding per literal, choosing the language whose parser sees the most function and class definitions. No
+driver knows another language, and no name list, marker or size threshold decides what is a program.
+Prose, regular expressions, templates, data and one-line commands are not findings, and string literals in
+test and fixture files are not measured. A finding names the file, line, program language and definition
+count and tells the author to put the program in a source file of its own and pass that file or its text
+to the process.
 
 Python reads plain strings and formatted strings, rendering each formatted value as a literal expression.
 Emacs Lisp reads string literals and parses their text as Emacs Lisp forms with circular read syntax disabled.
-Bash reads single-quoted strings (including ANSI-C `$'...'` literals) and double-quoted strings (including
-locale `$"..."` and interpolated literals, rendering each expanded part as `$1`) and parses their text with
-the pinned shfmt parser. A language without a string-literal reader is reported as not measured in the ledger.
+The gate's own Emacs Lisp readers live in `.el` files under `quality_gate/elisp/` rather than in Python
+strings; Python only launches them and their code is judged like any other Emacs Lisp source, including
+coverage, complexity, lint and vocabulary checks.
+Bash reads single-quoted strings (including ANSI-C `$'...'` literals), double-quoted strings (including
+locale `$"..."` and interpolated literals, rendering each expanded part as `$1`), and here-document bodies
+as string text. Text that the shell parser refuses is not a program; only named functions whose body is
+a valid compound command count as Bash definitions, so parser-accepted incomplete function forms are not
+findings. The pinned shfmt parser reads shell literals and here-document bodies in one batch. A language
+without a string-literal reader is reported as not measured in the ledger.
+
+The check's measured time on this repository was about 1.9 seconds before the change and about 9 seconds
+after it, because the added Emacs Lisp and shell readers run batched batch-process parsers rather than one
+process per literal.
 
 ## Policy
 

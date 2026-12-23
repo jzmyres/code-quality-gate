@@ -3,7 +3,9 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'json)
 (require 'subr-x)
+(require 'qg-shape)
 (require 'qg-elisp-list)
 (require 'qg-elisp-generality)
 
@@ -201,6 +203,26 @@ The first edit marks where a call enters the body and changes nothing."
              (entry (or (car entry-body) (list nil (1- end) end))))
         (cons (qg-elisp-mutation--edit entry "reach" (qg-elisp-mutation--text entry))
               (qg-elisp-mutation--body body t))))))
+
+(defun qg-elisp-mutation--main ()
+  "Write the mutation spans for the selected definition in the manifest."
+  (let* ((qg-elisp-mutation--name (pop command-line-args-left))
+         (qg-elisp-mutation--line (string-to-number (pop command-line-args-left)))
+         (qg-elisp-mutation--report nil))
+    (advice-add 'qg-shape-definition :before
+      (lambda (form head _enclosing)
+        (save-excursion
+          (goto-char (symbol-with-pos-pos head))
+          (backward-up-list)
+          (when (and (equal (symbol-name (cadr form)) qg-elisp-mutation--name)
+                     (= (line-number-at-pos) qg-elisp-mutation--line))
+            (setq qg-elisp-mutation--report
+                  (vconcat (qg-elisp-mutation--definition head)))))))
+    (pcase (json-parse-string
+            (with-output-to-string
+              (qg-shape-main)))
+      (`[[,_ ,_ ,_ ,_ ,(and (pred stringp) failure) ,_ ,_]] (error "%s" failure)))
+    (princ (json-encode qg-elisp-mutation--report))))
 
 (provide 'qg-elisp-mutation)
 ;;; qg-elisp-mutation.el ends here

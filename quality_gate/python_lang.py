@@ -37,7 +37,7 @@ from itertools import filterfalse
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
-from . import comments, compat_shims, embedded_programs, module_graph, names, output_patterns
+from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
@@ -1040,66 +1040,6 @@ def measure_names(
     """Extract Python binding locations from valid syntax and report read failures."""
     return comments.read_files(
         context.root, files, _python_names, (OSError, SyntaxError, ValueError, RecursionError),
-    )
-
-
-def _joined_member(part: ast.expr) -> str:
-    """Render one formatted-string member, using zero for an interpolated value."""
-    return part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "0"
-
-
-def _joined_literal(joined: ast.JoinedStr) -> tuple[int, str]:
-    """Return the line and rendered text of one formatted string literal."""
-    return joined.lineno, "".join(map(_joined_member, joined.values))
-
-
-def _joined_nested(joined: ast.JoinedStr) -> Iterator[tuple[int, str]]:
-    """Yield string literals inside the interpolated expressions of a formatted string."""
-    for part in joined.values:
-        if isinstance(part, ast.FormattedValue):
-            yield from _embedded_python_literals(part)
-
-
-def _embedded_python_literals(node: ast.AST) -> Iterator[tuple[int, str]]:
-    """Yield the line and text of each Python string literal, rendering formatted values as zero."""
-    for child in ast.iter_child_nodes(node):
-        if isinstance(child, ast.JoinedStr):
-            yield _joined_literal(child)
-            yield from _joined_nested(child)
-        elif isinstance(child, ast.Constant) and isinstance(child.value, str):
-            yield child.lineno, child.value
-        else:
-            yield from _embedded_python_literals(child)
-
-
-def _python_program_definitions(text: str) -> int:
-    """Count functions and classes when TEXT is Python, else zero."""
-    try:
-        program = read_python("<embedded>", text).tree
-    except SourceReadError:
-        return 0
-    return sum(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-        for node in ast.walk(program)
-    )
-
-
-def _python_embedded_file(source: Path, path: str) -> list[embedded_programs.Finding]:
-    tree = read_python(path, source).tree
-    return [
-        embedded_programs.Finding(path, line, definitions)
-        for line, text in _embedded_python_literals(tree)
-        if (definitions := _python_program_definitions(text))
-    ]
-
-
-def measure_embedded_programs(
-    context: comments.CommentSource, files: list[str],
-) -> tuple[list[embedded_programs.Finding], list[comments.ReadError]]:
-    """Find Python string literals whose text parses as a program defining functions or classes."""
-    return comments.read_files(
-        context.root, files, _python_embedded_file,
-        (OSError, SyntaxError, ValueError, RecursionError),
     )
 
 

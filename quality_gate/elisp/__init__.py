@@ -15,9 +15,39 @@ def _batch_command(helper: Path, form: str, load_path: tuple[str, ...] = ()) -> 
     return [*command, "-l", str(helper), "--eval", form]
 
 
-def comments_command(form: str) -> list[str]:
-    """Evaluate FORM with the library that reads the sections of a Lisp file."""
-    return _batch_command(Path("lisp-mnt"), form, (str(Path(__file__).parent),))
+def api_command() -> list[str]:
+    """Read Lisp interfaces with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-api.el"), "(qg-api--main)")
+
+
+def comments_command() -> list[str]:
+    """Scan Lisp comments with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-elisp-comments.el"), "(qg-elisp-comments--main)")
+
+
+def definitions_command() -> list[str]:
+    """Read Lisp definitions with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-definitions.el"), "(qg-definitions--main)")
+
+
+def graph_command() -> list[str]:
+    """Read Lisp module dependencies with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-graph.el"), "(qg-graph--main)")
+
+
+def mutation_command() -> list[str]:
+    """Build Lisp mutation spans with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-elisp-mutation.el"), "(qg-elisp-mutation--main)")
+
+
+def names_command() -> list[str]:
+    """Read Lisp binding names with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-names.el"), "(qg-names--main)")
+
+
+def shape_command() -> list[str]:
+    """Read Lisp function shapes with the batch helper."""
+    return _batch_command(Path(__file__).with_name("qg-shape.el"), "(qg-shape-main)")
 
 
 def complexity_command(form: str) -> list[str]:
@@ -64,4 +94,4 @@ def swallowed_command(form: str) -> list[str]:
 
 def variant_command(form: str) -> list[str]:
     """Evaluate FORM with the helper that reads vocabularies and dispatch."""
-    return _batch_command(Path(__file__).with_name("qg-elisp-variant.el"), form)
+    return _batch_command(Path(__file__).with_name("qg-variant.el"), form)

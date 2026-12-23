@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import compat_shims, elisp_batch, embedded_programs, module_graph
+from . import compat_shims, embedded_programs, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -27,10 +27,15 @@ from .comments import (
     shebang_words,
 )
 from .elisp import (
+    api_command,
     comments_command,
-    complexity_command,
+    definitions_command,
     generality_command,
+    graph_command,
     list_command,
+    mutation_command,
+    names_command,
+    shape_command,
     shims_command,
     surface_owner_command,
     swallowed_command,
@@ -67,98 +72,6 @@ from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_
 _ELISP_SHAPE_READER_BUDGET_SECONDS = 30
 _ELISP_MUTATION_READER_BUDGET_SECONDS = 30
 
-_ELISP_SCAN = r"""
-(progn
-  (require 'json)
-  (require 'qg-elisp-list)
-
-  (defun qg-comments-mask (start end)
-    "Blank START through END while preserving positions and line breaks."
-    (let ((text (buffer-substring-no-properties start end)))
-      (goto-char start)
-      (delete-region start end)
-      (insert (replace-regexp-in-string "[^\n]" " " text))))
-
-  (defun qg-comments-character-p (start)
-    "Return whether the question mark at START can start a character literal."
-    (or (= start (point-min))
-        (and (not (nth 5 (save-excursion (syntax-ppss (1- start)))))
-             (or (memq (char-syntax (char-before start)) '(?\  ?\( ?\) ?\' ?\" ?>))
-                 (and (eq (char-before start) ?@)
-                      (eq (char-before (1- start)) ?,))))))
-
-  (defun qg-comments-scan ()
-    "Record comments and mask them for the reader.
-Temporarily mask character literals during the syntax scan."
-    (let (rows characters)
-      (while (re-search-forward "[;?]" nil t)
-        (let* ((start (match-beginning 0))
-               (end (point))
-               (state (syntax-ppss start)))
-          (goto-char end)
-          (unless (or (nth 3 state) (nth 4 state) (nth 5 state))
-            (cond
-             ((and (eq (char-after start) ??) (qg-comments-character-p start))
-              (goto-char start)
-              (read (current-buffer))
-              (push (cons start (buffer-substring-no-properties start (point))) characters)
-              (qg-comments-mask start (point)))
-             ((let ((after (syntax-ppss end)))
-                (and (nth 4 after) (eq (nth 8 after) start)))
-              (end-of-line)
-              (push (vector (line-number-at-pos start)
-                            (buffer-substring-no-properties start (point))
-                            (save-excursion
-                              (goto-char start)
-                              (buffer-substring-no-properties
-                               (line-beginning-position) (line-end-position))))
-                    rows)
-              (qg-comments-mask start (point)))))))
-      (dolist (character characters)
-        (goto-char (car character))
-        (delete-char (length (cdr character)))
-        (insert (cdr character)))
-      (vconcat (nreverse rows))))
-
-  (defun qg-comments-file (path)
-    (let ((input (qg-elisp-list-read-file path)))
-      (unless (stringp (car input))
-        (let ((failure (car input)))
-          (error "%s (line %s at %s:%s)"
-                 (nth 4 failure) (nth 1 failure) path (nth 1 failure))))
-      (with-temp-buffer
-        (insert-file-contents path)
-        (delay-mode-hooks (emacs-lisp-mode))
-        (goto-char (point-max))
-        (skip-chars-backward " \t\r\n\f")
-        (let ((last (line-number-at-pos))
-              (commentary (lm-commentary-start))
-              (code (lm-code-start)))
-          (goto-char (point-min))
-          (let* ((shebang (when (looking-at "#!")
-                            (prog1 (concat (when (coding-system-get buffer-file-coding-system :bom)
-                                             "\uFEFF")
-                                           (buffer-substring-no-properties (point) (line-end-position)))
-                              (qg-comments-mask (point) (line-end-position))
-                              (goto-char (point-min)))))
-                 (rows (qg-comments-scan)))
-            (goto-char (point-min))
-            (skip-chars-forward " \t\r\n\f")
-            (let ((first-code (+ (line-number-at-pos) (if (eobp) 1 0))))
-              (vector rows last first-code
-                      (and commentary (line-number-at-pos commentary))
-                      (and code (line-number-at-pos code)) shebang)))))))
-
-  (let ((results (mapcar
-                  (lambda (path)
-                    (condition-case failure
-                        (vector path (qg-comments-file path) nil)
-                      (error (vector path nil (error-message-string failure)))))
-                  (qg-elisp-list-manifest))))
-    (princ (json-encode (vconcat results)))))
-"""
-
-
 @dataclass(frozen=True)
 class _CommentReport:
     path: str
@@ -171,7 +84,7 @@ def _elisp_reports(root: Path, files: list[str], budget: int) -> list[_CommentRe
     with Scratch.directory(prefix="qg-comments-") as temporary:
         manifest = RunState(Path(temporary)).write_source_manifest(files, ensure_ascii=False)
         command = [
-            *comments_command(_ELISP_SCAN), str(manifest),
+            *comments_command(), str(manifest),
         ]
         stdout = read_child(command, cwd=root, budget=budget)
     document = load_json(stdout.decode("utf-8"))
@@ -311,7 +224,7 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[JsonValue]:
 
 def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[str, str, str | None]]:
     """Read each Elisp definition's path, name and function stub without evaluating the files."""
-    command = list_command(elisp_batch.DEFINITIONS_READER)
+    command = definitions_command()
     reports = _form_reports(_run_reader(root, files, command, budget), files)
     for path in files:
         for row in _form_rows(reports, path):
@@ -365,40 +278,68 @@ def measure_names(
 ) -> tuple[list[naming.Binding], list[ReadError]]:
     """Measure global and local bindings from positioned forms in each selected source."""
     try:
-        report = _form_batch(context, files, list_command(elisp_batch.NAMES_READER))
+        report = _form_batch(context, files, names_command())
         reports = _form_reports(report, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
     return read_files(context.root, files, partial(_elisp_names_file, reports))
 
 
-def _elisp_programs_file(
+def _elisp_texts_file(
     reports: _FormReports, _source: Path, path: str,
-) -> list[embedded_programs.Finding]:
-    findings = []
+) -> list[embedded_programs.SourceText]:
+    texts = []
     for value in _form_rows(reports, path):
         match value:
-            case [int() as line, int() as definitions] if (
-                min(line, definitions) > 0 and bool not in (type(line), type(definitions))
-            ):
-                findings.append(embedded_programs.Finding(path, line, definitions))
+            case [int() as line, str() as text] if type(line) is int and line > 0:
+                texts.append(embedded_programs.SourceText(path, line, text))
             case _:
                 raise ValueError(f"{path}: invalid Emacs embedded program row")
-    return findings
+    return texts
 
 
 def measure_embedded_programs(
     context: CommentSource, files: list[str],
-) -> tuple[list[embedded_programs.Finding], list[ReadError]]:
-    """Measure Emacs Lisp string literals that read as programs defining functions or classes."""
+) -> tuple[list[embedded_programs.SourceText], list[ReadError]]:
+    """Read Emacs Lisp string literal texts with their source positions."""
     try:
         report = _form_batch(
-            context, files, list_command("(qg-elisp-list--embedded-programs-main)"),
+            context, files, list_command("(qg-elisp-list--string-values-main)"),
         )
         reports = _form_reports(report, files)
     except (OSError, ValueError, TypeError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    return read_files(context.root, files, partial(_elisp_programs_file, reports))
+    return read_files(context.root, files, partial(_elisp_texts_file, reports))
+
+
+def _elisp_program_counts(values: Sequence[JsonValue], expected: int) -> list[int]:
+    if len(values) != expected:
+        raise ValueError(f"Emacs program parser returned {len(values)} counts for {expected} texts")
+    counts: list[int] = []
+    for value in values:
+        if type(value) is not int or value < 0:
+            raise ValueError("Emacs program parser count must be a non-negative integer")
+        assert isinstance(value, int)
+        counts.append(value)
+    return counts
+
+
+def measure_program_definitions(
+    context: CommentSource, texts: list[str],
+) -> list[int]:
+    """Count functions and classes when Emacs Lisp reads each text as a program."""
+    if not texts:
+        return []
+    safe_texts = [text.encode("utf-8", "replace").decode("utf-8") for text in texts]
+    with Scratch.directory(prefix="qg-elisp-programs-") as directory:
+        manifest = RunState(Path(directory)).write_source_manifest(safe_texts, ensure_ascii=False)
+        result = run(
+            [*list_command("(qg-elisp-list--program-counts-main)"), str(manifest)],
+            cwd=context.root,
+            limits=RunLimits(budget_seconds=context.budget, capture_limit=None),
+        )
+    values = array(load_json(_reader_output(result).decode("utf-8")), "Emacs program counts")
+    return _elisp_program_counts(values, len(texts))
 
 
 def _swallowed_file(reports: _FormReports, _source: Path, path: str) -> list[swallowed_errors.Finding]:
@@ -583,7 +524,7 @@ def _read_graph_elisp(
             report = state.result
             manifest = state.write_source_manifest({"sources": files}, ensure_ascii=False)
             CheckDeadline.mark("Emacs module graph")
-            command = list_command(elisp_batch.MODULE_GRAPH_READER)
+            command = graph_command()
             child = run([*command, str(manifest), str(report)], cwd=graph.root,
                         limits=RunLimits(budget_seconds=graph.budget))
             if not ExecutionOutcome.from_execution(child.execution).completed or child.returncode != 0:
@@ -641,7 +582,7 @@ def measure_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
         state = RunState(Path(directory))
         report = state.result
         manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
-        command = list_command(elisp_batch.MODULE_GRAPH_READER)
+        command = graph_command()
         child = run(
             [*command, str(manifest), str(report)],
             cwd=root,
@@ -1147,7 +1088,10 @@ def measure_variant_shapes(
     """Read vocabularies and external literal uses with batch Emacs."""
     CheckDeadline.mark("Emacs Lisp variant shapes")
     positions = " ".join(f"({role} {' '.join(sorted(names))})" for role, names in fixed.items())
-    form = f"(progn (setq qg-elisp-variant--fixed-positions '({positions})) {elisp_batch.VARIANT_READER})"
+    form = (
+        f"(progn (require 'qg-elisp-variant) "
+        f"(setq qg-elisp-variant--fixed-positions '({positions})) (qg-variant--main))"
+    )
     command = variant_command(form)
     reports = _form_reports(_run_reader(root, paths, command, 30), paths)
     shapes = VariantShapes()
@@ -1262,7 +1206,7 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
             {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
         CheckDeadline.mark("Emacs Lisp function shapes")
-        command = complexity_command(elisp_batch.SHAPE_READER)
+        command = shape_command()
         child = run(
             [*command, str(manifest)], cwd=sources.root,
             limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),
@@ -1420,7 +1364,7 @@ class _ApiReading:
 
 def measure_api(root: Path, paths: list[str]) -> _ApiReading:
     """Read positioned Lisp definitions and references in an isolated batch Emacs."""
-    report = _run_reader(root, paths, list_command(elisp_batch.API_READER), _API_READER_SECONDS)
+    report = _run_reader(root, paths, api_command(), _API_READER_SECONDS)
     return _ApiReading(paths, _form_reports(report, paths))
 
 
@@ -1443,7 +1387,7 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
         manifest = RunState(directory).write_source_manifest(
             {"sources": entries, "rules": list(DEFAULT_RULES.items())}, ensure_ascii=True,
         )
-        command = complexity_command(elisp_batch.MUTATION_READER)
+        command = mutation_command()
         child = run(
             [*command, function.name, str(function.start_line), str(manifest)], cwd=directory,
             limits=RunLimits(budget_seconds=_ELISP_MUTATION_READER_BUDGET_SECONDS, capture_limit=None),

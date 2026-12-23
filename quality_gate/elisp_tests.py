@@ -832,104 +832,6 @@ def _run_suite(
         )
 
 
-_SUITE_PROBE = r"""
-(defun qg-elisp-probe--collect (selector origins tests)
-  (let ((selected (ert-select-tests selector t)))
-    (dolist (test selected)
-      (let* ((id (qg-elisp-stage--test-id test))
-             (file (gethash id origins)))
-        (unless file (error "No defining source file for %s" id))
-        (puthash id file tests)))
-    selected))
-
-(defun qg-elisp-probe--assertions (form)
-  (when (consp form)
-    (pcase (car form)
-      ((or 'should 'should-not 'should-error) (list form))
-      ('quote nil)
-      (_ (cl-loop for tail on form while (consp tail)
-                  nconc (qg-elisp-probe--assertions (car tail)))))))
-
-(defun qg-elisp-probe--failure (condition)
-  (pcase condition
-    (`(ert-test-failed . ,_) [["assertion" nil nil]])
-    (`(,(or 'void-function 'void-variable) ,(and name (pred symbolp)))
-     (vector (vector "missing_definition" (symbol-name name) nil)))
-    (_ [["other" nil nil]])))
-
-(defun qg-elisp-probe--outcomes (selected outcomes failures)
-  (when selected
-    (let ((stats (ert-run-tests-batch (cons 'member selected))))
-      (cl-loop for test across (ert--stats-tests stats)
-               for result across (ert--stats-test-results stats)
-               for id = (qg-elisp-stage--test-id test)
-               when (ert-test-result-p result)
-               do (puthash id
-                           (cond ((ert-test-skipped-p result) "skipped")
-                                 ((ert-test-result-expected-p test result) "passed")
-                                 (t "failed"))
-                           outcomes)
-               when (ert-test-result-with-condition-p result)
-               do (puthash id (qg-elisp-probe--failure
-                               (ert-test-result-with-condition-condition result))
-                           failures)))))
-
-(defun qg-elisp-probe (root suite report request)
-  (let* ((requested (with-temp-buffer
-                      (insert-file-contents request)
-                      (gethash "tests" (json-parse-buffer))))
-         (origins (make-hash-table :test 'equal))
-         (errors (make-hash-table :test 'equal))
-         (tests (make-hash-table :test 'equal))
-         (forms (make-hash-table :test 'equal))
-         (definitions (make-hash-table :test 'equal))
-         (assertions (make-hash-table :test 'equal))
-         (outcomes (make-hash-table :test 'equal))
-         (failures (make-hash-table :test 'equal))
-         (collection-failures (make-hash-table :test 'equal))
-         (expand (cdr (symbol-function 'ert-deftest)))
-         (register (symbol-function 'ert-set-test)))
-    (cl-letf (((symbol-function 'ert-deftest)
-               (cons 'macro
-                     (lambda (&rest definition)
-                       (puthash (symbol-name (car definition)) definition forms)
-                       (apply expand definition))))
-              ((symbol-function 'ert-set-test)
-               (lambda (name test)
-                 (when load-file-name
-                   (puthash (symbol-name name) (file-relative-name load-file-name root) origins))
-                 (funcall register name test))))
-      (condition-case failure
-          (qg-elisp-stage--run-tests
-           root suite
-           (lambda (selector)
-             (let ((selected (qg-elisp-probe--collect (or selector t) origins tests)))
-               (if (hash-table-p requested)
-                   (qg-elisp-probe--outcomes
-                    (cl-remove-if-not
-                     (lambda (test)
-                       (let ((id (qg-elisp-stage--test-id test)))
-                         (equal (gethash id requested) (gethash id tests))))
-                     selected)
-                    outcomes failures)
-                 (maphash (lambda (id _file)
-                            (when-let* ((form (gethash id forms)))
-                              (let ((print-length nil) (print-level nil) (print-circle t))
-                                (puthash id (prin1-to-string (cons 'ert-deftest form)) definitions)
-                                (puthash id (secure-hash
-                                             'sha256 (prin1-to-string
-                                                      (qg-elisp-probe--assertions (cddr form))))
-                                         assertions))))
-                          tests)))))
-        (error (puthash "<suite startup>" (error-message-string failure) errors)
-               (puthash "<suite startup>" (qg-elisp-probe--failure failure) collection-failures))))
-    (qg-elisp-stage--write report
-                           `((tests . ,tests) (outcomes . ,outcomes)
-                             (collection_errors . ,errors) (definitions . ,definitions)
-                             (assertions . ,assertions) (failures . ,failures)
-                             (collection_failures . ,collection-failures)))))
-"""
-
 def probe_suite(
     root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
     *, historical: bool = False,
@@ -942,13 +844,15 @@ def probe_suite(
     report = state.result
     stage = directory / STAGE_FILENAME
     stage_worker(directory, 0, 1, report)
+    probe = Path(__file__).with_name("elisp") / "qg-elisp-probe.el"
     with stage.open("a", encoding="utf-8") as stream:
-        stream.write(_SUITE_PROBE)
+        stream.write("\n")
+        stream.write(probe.read_text(encoding="utf-8"))
     request = state.write_request(selection, excluded=())
     minimum = lisp_string(ELISP_MINIMUM_VERSION)
     form = (f'(progn (when (version< emacs-version {minimum}) '
             f'(error "Minimum required is Emacs %s" {minimum})) '
-            f"(qg-elisp-probe {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
+            f"(qg-elisp-probe--run {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     command = _command(spec, root, [], stage, report)
     with Scratch.suite_directory() as temporary:

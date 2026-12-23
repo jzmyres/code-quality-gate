@@ -27,60 +27,121 @@ _FIX = "put the program in a source file of its own and pass that file or its te
 
 
 @dataclass(frozen=True)
-class Finding:
+class SourceText:
+    """Locate one string literal and keep the text a program parser reads."""
+    path: str
+    line: int
+    text: str
+
+
+type ProgramDriver = Callable[[CommentSource, list[str]], list[int]]
+
+
+@dataclass(frozen=True)
+class _Finding:
     """Locate one string literal that reads as a program with function or class definitions."""
     path: str
     line: int
     definitions: int
+    language: str
 
     def message(self) -> str:
-        """State the file, line, definition count and required repair."""
+        """State the file, line, program language, definition count and required repair."""
         return (
-            f"{self.path}:{self.line}: embedded program defines {self.definitions} definitions; {_FIX}"
+            f"{self.path}:{self.line}: embedded {self.language} program defines "
+            f"{self.definitions} definitions; {_FIX}"
         )
 
     def report(self) -> dict[str, str | int]:
-        """Serialize the source coordinates, definition count and repair."""
+        """Serialize the source coordinates, program language, definition count and repair."""
         return {
             "path": self.path,
             "line": self.line,
+            "language": self.language,
             "definitions": self.definitions,
             "message": self.message(),
         }
 
 
-type Driver = Callable[[CommentSource, list[str]], tuple[list[Finding], list[ReadError]]]
+type StringDriver = Callable[[CommentSource, list[str]], tuple[list[SourceText], list[ReadError]]]
+
+
+def _program_counts(
+    source: CommentSource, language: str, driver: ProgramDriver, texts: list[str],
+) -> list[int]:
+    counts = driver(source, texts)
+    if len(counts) != len(texts):
+        raise ValueError(
+            f"{language}: program parser returned {len(counts)} counts for {len(texts)} texts"
+        )
+    if any(type(count) is not int or count < 0 for count in counts):
+        raise ValueError(f"{language}: program parser returned a count outside non-negative integers")
+    return counts
+
+
+def _accepted_languages(
+    source: CommentSource, texts: list[str], programs: Mapping[str, ProgramDriver],
+) -> list[tuple[str, int] | None]:
+    ranked = [
+        (language, _program_counts(source, language, programs[language], texts))
+        for language in sorted(programs)
+    ]
+    return [
+        max(
+            ((language, counts[index]) for language, counts in ranked if counts[index] > 0),
+            key=lambda choice: choice[1], default=None,
+        )
+        for index in range(len(texts))
+    ]
 
 
 def _measure(
     source: CommentSource,
     languages: Mapping[str, str | None],
     *,
-    driver_for: Callable[[str | None], Driver],
-) -> tuple[list[Finding], list[ReadError]]:
-    findings, errors = measure_languages(source, languages, driver_for=driver_for, unknown=None)
-    findings.sort(key=lambda row: (row.path, row.line, row.definitions))
+    string_for: Callable[[str | None], StringDriver],
+    programs: Mapping[str, ProgramDriver],
+) -> tuple[list[_Finding], list[ReadError]]:
+    texts, errors = measure_languages(source, languages, driver_for=string_for, unknown=None)
+    accepted = _accepted_languages(source, [row.text for row in texts], programs)
+    findings = [
+        _Finding(row.path, row.line, count, language)
+        for row, accepted_row in zip(texts, accepted, strict=True)
+        if accepted_row is not None
+        for language, count in (accepted_row,)
+    ]
+    findings.sort(key=lambda row: (row.path, row.line, row.language, row.definitions))
     errors.sort(key=lambda row: row.path)
     return findings, errors
 
 
-def _occurrence(row: Finding) -> static_findings.Occurrence:
+def _occurrence(row: _Finding) -> static_findings.Occurrence:
     return static_findings.Occurrence.from_line(
         row.path,
         row.line,
-        (row.line, row.definitions),
+        (row.line, row.language, row.definitions),
         dict(row.report()),
         rule=f"{ADAPTER.name}/embedded-program",
     )
 
 
+def _program_drivers(context: AdapterContext) -> dict[str, ProgramDriver]:
+    programs: dict[str, ProgramDriver] = {}
+    for language, record in context.language_drivers.items():
+        driver: ProgramDriver | None = record.measurement("program_definitions")
+        if driver is not None:
+            programs[language] = driver
+    return programs
+
+
 def _run(context: AdapterContext) -> CheckResult:
-    driver_for: Callable[[str | None], Driver] = partial(
+    string_for: Callable[[str | None], StringDriver] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
     )
+    programs = _program_drivers(context)
     run, _, selected = source_selection(context)
     source = CommentSource(context.root, CheckDeadline.remaining, 30)
-    findings, errors = _measure(source, selected, driver_for=driver_for)
+    findings, errors = _measure(source, selected, string_for=string_for, programs=programs)
     for row in findings:
         print(f"{context.prefix}: {row.message()}", file=sys.stderr)
     measurement: JsonObject = {"findings": [row.report() for row in findings]}

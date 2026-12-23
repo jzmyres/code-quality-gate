@@ -172,17 +172,8 @@ A final non-nil element says that a form without a value declares only its name.
           count))
     ((invalid-read-syntax end-of-file) (and failure nil))))
 
-(defun qg-elisp-list--string-program (start)
-  "Return the line and count when the string at START is a program."
-  (goto-char start)
-  (let ((line (line-number-at-pos start))
-        (value (read (current-buffer))))
-    (let ((definitions (and (stringp value) (qg-elisp-list--program-definitions value))))
-      (when (and definitions (> definitions 0))
-        (vector line definitions)))))
-
-(defun qg-elisp-list--string-literals ()
-  "Return rows of line and count for string literals that read as programs."
+(defun qg-elisp-list--string-values ()
+  "Return rows of line and text for string literals in the current buffer."
   (delay-mode-hooks (emacs-lisp-mode))
   (goto-char (point-min))
   (let (rows)
@@ -190,13 +181,23 @@ A final non-nil element says that a form without a value declares only its name.
       (let* ((start (1- (point)))
              (state (syntax-ppss)))
         (when (and (nth 3 state) (eq (nth 8 state) start))
-          (let ((row (qg-elisp-list--string-program start)))
-            (when row (push row rows))))))
+          (goto-char start)
+          (let ((value (read (current-buffer))))
+            (when (stringp value)
+              (push (vector (line-number-at-pos start) value) rows))))))
     (vconcat (nreverse rows))))
 
-(defun qg-elisp-list--embedded-programs-main ()
-  "Write the string-literal program rows for each path in the batch manifest."
-  (qg-elisp-list-report (lambda (_forms) (qg-elisp-list--string-literals))))
+(defun qg-elisp-list--string-values-main ()
+  "Write the string literal rows for each path in the batch manifest."
+  (qg-elisp-list-report (lambda (_forms) (qg-elisp-list--string-values))))
+
+(defun qg-elisp-list--program-counts-main ()
+  "Write the program definition count for each text in the batch manifest."
+  (let ((texts (qg-elisp-list-manifest)))
+    (princ (json-encode
+            (vconcat (mapcar (lambda (text)
+                               (or (qg-elisp-list--program-definitions text) 0))
+                             texts))))))
 
 (defun qg-elisp-list-read-file (path)
   "Read PATH without evaluating it and return its decoded text and forms."

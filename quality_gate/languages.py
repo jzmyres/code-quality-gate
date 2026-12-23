@@ -31,6 +31,7 @@ type InterfaceDriver = Callable[[Path, list[str]], frozenset[tuple[str, str]]]
 type FormDriver = Callable[[Path, list[str]], list[frozenset[str]]]
 type DynamicEvaluations = Callable[[Path, list[str]], list[DynamicEvaluation]]
 type _CommentDriver[Row] = comments.CommentDriver[comments.CommentSource, Row]
+type _ProgramDriver = Callable[[comments.CommentSource, list[str]], list[int]]
 type _ShimDriver = comments.CommentDriver[compat_shims.Source, compat_shims.Finding]
 type _GeneralityDriver = Callable[
     [speculative_generality.Source, list[str], speculative_generality.Measurement], None,
@@ -82,7 +83,8 @@ class Language:
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
-    embedded_programs: _CommentDriver[embedded_programs.Finding] | None = None
+    embedded_programs: _CommentDriver[embedded_programs.SourceText] | None = None
+    program_definitions: _ProgramDriver | None = None
     env_surface: EnvironmentDriver | None = None
     definitions: SourceDriver | None = None
     outgoing_edges: SourceDriver | None = None

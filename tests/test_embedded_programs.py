@@ -9,8 +9,10 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from collections.abc import Sequence
 from unittest import mock
 
+from quality_gate.json_input import JsonValue
 from support import (
     BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_value,
 )
@@ -53,10 +55,11 @@ class EmbeddedProgramsTests(FixtureCase):
         self.assertEqual(report_value(check, "measurement", "findings"), [{
             "path": "sample.py",
             "line": 1,
+            "language": "python",
             "definitions": 3,
             "message": (
-                "sample.py:1: embedded program defines 3 definitions; put the program in a source file "
-                "of its own and pass that file or its text to the process"
+                "sample.py:1: embedded python program defines 3 definitions; put the program in a source "
+                "file of its own and pass that file or its text to the process"
             ),
         }])
         self.assertIn("put the program in a source file of its own", self.stderr)
@@ -83,6 +86,8 @@ class EmbeddedProgramsTests(FixtureCase):
             'COMMAND = "python3 -c \'print(1)\'"\n',
         )
         self.add_file("sample.el", '(defconst qg-prose "plain words only")\n')
+        self.add_file("sample_no_program.py", 'SHAPE = "(){}"\n')
+        self.add_file("sample_refused.sh", "empty='(){}'\nword='f() word'\nbrace='f() {}'\n")
         self.add_file(
             "sample.sh",
             "message='echo hello'\npattern='f() { '\ntemplate=\"${name}() { echo hi; }\"\n",
@@ -124,6 +129,54 @@ class EmbeddedProgramsTests(FixtureCase):
             ("javascript", "not measured", "no embedded_programs reader", ["sample.js"]),
             ("python", "measured", "read by checks.embedded-programs", ["a.py"]),
         ])
+
+    def test_foreign_language_programs_and_heredocs_are_findings(self) -> None:
+        self.add_file(
+            "sample.py",
+            'PROGRAM = "(defun hidden () nil)\\n(defclass Hidden () ())"\n',
+        )
+        self.add_file(
+            "sample.sh",
+            'program=\'first() { echo hi; }\nsecond() { echo hi; }\'\n'
+            "cat <<'PROGRAM'\n"
+            "def heredoc_program():\n"
+            "    return 1\n"
+            "PROGRAM\n",
+        )
+        self.add_file(
+            "sample.el",
+            '(defconst qg-program "f() { :; }\\n(defun hidden () nil)")\n',
+        )
+        check = self.run_check(1)
+        measurements = [report_object(row, "measurement") for row in report_rows(check, "findings")]
+        self.assertEqual(
+            sorted((measurement.get("path"), measurement.get("line"),
+                    measurement.get("language"), measurement.get("definitions"))
+                   for measurement in measurements),
+            [
+                ("sample.el", 1, "lisp", 1),
+                ("sample.py", 1, "lisp", 2),
+                ("sample.sh", 1, "bash", 2),
+                ("sample.sh", 4, "python", 1),
+            ],
+        )
+
+    def test_refused_shell_text_is_no_program(self) -> None:
+        self.add_file(
+            "sample.sh",
+            "empty='(){}'\n"
+            "word='f() word'\n"
+            "brace='f() {}'\n"
+            "unclosed='f() { '\n"
+            "valid='first() { echo hi; }'\n",
+        )
+        check = self.run_check(1)
+        measurements = [report_object(row, "measurement") for row in report_rows(check, "findings")]
+        self.assertEqual(
+            [(measurement.get("line"), measurement.get("language"))
+             for measurement in measurements],
+            [(5, "bash")],
+        )
 
     def test_test_and_fixture_files_are_not_measured(self) -> None:
         program = 'PROGRAM = "def hidden():\\n    return 1\\n"\n'
@@ -170,7 +223,7 @@ class EmbeddedProgramsTests(FixtureCase):
 
     def test_language_parsers_count_definitions(self) -> None:
         try:
-            from quality_gate.python_lang import _python_program_definitions
+            from quality_gate.python_programs import _python_program_definitions
             from quality_gate.shell_lang import _shell_program_definitions
             python_definitions = _python_program_definitions(
                 "def first():\n    pass\nclass Second:\n    pass\n")
@@ -246,7 +299,7 @@ class EmbeddedProgramsTests(FixtureCase):
     def test_literal_readers_render_strings(self) -> None:
         try:
             from quality_gate.json_input import JsonObject
-            from quality_gate.python_lang import (
+            from quality_gate.python_programs import (
                 _embedded_python_literals,
                 _joined_literal,
                 _joined_nested,
@@ -291,15 +344,21 @@ class EmbeddedProgramsTests(FixtureCase):
 
     def test_elisp_programs_file_validates_rows(self) -> None:
         try:
-            from quality_gate.elisp_lang import _elisp_programs_file
-            from quality_gate.embedded_programs import Finding
+            from quality_gate.elisp_lang import _elisp_texts_file
+            from quality_gate.embedded_programs import SourceText
 
             self.assertEqual(
-                _elisp_programs_file({"sample.el": ([[2, 3]], None)}, Path("sample.el"), "sample.el"),
-                [Finding("sample.el", 2, 3)],
+                _elisp_texts_file(
+                    {"sample.el": ([[2, "(defun sample () nil)"]], None)},
+                    Path("sample.el"), "sample.el",
+                ),
+                [SourceText("sample.el", 2, "(defun sample () nil)")],
             )
-            for bad in ([[True, 1]], [[1, 0]], [["bad"]]):
+            bad_rows: tuple[list[JsonValue], ...] = (
+                [True, "text"], [0, "text"], [1, 3],
+            )
+            for bad in bad_rows:
                 with self.assertRaises(ValueError):
-                    _elisp_programs_file({"sample.el": (bad, None)}, Path("sample.el"), "sample.el")
+                    _elisp_texts_file({"sample.el": (bad, None)}, Path("sample.el"), "sample.el")
         except (ImportError, NotImplementedError) as error:
             self.fail(f"missing elisp programs reader: {error}")

@@ -78,6 +78,14 @@
            when (and (fboundp counter) (memq head forms))
            return counter))
 
+(defun qg-elisp-complexity-rule (head)
+  "Return the counter for HEAD from the effective decision families."
+  (qg-elisp-complexity--rule head))
+
+(defun qg-elisp-complexity-set-rules (rules)
+  "Use RULES as the effective decision families and loop clauses."
+  (setq qg-elisp-complexity--rules rules))
+
 (defun qg-elisp-complexity--decisions (form)
   "Count decisions in FORM, skipping quoted data."
   (let ((head (car-safe form)))
@@ -100,6 +108,10 @@
       (start . ,start)
       (end . ,end)
       (cc . ,(1+ (qg-elisp-complexity--decisions (nthcdr 3 form)))))))
+
+(defun qg-elisp-complexity-definition (file form end)
+  "Describe FORM in FILE with its source span and complexity, ending at END."
+  (qg-elisp-complexity--definition file form end))
 
 (defconst qg-elisp-complexity-indirect-call-forms '(funcall apply)
   "Forms that call the function supplied as their first operand.")

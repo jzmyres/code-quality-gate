@@ -37,7 +37,7 @@ from support import (
 from quality_gate import (
     adapters,
     clones,
-    elisp_batch,
+    elisp,
     elisp_lang,
     module_graph,
     policy,
@@ -1415,9 +1415,11 @@ class ModuleGraphTests(_GraphFixture):
 
     def test_module_graph_measures_the_gates_own_launch_edges(self) -> None:
         helpers = {
-            "qg-elisp-complexity.el", "qg-elisp-generality.el", "qg-elisp-lint.el", "qg-elisp-list.el",
+            "qg-api.el", "qg-elisp-comments.el", "qg-definitions.el", "qg-elisp-complexity.el",
+            "qg-env-surface.el", "qg-elisp-generality.el", "qg-graph.el", "qg-elisp-lint.el",
+            "qg-elisp-list.el", "qg-elisp-mutation.el", "qg-names.el", "qg-shape.el",
             "qg-elisp-shims.el", "qg-elisp-surface-owner.el", "qg-elisp-swallowed.el",
-            "qg-elisp-variant.el", "qg-env-surface.el",
+            "qg-variant.el",
         }
         expected = {
             *(("elisp/__init__.py", f"elisp/{helper}") for helper in helpers),
@@ -4126,11 +4128,18 @@ sh ./caller.sh
     def test_module_graph_elisp_walker_exception_is_hard(self) -> None:
         self.configure_graph(elisp=True)
         self.add_file("a.el", "(load-file \"a.py\")\n")
-        reader = elisp_batch.MODULE_GRAPH_READER.replace(
-            "(defun qg-graph-walk (forms path)",
-            '(defun qg-graph-walk (forms path) (error "forced walker failure")',
+        reader = (GATE / "quality_gate" / "elisp" / "qg-graph.el").read_text(encoding="utf-8")
+        reader = reader.replace(
+            "(defun qg-graph--walk (forms path)",
+            '(defun qg-graph--walk (forms path) (error "forced walker failure")',
         )
-        with mock.patch.object(elisp_batch, "MODULE_GRAPH_READER", reader):
+        patched_reader = self.base / "qg-graph.el"
+        patched_reader.write_text(reader, encoding="utf-8")
+        def graph_command() -> list[str]:
+            return elisp._batch_command(
+                patched_reader, "(qg-graph--main)", (str(GATE / "quality_gate" / "elisp"),),
+            )
+        with mock.patch.object(elisp_lang, "graph_command", side_effect=graph_command):
             check = self.tree(1)
         self.assertEqual(check["outcome"], "error")
         self.assertEqual(check["metric_version"], "module-graph/4")
