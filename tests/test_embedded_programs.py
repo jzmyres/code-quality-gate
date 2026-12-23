@@ -9,7 +9,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from collections.abc import Sequence
 from unittest import mock
 
 from quality_gate.json_input import JsonValue
@@ -41,6 +40,16 @@ class EmbeddedProgramsTests(FixtureCase):
     def run_check(self, expected: int) -> dict[str, object]:
         _, report = self.run_report(expected)
         return self.check_by_id(report, CHECK)
+
+    def assert_findings(self, expected: list[tuple[str, int, str, int]]) -> None:
+        check = self.run_check(1)
+        measurements = [report_object(row, "measurement") for row in report_rows(check, "findings")]
+        self.assertEqual(
+            sorted((measurement.get("path"), measurement.get("line"),
+                    measurement.get("language"), measurement.get("definitions"))
+                   for measurement in measurements),
+            expected,
+        )
 
     def test_plain_string_program_names_file_line_definitions_and_fix(self) -> None:
         self.add_file(
@@ -147,19 +156,12 @@ class EmbeddedProgramsTests(FixtureCase):
             "sample.el",
             '(defconst qg-program "f() { :; }\\n(defun hidden () nil)")\n',
         )
-        check = self.run_check(1)
-        measurements = [report_object(row, "measurement") for row in report_rows(check, "findings")]
-        self.assertEqual(
-            sorted((measurement.get("path"), measurement.get("line"),
-                    measurement.get("language"), measurement.get("definitions"))
-                   for measurement in measurements),
-            [
-                ("sample.el", 1, "lisp", 1),
-                ("sample.py", 1, "lisp", 2),
-                ("sample.sh", 1, "bash", 2),
-                ("sample.sh", 4, "python", 1),
-            ],
-        )
+        self.assert_findings([
+            ("sample.el", 1, "lisp", 1),
+            ("sample.py", 1, "lisp", 2),
+            ("sample.sh", 1, "bash", 2),
+            ("sample.sh", 4, "python", 1),
+        ])
 
     def test_refused_shell_text_is_no_program(self) -> None:
         self.add_file(
@@ -177,6 +179,36 @@ class EmbeddedProgramsTests(FixtureCase):
              for measurement in measurements],
             [(5, "bash")],
         )
+
+    def test_shell_batch_handles_assignments_preceding_errors_binary_bodies_and_indented_heredocs(
+        self,
+    ) -> None:
+        self.add_file(
+            "sample.py",
+            'ASSIGN = "x=1"\n'
+            'BROKEN = \'echo "\'\n'
+            'AFTER_BROKEN = \'f() { echo "a"; }\'\n'
+            'BINARY = \'f() { :; } && { :; }\'\n'
+            'PIPE = \'f() { :; } | cat\'\n'
+            'NEGATED = \'f() ! { :; } && :\'\n'
+            'IF_OPEN = "if true; then"\n'
+            'IF_CLOSE = "fi"\n',
+        )
+        self.add_file(
+            "sample.sh",
+            "if true; then\n"
+            "\tcat <<-PROGRAM\n"
+            "\tdef indented():\n"
+            "\t    return 1\n"
+            "\tPROGRAM\n"
+            "fi\n",
+        )
+        self.assert_findings([
+            ("sample.py", 3, "bash", 1),
+            ("sample.py", 4, "bash", 1),
+            ("sample.py", 5, "bash", 1),
+            ("sample.sh", 3, "python", 1),
+        ])
 
     def test_test_and_fixture_files_are_not_measured(self) -> None:
         program = 'PROGRAM = "def hidden():\\n    return 1\\n"\n'

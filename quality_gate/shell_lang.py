@@ -1265,9 +1265,20 @@ def _shell_parts_literal(node: JsonObject, fields: _ShellFields, kind: str) -> t
     )
 
 
-_SHELL_STRING_READERS = {
+def _shell_heredoc_literal(node: JsonObject, fields: _ShellFields) -> tuple[int, str] | None:
+    heredoc = fields.optional_node(node, "Hdoc", "Redirect")
+    if heredoc is None:
+        return None
+    line, text = _shell_parts_literal(heredoc, fields, "")
+    if node.get("Op") == "<<-":
+        text = "\n".join(row.lstrip("\t") for row in text.split("\n"))
+    return line, text
+
+
+_SHELL_STRING_READERS: dict[str, Callable[[JsonObject, _ShellFields], tuple[int, str] | None]] = {
     _SHELL_SINGLE_QUOTE: _shell_single_literal,
     _SHELL_DOUBLE_QUOTE: _shell_double_literal,
+    "Redirect": _shell_heredoc_literal,
 }
 
 
@@ -1278,14 +1289,8 @@ def _shell_embedded_file(source: Path, path: str) -> list[embedded_programs.Sour
     texts: list[embedded_programs.SourceText] = []
     for node, kind in _shell_nodes(tree, fields):
         reader = _SHELL_STRING_READERS.get(kind)
-        if reader is not None:
-            line, text = reader(node, fields)
-            texts.append(embedded_programs.SourceText(path, line, text))
-        if kind == "Redirect":
-            heredoc = fields.optional_node(node, "Hdoc", "Redirect")
-            if heredoc is not None:
-                line, text = _shell_parts_literal(heredoc, fields, "")
-                texts.append(embedded_programs.SourceText(path, line, text))
+        if reader is not None and (entry := reader(node, fields)) is not None:
+            texts.append(embedded_programs.SourceText(path, *entry))
     return texts
 
 
@@ -1323,7 +1328,7 @@ def _shell_function_body(command: JsonValue) -> bool:
         return False
     kind = body.get("Type")
     if kind == _SHELL_BINARY_COMMAND:
-        return _shell_function_body(command.get("X"))
+        return _shell_function_body(body.get("X"))
     return kind in _SHELL_FUNCTION_BODY_TYPES
 
 def _shell_named_function(node: JsonObject) -> bool:
@@ -1391,62 +1396,35 @@ def _shell_batch(texts: list[str], indices: list[int], prefix: str) -> _ShellBat
     return _ShellBatch(bytes(content), byte_spans, line_spans, markers)
 
 
-def _shell_marker_literal(part: JsonValue, prefix: str) -> str | None:
-    assert isinstance(part, dict)
-    value = part.get("Value")
-    if part.get("Type") == _SHELL_LITERAL and isinstance(value, str) and value.startswith(prefix):
-        return value
+def _shell_call_marker(command: JsonValue, prefix: str) -> str | None:
+    if not isinstance(command, dict) or command.get("Assigns"):
+        return None
+    match command:
+        case {
+            "Type": command_type,
+            "Args": [{"Parts": [{"Type": part_type, "Value": str() as value}]}],
+        } if (command_type, part_type) == (_SHELL_CALL, _SHELL_LITERAL) and value.startswith(prefix):
+            return value
     return None
 
 
-def _shell_marker_word(word: JsonValue, prefix: str) -> str | None:
-    assert isinstance(word, dict)
-    parts = word.get("Parts")
-    assert isinstance(parts, list)
-    if len(parts) == 1:
-        return _shell_marker_literal(parts[0], prefix)
-    return None
-
-
-def _shell_marker_command(command: JsonValue, prefix: str) -> str | None:
-    assert isinstance(command, dict)
-    if command.get("Type") != _SHELL_CALL:
+def _shell_marker_value(statement: JsonValue, prefix: str) -> str | None:
+    if not isinstance(statement, dict) or any((
+        statement.get("Redirs"), statement.get("Negated"), statement.get("Background"),
+    )):
         return None
-    arguments = command.get("Args")
-    assert isinstance(arguments, list)
-    if len(arguments) == 1:
-        return _shell_marker_word(arguments[0], prefix)
-    return None
+    return _shell_call_marker(statement.get("Cmd"), prefix)
 
-
-def _shell_marker_statement(statement: JsonValue, prefix: str) -> str | None:
-    assert isinstance(statement, dict)
-    command = statement.get("Cmd")
-    if not isinstance(command, dict):
-        return None
-    if command.get("Type") != _SHELL_CALL:
-        return None
-    return _shell_marker_command(command, prefix)
 
 def _shell_marker_values(tree: JsonObject, prefix: str) -> list[str]:
     statements = tree.get("Stmts")
     if not isinstance(statements, list):
         raise ValueError("shfmt JSON File missing Stmts")
-    values: list[str] = []
-    for statement in statements:
-        value = _shell_marker_statement(statement, prefix)
-        if value is not None:
-            values.append(value)
-    return values
-
-def _shell_missing_marker(
-    tree: JsonObject, batch: _ShellBatch, indices: list[int], prefix: str,
-) -> int | None:
-    found = set(_shell_marker_values(tree, prefix))
-    for position, marker in enumerate(batch.markers):
-        if marker not in found:
-            return indices[position]
-    return None
+    return [
+        value
+        for statement in statements
+        if (value := _shell_marker_value(statement, prefix)) is not None
+    ]
 
 
 def _shell_span_index(
@@ -1458,10 +1436,16 @@ def _shell_span_index(
     return None
 
 
-def _shell_batch_counts(
-    tree: JsonObject, batch: _ShellBatch, indices: list[int],
-) -> dict[int, int] | None:
-    counts = {index: 0 for index in indices}
+def _shell_batch_outcome(
+    batch: _ShellBatch, current: list[int], prefix: str,
+) -> dict[int, int] | int | None:
+    try:
+        tree = shell_syntax.parse_shell(batch.content, "<embedded-programs>", lambda _node: {})
+    except SourceReadError as error:
+        return _shell_span_line(batch.line_spans, error.line)
+    if _shell_marker_values(tree, prefix) != batch.markers:
+        return None
+    counts = dict.fromkeys(current, 0)
     for start, end in _shell_function_spans(tree):
         index = _shell_span_index(batch.byte_spans, start, end)
         if index is None:
@@ -1469,24 +1453,31 @@ def _shell_batch_counts(
         counts[index] += 1
     return counts
 
-def _shell_batch_line(batch: _ShellBatch, line: int) -> int | None:
-    for lower, upper, index in batch.line_spans:
+
+def _shell_span_line(spans: list[tuple[int, int, int]], line: int) -> int | None:
+    for lower, upper, index in spans:
         if lower <= line <= upper:
             return index
     return None
 
 
-def _shell_batch_outcome(
-    batch: _ShellBatch, current: list[int], prefix: str,
-) -> dict[int, int] | int | None:
-    try:
-        tree = shell_syntax.parse_shell(batch.content, "<embedded-programs>", lambda _node: {})
-    except SourceReadError as error:
-        return _shell_batch_line(batch, error.line)
-    missing = _shell_missing_marker(tree, batch, current, prefix)
-    if missing is not None:
-        return missing
-    return _shell_batch_counts(tree, batch, current)
+def _shell_split_batch(
+    pending: list[list[int]],
+    results: dict[int, int],
+    texts: list[str],
+    current: list[int],
+    culprit: int | None,
+) -> None:
+    if culprit is None:
+        middle = len(current) // 2
+        pending.extend((current[middle:], current[:middle]))
+        return
+    position = current.index(culprit)
+    results[culprit] = (
+        0 if position == 0
+        else _shell_program_definitions(texts[culprit], "<embedded-programs>")
+    )
+    pending.extend((current[position + 1:], current[:position]))
 
 
 def _shell_counts_batch(texts: list[str], indices: list[int], prefix: str) -> dict[int, int]:
@@ -1494,23 +1485,19 @@ def _shell_counts_batch(texts: list[str], indices: list[int], prefix: str) -> di
     pending = [indices]
     while pending:
         current = pending.pop()
+        if not current:
+            continue
         if len(current) == 1:
             results[current[0]] = _shell_program_definitions(texts[current[0]], "<embedded-programs>")
             continue
         batch = _shell_batch(texts, current, prefix)
         outcome = _shell_batch_outcome(batch, current, prefix)
-        if outcome is None:
-            middle = len(current) // 2
-            pending.extend((current[middle:], current[:middle]))
-            continue
         if isinstance(outcome, dict):
             results.update(outcome)
             continue
-        results[outcome] = 0
-        rest = list(current)
-        rest.remove(outcome)
-        pending.append(rest)
+        _shell_split_batch(pending, results, texts, current, outcome)
     return results
+
 
 def _shell_separator_prefix(texts: list[str]) -> str:
     prefix = "__qg_embedded_program_boundary__"
@@ -1519,7 +1506,7 @@ def _shell_separator_prefix(texts: list[str]) -> str:
     return prefix
 
 
-_SHELL_PROGRAM_BATCH = 256
+_SHELL_PROGRAM_BATCH = 64
 
 
 def measure_program_definitions(

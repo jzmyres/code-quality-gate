@@ -27,14 +27,15 @@ strings; Python only launches them and their code is judged like any other Emacs
 coverage, complexity, lint and vocabulary checks.
 Bash reads single-quoted strings (including ANSI-C `$'...'` literals), double-quoted strings (including
 locale `$"..."` and interpolated literals, rendering each expanded part as `$1`), and here-document bodies
-as string text. Text that the shell parser refuses is not a program; only named functions whose body is
-a valid compound command count as Bash definitions, so parser-accepted incomplete function forms are not
-findings. The pinned shfmt parser reads shell literals and here-document bodies in one batch. A language
-without a string-literal reader is reported as not measured in the ledger.
+as string text (stripping leading tabs for `<<-`). Text that the shell parser refuses is not a program; only
+named functions whose body is a valid compound command count as Bash definitions, so parser-accepted
+incomplete function forms are not findings. The pinned shfmt parser reads shell literals and here-document
+bodies in batches. A language without a string-literal reader is reported as not measured in the ledger.
 
-The check's measured time on this repository was about 1.9 seconds before the change and about 9 seconds
-after it, because the added Emacs Lisp and shell readers run batched batch-process parsers rather than one
-process per literal.
+The check's measured time on this repository was about 1.9 seconds before the change and about 13.6 seconds
+after it (0.41 seconds extraction, 0.06 seconds Python, 0.21 seconds Emacs Lisp and 12.92 seconds Bash over
+12,013 literals), because the added Emacs Lisp and shell readers run batched batch-process parsers rather
+than one process per literal.
 
 ## Policy
 
