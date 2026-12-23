@@ -29,6 +29,7 @@ from .languages import (
     ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
 )
 from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
+from .runner import ExecutionOutcome, RunLimits, explicit_environment, run
 
 
 type _ShellScalar = str | bool | int | float | None
@@ -1312,216 +1313,46 @@ def _shell_json_nodes(document: JsonValue) -> Iterator[JsonObject]:
             pending.extend(item)
 
 
-_SHELL_FUNCTION_BODY_TYPES = frozenset({
-    "Block", "Subshell", "IfClause", "WhileClause", "ForClause", "CaseClause",
-    "ArithmCmd", "TestClause",
-})
+_SHELL_SYNTAX_BUDGET_SECONDS = 30
 
 
-def _shell_function_body(command: JsonValue) -> bool:
-    if not isinstance(command, dict):
-        return False
-    if command.get("Negated"):
-        return False
-    body = command.get("Cmd")
-    if not isinstance(body, dict):
-        return False
-    kind = body.get("Type")
-    if kind == _SHELL_BINARY_COMMAND:
-        return _shell_function_body(body.get("X"))
-    return kind in _SHELL_FUNCTION_BODY_TYPES
-
-def _shell_named_function(node: JsonObject) -> bool:
-    name = node.get("Name")
-    if not isinstance(name, dict):
-        return False
-    value = name.get("Value")
-    return isinstance(value, str) and bool(value) and _shell_function_body(node.get("Body"))
-
-
-def _shell_function_span(node: JsonObject) -> tuple[int, int]:
-    pos = node.get(_SHELL_POS_FIELD)
-    end = node.get(_SHELL_END_FIELD)
-    if not isinstance(pos, dict) or not isinstance(end, dict):
-        raise ValueError("shfmt JSON FuncDecl missing positions")
-    start = pos.get("Offset")
-    stop = end.get("Offset")
-    if type(start) is not int or type(stop) is not int:
-        raise ValueError("shfmt JSON FuncDecl offsets must be integers")
-    return start, stop
-
-
-def _shell_function_spans(tree: JsonObject) -> list[tuple[int, int]]:
-    return [
-        _shell_function_span(node)
-        for node in _shell_json_nodes(tree)
-        if node.get("Type") == "FuncDecl" and _shell_named_function(node)
-    ]
+def _bash_accepts(text: str, path: str) -> bool:
+    child = run(
+        ["bash", "-n"],
+        stdin=text.encode("utf-8", "replace"),
+        env=explicit_environment(),
+        limits=RunLimits(budget_seconds=_SHELL_SYNTAX_BUDGET_SECONDS),
+    )
+    match child.execution, child.returncode:
+        case ExecutionOutcome.COMPLETED, 0:
+            return True
+        case ExecutionOutcome.COMPLETED, 2:
+            return False
+        case _:
+            detail = child.error or child.stderr_text.strip()
+            raise ValueError(
+                f"{path}: cannot run bash: {child.execution}, exit {child.returncode}: {detail}"
+            )
 
 
 def _shell_program_definitions(text: str, path: str) -> int:
+    if "(" not in text and "function" not in text:
+        return 0
+    if not _bash_accepts(text, path):
+        return 0
+    content = text.encode("utf-8", "replace")
     try:
-        tree = shell_syntax.parse_shell(text.encode("utf-8", "replace"), path, lambda _node: {})
+        tree = shell_syntax.parse_shell(content, path, lambda _node: {})
     except SourceReadError:
         return 0
-    return len(_shell_function_spans(tree))
-
-
-@dataclass(frozen=True)
-class _ShellBatch:
-    content: bytes
-    byte_spans: list[tuple[int, int, int]]
-    line_spans: list[tuple[int, int, int]]
-    markers: list[str]
-
-
-def _shell_batch(texts: list[str], indices: list[int], prefix: str) -> _ShellBatch:
-    content = bytearray()
-    byte_spans: list[tuple[int, int, int]] = []
-    line_spans: list[tuple[int, int, int]] = []
-    markers: list[str] = []
-    for index in indices:
-        encoded = texts[index].encode("utf-8", "replace")
-        start_offset = len(content)
-        start_line = content.count(b"\n") + 1
-        content.extend(encoded)
-        byte_spans.append((start_offset, len(content), index))
-        line_count = encoded.count(b"\n") + (0 if encoded.endswith(b"\n") else 1)
-        if encoded:
-            line_spans.append((start_line, start_line + line_count - 1, index))
-        content.extend(b"\n\n")
-        marker = f"{prefix}{index}x"
-        markers.append(marker)
-        content.extend(marker.encode("ascii") + b"\n")
-    return _ShellBatch(bytes(content), byte_spans, line_spans, markers)
-
-
-def _shell_call_marker(command: JsonValue, prefix: str) -> str | None:
-    if not isinstance(command, dict) or command.get("Assigns"):
-        return None
-    match command:
-        case {
-            "Type": command_type,
-            "Args": [{"Parts": [{"Type": part_type, "Value": str() as value}]}],
-        } if (command_type, part_type) == (_SHELL_CALL, _SHELL_LITERAL) and value.startswith(prefix):
-            return value
-    return None
-
-
-def _shell_marker_value(statement: JsonValue, prefix: str) -> str | None:
-    if not isinstance(statement, dict) or any((
-        statement.get("Redirs"), statement.get("Negated"), statement.get("Background"),
-    )):
-        return None
-    return _shell_call_marker(statement.get("Cmd"), prefix)
-
-
-def _shell_marker_values(tree: JsonObject, prefix: str) -> list[str]:
-    statements = tree.get("Stmts")
-    if not isinstance(statements, list):
-        raise ValueError("shfmt JSON File missing Stmts")
-    return [
-        value
-        for statement in statements
-        if (value := _shell_marker_value(statement, prefix)) is not None
-    ]
-
-
-def _shell_span_index(
-    spans: list[tuple[int, int, int]], start: int, end: int,
-) -> int | None:
-    for lower, upper, index in spans:
-        if lower <= start and end <= upper:
-            return index
-    return None
-
-
-def _shell_batch_outcome(
-    batch: _ShellBatch, current: list[int], prefix: str,
-) -> dict[int, int] | int | None:
-    try:
-        tree = shell_syntax.parse_shell(batch.content, "<embedded-programs>", lambda _node: {})
-    except SourceReadError as error:
-        return _shell_span_line(batch.line_spans, error.line)
-    if _shell_marker_values(tree, prefix) != batch.markers:
-        return None
-    counts = dict.fromkeys(current, 0)
-    for start, end in _shell_function_spans(tree):
-        index = _shell_span_index(batch.byte_spans, start, end)
-        if index is None:
-            return None
-        counts[index] += 1
-    return counts
-
-
-def _shell_span_line(spans: list[tuple[int, int, int]], line: int) -> int | None:
-    for lower, upper, index in spans:
-        if lower <= line <= upper:
-            return index
-    return None
-
-
-def _shell_split_batch(
-    pending: list[list[int]],
-    results: dict[int, int],
-    texts: list[str],
-    current: list[int],
-    culprit: int | None,
-) -> None:
-    if culprit is None:
-        middle = len(current) // 2
-        pending.extend((current[middle:], current[:middle]))
-        return
-    position = current.index(culprit)
-    results[culprit] = (
-        0 if position == 0
-        else _shell_program_definitions(texts[culprit], "<embedded-programs>")
-    )
-    pending.extend((current[position + 1:], current[:position]))
-
-
-def _shell_counts_batch(texts: list[str], indices: list[int], prefix: str) -> dict[int, int]:
-    results: dict[int, int] = {}
-    pending = [indices]
-    while pending:
-        current = pending.pop()
-        if not current:
-            continue
-        if len(current) == 1:
-            results[current[0]] = _shell_program_definitions(texts[current[0]], "<embedded-programs>")
-            continue
-        batch = _shell_batch(texts, current, prefix)
-        outcome = _shell_batch_outcome(batch, current, prefix)
-        if isinstance(outcome, dict):
-            results.update(outcome)
-            continue
-        _shell_split_batch(pending, results, texts, current, outcome)
-    return results
-
-
-def _shell_separator_prefix(texts: list[str]) -> str:
-    prefix = "__qg_embedded_program_boundary__"
-    while any(prefix in text for text in texts):
-        prefix += "_"
-    return prefix
-
-
-_SHELL_PROGRAM_BATCH = 64
+    return sum(node.get("Type") == "FuncDecl" for node in _shell_json_nodes(tree))
 
 
 def measure_program_definitions(
     _context: comments.CommentSource, texts: list[str],
 ) -> list[int]:
-    """Count shell functions when the pinned shell parser reads each text as a program."""
-    unique = list(dict.fromkeys(texts))
-    prefix = _shell_separator_prefix(unique)
-    counts = [0] * len(unique)
-    for start in range(0, len(unique), _SHELL_PROGRAM_BATCH):
-        indices = list(range(start, min(start + _SHELL_PROGRAM_BATCH, len(unique))))
-        for index, count in _shell_counts_batch(unique, indices, prefix).items():
-            counts[index] = count
-    resolved = dict(zip(unique, counts, strict=True))
-    return [resolved[text] for text in texts]
+    """Count shell functions when Bash accepts each text as a program."""
+    return [_shell_program_definitions(text, "<embedded-programs>") for text in texts]
 
 _BASH_BUILTINS = frozenset("""
     . : [ alias bg bind break builtin caller cd command compgen complete compopt
