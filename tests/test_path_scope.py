@@ -133,16 +133,16 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
                 self.assertEqual(result.outcome, "error")
                 self.assertIs(result.configuration_error, configuration)
 
-    def test_delta_ignores_unchanged_line(self) -> None:
+    def test_diff_base_scans_the_whole_file(self) -> None:
         path = "pkg/local settings.md"
         literal = "/home/alice/settings"
         self.add_file(path, f"{literal}\nsettings = default\n")
         self.commit_all()
         self.add_file(path, f"{literal}\nsettings = {literal} {literal}\nbackup = {literal}\n")
-        finding, = self.assert_paths([(path, 2, literal)], "--diff-base", "HEAD")
-        self.assertEqual(finding["value"], 2)
-        self.assertEqual(finding["location"], f"{path}:2")
+        finding, = self.assert_paths([(path, 1, literal)], "--diff-base", "HEAD")
+        self.assertEqual(finding["value"], 3)
+        self.assertEqual(finding["location"], f"{path}:1")
         self.assertEqual(finding["locations"], [
-            {"path": path, "start_line": 2, "end_line": 2},
-            {"path": path, "start_line": 3, "end_line": 3},
+            {"path": path, "start_line": line, "end_line": line}
+            for line in (1, 2, 3)
         ])

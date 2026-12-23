@@ -108,43 +108,24 @@ jobs:
       - name: Create unprivileged user
         run: |
           useradd --create-home --user-group gate
+          runuser -u gate -- sh -c 'printf "GATE_HOME=%s\n" "$HOME"' >> "$GITHUB_ENV"
       - name: Restore pinned tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: /home/gate/.local/share/code-quality-gate/tools
+          path: ${{ env.GATE_HOME }}/.local/share/code-quality-gate/tools
           key: ${{ matrix.name }}-${{ runner.arch }}-${{ hashFiles('tools.lock.toml') }}
       - name: Set checkout and cache permissions
         run: |
-          mkdir -p /home/gate/.local/share/code-quality-gate/tools
-          chown -R gate:gate "$GITHUB_WORKSPACE" /home/gate
-      - name: Resolve the judged change
-        env:
-          BEFORE: ${{ github.event.before }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: |
-          base=""
-          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
-            if [ -n "${BEFORE:-}" ] && [ "${BEFORE:-}" != "0000000000000000000000000000000000000000" ]; then
-              base=$(runuser -u gate -- git rev-parse --verify --quiet --end-of-options "${BEFORE}^{commit}") || base=""
-            fi
-          elif [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
-            base=$(runuser -u gate -- git merge-base HEAD "origin/$DEFAULT_BRANCH") || base=""
-          fi
-          if [ -z "$base" ]; then
-            printf 'no base commit for %s from BEFORE=%s; expected the pushed change\n' "$GITHUB_EVENT_NAME" "${BEFORE:-<unset>}" >&2
-            exit 1
-          fi
-          printf 'JUDGED_COMMIT=%s\n' "$base" >> "$GITHUB_ENV"
-          printf 'the run judges the change from %s\n' "$base"
+          gate_home=$(runuser -u gate -- sh -c 'printf %s "$HOME"')
+          mkdir -p "$gate_home/.local/share/code-quality-gate/tools"
+          chown -R gate:gate "$GITHUB_WORKSPACE" "$gate_home"
       - name: Fetch pinned tools
         run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
       - name: Run the full check
         timeout-minutes: 60
-        run: |
-          printf 'the gate judges the change from %s\n' "$JUDGED_COMMIT"
-          runuser -u gate -- make -k check DIFF_BASE="$JUDGED_COMMIT"
+        run: runuser -u gate -- make -k check
 
   mutation:
     if: github.event_name == 'workflow_dispatch'
@@ -169,15 +150,17 @@ jobs:
       - name: Create unprivileged user
         run: |
           useradd --create-home --user-group gate
+          runuser -u gate -- sh -c 'printf "GATE_HOME=%s\n" "$HOME"' >> "$GITHUB_ENV"
       - name: Restore pinned tools
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          path: /home/gate/.local/share/code-quality-gate/tools
+          path: ${{ env.GATE_HOME }}/.local/share/code-quality-gate/tools
           key: debian13-${{ runner.arch }}-${{ hashFiles('tools.lock.toml') }}
       - name: Set checkout and cache permissions
         run: |
-          mkdir -p /home/gate/.local/share/code-quality-gate/tools
-          chown -R gate:gate "$GITHUB_WORKSPACE" /home/gate
+          gate_home=$(runuser -u gate -- sh -c 'printf %s "$HOME"')
+          mkdir -p "$gate_home/.local/share/code-quality-gate/tools"
+          chown -R gate:gate "$GITHUB_WORKSPACE" "$gate_home"
       - name: Fetch pinned tools
         run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user

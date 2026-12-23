@@ -18,9 +18,8 @@ are URLs with a scheme.
 
 In convention test classes, only absolute checkout paths fail. Fixtures may
 use home-root paths and escaping relative paths.
-With `--diff-base REV`, the check judges added lines. Without a diff base, it scans the whole
-selected tree. The standard profile requires this check. A class outside the check's
-`classes` narrowing, such as one for CI workflows that declare paths in their own container layout, is
+The check judges the whole selected tree, with or without a diff base. The standard profile requires
+this check. A class outside the check's `classes` narrowing, such as one for documentation files, is
 exempt: the check prints `PATH: not measured (class 'NAME' is not selected)` for each of its files.
 
 The diagnostic reads `path_scope/path-scope: FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
@@ -43,8 +42,7 @@ and `/tmp`, and URLs of the form `scheme://…`, are allowed.
 
 In convention test classes, only absolute checkout paths fail.
 Home-root paths and escaping relative paths are allowed.
-With `--diff-base REV`, the adapter judges only added lines, including all lines in new files.
-With no diff base, it scans the whole selected tree.
+The adapter judges the whole selected tree, with or without `--diff-base`.
 
 Each finding groups one offending literal in one file. Its `subject` combines the
 repository-relative path with a fingerprint of the literal. Its `value` counts

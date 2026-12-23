@@ -75,7 +75,7 @@ the gate.
 
 | Consumer | Language | Checks | How it runs the gate |
 | --- | --- | --- | --- |
-| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs on pushes to `main` and on manual dispatch. |
+| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -817,8 +817,9 @@ Install the local pre-push hook with `make install-hooks`. It sets this reposito
 advertised commit as the base. For other refs it uses the local
 `refs/remotes/<remote>/main`. It runs the candidate's `make -k check` with
 `DIFF_BASE` set to that commit, in a temporary detached worktree for each pushed
-commit. A missing base or a failed check refuses the push. The owner approves
-the CI run in GitHub.
+commit. A missing base or a failed check refuses the push. For a repository
+without the landing harness, this hook judges its pushed changes. The owner
+approves the CI run in GitHub.
 
 ### History
 
@@ -1284,8 +1285,7 @@ confirm the mutant is killed.
 
 Every push to `main` runs [`.github/workflows/check.yml`](.github/workflows/check.yml) on GitHub
 Actions; the workflow can also be dispatched manually. Pull requests do not start CI, which keeps
-Actions minutes for the judged pushes. Jobs use the `ubuntu-latest`
-runner with the containers below.
+Actions minutes for pushes to `main`. Jobs use the `ubuntu-latest` runner with the containers below.
 
 The check matrix and mutation job use the following runtimes.
 
@@ -1303,18 +1303,20 @@ runtime versions before running checks; the standalone Python assertion includes
 The workflow itself is proven only by the CI run after landing, which the designer checks.
 
 The container jobs set up packages, pinned runtimes, and caches as root. They then create an
-unprivileged `gate` user and give it ownership of the checkout and the cache in its home. Tool fetching,
-gate checks, and mutation tests run as that user through `runuser`. A restored tools cache keeps
-its modes and changes only ownership, so read-only payloads stay read-only.
+unprivileged `gate` user, ask that user for its home directory instead of naming a path, and give it
+ownership of the checkout and the cache in its home. Tool fetching, gate checks, and mutation tests
+run as that user through `runuser`. A restored tools cache keeps its modes and changes only
+ownership, so read-only payloads stay read-only.
 
 For every push to `main`, both check matrix entries wait for the owner's approval
 in the GitHub environment `judge-change`. After approval, the candidate gate
-fetches its own pinned tools and runs `make -k check` with `DIFF_BASE` set to the
-destination's advertised commit as the base (`github.event.before`); the range
-contains every landing in the push. If that commit is missing or all zeros, CI
-fails and names the event and the base. Approval lets the candidate program and
-policy run together when a push introduces a policy or metric change the base
-program cannot read.
+fetches its own pinned tools and runs `make -k check` on the pushed tree, with no
+diff base. Every check of the tree runs; checks that judge a change report that
+there is no change to judge. Each landing is judged on its exact range by the
+landing harness before `main` moves, and a repository without the harness judges a
+pushed change in its pre-push hook with `DIFF_BASE`. A push needs that record, and
+CI adds a run of the whole tree on the other systems. Approval lets the candidate
+program and policy run together when a push introduces a policy or metric change.
 
 **Owner's one-time setup.** In GitHub, go to **Settings → Environments**, create
 the environment `judge-change`, and add yourself under **Required reviewers**.
@@ -1330,13 +1332,14 @@ python3 -I qg.py tools fetch
 make -k check DIFF_BASE=origin/main
 ```
 
-The gate judges the candidate tree with that tree's own program and policy. The approved push run judges the
-tip of the push after it lands on `main`.
+The gate judges the candidate tree with that tree's own program and policy. A
+change is judged on its exact range by the landing harness before `main` moves,
+or by the pre-push hook in a repository without the harness. The approved push
+run judges the whole pushed tree after it lands on `main`, without a diff base.
 
-On manual dispatch the matrix runs `make -k check` on the candidate with `DIFF_BASE`
-set to the merge base of the default branch. The separate Debian 13 mutation job
-runs only on manual dispatch and restores the same Debian tools cache before
-running `make mutation`.
+On manual dispatch the matrix runs `make -k check` on the checked-out tree without
+a diff base. The separate Debian 13 mutation job runs only on manual dispatch and
+restores the same Debian tools cache before running `make mutation`.
 
 A change to `.github/workflows/check.yml` runs its edited workflow on the approved push to `main`.
 CI alone cannot stop a change that removes the check. The maintainer owns the branch protection settings

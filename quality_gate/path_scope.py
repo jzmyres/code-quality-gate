@@ -9,7 +9,7 @@ import sys
 from collections.abc import Iterator
 from pathlib import Path
 
-from . import shape, static_findings
+from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
 from .files import InventoryClasses, Repository
@@ -55,19 +55,18 @@ def _violates_scope(root: Path, relative: str, literal: str, *, test_file: bool)
     return not (root / relative).parent.joinpath(literal).resolve().is_relative_to(root)
 
 
-def _lines_with_paths(text: str, added: frozenset[int] | None) -> Iterator[tuple[int, str]]:
+def _lines_with_paths(text: str) -> Iterator[tuple[int, str]]:
     for line, content in enumerate(text.split("\n"), 1):
-        if added is None or line in added:
-            yield from ((line, literal) for literal in dict.fromkeys(_literals(content)))
+        yield from ((line, literal) for literal in dict.fromkeys(_literals(content)))
 
 
 def _file_occurrences(
-    root: Path, relative: str, added: frozenset[int] | None, *, test_file: bool,
+    root: Path, relative: str, *, test_file: bool,
 ) -> Iterator[static_findings.Occurrence]:
     raw = Repository(root).read(relative)
     if raw is None or b"\x00" in raw:
         return
-    for line, literal in _lines_with_paths(raw.decode("utf-8", "surrogateescape"), added):
+    for line, literal in _lines_with_paths(raw.decode("utf-8", "surrogateescape")):
         if _violates_scope(root, relative, literal, test_file=test_file):
             yield static_findings.Occurrence.from_line(
                 relative, line, literal,
@@ -76,26 +75,16 @@ def _file_occurrences(
             )
 
 
-def _occurrences(
-    context: AdapterContext, selected: list[str], diff: shape.Diff | None,
-) -> Iterator[static_findings.Occurrence]:
-    root = context.root.resolve()
-    for relative in selected:
-        if diff is None or relative in diff.whole:
-            added = None
-        elif not (added := diff.added.get(relative)):
-            continue
-        yield from _file_occurrences(
-            root, relative, added, test_file=InventoryClasses.is_test(context.classes[relative]),
-        )
-
-
 def _measure(context: AdapterContext, selected: list[str]) -> list[static_findings.Occurrence]:
-    choice = context.base_override
-    if choice.error is not None:
-        raise choice.error
-    diff = None if choice.base is None else shape.diff_lines(context.root, choice.base.commit)
-    return list(_occurrences(context, selected, diff))
+    root = context.root.resolve()
+    return [
+        occurrence
+        for relative in selected
+        for occurrence in _file_occurrences(
+            root, relative,
+            test_file=InventoryClasses.is_test(context.classes[relative]),
+        )
+    ]
 
 
 def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:
