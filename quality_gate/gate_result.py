@@ -1193,8 +1193,8 @@ def _file_churn(repository: Repository, file: str, revision: str | None) -> int 
     """Count complete rename-following Git history for one literal path."""
     command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
     result = repository.run(
-        ["--literal-pathspecs", "log", "--follow", "--format=%H",
-         *Repository.diff_options(renames=True), *([revision] if revision else []), "--", file], command,
+        ["log", "--follow", "--find-renames", "--format=%H",
+         *([revision] if revision else []), "--", f":(literal){file}"], command,
     )
     if result.output_truncated:
         raise GateError(f"{command}: expected complete output, got truncated output")

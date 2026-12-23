@@ -21,8 +21,6 @@ DriverLookup = Callable[[str, str | None], SourceDriver]
 
 _POLICY = "quality-gate.toml"
 _LOCK = "tools.lock.toml"
-NUL_OUTPUT = "-z"
-_DIFF = ["diff", *Repository.diff_options(), NUL_OUTPUT]
 
 
 type _PolicyKey = tuple[str | int, ...]
@@ -36,7 +34,7 @@ class _ChangedPath:
 
 
 def _changed_paths(root: Path, base: str, head: str) -> list[_ChangedPath]:
-    records = iter(Repository(root).records([*_DIFF, "--raw", base, head, "--"], "change-cost paths"))
+    records = iter(Repository(root).records(["diff", "--raw", "-z", base, head, "--"], "change-cost paths"))
     return [_ChangedPath(path, *header[1:].split()[:2])
             for header, path in zip(records, records, strict=True)]
 
@@ -133,7 +131,7 @@ def _compare(before: Iterable[Hashable], after: Iterable[Hashable]) -> Counts:
 
 def _lines(root: Path, base: str, head: str) -> Counts:
     added, removed = 0, 0
-    for row in Repository(root).records([*_DIFF, "--numstat", base, head, "--"], "change-cost lines"):
+    for row in Repository(root).records(["diff", *Repository.NUMSTAT, base, head, "--"], "change-cost lines"):
         plus, minus, path = row.split("\t", 2)
         if plus == "-":
             raise MeasurementUnavailableError(f"{path}: Git numstat reports binary content")

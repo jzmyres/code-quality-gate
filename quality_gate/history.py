@@ -10,7 +10,6 @@ from itertools import combinations
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
-from .change_cost import NUL_OUTPUT
 from .files import GitInspectionError, Repository
 from .gate_result import CheckResult, Measurement, measurement_payload, ResultField
 from .json_input import array, mapping
@@ -19,12 +18,8 @@ from .policy import Config
 from .runner import CheckDeadline
 
 LOG = [
-    "log", "--numstat", *Repository.diff_options(), "--first-parent", "--diff-merges=first-parent",
-    "--root", "--no-notes", "--no-show-signature", "--format=%x00%H", NUL_OUTPUT,
-]
-PATCH = [
-    "--patch", "--unified=0", *Repository.diff_options(),
-    "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
+    "log", *Repository.NUMSTAT, "--first-parent", "--diff-merges=first-parent",
+    "--root", "--no-notes", "--no-show-signature", "--format=%x00%H",
 ]
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*$", re.MULTILINE)
 COMMIT = re.compile(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -205,7 +200,7 @@ def _parse_file_patch(block: bytes) -> tuple[str, _Patch]:
     header = old if deleted else new[4:]
     path_bytes = header.removesuffix(b"\t")
     if path_bytes.startswith(b'"'):
-        path_bytes = ast.literal_eval("b" + path_bytes.decode("ascii"))
+        path_bytes = ast.literal_eval("b" + path_bytes.decode("ascii", "backslashreplace"))
     if not path_bytes.startswith((b"a/", b"b/")):
         raise ValueError("invalid diff path")
     return path_bytes[2:].decode("utf-8", "surrogateescape"), _Patch(_parse_hunks(diff), deleted=deleted)
@@ -394,7 +389,7 @@ def _pathspecs(paths: set[str]) -> list[str]:
 
 
 def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, _Patch]:
-    args = ["diff", *PATCH, revision, *_pathspecs(paths)]
+    args = ["diff", *Repository.PATCH, revision, *_pathspecs(paths)]
     return _git_output(root, args, lambda log_bytes: _parse_patches(b"\n" + log_bytes))
 
 
@@ -417,7 +412,7 @@ def _walk_history(root: Path, commits: list[_Commit], subjects: dict[str, list[_
     if not relevant:
         return
     args = [
-        "log", *PATCH, "--no-walk=unsorted", "--full-history", "--root",
+        "log", *Repository.PATCH, "--no-walk=unsorted", "--full-history", "--root",
         "--diff-merges=first-parent", "--no-notes", "--no-show-signature", "--format=%x00%H",
         *(commit.sha for commit in relevant), *_pathspecs(paths),
     ]

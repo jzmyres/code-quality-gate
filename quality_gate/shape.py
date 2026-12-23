@@ -217,8 +217,7 @@ def _live_added_lines(repository: Repository, base: str, path: str, source_bytes
         before.write_bytes(previous)
         after.write_bytes(source_bytes)
         patch = repository.run(
-            ["diff", "--no-index", *Repository.diff_options(renames=True), "--unified=0",
-             "--src-prefix=a/", "--dst-prefix=b/", "--", str(before), str(after)],
+            ["diff", "--no-index", *Repository.PATCH, "--", str(before), str(after)],
             "shape live diff", expected=(0, 1),
         )
     return {
@@ -232,8 +231,7 @@ def diff_lines(root: Path, base: str) -> Diff:
     repository = Repository(root)
     patch = repository.run(
         [
-            "diff", *Repository.diff_options(renames=True), "--unified=0",
-            "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=ACMRTUXB",
+            "diff", *Repository.PATCH, "--find-renames", "--diff-filter=ACMRTUXB",
             base, "--",
         ],
         "shape diff",

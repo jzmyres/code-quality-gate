@@ -1,9 +1,11 @@
 """Git presentation settings cannot hide changes from the gate."""
 from __future__ import annotations
 
-from support import BASE_CONFIG, FixtureCase, output, report_object
+from support import (
+    BASE_CONFIG, FixtureCase, fixture_check, output, report_field, report_object, report_rows, stub_check_result,
+)
 
-from quality_gate import files, shape
+from quality_gate import adapters, files, gate_result, history, shape
 
 __all__ = ()
 
@@ -17,15 +19,6 @@ LINES = "one\ntwo\nthree\n"
 
 
 class GitVisibilityTests(FixtureCase):
-    def _assert_history_and_cost(self, document: dict[str, object]) -> None:
-        history = report_object(document, "history")
-        self.assertEqual(
-            report_object(history, "files")["pkg/mod.py"],
-            {"revisions": 2, "added": 2, "deleted": 1},
-        )
-        cost = report_object(document, "change_cost")
-        self.assertEqual((cost["lines_added"], cost["lines_removed"]), (1, 1))
-
     def test_attributes_do_not_hide_changed_lines(self) -> None:
         paths = ("pkg/app.py", "src/app.el", "src/app.sh", "doc/app.md")
         for path in paths:
@@ -34,9 +27,7 @@ class GitVisibilityTests(FixtureCase):
         self.add_file(".gitattributes", "*.py binary\n*.el -diff\n")
         self.git("add", ".gitattributes")
         self.git("commit", "-q", "-m", "attributes")
-        info = self.repo / ".git" / "info"
-        info.mkdir(exist_ok=True)
-        (info / "attributes").write_text("*.sh binary\n*.md -diff\n", encoding="utf-8")
+        self.add_file(".git/info/attributes", "*.sh binary\n*.md -diff\n")
         for path in paths:
             self.add_file(path, "one\nTWO\nthree\n")
 
@@ -65,16 +56,12 @@ class GitVisibilityTests(FixtureCase):
         self.add_file("pkg/old.py", LINES)
         self.add_file("pkg/blob.md", b"\x00one\n")
         self.commit_all("base")
-        self.add_file(".gitattributes", "*.py binary\n*.md -diff\n")
-        self.git("add", ".gitattributes")
-        self.git("commit", "-q", "-m", "attributes")
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.git("mv", "pkg/old.py", "pkg/new.py")
         self.add_file("pkg/new.py", "one\nTWO\nthree\n")
         self.add_file("pkg/blob.md", b"\x00two\n")
         self.commit_all("rename")
         self.git("config", "diff.renames", "false")
-        self.git("config", "diff.interHunkContext", "5")
 
         diff = shape.diff_lines(self.repo, base)
 
@@ -95,17 +82,22 @@ class GitVisibilityTests(FixtureCase):
         result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
 
         self.assertEqual(result.returncode, 0, output(result))
-        self._assert_history_and_cost(document)
+        report = report_object(document, "history")
+        self.assertEqual(
+            report_object(report, "files")["pkg/mod.py"],
+            {"revisions": 2, "added": 2, "deleted": 1},
+        )
+        cost = report_object(document, "change_cost")
+        self.assertEqual((cost["lines_added"], cost["lines_removed"]), (1, 1))
 
     def test_private_excludes_do_not_ignore_untracked_files(self) -> None:
         self.add_file(".gitignore", "__pycache__/\nignored.py\n")
         self.commit_all("base")
         self.add_file("ignored.py", "value = 1\n")
         self.add_file("info.py", "value = 2\n")
-        info = self.repo / ".git" / "info"
-        info.mkdir(exist_ok=True)
-        (info / "exclude").write_text("info.py\n", encoding="utf-8")
-        self.assertFalse(files.DiffBase("HEAD", "base").is_implicit_clean_head(self.repo))
+        self.add_file(".git/info/exclude", "info.py\n")
+        head = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assertFalse(files.DiffBase(head, "base").is_implicit_clean_head(self.repo))
         self.add_file("global.py", "value = 3\n")
         excludes = self.base / "excludes"
         excludes.write_text("global.py\n", encoding="utf-8")
@@ -122,13 +114,39 @@ class GitVisibilityTests(FixtureCase):
         self.assertIn("global.py", entries)
         self.assertNotIn("ignored.py", entries)
 
+    def test_private_exclude_cannot_make_the_report_clean(self) -> None:
+        self.commit_all()
+        self.add_file(".git/info/exclude", "private.py\n")
+        self.add_file("private.py", "VALUE = 1\n")
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertTrue(document["dirty"])
+
+    def test_inter_hunk_context_does_not_add_unchanged_lines(self) -> None:
+        self.add_file("a.py", LINES)
+        self.commit_all()
+        self.add_file("a.py", "ONE\ntwo\nTHREE\n")
+        self.git("config", "diff.interHunkContext", "5")
+        self.assertEqual(shape.diff_lines(self.repo, "HEAD").added, {"a.py": {1, 3}})
+
     def test_repository_settings_and_attributes_change_nothing(self) -> None:
         self.write_config(BASE_CONFIG + HISTORY)
-        self.add_file("pkg/mod.py", "VALUE = 1\n")
+        self.add_file(".gitattributes", "*.py binary\n")
+        self.add_file("pkg/mod.py", "def answer():\n    return 1\n")
+        self.add_file("hidden.sh", LINES)
+        self.add_file("old.el", LINES)
         self.commit_all("base")
-        self.add_file("pkg/mod.py", "VALUE = 2\n")
+        self.add_file("pkg/mod.py", "def answer():\n    return 2\n")
+        self.git("mv", "old.el", "new.el")
+        self.add_file("new.el", "one\nTWO\nthree\n")
         self.commit_all("change")
+        self.git("update-index", "--assume-unchanged", "hidden.sh")
+        self.add_file("hidden.sh", "ONE\ntwo\nTHREE\n")
+        self.add_file("pkg/mod.py", "\ndef answer():\n    return 2\n")
         self.add_file("global.py", "VALUE = 3\n")
+        self.add_file("private.py", "VALUE = 4\n")
+        self.add_file(".git/info/exclude", "private.py\n")
+        self.add_file(".git/info/attributes", "*.el -diff\n")
         other = self.base / "other"
         other.mkdir()
         excludes = self.base / "excludes"
@@ -138,10 +156,38 @@ class GitVisibilityTests(FixtureCase):
         self.git("config", "core.excludesFile", str(excludes))
         self.git("config", "core.worktree", str(other))
 
+        repository = files.Repository(self.repo)
         diff = shape.diff_lines(self.repo, "HEAD^")
-        result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
+        self.assertEqual(diff.added, {"pkg/mod.py": {1, 3}, "hidden.sh": {1, 3}, "new.el": {2}})
+        self.assertEqual(diff.whole, {"global.py", "private.py"})
+        live = repository.live_diff_paths("HEAD^", "live", include_deleted=False)
+        self.assertEqual(set(live), diff.added.keys())
+        self.assertEqual(gate_result._file_churn(repository, "new.el", "HEAD"), 2)
 
-        self.assertEqual(diff.added.get("pkg/mod.py"), frozenset({1}))
-        self.assertIn("global.py", diff.whole)
+        result, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 0, output(result))
-        self._assert_history_and_cost(document)
+        self.assertEqual(document["changed_paths"], sorted(diff.paths | {"old.el"}))
+        cost = report_object(document, "change_cost")
+        self.assertEqual((cost["lines_added"], cost["lines_removed"]), (4, 4))
+        self.assertEqual(self.function_churn("pkg/mod.py"), (2, 3, 1))
+
+    def test_function_history_under_private_attributes_preserves_quoted_paths(self) -> None:
+        path = "pkg/\u00e9\tmod.py"
+        self.write_config(BASE_CONFIG + HISTORY)
+        self.add_file(path, "\ndef answer():\n    return 1\n")
+        self.commit_all("define")
+        self.add_file(".git/info/attributes", "*.py -diff\n")
+        self.assertEqual(self.function_churn(path), (1, 2, 0))
+
+    def function_churn(self, path: str) -> tuple[int, int, int]:
+        row = {"path": path, "subject": "answer", "start_line": 2, "end_line": 3}
+        check = stub_check_result(
+            fixture_check(adapter="crap"), 60, measurement={"function_measurements": [row]},
+            coverage_scored_functions=True,
+        )
+        measured = history.measure(adapters.load_config(self.repo), "HEAD", [check])
+        function, = report_rows(measured, "functions")
+        return (
+            report_field(function, int, "revisions"), report_field(function, int, "added"),
+            report_field(function, int, "deleted"),
+        )

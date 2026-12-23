@@ -256,9 +256,10 @@ All commands accept the repository selector before the command:
 `DIR` defaults to the current directory and must be the top level of a git work tree. Configuration is
 `DIR/quality-gate.toml`. Staged entries come from `git ls-files -s -z` and untracked names from
 `git ls-files --others --exclude-per-directory=.gitignore -z`; the two record types are parsed
-separately, so tracked and stageable untracked files are checked, files a tracked `.gitignore` names
-are not, and an untracked name shaped like a staged record cannot become a gitlink. A path named
-only by `.git/info/exclude` or `core.excludesFile` stays untracked and is judged. Tracked entries deleted from the working tree
+separately. The gate checks tracked files and untracked files outside the repository's `.gitignore`
+rules. An untracked name shaped like a staged record cannot become a gitlink. A path named only by
+`.git/info/exclude` or `core.excludesFile` is judged and makes the checkout dirty.
+Tracked entries deleted from the working tree
 (`git ls-files --deleted -z`) are excluded: a deletion is not inspected, sized or classified. A tracked path whose worktree entry was replaced
 by something else (for example a directory) is not deleted and keeps its usual handling. Only staged
 records carry a git mode; mode `160000` identifies a gitlink, which the convention table places in
@@ -267,12 +268,12 @@ records carry a git mode; mode `160000` identifies a gitlink, which the conventi
 reads at most 4096 bytes from a regular file, including the regular target of a symlink.
 A recognized interpreter takes precedence over the filename.
 
-Every Git inspection states the presentation it needs in the Git call: diff and log readers ignore
-attributes files, use the checkout as the work tree, disable external diff and textconv helpers, and
-set their rename, context and output prefixes explicitly. Repository configuration such as
-`diff.interHunkContext`, `diff.renames`, `core.excludesFile` or `core.worktree` therefore does not
-change the files or lines the gate judges. Repository attributes remain legitimate inputs to other Git
-tools.
+Git inspections pin the work tree to the checkout. Diff, log and status calls use an empty
+attribute source and a temporary Git directory linked to the live object store, refs and index.
+This keeps private attributes and excludes out of the result without copying the work tree.
+Diff readers disable external diff and textconv helpers and set rename handling, context and
+prefixes explicitly. Neither `diff.interHunkContext`, `diff.renames`, `core.excludesFile` nor
+`core.worktree` changes the files or lines the gate judges.
 
 ### Worker count
 
