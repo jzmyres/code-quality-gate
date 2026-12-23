@@ -1223,39 +1223,39 @@ def measure_swallowed_errors(
     return comments.read_files(context.root, files, partial(_read_swallowed, context))
 
 
-def _shell_single_literal(node: JsonObject, fields: _ShellFields) -> tuple[int, str] | None:
+_ANSI_C_ESCAPES = {
+    "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b", "f": "\f",
+    "n": "\n", "r": "\r", "t": "\t", "v": "\v", "\\": "\\", "'": "'", '"': '"',
+}
+_ANSI_C_PATTERN = re.compile(r"\\(x[0-9a-fA-F]{1,2}|[0-7]{1,3}|[abefnrtvE\\'\"])")
+
+
+def _ansi_c_escape(match: re.Match[str]) -> str:
+    token = match[1]
+    if token.startswith("x"):
+        return chr(int(token[1:], 16))
+    if token[0].isdigit():
+        return chr(int(token, 8) % 256)
+    return _ANSI_C_ESCAPES[token]
+
+
+def _shell_single_literal(node: JsonObject, fields: _ShellFields) -> tuple[int, str]:
+    value = fields.read(node, "Value", str, _SHELL_SINGLE_QUOTE)
     if fields.read(node, "Dollar", bool, _SHELL_SINGLE_QUOTE):
-        return None
-    return (
-        fields.read(node, "Pos.Line", int),
-        fields.read(node, "Value", str, _SHELL_SINGLE_QUOTE),
-    )
+        value = _ANSI_C_PATTERN.sub(_ansi_c_escape, value)
+    return fields.read(node, "Pos.Line", int), value
 
 
-def _shell_double_literal(node: JsonObject, fields: _ShellFields) -> tuple[int, str] | None:
-    if fields.read(node, "Dollar", bool, _SHELL_DOUBLE_QUOTE):
-        return None
+def _shell_double_literal(node: JsonObject, fields: _ShellFields) -> tuple[int, str]:
     parts = fields.nodes(node, "Parts", _SHELL_DOUBLE_QUOTE)
-    if any(fields.read(part, "Type", str) != _SHELL_LITERAL for part in parts):
-        return None
     return (
         fields.read(node, "Pos.Line", int),
-        "".join(fields.read(part, "Value", str) for part in parts),
+        "".join(
+            fields.read(part, "Value", str)
+            if fields.read(part, "Type", str) == _SHELL_LITERAL else "$1"
+            for part in parts
+        ),
     )
-
-
-def _shell_string_literals(
-    fields: _ShellFields, tree: JsonObject,
-) -> Iterator[tuple[int, str]]:
-    for node, kind in _shell_nodes(tree, fields):
-        if kind == _SHELL_SINGLE_QUOTE:
-            row = _shell_single_literal(node, fields)
-        elif kind == _SHELL_DOUBLE_QUOTE:
-            row = _shell_double_literal(node, fields)
-        else:
-            continue
-        if row is not None:
-            yield row
 
 
 def _shell_program_definitions(text: str, path: str) -> int:
@@ -1266,15 +1266,24 @@ def _shell_program_definitions(text: str, path: str) -> int:
     return sum(kind == "FuncDecl" for _, kind in _shell_nodes(tree, _ShellFields(path, text.encode())))
 
 
+_SHELL_STRING_READERS = {
+    _SHELL_SINGLE_QUOTE: _shell_single_literal,
+    _SHELL_DOUBLE_QUOTE: _shell_double_literal,
+}
+
+
 def _shell_embedded_file(source: Path, path: str) -> list[embedded_programs.Finding]:
     content = source.read_bytes()
     tree = shell_syntax.parse_shell(content, path, lambda _node: {})
     fields = _ShellFields(path, content)
-    return [
-        embedded_programs.Finding(path, line, definitions)
-        for line, text in _shell_string_literals(fields, tree)
-        if (definitions := _shell_program_definitions(text, f"{path}:{line}"))
-    ]
+    findings = []
+    for node, kind in _shell_nodes(tree, fields):
+        reader = _SHELL_STRING_READERS.get(kind)
+        if reader is not None:
+            line, text = reader(node, fields)
+            if definitions := _shell_program_definitions(text, f"{path}:{line}"):
+                findings.append(embedded_programs.Finding(path, line, definitions))
+    return findings
 
 
 def measure_embedded_programs(

@@ -6,10 +6,14 @@ import io
 import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_rows, report_value
+from support import (
+    BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_value,
+)
 
 __all__ = ()
 
@@ -79,9 +83,47 @@ class EmbeddedProgramsTests(FixtureCase):
             'COMMAND = "python3 -c \'print(1)\'"\n',
         )
         self.add_file("sample.el", '(defconst qg-prose "plain words only")\n')
-        self.add_file("sample.sh", "message='echo hello'\npattern='f() { '\n")
+        self.add_file(
+            "sample.sh",
+            "message='echo hello'\npattern='f() { '\ntemplate=\"${name}() { echo hi; }\"\n",
+        )
         check = self.run_check(0)
         self.assertEqual(report_rows(check, "findings"), [])
+
+    def test_shell_formatted_and_quoted_programs_are_findings(self) -> None:
+        self.add_file(
+            "sample.sh",
+            'interpolated="helper() { echo $1; }"\n'
+            'locale=$"second() { echo hi; }"\n'
+            "ansic=$'third() {\\x0a  echo \\041\\n}'\n"
+            "multiline=$'fourth() {\n  echo hi\n}'\n",
+        )
+        check = self.run_check(1)
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            sorted((report_value(finding, "measurement", "line"),
+                    report_value(finding, "measurement", "definitions")) for finding in findings),
+            [(1, 1), (2, 1), (3, 1), (4, 1)],
+        )
+
+    def test_unmeasured_language_is_reported_in_ledger(self) -> None:
+        self.add_file("sample.js", 'const source = "function hidden() {}";\n')
+        _, report = self.run_report(1)
+        check = self.check_by_id(report, CHECK)
+        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
+        measurement = report_object(check["measurement"])
+        self.assertEqual(measurement.get("missing_readers"), [
+            {"language": "javascript", "driver": "embedded_programs", "paths": ["sample.js"]},
+        ])
+        ledger = [
+            (row["language"], row["status"], row["reason"], row["paths"])
+            for row in report_rows(report, "ledger")
+            if row["rule"] == "embedded_programs"
+        ]
+        self.assertEqual(ledger, [
+            ("javascript", "not measured", "no embedded_programs reader", ["sample.js"]),
+            ("python", "measured", "read by checks.embedded-programs", ["a.py"]),
+        ])
 
     def test_test_and_fixture_files_are_not_measured(self) -> None:
         program = 'PROGRAM = "def hidden():\\n    return 1\\n"\n'
@@ -148,8 +190,11 @@ class EmbeddedProgramsTests(FixtureCase):
             from quality_gate import unittest_bootstrap
 
             output_stream = io.StringIO()
-            runner = unittest_bootstrap._CompletedRunner(stream=output_stream, verbosity=0)
+            runner = unittest.TextTestRunner(
+                stream=output_stream, verbosity=0, resultclass=unittest_bootstrap._CompletedResult,
+            )
             result = runner._makeResult()
+            assert isinstance(result, unittest_bootstrap._CompletedResult)
             case = unittest.FunctionTestCase(lambda: None)
             result.startTest(case)
             result.addSubTest(case, case, None)
@@ -160,10 +205,12 @@ class EmbeddedProgramsTests(FixtureCase):
             self.assertEqual(result.completed, 1)
             self.assertIn("CompletedUnskippedTests: 1", output_stream.getvalue())
             old_argv, old_path = list(sys.argv), list(sys.path)
+            old_resultclass = unittest.TextTestRunner.resultclass
             try:
                 with mock.patch.object(unittest, "main") as main:
                     main.return_value.result.wasSuccessful.return_value = True
                     self.assertEqual(unittest_bootstrap._main(["boot", "0", "unittest", "-q"]), 0)
+                    self.assertIs(unittest.TextTestRunner.resultclass, unittest_bootstrap._CompletedResult)
                     main.return_value.result.wasSuccessful.return_value = False
                     self.assertEqual(unittest_bootstrap._main(["boot", "0", "unittest", "-q"]), 1)
                 with mock.patch.object(runpy, "run_path") as run_path:
@@ -172,8 +219,27 @@ class EmbeddedProgramsTests(FixtureCase):
                     )
                     run_path.assert_called_once_with("program.py", run_name="__main__")
             finally:
+                unittest.TextTestRunner.resultclass = old_resultclass
                 sys.argv = old_argv
                 sys.path = old_path
+            with tempfile.TemporaryDirectory() as directory:
+                script = Path(directory) / "run_suite.py"
+                script.write_text(
+                    "import unittest\n"
+                    "class Sample(unittest.TestCase):\n"
+                    "    def test_pass(self):\n"
+                    "        self.assertTrue(True)\n"
+                    "suite = unittest.defaultTestLoader.loadTestsFromTestCase(Sample)\n"
+                    "unittest.TextTestRunner().run(suite)\n",
+                    encoding="utf-8",
+                )
+                run = subprocess.run(
+                    [sys.executable, "-I", str(GATE / "quality_gate" / "unittest_bootstrap.py"),
+                     "0", "script", str(script)],
+                    capture_output=True, text=True, check=False,
+                )
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("CompletedUnskippedTests: 1", run.stderr)
         except (ImportError, AttributeError, NotImplementedError, TypeError) as error:
             self.fail(f"bootstrap runner unavailable: {error}")
 
@@ -205,10 +271,35 @@ class EmbeddedProgramsTests(FixtureCase):
             self.assertEqual(list(_joined_nested(nested.value)), [(1, "inner")])
             fields = _ShellFields("sample.sh", b"")
             single: JsonObject = {"Type": "SglQuoted", "Pos": {"Line": 1}, "Value": "true"}
+            ansic: JsonObject = {
+                "Type": "SglQuoted", "Pos": {"Line": 3}, "Dollar": True,
+                "Value": r"a\x0a\041\tb",
+            }
             double: JsonObject = {
                 "Type": "DblQuoted", "Pos": {"Line": 2}, "Parts": [{"Type": "Lit", "Value": "x"}],
             }
+            expanded: JsonObject = {
+                "Type": "DblQuoted", "Pos": {"Line": 4}, "Dollar": True,
+                "Parts": [{"Type": "Lit", "Value": "echo "}, {"Type": "ParamExp"}],
+            }
             self.assertEqual(_shell_single_literal(single, fields), (1, "true"))
+            self.assertEqual(_shell_single_literal(ansic, fields), (3, "a\n!\tb"))
             self.assertEqual(_shell_double_literal(double, fields), (2, "x"))
+            self.assertEqual(_shell_double_literal(expanded, fields), (4, "echo $1"))
         except (ImportError, NotImplementedError) as error:
             self.fail(f"missing literal reader: {error}")
+
+    def test_elisp_programs_file_validates_rows(self) -> None:
+        try:
+            from quality_gate.elisp_lang import _elisp_programs_file
+            from quality_gate.embedded_programs import Finding
+
+            self.assertEqual(
+                _elisp_programs_file({"sample.el": ([[2, 3]], None)}, Path("sample.el"), "sample.el"),
+                [Finding("sample.el", 2, 3)],
+            )
+            for bad in ([[True, 1]], [[1, 0]], [["bad"]]):
+                with self.assertRaises(ValueError):
+                    _elisp_programs_file({"sample.el": (bad, None)}, Path("sample.el"), "sample.el")
+        except (ImportError, NotImplementedError) as error:
+            self.fail(f"missing elisp programs reader: {error}")

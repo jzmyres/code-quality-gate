@@ -375,14 +375,12 @@ def measure_names(
 def _elisp_programs_file(
     reports: _FormReports, _source: Path, path: str,
 ) -> list[embedded_programs.Finding]:
-    rows, error = reports[path]
-    if error is not None:
-        raise _source_read_error(path, error)
-    assert rows is not None
     findings = []
-    for value in rows:
+    for value in _form_rows(reports, path):
         match value:
-            case [int() as line, int() as definitions] if line > 0 and definitions > 0:
+            case [int() as line, int() as definitions] if (
+                min(line, definitions) > 0 and bool not in (type(line), type(definitions))
+            ):
                 findings.append(embedded_programs.Finding(path, line, definitions))
             case _:
                 raise ValueError(f"{path}: invalid Emacs embedded program row")

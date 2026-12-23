@@ -153,10 +153,8 @@ A final non-nil element says that a form without a value declares only its name.
   (cond
    ((not (consp form)) 0)
    ((memq (car form) '(quote function)) 0)
-   ((memq (car form) '(defun defmacro defsubst cl-defun cl-defmacro cl-defsubst
-                      cl-defgeneric cl-defmethod defclass
-                      define-minor-mode define-global-minor-mode
-                      define-globalized-minor-mode define-derived-mode))
+   ((or (memq (car form) '(cl-defstruct define-global-minor-mode))
+        (eq (car (qg-elisp-list-definition (car form))) 'function))
     (1+ (qg-elisp-list--definition-count (cdr form))))
    (t (+ (qg-elisp-list--definition-count (car form))
          (qg-elisp-list--definition-count (cdr form))))))
@@ -167,11 +165,12 @@ A final non-nil element says that a form without a value declares only its name.
       (with-temp-buffer
         (insert text)
         (goto-char (point-min))
-        (let ((count 0))
+        (let ((read-circle nil)
+              (count 0))
           (while (progn (forward-comment (point-max)) (not (eobp)))
             (setq count (+ count (qg-elisp-list--definition-count (read (current-buffer))))))
           count))
-    (error (and failure nil))))
+    ((invalid-read-syntax end-of-file) (and failure nil))))
 
 (defun qg-elisp-list--string-program (start)
   "Return the line and count when the string at START is a program."

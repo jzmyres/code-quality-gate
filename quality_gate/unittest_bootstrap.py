@@ -6,10 +6,17 @@ import runpy
 import sys
 import unittest
 from types import TracebackType
-from typing import override
+from typing import TYPE_CHECKING, override
+
+if TYPE_CHECKING:
+    from unittest.runner import _TextTestStream
+
+    _TextTestResult = unittest.TextTestResult[_TextTestStream]
+else:
+    _TextTestResult = unittest.TextTestResult
 
 
-class _CompletedResult(unittest.TextTestResult):
+class _CompletedResult(_TextTestResult):
     """Count unittest cases that completed without being skipped."""
     active: bool = False
     skipped_case: bool = False
@@ -51,16 +58,6 @@ class _CompletedResult(unittest.TextTestResult):
         print(f"\nCompletedUnskippedTests: {self.completed}", file=sys.stderr)
 
 
-class _CompletedRunner(unittest.TextTestRunner):
-    """Run tests with the gate's completed-case result."""
-
-    @override
-    def _makeResult(self) -> _CompletedResult:
-        return _CompletedResult(
-            self.stream, self.descriptions, self.verbosity, durations=self.durations,
-        )
-
-
 def _main(argv: list[str]) -> int:
     """Run the unittest or script command selected by the bootstrap arguments."""
     count = int(argv[1])
@@ -70,13 +67,14 @@ def _main(argv: list[str]) -> int:
     for root in roots:
         sys.path.insert(0, os.path.abspath(root))
     sys.path.insert(0, os.getcwd())
+    unittest.TextTestRunner.resultclass = _CompletedResult
     if mode == "script":
         script, *rest = arguments
         sys.argv = [script, *rest]
         runpy.run_path(script, run_name="__main__")
         return 0
     sys.argv = [argv[0], *arguments]
-    program = unittest.main(module=None, exit=False, testRunner=_CompletedRunner)
+    program = unittest.main(module=None, exit=False)
     return 0 if program.result.wasSuccessful() else 1
 
 

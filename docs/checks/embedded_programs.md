@@ -18,9 +18,10 @@ A finding names the file, line and definition count and tells the author to put 
 of its own and pass that file or its text to the process.
 
 Python reads plain strings and formatted strings, rendering each formatted value as a literal expression.
-Emacs Lisp reads string literals and parses their text as Emacs Lisp forms. Bash reads single-quoted and
-unexpanded double-quoted string literals and parses their text with the pinned shfmt parser. A language
-without a string-literal reader is reported as not measured in the ledger.
+Emacs Lisp reads string literals and parses their text as Emacs Lisp forms with circular read syntax disabled.
+Bash reads single-quoted strings (including ANSI-C `$'...'` literals) and double-quoted strings (including
+locale `$"..."` and interpolated literals, rendering each expanded part as `$1`) and parses their text with
+the pinned shfmt parser. A language without a string-literal reader is reported as not measured in the ledger.
 
 ## Policy
 

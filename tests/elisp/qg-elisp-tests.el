@@ -1160,10 +1160,13 @@ Record nil when the counter for children is unavailable."
   (should (= (qg-elisp-list--definition-count
               '(progn (defun first () nil) (progn (defclass second () nil))))
              2))
+  (should (= (qg-elisp-list--definition-count '(cl-defstruct sample field)) 1))
+  (should (= (qg-elisp-list--definition-count '(define-global-minor-mode sample-mode sample-on)) 1))
   (should (= (qg-elisp-list--definition-count 'atom) 0))
   (should (= (qg-elisp-list--definition-count '(a . b)) 0))
   (should (= (qg-elisp-list--program-definitions "(defun sample () nil)") 1))
   (should-not (qg-elisp-list--program-definitions "not (valid"))
+  (should-not (qg-elisp-list--program-definitions "#1=(defun sample () #1#)"))
   (should (= (qg-elisp-list--program-definitions "prose without definitions") 0))
   (with-temp-buffer
     (delay-mode-hooks (emacs-lisp-mode))

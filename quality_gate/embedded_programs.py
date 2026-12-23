@@ -5,7 +5,6 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
-from pathlib import Path
 
 from . import static_findings
 from .adapter_core import (
@@ -14,14 +13,14 @@ from .adapter_core import (
     CatalogRule,
     ProfileRule,
     language_measurement,
+    occurrence_spec,
     source_selection,
 )
-from .comments import CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages
+from .comments import CommentSource, ReadError, measure_languages
 from .gate_result import CheckResult
 from .guidance import AdapterGuidance
 from .json_input import JsonObject
-from .policy import Layer, ParsedSpec, RawTable
+from .policy import Layer
 from .runner import CheckDeadline
 
 _FIX = "put the program in a source file of its own and pass that file or its text to the process"
@@ -59,17 +58,7 @@ def _measure(
     *,
     driver_for: Callable[[str | None], Driver],
 ) -> tuple[list[Finding], list[ReadError]]:
-    findings: list[Finding] = []
-    errors: list[ReadError] = []
-    for language, paths in partition_languages(languages).items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            errors.extend(ReadError(path, f"{path}: {error}") for path in paths)
-            continue
-        rows, failures = driver(source, paths)
-        findings.extend(rows)
-        errors.extend(failures)
+    findings, errors = measure_languages(source, languages, driver_for=driver_for, unknown=None)
     findings.sort(key=lambda row: (row.path, row.line, row.definitions))
     errors.sort(key=lambda row: row.path)
     return findings, errors
@@ -106,9 +95,7 @@ def _run(context: AdapterContext) -> CheckResult:
     )
 
 
-def _parse_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
-    """Read the zero threshold for the embedded-program check."""
-    return ParsedSpec(None, "embedded-programs/1", ("static",), threshold=0)
+_parse_spec = partial(occurrence_spec, metric_version="embedded-programs/1")
 
 
 ADAPTER = AdapterDescriptor(
