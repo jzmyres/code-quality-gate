@@ -1,11 +1,13 @@
 """Exercise the run-state layout and JSON exchange with batch children."""
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 
 from support import GATE, FixtureCase
 
+from quality_gate import suite_probe
 from quality_gate.adapter_core import ElispTestsSpec
 from quality_gate.elisp import _batch_command
 from quality_gate.elisp_tests import probe_suite
@@ -43,7 +45,9 @@ class RunStateTests(FixtureCase):
         state = RunState(self.base)
         source = "example.txt"
         self.add_file(source, ">>> 1 + 2\n3\n")
-        name = f"{source}::1"
+        with contextlib.chdir(self.repo):
+            name, = suite_probe._doctest_probe([source], None)["tests"]
+        self.assertIn(repr("1 + 2"), name)
         request = state.write_request({name: source})
         self.assertEqual(request, self.base / "request.json")
         probe = GATE / "quality_gate" / "suite_probe.py"
@@ -60,10 +64,15 @@ class RunStateTests(FixtureCase):
     def test_probe_request_parses_discovery_and_replay(self) -> None:
         """Read both supported selection forms from the persisted request."""
         state = RunState(self.base)
-        for selection in (None, {"example.txt::1": "example.txt"}):
+        source = "example.txt"
+        self.add_file(source, ">>> 3 * 7\n21\n")
+        with contextlib.chdir(self.repo):
+            name, = suite_probe._doctest_probe([source], None)["tests"]
+        self.assertIn(repr("3 * 7"), name)
+        for selection in (None, {name: source}):
             with self.subTest(selection=selection):
                 request = state.write_request(selection)
-                arguments = ["-v", "example.txt"]
+                arguments = ["-v", source]
                 parsed = _ProbeRequest.parse(["doctest", str(request), str(state.result), *arguments])
                 self.assertEqual(parsed, _ProbeRequest("doctest", selection, state.result, arguments))
 
@@ -71,7 +80,7 @@ class RunStateTests(FixtureCase):
         """Reject malformed requests before a test probe reads the selection."""
         cases = (
             ("[]", ValueError, "expected a test selection"),
-            ('{"example.txt::1": 1}', ValueError, "expected a test selection"),
+            ('{"example.txt::\'1 + 2\' [digest]": 1}', ValueError, "expected a test selection"),
             ("\ufeffnull", json.JSONDecodeError, "Unexpected UTF-8 BOM"),
         )
         for content, error_type, message in cases:

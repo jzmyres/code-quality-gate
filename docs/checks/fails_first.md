@@ -25,9 +25,13 @@ The check compares native IDs discovered by configured
 existing IDs whose assertions changed. Discovery compares Python `assert`,
 `self.assert*` and `pytest.raises`, and ERT `should`, `should-not` and
 `should-error`, ignoring formatting whitespace. Doctest assertions also
-include the input and expected output or exception of examples with those
-expectations. A test whose definition changed but whose assertions stayed
-the same is reported as `setup changed` and excluded from replay. Aggregate
+include the example's input, expected output or exception, and option
+overrides. A doctest example is named by its file, source text and a digest of
+its source and expected output, so inserting, deleting or moving neighbours
+does not change its ID; identical examples in one file differ by an ordinal
+suffix. A changed doctest source or expected output gets a new ID and is judged
+on the base as a new test. A test whose definition changed but whose assertions
+stayed the same is reported as `setup changed` and excluded from replay. Aggregate
 shell summary counts are unmeasured. An unsupported Python test launcher
 leaves the check unmeasured and reports the command and supported launcher kinds.
 
@@ -99,7 +103,7 @@ the check not measured.
 For a strict change that deliberately documents existing behavior, add the Git trailer
 `Characterization-Test: <test id>` to a commit in the judged change. Use its
 exact native ID, for example `test_parser.ParserTests.test_empty` for unittest,
-`tests/test_parser.py::test_empty` for pytest, or `tests/shell-tests.txt::2`
-for the second example in a doctest text file. Use one trailer per exempt
-test. The report names the test and the exempting commit. The check
+`tests/test_parser.py::test_empty` for pytest, or the content-derived ID
+naming the `answer` example in `tests/shell-tests.txt`. Use one trailer per
+exempt test. The report names the test and the exempting commit. The check
 has no layer.

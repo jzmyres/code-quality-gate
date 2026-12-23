@@ -858,10 +858,12 @@ It uses the run's resolved `--diff-base`. For each language
 the registry discovers native test IDs from the candidate and base suite
 declarations. Python supports the bundled sharder, `python -m unittest`,
 `python -m pytest`, the pytest executable, and `python -m doctest FILE...`.
-Doctest IDs use `PATH::INDEX` for text files and `PATH::DOCTEST_NAME::INDEX`
-for Python files, with a one-based example index within each doctest. An
-unsupported Python launcher leaves the check unmeasured with the configured
-command and supported kinds in the reason. Emacs Lisp uses ERT symbol names.
+Doctest IDs name the file and the example's source text, followed by a
+digest of its source and expected output or exception; identical examples in
+one file get a one-based ordinal suffix after the first. An example's position
+does not affect its ID. An unsupported Python launcher leaves the check
+unmeasured with the configured command and supported kinds in the reason.
+Emacs Lisp uses ERT symbol names.
 Aggregate command and shell reports have no native IDs for this check.
 
 Discovery counts new and altered IDs. An ID present only in the candidate is
@@ -870,9 +872,10 @@ the parsed `assert` statements, `self.assert*` calls and `pytest.raises`
 calls of the unwrapped function in source order. ERT hashes the printed
 `should`, `should-not` and `should-error` forms before macro expansion.
 Formatting whitespace does not change either digest. Doctest assertions
-include the parsed input, expected output or exception, and option
-overrides for examples with output or exception expectations. A changed test
-definition with the same assertion digest yields a non-blocking
+include the input, expected output or exception, and option overrides. A
+changed doctest source or expected output therefore gets a new ID, and the
+example is judged on the base as a new test. A changed test definition with
+the same assertion digest yields a non-blocking
 `setup_changed` finding with `kind = "setup"` and is excluded from replay.
 A missing test definition or assertion digest for a shared ID leaves the
 check unmeasured.

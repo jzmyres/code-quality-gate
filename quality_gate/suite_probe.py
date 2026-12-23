@@ -12,6 +12,7 @@ import json
 import os
 import sys
 from argparse import Namespace
+from collections import Counter
 from collections.abc import Callable, Container, Generator
 from dataclasses import dataclass
 from functools import partial
@@ -364,24 +365,24 @@ def doctest_arguments(arguments: list[str]) -> tuple[list[str], int]:
     return files, flags
 
 
-def _doctest_assertion(example: doctest.Example) -> str:
-    try:
-        tree = ast.parse(example.source)
-    except SyntaxError:
-        return _digest([example.source, example.want, example.exc_msg or ""])
-    if not (example.want or example.exc_msg):
-        return _digest(_assertion_forms(tree))
-    return _digest([
-        ast.dump(tree), example.want, example.exc_msg or "", json.dumps(example.options, sort_keys=True),
-    ])
+def _doctest_names(
+    source: str, examples: list[doctest.Example], seen: Counter[str],
+) -> list[str]:
+    names = []
+    for example in examples:
+        text = example.source.removesuffix("\n")
+        digest = _digest([example.source, example.want, example.exc_msg or ""])[:12]
+        base = f"{source}::{text!r} [{digest}]"
+        seen[base] += 1
+        names.append(base if seen[base] == 1 else f"{base}#{seen[base]}")
+    return names
 
 
 def _describe_doctest(report: _ProbeReport, names: list[str], examples: list[doctest.Example]) -> None:
     for name, example in zip(names, examples, strict=True):
-        report["definitions"][name] = json.dumps(
+        report["definitions"][name] = report["assertions"][name] = json.dumps(
             [example.source, example.want, example.exc_msg, example.options], sort_keys=True,
         )
-        report["assertions"][name] = _doctest_assertion(example)
 
 
 def _record_doctests(
@@ -396,8 +397,9 @@ def _record_doctests(
         original = error.value if isinstance(error, ErrorDuringImport) else error
         report["collection_failures"][source] = [describe_failure(original)]
         return
+    seen: Counter[str] = Counter()
     for test in tests:
-        names = [f"{test.name}::{index}" for index in range(1, len(test.examples) + 1)]
+        names = _doctest_names(source, test.examples, seen)
         report["tests"].update(dict.fromkeys(names, source))
         if selected:
             _doctest_replay(report, test, names, selected, options)

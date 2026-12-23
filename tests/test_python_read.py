@@ -18,7 +18,6 @@ __all__ = ()
 _FRAGMENTS = {
     ("python_lang.py", "_annotation_expression"): "a quoted annotation expression",
     ("suite_probe.py", "assertion_digests"): "an extracted test definition",
-    ("suite_probe.py", "_doctest_assertion"): "one doctest example",
 }
 
 _CHECKS = {
