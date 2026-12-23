@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 from support import (
-    BASE_CONFIG, FixtureCase, fixture_check, output, report_field, report_object, report_rows, stub_check_result,
+    BASE_CONFIG, FixtureCase, fixture_check, output, report_field, report_object, report_rows,
+    stub_check_result,
 )
 
 from quality_gate import adapters, files, gate_result, history, shape
@@ -20,14 +21,17 @@ LINES = "one\ntwo\nthree\n"
 
 class GitVisibilityTests(FixtureCase):
     def test_attributes_do_not_hide_changed_lines(self) -> None:
-        paths = ("pkg/app.py", "src/app.el", "src/app.sh", "doc/app.md")
+        paths = [
+            f"{folder}/app{language.suffix}"
+            for folder in ("pkg", "src") for language in files.SourceLanguage
+        ]
         for path in paths:
             self.add_file(path, LINES)
         self.commit_all("base")
-        self.add_file(".gitattributes", "*.py binary\n*.el -diff\n")
+        self.add_file(".gitattributes", "pkg/* binary\n")
         self.git("add", ".gitattributes")
         self.git("commit", "-q", "-m", "attributes")
-        self.add_file(".git/info/attributes", "*.sh binary\n*.md -diff\n")
+        self.add_file(".git/info/attributes", "src/* -diff\n")
         for path in paths:
             self.add_file(path, "one\nTWO\nthree\n")
 
@@ -41,7 +45,7 @@ class GitVisibilityTests(FixtureCase):
     def test_linked_worktree_attributes_do_not_hide_changed_lines(self) -> None:
         self.add_file("pkg/app.py", LINES)
         self.commit_all("base")
-        self.add_file(".gitattributes", "*.py binary\n")
+        self.add_file(".gitattributes", "*.py -diff\n")
         self.git("add", ".gitattributes")
         self.git("commit", "-q", "-m", "attributes")
         linked = self.base / "linked"
@@ -162,6 +166,8 @@ class GitVisibilityTests(FixtureCase):
         self.assertEqual(diff.whole, {"global.py", "private.py"})
         live = repository.live_diff_paths("HEAD^", "live", include_deleted=False)
         self.assertEqual(set(live), diff.added.keys())
+        all_paths = repository.live_diff_paths("HEAD^", "rename sources", include_deleted=True)
+        self.assertEqual(set(all_paths), diff.added.keys() | {"old.el"})
         self.assertEqual(gate_result._file_churn(repository, "new.el", "HEAD"), 2)
 
         result, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")
