@@ -44,11 +44,12 @@ class RunStateTests(FixtureCase):
         """Replay a selection in the Python child and retain its malformed-request error."""
         state = RunState(self.base)
         source = "example.txt"
-        self.add_file(source, ">>> 1 + 2\n3\n")
+        example = ">>> 1 + 2\n3\n"
+        self.add_file(source, ">>> 0\n0\n" + example)
         with contextlib.chdir(self.repo):
-            name, = suite_probe._doctest_probe([source], None)["tests"]
-        self.assertIn(repr("1 + 2"), name)
+            _, name = suite_probe._doctest_probe([source], None)["tests"]
         request = state.write_request({name: source})
+        self.add_file(source, example)
         self.assertEqual(request, self.base / "request.json")
         probe = GATE / "quality_gate" / "suite_probe.py"
         command = [sys.executable, "-I", "-B", str(probe), "doctest", str(request), str(state.result), source]
@@ -64,15 +65,10 @@ class RunStateTests(FixtureCase):
     def test_probe_request_parses_discovery_and_replay(self) -> None:
         """Read both supported selection forms from the persisted request."""
         state = RunState(self.base)
-        source = "example.txt"
-        self.add_file(source, ">>> 3 * 7\n21\n")
-        with contextlib.chdir(self.repo):
-            name, = suite_probe._doctest_probe([source], None)["tests"]
-        self.assertIn(repr("3 * 7"), name)
-        for selection in (None, {name: source}):
+        for selection in (None, {"example": "example.txt"}):
             with self.subTest(selection=selection):
                 request = state.write_request(selection)
-                arguments = ["-v", source]
+                arguments = ["-v", "example.txt"]
                 parsed = _ProbeRequest.parse(["doctest", str(request), str(state.result), *arguments])
                 self.assertEqual(parsed, _ProbeRequest("doctest", selection, state.result, arguments))
 
@@ -80,7 +76,7 @@ class RunStateTests(FixtureCase):
         """Reject malformed requests before a test probe reads the selection."""
         cases = (
             ("[]", ValueError, "expected a test selection"),
-            ('{"example.txt::\'1 + 2\' [digest]": 1}', ValueError, "expected a test selection"),
+            ('{"example": 1}', ValueError, "expected a test selection"),
             ("\ufeffnull", json.JSONDecodeError, "Unexpected UTF-8 BOM"),
         )
         for content, error_type, message in cases:
