@@ -182,7 +182,7 @@ vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` 
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc,
 `verification.py` measures test counts and source exclusions,
 `source_chars.py` rejects invisible control characters in selected source,
-`path_scope.py` detects hard-coded home and checkout paths and escaping relative paths,
+`path_scope.py` detects hard-coded home paths and escaping relative paths outside test files,
 `coverage_tool.py` loads and combines the pinned wheel's data,
 `checks.py` runs every adapter and assembles the
 result, `gate_result.py` computes the decision, `identity.py` owns run identity (the policy,

@@ -60,12 +60,28 @@ adapter = "path_scope"
         self.commit_all()
         self.assert_paths([(SOURCE, line, literal) for line, literal in enumerate(literals, 1)])
 
-    def test_absolute_checkout_paths_are_found(self) -> None:
+    def test_paths_naming_the_checkout_directory_are_judged_as_any_other(self) -> None:
         root = self.repo.resolve()
-        local = root / "pkg" / "local settings"
-        self.add_file(TEST_DATA, f'root = "{root}"\nlocal = "{local}"\n')
+        self.add_file(SOURCE, f'root = "{root}"\nlocal = "{root / "pkg" / "local settings"}"\n')
         self.commit_all()
-        self.assert_paths([(TEST_DATA, 1, str(root)), (TEST_DATA, 2, str(local))])
+        self.assert_paths([])
+
+    def test_climbing_back_into_a_directory_of_the_checkout_name_is_found(self) -> None:
+        literal = f"{PARENT}/{PARENT}/{self.repo.resolve().name}/settings"
+        self.add_file(SOURCE, f'settings = "{literal}"\n')
+        self.commit_all()
+        self.assert_paths([(SOURCE, 1, literal)])
+
+    def test_tree_links_are_followed_from_wherever_they_lead(self) -> None:
+        (self.repo / "pkg").mkdir(exist_ok=True)
+        (self.repo / "pkg" / ".down").symlink_to("nested/deeper")
+        (self.repo / "pkg" / ".out").symlink_to(f"{PARENT}/{PARENT}")
+        (self.repo / "pkg" / ".fixed").symlink_to(self.repo.resolve() / "pkg")
+        inside = f".down/{PARENT}/{PARENT}/{PARENT}/settings"
+        outside = [f".out/{PARENT}/settings", f".fixed/{PARENT}/settings"]
+        self.add_file(SOURCE, "".join(f'settings = "{literal}"\n' for literal in (inside, *outside)))
+        self.commit_all()
+        self.assert_paths([(SOURCE, line, literal) for line, literal in enumerate(outside, 2)])
 
     def test_escaping_relative_path_is_found(self) -> None:
         literal = f"cache/{PARENT}/{PARENT}/{PARENT}/settings"
@@ -89,10 +105,12 @@ adapter = "path_scope"
         self.commit_all()
         self.assert_paths([])
 
-    def test_test_flagged_class_allows_home_paths(self) -> None:
+    def test_test_flagged_class_is_not_read(self) -> None:
         self.add_file(TEST_DATA, "remote = /home/alice\nescape = ../../settings\n")
         self.commit_all()
         self.assert_paths([])
+        result, _document = self.run_json("--only", CHECK)
+        self.assertIn(f"{TEST_DATA}: not measured (class 'fixture' is not selected)", result.stderr)
 
     def test_system_paths_and_urls_are_allowed(self) -> None:
         self.add_file(SOURCE, """

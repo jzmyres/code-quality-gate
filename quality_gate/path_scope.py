@@ -4,21 +4,23 @@ The home-root pattern follows conventional Unix and macOS home directory layouts
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
-from collections.abc import Iterator
-from pathlib import Path
+from collections import deque
+from collections.abc import Iterable, Iterator
+from pathlib import Path, PurePosixPath
 
 from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
-from .files import InventoryClasses, Repository
+from .files import Repository
 from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .ratchet import FindingResult
 
 _HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
-_SYSTEM_PATHS = frozenset(Path("/") / name for name in ("dev/null", "bin/sh", "usr/bin/env", "tmp"))
+_LINK_LIMIT = 40
 _TOKEN = re.compile(
     r"""(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s"'\x60<>]*"""
     r"""|(?P<quote>["'\x60])(?P<quoted>(?:/|[\w.+-]+/)[^"'\x60\n\\]*)(?P=quote)"""
@@ -40,19 +42,38 @@ def _literals(text: str) -> Iterator[str]:
             yield bare
 
 
-def _absolute_violation(root: Path, literal: str, *, test_file: bool) -> bool:
-    path = Path("/" + literal.lstrip("/"))
-    if path in _SYSTEM_PATHS:
-        return False
-    return path.is_relative_to(root) or (not test_file and _HOME_PATH.match(str(path)) is not None)
+def _physical_parts(root: Path, parts: Iterable[str]) -> Iterator[str]:
+    pending = deque(parts)
+    walked: list[str] = []
+    links = _LINK_LIMIT
+    while pending:
+        part = pending.popleft()
+        if links and os.path.islink(link := root.joinpath(*walked, part)):
+            links -= 1
+            pending.extendleft(reversed(PurePosixPath(os.readlink(link)).parts))
+            continue
+        yield part
+        if part == "..":
+            del walked[-1:]
+        else:
+            walked.append(part)
 
 
-def _violates_scope(root: Path, relative: str, literal: str, *, test_file: bool) -> bool:
+def _climbs_out(root: Path, parts: Iterable[str]) -> bool:
+    depth = 0
+    for part in _physical_parts(root, parts):
+        depth += -1 if part == ".." else 1
+        if depth < 0 or part.startswith("/"):
+            return True
+    return False
+
+
+def _violates_scope(root: Path, relative: str, literal: str) -> bool:
     if literal.startswith("/"):
-        return _absolute_violation(root, literal, test_file=test_file)
-    if test_file or literal.startswith(("~", "$")) or ".." not in literal.split("/"):
+        return _HOME_PATH.match(str(PurePosixPath("/" + literal.lstrip("/")))) is not None
+    if literal.startswith(("~", "$")) or ".." not in literal.split("/"):
         return False
-    return not (root / relative).parent.joinpath(literal).resolve().is_relative_to(root)
+    return _climbs_out(root, (*PurePosixPath(relative).parent.parts, *PurePosixPath(literal).parts))
 
 
 def _lines_with_paths(text: str) -> Iterator[tuple[int, str]]:
@@ -60,14 +81,12 @@ def _lines_with_paths(text: str) -> Iterator[tuple[int, str]]:
         yield from ((line, literal) for literal in dict.fromkeys(_literals(content)))
 
 
-def _file_occurrences(
-    root: Path, relative: str, *, test_file: bool,
-) -> Iterator[static_findings.Occurrence]:
+def _file_occurrences(root: Path, relative: str) -> Iterator[static_findings.Occurrence]:
     raw = Repository(root).read(relative)
     if raw is None or b"\x00" in raw:
         return
     for line, literal in _lines_with_paths(raw.decode("utf-8", "surrogateescape")):
-        if _violates_scope(root, relative, literal, test_file=test_file):
+        if _violates_scope(root, relative, literal):
             yield static_findings.Occurrence.from_line(
                 relative, line, literal,
                 {ResultField.PATH: relative, ResultField.LINE: line, "literal": literal},
@@ -76,14 +95,10 @@ def _file_occurrences(
 
 
 def _measure(context: AdapterContext, selected: list[str]) -> list[static_findings.Occurrence]:
-    root = context.root.resolve()
     return [
         occurrence
         for relative in selected
-        for occurrence in _file_occurrences(
-            root, relative,
-            test_file=InventoryClasses.is_test(context.classes[relative]),
-        )
+        for occurrence in _file_occurrences(context.root, relative)
     ]
 
 
@@ -131,7 +146,7 @@ ADAPTER = AdapterDescriptor(
     _run_path_scope,
     location_coverage="complete",
     runs_suite=False,
-    judges_tests=True,
+    judges_tests=False,
     judges_non_code=True,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, repository_wide=True, coverage_priority=19),

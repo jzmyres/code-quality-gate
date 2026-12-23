@@ -90,7 +90,7 @@ adapter = "source_chars"
 
     def test_plain_data_formats_are_selected_as_data_not_as_code(self) -> None:
         for path in PLAIN_DATA_PATHS:
-            self.add_file(path, f'root = "{self.repo}"\n\x1b\n')
+            self.add_file(path, 'root = "/home/alice"\n\x1b\n')
         self.write_config(BASE_CONFIG + """
 [checks.lint]
 adapter = "lint"

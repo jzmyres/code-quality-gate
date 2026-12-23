@@ -1,6 +1,6 @@
 # path_scope
 
-Standard profile: required; threshold 0; judges test files; judges files the inventory does not decide are code.
+Standard profile: required; threshold 0; skips test files; judges files the inventory does not decide are code.
 Rules: `path_scope/path-scope` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
 
@@ -9,15 +9,13 @@ Each finding carries its catalog rule id in the `rule` field.
     [checks.path-scope]
     adapter = "path_scope"
 
-The check judges every kind, so it scans the code, documentation, and configuration files of the
-selected classes; narrow it with `classes` to scan only some classes. The check reports absolute paths under the conventional Linux and macOS
-home roots, absolute paths equal to or inside the checkout's real path, and relative paths
-whose parent-directory segments resolve outside the checkout from the containing file's directory.
-Standard system paths such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp` are allowed, as
-are URLs with a scheme.
-
-In convention test classes, only absolute checkout paths fail. Fixtures may
-use home-root paths and escaping relative paths.
+The check judges code, documentation, CI and configuration files of the selected classes; narrow it
+with `classes` to scan only some classes. It does not read files of the convention test classes,
+so fixtures may use home-root paths and escaping relative paths. The check reports absolute paths
+under the conventional Linux and macOS home roots, and relative paths whose parent-directory segments
+climb out of the checkout from the containing file's directory. Other absolute paths, such as
+`/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp`, are allowed, as are URLs with a scheme. The same
+tree gives the same findings wherever the checkout sits.
 The check judges the whole selected tree, with or without a diff base. The standard profile requires
 this check. A class outside the check's `classes` narrowing, such as one for documentation files, is
 exempt: the check prints `PATH: not measured (class 'NAME' is not selected)` for each of its files.
@@ -33,15 +31,13 @@ The adapter supplies static evidence in the detail layer with metric version `pa
 and a zero-finding threshold. The standard profile requires it. Every
 inventoried file outside the selected classes is printed as `not measured`.
 
-The check scans regular text files in the selected inventory classes. Paths in a user
+The check scans regular text files in the selected inventory classes outside the convention test
+classes, and prints each test file as `not measured`. Paths in a user
 directory under Linux's `/home` or macOS's `/Users`, or in the Linux root user's home, fail.
-An absolute path equal to or inside the checkout's real path also fails. A relative path
-with a parent segment fails if it resolves outside the checkout from the directory of the
-file that contains it. The standard system paths `/dev/null`, `/bin/sh`, `/usr/bin/env`,
-and `/tmp`, and URLs of the form `scheme://…`, are allowed.
-
-In convention test classes, only absolute checkout paths fail.
-Home-root paths and escaping relative paths are allowed.
+Other absolute paths, such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp`, and URLs of the
+form `scheme://…`, are allowed. A relative path with a parent segment fails if it climbs out of
+the checkout from the directory of the file that contains it, even when it then names its way
+back in. The walk follows the symlinks of the tree; a link with an absolute target climbs out.
 The adapter judges the whole selected tree, with or without `--diff-base`.
 
 Each finding groups one offending literal in one file. Its `subject` combines the
