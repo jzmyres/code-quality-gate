@@ -963,18 +963,12 @@ class Feature(unittest.TestCase):
         self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 2)
         details = report_rows(result, "measurement", "red_test_details")
-        changed_name = next(
-            report_text(row, "subject") for row in details
-            if repr("answer") in report_text(row, "subject")
-        )
-        added_name = next(
-            report_text(row, "subject") for row in details
-            if repr("answer == 2") in report_text(row, "subject")
-        )
-        self.assertCountEqual(
-            [(report_text(row, "subject"), report_text(row, "kind")) for row in details],
-            [(changed_name, "new"), (added_name, "new")],
-        )
+        with contextlib.chdir(self.repo):
+            _, changed_name, added_name = suite_probe._doctest_probe([DOCTEST_FILE], None)["tests"]
+        self.assertEqual(details, [
+            {"subject": name, "file": DOCTEST_FILE, "kind": "new"}
+            for name in sorted((changed_name, added_name))
+        ])
 
         source = ">>> True  # doctest: +ELLIPSIS\nTrue\n"
         self.add_file(DOCTEST_FILE, source)
