@@ -177,6 +177,22 @@ class GitVisibilityTests(FixtureCase):
         self.assertEqual((cost["lines_added"], cost["lines_removed"]), (4, 4))
         self.assertEqual(self.function_churn("pkg/mod.py"), (2, 3, 1))
 
+    def test_global_options_do_not_exempt_a_diff(self) -> None:
+        self.add_file("a.py", LINES)
+        self.commit_all()
+        self.add_file(".git/info/attributes", "*.py -diff\n")
+        self.git("config", "diff.interHunkContext", "5")
+        self.add_file("a.py", "ONE\ntwo\nTHREE\n")
+        for prefix in (["-c", "core.quotePath=false"], ["--literal-pathspecs"]):
+            with self.subTest(prefix=prefix):
+                patch = files.Repository(self.repo).run(
+                    [*prefix, "diff", "--unified=0", "HEAD", "--", "a.py"], "prefixed diff",
+                ).stdout_text
+                self.assertEqual(
+                    [line for line in patch.splitlines() if line.startswith("@@")],
+                    ["@@ -1 +1 @@", "@@ -3 +3 @@ two"],
+                )
+
     def test_function_history_under_private_attributes_preserves_quoted_paths(self) -> None:
         path = "pkg/\u00e9\tmod.py"
         self.write_config(BASE_CONFIG + HISTORY)

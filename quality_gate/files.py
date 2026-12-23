@@ -277,12 +277,18 @@ class Repository:
             ) from error
 
     def run(self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,)) -> RunResult:
-        """Run one Git inspection of the repository and reject unexpected exit statuses."""
-        command, *options = args
+        """Run one Git inspection of the repository and reject unexpected exit statuses.
+
+        Global options may precede the command; they do not exempt a diff from the fixed options.
+        """
+        position = 0
+        while args[position].startswith("-"):
+            position += 2 if args[position] in {"-c", "-C"} else 1
+        command = args[position]
         if command not in {"diff", "log", "status"}:
             return self._run_git(args, what, expected=expected)
         if command != "status":
-            args = [command, *_DIFF_OPTIONS, *options]
+            args = [*args[:position + 1], *_DIFF_OPTIONS, *args[position + 1:]]
         with Scratch.directory(prefix="qg-git-") as directory:
             prefix = self._inspection_options(Path(directory))
             return self._run_git([*prefix, *args], what, expected=expected)
@@ -374,7 +380,7 @@ class Repository:
             yield _GitFile(name, fields[0] if fields else None)
 
     def untracked_files(self, what: str = "untracked-file selection") -> list[str]:
-        """List repository paths outside the index while honoring tracked ignore files."""
+        """List repository paths outside the index while honoring no ignore file but .gitignore."""
         return self.records(["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], what)
 
     def worktree_clean(self, commit: str, operation: str) -> bool:
