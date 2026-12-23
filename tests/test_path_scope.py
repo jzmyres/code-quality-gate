@@ -72,6 +72,22 @@ adapter = "path_scope"
         self.commit_all()
         self.assert_paths([(SOURCE, 1, literal)])
 
+    def test_repeated_link_traversal_cannot_hide_an_escape_and_return(self) -> None:
+        literal = ".here/" * 41 + f"{PARENT}/{PARENT}/{self.repo.name}/settings"
+        source = self.add_file(SOURCE, f'settings = "{literal}"\n')
+        (source.parent / ".here").symlink_to(".")
+        self.commit_all()
+        self.assert_paths([(SOURCE, 1, literal)])
+
+    def test_link_cycle_cannot_establish_path_scope(self) -> None:
+        source = self.add_file(SOURCE, f'settings = ".loop/{PARENT}/settings"\n')
+        (source.parent / ".loop").symlink_to(".loop")
+        self.commit_all()
+        result, document = self.run_json("--only", CHECK)
+        check = self.check_by_id(document, CHECK)
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn("pkg/.loop: symlink cycle", result.stderr)
+
     def test_tree_links_are_followed_from_wherever_they_lead(self) -> None:
         (self.repo / "pkg").mkdir(exist_ok=True)
         (self.repo / "pkg" / ".down").symlink_to("nested/deeper")

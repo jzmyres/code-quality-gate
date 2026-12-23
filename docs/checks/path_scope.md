@@ -37,7 +37,9 @@ directory under Linux's `/home` or macOS's `/Users`, or in the Linux root user's
 Other absolute paths, such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp`, and URLs of the
 form `scheme://…`, are allowed. A relative path with a parent segment fails if it climbs out of
 the checkout from the directory of the file that contains it, even when it then names its way
-back in. The walk follows the symlinks of the tree; a link with an absolute target climbs out.
+back in. The walk follows symlinks in the tree. An absolute link target leaves the checkout.
+Revisiting a resolved link uses its destination again. A cycle in a link target stops the check
+with an error naming the link.
 The adapter judges the whole selected tree, with or without `--diff-base`.
 
 Each finding groups one offending literal in one file. Its `subject` combines the
