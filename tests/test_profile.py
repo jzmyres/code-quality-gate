@@ -98,6 +98,9 @@ adapter = "source_chars"
 [checks.comments]
 adapter = "comments"
 
+[checks.embedded]
+adapter = "embedded_programs"
+
 [checks.swallowed]
 adapter = "swallowed_errors"
 

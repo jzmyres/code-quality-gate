@@ -1,0 +1,5 @@
+(eval form)
+(mapc #'eval forms)
+(funcall 'eval form)
+'(eval quoted)
+(defun eval-later (eval) (work 'evaluate eval))

@@ -192,6 +192,9 @@ class CatalogFixtureTests(_CatalogCase):
     def test_comments_rules(self) -> None:
         self.prove("comments", *_LANGUAGES, "make", "toml", "yaml")
 
+    def test_embedded_programs_rules(self) -> None:
+        self.prove("embedded_programs", *_LANGUAGES)
+
     def test_names_rules(self) -> None:
         self.prove("names", "python", "lisp")
 

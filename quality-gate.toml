@@ -56,6 +56,9 @@ reasons = { min_tokens = "jscpd's default minimum clone size (its --min-tokens d
 [checks.source-chars]
 adapter = "source_chars"
 
+[checks.embedded-programs]
+adapter = "embedded_programs"
+
 [checks.path-scope]
 adapter = "path_scope"
 

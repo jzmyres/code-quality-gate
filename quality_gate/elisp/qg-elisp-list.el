@@ -148,6 +148,57 @@ A final non-nil element says that a form without a value declares only its name.
     (insert-file-contents (pop command-line-args-left))
     (apply #'json-parse-buffer :array-type 'list options)))
 
+(defun qg-elisp-list--definition-count (form)
+  "Count function and class definitions inside FORM."
+  (cond
+   ((not (consp form)) 0)
+   ((memq (car form) '(quote function)) 0)
+   ((memq (car form) '(defun defmacro defsubst cl-defun cl-defmacro cl-defsubst
+                      cl-defgeneric cl-defmethod defclass
+                      define-minor-mode define-global-minor-mode
+                      define-globalized-minor-mode define-derived-mode))
+    (1+ (qg-elisp-list--definition-count (cdr form))))
+   (t (+ (qg-elisp-list--definition-count (car form))
+         (qg-elisp-list--definition-count (cdr form))))))
+
+(defun qg-elisp-list--program-definitions (text)
+  "Return the definition count when TEXT is Emacs Lisp, else nil."
+  (condition-case failure
+      (with-temp-buffer
+        (insert text)
+        (goto-char (point-min))
+        (let ((count 0))
+          (while (progn (forward-comment (point-max)) (not (eobp)))
+            (setq count (+ count (qg-elisp-list--definition-count (read (current-buffer))))))
+          count))
+    (error (and failure nil))))
+
+(defun qg-elisp-list--string-program (start)
+  "Return the line and count when the string at START is a program."
+  (goto-char start)
+  (let ((line (line-number-at-pos start))
+        (value (read (current-buffer))))
+    (let ((definitions (and (stringp value) (qg-elisp-list--program-definitions value))))
+      (when (and definitions (> definitions 0))
+        (vector line definitions)))))
+
+(defun qg-elisp-list--string-literals ()
+  "Return rows of line and count for string literals that read as programs."
+  (delay-mode-hooks (emacs-lisp-mode))
+  (goto-char (point-min))
+  (let (rows)
+    (while (search-forward "\"" nil t)
+      (let* ((start (1- (point)))
+             (state (syntax-ppss)))
+        (when (and (nth 3 state) (eq (nth 8 state) start))
+          (let ((row (qg-elisp-list--string-program start)))
+            (when row (push row rows))))))
+    (vconcat (nreverse rows))))
+
+(defun qg-elisp-list--embedded-programs-main ()
+  "Write the string-literal program rows for each path in the batch manifest."
+  (qg-elisp-list-report (lambda (_forms) (qg-elisp-list--string-literals))))
+
 (defun qg-elisp-list-read-file (path)
   "Read PATH without evaluating it and return its decoded text and forms."
   (let ((read-circle nil)

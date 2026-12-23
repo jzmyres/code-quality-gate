@@ -380,6 +380,7 @@ whose read syntax strips symbol positions."
   "Write one reader report for every file in the batch manifest."
   (qg-elisp-list-report #'qg-elisp-generality--report-forms))
 
+
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
 (when (bound-and-true-p edebug-all-defs)
@@ -387,17 +388,10 @@ whose read syntax strips symbol positions."
   (ert-deftest qg-generality-reader-coverage ()
     "Exercise the positioned reader with calls, settings and lookups."
     (let ((symbols-with-pos-enabled t))
-      (dolist (entry '((qg-elisp-generality--assign "(setq sample 2)" "write")
-                       (qg-elisp-generality--set "(set 'sample 2)" "write")
-                       (qg-elisp-generality--settings
-                        "(custom-set-variables '(sample 2))" "write")
-                       (qg-elisp-generality--invoke "(funcall #'sample 2)" "call")
-                       (qg-elisp-generality-class "(defclass sample () ())" "abstraction")
-                       (qg-elisp-generality-custom "(defcustom sample 2 \"Fixture.\")" "custom")
-                       (qg-elisp-generality-generic "(cl-defgeneric sample (value))" "function")
-                       (qg-elisp-generality-method
-                        "(cl-defmethod sample ((value integer)) value)" "method")
-                       (qg-elisp-generality-variable "(defconst sample 2)" "binding")))
+      (dolist (entry (with-temp-buffer
+                        (insert-file-contents (expand-file-name "fixtures/generality-entries.eld"
+                                                                 (file-name-directory (locate-library "qg-elisp-generality"))))
+                        (read (current-buffer))))
         (let* ((form (read-positioning-symbols (nth 1 entry)))
                (rows (funcall (car entry) (car form) form)))
           (should (equal (aref (car rows) 1) (nth 2 entry))))))
@@ -422,35 +416,8 @@ whose read syntax strips symbol positions."
       (unwind-protect
           (progn
             (with-temp-file source
-              (insert "(defun qg-example (x &optional y &rest more) (list x y more))\n"
-                      "(cl-defun qg-key (&key ((:width size) 3)) size)\n"
-                      "(cl-defun qg-rest (&rest args) args)\n"
-                      "(qg-example 1 \"word\" [1] nil t :x computed)\n"
-                      "(funcall #'qg-key :width 3)\n"
-                      "(apply #'qg-example 1 '(2))\n"
-                      "(apply #'qg-example '(1 . 2))\n"
-                      "(apply #'qg-example (list 1 2))\n"
-                      "(apply #'qg-example nil)\n"
-                      "(apply #'qg-example args)\n"
-                      "(funcall (if var #'qg-example 'qg-key))\n"
-                      "(defcustom qg-config 3 \"Fixture.\")\n"
-                      "(set-default 'qg-config 3)\n"
-                      "(setq qg-config 4)\n"
-                      "(custom-set-variables '(qg-config 5))\n"
-                      "(defconst qg-table '((x . 1)))\n"
-                      "(assq 'x qg-table)\n"
-                      "(plist-get '(:x 1) :x)\n"
-                      "(let ((table '((x . 1)))) (assq 'x table))\n"
-                      "(let* ((fn #'qg-example)) (funcall fn) (assq 'x fn))\n"
-                      "(cl-defgeneric qg-method (x) (:method ((x integer)) x))\n"
-                      "(cl-defmethod qg-method :around ((x string)) x)\n"
-                      "(defclass qg-base () ()) (defclass qg-leaf (qg-base) ())\n"
-                      "(cond (flag (qg-example 3)))\n"
-                      "(pcase flag ('ready (qg-example 3)))\n"
-                      "`(list ,(qg-example 3))\n"
-                      "#s(fixture qg-record-callback)\n"
-                      "((lambda () (qg-example 3)))\n"
-                      "(setq qg-generality-fixture-evaluated t)\n"))
+              (insert-file-contents (expand-file-name "fixtures/generality-source.eld"
+                                               (file-name-directory (locate-library "qg-elisp-generality")))))
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
@@ -464,6 +431,5 @@ whose read syntax strips symbol positions."
               (should-not (boundp 'qg-generality-fixture-evaluated))))
         (delete-file source)
         (delete-file manifest)))))
-
 (provide 'qg-elisp-generality)
 ;;; qg-elisp-generality.el ends here

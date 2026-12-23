@@ -2083,7 +2083,8 @@ class ContractTests(unittest.TestCase):
             python_lang._discover_argv("tests/test_app.py", Path("/tools")),
             [
                 sys.executable, "-I", "-B", "-X", "qg-tools-dir=/tools",
-                "-c", python_lang._unittest_bootstrap((".",)), "discover",
+                str(Path(python_lang.__file__).with_name("unittest_bootstrap.py")),
+                "1", ".", "unittest", "discover",
                 "-s", "tests", "-p", "test_app.py",
             ],
         )

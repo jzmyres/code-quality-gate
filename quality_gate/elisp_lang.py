@@ -8,8 +8,9 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
+from typing import NamedTuple
 
-from . import compat_shims, elisp_batch, module_graph
+from . import compat_shims, elisp_batch, embedded_programs, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -371,6 +372,37 @@ def measure_names(
     return read_files(context.root, files, partial(_elisp_names_file, reports))
 
 
+def _elisp_programs_file(
+    reports: _FormReports, _source: Path, path: str,
+) -> list[embedded_programs.Finding]:
+    rows, error = reports[path]
+    if error is not None:
+        raise _source_read_error(path, error)
+    assert rows is not None
+    findings = []
+    for value in rows:
+        match value:
+            case [int() as line, int() as definitions] if line > 0 and definitions > 0:
+                findings.append(embedded_programs.Finding(path, line, definitions))
+            case _:
+                raise ValueError(f"{path}: invalid Emacs embedded program row")
+    return findings
+
+
+def measure_embedded_programs(
+    context: CommentSource, files: list[str],
+) -> tuple[list[embedded_programs.Finding], list[ReadError]]:
+    """Measure Emacs Lisp string literals that read as programs defining functions or classes."""
+    try:
+        report = _form_batch(
+            context, files, list_command("(qg-elisp-list--embedded-programs-main)"),
+        )
+        reports = _form_reports(report, files)
+    except (OSError, ValueError, TypeError) as error:
+        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
+    return read_files(context.root, files, partial(_elisp_programs_file, reports))
+
+
 def _swallowed_file(reports: _FormReports, _source: Path, path: str) -> list[swallowed_errors.Finding]:
     findings = []
     for row in _form_rows(reports, path):
@@ -468,7 +500,7 @@ def measure_compat_shims(
     return findings, errors
 
 
-class GraphField:
+class _GraphField:
     """Shared field names in the Emacs graph reader protocol."""
 
     KIND = "kind"
@@ -479,41 +511,41 @@ class GraphField:
     STAGE = "stage"
 
 
-def _elisp_feature_key(record: Mapping[str, JsonValue]) -> bool:
+def _elisp__feature_key(record: Mapping[str, JsonValue]) -> bool:
     key = record.get("feature-key")
     return isinstance(key, list) and all(type(code) is int and 0 <= code < 2**22 for code in key)
 
 
 def _valid_elisp_payload(record: Mapping[str, JsonValue], modules: set[str], *, single: bool) -> bool:
     match record:
-        case {GraphField.KIND: "call" | "definition", GraphField.NAME: str()}:
+        case {_GraphField.KIND: "call" | "definition", _GraphField.NAME: str()}:
             return True
         case {
-            GraphField.KIND: "require" | module_graph.PATH_LOAD,
-            GraphField.TARGET: str() as target,
+            _GraphField.KIND: "require" | module_graph.PATH_LOAD,
+            _GraphField.TARGET: str() as target,
         }:
             return target in modules
         case (
-            {GraphField.KIND: "outside", "form": "require" | "provide" | "load" | "load-file",
-             "operand": str(), GraphField.REASON: str(), "message": str()}
-            | {GraphField.KIND: "filename-lookup", "form": "require" | "load" | "load-file",
-               GraphField.NAME: str(), "operand": str(), "description": str(),
+            {_GraphField.KIND: "outside", "form": "require" | "provide" | "load" | "load-file",
+             "operand": str(), _GraphField.REASON: str(), "message": str()}
+            | {_GraphField.KIND: "filename-lookup", "form": "require" | "load" | "load-file",
+               _GraphField.NAME: str(), "operand": str(), "description": str(),
                "exact": bool(), "append": bool()}
-            | {GraphField.KIND: Edge.LAUNCH, "operand": str(),
-               GraphField.REASON: str(), "message": str()}
+            | {_GraphField.KIND: Edge.LAUNCH, "operand": str(),
+               _GraphField.REASON: str(), "message": str()}
         ):
             return True
         case {
-            GraphField.KIND: "reader-error",
+            _GraphField.KIND: "reader-error",
             "message": str(),
-            GraphField.STAGE: "preparation" | "reader",
+            _GraphField.STAGE: "preparation" | "reader",
         }:
             return single
         case (
-            {GraphField.KIND: "provider", "feature": str()} | {GraphField.KIND: "binding"}
-            | {GraphField.KIND: "feature-lookup", "operand": str(), "description": str()}
+            {_GraphField.KIND: "provider", "feature": str()} | {_GraphField.KIND: "binding"}
+            | {_GraphField.KIND: "feature-lookup", "operand": str(), "description": str()}
         ):
-            return _elisp_feature_key(record)
+            return _elisp__feature_key(record)
     return False
 
 
@@ -527,7 +559,7 @@ def _graph_elisp_records[Value](
     for index, record in enumerate(records):
         match record:
             case dict() as row if (
-                type(line := row.get(GraphField.LINE)) is int and line > 0
+                type(line := row.get(_GraphField.LINE)) is int and line > 0
                 and _valid_elisp_payload(row, modules, single=single)
             ):
                 rows.append(row)
@@ -536,7 +568,7 @@ def _graph_elisp_records[Value](
     return rows
 
 
-def graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
+def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
     """Validate batch graph rows against the requested sources and module identities."""
     document = read_result(report, load_json)
     if not isinstance(document, dict) or document.keys() != set(files):
@@ -559,7 +591,7 @@ def _read_graph_elisp(
             if not ExecutionOutcome.from_execution(child.execution).completed or child.returncode != 0:
                 status = f"Emacs execution {child.execution}, exit code {child.returncode}"
                 raise ValueError(child.error or child.stderr_text.strip() or status)
-            extracted = graph_elisp_report(report, files, set(graph.modules))
+            extracted = _graph_elisp_report(report, files, set(graph.modules))
             return _bind_elisp(extracted, set(graph.modules))
     except (OSError, ValueError, RecursionError) as error:
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
@@ -569,7 +601,7 @@ def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, Js
     sources = sorted(elisp)
     return (
         (source, row) for kind in kinds for source in sources for row in elisp[source]
-        if row[GraphField.KIND] == kind
+        if row[_GraphField.KIND] == kind
     )
 
 
@@ -578,16 +610,73 @@ def _text(row: Mapping[str, JsonValue], key: str) -> str:
 
 
 def _line(row: Mapping[str, JsonValue]) -> int:
-    return json_field(row[GraphField.LINE], int, GraphField.LINE)
+    return json_field(row[_GraphField.LINE], int, _GraphField.LINE)
 
 
-def feature_key(row: Mapping[str, JsonValue]) -> tuple[int, ...]:
+def _feature_key(row: Mapping[str, JsonValue]) -> tuple[int, ...]:
     """Normalize the feature name a reader row declares or looks up."""
     return tuple(json_field(code, int, "feature key") for code in array(row["feature-key"], "feature key"))
 
 
+class _ElispFeatureEdge(NamedTuple):
+    path: str
+    form: str
+    feature: tuple[int, ...]
+    deferred: JsonValue
+
+
+class _ElispFilenameEdge(NamedTuple):
+    path: str
+    form: str
+    name: str
+    exact: bool
+    append: bool
+    deferred: JsonValue
+
+
+type _ElispEdge = _ElispFeatureEdge | _ElispFilenameEdge
+
+
+def measure_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
+    """Read literal dependency edges from an Emacs Lisp file for change cost."""
+    with Scratch.directory(prefix="qg-change-elisp-") as directory:
+        state = RunState(Path(directory))
+        report = state.result
+        manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
+        command = list_command(elisp_batch.MODULE_GRAPH_READER)
+        child = run(
+            [*command, str(manifest), str(report)],
+            cwd=root,
+            limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS),
+        )
+        if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
+            raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
+        rows = _graph_elisp_report(report, [path], set())
+    yield from _elisp_edge_lookups(path, rows)
+
+
+def _elisp_edge_lookups(path: str, rows: ElispGraphRows) -> Iterator[_ElispEdge]:
+    for row in rows[path]:
+        deferred_value = row.get("deferred", False)
+        assert isinstance(deferred_value, (str, int, float, type(None), list, dict))
+        deferred: JsonValue = deferred_value
+        match row:
+            case {_GraphField.KIND: "feature-lookup"}:
+                yield _ElispFeatureEdge(path, "require", _feature_key(row), deferred)
+            case {_GraphField.KIND: "filename-lookup", "form": str() as form,
+                  _GraphField.NAME: str() as name,
+                  "exact": bool() as exact, "append": bool() as append}:
+                yield _ElispFilenameEdge(path, form, name, exact, append, deferred)
+            case {_GraphField.KIND: "reader-error" | "outside", "message": str() as reason} if (
+                row.get("form") != "provide"
+            ):
+                raise ValueError(reason)
+
+
+
+
 def _elisp_filename_candidates(row: Mapping[str, JsonValue], modules: set[str]) -> set[str]:
-    name = _text(row, GraphField.NAME)
+    name = _text(row, _GraphField.NAME)
     names = ((name, row["exact"]), (name + ".el", row["append"]))
     return {name for name, allowed in names if allowed and name in modules}
 
@@ -602,15 +691,15 @@ def _elisp_binding(
         else:
             kind = module_graph.DEFERRED_PATH_LOAD if deferred else module_graph.PATH_LOAD
         return {
-            GraphField.KIND: kind,
-            GraphField.LINE: row[GraphField.LINE],
-            GraphField.TARGET: next(iter(candidates)),
+            _GraphField.KIND: kind,
+            _GraphField.LINE: row[_GraphField.LINE],
+            _GraphField.TARGET: next(iter(candidates)),
         }
     reason = f'{row["description"]} {ambiguous if candidates else missing}'
     return {
-        GraphField.KIND: "outside", GraphField.LINE: row[GraphField.LINE],
+        _GraphField.KIND: "outside", _GraphField.LINE: row[_GraphField.LINE],
         "form": head, "operand": row["operand"], "possible": sorted(candidates),
-        GraphField.REASON: reason, "message": f"{reason} and is outside the extractor",
+        _GraphField.REASON: reason, "message": f"{reason} and is outside the extractor",
     }
 
 
@@ -629,14 +718,14 @@ class _ElispResolver:
         if form != "require":
             return files
         if "feature-key" in row:
-            return files & self.providers.get(feature_key(row), set())
+            return files & self.providers.get(_feature_key(row), set())
         return files & set().union(*self.providers.values())
 
     def lookup(self, row: JsonObject) -> JsonObject:
-        match row[GraphField.KIND]:
+        match row[_GraphField.KIND]:
             case "feature-lookup":
                 return _elisp_binding(
-                    row, "require", self.providers.get(feature_key(row), set()),
+                    row, "require", self.providers.get(_feature_key(row), set()),
                     "has no measured provider", "has multiple measured providers",
                 )
             case "filename-lookup":
@@ -659,10 +748,10 @@ def _bind_elisp[Row](
     }
     providers: dict[tuple[int, ...], set[str]] = defaultdict(set)
     for path, row in _elisp_records(normalized, "provider", "binding"):
-        providers[feature_key(row)].add(path)
+        providers[_feature_key(row)].add(path)
     resolver = _ElispResolver(modules, providers)
     return {
-        path: [resolver.lookup(row) for row in rows if row[GraphField.KIND] != "binding"]
+        path: [resolver.lookup(row) for row in rows if row[_GraphField.KIND] != "binding"]
         for path, rows in normalized.items()
     }
 
@@ -674,8 +763,8 @@ def _elisp_display_row(row: Mapping[str, JsonValue]) -> JsonObject:
 def _elisp_reader_errors(elisp: ElispGraphRows) -> list[ReaderRefusal]:
     return [
         ReaderRefusal(
-            file=source, line=_line(row), kind=_text(row, GraphField.KIND),
-            stage=_text(row, GraphField.STAGE), message=_text(row, "message"),
+            file=source, line=_line(row), kind=_text(row, _GraphField.KIND),
+            stage=_text(row, _GraphField.STAGE), message=_text(row, "message"),
         )
         for source, row in _elisp_records(elisp, "reader-error")
     ]
@@ -683,17 +772,17 @@ def _elisp_reader_errors(elisp: ElispGraphRows) -> list[ReaderRefusal]:
 
 def _elisp_function_sites(elisp: ElispGraphRows, kind: str) -> list[FunctionSite]:
     return [
-        FunctionSite(path, _line(row), _text(row, GraphField.NAME))
+        FunctionSite(path, _line(row), _text(row, _GraphField.NAME))
         for path, row in _elisp_records(elisp, kind)
     ]
 
 
 def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -> None:
     for source, row in _elisp_records(elisp, "outside", Edge.LAUNCH):
-        kind = _text(row, GraphField.KIND)
+        kind = _text(row, _GraphField.KIND)
         if kind == Edge.LAUNCH:
             evidence.unresolved.append(unresolved(
-                source, _line(row), _text(row, GraphField.REASON), _text(row, "message"),
+                source, _line(row), _text(row, _GraphField.REASON), _text(row, "message"),
                 reference=UnresolvedReference(
                     kind=Edge.LAUNCH, operand=_text(row, "operand"), possible_targets=(),
                     uses_names=False,
@@ -703,7 +792,7 @@ def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -
             evidence.unresolved.append(unresolved(
                 source,
                 _line(row),
-                _text(row, GraphField.REASON),
+                _text(row, _GraphField.REASON),
                 _text(row, "message"),
                 reference=UnresolvedReference(
                     kind=_text(row, "form"), operand=_text(row, "operand"),
@@ -731,7 +820,7 @@ def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRo
     for source, row in _elisp_records(
         elisp, "require", "deferred-require", module_graph.PATH_LOAD, module_graph.DEFERRED_PATH_LOAD,
     ):
-        yield Edge(source, _text(row, GraphField.TARGET), _line(row), _text(row, GraphField.KIND))
+        yield Edge(source, _text(row, _GraphField.TARGET), _line(row), _text(row, _GraphField.KIND))
 
 
 type _GeneralityRow = tuple[str, int, str, tuple[JsonValue, ...]]

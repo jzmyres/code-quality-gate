@@ -22,9 +22,9 @@ __all__ = ()
 
 _OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "mutation", "fails_first")
 _SOURCE_ADAPTERS = (
-    "api_shape", "clones", "command", "comments", "compat_shims", "env_surface", "lint", "names",
-    "path_scope", "secrets", "source_chars", "speculative_generality", "surface_owner", "swallowed_errors",
-    "types", "untyped_interior", "variant_dispatch",
+    "api_shape", "clones", "command", "comments", "compat_shims", "embedded_programs", "env_surface",
+    "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
+    "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
 _SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "test_only", "tests", "verification")
 _UNCHECKED_CONFIG = BASE_CONFIG.replace("""[checks.smoke]
@@ -67,6 +67,9 @@ adapter = "source_chars"
 
 [checks.comments]
 adapter = "comments"
+
+[checks.embedded]
+adapter = "embedded_programs"
 
 [checks.compat]
 adapter = "compat_shims"
@@ -169,6 +172,9 @@ type Renamed = GateError
 def select(key: str) -> int:
     """Look a key up in a table of one entry."""
     return {"only": 1}[key]
+
+
+EMBEDDED_PROGRAM = "def hidden_program():\\n    return 1\\n"
 
 
 def first(kind: str) -> int:

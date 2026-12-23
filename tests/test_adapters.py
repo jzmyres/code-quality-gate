@@ -880,13 +880,12 @@ class MutationAdapterTests(unittest.TestCase):
         with mock.patch.object(python_lang, "tool_cache_dir", return_value=Path("/pinned/tools")):
             suite = python_lang.required_mutation_suite(context, check)
         assert suite is not None
-        self.assertEqual(
-            suite.command,
-            (
-                sys.executable, "-I", "-B", "-X", "qg-tools-dir=/pinned/tools",
-                "-c", python_lang._unittest_bootstrap((".",)),
-            ),
+        expected = (
+            sys.executable, "-I", "-B", "-X", "qg-tools-dir=/pinned/tools",
+            str(Path(python_lang.__file__).with_name("unittest_bootstrap.py")),
+            "1", ".", "unittest",
         )
+        self.assertEqual(suite.command, expected)
 
     def test_required_python_mutation_command_expands_the_worker_token(self) -> None:
         with mock.patch.object(runner.Workers, "default", return_value=3):
@@ -899,9 +898,12 @@ class MutationAdapterTests(unittest.TestCase):
         command_line = python_lang._required_command_argv(
             Path("."), ("python3", "-I", "-m", "unittest", "discover"), ("src",),
         )
-        self.assertEqual(
-            command_line, ("python3", "-I", "-c", python_lang._unittest_bootstrap(("src",)), "discover"),
+        expected = (
+            "python3", "-I",
+            str(Path(python_lang.__file__).with_name("unittest_bootstrap.py")),
+            "1", "src", "unittest", "discover",
         )
+        self.assertEqual(command_line, expected)
 
     def test_required_python_mutation_does_not_rewrite_a_non_python_launcher(self) -> None:
         argv = ("bash", "suite.sh", "-m", "unittest")

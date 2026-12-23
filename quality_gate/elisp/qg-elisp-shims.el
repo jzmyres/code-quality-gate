@@ -101,6 +101,7 @@
                             nil))))
               reports))))))
 
+
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
 (when (bound-and-true-p edebug-all-defs)
@@ -112,17 +113,8 @@
       (unwind-protect
           (progn
             (with-temp-file source
-              (insert "(defun qg-example () nil)\n"
-                      "(defalias 'new #'qg-example)\n"
-                      "(defalias 'external 'message)\n"
-                      "(defvaralias 'qg-shim-dir 'default-directory)\n"
-                      "(defalias 'missing 'qg-no-such-function)\n"
-                      "(defalias 'computed (choose-target))\n"
-                      "(defalias (choose-alias) 'message)\n"
-                      "(defalias 'fresh (lambda () nil))\n"
-                      "(defalias 'wrapped 'fresh)\n"
-                      "(defalias 'identity 'identity)\n"
-                      "(make-obsolete 'old \"Use a different command\" \"1\")\n"))
+              (insert-file-contents (expand-file-name "fixtures/shims-reader.eld"
+                                               (file-name-directory (locate-library "qg-elisp-shims")))))
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
@@ -134,6 +126,5 @@
               (should (stringp (aref (aref report 1) 2)))))
         (delete-file source)
         (delete-file manifest)))))
-
 (provide 'qg-elisp-shims)
 ;;; qg-elisp-shims.el ends here

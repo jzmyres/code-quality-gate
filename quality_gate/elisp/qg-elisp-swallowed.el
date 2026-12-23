@@ -102,6 +102,7 @@ Return nil for a `:success' clause, which handles no error."
   "Write the forms that evaluate data for each path in the batch manifest."
   (qg-elisp-swallowed--report #'qg-elisp-swallowed--evaluations))
 
+
 (declare-function qg-elisp-child-temporary-file "qg-elisp-child" (prefix))
 
 (when (bound-and-true-p edebug-all-defs)
@@ -123,16 +124,8 @@ Return nil for a `:success' clause, which handles no error."
       (unwind-protect
           (progn
             (with-temp-file source
-              (insert "(defun sample (ignore-error)\n"
-                      "  (let ((word (ignore-error 'file-error (work))))\n"
-                      "    (condition-case failure (work)\n"
-                      "      ((error quit)) (t nil) (quit (message failure)))\n"
-                      "    (condition-case failed (work) (file-error) (:success nil))\n"
-                      "    (condition-case-unless-debug failure (work) (error (message \"fixed\")))\n"
-                      "    (lambda (ignore-errors) '(ignore-errors (work)))\n"
-                      "    `[,(ignore-errors (work)) ,@(list 'word) `(,,word)]))\n"
-                      "(with-suppressed-warnings ((obsolete old)) (with-no-warnings (old)))\n"
-                      "'(with-no-warnings (old))\n"))
+              (insert-file-contents (expand-file-name "fixtures/swallowed-reader.eld"
+                                               (file-name-directory (locate-library "qg-elisp-swallowed")))))
             (with-temp-file manifest
               (insert (json-encode (vector source (concat source "/missing")))))
             (let* ((command-line-args-left (list manifest))
@@ -149,8 +142,8 @@ Return nil for a `:success' clause, which handles no error."
                                      (aref (aref report 0) 1))
                              '((9 "with-suppressed-warnings") (9 "with-no-warnings")))))
             (with-temp-file source
-              (insert "(eval form)\n(mapc #'eval forms)\n(funcall 'eval form)\n"
-                      "'(eval quoted)\n(defun eval-later (eval) (work 'evaluate eval))\n"))
+              (insert-file-contents (expand-file-name "fixtures/swallowed-eval.eld"
+                                               (file-name-directory (locate-library "qg-elisp-swallowed")))))
             (with-temp-file manifest (insert (json-encode (vector source))))
             (let* ((command-line-args-left (list manifest))
                    (report (json-parse-string
@@ -159,6 +152,5 @@ Return nil for a `:success' clause, which handles no error."
                              '(1 2 3)))))
         (delete-file source)
         (delete-file manifest)))))
-
 (provide 'qg-elisp-swallowed)
 ;;; qg-elisp-swallowed.el ends here

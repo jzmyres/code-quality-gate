@@ -75,7 +75,7 @@ the gate.
 
 | Consumer | Language | Checks | How it runs the gate |
 | --- | --- | --- | --- |
-| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
+| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -539,8 +539,8 @@ never decides `accepted`. Its result has `preflight.changed_only`, `preflight.wi
 failed is reported in its own check row instead. Its passing summary line starts with
 `check: preflight passed`.
 
-A file-local check reads each file alone with only policy inputs: `comments`, `names`,
-`source_chars`, `swallowed_errors` and `untyped_interior`. In a preflight it measures only the
+A file-local check reads each file alone with only policy inputs: `comments`, `embedded_programs`,
+`names`, `source_chars`, `swallowed_errors` and `untyped_interior`. In a preflight it measures only the
 changed files, and the result lists it in `preflight.changed_only`.
 It measures every file and records `{id, reason}` in `preflight.widened` when the changed paths
 include the policy, tool lock, gate source or gate checkout. The reason names each path.
@@ -700,10 +700,10 @@ candidate's document cannot be read is not measured.
 
 This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
 `api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
-`names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`, `module_depth`,
-`surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`, `fails_first`,
-`mutation` and `verification` that a fixture tree can prove, for the `profile/ruff-floor` and
-`profile/names-floor` refusals. For a rule with a standard bound, the
+`embedded_programs`, `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`,
+`module_depth`, `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`,
+`fails_first`, `mutation` and `verification` that a fixture tree can prove, for the
+`profile/ruff-floor` and `profile/names-floor` refusals. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
 language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,
@@ -1029,6 +1029,9 @@ and the allowed keys. The complete shape is:
     include_untracked = true              # optional; used with changed
     # allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]
     # deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]
+
+    [checks.embedded-programs]
+    adapter = "embedded_programs"
 
     [checks.tests]
     adapter = "tests"

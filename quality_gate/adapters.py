@@ -6,7 +6,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
-from typing import NamedTuple, TypeGuard
+from typing import TypeGuard
 
 from . import (
     adapter_core,
@@ -17,11 +17,11 @@ from . import (
     comments,
     compat_shims,
     crap,
-    elisp_batch,
     elisp_crap,
     elisp_lang,
     elisp_lint,
     elisp_tests,
+    embedded_programs,
     env_surface,
     fails_first,
     history,
@@ -62,20 +62,16 @@ from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, LispDeclarations
-from .elisp import list_command
 from .files import InventoryClasses, Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
-from .graph_evidence import ElispGraphRows
 from .graph_evidence import GraphCache as GraphCache
-from .json_input import JsonValue
 from .languages import EnvironmentFinding
 from .launches import Launch
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
 from .policy import RATCHET_BUDGET_SECONDS, GateError
-from .run_state import RunState
-from .runner import ExecutionOutcome, RunLimits, run, Scratch
+from .runner import Scratch
 from .shell_syntax import GRAPH_SHELL_PARSER
 
 _adapter_names = AdapterDescriptor.adapter_names
@@ -90,60 +86,6 @@ def _python_definitions(root: Path, path: str) -> list[str]:
 
 def _elisp_definitions(root: Path, path: str) -> list[str]:
     return elisp_crap.definition_identities(root, [path])
-
-
-class _ElispFeatureEdge(NamedTuple):
-    path: str
-    form: str
-    feature: tuple[int, ...]
-    deferred: JsonValue
-
-
-class _ElispFilenameEdge(NamedTuple):
-    path: str
-    form: str
-    name: str
-    exact: bool
-    append: bool
-    deferred: JsonValue
-
-
-type _ElispEdge = _ElispFeatureEdge | _ElispFilenameEdge
-
-
-def _elisp_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
-    with Scratch.directory(prefix="qg-change-elisp-") as directory:
-        state = RunState(Path(directory))
-        report = state.result
-        manifest = state.write_source_manifest({"sources": [path]}, ensure_ascii=True)
-        command = list_command(elisp_batch.MODULE_GRAPH_READER)
-        child = run(
-            [*command, str(manifest), str(report)],
-            cwd=root,
-            limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS),
-        )
-        if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
-            raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")
-        rows = elisp_lang.graph_elisp_report(report, [path], set())
-    yield from _elisp_edge_lookups(path, rows)
-
-
-def _elisp_edge_lookups(path: str, rows: ElispGraphRows) -> Iterator[_ElispEdge]:
-    for row in rows[path]:
-        deferred_value = row.get("deferred", False)
-        assert isinstance(deferred_value, (str, int, float, type(None), list, dict))
-        deferred: JsonValue = deferred_value
-        match row:
-            case {elisp_lang.GraphField.KIND: "feature-lookup"}:
-                yield _ElispFeatureEdge(path, "require", elisp_lang.feature_key(row), deferred)
-            case {elisp_lang.GraphField.KIND: "filename-lookup", "form": str() as form,
-                  elisp_lang.GraphField.NAME: str() as name,
-                  "exact": bool() as exact, "append": bool() as append}:
-                yield _ElispFilenameEdge(path, form, name, exact, append, deferred)
-            case {elisp_lang.GraphField.KIND: "reader-error" | "outside", "message": str() as reason} if (
-                row.get("form") != "provide"
-            ):
-                raise ValueError(reason)
 
 
 def _shell_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str]]:
@@ -276,8 +218,9 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         elisp_lang.measure_compat_shims,
         elisp_lang.measure_speculative_generality,
         env_surface=env_surface.measure,
+        embedded_programs=elisp_lang.measure_embedded_programs,
         definitions=_elisp_definitions,
-        outgoing_edges=_elisp_outgoing_edges,
+        outgoing_edges=elisp_lang.measure_outgoing_edges,
         environment_reads=_elisp_environment_reads,
         variant_shapes=elisp_lang.measure_variant_shapes,
         fixed_positions={
@@ -336,6 +279,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
         env_surface=shell_lang.measure_env_surface,
+        embedded_programs=shell_lang.measure_embedded_programs,
         outgoing_edges=_shell_outgoing_edges,
         environment_reads=_shell_environment_reads,
         variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
@@ -362,6 +306,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         python_lang.measure_compat_shims,
         python_lang.measure_speculative_generality,
         env_surface=env_surface.measure,
+        embedded_programs=python_lang.measure_embedded_programs,
         definitions=_python_definitions,
         outgoing_edges=python_lang.measure_outgoing_edges,
         environment_reads=_python_environment_reads,
@@ -511,6 +456,7 @@ for _descriptor in (
     speculative_generality.ADAPTER,
     names.ADAPTER,
     secrets.ADAPTER,
+    embedded_programs.ADAPTER,
 ):
     _register_adapter(_descriptor)
 

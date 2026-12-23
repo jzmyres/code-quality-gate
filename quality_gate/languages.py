@@ -21,7 +21,7 @@ from .test_results import SuiteDriver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
-    from . import compat_shims, names, speculative_generality, swallowed_errors
+    from . import compat_shims, embedded_programs, names, speculative_generality, swallowed_errors
     from .api_contract import ApiDriver
     from .untyped_interior import Driver as UntypedInteriorDriver
 
@@ -82,6 +82,7 @@ class Language:
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
+    embedded_programs: _CommentDriver[embedded_programs.Finding] | None = None
     env_surface: EnvironmentDriver | None = None
     definitions: SourceDriver | None = None
     outgoing_edges: SourceDriver | None = None

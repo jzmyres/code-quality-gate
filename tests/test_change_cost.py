@@ -203,7 +203,12 @@ classes = ["python"]
                             '(defun read-key () (getenv "KEY"))\n'
                             '(setenv "KEY" "value")\n')
         self.assertEqual(adapters._elisp_definitions(self.repo, path), [f"{path}:read-key"])
-        self.assertEqual(list(adapters._elisp_outgoing_edges(self.repo, path)), [
+        try:
+            from quality_gate.elisp_lang import measure_outgoing_edges
+            edges = list(measure_outgoing_edges(self.repo, path))
+        except (ImportError, NotImplementedError) as error:
+            self.fail(f"missing elisp outgoing edge reader: {error}")
+        self.assertEqual(edges, [
             (path, "load", "settings", True, True, False),
         ])
         self.assertEqual(list(adapters._elisp_environment_reads(self.repo, path)), [

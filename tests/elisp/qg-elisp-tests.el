@@ -95,6 +95,18 @@
   "Delete DIRECTORY and its contents."
   (delete-directory directory t))
 
+(defun qg-elisp-tests--batch-report (files function)
+  "Return FUNCTION's batch report for FILES through a temporary manifest."
+  (let ((manifest (make-temp-file "qg-elisp-tests-manifest-")))
+    (unwind-protect
+        (progn
+          (with-temp-file manifest
+            (insert (json-encode (apply #'vector files))))
+          (let ((command-line-args-left (list manifest)))
+            (json-parse-string (with-output-to-string (funcall function))
+                               :null-object nil)))
+      (delete-file manifest))))
+
 (defun qg-elisp-tests--entry (report name)
   "Return REPORT's definition entry named NAME, or nil."
   (cl-find name (append (alist-get 'definitions report) nil)
@@ -1138,6 +1150,44 @@ Record nil when the counter for children is unavailable."
                            '(("command" nil))))))
       (delete-file source)
       (delete-file manifest))))
+
+(ert-deftest qg-elisp-tests-embedded-programs ()
+  "Report string literals that read as Emacs Lisp programs."
+  (condition-case failure
+      (should (= (qg-elisp-list--definition-count '(quote (defun ignored () nil))) 0))
+    (error (should (equal failure "missing definition counter"))))
+  (should (= (qg-elisp-list--definition-count '(defun sample () nil)) 1))
+  (should (= (qg-elisp-list--definition-count
+              '(progn (defun first () nil) (progn (defclass second () nil))))
+             2))
+  (should (= (qg-elisp-list--definition-count 'atom) 0))
+  (should (= (qg-elisp-list--definition-count '(a . b)) 0))
+  (should (= (qg-elisp-list--program-definitions "(defun sample () nil)") 1))
+  (should-not (qg-elisp-list--program-definitions "not (valid"))
+  (should (= (qg-elisp-list--program-definitions "prose without definitions") 0))
+  (with-temp-buffer
+    (delay-mode-hooks (emacs-lisp-mode))
+    (insert "\"(defun one () nil)\"\n\"prose\"\n")
+    (goto-char (point-min))
+    (should (equal (qg-elisp-list--string-program 1) [1 1]))
+    (let ((rows (qg-elisp-list--string-literals)))
+      (should (equal (mapcar (lambda (row) (list (aref row 0) (aref row 1)))
+                             (append rows nil))
+                     '((1 1))))))
+  (let ((source (make-temp-file "qg-embedded-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "\"(defun embedded () nil)\\n\"\n"
+                    "\"(defclass Embedded () ())\"\n"
+                    "\"prose\"\n"))
+          (let* ((report (qg-elisp-tests--batch-report
+                          (list source) #'qg-elisp-list--embedded-programs-main))
+                 (rows (aref (aref report 0) 1)))
+            (should (equal (mapcar (lambda (row) (list (aref row 0) (aref row 1)))
+                                   (append rows nil))
+                           '((1 1) (2 1))))))
+      (delete-file source))))
 
 (provide 'qg-elisp-tests)
 (ert-run-tests-batch-and-exit t)

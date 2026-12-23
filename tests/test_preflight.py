@@ -47,6 +47,7 @@ requires = "tests"
 """
 FILE_LOCAL = {
     "comments": ("", "# note\n"),
+    "embedded_programs": ("", 'PROGRAM = "def embedded_check():\\n    return 1\\n"\n'),
     "names": ('\n[names]\nbanned = ["x"]\nmin_length = 1\n', "x = 2\n"),
     "source_chars": ("", f'mark = "{ESCAPE}"\n'),
     "swallowed_errors": ("", "try:\n    pass\nexcept Exception:\n    pass\n"),
