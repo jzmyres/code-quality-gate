@@ -27,11 +27,55 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .runner import RunLimits, RunResult, ExecutionOutcome
+from .runner import RunLimits, RunResult, ExecutionOutcome, Scratch
 from .runner import run as run
 
 _SHEBANG_LIMIT = 4096
 _GIT_INSPECTION_BUDGET_SECONDS = 600
+
+@dataclass(frozen=True)
+class _GitLayout:
+    """Locate a repository's private and shared Git directories."""
+    directory: Path
+    common: Path
+
+
+def _git_subcommand(args: Sequence[str]) -> str | None:
+    index = 0
+    valued = {
+        "-c", "-C", "--git-dir", "--work-tree", "--namespace",
+        "--config-env", "--super-prefix", "--attr-source",
+    }
+    while index < len(args):
+        word = args[index]
+        if word in valued:
+            index += 2
+        elif word.startswith("-"):
+            index += 1
+        else:
+            return word
+    return None
+
+
+def _worktree_override(root: Path, args: Sequence[str]) -> list[str]:
+    if not os.path.lexists(root / ".git"):
+        return []
+    if _git_subcommand(args) in {"init", "clone"}:
+        return []
+    if "--work-tree" in args or any(word.startswith("--work-tree=") for word in args):
+        return []
+    return ["--work-tree", str(root)]
+
+
+_DIFF_OPTIONS: Final = (
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "--no-relative",
+    "--no-color",
+    "--inter-hunk-context=0",
+)
+_EMPTY_TREES: dict[Path, str] = {}
 
 _UNSUPPORTED_FILE: Final = "unsupported-file"
 _UNREADABLE_FILE: Final = "unreadable-file"
@@ -216,6 +260,11 @@ class Repository:
     )
     execute: Callable[..., RunResult] | None = field(default=None, kw_only=True)
 
+    @staticmethod
+    def diff_options(*, renames: bool = False) -> tuple[str, ...]:
+        """State the options of every gate diff and the rename policy it requests."""
+        return ("--find-renames" if renames else "--no-renames", *_DIFF_OPTIONS)
+
     @classmethod
     def resolve(cls, value: str | None) -> Repository:
         """Resolve the requested directory and require it to be the root of a Git worktree."""
@@ -263,6 +312,80 @@ class Repository:
 
     def run(self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,)) -> RunResult:
         """Run one Git inspection of the repository and reject unexpected exit statuses."""
+        command = _git_subcommand(args)
+        if command == "diff" or (command == "log" and any(
+            option in args
+            for option in ("--patch", "--numstat", "--raw", "--name-only", "--name-status", "--follow")
+        )):
+            return self._run_diff(args, what, expected=expected)
+        return self._run_git(args, what, expected=expected)
+
+    def _git_layout(self) -> _GitLayout:
+        marker = self.root / ".git"
+        if marker.is_dir():
+            git_dir = marker
+        else:
+            target = marker.read_text(encoding="utf-8").strip().removeprefix("gitdir:").strip()
+            git_dir = (self.root / Path(target)).resolve()
+        commondir = git_dir / "commondir"
+        if commondir.is_file():
+            common = (git_dir / commondir.read_text(encoding="utf-8").strip()).resolve()
+        else:
+            common = git_dir
+        return _GitLayout(git_dir, common)
+
+    def _link_directory(self, target: Path, name: str, sources: tuple[Path, Path]) -> None:
+        target.mkdir()
+        for source in sources:
+            entries = source / name
+            if not entries.is_dir():
+                continue
+            for entry in entries.iterdir():
+                destination = target / entry.name
+                if not os.path.lexists(destination):
+                    os.symlink(entry, destination)
+
+    def _populate_git_view(self, view: Path, layout: _GitLayout) -> None:
+        objects = view / "objects"
+        (objects / "info").mkdir(parents=True)
+        (objects / "info" / "alternates").write_text(
+            f"{layout.common / 'objects'}\n", encoding="utf-8",
+        )
+        for name in ("refs", "logs"):
+            self._link_directory(view / name, name, (layout.common, layout.directory))
+        (view / "HEAD").write_bytes((layout.directory / "HEAD").read_bytes())
+        seen = {"objects", "info", "refs", "logs", "commondir", "gitdir", "HEAD"}
+        for source in (layout.directory, layout.common):
+            for entry in sorted(source.iterdir(), key=lambda item: item.name):
+                if entry.name in seen:
+                    continue
+                seen.add(entry.name)
+                os.symlink(entry, view / entry.name)
+
+    def _run_diff(
+        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+    ) -> RunResult:
+        layout = self._git_layout()
+        with Scratch.directory(prefix="qg-git-view-") as directory:
+            view = Path(directory)
+            self._populate_git_view(view, layout)
+            empty_tree = _EMPTY_TREES.get(self.root)
+            if empty_tree is None:
+                result = Repository(self.root).run(
+                    ["hash-object", "-t", "tree", os.devnull], "attribute source tree",
+                )
+                empty_tree = result.stdout_text.strip()
+                _EMPTY_TREES[self.root] = empty_tree
+            prefix = [
+                "--git-dir", str(view),
+                "--work-tree", str(self.root),
+                "--attr-source", empty_tree,
+            ]
+            return self._run_git([*prefix, *args], what, expected=expected)
+
+    def _run_git(
+        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+    ) -> RunResult:
         argv = [
             "git",
             "--no-optional-locks",
@@ -273,8 +396,15 @@ class Repository:
             "core.fsmonitor=false",
             "-c",
             "diff.autoRefreshIndex=false",
+            "-c",
+            "core.excludesFile=/dev/null",
+            "-c",
+            "core.attributesFile=/dev/null",
+            "-c",
+            "core.quotePath=false",
             "-C",
             str(self.root),
+            *_worktree_override(self.root, args),
             *args,
         ]
         launch = run if self.execute is None else self.execute
@@ -317,8 +447,19 @@ class Repository:
             yield _GitFile(name, fields[0] if fields else None)
 
     def untracked_files(self, what: str = "untracked-file selection") -> list[str]:
-        """List repository paths outside the index while honoring standard ignore files."""
-        return self.records(["ls-files", "--others", "--exclude-standard", "-z"], what)
+        """List repository paths outside the index while honoring tracked ignore files."""
+        return self.records(["ls-files", "--others", "--exclude-per-directory=.gitignore", "-z"], what)
+
+    def worktree_clean(self, commit: str, operation: str) -> bool:
+        """Report whether tracked changes, untracked paths and hidden index edits are all absent."""
+        status = self.run(
+            ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], operation,
+        )
+        if status.stdout:
+            return False
+        return not self.untracked_files(operation) and not any(
+            live.changed for live in self.compare_hidden_paths(commit, operation).values()
+        )
 
     def changed_paths(self, commit: str, operation: str) -> set[str]:
         """Combine committed, staged and working-tree changes while honoring hidden index flags."""
@@ -341,7 +482,7 @@ class Repository:
         return list(names)
 
     def _diff_names(self, comparison: list[str], operation: str) -> list[str]:
-        options = ["--name-only", "--no-renames", "--no-ext-diff", "--no-textconv", "-z"]
+        options = ["--name-only", *self.diff_options(), "-z"]
         return self.records(["diff", *options, *comparison, "--"], operation)
 
     def compare_hidden_paths(self, commit: str, operation: str) -> dict[str, _LiveComparison]:
@@ -491,13 +632,7 @@ class DiffBase:
         repository = Repository(root)
         if self.source != "base" or self.commit != repository.commit("HEAD")[0]:
             return False
-        operation = "judged-diff clean-tree detection"
-        status = repository.run(
-            ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], operation,
-        )
-        return not status.stdout and not any(
-            live.changed for live in repository.compare_hidden_paths(self.commit, operation).values()
-        )
+        return repository.worktree_clean(self.commit, "judged-diff clean-tree detection")
 
 
 @dataclass(frozen=True)
@@ -1370,7 +1505,8 @@ class Inventory:
         repository, config = Repository(self.root), self.config
         try:
             ignored = repository.records(
-                ["ls-files", "-z", "-c", "-i", "--exclude-standard"], "ignored-file enumeration",
+                ["ls-files", "-z", "-c", "-i", "--exclude-per-directory=.gitignore"],
+                "ignored-file enumeration",
             )
             entries = repository.entries()
         except GateError as error:

@@ -1194,7 +1194,7 @@ def _file_churn(repository: Repository, file: str, revision: str | None) -> int 
     command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
     result = repository.run(
         ["--literal-pathspecs", "log", "--follow", "--format=%H",
-         *([revision] if revision else []), "--", file], command,
+         *Repository.diff_options(renames=True), *([revision] if revision else []), "--", file], command,
     )
     if result.output_truncated:
         raise GateError(f"{command}: expected complete output, got truncated output")

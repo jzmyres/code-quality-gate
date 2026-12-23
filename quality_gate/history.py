@@ -10,7 +10,7 @@ from itertools import combinations
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
-from .change_cost import GIT_DIFF_OPTIONS, NUL_OUTPUT
+from .change_cost import NUL_OUTPUT
 from .files import GitInspectionError, Repository
 from .gate_result import CheckResult, Measurement, measurement_payload, ResultField
 from .json_input import array, mapping
@@ -18,13 +18,12 @@ from .json_input import field as json_field
 from .policy import Config
 from .runner import CheckDeadline
 
-HISTORY_DIFF_OPTIONS = (*GIT_DIFF_OPTIONS, "--no-relative", "--no-color")
 LOG = [
-    "log", "--numstat", *HISTORY_DIFF_OPTIONS, "--first-parent", "--diff-merges=first-parent",
+    "log", "--numstat", *Repository.diff_options(), "--first-parent", "--diff-merges=first-parent",
     "--root", "--no-notes", "--no-show-signature", "--format=%x00%H", NUL_OUTPUT,
 ]
 PATCH = [
-    "--patch", "--unified=0", *HISTORY_DIFF_OPTIONS, "--inter-hunk-context=0",
+    "--patch", "--unified=0", *Repository.diff_options(),
     "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
 ]
 HUNK = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@.*$", re.MULTILINE)

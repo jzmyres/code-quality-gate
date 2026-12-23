@@ -21,9 +21,8 @@ DriverLookup = Callable[[str, str | None], SourceDriver]
 
 _POLICY = "quality-gate.toml"
 _LOCK = "tools.lock.toml"
-GIT_DIFF_OPTIONS = ("--no-renames", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none")
 NUL_OUTPUT = "-z"
-_DIFF = ["diff", *GIT_DIFF_OPTIONS, NUL_OUTPUT]
+_DIFF = ["diff", *Repository.diff_options(), NUL_OUTPUT]
 
 
 type _PolicyKey = tuple[str | int, ...]

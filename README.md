@@ -255,9 +255,10 @@ All commands accept the repository selector before the command:
 
 `DIR` defaults to the current directory and must be the top level of a git work tree. Configuration is
 `DIR/quality-gate.toml`. Staged entries come from `git ls-files -s -z` and untracked names from
-`git ls-files --others --exclude-standard -z`; the two record types are parsed separately, so tracked
-and stageable untracked files are checked, ignored files are not, and an untracked name shaped like a
-staged record cannot become a gitlink. Tracked entries deleted from the working tree
+`git ls-files --others --exclude-per-directory=.gitignore -z`; the two record types are parsed
+separately, so tracked and stageable untracked files are checked, files a tracked `.gitignore` names
+are not, and an untracked name shaped like a staged record cannot become a gitlink. A path named
+only by `.git/info/exclude` or `core.excludesFile` stays untracked and is judged. Tracked entries deleted from the working tree
 (`git ls-files --deleted -z`) are excluded: a deletion is not inspected, sized or classified. A tracked path whose worktree entry was replaced
 by something else (for example a directory) is not deleted and keeps its usual handling. Only staged
 records carry a git mode; mode `160000` identifies a gitlink, which the convention table places in
@@ -265,6 +266,13 @@ records carry a git mode; mode `160000` identifies a gitlink, which the conventi
 `lstat`. FIFOs, sockets and devices are rejected with a message. Code detection by shebang
 reads at most 4096 bytes from a regular file, including the regular target of a symlink.
 A recognized interpreter takes precedence over the filename.
+
+Every Git inspection states the presentation it needs in the Git call: diff and log readers ignore
+attributes files, use the checkout as the work tree, disable external diff and textconv helpers, and
+set their rename, context and output prefixes explicitly. Repository configuration such as
+`diff.interHunkContext`, `diff.renames`, `core.excludesFile` or `core.worktree` therefore does not
+change the files or lines the gate judges. Repository attributes remain legitimate inputs to other Git
+tools.
 
 ### Worker count
 
@@ -830,7 +838,8 @@ reasons.commits = "not derived: chosen in GM2 without measuring map cost; deriva
 ```
 
 The top-level `[history]` policy table adds a report to the `history` field in the gate result.
-The report reads the measured revision's first-parent history with one `git log --numstat --no-renames`.
+The report reads the measured revision's first-parent history with one `git log --numstat --no-renames`
+whose fixed presentation options ignore attributes files and repository diff settings.
 The required positive integer `commits` sets the window. A measured report has `status: "measured"`,
 a `range` with the inclusive `newest` and `oldest` commit IDs and the actual `commits` count,
 and `follow_renames: false`. History stays with literal paths across renames.

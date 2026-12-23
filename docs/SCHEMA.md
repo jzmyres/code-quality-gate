@@ -607,8 +607,9 @@ Top-level keys:
   its resolved merge base with HEAD, and the sorted path union against that merge base.
   The default reference for targeted runs is `main`. The union includes committed, staged,
   and unstaged changes, both names of a rename, and inventory-visible untracked paths.
-  The gate inspects live files whose index flags hide unstaged changes. Unavailable or
-  inapplicable values are null. A preflight has a null `base`; its `resolved_base` is the
+  Only a repository `.gitignore` hides untracked paths; `.git/info/exclude` and
+  `core.excludesFile` do not. The gate inspects live files whose index flags hide unstaged
+  changes. Unavailable or inapplicable values are null. A preflight has a null `base`; its `resolved_base` is the
   `--diff-base` commit and its `changed_paths` the path union against that commit.
 * `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
   `commit` and `source`, or null. Policy base spellings and their resolved commits are
@@ -668,7 +669,7 @@ worktree changes are outside this commit-to-commit measurement.
 
 | Measure | Counted items |
 | --- | --- |
-| `lines` | Git numstat additions and deletions. Replacements count in both directions. Binary content makes the line counts unavailable. |
+| `lines` | Git numstat additions and deletions. Replacements count in both directions. Binary content makes the line counts unavailable. Attributes files and repository diff settings do not change the counts. |
 | `definitions` | Changed named Python and Emacs Lisp definitions identified by the language registry's CRAP readers. Identity includes the file and qualified name. |
 | `files` | Paths in the two commit trees, including gitlinks. A move removes the old path and adds the new path. |
 | `modules` | Top-level folder names that gain or lose their first regular file in the tree. Top-level files count under `root`. |
@@ -1190,9 +1191,9 @@ remaining measurement settings.
 | `reasons` | Table of non-empty strings | Reason for each explicitly set nonzero history key. |
 
 The report uses one `git log --numstat --no-renames` over locally available first-parent commits.
-Git presents a shallow boundary as a root diff. The first-parent diff of a merge accounts
-for changes brought in by that merge. A separate zero-context diff walk maps the function spans
-provided by the selected CRAP checks.
+Its fixed diff options ignore attributes files and repository diff settings. Git presents a shallow
+boundary as a root diff. The first-parent diff of a merge accounts for changes brought in by that
+merge. A separate zero-context diff walk maps the function spans provided by the selected CRAP checks.
 
 `history.status` is `"measured"` when the report contains the fields below. When it reads
 `"not measured"`, the report contains a string `reason` and, for a failed Git command or invalid

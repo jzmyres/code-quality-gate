@@ -128,12 +128,7 @@ def _is_preserving(root: Path, base: str) -> bool:
     if not all(subject.startswith(_PRESERVING_SUBJECT) for subject in subjects):
         return False
     repository = Repository(root)
-    status = repository.run(
-        ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"], operation,
-    )
-    return not status.stdout and not any(
-        comparison.changed for comparison in repository.compare_hidden_paths("HEAD", operation).values()
-    )
+    return repository.worktree_clean("HEAD", operation)
 
 
 def _test_blob(root: Path, name: str) -> tuple[bytes, str]:
