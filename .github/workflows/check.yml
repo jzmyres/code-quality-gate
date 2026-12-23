@@ -116,9 +116,8 @@ jobs:
           key: ${{ matrix.name }}-${{ runner.arch }}-${{ hashFiles('tools.lock.toml') }}
       - name: Set checkout and cache permissions
         run: |
-          gate_home=$(runuser -u gate -- sh -c 'printf %s "$HOME"')
-          mkdir -p "$gate_home/.local/share/code-quality-gate/tools"
-          chown -R gate:gate "$GITHUB_WORKSPACE" "$gate_home"
+          mkdir -p "$GATE_HOME/.local/share/code-quality-gate/tools"
+          chown -R gate:gate "$GITHUB_WORKSPACE" "$GATE_HOME"
       - name: Fetch pinned tools
         run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user
@@ -158,9 +157,8 @@ jobs:
           key: debian13-${{ runner.arch }}-${{ hashFiles('tools.lock.toml') }}
       - name: Set checkout and cache permissions
         run: |
-          gate_home=$(runuser -u gate -- sh -c 'printf %s "$HOME"')
-          mkdir -p "$gate_home/.local/share/code-quality-gate/tools"
-          chown -R gate:gate "$GITHUB_WORKSPACE" "$gate_home"
+          mkdir -p "$GATE_HOME/.local/share/code-quality-gate/tools"
+          chown -R gate:gate "$GITHUB_WORKSPACE" "$GATE_HOME"
       - name: Fetch pinned tools
         run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user

@@ -153,7 +153,8 @@ class FullVerificationEntryTests(FixtureCase):
                 _tracked_full_entries()
 
     def _capture_invocation(
-        self, entry: str, recipe: str, *make_args: str, event: str | None = None,
+        self, entry: str, recipe: str, *make_args: str, base_checkout: bool = False,
+        event: str = "push",
     ) -> list[dict[str, object]]:
         gate = self.base / "python3"
         gate.write_text(
@@ -177,19 +178,16 @@ class FullVerificationEntryTests(FixtureCase):
                 'export CAPTURE_USER="$2"; shift 3; "$@"; }\n'
             )
             command = ["/bin/bash", "-eu", "-c", wrapper + recipe]
-        extra = {
+        environment = self.env({
             "PATH": search_path(self.base),
+            "GITHUB_EVENT_NAME": event,
+            "JUDGED_COMMIT": "fixture-event-base",
             "GITHUB_WORKSPACE": str(self.repo),
-        }
-        if event is not None:
-            extra.update({
-                "GITHUB_EVENT_NAME": event,
-                "GITHUB_SHA": "fixture-event-sha",
-                "BEFORE": "fixture-event-base",
-            })
-        environment = self.env(extra)
-        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES"):
+        })
+        for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "BASE_CHECKOUT"):
             environment.pop(name, None)
+        if base_checkout:
+            environment["BASE_CHECKOUT"] = str(self.base / "trusted checkout")
         result = subprocess.run(
             command, cwd=self.repo, env=environment,
             capture_output=True, text=True,
@@ -223,7 +221,6 @@ class FullVerificationEntryTests(FixtureCase):
             "${{ github.event_name != 'push' }}",
         )
         steps = {report_text(step, "name"): step for step in workflow_steps if "name" in step}
-        self.assertNotIn("Resolve the judged change", steps)
         full = [(step.get("name"), step.get("if")) for step in workflow_steps
                 if _MAKE_CHECK.search(report_text(step.get("run", "")))]
         self.assertEqual(full, [("Run the full check", None)])
@@ -242,6 +239,16 @@ class FullVerificationEntryTests(FixtureCase):
                 )
                 self.assertEqual(invocation["user"], "gate")
                 self.assertFalse(invocation["diff_base_exported"])
+
+    def test_tools_fetch_ignores_the_base_checkout_override(self) -> None:
+        steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
+        fetch = next(step for step in steps if step.get("name") == "Fetch pinned tools")
+        self.assertNotIn("if", fetch)
+        [invocation] = self._capture_invocation(
+            "Fetch pinned tools", report_text(fetch, "run"), base_checkout=True,
+        )
+        self.assertEqual(invocation["argv"], ["-I", "-B", str(self.repo / "qg.py"), "tools", "fetch"])
+        self.assertEqual(invocation["user"], "gate")
 
     def test_tracked_full_verification_entries_capture_explicit_full(self) -> None:
         discovered = _tracked_full_entries()

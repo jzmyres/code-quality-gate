@@ -139,17 +139,18 @@ The `measurement` carries the measured values per rule: `rule`, `file`, `name`, 
 version is `python-shape/1`.
 
 This repository's own `quality-gate.toml` uses the adapter for Python in the `shape` check
-with `scope = "changed"`, and for Emacs Lisp and shell in the `native-shape` check with
-`scope = "tree"`. The base defaults to the policy's `HEAD` for local changes. The landing harness
-judges each change on its exact range with `make check DIFF_BASE=REV`, with `REV` set to the main
-commit it lands on before `main` moves, so shape judges the landed changes in a clean checkout.
-When the policy supplies the base and it resolves to HEAD
+and for Emacs Lisp and shell in the `native-shape` check, both with `scope = "tree"`, so both judge
+every function with or without a diff base. The base defaults to the policy's `HEAD` for local
+changes. The landing harness judges each change on its exact range with `make check DIFF_BASE=REV`,
+with `REV` set to the main commit it lands on, before `main` moves.
+With `scope = "changed"`, when the policy supplies the base and it resolves to HEAD
 on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
 An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
 A caller can also pass `--diff-base` directly. A runner gates one item from
 the item's base commit, and the pre-push hook of a repository without the landing harness supplies
 the destination's advertised commit as the base. Push CI runs the full check on the whole pushed
-tree without a diff base; its change-scoped checks report that there is no change to judge.
+tree without a diff base; both shape checks judge that tree, and `fails-first` reports that there is
+no change to judge.
 A gate run resolves the caller's base once before any adapter runs, and every
 check that diffs uses that commit, so a branch that moves during the run cannot
 make checks judge different changes. The flag must name a commit. An existing
