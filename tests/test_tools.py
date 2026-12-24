@@ -1960,14 +1960,31 @@ class ToolUseVerificationTests(FixtureCase):
         )
         return tools, installation, binary, sentinel, expected
 
+    def assert_ruff_refused(
+        self, tools: Path, result: subprocess.CompletedProcess[str], document: dict[str, object],
+        *needles: str,
+    ) -> None:
+        with (
+            mock.patch.object(gate_tools, "default_lock_path", lambda: self.gate / "tools.lock.toml"),
+            gate_tools.tool_cache_override(tools),
+            self.assertRaises(UnsupportedError) as refused,
+        ):
+            gate_tools.installed_tool("ruff")
+        self.assertEqual(result.returncode, 1, output(result))
+        lint = self.check_by_id(document, "smoke")
+        self.assertEqual(lint["outcome"], "fail")
+        self.assertFalse(lint["satisfied"])
+        self.assertIn(str(refused.exception), report_text(lint, "reason"))
+        for needle in needles:
+            self.assertIn(needle, str(refused.exception))
+
     def test_tampered_ruff_is_unsupported_before_it_runs(self) -> None:
         tools, installation, binary, sentinel, expected = self.ruff_tool()
         binary.write_text(binary.read_text() + "# tampered\n", encoding="utf-8")
         actual = self.payload_digest(installation)
         result, document = self.run_json(tools_dir=tools)
-        self.unsupported_check(
-            result,
-            document,
+        self.assert_ruff_refused(
+            tools, result, document,
             f"ruff {RUFF_VERSION}",
             str(installation),
             expected,
@@ -1979,7 +1996,7 @@ class ToolUseVerificationTests(FixtureCase):
         tools, installation, binary, _sentinel, _expected = self.ruff_tool()
         binary.unlink()
         result, document = self.run_json(tools_dir=tools)
-        self.unsupported_check(result, document, str(binary))
+        self.assert_ruff_refused(tools, result, document, str(binary))
         self.assertNotIn("not measured (missing ruff)", result.stderr)
 
         shutil.rmtree(installation)

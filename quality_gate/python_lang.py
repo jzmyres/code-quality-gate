@@ -83,7 +83,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import CheckDef, GateError, PolicyTable, RawTable, UnsupportedError
+from .policy import CheckDef, GateError, PolicyTable, RawTable
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -289,8 +289,6 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
             Counter(_ruff_report(_run_ruff(root, files, command + rules, spec.budget_seconds), paths))
             for rules in ((), (*_RUFF_FLOOR, *floor_limits))
         )
-    except UnsupportedError as error:
-        raise UnsupportedError(f"Ruff for {', '.join(files)}: {error}") from error
     except (GateError, ValueError) as error:
         raise LintToolError("Ruff", files, str(error)) from error
     return list((configured | floor).elements())
