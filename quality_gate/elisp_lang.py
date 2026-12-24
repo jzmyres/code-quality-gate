@@ -202,6 +202,18 @@ def _form_reports(report_bytes: bytes, files: list[str]) -> _FormReports:
     return reports
 
 
+def _form_files[Row](
+    context: CommentSource, files: list[str], command: list[str],
+    parse: Callable[[_FormReports, Path, str], list[Row]],
+) -> tuple[list[Row], list[ReadError]]:
+    try:
+        report = _form_batch(context, files, command)
+        reports = _form_reports(report, files)
+    except (OSError, ValueError, TypeError) as error:
+        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
+    return read_files(context.root, files, partial(parse, reports))
+
+
 _ELISP_SOURCE_ERROR = re.compile(
     r"line (?P<line>\d+) at .*?:\d+: Emacs Lisp source with a (?P<stage>preparation|reader) error"
 )
@@ -277,12 +289,7 @@ def measure_names(
     context: CommentSource, files: list[str],
 ) -> tuple[list[naming.Binding], list[ReadError]]:
     """Measure global and local bindings from positioned forms in each selected source."""
-    try:
-        report = _form_batch(context, files, names_command())
-        reports = _form_reports(report, files)
-    except (OSError, ValueError, TypeError) as error:
-        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    return read_files(context.root, files, partial(_elisp_names_file, reports))
+    return _form_files(context, files, names_command(), _elisp_names_file)
 
 
 def _elisp_texts_file(
@@ -302,14 +309,9 @@ def measure_embedded_programs(
     context: CommentSource, files: list[str],
 ) -> tuple[list[embedded_programs.SourceText], list[ReadError]]:
     """Read Emacs Lisp string literal texts with their source positions."""
-    try:
-        report = _form_batch(
-            context, files, list_command("(qg-elisp-list--string-values-main)"),
-        )
-        reports = _form_reports(report, files)
-    except (OSError, ValueError, TypeError) as error:
-        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    return read_files(context.root, files, partial(_elisp_texts_file, reports))
+    return _form_files(
+        context, files, list_command("(qg-elisp-list--string-values-main)"), _elisp_texts_file,
+    )
 
 
 def _elisp_program_counts(values: Sequence[JsonValue], expected: int) -> list[int]:
@@ -357,12 +359,9 @@ def measure_swallowed_errors(
     context: CommentSource, files: list[str],
 ) -> tuple[list[swallowed_errors.Finding], list[ReadError]]:
     """Use the batch reader to locate handlers that discard broad errors."""
-    try:
-        report_bytes = _form_batch(context, files, swallowed_command("(qg-elisp-swallowed--main)"))
-        reports = _form_reports(report_bytes, files)
-    except (OSError, ValueError, TypeError) as error:
-        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    return read_files(context.root, files, partial(_swallowed_file, reports))
+    return _form_files(
+        context, files, swallowed_command("(qg-elisp-swallowed--main)"), _swallowed_file,
+    )
 
 
 def _form_lines(root: Path, files: list[str], form: str) -> dict[str, list[int]]:
@@ -419,13 +418,9 @@ def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[ReadError]]:
     """Extract alias definitions and report target resolution failures with their locations."""
-    try:
-        report_bytes = _form_batch(context, files, shims_command())
-        reports = _form_reports(report_bytes, files)
-    except (OSError, ValueError, TypeError) as error:
-        return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-    rows, errors = read_files(
-        context.root, files, lambda _source, path: _elisp_shim_file(_form_rows(reports, path), path),
+    rows, errors = _form_files(
+        context, files, shims_command(),
+        lambda reports, _source, path: _elisp_shim_file(_form_rows(reports, path), path),
     )
     findings = []
     for row, status in rows:

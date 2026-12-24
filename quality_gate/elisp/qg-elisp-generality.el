@@ -163,7 +163,7 @@ whose read syntax strips symbol positions."
          head (symbol-name qg-elisp-generality--function-kind)
          (symbol-name (cadr form))
          (let ((mode 'required) rows)
-           (dolist (arg (nreverse (qg-elisp-list-elements (nth 2 form))))
+           (dolist (arg (nreverse (qg-elisp-list-children (nth 2 form) nil)))
              (let ((symbol (qg-elisp-generality--symbol arg)))
                (if (and symbol (string-prefix-p "&" (symbol-name symbol)))
                    (setq mode symbol)
@@ -282,7 +282,7 @@ whose read syntax strips symbol positions."
 
 (defun qg-elisp-generality-cond-body (form)
   "Return evaluated expressions from the clauses of FORM."
-  (apply #'append (mapcar #'qg-elisp-list-elements (cdr form))))
+  (apply #'append (mapcar (lambda (form) (qg-elisp-list-children form nil)) (cdr form))))
 
 (defun qg-elisp-generality--pattern-body (form)
   "Return the expression and clause bodies in pattern dispatch FORM."
@@ -310,8 +310,8 @@ whose read syntax strips symbol positions."
      (reader (copy-sequence (funcall reader form)))
      ((or (eq head '\`) (qg-elisp-list-body-reader head))
       (qg-elisp-list-children form head))
-     ((symbolp head) (qg-elisp-list-elements (cdr form)))
-     (t (qg-elisp-list-elements form)))))
+     ((symbolp head) (qg-elisp-list-children (cdr form) nil))
+     (t (qg-elisp-list-children form nil)))))
 
 (defun qg-elisp-generality--let-binding (binding)
   "Describe BINDING with its initializer and positioned name."

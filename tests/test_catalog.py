@@ -339,8 +339,8 @@ class CatalogBoundTests(_CatalogCase):
     def test_a_raised_standard_bound_fails_its_flag_fixtures(self) -> None:
         cases = {
             "max_chain": (shape, "DEFAULT_MAX_CHAIN", 7, "shape-SCC"),
-            "clone_min_tokens": (shape, "DEFAULT_CLONE_MIN_TOKENS", 31, "shape-LTC"),
-            "clone_similarity": (shape, "DEFAULT_CLONE_SIMILARITY", 0.951, "shape-LTC-similarity"),
+            "clone_min_tokens": (shape, "DEFAULT_CLONE_MIN_TOKENS", 31, "shape-RFB"),
+            "clone_similarity": (shape, "DEFAULT_CLONE_SIMILARITY", 0.951, "shape-RFB-similarity"),
             "threshold": (crap, "DEFAULT_CRAP_THRESHOLD", 7.0, "shape-CPF"),
         }
         limits = {

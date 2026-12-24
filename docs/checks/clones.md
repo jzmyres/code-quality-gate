@@ -8,8 +8,9 @@ Each finding carries its catalog rule id in the `rule` field.
 
     python3 -I qg.py check
 
-`check` runs every configured check, including those whose adapter is `clones`. The inventory alone
-decides which files are code: a file is code when its detected language is a programming language, or
+`check` runs every configured check, including those whose adapter is `clones`. The shape check's
+`RFB` rule compares the meaning of a function body, while this check compares text anywhere. The
+inventory alone decides which files are code: a file is code when its detected language is a programming language, or
 when it sits in a code class of the inventory's convention table. Each clone check takes every code file from the inventory,
 including test files, whatever class the convention gives them; no policy setting or pattern
 excludes a code file from a clone check, and giving

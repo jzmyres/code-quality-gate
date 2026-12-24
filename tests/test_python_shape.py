@@ -13,11 +13,11 @@ parameter, or only one of two parameters is forwarded. SHIPPED_WRAPPER
 adds an untested single-use pass-through wrapper. SHIPPED_FILES covers
 every shipped inventory rule.
 
-The LTC fixtures cover alpha-renamed duplicates below 50 tokens,
+The RFB fixtures cover alpha-renamed duplicates from 30 tokens upward,
 reverse alphabetical source order, a reported false positive with
 30 shared tokens at similarity 0.938, 18 shared tokens at full
-similarity below the minimum, 62 shared tokens above the cap covered
-by the clone check, and a nested function that duplicates its
+similarity below the minimum, a renamed 62-token duplicate that the
+clone check does not report, and a nested function that duplicates its
 enclosing function. TABLE_BASE moves the decisions into one data table.
 DECISION_AND_ADAPTER directly tests the decision function and its
 thin adapter.
@@ -60,6 +60,7 @@ from support import (
     fixture_context,
     output,
     report_array,
+    report_field,
     report_rows,
     report_text,
     report_value,
@@ -383,7 +384,7 @@ first_label({})
 second_label({})
 """
 
-LTC_ABOVE_CAP = """\
+RFB_ABOVE_CLONE_MINIMUM = """\
 def _first_class(record):
     window = record.get("window")
     fill = record.get("fill")
@@ -402,22 +403,22 @@ def _first_class(record):
     return window + fill
 
 
-def _second_class(record):
-    window = record.get("window")
-    fill = record.get("fill")
-    if window == "peak":
-        window = "lane--peak"
-    elif window == "off":
-        window = "lane--off"
+def _second_class(entry):
+    period = entry.get("period")
+    mode = entry.get("mode")
+    if period == "high":
+        period = "lane--high"
+    elif period == "low":
+        period = "lane--low"
     else:
-        window = "lane--idle"
-    if fill == "working":
-        fill = "lane--working"
-    elif fill == "idle":
-        fill = "lane--idle"
+        period = "lane--quiet"
+    if mode == "active":
+        mode = "lane--active"
+    elif mode == "rest":
+        mode = "lane--rest"
     else:
-        fill = "lane--off"
-    return window + fill
+        mode = "lane--ready"
+    return period + mode
 
 
 _first_class({})
@@ -980,12 +981,17 @@ class RuleTests(ShapeCase):
         self.commit({"pkg/app.py": LTC_DUPLICATE})
         finding = self.rejected()
         self.assertIn(
-            "LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class", report_text(finding, "subject")
+            "RFB pkg/app.py:chip_class <-> pkg/app.py:lane_class", report_text(finding, "subject")
         )
         self.assertIn("34 normalised tokens, similarity 1.00", report_text(finding, "subject"))
-        self.assertIn("limit 30-49 tokens at similarity 0.95", report_text(finding, "subject"))
+        self.assertIn("limit at least 30 tokens at similarity 0.95", report_text(finding, "subject"))
+        self.assertIn("expected no repeated function body", report_text(finding, "subject"))
+        self.assertEqual(report_value(finding, "measurement", "rule"), "RFB")
         self.assertEqual(report_value(finding, "measurement", "longest"), 34)
         self.assertEqual(report_value(finding, "measurement", "ratio"), 1.0)
+        self.assertEqual(report_value(finding, "measurement", "limit"), {
+            "min_tokens": 30, "similarity": 0.95,
+        })
         self.assertEqual(len(report_array(finding, "locations")), 2)
 
     def test_a_clone_pair_is_reported_in_source_order(self) -> None:
@@ -993,7 +999,7 @@ class RuleTests(ShapeCase):
         self.commit({"pkg/app.py": LTC_REVERSED})
         finding = self.rejected()
         self.assertIn(
-            "LTC pkg/app.py:lane_class <-> pkg/app.py:chip_class",
+            "RFB pkg/app.py:lane_class <-> pkg/app.py:chip_class",
             report_text(finding, "subject"),
         )
         self.assertEqual(report_value(finding, "measurement", "first"), "pkg/app.py:lane_class")
@@ -1011,11 +1017,35 @@ class RuleTests(ShapeCase):
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "added"), 2)
 
-    def test_a_duplicate_above_the_token_cap_passes(self) -> None:
+    def test_a_renamed_duplicate_above_the_clone_minimum_fails(self) -> None:
+        self.write_config(shape_config() + """
+[checks.clones]
+adapter = "clones"
+""")
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_ABOVE_CAP})
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "added"), 2)
+        self.commit({"pkg/app.py": RFB_ABOVE_CLONE_MINIMUM})
+        result, document = self.run_json(
+            "--only", "shape", "clones", "--diff-base", "HEAD^",
+            env=self.default_tool_env(),
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        clones_check = self.check_by_id(document, "clones")
+        self.assertEqual(clones_check["outcome"], "pass", output(result))
+        self.assertEqual(report_rows(clones_check, "findings"), [])
+        shape_check = self.check_by_id(document, "shape")
+        findings = report_rows(shape_check, "findings")
+        self.assertEqual(len(findings), 1, output(result))
+        finding = findings[0]
+        self.assertIn(
+            "RFB pkg/app.py:_first_class <-> pkg/app.py:_second_class",
+            report_text(finding, "subject"),
+        )
+        self.assertIn("expected no repeated function body", report_text(finding, "subject"))
+        self.assertEqual(report_value(finding, "measurement", "rule"), "RFB")
+        self.assertGreater(report_field(finding, int, "measurement", "longest"), 50)
+        self.assertEqual(report_value(finding, "measurement", "limit"), {
+            "min_tokens": 30, "similarity": 0.95,
+        })
 
     def test_a_duplicate_of_its_own_ancestor_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
@@ -1302,11 +1332,16 @@ class KeyTests(ShapeCase):
                 result = self.run_config(extra=f"max_chain = {value}\n")
                 self.assert_config_error(result, "checks.shape.max_chain")
 
-    def test_clone_min_tokens_must_be_between_20_and_49(self) -> None:
-        for value in ("19", "50", "0", '"thirty"'):
+    def test_clone_min_tokens_must_be_at_least_20(self) -> None:
+        self.base_commit()
+        for value in ("19", "0", '"thirty"'):
             with self.subTest(value=value):
                 result = self.run_config(extra=f"clone_min_tokens = {value}\n")
                 self.assert_config_error(result, "checks.shape.clone_min_tokens")
+        result = self.run_config(
+            extra='clone_min_tokens = 50\nreasons.clone_min_tokens = "allow a larger minimum"\n'
+        )
+        self.assertEqual(result.returncode, 0, output(result))
 
     def test_clone_similarity_must_be_a_finite_number_from_0_5_to_1(self) -> None:
         for value in ("0.49", "1.01", "nan", "inf", '"high"'):
@@ -1981,7 +2016,7 @@ MUTATIONS = {
     "SCC depth": ("if depth > shape.spec.max_chain", "if False"),
     "LTC rule": (
         "    if (\n"
-        "        not shape.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS\n"
+        "        run < shape.spec.clone_min_tokens\n"
         "        or ratio < shape.spec.clone_similarity\n"
         "    ):",
         "    if True:",
@@ -2005,10 +2040,6 @@ MUTATIONS = {
     "LTC similarity": (
         "or ratio < shape.spec.clone_similarity",
         "or False",
-    ),
-    "LTC token cap": (
-        "shape.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS",
-        "shape.spec.clone_min_tokens <= run",
     ),
     "LTC ancestor": (
         "        second.name.startswith(first.name + \".\")\n"
@@ -2114,11 +2145,6 @@ class MutationTests(ShapeCase):
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_NEAR_MISS})
         self.assert_guard_keeps_its_fixture_passing("LTC similarity")
-
-    def test_ltc_needs_its_token_cap(self) -> None:
-        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_ABOVE_CAP})
-        self.assert_guard_keeps_its_fixture_passing("LTC token cap")
 
     def test_ltc_needs_its_ancestor_exclusion(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})

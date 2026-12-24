@@ -31,7 +31,9 @@ from .files import CheckScope, DynamicEvaluation, Repository
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, Extraction, SourceReadError
 from .guidance import Guidance
 from .json_input import field as json_field
-from .json_input import JsonObject, JsonValue, array, load_json, mapping, optional_field
+from .json_input import (
+    JsonObject, JsonValue, array, array_of, load_json, mapping, optional_field,
+)
 from .map_derived import LocationRange as _LocationRange
 from .map_derived import MapFinding as _MapFinding
 from .map_derived import MapFunction as _FunctionNode
@@ -898,14 +900,7 @@ def _require(*, condition: bool, field: str) -> None:
 
 
 def _map_list[Input, Item](value: Input, item_type: type[Item], field: str) -> list[Item]:
-    if not isinstance(value, list):
-        raise ValueError(f"invalid or missing {field}")
-    result: list[Item] = []
-    for item in value:
-        if not isinstance(item, item_type):
-            raise ValueError(f"invalid or missing {field}")
-        result.append(item)
-    return result
+    return array_of(value, item_type, f"invalid or missing {field}")
 
 
 def _map_text[Value](record: Mapping[str, Value], key: str) -> str:

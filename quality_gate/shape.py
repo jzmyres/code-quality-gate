@@ -1,14 +1,11 @@
 """Function-shape checks: CRAP-payoff fragmentation, pass-through wrappers,
-single-caller chains and shattered duplicates.
+single-caller chains and repeated function bodies.
 
 One parse of the selected production files feeds four structural rules.  A
 finding is a violation of the rule's predicate, reported as value 1 against
 threshold 0, so any finding fails the check: there is no baseline key and no
 suppression.  A missing or invalid input is a configuration error, never a
 skipped rule.
-
-The duplicate-fragment rule tops out at 49 tokens, just below the
-clone detector's 50-token minimum.
 """
 from __future__ import annotations
 
@@ -57,7 +54,6 @@ DEFAULT_BASE = "HEAD"
 DEFAULT_MAX_CHAIN = 6
 DEFAULT_CLONE_MIN_TOKENS = 30
 DEFAULT_CLONE_SIMILARITY = 0.95
-CLONE_MAX_TOKENS = 49
 CALL_SITES_FIELD: Final = "call_sites"
 DIRECT_TEST_FIELD: Final = "direct_test"
 CALLER_FIELD: Final = "caller"
@@ -72,7 +68,6 @@ FIRST_FIELD: Final = "first"
 SECOND_FIELD: Final = "second"
 SIMILARITY_FIELD: Final = "similarity"
 MIN_TOKENS_FIELD: Final = "min_tokens"
-MAX_TOKENS_FIELD: Final = "max_tokens"
 CALLEE_FIELD: Final = "callee"
 FORWARDED_FIELD: Final = "forwarded"
 CONSTANTS_FIELD: Final = "constants"
@@ -104,7 +99,7 @@ def _parse_spec(
         )
     spec = _ShapeSpec(
         table.integer("max_chain", DEFAULT_MAX_CHAIN, minimum=1),
-        table.integer("clone_min_tokens", DEFAULT_CLONE_MIN_TOKENS, minimum=20, maximum=CLONE_MAX_TOKENS),
+        table.integer("clone_min_tokens", DEFAULT_CLONE_MIN_TOKENS, minimum=20),
         similarity,
         table.string("crap_check") if "crap_check" in raw else None,
     )
@@ -1048,10 +1043,10 @@ def _clone_finding(
     shape: _ShapeInput, first: FunctionShape, second: FunctionShape,
     tokens: dict[str, tuple[str, ...]],
 ) -> Finding | None:
-    """The finding for two candidates whose bodies duplicate a run.
+    """The finding for two candidates whose bodies repeat a run.
 
     A pair is left alone when one function contains the other, when the shorter
-    body is empty, when the run falls outside the token window, or when the run
+    body is empty, when the run is below the token minimum, or when the run
     is too small a share of the shorter body.
     """
     if (
@@ -1065,19 +1060,19 @@ def _clone_finding(
     run = _longest_common_run(first_tokens, second_tokens)
     ratio = run / max(shorter, 1)
     if (
-        not shape.spec.clone_min_tokens <= run <= CLONE_MAX_TOKENS
+        run < shape.spec.clone_min_tokens
         or ratio < shape.spec.clone_similarity
     ):
         return None
     subject = (
-        f"LTC {first.identity} <-> {second.identity} ({run} normalised "
-        f"tokens, similarity {ratio:.2f}; limit {shape.spec.clone_min_tokens}"
-        f"-{CLONE_MAX_TOKENS} tokens at similarity "
-        f"{_number_text(shape.spec.clone_similarity)}; expected no duplicated "
-        "run below the clone detector's 50-token minimum)"
+        f"RFB {first.identity} <-> {second.identity} ({run} normalised "
+        f"tokens, similarity {ratio:.2f}; limit at least "
+        f"{shape.spec.clone_min_tokens} tokens at similarity "
+        f"{_number_text(shape.spec.clone_similarity)}; expected no repeated "
+        "function body)"
     )
     measurement: JsonObject = {
-        RULE_FIELD: "LTC",
+        RULE_FIELD: "RFB",
         FIRST_FIELD: first.identity,
         SECOND_FIELD: second.identity,
         LONGEST_FIELD: run,
@@ -1085,13 +1080,12 @@ def _clone_finding(
         TOKENS_FIELD: [len(first_tokens), len(second_tokens)],
         "limit": {
             MIN_TOKENS_FIELD: shape.spec.clone_min_tokens,
-            MAX_TOKENS_FIELD: CLONE_MAX_TOKENS,
             SIMILARITY_FIELD: shape.spec.clone_similarity,
         },
     }
     return Finding(
         subject, 1, _span(first), measurement,
-        (_location(first), _location(second)), rule=f"{ADAPTER.name}/LTC",
+        (_location(first), _location(second)), rule=f"{ADAPTER.name}/RFB",
     )
 
 
@@ -1223,5 +1217,5 @@ ADAPTER = AdapterDescriptor(
             "Moving lines into untested single-use helpers to qualify on complexity.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "LTC"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "RFB"),
 )

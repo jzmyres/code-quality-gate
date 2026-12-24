@@ -68,6 +68,20 @@ def mapping[Input](value: Input, label: str) -> JsonObject:
     return value
 
 
+def array_of[Input, Item](
+    value: Input, expected: type[Item], message: str,
+) -> list[Item]:
+    """Return VALUE's items when it is a list whose items have EXPECTED type, or raise MESSAGE."""
+    if not isinstance(value, list):
+        raise ValueError(message)
+    items: list[Item] = []
+    for item in value:
+        if not isinstance(item, expected):
+            raise ValueError(message)
+        items.append(item)
+    return items
+
+
 def field[Input, Item](value: Input, expected: type[Item], label: str) -> Item:
     """Require a value of the requested runtime type and report its labeled location on failure."""
     if not isinstance(value, expected):

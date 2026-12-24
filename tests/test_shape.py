@@ -51,12 +51,12 @@ ELISP_CASES = {
 (defmacro scc--third () 3)
 (scc-first)
 """),
-    "LTC": ("", """(defun ltc-first (item)
+    "RFB": ("", """(defun rfb-first (item)
   (when item (+ item 1) (- item 2) (* item 3) (message "%s" item) (list item 5) (max item 6)))
-(defun ltc-second (value)
+(defun rfb-second (value)
   (when value (+ value 6) (- value 7) (* value 8) (message "%d" value) (list value 9) (max value 8)))
-(ltc-first 1)
-(ltc-second 2)
+(rfb-first 1)
+(rfb-second 2)
 """),
     "clean": ("", "(defun export-value (item) (format \"%s\" item))\n"),
 }
@@ -101,7 +101,7 @@ scc_second() {
 scc_third() { :; }
 scc_first
 """),
-    "LTC": ("", """ltc_first() {
+    "RFB": ("", """rfb_first() {
     printf '%s' "$1"
     if test -n "$1"; then
         printf '%s' "$2"
@@ -110,7 +110,7 @@ scc_first
     fi
     printf '%s' "$1"
 }
-ltc_second() {
+rfb_second() {
     printf '%d' "$2"
     if test -n "$2"; then
         printf '%d' "$3"
@@ -119,8 +119,8 @@ ltc_second() {
     fi
     printf '%d' "$2"
 }
-ltc_first 1 2 3
-ltc_second 1 2 3
+rfb_first 1 2 3
+rfb_second 1 2 3
 """),
     "clean": ("", """export_value() { printf "%s" "$1"; }
 export_value one
@@ -312,8 +312,8 @@ class SharedShapeTests(FixtureCase):
 (ert-deftest shape-exports ()
   (should (measure t))
   (should (scc-first))
-  (should (ltc-first 1))
-  (should (ltc-second 2))
+  (should (rfb-first 1))
+  (should (rfb-second 2))
   (should (export-value 1)))
 """)
         self.add_file("src/cpf.el", ELISP_CASES["CPF"][0])
@@ -326,7 +326,7 @@ class SharedShapeTests(FixtureCase):
             "src/cpf.el": "CPF",
             "src/ptw-su.el": "PTW-SU",
             "src/scc.el": "SCC",
-            "src/ltc.el": "LTC",
+            "src/rfb.el": "RFB",
         }, 10)
 
     def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
@@ -398,7 +398,7 @@ class SharedShapeTests(FixtureCase):
             "src/cpf.sh": "CPF",
             "src/ptw-su.sh": "PTW-SU",
             "src/scc.sh": "SCC",
-            "src/ltc.sh": "LTC",
+            "src/rfb.sh": "RFB",
         }, 11)
 
     def test_shell_shape_records_top_level_values_and_expansions(self) -> None:

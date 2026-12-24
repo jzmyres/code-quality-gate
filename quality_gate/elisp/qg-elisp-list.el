@@ -105,12 +105,14 @@ A final non-nil element says that a form without a value declares only its name.
       (nth 3 (qg-elisp-list-definition head))
       (cadr (assq head qg-elisp-list-body-readers))))
 
-(defun qg-elisp-list-elements (form)
-  "Return the elements of FORM up to a dotted tail."
-  (let (items)
-    (while (consp form)
-      (push (pop form) items))
-    items))
+(defun qg-elisp-list-unquote-elements (form depth recurse)
+  "Traverse FORM's elements at nesting DEPTH, collecting RECURSE results.
+RECURSE receives one form and its nesting depth and returns a list."
+  (cond ((consp form)
+         (nconc (funcall recurse (car form) depth)
+                (funcall recurse (cdr form) depth)))
+        ((vectorp form)
+         (mapcan (lambda (item) (funcall recurse item depth)) (append form nil)))))
 
 (defun qg-elisp-list--unquotes (form depth)
   "Return the evaluated subforms of the template FORM at nesting DEPTH."
@@ -120,11 +122,7 @@ A final non-nil element says that a form without a value declares only its name.
      (if (= depth 1)
          (list (cadr form))
        (qg-elisp-list--unquotes (cadr form) (1- depth))))
-    (_ (cond ((consp form)
-              (nconc (qg-elisp-list--unquotes (car form) depth)
-                     (qg-elisp-list--unquotes (cdr form) depth)))
-             ((vectorp form)
-              (mapcan (lambda (item) (qg-elisp-list--unquotes item depth)) (append form nil)))))))
+    (_ (qg-elisp-list-unquote-elements form depth #'qg-elisp-list--unquotes))))
 
 (defun qg-elisp-list-binding-body (form)
   "Return the body and binding initializers evaluated by FORM."
@@ -140,7 +138,10 @@ A final non-nil element says that a form without a value declares only its name.
   (let ((reader (qg-elisp-list-body-reader head)))
     (cond ((eq head '\`) (qg-elisp-list--unquotes (cadr form) 1))
           (reader (copy-sequence (funcall reader form)))
-          (t (qg-elisp-list-elements form)))))
+          (t (let (items)
+               (while (consp form)
+                 (push (pop form) items))
+               items)))))
 
 (defun qg-elisp-list-manifest (&rest options)
   "Read the batch manifest named on the command line with OPTIONS."

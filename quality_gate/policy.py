@@ -208,18 +208,13 @@ class PolicyTable:
             raise self.mismatch(field, "a boolean")
         return value
 
-    def integer(
-        self, field: str, default: int | None = None, *,
-        minimum: float = -math.inf, maximum: float = math.inf,
-    ) -> int:
-        """Read an integer within the inclusive bounds, rejecting Boolean values."""
+    def integer(self, field: str, default: int | None = None, *, minimum: float = -math.inf) -> int:
+        """Read an integer above the inclusive lower bound, rejecting Boolean values."""
         value = self.fields.get(field, default)
         if isinstance(value, bool) or not isinstance(value, int):
             raise self.mismatch(field, "an integer")
         if value < minimum:
             raise self.error(field, f"an integer >= {minimum}", str(value))
-        if value > maximum:
-            raise self.error(field, f"an integer <= {maximum}", str(value))
         return value
 
     def budget_seconds(self) -> int:

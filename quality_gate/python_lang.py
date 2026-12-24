@@ -43,7 +43,7 @@ from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
-from .json_input import JsonObject, JsonValue, load_json
+from .json_input import JsonObject, JsonValue, array_of, load_json
 from .languages import (
     CallSite,
     CohortResult,
@@ -6355,14 +6355,7 @@ class _PytestSession:
 
 
 def _pytest_names(receipt: Mapping[str, JsonValue], key: str) -> tuple[str, ...]:
-    values = receipt.get(key)
-    if not isinstance(values, list):
-        raise ValueError(f"invalid {key} in pytest evidence")
-    names: list[str] = []
-    for value in values:
-        if not isinstance(value, str):
-            raise ValueError(f"invalid {key} in pytest evidence")
-        names.append(value)
+    names = array_of(receipt.get(key), str, f"invalid {key} in pytest evidence")
     if len(set(names)) != len(names):
         raise ValueError(f"duplicate {key} in pytest evidence")
     return tuple(sorted(names))

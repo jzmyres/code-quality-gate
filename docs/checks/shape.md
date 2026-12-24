@@ -1,7 +1,7 @@
 # shape
 
 Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips files the inventory does not decide are code.
-Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/LTC` (python, lisp, bash).
+Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/RFB` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Function shape
@@ -41,12 +41,12 @@ threshold of `0`.
   outside call site is inside `f` and `g` has no outside function value reference. A chain
   deeper than `max_chain` fails, naming every function in it. A
   chain head that branches reports only its deepest path, so each function appears in one finding.
-* **LTC**, lower-threshold token clone. Two production functions, neither an ancestor
-  of the other, whose bodies share a normalised token run of
-  `clone_min_tokens` to 49 tokens at similarity at least `clone_similarity`. Tokenising the body
-  excludes the docstring and the signature, normalises identifiers to `ID`, numbers to `N` and
-  strings to `S`, and keeps keywords and operators; an f-string's data is not structure. The upper
-  bound keeps the rule in the gap the 50-token clone check does not cover.
+* **RFB**, repeated function body. Two production functions, neither an ancestor of the other,
+  whose bodies share a normalised token run of `clone_min_tokens` or more tokens at similarity at
+  least `clone_similarity`. Tokenising the body excludes the docstring and the signature, normalises
+  identifiers to `ID`, numbers to `N` and strings to `S`, and keeps keywords and operators; an
+  f-string's data is not structure. The clone check compares text anywhere, while this rule compares
+  the meaning of a function body.
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
 * Python uses `ast` and the Python CRAP complexity counter. In a selected test file, a direct
@@ -70,7 +70,7 @@ matched by name within one language. The native readers track which definitions 
 including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
-PTW-SU, SCC and LTC judge all functions in the selected production files. CPF
+PTW-SU, SCC and RFB judge all functions in the selected production files. CPF
 compares complexity with the base commit and checks helpers in new files or whose first line
 or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by policy and sources recognised by
 suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
@@ -96,7 +96,7 @@ limit. The human report adds the check id and the location:
     check: shape: CPF pkg/app.py:_step -> pkg/app.py:process (1 call site, no direct test; caller CC 3, helper CC 2, limit 6 CC; expected inline the helper, or give it a direct test because it has a meaningful independent contract; never rename it or move it to another file): value 1 exceeds threshold 0 at pkg/app.py:10-13
     check: shape: PTW-SU pkg/app.py:render_json -> json.dumps (forwards data, 2 constants, 1 call site, no direct test; limit 1 call site with no direct test; expected a direct test, a second caller, or no wrapper): value 1 exceeds threshold 0 at pkg/app.py:8-9
     check: shape: SCC chain depth 7: pkg/chain.py:run -> pkg/chain.py:_chain_1 -> pkg/chain.py:_chain_2 -> pkg/chain.py:_chain_3 -> pkg/chain.py:_chain_4 -> pkg/chain.py:_chain_5 -> pkg/chain.py:_chain_6 (limit 6; expected at most 6 consecutive single-caller functions): value 1 exceeds threshold 0 at pkg/chain.py:1-3
-    check: shape: LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class (34 normalised tokens, similarity 1.00; limit 30-49 tokens at similarity 0.95; expected no duplicated run below the clone detector's 50-token minimum): value 1 exceeds threshold 0 at pkg/app.py:1-4
+    check: shape: RFB pkg/app.py:chip_class <-> pkg/app.py:lane_class (34 normalised tokens, similarity 1.00; limit at least 30 tokens at similarity 0.95; expected no repeated function body): value 1 exceeds threshold 0 at pkg/app.py:1-4
 
 The `measurement` carries the measured values per rule: `rule`, `file`, `name`, `caller`, `helper`,
 `caller_cc`, `helper_cc`, `call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,

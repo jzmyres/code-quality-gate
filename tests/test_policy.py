@@ -439,8 +439,6 @@ min_tokens = 50
              "/policy.toml: value: expected an integer, got float inf"),
             ("integer", {"value": 0}, {"minimum": 1},
              "/policy.toml: value: expected an integer >= 1, got 0"),
-            ("integer", {"value": 5}, {"maximum": 4},
-             "/policy.toml: value: expected an integer <= 4, got 5"),
             ("number", {}, {},
              "/policy.toml: value: expected a number, got missing"),
             ("number", {"value": "x"}, {},

@@ -134,11 +134,7 @@
 
 (defun qg-names--unquote-list (form depth)
   "Collect names inside list or vector FORM at DEPTH."
-  (cond ((consp form)
-         (nconc (qg-names--unquotes (car form) depth)
-                (qg-names--unquotes (cdr form) depth)))
-        ((vectorp form)
-         (mapcan (lambda (item) (qg-names--unquotes item depth)) (append form nil)))))
+  (qg-elisp-list-unquote-elements form depth #'qg-names--unquotes))
 
 (defun qg-names--unquotes (form depth)
   "Collect naming rows from unquoted expressions in FORM at DEPTH."
