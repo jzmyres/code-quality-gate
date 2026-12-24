@@ -81,13 +81,13 @@ class RemovedInputTests(FixtureCase):
 class RepoMapCliTests(FixtureCase):
     def test_policy_scope_and_base_keys_are_refused(self) -> None:
         cases = (
-            ("source_chars", 'classes = ["python"]\nscope = "tree"\n', "scope"),
+            ("source_chars", 'classes = ["python"]\nscope = "changed"\n', "scope"),
             ("source_chars", 'classes = ["python"]\nbase = "HEAD"\n', "base"),
-            ("shape", 'scope = "tree"\n', "scope"),
+            ("shape", 'scope = "tree"\nbase = "HEAD"\n', "scope"),
             ("shape", 'base = "HEAD"\n', "base"),
-            ("variant_dispatch", 'scope = "tree"\n', "scope"),
+            ("variant_dispatch", 'scope = "changed"\n', "scope"),
             ("variant_dispatch", 'base = "HEAD"\n', "base"),
-            ("mutation", 'scope = "changed"\n', "scope"),
+            ("mutation", 'scope = "changed"\nbase = "HEAD"\n', "scope"),
             ("mutation", 'base = "HEAD"\n', "base"),
         )
         for adapter, settings, key in cases:
@@ -118,9 +118,12 @@ class RepoMapCliTests(FixtureCase):
         self.assertEqual(result.stdout, "")
 
     def test_worklist_and_outline_commands_are_refused(self) -> None:
-        for name in ("worklist", "outline"):
+        snapshot = self.base / "snapshot.json"
+        checked = self.run_qg("check", "--map", str(snapshot))
+        self.assertEqual(checked.returncode, 0, output(checked))
+        for name, args in (("worklist", ()), ("outline", (str(snapshot),))):
             with self.subTest(command=name):
-                result = self.run_qg(name)
+                result = self.run_qg(name, *args)
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(f"invalid choice: {name!r}", result.stderr)
 

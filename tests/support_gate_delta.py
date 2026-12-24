@@ -88,7 +88,7 @@ RUNTIME_CONFIG = CONFIG.replace(
 adapter = "tests"
 classes = ["doc"]
 [checks.lint.python]
-run = ["{python}", "tests/runtime_check.py"]
+run = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "runtime_check.py"]
 tests_pattern = '^Ran (\\d+) tests? in'
 """,
 )
@@ -491,8 +491,10 @@ class GateDeltaFixture:
         self.test.add_file("state.txt", "ok")
         self.test.add_file(
             "tests/runtime_check.py",
-            "import pathlib\nprint('Ran 1 test in 0.001s')\n"
-            "raise SystemExit(pathlib.Path('state.txt').read_text() != 'ok')\n",
+            PYTHON_TEST_HEADER + "from pathlib import Path\n\n"
+            "class RuntimeTests(unittest.TestCase):\n"
+            "    def test_state(self):\n"
+            "        self.assertEqual(Path('state.txt').read_text(), 'ok')\n",
         )
         self.write_case("from pathlib import Path", "self.assertEqual(Path('state.txt').read_text(), 'ok')")
         self.accept_base()

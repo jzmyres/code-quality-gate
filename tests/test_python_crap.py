@@ -123,6 +123,31 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(finding["measurement"]["executed"], 0)
         self.assertGreater(finding["measurement"]["statements"], 0)
 
+    def test_crap_uses_line_coverage(self) -> None:
+        self.add_file(
+            "pkg/choice.py",
+            "def choose(flag):\n    if flag:\n        flag = True\n    return int(flag)\n\n\n"
+            "def early(flag):\n    if flag:\n        return 1\n"
+            "    x = 2\n    y = 3\n    return x + y\n",
+        )
+        self.add_tests(
+            "    def test_choice(self):\n"
+            "        from pkg.choice import choose, early\n"
+            "        self.assertEqual(choose(True), 1)\n"
+            "        self.assertEqual(early(True), 1)\n"
+        )
+        self.write_config(crap_config(threshold=2))
+        result, document, crap = self.run_crap()
+        tests = self.check_by_id(document, "tests")
+        self.assertEqual(tests["outcome"], "pass", output(result))
+        self.assertEqual(tests["measurement"], {"tests": 1})
+        self.assertNotIn("coverage_mode", crap["measurement"])
+        self.assertEqual(crap["metric_version"], "python-lines/1")
+        findings = self.findings(crap)
+        self.assertAlmostEqual(findings["pkg/choice.py:choose"]["value"], 2.0)
+        self.assertAlmostEqual(findings["pkg/choice.py:early"]["value"], 2.864)
+        self.assertNotIn("branches", findings["pkg/choice.py:choose"]["measurement"])
+
     def test_fractional_excess_over_the_mark_is_printed_exactly(self) -> None:
         self.write_config(crap_config(threshold=6))
         total, cut = 10000, 4980
@@ -177,7 +202,6 @@ class PythonCrapTests(FixtureCase):
         )
         from quality_gate.policy import GateError
 
-        source = self.add_file("pkg/one.py", "def one():\n    return 1\n")
         coverage = import_coverage()
 
         def missing(evidence: Path) -> None:
@@ -186,11 +210,6 @@ class PythonCrapTests(FixtureCase):
         def empty(evidence: Path) -> None:
             written = coverage.CoverageData(str(evidence))
             written.add_lines({})
-            written.write()
-
-        def line_data(evidence: Path) -> None:
-            written = coverage.CoverageData(str(evidence))
-            written.add_lines({str(source): [1, 2]})
             written.write()
 
         cases = (

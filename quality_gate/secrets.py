@@ -7,9 +7,8 @@ import shutil
 import stat
 import sys
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
-from functools import partial
 from pathlib import Path
 from typing import NamedTuple
 
@@ -37,9 +36,6 @@ _MISSING_METADATA = "Betterleaks report is missing finding metadata or coordinat
 _RULE_ID = "RuleID"
 _FILE = "File"
 _POSITION_FIELDS = ("StartLine", "EndLine", "StartColumn", "EndColumn")
-type _OpenParent = Callable[[str], int]
-type _ScanRun = Callable[[list[str]], RunResult]
-type _ReportRun = Callable[[Iterable[str]], RunResult]
 
 
 class _Coordinate(NamedTuple):
@@ -52,18 +48,18 @@ class _Coordinate(NamedTuple):
     end_column: int
 
 
-def _copy_input(destination: Path, relative: str, open_parent: _OpenParent) -> bool | None:
-    """Capture a file without following links. Return whether the source was regular."""
-    parent = open_parent(relative)
+def _copy_input(destination: Path, relative: str, repository: Repository) -> bool:
+    """Capture regular files and link targets without following links."""
+    parent = repository.open_parent(relative)
     name = Path(relative).name
     try:
         mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode
         if stat.S_ISDIR(mode):
-            return None
+            return False
         destination.parent.mkdir(parents=True, exist_ok=True)
         if stat.S_ISLNK(mode):
             destination.write_bytes(os.fsencode(os.readlink(name, dir_fd=parent)))
-            return False
+            return True
         if not stat.S_ISREG(mode):
             raise ValueError(f"{relative}: expected a regular file or symlink")
         descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
@@ -77,17 +73,15 @@ def _copy_input(destination: Path, relative: str, open_parent: _OpenParent) -> b
         os.close(parent)
 
 
-def _snapshot(
-    root: Path, directory: Path, selected: Iterable[str], open_parent: _OpenParent,
-) -> dict[str, bool]:
-    paths = {}
-    for relative in selected:
-        parent = (root / relative).parent
-        if parent.resolve() != parent:
+def _snapshot(root: Path, directory: Path) -> set[str]:
+    repository = Repository(root)
+    paths = set()
+    for entry in repository.entries():
+        parent = (root / entry.path).parent
+        if entry.gitlink or parent.resolve() != parent:
             continue
-        regular = _copy_input(directory / relative, relative, open_parent)
-        if regular is not None:
-            paths[relative] = regular
+        if _copy_input(directory / entry.path, entry.path, repository):
+            paths.add(entry.path)
     return paths
 
 
@@ -97,13 +91,6 @@ def _scanner_argv(binary: Path) -> list[str]:
         "--validation=false", "--unsafe-auto-load-config=false",
         "--gitleaks-ignore-path=/dev/null", "--ignore-gitleaks-allow",
     ]
-
-
-@dataclass(frozen=True, kw_only=True)
-class _ScannerExecution:
-    """Supply guarded file access and scanner execution."""
-    open_parent: _OpenParent
-    run: _ScanRun
 
 
 def _decode_report(child: RunResult) -> list[_Coordinate]:
@@ -177,20 +164,17 @@ class _Scan:
     findings: list[FindingDocument]
 
 
-@dataclass(frozen=True, kw_only=True)
-class _ScanCheckout:
-    """Pair the source checkout with the directory used for its isolated scan snapshot."""
-    root: Path
-    directory: Path
-
-
 def _scan_findings(
-    directory: Path, paths: dict[str, bool], run_report: _ReportRun,
+    directory: Path, paths: set[str], binary: Path,
 ) -> tuple[RunResult, list[_Coordinate]]:
+    argv = [
+        *_scanner_argv(binary), f"--exit-code={_FINDINGS_EXIT}",
+        "--report-format=json", "--report-path=-", "--",
+    ]
     findings: list[_Coordinate] = []
     reports_by_exit: dict[int, RunResult] = {}
     stashed: dict[str, bytes] = {}
-    for name in sorted(_SCANNER_IGNORE_FILES & paths.keys()):
+    for name in sorted(_SCANNER_IGNORE_FILES & paths):
         target = directory / name
         stashed[name] = target.read_bytes()
         target.unlink()
@@ -198,7 +182,10 @@ def _scan_findings(
     if stashed:
         passes.append(tuple(stashed))
     for targets in passes:
-        child = run_report(targets)
+        child = run(
+            [*argv, *targets], cwd=directory, env={},
+            limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS, capture_limit=None),
+        )
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != ExecutionOutcome.COMPLETED:
             return safe_child, findings
@@ -211,24 +198,9 @@ def _scan_findings(
     return reports_by_exit.get(_FINDINGS_EXIT, safe_child), findings
 
 
-def _scan(
-    binary: Path,
-    selected: Iterable[str],
-    *,
-    execution: _ScannerExecution,
-    checkout: _ScanCheckout,
-) -> _Scan:
-    directory = checkout.directory
-    paths = _snapshot(checkout.root, directory, selected, execution.open_parent)
-    argv = [
-        *_scanner_argv(binary), f"--exit-code={_FINDINGS_EXIT}",
-        "--report-format=json", "--report-path=-",
-    ]
-
-    def run_report(targets: Iterable[str]) -> RunResult:
-        return execution.run([*argv, "--", *targets])
-
-    child, findings = _scan_findings(directory, paths, run_report)
+def _scan(binary: Path, root: Path, directory: Path) -> _Scan:
+    paths = _snapshot(root, directory)
+    child, findings = _scan_findings(directory, paths, binary)
     if child.execution != ExecutionOutcome.COMPLETED:
         return _Scan(child, [])
     names = _PathNames.of(paths)
@@ -277,22 +249,8 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
     try:
         with Scratch.directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
             CheckDeadline.mark("snapshot and scan of Git-selected files")
-            scan_dir = Path(directory)
-            budget = RATCHET_BUDGET_SECONDS
-            root = context.root.resolve()
-            selected = [entry.path for entry in Repository(root).entries() if not entry.gitlink]
-            launch = partial(
-                run, cwd=scan_dir, env={}, limits=RunLimits(budget_seconds=budget, capture_limit=None),
-            )
-            scan = _scan(
-                binary,
-                selected,
-                execution=_ScannerExecution(
-                    open_parent=Repository(root).open_parent, run=launch,
-                ),
-                checkout=_ScanCheckout(root=root, directory=scan_dir),
-            )
-            return _secrets_result(check_run, scan, budget)
+            scan = _scan(binary, context.root.resolve(), Path(directory))
+            return _secrets_result(check_run, scan, RATCHET_BUDGET_SECONDS)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_run.result(
@@ -315,7 +273,7 @@ ADAPTER = AdapterDescriptor(
     guidance=AdapterGuidance(
         principle=(
             "Keep credentials out of tracked content. A repository does not track checksums, because "
-            "the scanner cannot tell a checksum from a credential; without them no checksum raises a "
+            "the scanner cannot tell a checksum from a credential. Without them no checksum raises a "
             "false alarm and the check needs no exemption that could hide a real credential."
         ),
         fixes=(

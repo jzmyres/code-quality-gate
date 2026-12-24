@@ -43,47 +43,13 @@ UNDOCUMENTED_IS_REFUSED = (GATE / "ruff.toml").read_text(encoding="utf-8").repla
 UNUSED_IMPORT_IS_REFUSED = (GATE / "ruff.toml").read_text(encoding="utf-8")
 
 
-def _smoke_table(script: str, *arguments: str) -> str:
-    run = json.dumps(["{python}", "tests/script_runner.py", script, *arguments])
-    return (
-        '[checks.smoke]\nadapter = "tests"\n'
-        "[checks.smoke.python]\n"
-        f"run = {run}\n"
-        "tests_pattern = \"([0-9]+)\"\n"
-    )
-
-
-def smoke_running(script: str, config: str = BASE_CONFIG, *arguments: str) -> str:
-    """Make the smoke check of CONFIG run SCRIPT with ARGUMENTS."""
-    old = (
-        '[checks.smoke]\nadapter = "source_chars"\n'
-        'classes = ["python"]\n'
-    )
-    return config.replace(old, _smoke_table(script, *arguments))
-
-
-BASELINE_SCRIPT = (
-    "import sys, tomllib; print(5); "
-    "raise SystemExit(5 < tomllib.load(open(sys.argv[1], 'rb'))['floor'])"
-)
-RUNNER = (
-    '"""Run a fixture script from its source text."""\n'
-    "import pathlib\n"
-    "import runpy\n"
-    "import sys\n"
-    "import tempfile\n\n\n"
-    "def main() -> None:\n"
-    '    """Execute the script text with the supplied command-line arguments."""\n'
-    "    script: str = sys.argv[1]\n"
-    "    arguments: list[str] = sys.argv[2:]\n"
-    "    with tempfile.TemporaryDirectory() as directory:\n"
-    '        path = pathlib.Path(directory) / "fixture_script.py"\n'
-    '        path.write_text(script, encoding="utf-8")\n'
-    "        sys.argv = [str(path), *arguments]\n"
-    '        runpy.run_path(str(path), run_name="__main__")\n\n\n'
-    'if __name__ == "__main__":\n'
-    "    main()\n"
-)
+SMOKE_SUITE = """\
+[checks.smoke]
+adapter = "tests"
+[checks.smoke.python]
+run = ["{python}", "tests/probe.py"]
+tests_pattern = '([0-9]+)'
+"""
 
 
 class RemovedOptionTests(FixtureCase):
@@ -135,7 +101,7 @@ class RemovedOptionTests(FixtureCase):
 
 JUDGED_POLICY = (
     "schema = 2\n\n"
-    + _smoke_table(BASELINE_SCRIPT, "review/baseline.toml")
+    + SMOKE_SUITE
     + """
 [api_shape]
 error_root = "errors.PackageError"
@@ -143,7 +109,14 @@ error_root = "errors.PackageError"
 )
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
-    "tests/script_runner.py": RUNNER,
+    "tests/probe.py": (
+        '\"\"\"Check the fixture value against the candidate floor.\"\"\"\n'
+        "import tomllib\n\n"
+        "with open('review/baseline.toml', 'rb') as source:\n"
+        "    floor = tomllib.load(source)['floor']\n"
+        "print(1)\n"
+        "raise SystemExit(5 < floor)\n"
+    ),
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
     "tests/a.py": '"""Print the fixture value."""\nprint(\'a\')\n',
@@ -161,7 +134,7 @@ class CandidateJudgedTests(FixtureCase):
     enforce_profile = True
 
     def write_tree(self, changes: dict[str, str]) -> None:
-        self.accept_types_of(["tests/a.py", "tests/script_runner.py"])
+        self.accept_types_of(["tests/a.py", "tests/probe.py"])
         (self.repo / "a.py").unlink()
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
@@ -213,10 +186,9 @@ class IdentityTests(FixtureCase):
         super().setUp()
         self.default_tool_env()
 
-    def write_config(self, text: str | None = None) -> None:
-        if text is not None and "tests/script_runner.py" in text:
-            self.add_file("tests/script_runner.py", RUNNER)
-        super().write_config(text)
+    def smoke_running(self, script: str, config: str = BASE_CONFIG) -> str:
+        self.add_file("tests/probe.py", script)
+        return config.replace('[checks.smoke]\nadapter = "source_chars"\nclasses = ["python"]\n', SMOKE_SUITE)
 
     def assert_changed_during_run(self, what: str) -> None:
         result, document = self.run_json()
@@ -229,19 +201,19 @@ class IdentityTests(FixtureCase):
 
     def test_a_ruff_config_changed_during_the_run_is_an_error(self) -> None:
         path = self.add_file("ruff.toml", "line-length = 100\n")
-        self.write_config(smoke_running(self.append_to(path), LINT_POLICY))
+        self.write_config(self.smoke_running(self.append_to(path), LINT_POLICY))
         self.assert_changed_during_run("input ruff.toml")
 
     def test_a_ruff_config_created_during_the_run_is_an_error(self) -> None:
         script = "open('ruff.toml', 'w').close(); print(1)"
-        self.write_config(smoke_running(script, LINT_POLICY))
+        self.write_config(self.smoke_running(script, LINT_POLICY))
         self.assert_changed_during_run("input ruff.toml")
 
     def test_a_policy_replaced_after_it_was_decoded_stops_the_run_before_any_check(self) -> None:
         """The smoke check would restore the decoded bytes before the final capture."""
         decoded_copy = self.base / "decoded-policy.toml"
         script = f"import shutil; shutil.copy({str(decoded_copy)!r}, {str(self.config_path)!r}); print(1)"
-        self.write_config(smoke_running(script))
+        self.write_config(self.smoke_running(script))
         shutil.copy(self.config_path, decoded_copy)
         decode = policy._decode
 
@@ -265,7 +237,7 @@ class IdentityTests(FixtureCase):
         path.write_text("echo helper\n", encoding="utf-8")
         cache = path.parent / "__pycache__"
         cache.mkdir()
-        self.write_config(smoke_running(
+        self.write_config(self.smoke_running(
             f"open({str(cache / 'cached.pyc')!r}, 'w').close(); {self.append_to(path)}",
         ))
         with mock.patch.object(self, "fixture_runner", return_value=self.gate / "qg.py"):
@@ -278,7 +250,7 @@ class IdentityTests(FixtureCase):
     def test_the_gate_tool_lock_changed_during_the_run_is_an_error(self) -> None:
         lock = self.fixture_gate() / "tools.lock.toml"
         script = f"open({str(lock)!r}, 'a').write('# changed'); print(1)"
-        self.write_config(smoke_running(script))
+        self.write_config(self.smoke_running(script))
         self.assert_changed_during_run("effective input tool lock tools.lock.toml")
 
     def test_every_tool_resolves_from_the_lock_read_at_run_start(self) -> None:

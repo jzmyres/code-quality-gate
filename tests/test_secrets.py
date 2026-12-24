@@ -23,11 +23,12 @@ from support import (
     DrivenClock,
     RunOptions,
     SharedRepoCase,
+    report_rows,
     report_text,
 )
 from support import SECRETS_CHECK as DECLARATION
 
-from quality_gate import adapters, checks, files, runner, secrets, tools
+from quality_gate import adapters, checks, runner, secrets, tools
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 
@@ -420,23 +421,17 @@ class SecretsTests(SharedRepoCase):
             (), "budget", None, stdout=b"incomplete report", stderr=b"scanner output",
             output_tail=b"scanner output", output_bytes=31,
         )
-        launch = mock.Mock(return_value=child)
-        try:
-            result = secrets._scan(
-                Path(sys.executable),
-                [],
-                execution=secrets._ScannerExecution(
-                    open_parent=files.Repository(self.repo).open_parent,
-                    run=launch,
-                ),
-                checkout=secrets._ScanCheckout(root=self.repo, directory=self.evidence),
-            )
-        except NotImplementedError as error:
-            self.fail(f"interrupted scan is not measured: {error}")
-        self.assertEqual(vars(result), {
-            "child": replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0),
-            "findings": [],
-        })
+        with (
+            mock.patch.object(secrets, "tool_binary", return_value=Path(sys.executable)),
+            mock.patch.object(secrets, "run", return_value=child) as launch,
+        ):
+            result, stdout, stderr = self._check()
+        self.assertEqual(result.execution, "budget")
+        self.assertEqual(result.diagnostics, replace(child, stdout=b"", stderr=b"", output_tail=b"",
+                                                      output_bytes=0).diagnostics())
+        self.assertNotIn("incomplete report", stdout + stderr)
+        self.assertNotIn("scanner output", stdout + stderr)
+        self.assertEqual((result.findings, result.measurement), ([], {}))
         launch.assert_called_once()
 
     def test_a_tracked_file_digest_is_reported_with_checksum_guidance(self) -> None:
@@ -453,7 +448,13 @@ class SecretsTests(SharedRepoCase):
         check = self.check_by_id(self.parse_json(result), "secrets")
         self.assertEqual(check["outcome"], "fail")
         self.assertEqual(check["measurement"], {})
+        finding, = report_rows(check, "findings")
+        self.assertEqual(finding["subject"], "path: 'report.json'")
+        self.assertEqual(finding["rule"], "secrets/secret")
+        self.assertIs(finding["blocking"], True)
         self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
         self.assertIn("A repository does not track checksums", result.stderr)
+        self.assertIn("the scanner cannot tell a checksum from a credential", result.stderr)
+        self.assertIn("no exemption that could hide a real credential", result.stderr)
         self.assertIn("Delete a reported digest from tracked content.", result.stderr)
         self.assertNotIn(digest, result.stdout + result.stderr)

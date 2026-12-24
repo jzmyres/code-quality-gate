@@ -1,4 +1,4 @@
-"""End-to-end tests for the churn x current-value worklist."""
+"""Check the ledger and the repository map's debt and churn measurements."""
 from __future__ import annotations
 
 import dataclasses
@@ -10,7 +10,6 @@ from unittest import mock
 
 from support import (
     BASE_CONFIG,
-    PYTHON_TEST_HEADER,
     FixtureCase,
     caller_environment,
     output,
@@ -20,7 +19,6 @@ from support import (
     search_path,
 )
 from support_adapters import STUB_ADAPTER
-from support_crap import crap_config
 
 from quality_gate import adapters, checks, files, gate_result, policy
 from quality_gate.adapter_core import AdapterContext
@@ -45,70 +43,6 @@ BETA = """def beta(value):
             return 2
     return 0
 """
-
-
-
-PASSING_TEST = (
-    PYTHON_TEST_HEADER
-    + "\nclass Sample(unittest.TestCase):\n"
-    "    def test_ok(self):\n"
-    "        self.assertTrue(True)\n"
-)
-
-FAILING_TEST = (
-    PYTHON_TEST_HEADER
-    + "\nclass Sample(unittest.TestCase):\n"
-    "    def test_fails(self):\n"
-    "        self.fail('boom')\n"
-)
-
-ALPHA_TEST = (
-    PYTHON_TEST_HEADER
-    + "\nfrom pkg.alpha import alpha\n"
-    "\nclass Sample(unittest.TestCase):\n"
-    "    def test_ok(self):\n"
-    "        self.assertEqual(alpha(0), 0)\n"
-    "        self.assertEqual(alpha(1), 0)\n"
-    "        self.assertEqual(alpha(2), 0)\n"
-    "        self.assertEqual(alpha(3), 3)\n"
-)
-
-DEBT_TEST = (
-    PYTHON_TEST_HEADER
-    + "\nfrom pkg.alpha import alpha\n"
-    "from pkg.beta import beta\n"
-    "\nclass Sample(unittest.TestCase):\n"
-    "    def test_ok(self):\n"
-    "        self.assertEqual(alpha(0), 0)\n"
-    "        self.assertEqual(alpha(1), 0)\n"
-    "        self.assertEqual(alpha(2), 0)\n"
-    "        self.assertEqual(alpha(3), 3)\n"
-    "        self.assertEqual(beta(0), 0)\n"
-    "        self.assertEqual(beta(1), 0)\n"
-    "        self.assertEqual(beta(2), 2)\n"
-)
-
-
-
-
-
-
-def write_churn_fixture(case: FixtureCase) -> None:
-    (case.repo / "a.py").unlink()
-    case.write_config(crap_config())
-    case.add_file("pkg/alpha.py", ALPHA)
-    case.add_file("pkg/beta.py", BETA)
-    case.add_file("tests/test_sample.py", DEBT_TEST)
-    case.commit_all("initial")
-    case.add_file("pkg/alpha.py", ALPHA + "# alpha churn\n")
-    case.commit_all("alpha change")
-    case.add_file("pkg/beta.py", BETA + "# beta churn\n")
-    case.commit_all("beta change one")
-    case.add_file("pkg/beta.py", BETA + "# beta churn\n# beta churn again\n")
-    case.commit_all("beta change two")
-
-
-
 
 
 
@@ -164,11 +98,11 @@ def snapshot_tree(repo: Path) -> dict[str, bytes]:
 
 
 class DebtAgreementTests(FixtureCase):
-    """The ledger, the worklist and the map agree on which findings are debt."""
+    """The ledger and the map agree on which findings are debt."""
 
     def setUp(self) -> None:
         super().setUp()
-        write_churn_fixture(self)
+        self.add_file("pkg/beta.py", BETA)
         registered = mock.patch.dict(adapters.ADAPTERS, {CEILING_ADAPTER.name: CEILING_ADAPTER})
         registered.start()
         self.addCleanup(registered.stop)
@@ -348,9 +282,3 @@ class WorklistFileChurnTests(FixtureCase):
                 self.assertIn("log --follow --format=%H --", message)
                 self.assertIn(wording, message)
                 self.assertIn("fatal: simulated Git failure", message)
-
-
-
-
-
-

@@ -93,7 +93,6 @@ from quality_gate.python_lang import (
 )
 from quality_gate.ratchet import Finding
 from quality_gate.shape import (
-    _Diff,
     _added_lines,
     _after_path,
     _base_complexities,
@@ -1510,12 +1509,20 @@ class KeyTests(ShapeCase):
         self.assert_config_error(result, "checks.shape.max_chain_length")
         self.assertIn("allowed keys", output(result))
 
+    def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 0, output(result))
+        spec = load_config(self.repo).checks["shape"].spec
+        self.assertEqual(spec, shape_spec())
+
+
 def function_node(source: str) -> ast.FunctionDef:
     """The first function definition of a source snippet."""
     return syntax_node(ast.parse(source).body[0], ast.FunctionDef)
 
 
-SHAPE_SPEC = _ShapeSpec(6, 30, 0.95, "crap")
+def shape_spec() -> _ShapeSpec:
+    return _ShapeSpec(6, 30, 0.95, "crap")
 
 
 CPF_HELPER_SOURCE = {
@@ -1582,7 +1589,7 @@ class ProductionCallerTests(unittest.TestCase):
         )
         uses = _uses(_ShapeIndexes(indexes, ()), {helper.final_name})
         shape = _ShapeInput(
-            (helper,), {}, (helper,), uses, SHAPE_SPEC, 6,
+            (helper,), {}, (helper,), uses, shape_spec(), 6,
         )
         return _cpf_findings(shape)
 
@@ -1744,16 +1751,16 @@ class HelperTests(unittest.TestCase):
         for language in crap_languages:
             with self.subTest(language=language):
                 scored = replace(check, descriptor=crap_descriptor(language))
-                self.assertEqual(_crap_limit(fixture_config(checks={"crap": scored}), SHAPE_SPEC), 4.5)
+                self.assertEqual(_crap_limit(fixture_config(checks={"crap": scored}), shape_spec()), 4.5)
         expected = "expected the id of a crap check"
         with self.assertRaises(policy.GateError) as unknown:
-            _crap_limit(fixture_config(), SHAPE_SPEC)
+            _crap_limit(fixture_config(), shape_spec())
         self.assertIn(f"{expected}, got an unknown check", str(unknown.exception))
 
-        other = fixture_check("crap", "command", threshold=4.5)
+        other = fixture_check("crap", "source_chars", threshold=4.5)
         with self.assertRaises(policy.GateError) as unsupported:
-            _crap_limit(fixture_config(checks={"crap": other}), SHAPE_SPEC)
-        self.assertIn(f"{expected}, got command check 'crap'", str(unsupported.exception))
+            _crap_limit(fixture_config(checks={"crap": other}), shape_spec())
+        self.assertIn(f"{expected}, got source_chars check 'crap'", str(unsupported.exception))
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(
@@ -1778,7 +1785,7 @@ class HelperTests(unittest.TestCase):
         facts = _ShapeInput(
             (paid, still_complex),
             {"pkg/app.py": {paid.identity: 7, still_complex.identity: 7}},
-            (), shape._ShapeUses(), SHAPE_SPEC, 6,
+            (), shape._ShapeUses(), shape_spec(), 6,
         )
         self.assertEqual(_cpf_targets(facts), {paid.identity: (7, paid)})
 
@@ -1801,7 +1808,7 @@ class HelperTests(unittest.TestCase):
                     ),
                 ),
             }),
-            SHAPE_SPEC, 6,
+            shape_spec(), 6,
         )
         successors, heads = _chain_edges(
             facts, {item.identity: item for item in candidates}
@@ -1842,7 +1849,7 @@ class HelperTests(unittest.TestCase):
         function = shape_function("def call(value):\n    return handler(value)\n")
         facts = _ShapeInput(
             (function,), {}, (function,),
-            shape._ShapeUses(tests=frozenset({"call"})), SHAPE_SPEC, 6,
+            shape._ShapeUses(tests=frozenset({"call"})), shape_spec(), 6,
         )
         self.assertEqual(_ptw_findings(facts), [])
         self.assertEqual(_scc_findings(facts), [])
@@ -1864,7 +1871,7 @@ class HelperTests(unittest.TestCase):
         first = shape_function("def first():\n    return 1\n")
         second = shape_function("def second():\n    return 2\n")
         facts = _ShapeInput(
-            (first, second), {}, (), shape._ShapeUses(), SHAPE_SPEC, 6,
+            (first, second), {}, (), shape._ShapeUses(), shape_spec(), 6,
         )
         tokens = {first.identity: ("ID",), second.identity: ()}
         self.assertIsNone(_clone_finding(facts, first, second, tokens))
@@ -1889,7 +1896,7 @@ class HelperTests(unittest.TestCase):
                     CallSite("named", "named", "pkg/other.py", 1, "entry"),
                 ),
             }, tests=frozenset({"tested"})),
-            SHAPE_SPEC, 6,
+            shape_spec(), 6,
         )
         findings = _uncalled_findings(facts)
         self.assertEqual(
@@ -1952,7 +1959,7 @@ class HelperInputTests(ShapeCase):
             "pkg/app.py",
             "def first():\n    return 1\n\n\ndef second():\n    return 2\n",
         )
-        diff = _Diff(
+        diff = shape._Diff(
             frozenset({"pkg/app.py"}),
             {"pkg/app.py": frozenset({1})},
             frozenset(),

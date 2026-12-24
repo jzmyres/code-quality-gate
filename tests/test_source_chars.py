@@ -279,6 +279,3 @@ class SourceCharsCheckTests(FixtureCase):
             ["pkg/link.py:not-scanned"],
         )
         self.assertEqual(document["decision"], "rejected")
-
-
-

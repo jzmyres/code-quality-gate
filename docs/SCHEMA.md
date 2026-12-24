@@ -1331,7 +1331,6 @@ A file may supply `addressed_text` for its heading when opened directly. A group
 may supply a `folded_suffix` for its folded heading. An `inline: true` row indents
 its children without increasing the folding depth. A check with a `preview`
 shows that many initial children when folded in the default view.
-Older snapshots can supply row-level `text` in place of `columns`.
 
 The editor keeps its History section locally. The saved Design section still
 includes the recorded history coupling measurements.

@@ -69,18 +69,13 @@ def _analysis_list(value: str) -> list[str]:
     return [line.strip() for line in value.splitlines() if line.strip()]
 
 
-def _settings_parser(settings: str) -> configparser.ConfigParser:
-    parser = configparser.ConfigParser(interpolation=None)
-    parser.read_string(settings)
-    return parser
-
-
 def coverage_config_data(settings: str, data_file: Path) -> str:
     """The canonical configuration as coverage's in-memory `:data:` value."""
-    parser = _settings_parser(settings)
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.read_string(settings)
     install = import_coverage()
     config = install.config.CoverageConfig()
-    config.set_option("run:core", "sysmon")
+    config.set_option("run:core", parser.get("run", "core"))
     config.set_option("run:sigterm", parser.getboolean("run", "sigterm"))
     config.set_option(
         "run:source",

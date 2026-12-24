@@ -383,7 +383,6 @@ class FixtureCase(unittest.TestCase):
     """A disposable git repository, a disposable HOME, and the gate's command."""
 
     enforce_profile = False
-    runner_setup = ""
 
     def setUp(self) -> None:
         global _REAL_PROFILE_VALIDATE
@@ -628,7 +627,6 @@ class FixtureCase(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(GATE)!r})\n"
             + ("" if self.enforce_profile else _ISOLATE_ADAPTERS)
-            + self.runner_setup
             + "tools = importlib.import_module('quality_gate.tools')\n"
             f"tools.default_lock_path = lambda: __import__('pathlib').Path("
             f"{str(self.gate / 'tools.lock.toml')!r})\n"

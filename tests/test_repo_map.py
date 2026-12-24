@@ -102,122 +102,6 @@ def located_span(path: str) -> list[dict[str, object]]:
 
 
 
-def _row_children(row: dict[str, object]) -> list[dict[str, object]]:
-    return report_rows(row, "children") if "children" in row else []
-
-
-def _snapshot_rows(path: Path) -> tuple[list[dict[str, object]], dict[str, object]]:
-    snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
-    rows = report_rows(snapshot, "rows")
-    layouts = report_object(snapshot, "row_layouts")
-    return rows, layouts
-
-
-def _node_row(rows: list[dict[str, object]], node: dict[str, object]) -> dict[str, object] | None:
-    return next((row for row in rows if row.get("node") == node), None)
-
-
-def _descendants(row: dict[str, object]) -> Iterator[dict[str, object]]:
-    for child in _row_children(row):
-        yield child
-        yield from _descendants(child)
-
-
-def _section(rows: list[dict[str, object]], section: int) -> dict[str, object]:
-    row = _node_row(rows, {"section": section})
-    if row is None:
-        raise ValueError(f"rows: missing section {section}")
-    return row
-
-
-def _module_row(section: dict[str, object], name: str) -> dict[str, object]:
-    row = _node_row(_row_children(section), {"module": name})
-    if row is None:
-        raise ValueError(f"unknown module {name!r}")
-    return row
-
-
-def _addressed_row(
-    rows: list[dict[str, object]], section: int | None, module: str | None, file: str | None,
-) -> dict[str, object]:
-    if section is not None:
-        return _section(rows, section)
-    modules = _section(rows, 2)
-    if module is not None:
-        return _module_row(modules, module)
-    if file is not None:
-        path = _node_row(list(_descendants(modules)), {"file": file})
-        if path is None:
-            raise ValueError(f"unknown file {file!r}")
-        return path
-    raise ValueError("no address")
-
-
-def _opened(row: dict[str, object], level: int, depth: int | None) -> bool:
-    if level == 0 or row.get("inline") is True:
-        return True
-    if depth is not None:
-        return level < depth
-    return bool(row.get("open"))
-
-
-def _plain_column_text(kind: object, roles: list[str], parts: list[str]) -> str:
-    if kind == "finding":
-        return "  ".join(filter(None, parts))
-    if roles == ["name", "status", "count"] and parts[1:] == ["", ""]:
-        return parts[0]
-    return "  ".join(parts)
-
-
-def _column_text(row: dict[str, object], layouts: dict[str, object]) -> str:
-    parts = report_strings(row, "columns")
-    roles = report_strings(layouts, report_text(row, "layout"))
-    if "preview" in row and roles[-1:] == ["detail"] and parts:
-        *heading, reason = parts
-        return "  ".join(heading) + (f" — {reason}" if reason else "")
-    return _plain_column_text(row.get("kind"), roles, parts)
-
-
-def _text(row: dict[str, object], layouts: dict[str, object], *, addressed: bool, opened: bool) -> str:
-    if addressed and "addressed_text" in row:
-        return report_text(row, "addressed_text")
-    text = _column_text(row, layouts) if "columns" in row else report_text(row, "text")
-    if not opened:
-        text += str(row.get("folded_suffix", ""))
-    return text
-
-
-def _visible_children(
-    row: dict[str, object], depth: int | None, *, opened: bool,
-) -> list[dict[str, object]]:
-    if opened:
-        return _row_children(row)
-    count = report_field(row, int, "preview") if depth is None and "preview" in row else 0
-    return _row_children(row)[:count]
-
-
-def _lines(
-    row: dict[str, object], layouts: dict[str, object], indent: int, level: int, depth: int | None,
-) -> Iterator[str]:
-    if row.get("kind") == "graph":
-        return
-    opened = _opened(row, level, depth)
-    yield "  " * indent + _text(row, layouts, addressed=level == 0, opened=opened)
-    child_level = level if row.get("inline") is True else level + 1
-    for child in _visible_children(row, depth, opened=opened):
-        yield from _lines(child, layouts, indent + 1, child_level, depth)
-
-
-def _render_rows(
-    rows: list[dict[str, object]], layouts: dict[str, object],
-    address: tuple[int | None, str | None, str | None], depth: int | None,
-) -> list[str]:
-    if address != (None, None, None):
-        return list(_lines(_addressed_row(rows, *address), layouts, 0, 0, depth))
-    return [line for row in rows for line in _lines(row, layouts, 0, 1, depth)]
-
-
-
 class MapRowTests(TestCase):
 
     def test_prune_empty_removes_only_empty_children_recursively(self) -> None:
@@ -459,22 +343,25 @@ class RepoMapTests(FixtureCase):
         return path, report_object(json.loads(path.read_text(encoding="utf-8")))
 
     def outline_lines(self, path: Path, *options: str) -> list[str]:
-        depth = None
-        address: tuple[int | None, str | None, str | None] = (None, None, None)
-        remaining = list(options)
-        while remaining:
-            option = remaining.pop(0)
-            value = remaining.pop(0)
-            if option == "--depth":
-                depth = int(value)
-            elif option == "--section":
-                address = (int(value), None, None)
-            elif option == "--module":
-                address = (None, value, None)
-            elif option == "--file":
-                address = (None, None, value)
-        rows, layouts = _snapshot_rows(path)
-        return _render_rows(rows, layouts, address, depth)
+        snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
+        selection = dict(zip(options[::2], options[1::2], strict=True))
+        sections = report_rows(snapshot, "rows")
+        if "--section" in selection:
+            sections = [row for row in sections if row["node"] == {"section": int(selection["--section"])}]
+        layouts = report_object(snapshot, "row_layouts")
+        lines: list[str] = []
+
+        def collect(row: dict[str, object], indent: int) -> None:
+            if row["kind"] == "graph":
+                return
+            lines.append("  " * indent + _row_text(row, layouts))
+            if "children" in row and (row["open"] or "--depth" in selection or not indent):
+                for child in report_rows(row, "children"):
+                    collect(child, indent + 1)
+
+        for section in sections:
+            collect(section, 0)
+        return lines
 
     def test_map_schema_names_its_structure(self) -> None:
         document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))

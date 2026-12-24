@@ -263,4 +263,3 @@ class LanguageRegistryTests(unittest.TestCase):
         parse.assert_called_once_with(fields, root, path, f"{key}.lisp")
         self.assertIs(result.spec, spec)
         self.assertEqual(result.metric_version, "test-count/1")
-

@@ -480,8 +480,8 @@ class CheckHelperContractTests(unittest.TestCase):
             "payload",
         )
         result = ResultRecord(
-            id="smoke", kind="check", adapter="command", evidence=(),
-            metric_version="command/1", outcome="pass", execution="completed",
+            id="smoke", kind="check", adapter="lint", evidence=(),
+            metric_version="lint/1", outcome="pass", execution="completed",
             duration_seconds=0.0, budget_seconds=None,
         )
         delivery = checks._UnitDelivery(
