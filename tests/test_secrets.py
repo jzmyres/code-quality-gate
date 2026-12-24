@@ -28,7 +28,7 @@ from support import (
 )
 from support import SECRETS_CHECK as DECLARATION
 
-from quality_gate import adapters, checks, runner, secrets, tools
+from quality_gate import adapters, checks, files as inventory, runner, secrets, tools
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 
@@ -138,13 +138,14 @@ class SecretsTests(SharedRepoCase):
 
     def _check_bytes(self) -> tuple[CheckResult, str, bytes]:
         config = load_config(self.repo)
+        files, classes, _violations = inventory.Inventory(self.repo, config).classify()
         stdout, stderr = io.StringIO(), io.BytesIO()
         stream = io.TextIOWrapper(stderr, encoding="utf-8", write_through=True)
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stream):
             result = checks._run_check(
                 config.checks["secrets"],
                 workspace=checks._CheckWorkspace(
-                    root=self.repo, config=config, files=[], classes={}
+                    root=self.repo, config=config, files=files, classes=classes
                 ),
                 destination=checks._CheckDestination(prefix="check: secrets", evidence_dir=self.evidence),
             )
@@ -371,9 +372,9 @@ class SecretsTests(SharedRepoCase):
         os.mkfifo(target)
         config = load_config(self.repo)
         context = adapters.AdapterContext(
-            self.repo, config, config.checks["secrets"], [], {},
+            self.repo, config, config.checks["secrets"], ["settings.txt"], {"settings.txt": "config"},
             "check: secrets", {}, self.evidence, language_drivers=adapters.language_drivers(),
-            inventory_files=[],
+            inventory_files=["settings.txt"],
         )
         stderr = io.StringIO()
         with mock.patch.object(secrets, "tool_binary", return_value=Path(sys.executable)), mock.patch.object(

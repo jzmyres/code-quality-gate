@@ -414,6 +414,36 @@ adapter = "path_scope"
         self.assertTrue(line.startswith("#!/usr/bin/env python3"))
         self.assertLessEqual(len(line.encode("utf-8")), files._SHEBANG_LIMIT)
 
+    def test_selection_never_selects_a_submodule_for_any_registered_adapter(self) -> None:
+        self.git(
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,"
+            "code-quality-gate",
+        )
+        config = load_config(self.repo)
+        paths, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["code-quality-gate"], "submodule")
+        drivers = adapters.language_drivers()
+        for name, descriptor in adapters.ADAPTERS.items():
+            check = policy.CheckDef(
+                id=name,
+                adapter=name,
+                metric_version="",
+                evidence=(),
+                spec=None,
+                threshold=None,
+                descriptor=descriptor,
+            )
+            selected, selected_classes = files.select_files(
+                config, check, paths, classes, drivers,
+            )
+            with self.subTest(adapter=name):
+                self.assertNotIn("code-quality-gate", selected)
+                self.assertNotIn("submodule", selected_classes)
+
     def test_gitlink_is_never_opened_and_is_a_submodule(self) -> None:
         self.git(
             "update-index",

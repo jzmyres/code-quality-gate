@@ -752,7 +752,7 @@ def _selects_class(check: CheckDef, name: str) -> bool:
     """Tell whether a check's adapter judges the files of a class and its classes key keeps them."""
     item = InventoryClasses.TABLE.get(name)
     return (
-        item is not None and (check.classes is None or name in check.classes)
+        item is not None and item.selectable and (check.classes is None or name in check.classes)
         and check.judges(test=item.test, code=item.code)
     )
 
@@ -1040,6 +1040,7 @@ class _FileClass:
     description: str
     language: str | None = None
     test: bool = field(default=False, kw_only=True)
+    selectable: bool = field(default=True, kw_only=True)
 
     @property
     def code(self) -> bool:
@@ -1107,7 +1108,7 @@ class InventoryClasses(dict[str, str]):
         _CONFIG_CLASS: _FileClass("Configuration, lock files and ignore rules"),
         _CI_CLASS: _FileClass("CI workflows"),
         _FIXTURE_CLASS: _FileClass("Data in a test directory", test=True),
-        _SUBMODULE_CLASS: _FileClass("Submodules"),
+        _SUBMODULE_CLASS: _FileClass("Submodules", selectable=False),
     }
 
     @classmethod

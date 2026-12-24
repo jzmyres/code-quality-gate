@@ -204,7 +204,7 @@ class _Changes:
 
 
 def _overlay(context: AdapterContext, base: Path) -> None:
-    base_files = {entry.path for entry in Repository(base).entries() if not entry.gitlink}
+    base_files = {entry.path for entry in Repository(base).entries()}
     removed = base_files.difference(context.inventory_files)
     for path in sorted(_Changes(context, base, removed).tests):
         _test_destination(base, path).unlink()

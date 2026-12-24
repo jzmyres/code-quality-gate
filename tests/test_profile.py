@@ -333,6 +333,20 @@ run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 """
 
+    def test_smallest_policy_passes_checks_with_a_submodule(self) -> None:
+        self.write_config(self._minimal_policy())
+        self.git(
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            "160000,1111111111111111111111111111111111111111,"
+            "code-quality-gate",
+        )
+        result, _document = self.run_json(
+            "--only", "comments", "source-chars", "path-scope", "module-graph",
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+
     def test_standard_checks_are_applied_without_declarations(self) -> None:
         self.write_config(self._minimal_policy())
         try:

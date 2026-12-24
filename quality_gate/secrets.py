@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule
-from .files import Repository
+from .files import Repository, select_files
 from .gate_result import CheckResult, CheckRun, FindingDocument, ResultField
 from .json_input import JsonObject, JsonValue
 from .json_input import load_json as load_json
@@ -73,15 +73,15 @@ def _copy_input(destination: Path, relative: str, repository: Repository) -> boo
         os.close(parent)
 
 
-def _snapshot(root: Path, directory: Path) -> set[str]:
+def _snapshot(root: Path, directory: Path, selected: Iterable[str]) -> set[str]:
     repository = Repository(root)
     paths = set()
-    for entry in repository.entries():
-        parent = (root / entry.path).parent
-        if entry.gitlink or parent.resolve() != parent:
+    for relative in selected:
+        parent = (root / relative).parent
+        if parent.resolve() != parent:
             continue
-        if _copy_input(directory / entry.path, entry.path, repository):
-            paths.add(entry.path)
+        if _copy_input(directory / relative, relative, repository):
+            paths.add(relative)
     return paths
 
 
@@ -198,8 +198,8 @@ def _scan_findings(
     return reports_by_exit.get(_FINDINGS_EXIT, safe_child), findings
 
 
-def _scan(binary: Path, root: Path, directory: Path) -> _Scan:
-    paths = _snapshot(root, directory)
+def _scan(binary: Path, root: Path, directory: Path, selected: Iterable[str]) -> _Scan:
+    paths = _snapshot(root, directory, selected)
     child, findings = _scan_findings(directory, paths, binary)
     if child.execution != ExecutionOutcome.COMPLETED:
         return _Scan(child, [])
@@ -249,7 +249,11 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
     try:
         with Scratch.directory(prefix="qg-secrets-", dir=context.evidence_dir) as directory:
             CheckDeadline.mark("snapshot and scan of Git-selected files")
-            scan = _scan(binary, context.root.resolve(), Path(directory))
+            selected, _ = select_files(
+                context.config, context.check, context.files, context.classes,
+                context.language_drivers,
+            )
+            scan = _scan(binary, context.root.resolve(), Path(directory), selected)
             return _secrets_result(check_run, scan, RATCHET_BUDGET_SECONDS)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)

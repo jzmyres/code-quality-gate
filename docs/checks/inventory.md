@@ -29,6 +29,9 @@ The first matching row places a file. No policy key changes the table.
 | `doc` | A file with suffix `.md`, `.rst`, `.org` or `.adoc`, or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
 | `config` | A JSON, TOML, YAML, Make, Emacs Lisp data (`.eld`) or plain data (`.txt`, `.patch`, `.diff`, `.env`, `.conf`) file, or a file whose name starts with a dot. |
 
+The `submodule` class is inventory-only: no check selects a submodule, and it is never opened or
+measured as a file.
+
 Python files outside test directories follow the start directory and filename pattern of each
 unittest discovery command or bundled sharder. When no such runner is declared, the Python
 discovery names are `test*.py`, `*_test.py` and `conftest.py`.

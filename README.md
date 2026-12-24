@@ -230,9 +230,9 @@ and run the gate:
     $EDITOR quality-gate.toml
     python3 -I code-quality-gate/qg.py check
 
-A submodule is a gitlink: the convention table places every gitlink in `submodule`, and it is
-never opened, read for a shebang, or sized. A dotfile such as `.gitmodules` is `config`. No policy
-table declares either class.
+A submodule is a gitlink: the convention table places every gitlink in `submodule`, no check selects
+it, and it is never opened, read for a shebang, or sized. A dotfile such as `.gitmodules` is `config`.
+No policy table declares either class.
 
 `check` never downloads a tool. If a configured check needs a pinned tool and it is missing, the check's
 outcome is `unsupported` and the message names `python3 -I code-quality-gate/qg.py tools fetch`.
@@ -253,8 +253,8 @@ Tracked entries deleted from the working tree
 (`git ls-files --deleted -z`) are excluded: a deletion is not inspected, sized or classified. A tracked path whose worktree entry was replaced
 by something else (for example a directory) is not deleted and keeps its usual handling. Only staged
 records carry a git mode; mode `160000` identifies a gitlink, which the convention table places in
-`submodule` and is never opened or measured as a file. Every other entry is inspected with
-`lstat`. FIFOs, sockets and devices are rejected with a message. Code detection by shebang
+`submodule` and no check selects; it is never opened or measured as a file. Every other entry is
+inspected with `lstat`. FIFOs, sockets and devices are rejected with a message. Code detection by shebang
 reads at most 4096 bytes from a regular file, including the regular target of a symlink.
 A recognized interpreter takes precedence over the filename.
 
