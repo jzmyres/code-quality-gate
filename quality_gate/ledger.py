@@ -11,7 +11,7 @@ from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    DynamicEvaluation, InventoryClasses, partition_languages, selection_classes, source_languages,
+    DynamicEvaluation, InventoryClasses, partition_languages, select_files, source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
 from .policy import GateError, UnsupportedError
@@ -47,23 +47,16 @@ def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, li
     )
 
 
-def _judged_code(context: AdapterContext, descriptor: AdapterDescriptor) -> _Paths:
+def _judged_code(context: AdapterContext) -> _Paths:
     """Return the code of the classes the adapter judges by language, before the policy narrows them."""
     classes = context.classes
-    names = selection_classes(replace(context.check, classes=None), classes)
     code = classes.code_paths if isinstance(classes, InventoryClasses) else classes.keys()
-    rule = descriptor.profile_rule
-    eligible = set(code) & set(context.files)
-    paths = sorted(path for path in eligible if classes[path] in names)
-    if descriptor.profile_rule.driver is None or (context.check.standard, context.check.classes) != (
-        True, None,
-    ):
-        return _partition(context, paths)
-    languages = source_languages(context.root, paths, classes)
-    return _partition(context, sorted(
-        path for path in paths
-        if languages[path] is None or rule.supports(languages[path], context.language_drivers)
-    ))
+    drivers = context.language_drivers if context.check.driver_scoped else None
+    paths, _ = select_files(
+        context.config, replace(context.check, classes=None),
+        [path for path in context.files if path in code], classes, drivers,
+    )
+    return _partition(context, paths)
 
 
 class _Gaps:
@@ -179,7 +172,7 @@ def _entries(
     rule = descriptor.profile_rule
     if not rule.required and rule.driver is None:
         return
-    judged = {**dict.fromkeys(filterfalse(read.get, read), ()), **_judged_code(context, descriptor)}
+    judged = {**dict.fromkeys(filterfalse(read.get, read), ()), **_judged_code(context)}
     for language in sorted(judged, key=_by_name):
         verdict = _verdict(result, context.check.id, language, gaps)
         yield from _rows(context, language, judged[language], read.get(language, ()), verdict)

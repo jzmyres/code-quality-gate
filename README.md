@@ -707,8 +707,8 @@ This repository has fixtures for every rule and language of `shape`, `speculativ
 `api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
 `embedded_programs`, `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`,
 `module_depth`, `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`,
-`fails_first`, `mutation` and `verification` that a fixture tree can prove, for the
-`profile/ruff-floor` and `profile/names-floor` refusals. For a rule with a standard bound, the
+`fails_first`, `mutation` and `verification` that a fixture tree can prove, and for the
+`profile/ruff-floor` refusal. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
 language when a fixture tree cannot hold its minimal case, such as invalid UTF-8 or a tracked symlink,

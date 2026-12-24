@@ -5,9 +5,7 @@ import json
 import shlex
 import shutil
 import subprocess
-import unittest
 from pathlib import Path
-from types import SimpleNamespace
 
 from support import (
     FixtureCase,
@@ -585,50 +583,96 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(counter.read_text(encoding="utf-8").splitlines(), ["run"])
 
 
-class EdebugMergeTests(unittest.TestCase):
+class EdebugMergeTests(FixtureCase):
+    """Score Emacs Lisp from the union of every ERT suite's stop-point visits."""
+
+    enforce_profile = True
+
+    def _prepare(self, second_assertion: str) -> None:
+        (self.repo / "a.py").unlink(missing_ok=True)
+        self.add_file(
+            "src/sample.el",
+            ";;; sample.el --- Sample module  -*- lexical-binding: t; -*-\n\n"
+            ";;; Commentary:\n\n;;; Code:\n\n"
+            "(defun sample-branch (flag)\n"
+            '  "Return a branch label selected by FLAG."\n'
+            '  (if flag\n      (concat "y" "es")\n    (concat "n" "o")))\n\n'
+            "(provide 'sample)\n;;; sample.el ends here\n",
+        )
+        self.add_file(
+            "tests/first-tests.el",
+            "(require 'ert)\n(require 'sample)\n"
+            "(ert-deftest sample-first ()\n"
+            '  (should (equal (sample-branch t) "yes")))\n'
+            '(ert-run-tests-batch-and-exit "^sample-first$")\n',
+        )
+        self.add_file(
+            "tests/second-tests.el",
+            "(require 'ert)\n(require 'sample)\n"
+            f"(ert-deftest sample-second ()\n  {second_assertion})\n"
+            '(ert-run-tests-batch-and-exit "^sample-second$")\n',
+        )
+        self.write_config(
+            "schema = 2\n\n"
+            "[api_shape]\n"
+            'error_root = "errors.PackageError"\n\n'
+            "[checks.first-tests]\n"
+            'adapter = "tests"\n\n'
+            "[checks.first-tests.lisp]\n"
+            'suite = "tests/first-tests.el"\n'
+            'load_path = ["src"]\n\n'
+            "[checks.second-tests]\n"
+            'adapter = "tests"\n\n'
+            "[checks.second-tests.lisp]\n"
+            'suite = "tests/second-tests.el"\n'
+            'load_path = ["src"]\n\n'
+            "[checks.lint]\n"
+            'adapter = "lint"\n'
+            'load_path = ["src"]\n',
+        )
+
     def test_merges_multiple_suite_branches(self) -> None:
-        merge = getattr(elisp_crap, "_merge_edebug", None)
-        self.assertIsNotNone(merge)
-        assert merge is not None
-        first = {
-            "file": "a.el", "symbol": "foo", "position": 10, "stop_points": 5,
-            "reached": 4, "entered": False,
-        }
-        second = {
-            "file": "a.el", "symbol": "foo", "position": 10, "stop_points": 5,
-            "reached": 3, "entered": True,
-        }
-        extra = {
-            "file": "a.el", "symbol": "bar", "position": 20, "stop_points": 2,
-            "reached": 1, "entered": False,
-        }
-        self.assertEqual(merge([[first], [second, extra]]), [
-            {**first, "reached": 5, "entered": True},
-            extra,
-        ])
+        self._prepare('(should (equal (sample-branch t) "yes"))')
+        result, document = self.run_json("--only", "elisp-crap")
+        self.assertEqual(result.returncode, 0, output(result))
+        overlap = by_subject(self.check_by_id(document, "elisp-crap"))["src/sample.el:sample-branch"]
+        measurement = report_object(overlap, "measurement")
+        self.assertLess(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))
+        self.assertGreater(report_field(overlap, float, "value"), 2.0)
+
+        self._prepare('(should (equal (sample-branch nil) "no"))')
+        result, document = self.run_json("--only", "elisp-crap")
+        self.assertEqual(result.returncode, 0, output(result))
+        disjoint = by_subject(self.check_by_id(document, "elisp-crap"))["src/sample.el:sample-branch"]
+        measurement = report_object(disjoint, "measurement")
+        self.assertEqual(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))
+        self.assertEqual(report_field(disjoint, float, "value"), 2.0)
+
+        missing_visits: list[elisp_crap._EdebugDefinition] = [{
+            "file": "src/sample.el", "symbol": "sample-branch", "position": 1,
+            "stop_points": 2, "reached": 1, "entered": True,
+        }]
+        self.assertEqual(
+            elisp_crap._merge_edebug_suites([missing_visits, missing_visits]),
+            (None, "coverage unreliable: cannot merge Edebug evidence for "
+                   "src/sample.el:sample-branch without visit counts"),
+        )
+        with_visits: list[elisp_crap._EdebugDefinition] = [{
+            "file": "src/sample.el", "symbol": "sample-branch", "position": 1,
+            "stop_points": 2, "reached": 1, "entered": True, "visits": [1, 0],
+        }]
+        merged, problem = elisp_crap._merge_edebug_suites([with_visits, with_visits])
+        self.assertIsNone(problem)
+        assert merged is not None
+        self.assertEqual(merged[0]["reached"], 1)
 
     def test_suite_problems_name_the_unreliable_suite(self) -> None:
-        suite = getattr(elisp_crap, "_edebug_suite", None)
-        self.assertIsNotNone(suite)
-        assert suite is not None
-        rows = [{
-            "file": "a.el", "symbol": "foo", "position": 10, "stop_points": 5,
-            "reached": 4, "entered": False,
-        }]
-        passed = SimpleNamespace(outcome="pass", adapter_data=rows)
-        self.assertEqual(suite("tests", passed), (rows, None))
-        failed = SimpleNamespace(outcome="fail", adapter_data=None)
+        self._prepare('(should nil)')
+        result, document = self.run_json("--only", "elisp-crap")
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "elisp-crap")
+        self.assertEqual(check["outcome"], "unsupported")
         self.assertEqual(
-            suite("tests", failed),
-            (None, "coverage unreliable: tests did not pass"),
-        )
-        empty = SimpleNamespace(outcome="pass", adapter_data=None)
-        self.assertEqual(
-            suite("tests", empty),
-            (None, "coverage unreliable: tests produced no Edebug evidence"),
-        )
-        invalid = SimpleNamespace(outcome="pass", adapter_data=[{"bad": 1}])
-        self.assertEqual(
-            suite("tests", invalid),
-            (None, "coverage unreliable: tests produced invalid Edebug evidence"),
+            report_text(check, "reason"),
+            "coverage unreliable: second-tests did not pass",
         )

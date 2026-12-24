@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 from typing import TypedDict, TypeGuard
@@ -17,7 +18,7 @@ from .adapter_core import (
 )
 from .elisp_rules import DEFAULT_RULES
 from .elisp import complexity_command
-from .elisp_tests import ert_temporary_directory, lisp_string, probe_version
+from .elisp_tests import ert_temporary_directory, lisp_string, probe_version, sum_edebug_definitions
 from .files import MeasurementUnavailableError, SourceLanguage
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, load_json
@@ -53,14 +54,7 @@ class _Definition(TypedDict):
     cc: int
 
 
-class _EdebugDefinition(TypedDict):
-    """Retain the instrumented symbol, position and stop-point counts emitted by ERT."""
-    file: str
-    symbol: str
-    position: int
-    stop_points: int
-    reached: int
-    entered: bool
+_EdebugDefinition = gate_result.EdebugDefinition
 
 
 class _DefinitionReport(TypedDict):
@@ -304,16 +298,25 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     return [_identity(definition) for definition in definitions]
 
 
+def _valid_visits[Value](value: Value, points: int) -> bool:
+    return (
+        isinstance(value, list)
+        and len(value) == points
+        and all(type(count) is int and count >= 0 for count in value)
+    )
+
+
 def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
     if not isinstance(rows, list):
         return False
     for row in rows:
         match row:
             case {
-                "file": str(), "symbol": str(), "position": int(), "stop_points": int(),
+                "file": str(), "symbol": str(), "position": int(), "stop_points": int(points),
                 "reached": int(), "entered": bool(),
             }:
-                continue
+                if "visits" not in row or _valid_visits(row["visits"], points):
+                    continue
         return False
     return True
 
@@ -327,51 +330,55 @@ def _has_edebug_evidence(context: AdapterContext) -> bool:
     )
 
 
-def _merge_edebug(rows: list[list[_EdebugDefinition]]) -> list[_EdebugDefinition]:
-    merged: dict[tuple[str, str, int, int], _EdebugDefinition] = {}
-    for group in rows:
-        for row in group:
-            key = (row["file"], row["symbol"], row["position"], row["stop_points"])
-            current = merged.get(key)
-            if current is None:
-                merged[key] = _EdebugDefinition(
-                    file=row["file"], symbol=row["symbol"], position=row["position"],
-                    stop_points=row["stop_points"], reached=row["reached"], entered=row["entered"],
-                )
-            else:
-                reached = min(current["stop_points"], current["reached"] + row["reached"])
-                current["reached"] = reached
-                current["entered"] = current["entered"] or row["entered"]
-    return list(merged.values())
-
-
-def _edebug_suite(
-    name: str, required: CheckResult | None,
+def _merge_edebug_suites(
+    collected: list[list[_EdebugDefinition]],
 ) -> tuple[list[_EdebugDefinition] | None, str | None]:
-    if required is None or required.outcome != "pass":
-        return None, f"coverage unreliable: {name} did not pass"
-    definitions = required.adapter_data
-    if definitions is None:
-        return None, f"coverage unreliable: {name} produced no Edebug evidence"
-    if not _edebug_evidence(definitions):
-        return None, f"coverage unreliable: {name} produced invalid Edebug evidence"
-    return definitions, None
+    if len(collected) == 1:
+        return collected[0], None
+    copied: list[_EdebugDefinition] = []
+    for row in collected[0]:
+        entry: _EdebugDefinition = {
+            "file": row["file"], "symbol": row["symbol"], "position": row["position"],
+            "stop_points": row["stop_points"], "reached": row["reached"], "entered": row["entered"],
+        }
+        if "visits" in row:
+            entry["visits"] = list(row["visits"])
+        copied.append(entry)
+    try:
+        for group in collected[1:]:
+            sum_edebug_definitions(copied, group)
+    except ValueError as error:
+        return None, f"coverage unreliable: {error}"
+    return copied, None
+
+
+def _collect_edebug(
+    prior: Mapping[str, CheckResult], requires: tuple[str, ...],
+) -> tuple[list[list[_EdebugDefinition]] | None, str | None]:
+    if problem := crap.unreliable_suite(prior, requires):
+        return None, problem
+    collected: list[list[_EdebugDefinition]] = []
+    for name in requires:
+        evidence = prior[name].adapter_data
+        if evidence is None:
+            return None, f"coverage unreliable: {name} produced no Edebug evidence"
+        if not _edebug_evidence(evidence):
+            return None, f"coverage unreliable: {name} produced invalid Edebug evidence"
+        collected.append(evidence)
+    return collected, None
 
 
 def _required(
     context: AdapterContext, check_run: CheckRun,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
-    collected: list[list[_EdebugDefinition]] = []
-    for name in context.check.required:
-        definitions, problem = _edebug_suite(name, context.prior.get(name))
-        if problem is not None:
-            print(f"{context.prefix}: {problem}", file=sys.stderr)
-            return None, check_run.measured("unsupported", reason=problem)
-        assert definitions is not None
-        collected.append(definitions)
-    if len(collected) == 1:
-        return collected[0], None
-    return _merge_edebug(collected), None
+    collected, problem = _collect_edebug(context.prior, context.check.required)
+    if collected is not None:
+        merged, problem = _merge_edebug_suites(collected)
+        if merged is not None:
+            return merged, None
+    assert problem is not None
+    print(f"{context.prefix}: {problem}", file=sys.stderr)
+    return None, check_run.measured("unsupported", reason=problem)
 
 
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:

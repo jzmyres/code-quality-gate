@@ -1145,81 +1145,62 @@ def _crap_missing_evidence(required: CheckResult) -> str | None:
     return None
 
 
-class _CrapSuites:
-    """Validate required suites and combine their coverage data."""
+def _combine_coverage(paths: list[Path], destination: Path) -> None:
+    coverage = import_coverage()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    combined = coverage.CoverageData(str(destination))
+    try:
+        for path in paths:
+            coverage_data = coverage.CoverageData(str(path))
+            coverage_data.read()
+            combined.update(coverage_data)
+        combined.write()
+    except (coverage.CoverageException, OSError) as error:
+        raise GateError(
+            f"cannot combine coverage data from {', '.join(map(str, paths))} at "
+            f"{destination}: {error}"
+        ) from error
 
-    def __init__(self, prior: dict[str, CheckResult], prefix: str) -> None:
-        self.prior = prior
-        self.prefix = prefix
 
-    def required(
-        self, requires: str | tuple[str, ...],
-    ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
-        names = (requires,) if isinstance(requires, str) else requires
-        evidence: list[tuple[Path, str]] = []
-        for name in names:
-            item, problem = self._suite(name)
-            if problem is not None:
-                return self._fail(problem)
-            assert item is not None
-            evidence.append(item)
-        return self._combined(evidence)
-
-    def _suite(self, name: str) -> tuple[tuple[Path, str] | None, str | None]:
-        required = self.prior.get(name)
-        if required is None or required.outcome != "pass":
-            return None, f"coverage unreliable: {name} did not pass"
-        missing = _crap_missing_evidence(required)
-        if missing is not None:
-            return None, f"coverage unreliable: {name} produced no {missing}"
-        assert required.evidence_path is not None
-        assert isinstance(required.adapter_data, CoverageEvidence)
-        return (required.evidence_path, required.adapter_data.settings), None
-
-    def _fail(
-        self, message: str,
-    ) -> tuple[None, None, Diagnostics, str]:
-        print(f"{self.prefix}: {message}", file=sys.stderr)
-        return None, None, Diagnostics(error=message), message
-
-    def _combined(
-        self, evidence: list[tuple[Path, str]],
-    ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
-        first, settings = evidence[0]
-        if len(evidence) == 1:
-            return first, settings, None, None
-        modes = {coverage_mode(item_settings) for _path, item_settings in evidence}
-        if len(modes) != 1:
-            return self._fail("coverage unreliable: required suites use different coverage modes")
-        destination = first.parent / "combined-suites.coverage"
+def _combine_suites(
+    evidence: list[tuple[Path, str]], prefix: str, evidence_dir: Path,
+) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
+    first, settings = evidence[0]
+    if len(evidence) == 1:
+        return first, settings, None, None
+    if len({coverage_mode(item_settings) for _path, item_settings in evidence}) != 1:
+        message = "coverage unreliable: required suites use different coverage modes"
+    else:
+        destination = evidence_dir / "combined-suites.coverage"
         try:
-            self._combine([path for path, _settings in evidence], destination)
+            _combine_coverage([path for path, _settings in evidence], destination)
+            return destination, settings, None, None
         except (GateError, OSError) as error:
-            return self._fail(f"coverage unreliable: {error}")
-        return destination, settings, None, None
-
-    def _combine(self, paths: list[Path], destination: Path) -> None:
-        coverage = import_coverage()
-        combined = coverage.CoverageData(str(destination))
-        try:
-            for path in paths:
-                coverage_data = coverage.CoverageData(str(path))
-                coverage_data.read()
-                combined.update(coverage_data)
-            combined.write()
-        except (coverage.CoverageException, OSError) as error:
-            raise GateError(
-                f"cannot combine coverage data from {', '.join(map(str, paths))} at "
-                f"{destination}: {error}"
-            ) from error
+            message = f"coverage unreliable: {error}"
+    print(f"{prefix}: {message}", file=sys.stderr)
+    return None, None, Diagnostics(error=message), message
 
 
 def _crap_required(
     prior: dict[str, CheckResult],
-    requires: str | tuple[str, ...],
+    requires: tuple[str, ...],
     prefix: str,
+    evidence_dir: Path,
 ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
-    return _CrapSuites(prior, prefix).required(requires)
+    if message := crap.unreliable_suite(prior, requires):
+        print(f"{prefix}: {message}", file=sys.stderr)
+        return None, None, Diagnostics(error=message), message
+    evidence: list[tuple[Path, str]] = []
+    for name in requires:
+        required = prior[name]
+        if (missing := _crap_missing_evidence(required)) is not None:
+            message = f"coverage unreliable: {name} produced no {missing}"
+            print(f"{prefix}: {message}", file=sys.stderr)
+            return None, None, Diagnostics(error=message), message
+        assert required.evidence_path is not None
+        assert isinstance(required.adapter_data, CoverageEvidence)
+        evidence.append((required.evidence_path, required.adapter_data.settings))
+    return _combine_suites(evidence, prefix, evidence_dir)
 
 
 @overload
@@ -1278,7 +1259,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
     requires = context.check.required
     CheckDeadline.mark("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
-        context.prior, requires, context.prefix
+        context.prior, requires, context.prefix, context.evidence_dir,
     )
     if message is not None:
         return run.measured("unsupported", diagnostics=failure_diagnostics, reason=message)

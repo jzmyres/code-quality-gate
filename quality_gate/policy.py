@@ -366,6 +366,11 @@ class CheckDef:
         return "tests" in self.evidence
 
     @property
+    def driver_scoped(self) -> bool:
+        """Report whether a standard check selects files by language driver instead of policy classes."""
+        return self.standard and self.classes is None
+
+    @property
     def suite_language(self) -> str | None:
         """Return the runner language of a native test check."""
         return self.spec.runner_language if isinstance(self.spec, SuiteSpec) else None

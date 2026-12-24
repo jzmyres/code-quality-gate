@@ -171,8 +171,8 @@
                                   (string-trim-right (buffer-string)))
                               (ert-string-for-test-result result nil)))))))))
 
-(defun qg-elisp-child--definition (root definition &optional sharded)
-  "Return DEFINITION's coverage relative to ROOT, with visit counts if SHARDED."
+(defun qg-elisp-child--definition (root definition)
+  "Return DEFINITION's coverage relative to ROOT, with per-stop visit counts."
   (pcase-let ((`(,name ,position ,counts ,entry) definition))
     `((symbol . ,(symbol-name name))
       (file . ,(file-relative-name (buffer-file-name (marker-buffer position)) root))
@@ -180,7 +180,7 @@
       (stop_points . ,(length counts))
       (reached . ,(cl-count-if (lambda (count) (> count 0)) counts))
       (entered . ,(if (car entry) t :json-false))
-      ,@(when sharded `((visits . ,counts))))))
+      (visits . ,counts))))
 
 (defun qg-elisp-child--write (file document)
   "Write DOCUMENT as JSON to FILE."
@@ -261,7 +261,7 @@ Edebug stop-point counts."
         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files)))
-          (pcase-let ((`(,stats ,ids ,positions ,sharded)
+          (pcase-let ((`(,stats ,ids ,positions ,_sharded)
                        (qg-elisp-child--suite-report root suite)))
             (qg-elisp-child--write
              result-file
@@ -272,7 +272,7 @@ Edebug stop-point counts."
                (skipped . ,(ert-stats-skipped stats))
                ,@(qg-elisp-child--test-results stats ids positions)
                (definitions . ,(vconcat (mapcar (lambda (name)
-                                                 (qg-elisp-child--definition root name sharded))
+                                                 (qg-elisp-child--definition root name))
                                                names)))))))
       (error
        (qg-elisp-child--write result-file `((error . ,(error-message-string failure))))

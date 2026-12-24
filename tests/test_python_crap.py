@@ -1520,99 +1520,132 @@ class CrapRunTests(unittest.TestCase):
             config=types.SimpleNamespace(classes={}),
             files=[],
             classes={},
+            evidence_dir=Path("."),
             language_drivers=adapters.language_drivers(),
         )
 
     def test_combining_required_suites_unions_coverage_evidence(self) -> None:
-        line_settings = "[run]\nbranch = false\nsigterm = false\nsource =\n"
-        branch_settings = "[run]\nbranch = true\nsigterm = false\nsource =\n"
+        import json
+
+        from support import report_object
+
+        def run_case(
+            second_call: str, *, expected_code: int = 0, second_coverage: str = "line",
+        ) -> dict[str, object]:
+            with tempfile.TemporaryDirectory() as temporary:
+                repo = Path(temporary)
+                subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+                subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
+                subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+                (repo / "tests").mkdir()
+                (repo / "sample.py").write_text(
+                    'def choose(flag: bool) -> str:\n    if flag:\n        return "yes"\n    return "no"\n',
+                    encoding="utf-8",
+                )
+                (repo / "tests" / "test_one.py").write_text(
+                    'import unittest\nfrom sample import choose\n\n\n'
+                    'class One(unittest.TestCase):\n'
+                    '    def test_yes(self) -> None:\n        self.assertEqual(choose(True), "yes")\n',
+                    encoding="utf-8",
+                )
+                (repo / "tests" / "test_two.py").write_text(
+                    'import unittest\nfrom sample import choose\n\n\n'
+                    'class Two(unittest.TestCase):\n'
+                    f'    def test_two(self) -> None:\n        {second_call}\n',
+                    encoding="utf-8",
+                )
+                (repo / "quality-gate.toml").write_text(
+                    'schema = 2\n\n'
+                    '[api_shape]\nerror_root = "errors.PackageError"\n\n'
+                    '[checks.tests-one]\nadapter = "tests"\n\n'
+                    '[checks.tests-one.python]\n'
+                    'run = ["{python}", "-m", "unittest", "tests/test_one.py"]\n'
+                    'tests_pattern = "^Ran (\\\\d+) tests? in"\n\n'
+                    '[checks.tests-two]\nadapter = "tests"\n\n'
+                    '[checks.tests-two.python]\n'
+                    'run = ["{python}", "-m", "unittest", "tests/test_two.py"]\n'
+                    'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
+                    f'coverage = "{second_coverage}"\n',
+                    encoding="utf-8",
+                )
+                subprocess.run(["git", "add", "-A", "-f"], cwd=repo, check=True)
+                subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
+                result = subprocess.run(
+                    [sys.executable, "-I", str(GATE / "qg.py"), "--repo", str(repo),
+                     "check", "--json", "--only", "crap"],
+                    capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, expected_code, output(result))
+                document = json.loads(result.stdout)
+                checks = {row["id"]: row for row in report_rows(document, "checks")}
+                return checks["crap"]
+
+        overlap = run_case('self.assertEqual(choose(True), "yes")')
+        overlap_entry = next(
+            row for row in report_rows(overlap, "findings")
+            if row["subject"] == "sample.py:choose"
+        )
+        overlap_measurement = report_object(overlap_entry, "measurement")
+        self.assertLess(
+            report_field(overlap_measurement, int, "executed"),
+            report_field(overlap_measurement, int, "statements"),
+        )
+        self.assertGreater(report_field(overlap_entry, float, "value"), 2.0)
+
+        disjoint = run_case('self.assertEqual(choose(False), "no")')
+        disjoint_entry = next(
+            row for row in report_rows(disjoint, "findings")
+            if row["subject"] == "sample.py:choose"
+        )
+        disjoint_measurement = report_object(disjoint_entry, "measurement")
+        self.assertEqual(
+            report_field(disjoint_measurement, int, "executed"),
+            report_field(disjoint_measurement, int, "statements"),
+        )
+        self.assertEqual(report_field(disjoint_entry, float, "value"), 2.0)
+
+        mismatch = run_case(
+            'self.assertEqual(choose(False), "no")', expected_code=1, second_coverage="branch",
+        )
+        self.assertEqual(mismatch["outcome"], "unsupported")
+        self.assertEqual(
+            report_text(mismatch, "reason"),
+            "coverage unreliable: required suites use different coverage modes",
+        )
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            settings = root / "coverage.ini"
-            settings.write_text("fixture", encoding="utf-8")
-            paths = [root / "one.coverage", root / "two.coverage"]
-            for path in paths:
-                path.write_text("data", encoding="utf-8")
-            created: list[object] = []
-
-            class _FakeData:
-                def __init__(self, path: str) -> None:
-                    self.path = Path(path)
-                    self.updates: list[Path] = []
-                    created.append(self)
-
-                def read(self) -> None:
-                    pass
-
-                def update(self, other: _FakeData) -> None:
-                    self.updates.append(other.path)
-
-                def write(self) -> None:
-                    self.path.write_text("combined", encoding="utf-8")
-
-            def prior(branch: bool) -> dict[str, object]:
-                mode = branch_settings if branch else line_settings
-                return {
-                    name: types.SimpleNamespace(
-                        outcome="pass",
-                        evidence_path=path,
-                        adapter_data=gate_result.CoverageEvidence(path, settings, mode),
-                    )
-                    for name, path in zip(("tests-one", "tests-two"), paths)
-                }
-
-            fake = types.SimpleNamespace(CoverageData=_FakeData, CoverageException=RuntimeError)
-            with mock.patch.object(python_crap, "import_coverage", return_value=fake):
-                destination, mode, diagnostics, message = python_crap._crap_required(
-                    prior(False), ("tests-one", "tests-two"), "crap",
+            source = root / "one.coverage"
+            source.write_text("not coverage", encoding="utf-8")
+            settings = "[run]\nbranch = false\nsigterm = false\nsource =\n"
+            single = python_crap._combine_suites([(source, settings)], "crap", root)
+            self.assertEqual(single, (source, settings, None, None))
+            with mock.patch.object(python_crap, "_combine_coverage"):
+                combined = python_crap._combine_suites(
+                    [(source, settings), (source, settings)], "crap", root,
                 )
-            self.assertEqual(destination, root / "combined-suites.coverage")
-            self.assertEqual(mode, line_settings)
-            self.assertIsNone(diagnostics)
-            self.assertIsNone(message)
-            combined = created[0]
-            assert isinstance(combined, _FakeData)
-            self.assertEqual(combined.updates, paths)
-            self.assertEqual(destination.read_text(encoding="utf-8"), "combined")
-
-            with mock.patch("sys.stderr", new=io.StringIO()):
-                mismatched = python_crap._crap_required(
-                    prior(False) | {
-                        "tests-two": types.SimpleNamespace(
-                            outcome="pass", evidence_path=paths[1],
-                            adapter_data=gate_result.CoverageEvidence(
-                                paths[1], settings, branch_settings,
-                            ),
-                        ),
-                    },
-                    ("tests-one", "tests-two"), "crap",
+            self.assertEqual(combined, (root / "combined-suites.coverage", settings, None, None))
+            branch_settings = "[run]\nbranch = true\nsigterm = false\nsource =\n"
+            stderr = io.StringIO()
+            with mock.patch("sys.stderr", new=stderr):
+                different = python_crap._combine_suites(
+                    [(source, settings), (source, branch_settings)], "crap", root,
                 )
-            self.assertIsNone(mismatched[0])
             self.assertEqual(
-                mismatched[3],
+                different[3],
                 "coverage unreliable: required suites use different coverage modes",
             )
-
-            class _FailingData(_FakeData):
-                def write(self) -> None:
-                    raise OSError("disk full")
-
-            failure = types.SimpleNamespace(
-                CoverageData=_FailingData, CoverageException=RuntimeError,
-            )
-            stderr = io.StringIO()
-            with (
-                mock.patch.object(python_crap, "import_coverage", return_value=failure),
-                mock.patch("sys.stderr", new=stderr),
-            ):
-                failed = python_crap._crap_required(
-                    prior(False), ("tests-one", "tests-two"), "crap",
+            with mock.patch("sys.stderr", new=stderr):
+                unreadable = python_crap._combine_suites(
+                    [(source, settings), (source, settings)], "crap", root,
                 )
-            self.assertIsNone(failed[0])
-            self.assertIsNotNone(failed[3])
-            assert failed[3] is not None
-            self.assertIn("cannot combine coverage data", failed[3])
-            self.assertIn("crap: coverage unreliable: cannot combine coverage data", stderr.getvalue())
+            self.assertIsNotNone(unreadable[3])
+            assert unreadable[3] is not None
+            self.assertIn("cannot combine coverage data", unreadable[3])
+            from quality_gate.policy import GateError
+
+            with self.assertRaisesRegex(GateError, "cannot combine coverage data"):
+                python_crap._combine_coverage([source], root / "combined.coverage")
 
     def test_run_leaves_an_empty_selection_to_dispatch(self) -> None:
         with mock.patch("sys.stderr", new=io.StringIO()):

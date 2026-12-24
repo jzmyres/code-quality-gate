@@ -422,7 +422,9 @@ def _valid_visits[Value](item: JsonObject, visits: Value) -> bool:
 
 
 def _definition_report[Value](item: Value, selected: list[str], workers: int) -> bool:
-    if workers == 1 or not isinstance(item, dict):
+    if not isinstance(item, dict):
+        return False
+    if workers == 1 and "visits" not in item:
         return _definition(item, selected)
     fields = item.copy()
     visits = fields.pop("visits", None)
@@ -540,7 +542,8 @@ def _definition_signature(item: EdebugDefinition | None) -> tuple[str, int, str,
     return None
 
 
-def _sum_definitions(first: list[EdebugDefinition], current: list[EdebugDefinition]) -> None:
+def sum_edebug_definitions(first: list[EdebugDefinition], current: list[EdebugDefinition]) -> None:
+    """Merge CURRENT's Edebug visit counts and entry flags into FIRST."""
     expected = sorted(first, key=_definition_location)
     actual = sorted(current, key=_definition_location)
     for previous, definition in zip_longest(expected, actual):
@@ -549,8 +552,19 @@ def _sum_definitions(first: list[EdebugDefinition], current: list[EdebugDefiniti
             raise ValueError("instrumented definitions differ: "
                              f"expected {before!r} from child 0, got {after!r}")
         assert previous is not None and definition is not None
+        before_visits = previous.get("visits")
+        after_visits = definition.get("visits")
+        if None in (before_visits, after_visits):
+            raise ValueError(
+                f"cannot merge Edebug evidence for {previous['file']}:{previous['symbol']} "
+                "without visit counts"
+            )
+        assert before_visits is not None
+        assert after_visits is not None
         previous["entered"] |= definition["entered"]
-        previous["visits"] = [a + b for a, b in zip(previous["visits"], definition["visits"], strict=True)]
+        visits = [a + b for a, b in zip(before_visits, after_visits, strict=True)]
+        previous["visits"] = visits
+        previous["reached"] = _reached(visits)
 
 
 def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
@@ -564,7 +578,7 @@ def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
     merged["test_results"].sort(key=lambda row: row["position"])
     for definition in merged["definitions"]:
         if "visits" in definition:
-            definition["reached"] = _reached(definition.pop("visits"))
+            definition["reached"] = _reached(definition["visits"])
     return merged
 
 
@@ -661,7 +675,7 @@ def _child_document(
         ),
     )
     if first is not None:
-        _sum_definitions(first["definitions"], validated["definitions"])
+        sum_edebug_definitions(first["definitions"], validated["definitions"])
     return validated
 
 

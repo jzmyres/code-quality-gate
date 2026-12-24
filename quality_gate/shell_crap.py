@@ -51,14 +51,6 @@ def _executed_lines(root: Path, paths: list[str], trace: Path) -> dict[str, dict
 class _Measurements:
     records: list[Subject] = field(default_factory=list)
     unmeasured: dict[str, str] = field(default_factory=dict)
-    executed: dict[str, dict[str, set[int]]] = field(default_factory=dict)
-
-    def add_trace(self, measured: dict[str, dict[str, set[int]]]) -> None:
-        """Union one suite's function line sets into the measured executions."""
-        for path, functions in measured.items():
-            target = self.executed[path]
-            for function, line_set in functions.items():
-                target.setdefault(function, set()).update(line_set)
 
 
 def _unmeasured(content: bytes) -> str:
@@ -71,11 +63,15 @@ def _measure(
     context: AdapterContext, selected: list[str], requires: tuple[str, ...], driver: ShellMeasurement,
 ) -> _Measurements:
     CheckDeadline.mark("Bash trace attribution")
-    result = _Measurements(executed={path: {} for path in selected})
+    executed: dict[str, dict[str, set[int]]] = {}
     for name in requires:
         trace = context.evidence_dir.parent / name / shell_syntax.TRACE_LOG
-        result.add_trace(_executed_lines(context.root, selected, trace))
-    for path, functions in result.executed.items():
+        for path, functions in _executed_lines(context.root, selected, trace).items():
+            target = executed.setdefault(path, {})
+            for function, line_set in functions.items():
+                target.setdefault(function, set()).update(line_set)
+    result = _Measurements()
+    for path, functions in executed.items():
         content = (context.root / path).read_bytes()
         if functions:
             result.records.extend(driver(path, content, functions))
@@ -121,10 +117,8 @@ def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> Che
     if failure := crap.instrumentation_failure(context, run, selected):
         return failure
     requires = context.check.required
-    for name in requires:
-        required = context.prior.get(name)
-        if getattr(required, "outcome", None) != "pass":
-            return _unsupported(run, f"coverage unreliable: {name} did not pass")
+    if message := crap.unreliable_suite(context.prior, requires):
+        return _unsupported(run, message)
     try:
         measured = _measure(context, selected, requires, measure)
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:

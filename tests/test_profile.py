@@ -445,6 +445,24 @@ tests_pattern = '(\\d+)'
                 "checks.untyped-interior.sources[0]",
             ),
             (
+                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n[checks.crap.python]\n',
+                "checks.crap.requires",
+            ),
+            (
+                '\n[checks.crap]\nadapter = "command"\nrun = ["true"]\n',
+                "checks.crap",
+            ),
+            (
+                '\n[checks.source-chars]\nadapter = "source_chars"\n'
+                'allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]\n',
+                "checks.source-chars.allow",
+            ),
+            (
+                '\n[checks.source-chars]\nadapter = "source_chars"\n'
+                'deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]\n',
+                "checks.source-chars.deny",
+            ),
+            (
                 '\n[history]\ncommits = 500\nreasons.commits = "fixture reason"\n',
                 "history.commits",
             ),
@@ -479,6 +497,9 @@ requires = "tests"
 [checks.test-cost]
 adapter = "test_cost"
 requires = "tests"
+
+[checks.module-depth]
+adapter = "module_depth"
 """)
         try:
             config = load_config(self.repo)
@@ -496,6 +517,11 @@ requires = "tests"
         assert isinstance(test_cost.spec, _TestCostSpec)
         self.assertEqual(test_cost.spec.changed_ceiling, 38.0)
         self.assertEqual(test_cost.threshold, 153.0)
+        self.assertEqual(config.checks["module-depth"].threshold, 18)
+        optional_depth = profile._optional_table("module_depth")
+        self.assertIsInstance(optional_depth.get("reasons"), dict)
+        assert isinstance(optional_depth["reasons"], dict)
+        self.assertTrue(optional_depth["reasons"].get("threshold"))
         verification = config.checks["verification"].spec
         assert isinstance(verification, _VerificationSpec)
         self.assertEqual(verification.requires, "tests")

@@ -424,10 +424,7 @@ class AdapterContext:
 
 def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
     """Return the paths a check reads grouped by language."""
-    drivers = (
-        context.language_drivers
-        if context.check.classes is None and context.check.standard else None
-    )
+    drivers = context.language_drivers if context.check.driver_scoped else None
     files, _ = select_files(
         context.config, context.check, context.files, context.classes, drivers,
     )

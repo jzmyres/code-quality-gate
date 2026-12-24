@@ -88,35 +88,20 @@ Rules:
 
 ### Standard profile
 
-The gate validates the effective policy against the languages detected in the tree it measures.
-The profile is defined in [`quality_gate/profile.py`](../quality_gate/profile.py). A coverage
-requirement means a check for the adapter must select
-every file of each applicable detected language that the adapter judges. The inventory alone decides
+The gate applies the standard profile to every repository, defined in
+[`quality_gate/profile.py`](../quality_gate/profile.py). Every required check runs over every
+detected language its driver supports without being declared in policy. The inventory alone decides
 which files are code: a file is code when its language, name or shebang names a programming
 language; the fixed convention table places it in a code class and never hides code in another
 class. The adapter's descriptor states whether it judges test-flagged files and whether it judges
-files that are not code; a file it does not judge is not required. A coverage error names the
-adapter, the language, the file and its class. A policy under which a required rule's check reads
-code in a language the rule has no driver for is refused when it loads. The `classes` key may leave
-that code out of the rule only while another required per-file rule has a driver for the language:
-code in a language no such rule measures is refused whatever the checks select. The refusal names
-the rule, the language (`unknown language` when none is detected), one file and its class.
-Ordinary check selection comes from the kinds each adapter judges: production code files are
-selected by every check whose driver reads their language; test-flagged files are selected only by
-adapters that judge tests, and non-code files only by adapters that judge non-code. The check's
-optional `[checks.ID].classes` key narrows that selection to named convention classes; a clones
-check is the exception: it takes every inventory code file and accepts no `classes` key. The
-`classes` key is an array of inventory class names on any check; an empty array or an unknown class
-name is a configuration error. Narrowing can split files between checks but never drops a file the
-profile requires: the per-file profile rule refuses a narrowing that leaves a judged file unselected.
+files that are not code; code in a language that no required per-file rule measures is refused at
+load, naming the rule, the language (`unknown language` when none is detected), one file and its
+class.
 The [convention table](checks/inventory.md#convention-table) assigns the test flag from the
-test directory, the Python runner's discovery scope or the Emacs Lisp test filename. Path-scope, fails-first, shape, module_graph, surface_owner,
-variant_dispatch, mutation, the native test runners and verification all read that one flag, and no
-other module decides test-ness by path or suffix. A policy that still declares `[classes]`,
-`[[rule]]`, `[code]` or other retired tables is refused with the unknown-key error naming it;
-consumers delete them and move or rename files the convention table cannot place at their next pin
-bump. A policy that sets a `fails_first` `preserving_subjects` key is likewise refused, naming it;
-the preserving prefix is the gate constant `refactor (`.
+test directory, the Python runner's discovery scope or the Emacs Lisp test filename. Path-scope,
+fails-first, shape, module_graph, surface_owner, variant_dispatch, mutation, the native test
+runners and verification all read that one flag, and no other module decides test-ness by path or
+suffix.
 
 Each profile rule declares exactly one scope. A language rule names the evidence driver it
 reads from the language record. A repository-wide rule applies to every consumer.
@@ -178,11 +163,6 @@ The `surface-owner` check records one more kind of row: a process launch whose p
 not spell out. The row belongs to that check alone, because the other checks do not read programs.
 [Which launches it reads](checks/surface_owner.md)
 
-Class narrowing is the policy's own scope: the check's `classes` key, its language table or its
-module ownership. A policy that selects shell files for `names`, for example, is refused at load
-until `names` reads Bash or `[checks.names].classes` leaves the shell class out. Code in a
-language that no required per-file rule reads cannot be left out this way. Each consumer adds
-that narrowing, at its pin bump, to every check that selects a language it has no reader for.
 Checks skipped because inventory failed have no rows, since no language was detected.
 
 A source file its reader cannot read, decode or parse is an `error` in every check and
@@ -204,32 +184,16 @@ counts of findings verified by a declared payload digest and by the digest of a 
 file. Both proofs are recomputed, so they apply in every run.
 See [Public digests](checks/secrets.md#public-digests).
 
-For a coverage requirement, a missing check or a class assignment
-that covers none of a detected language's files causes a load error naming the adapter and, when
-applicable, the language and file count. A
-threshold looser than the standard causes a load error naming the check's key, its value and
-the standard.
 The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
 `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
 configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
 `lint.pylint.max-args` to at most 5. A consumer may add rules (including with `extend-select`) and
 tighten any limit; a missing selected rule or a limit above
-the standard is refused while the policy loads, naming the rule or limit. The standard profile also owns the naming minimums:
-`[names].banned` must include `x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`,
-`baz`, `l` and `s`, and `min_length` must be at least 2. A consumer may add banned names and raise
-the length; a missing banned name or a shorter length is refused while the policy loads.
+the standard is refused while the policy loads, naming the rule or limit.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
 When upgrading the gate pin, every consumer installs the pinned Betterleaks scanner. The
 standard profile supplies `secrets`, `names` and every other required check.
-
-A class-scoped check with zero selected files reports `not_applicable`, with `0 files` in its
-reason and `measurement.files = 0` in JSON. This outcome contributes no evidence and does not block
-the decision by itself. The success summary counts it separately, for example
-`check: passed with 1 not applicable`. A required check with an empty selection fails when its
-covered languages are present. The reason names the selected classes and the inventory file counts.
-Suite checks run their configured test commands or suite files. The profile still requires an
-suite check assigned to each applicable suite language present in the inventory.
 
 ### Hygiene path policy
 

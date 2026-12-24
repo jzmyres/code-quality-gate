@@ -70,6 +70,15 @@ def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]
     return {context.check.crap_language: ()}
 
 
+def unreliable_suite(prior: Mapping[str, CheckResult], requires: tuple[str, ...]) -> str | None:
+    """Return the failure message for the first prerequisite suite that did not pass."""
+    for name in requires:
+        required = prior.get(name)
+        if required is None or required.outcome != "pass":
+            return f"coverage unreliable: {name} did not pass"
+    return None
+
+
 def instrumentation_failure(
     context: AdapterContext, run: CheckRun, selected: list[str],
 ) -> CheckResult | None:
