@@ -639,14 +639,6 @@ classes = ["python", "lisp", "bash", "javascript", "config"]
         self.assertEqual(scanner.scan("# between recipe lines"), 0)
         self.assertEqual(scanner.scan("\t@# recipe"), 2)
 
-    def test_make_code_drops_directive_and_recipe_comments(self) -> None:
-        text = "NAME = a.py # b.py\n# c.py\nrun: d.py\n\tpython3 e.py # f.py\n"
-        try:
-            code = comments.make_code(text)
-        except NotImplementedError as error:
-            self.fail(f"the makefile reader cannot drop comments: {error}")
-        self.assertEqual(code, "NAME = a.py \n\nrun: d.py\n\tpython3 e.py \n")
-
     def test_make_recipes_read_as_the_shell_receives_them(self) -> None:
         text = (
             "TOOL ?= emacs\n"

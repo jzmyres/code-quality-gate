@@ -118,27 +118,6 @@ check that diffs uses that commit, so a branch that moves during the run cannot
 make checks judge different changes. The flag must name a commit. An existing
 tree or blob is a configuration error that names the flag and its value.
 
-## Files run as programs
-
-The shape check measures which files the repository runs as programs. No policy key
-names them. A file is a program when one of these launches it:
-
-* a process launch in Python or Emacs Lisp whose literal command names the file, or names its module
-  after `-m`;
-* a shell command that executes the file, or `runpy.run_path` or `runpy.run_module` with
-  `run_name="__main__"`;
-* a test suite the policy configures;
-* a makefile, outside its comments;
-* the `scripts`, `gui-scripts` or `entry-points` tables of the root `pyproject.toml`, by module.
-
-A path is read relative to the launching file's folder and to the repository root. Importing,
-sourcing or loading a file does not run it as a program, and neither does naming it in a comment or
-in a tool's settings.
-
-Proof boundary: every file a launched command names counts, so a file passed to another program as an
-argument is treated as a program. A command that is computed, or that only a CI workflow, `setup.py`
-or `setup.cfg` names, is not measured, so its file is judged like any other.
-
 ## Policy
 
 * `shape` replaces the `python_shape` adapter identifier. A policy that names `scope` or `base`

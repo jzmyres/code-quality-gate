@@ -88,7 +88,7 @@ class LaunchConsumerTests(_ConsumerCase):
         self.add_file("Makefile", "EMACS ?= emacs\nBATCH = $(EMACS) -Q --batch\n"
                       "run:\n\t@$(BATCH) -L . -l pkg.el --eval '(pkg-prepare)'\n")
         self.assertEqual(self.api_shape(), ({_IDLE}, set()))
-        self.assertEqual(self.measured_unused(), [])
+        self.assertEqual(self.measured_unused(), ["pkg.el:2"])
         self.remove_launch("Makefile")
         self.assertEqual(self.api_shape(), ({_PREPARE, _IDLE}, set()))
         self.assertEqual(self.measured_unused(), ["pkg.el:1", "pkg.el:2"])
@@ -183,7 +183,7 @@ class LaunchConsumerTests(_ConsumerCase):
         self.add_file("tool.py", "def run():\n    return 1\n")
         self.add_file("Makefile", "run:\n\temacs --script pkg.el\n\tpython3 tool.py\n\tpython3 -m tool\n")
         self.assertEqual(self.api_shape(), ({_PREPARE, _IDLE, ("tool.py", "run", "unused-public")}, set()))
-        self.assertEqual(self.measured_unused(), [])
+        self.assertEqual(self.measured_unused(), ["pkg.el:1", "pkg.el:2", "tool.py:1-2"])
 
     def test_a_packaging_entry_consumes_only_the_object_it_names(self) -> None:
         self.add_file("tool.py", "def main():\n    return 1\n\ndef spare():\n    return 1\n")
@@ -191,6 +191,7 @@ class LaunchConsumerTests(_ConsumerCase):
                       '[project.entry-points."fixture.plugins"]\nbare = "tool"\n')
         found, _ = self.api_shape()
         self.assertEqual(found, {_PREPARE, _IDLE, ("tool.py", "spare", "unused-public")})
+        self.assertEqual(self.measured_unused(), ["pkg.el:1", "pkg.el:2", "tool.py:4-5"])
 
 
 class DeclaredInterfaceTests(_ConsumerCase):

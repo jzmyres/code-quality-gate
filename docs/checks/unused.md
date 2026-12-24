@@ -17,8 +17,8 @@ reaches them. The check reaches this fixed point from the shared Python, Emacs L
 readers and the policy-selected files.
 
 A definition is live when a production use lies outside reported code, including a top-level call,
-value reference or string literal, a launch that names it, a declared interface, a file run as a
-program, or a protocol method. Protocol methods are Python data-model methods such as `__enter__`
+value reference or string literal, a launch that names it, a declared interface, or a protocol method.
+Protocol methods are Python data-model methods such as `__enter__`
 and methods of classes whose base is defined outside the repository. A definition that a launch
 names or a declared interface covers has a production consumer; [API shape](api_shape.md#consumers)
 states the one consumer rule both checks use. These uses keep a definition alive from another

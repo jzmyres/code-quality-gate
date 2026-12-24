@@ -45,7 +45,6 @@ from .policy import (
     Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
 )
 from .consumers import measure_consumers
-from .programs import program_files
 from .ratchet import Finding, Location
 from .runner import CheckDeadline, Scratch
 
@@ -692,15 +691,13 @@ def _live_closure(
 
 def _live_definitions(
     functions: list[FunctionShape], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
-    programs: frozenset[str],
 ) -> frozenset[str]:
     """Close the definitions with a use outside reported code over their production callers."""
     rootless = {
         identity for identity, sets in caller_sets.items() if not all(sets)
     }
     live = {
-        function.identity for function in functions
-        if function.protocol_method or function.path in programs
+        function.identity for function in functions if function.protocol_method
     } | rootless
     return _live_closure(live, caller_sets)
 
@@ -748,7 +745,6 @@ def _predecessors(
 def unused_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str | None]]:
     """Name each selected definition without live production reach and its reaching test."""
     consumed_by, _ = measure_consumers(context)
-    programs = program_files(context)
     for subjects, indexes in _current_shape_indexes(context):
         production = dict(_production_indexes(indexes))
         consumed = consumed_by(production)
@@ -757,13 +753,11 @@ def unused_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape,
             for path, index in production.items() for function in index.functions
             if (function.path, function.name) in consumed
         )
-        yield from _unused(
-            subjects, _ShapeIndexes(indexes, indexes.references + references), programs,
-        )
+        yield from _unused(subjects, _ShapeIndexes(indexes, indexes.references + references))
 
 
 def _unused(
-    subjects: set[str], indexes: _ShapeIndexes[FunctionShape], programs: frozenset[str],
+    subjects: set[str], indexes: _ShapeIndexes[FunctionShape],
 ) -> Iterator[tuple[FunctionShape, str | None]]:
     production = dict(_production_indexes(indexes))
     test_paths = indexes.keys() - production.keys()
@@ -773,7 +767,7 @@ def _unused(
         production[path].functions for path in sorted(production)
     ))
     caller_sets = {function.identity: _caller_sets(function, uses) for function in functions}
-    live = _live_definitions(functions, caller_sets, programs)
+    live = _live_definitions(functions, caller_sets)
     reported = frozenset(caller_sets.keys() - live)
     direct = _direct_tests(functions, consumers)
     predecessors = _predecessors(caller_sets)

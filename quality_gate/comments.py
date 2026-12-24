@@ -440,11 +440,6 @@ def _make_lines(text: str) -> Iterator[tuple[int, str, int | None]]:
         yield number, line, scan.scan(line)
 
 
-def make_code(text: str) -> str:
-    """Drop the comments of a makefile."""
-    return "\n".join(line[:index] for _, line, index in _make_lines(text))
-
-
 def _expand_make(text: str, variables: Mapping[str, str], seen: frozenset[str]) -> str:
     """Write TEXT as the shell receives it, with COMPUTED for what only make can compute."""
     parts: list[str] = []

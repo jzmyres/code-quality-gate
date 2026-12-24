@@ -408,7 +408,7 @@ def lonely():
                 report_text(row, "subject"),
             )
 
-    def test_entry_points_programs_and_protocol_methods_keep_definitions_alive(self) -> None:
+    def test_launched_programs_report_unused_definitions_and_keep_live_ones(self) -> None:
         self.add_file("sample.py", """from ast import NodeVisitor
 
 class Visitor(NodeVisitor):
@@ -424,10 +424,49 @@ def launched():
 if __name__ == "__main__":
     launched()
 """)
-        self.add_file("script.py", "def main():\n    return helper()\nmain()\n\ndef spare():\n    return 3\n")
-        self.add_file("Makefile", "run:\n\tpython3 script.py\n")
-        self.add_file("tests/test_sample.py", "")
-        self.assertEqual(self.findings(), [])
+        self.add_file("script.py", """def main():
+    return helper()
+main()
+
+def spare():
+    return 3
+
+def tested():
+    return 4
+""")
+        self.add_file("tool.el", """\
+(defun tool-run () 1)
+(defun tool-tested () 2)
+(defun tool-spare () 3)
+""")
+        self.add_file("tool.sh", """\
+tool_run() { return 0; }
+tool_tested() { return 0; }
+tool_spare() { return 0; }
+tool_run
+""")
+        self.add_file("Makefile", """run:
+\tpython3 script.py
+\t./tool.sh
+\temacs -l tool.el -f tool-run
+""")
+        self.add_file("tests/test_sample.py", "from script import tested\ntested()\n")
+        self.add_file("tests/suite.el", "(ert-deftest tool-tested-case () (tool-tested))\n")
+        self.add_file("tests/test_sample.sh", "tool_tested\n")
+        self.assertEqual(
+            {
+                (report_text(row, "measurement", "name"), report_value(row, "measurement", "test"))
+                for row in self.findings(native=True)
+            },
+            {
+                ("spare", None),
+                ("tested", "tests/test_sample.py"),
+                ("tool-spare", None),
+                ("tool-tested", "tests/suite.el"),
+                ("tool_spare", None),
+                ("tool_tested", "tests/test_sample.sh"),
+            },
+        )
 
     def test_languages_share_the_unused_rule(self) -> None:
         for path, source, test_path in (
