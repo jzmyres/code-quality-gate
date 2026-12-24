@@ -465,11 +465,9 @@ def _literal_targets(
 def _with_string_references(
     indexes: _ShapeIndexes[FunctionShape],
     corpus: Mapping[str, _ShapeIndexes[FunctionShape]],
-    *, fallback: Mapping[str, FileIndex[FunctionShape]] | None = None,
 ) -> _ShapeIndexes[FunctionShape]:
-    targets = indexes if fallback is None else {**fallback, **indexes}
     files = dict(itertools.chain.from_iterable(group.items() for group in corpus.values()))
-    names = _string_targets(targets)
+    names = _string_targets(indexes)
     punctuated = _punctuated_names(names)
     references = []
     for path, index in _production_indexes(files):
@@ -573,9 +571,7 @@ def _shape_inputs(
                 production=selected_paths.get(language, []),
                 inputs=set(context.files),
                 current=_with_string_references(current[language], current),
-                historical=_with_string_references(
-                    previous[language], previous, fallback=current[language],
-                ),
+                historical=previous[language],
                 diff=diff,
             ),
             programs=programs,

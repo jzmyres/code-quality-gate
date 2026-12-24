@@ -88,9 +88,9 @@ PTW-SU, SCC, LTC and UNCALLED judge all functions in the selected production fil
 compares complexity with the base commit and checks helpers in new files or whose first line
 or signature line the diff adds. UNCALLED matches current call and value references by function
 name. Current call evidence includes inventoried files selected by policy and sources recognised by
-suffix or shebang, including inventoried untracked sources. Historical evidence comes from regular
-Git blobs at changed or deleted paths, using the current policy and the base blob's suffix or
-shebang. Policy `scope` and `base` keys are unknown keys and are refused.
+suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
+regular Git blobs at changed paths in the selected tree, using the base blob's suffix or shebang.
+Policy `scope` and `base` keys are unknown keys and are refused.
 
 A missing or invalid input is a configuration error, never a skipped rule: unknown keys and a bound
 set by the policy are rejected. A required source that cannot be read, decoded or parsed raises an

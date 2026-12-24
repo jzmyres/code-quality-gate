@@ -2,7 +2,7 @@
 
 Every subprocess the gate starts goes through this module.  Test workers and
 mutation children belong to 'ProcessSupervisor.supervise', which stops and reaps them
-when their block ends.  Everything else (repository helpers, command checks and
+when their block ends.  Everything else (repository helpers, tools and
 test runs) goes through 'run': the child starts in its own process group, the whole group is
 terminated at the budget (SIGTERM, then SIGKILL after a grace period) and
 reaped, and output is captured up to a fixed byte limit.  Bytes beyond the

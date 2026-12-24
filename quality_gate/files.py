@@ -562,10 +562,8 @@ class DiffBaseOverride:
     """The commit the diff checks of one run judge from, resolved once.
 
     --diff-base names the change the caller judges: a runner's item base, a
-    landing check's main commit, or CI's pushed base.  It replaces the policy
-    base and never falls back to it, so an unusable value is an error.  A run
-    passes its one resolved value to every check, so a moving branch cannot
-    change it.
+    landing check's main commit, or CI's pushed base. An unusable value is an
+    error. Every check receives the same resolved commit even if a branch moves.
     """
 
     base: DiffBase | None = None
@@ -601,13 +599,13 @@ class DiffBaseOverride:
                 self.policy_revision(root, ref)
 
     def policy_revision(self, root: Path, reference: str) -> tuple[str | None, str]:
-        """Resolve a policy reference once before using it to judge changes."""
+        """Resolve a comparison reference once before using it to judge changes."""
         if reference not in self.policy_bases:
             self.policy_bases[reference] = Repository(root).commit(reference)
         return self.policy_bases[reference]
 
     def for_scope(self, root: Path, policy_base: str) -> DiffBase:
-        """Return the resolved override or the policy base for a diff check."""
+        """Use the caller's resolved commit or the check's pinned comparison reference."""
         if self.error is not None:
             raise self.error
         if self.base is not None:
