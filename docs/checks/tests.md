@@ -38,7 +38,7 @@ leaves any of them changed fails with a `tests/leak` finding naming the changed 
 The runner never reads the environment: it starts from the one the gate gave the suite and follows
 the `os.putenv` and `os.unsetenv` audit events of Python's own changes.
 The comparison lives in the shared unittest result used by the shards and the timed runner.
-A suite without this measurement, such as an ERT, pytest or opaque Python command suite, reports
+A suite without this measurement, such as an ERT, pytest or opaque Python suite, reports
 `no test leaks reader` and records that reader gap, never passing the leak rule silently. A case that
 also fails, errors or unexpectedly succeeds keeps that outcome, and its failure text names the leak.
 The suite's temporary directory is owned by the gate's runner. After a passing run, every entry
@@ -124,9 +124,8 @@ expands in place to a prefix that starts the current interpreter under coverage:
 `covrun.py`, a fresh data directory, the source root, the pinned coverage install, that install's
 version and payload digest from the effective tool lock, the gate-owned coverage configuration path,
 and the registry directory. The adapter writes and every child uses one
-gate-owned coverage configuration (`branch` from the check's `coverage` key, `sigterm = true`, `source` the
-repository root, `exclude_lines` exactly `#[ \t]*pragma:[ \t]*no cover`) for collection,
-combination and analysis. Coverage matches that expression against the whole source text, so the
+gate-owned coverage configuration (`sigterm = true`, `source` the repository root, `exclude_lines`
+exactly `#[ \t]*pragma:[ \t]*no cover`) for collection, combination and analysis. Coverage matches that expression against the whole source text, so the
 pattern's whitespace never crosses a line break; because the match is not limited to Python
 comment tokens, a string containing the comment form is excluded too. Repository roots containing
 spaces or non-ASCII letters are supported.
@@ -153,16 +152,11 @@ one parses `covrun.py` for a `quality_gate` import. The version and payload
 digest come from the gate's own tool lock, so the parent and the coverage runner agree on the
 pinned coverage version.
 
-`coverage = "line" | "branch"` chooses the mode; it defaults to `"line"`, and any other value is a
-configuration error naming the key, the value and the two allowed values. The mode chooses the
-tracer and nothing is read back from coverage: line mode configures
-`core = sysmon`, branch mode `core = ctrace`. Python 3.12's `sys.monitoring` cannot measure branches, so branch
-mode needs coverage's C tracer, which coverage refuses to start without; the pure-Python tracer is
-never used. The tool lock therefore pins coverage's Linux x86_64 platform wheels, which contain the
-C tracer, once per supported interpreter: `coverage_cp312` and `coverage_cp313`. The gate uses the
-pin named for the running interpreter, `coverage_cp{major}{minor}`; on any other interpreter the
-check is `unsupported` and names the running version and the pinned names. The measurement carries
-`coverage_mode`.
+Coverage is line-only and configures `core = sysmon`. The `coverage` setting is an unknown key and
+is refused. The tool lock pins coverage's Linux x86_64 platform wheels once per supported interpreter:
+`coverage_cp312` and `coverage_cp313`. The gate uses the pin named for the running interpreter,
+`coverage_cp{major}{minor}`; on any other interpreter the check is `unsupported` and names the
+running version and the pinned names.
 
 When `run` starts with `{python}` immediately followed by this gate installation's
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
@@ -181,7 +175,7 @@ confirmation, the existing pytest entry point passes the selected node ID to the
 `--qg-only` option. Pytest deselects the other nodes and keeps the suite's configured `-n` and
 `--dist`. The recorder marks deselected nodes `not run`. The reader requires one executed row
 for the requested node ID and reports an error for an unknown ID or unexpected evidence.
-Custom Python and command suites use their configured summary patterns.
+Custom Python suites use their configured summary patterns.
 Pytest rows that ran carry the item's repository-relative defining file and one-based line.
 When a test's defining file lies outside the repository, the row uses line 1 of the item's
 collecting test file. Findings for failed or errored items use those locations. A pytest row that
@@ -209,7 +203,7 @@ transitively imports one through the `module_graph` edges. The adapter intersect
 test-flagged Python files of its convention classes among the reached files. It hands the
 resulting paths to the runner and reports them in `preflight.selected`. A test check whose runner
 has no file selection runs whole and is recorded in `preflight.widened` with its reason. That covers
-the Emacs Lisp runner and a `command` check with `tests_pattern`.
+the Emacs Lisp runner.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
 discovery would load: the file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so

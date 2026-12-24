@@ -43,7 +43,7 @@ from quality_gate.coverage_tool import coverage_tool_name
 from quality_gate.files import DiffBase, DiffBaseOverride, Repository
 from quality_gate.gate_result import CheckRun
 from quality_gate.languages import FunctionShape, Mutation
-from quality_gate.policy import Config
+from quality_gate.policy import Config, ConfigError
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -918,13 +918,17 @@ class BudgetTests(MutationCase):
         ), check["findings"])
 
     def test_an_invalid_base_is_a_check_error(self) -> None:
-        self.write_config(mutation_config(base="no-such-revision"))
+        self.write_config(mutation_config())
         self.base_commit()
         self.commit({
             "pkg/app.py": CLASSIFY,
             "tests/test_app.py": STRONG_CLASSIFY,
         })
-        check = self.assert_check_error()
+        result, document = self.run_json("--only", "mutation", "--diff-base", "no-such-revision")
+        check = self.check_by_id(document, "mutation")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["decision"], "error")
+        self.assertEqual(check["outcome"], "error")
         outcome = check.get("outcome")
         assert isinstance(outcome, str)
         self.assertNotIn("pass", outcome)
@@ -1245,7 +1249,9 @@ class IsolationTests(MutationCase):
             self.assertEqual(import_coverage().__file__, {str(module)!r})
 """,
         })
-        result, document = self.run_json("--only", "mutation", tools_dir=cache_option)
+        result, document = self.run_json(
+            "--only", "mutation", "--diff-base", self.mutation_base or "HEAD^", tools_dir=cache_option,
+        )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self.check_by_id(document, "mutation")["outcome"], "pass")
 
@@ -1968,10 +1974,9 @@ class ContractTests(unittest.TestCase):
         path = "pkg/app.py"
         historical = mock.Mock(paths={path})
         historical.blob.return_value = b"def first():\n    return 1\n"
-        diff = shape.Diff(frozenset({path}), {}, frozenset())
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
+        diff = shape._Diff(frozenset({path}), {}, frozenset())
         measure = partial(
-            engine._changed_functions, fixture_context(), spec, DiffBase("HEAD", "base"),
+            engine._changed_functions, fixture_context(), DiffBase("HEAD", "base"),
             drivers=languages.Languages(adapters.language_drivers()),
             selected=engine._SelectedSources(),
         )
@@ -2132,7 +2137,7 @@ class ContractTests(unittest.TestCase):
     def test_mutation_tools_dir_baseline_skips_copy_after_budget_cut(self) -> None:
         source = "def work():\n    return 1\n"
         function = self.function(source)
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
+        spec = engine._MutationSpec(10, 20, 10)
         root, work = self.source_tree(source)
         copies = engine._Copies(work, root)
         with mock.patch.object(
@@ -2162,7 +2167,7 @@ class ContractTests(unittest.TestCase):
     def test_a_slow_baseline_copy_leaves_no_time_for_its_run(self) -> None:
         source = "def work():\n    return 1\n"
         function = self.function(source)
-        spec = engine._MutationSpec("changed", "HEAD", 5, 20, 1)
+        spec = engine._MutationSpec(5, 20, 1)
         root, work = self.source_tree(source)
         copies = engine._Copies(work, root)
         real_copy = engine._fresh_copy
@@ -2259,8 +2264,7 @@ class ContractTests(unittest.TestCase):
             function
         ).subject)
         over = engine._over_budget_finding(
-            function, engine._MutationSpec(
-                "changed", "HEAD", 10, 20, 10
+            function, engine._MutationSpec(10, 20, 10
             )
         )
         self.assertIn("over budget", over.subject)
@@ -2282,7 +2286,7 @@ class ContractTests(unittest.TestCase):
 
     def test_run_mutant_copies_and_reports_the_outcome(self) -> None:
         source, function, mutation = self.work_mutation()
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
+        spec = engine._MutationSpec(10, 20, 10)
         root, work = self.source_tree(source)
         numbers = [0]
         with mock.patch.object(
@@ -2308,7 +2312,7 @@ class ContractTests(unittest.TestCase):
 
     def test_mutation_tools_dir_mutant_skips_copy_after_budget_cut(self) -> None:
         source, function, mutation = self.work_mutation()
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
+        spec = engine._MutationSpec(10, 20, 10)
         root, work = self.source_tree(source)
         result = engine._run_mutant(
             function,
@@ -2328,7 +2332,7 @@ class ContractTests(unittest.TestCase):
 
     def test_mutation_tools_dir_generated_mutants_stop_at_the_cutoff(self) -> None:
         source, function, mutation = self.work_mutation()
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
+        spec = engine._MutationSpec(10, 20, 10)
         records: list[engine._MutationRecord] = []
         copies = engine._Copies(Path("."), Path("."))
         with mock.patch.object(
@@ -2351,7 +2355,7 @@ class ContractTests(unittest.TestCase):
         self.assertTrue(finished)
         self.assertEqual(records[0]["outcome"], "survived")
         self.assertEqual(len(findings), 1)
-        cut = engine._MutationSpec("changed", "HEAD", 10, 20, 1)
+        cut = engine._MutationSpec(10, 20, 1)
         with mock.patch.object(engine, "_run_mutant") as run_mutant:
             records, findings, finished = engine._run_generated(
                 function,
@@ -2373,7 +2377,7 @@ class ContractTests(unittest.TestCase):
 
     def mutation_session(self, start: float) -> engine._MutationSession:
         return engine._MutationSession(
-            spec=engine._MutationSpec("changed", "HEAD", 10, 20, 10),
+            spec=engine._MutationSpec(10, 20, 10),
             start=start,
             root=Path("."),
             copies=engine._Copies(Path("."), Path(".")),
@@ -2435,8 +2439,7 @@ class ContractTests(unittest.TestCase):
         self,
     ) -> None:
         function = self.function("def work():\n    return 1\n")
-        finished = engine._MutationSpec(
-            "changed", "HEAD", 10, 20, 10
+        finished = engine._MutationSpec(10, 20, 10
         )
         self.assertEqual(engine._unfinished_after_cleanup(
             [function], [], time.monotonic(), finished
@@ -2448,7 +2451,7 @@ class ContractTests(unittest.TestCase):
         self.assertIs(engine._unfinished_after_cleanup(
             [function], unfinished, time.monotonic(), finished
         ), unfinished)
-        over = engine._MutationSpec("changed", "HEAD", 10, 20, 0)
+        over = engine._MutationSpec(10, 20, 0)
         self.assertEqual(engine._unfinished_after_cleanup(
             [function], [], time.monotonic(), over
         ), [function])
@@ -2470,7 +2473,7 @@ class ContractTests(unittest.TestCase):
             ):
                 records, findings, unfinished = engine._measure(
                     context,
-                    engine._MutationSpec("changed", "HEAD", 10, 20, 10),
+                    engine._MutationSpec(10, 20, 10),
                     time.monotonic(),
                     selection=engine._MutationInputs(
                         functions=functions, tests=tests, preferred={}, selected={},
@@ -2485,21 +2488,22 @@ class ContractTests(unittest.TestCase):
         self.assertEqual(unfinished, [])
 
     def test_the_entry_point_reports_a_configuration_error(self) -> None:
-        spec = engine._MutationSpec("changed", "no-such", 10, 20, 10)
+        spec = engine._MutationSpec(10, 20, 10)
         check = fixture_check("mutation", "mutation", spec)
-        context = fixture_context(check=check)
-        with mock.patch.object(
-            DiffBaseOverride, "for_scope",
-            side_effect=engine.GateError("no such revision"),
+        for override, expected in (
+            (DiffBaseOverride(error=ConfigError("no such revision")), "no such revision"),
+            (DiffBaseOverride(), "--diff-base required to judge the change, got missing"),
         ):
-            result = engine._run_mutation(context)
-        self.assertEqual(result.outcome, "error")
-        self.assertTrue(result.configuration_error)
-        self.assertIn("no such revision", result.reason or "")
-        self.assertEqual(result.budget_seconds, spec.run_seconds)
+            with self.subTest(expected=expected):
+                context = replace(fixture_context(check=check), base_override=override)
+                result = engine._run_mutation(context)
+                self.assertEqual(result.outcome, "error")
+                self.assertTrue(result.configuration_error)
+                self.assertIn(expected, result.reason or "")
+                self.assertEqual(result.budget_seconds, spec.run_seconds)
 
     def test_mutation_result_records_the_run_budget(self) -> None:
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10)
+        spec = engine._MutationSpec(10, 20, 10)
         check = fixture_check("mutation", "mutation", spec)
         context = fixture_context(check=check)
         stub = SimpleNamespace(budget_seconds=None)
@@ -2545,12 +2549,11 @@ class AdapterUnitTests(FixtureCase):
         parse = engine.bind(registry).parse
         assert parse is not None
         parsed = parse(
-            {"base": "HEAD", "test_runner": "fixture"}, self.repo, self.repo / "quality-gate.toml",
+            {"test_runner": "fixture"}, self.repo, self.repo / "quality-gate.toml",
             "checks.mutation",
         )
         spec = parsed.spec
         assert isinstance(spec, engine._MutationSpec)
-        self.assertEqual(spec.scope, "changed")
         self.assertEqual(spec.mutant_seconds, 10)
         self.assertEqual(spec.function_mutants, 20)
         self.assertEqual(spec.run_seconds, 300)

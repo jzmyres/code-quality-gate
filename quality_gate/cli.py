@@ -6,7 +6,7 @@ import contextlib
 import io
 import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
@@ -20,7 +20,6 @@ from .files import (
 )
 from .gate_result import RESULT_SCHEMA, RunDocument
 from .identity import RunIdentity
-from .outline import command_outline
 from .policy import Builtin, Config, ConfigDocument, GateError, UsageError
 from .survey import command_survey
 from .tools import (
@@ -31,11 +30,9 @@ from .tools import (
     deferred_tools,
     tool_cache_override,
 )
-from .worklist import command_worklist
 
 _CHECK_COMMAND = "check"
 _SURVEY_COMMAND = "survey"
-_OUTLINE_COMMAND = "outline"
 _TOOLS_COMMAND = "tools"
 _CATALOG_COMMAND = "catalog"
 _STANDARD_COMMAND = "standard"
@@ -108,30 +105,9 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="run only these checks and their prerequisites as a partial run",
     )
-    worklist = commands.add_parser(
-        "worklist", help="report findings by layer"
-    )
-    worklist.add_argument(
-        "--json",
-        action="store_true",
-        help="write one JSON worklist document to stdout",
-    )
-    worklist.add_argument(
-        "check_ids",
-        metavar="CHECK",
-        nargs="*",
-        help="check id (default: every layered check in the active layer)",
-    )
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
     survey.add_argument("--progress", action="store_true", help="write progress events to stderr")
-    outline = commands.add_parser(_OUTLINE_COMMAND, prog="outline", help="read a repository map snapshot")
-    outline.add_argument("snapshot", metavar="SNAPSHOT")
-    node = outline.add_mutually_exclusive_group()
-    node.add_argument("--section", type=int, choices=range(1, 6), metavar="N")
-    node.add_argument("--module", metavar="NAME")
-    node.add_argument("--file", metavar="PATH")
-    outline.add_argument("--depth", type=int, metavar="N")
     catalog = commands.add_parser(
         _CATALOG_COMMAND, help="prove every catalog rule against its fixtures"
     )
@@ -167,12 +143,6 @@ class _Options:
     progress: bool = False
     json: bool = False
     only: list[str] | None = None
-    check_ids: list[str] = field(default_factory=list)
-    snapshot: str = ""
-    section: int | None = None
-    module: str | None = None
-    file: str | None = None
-    depth: int | None = None
     fixtures: str | None = None
     complete: bool = False
     gate: str | None = None
@@ -330,8 +300,6 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
         identified = _IDENTIFIED_COMMANDS.get(args.command)
         if identified is not None:
             return identified(root, config, tools, args, invocation)
-        if args.command == "worklist":
-            return command_worklist(root, config, args.check_ids, json_output=args.json)
         return int(not Inventory(root, config).hygiene().show())
 
 
@@ -340,7 +308,7 @@ def _report_cli_error(
 ) -> int:
     if not isinstance(error, UsageError) and args.command not in (_CHECK_COMMAND, _SURVEY_COMMAND):
         raise error
-    if args.command != _OUTLINE_COMMAND and "--json" in raw:
+    if "--json" in raw:
         _print_error_document(str(error), args, invocation)
     notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
     print(error, *notes, sep="\n", file=sys.stderr)
@@ -404,8 +372,6 @@ def main(argv: list[str] | None = None) -> int:
         if error is not None:
             raise error
         _configure_process(args, set_pool=argv is None)
-        if args.command == _OUTLINE_COMMAND:
-            return command_outline(args.snapshot, args.section, args.module, args.file, args.depth)
     except UsageError as error:
         return _report_cli_error(error, args, raw, _Invocation())
     return _main(raw, args)

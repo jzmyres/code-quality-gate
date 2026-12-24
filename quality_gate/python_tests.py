@@ -21,7 +21,6 @@ from .adapter_core import (
     SelectedRun,
 )
 from .coverage_tool import (
-    CoverageMode,
     combine_coverage,
     coverage_config_path,
     coverage_config_text,
@@ -59,7 +58,6 @@ class _PythonTestsSpec(SuiteSpec):
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
-    coverage: CoverageMode
 
     @property
     def declared_paths(self) -> tuple[str, ...]:
@@ -77,12 +75,6 @@ def parse_spec(
     if pattern_text is None or pattern is None:
         raise table.mismatch("tests_pattern", "a regular expression with one capture group")
     budget = table.budget_seconds()
-    mode = raw.get("coverage", CoverageMode.LINE)
-    if mode not in CoverageMode:
-        raise table.error(
-            "coverage", " or ".join(repr(name.value) for name in CoverageMode), repr(mode),
-        )
-    assert isinstance(mode, str)
     runner = _python_runner(path.parent, run)
     return _PythonTestsSpec(
         run,
@@ -91,7 +83,6 @@ def parse_spec(
         skipped_pattern_text,
         skipped_pattern,
         budget,
-        CoverageMode(mode),
         discovery=test_shards.discovery_start(*runner) if runner else None,
     )
 
@@ -113,9 +104,9 @@ def _python_prefix() -> list[str]:
     return [sys.executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
 
 
-def _coverage_prefix(root: Path, data_dir: Path, mode: CoverageMode) -> list[str]:
-    """Write the coverage configuration for MODE and return the coverage command prefix."""
-    write_coverage_config(data_dir, root, mode)
+def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
+    """Write the line-coverage configuration and return the coverage command prefix."""
+    write_coverage_config(data_dir, root)
     tool, installation = installed_tool(coverage_tool_name())
     return ProcessSupervisor.script_command(
         Path(__file__).with_name("covrun.py"),
@@ -533,13 +524,13 @@ def _tests_setup(
     trace_shell: bool = False,
     coverage: bool = True,
 ) -> tuple[Path, list[str]] | CheckResult:
-    check_run, spec = status.run, status.spec
+    check_run = status.run
     data_dir = evidence_dir / "data"
     operation = "create coverage data directory"
     try:
         data_dir.mkdir()
         CheckDeadline.mark("coverage setup")
-        python_prefix = _coverage_prefix(root, data_dir, spec.coverage) if coverage else _python_prefix()
+        python_prefix = _coverage_prefix(root, data_dir) if coverage else _python_prefix()
         if trace_shell:
             CheckDeadline.mark("Bash trace setup")
             operation = "set up Bash trace evidence"
@@ -579,7 +570,7 @@ def _tests_evidence(
 ) -> test_results.CoverageEvidence | CheckResult:
     from .coverage_tool import coverage_config_problem
 
-    settings = coverage_config_text(root, status.spec.coverage)
+    settings = coverage_config_text(root)
     CheckDeadline.mark("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
@@ -609,10 +600,6 @@ def run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()
     """Execute the configured suite, or the runner arguments' selection, with coverage and case totals."""
     sampler = resources.Sampler()
     result = _run_suite(context, sampler, selection=selection)
-    spec = context.check.spec
-    assert isinstance(spec, _PythonTestsSpec)
-    if result.measurement is not None:
-        result.measurement = {**result.measurement, "coverage_mode": spec.coverage}
     return test_results.report_resources(context, result, sampler)
 
 
@@ -654,10 +641,10 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     result = check_run.no_selected_test()
     if coverage:
         configuration = coverage_config_path(setup[0])
-        settings = coverage_config_text(context.root, spec.coverage)
+        settings = coverage_config_text(context.root)
         combined = context.evidence_dir / "combined" / ".coverage"
         unexecuted = [str(context.root / path) for path in sorted(reached)]
-        write_unexecuted_coverage(combined, settings, unexecuted)
+        write_unexecuted_coverage(combined, unexecuted)
         result.evidence_path = combined
         result.adapter_data = test_results.CoverageEvidence(combined, configuration, settings)
     return result

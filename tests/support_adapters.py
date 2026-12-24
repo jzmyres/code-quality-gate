@@ -1,4 +1,4 @@
-"""Adapter descriptors shared by check and worklist fixtures."""
+"""Adapter descriptors shared by check fixtures."""
 from __future__ import annotations
 
 import contextlib
@@ -43,9 +43,10 @@ def run_stub(context: adapters.AdapterContext) -> gate_result.CheckResult:
 
 STUB_PROFILE_RULE = adapter_core.ProfileRule(required=False, repository_wide=True)
 STUB_ADAPTER = dataclasses.replace(
-    adapters.ADAPTERS["command"], name="stub", keys=(), parse=parse_stub, run=run_stub,
-    profile_rule=STUB_PROFILE_RULE, runs_suite=False, budget=None, layer=None, no_tests_hint="",
-    full_measurement_reason=None, can_skip_empty_selection=None,
+    adapters.ADAPTERS["source_chars"], name="stub", keys=(), parse=parse_stub, run=run_stub,
+    profile_rule=STUB_PROFILE_RULE, runs_suite=False, budget=None, layer=None,
+    full_measurement_reason=None, can_skip_empty_selection=None, location_coverage="none",
+    subject_noun="", failure_wording="metric", file_local=False,
 )
 
 

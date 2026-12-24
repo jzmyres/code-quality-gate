@@ -79,7 +79,7 @@ consumers.
 
 ## Launches
 
-Every production file, and the command of each `command` check and test suite, is read for the
+Every production file, and the command of each configured test suite, is read for the
 entries it hands an interpreter.
 
 * The launchers are the process calls that [module graph](module_graph.md) reads in Python, the
@@ -100,5 +100,5 @@ entries it hands an interpreter.
 A launch whose entry cannot be read from its text consumes nothing. It is listed in
 `measurement.unresolved_launches` with its `path`, `line` and `entry` (`function`, `form`, `module`
 or `script`): a computed operand or program, a form the Lisp reader refuses, an Emacs Lisp
-`apply`, or a process call that takes shell text. A policy command is reported at line 1 of the
+`apply`, or a process call that takes shell text. A configured test suite command is reported at line 1 of the
 policy file. An unresolved launch is not a finding.

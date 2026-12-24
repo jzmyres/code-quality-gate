@@ -22,7 +22,6 @@ _UNTYPED_ADAPTER = "untyped_interior"
 _CRAP_CHECKS = MappingProxyType({"python": "crap", "bash": "shell-crap", "lisp": "elisp-crap"})
 _KNOWN_SOURCES = ("json.loads", "json.load", "tomllib.loads", "tomllib.load")
 _SETTINGS: Mapping[str, RawTable] = MappingProxyType({
-    "shape": {"scope": "tree", "base": "HEAD"},
     _UNTYPED_ADAPTER: {"sources": []},
 })
 _FIXED_TABLES = MappingProxyType({"names": ("banned", "min_length"), "hygiene": ("max_bytes",)})

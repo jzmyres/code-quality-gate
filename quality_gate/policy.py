@@ -222,9 +222,9 @@ class PolicyTable:
             raise self.error(field, f"an integer <= {maximum}", str(value))
         return value
 
-    def budget_seconds(self, default: int = _SUITE_BUDGET_SECONDS) -> int:
+    def budget_seconds(self) -> int:
         """Read the execution budget, which defaults to the allowance of a whole suite."""
-        return self.integer("budget_seconds", default, minimum=1)
+        return self.integer("budget_seconds", _SUITE_BUDGET_SECONDS, minimum=1)
 
     def number(self, field: str, default: float | None = None, *, minimum: float = -math.inf) -> float:
         """Read a finite number and enforce the lower bound."""
@@ -649,11 +649,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def no_tests_hint(self) -> str:
-        """Add context when naming a configured prerequisite with no test evidence."""
-        ...
-
-    @property
     def location_coverage(self) -> str:
         """Declare how completely the adapter attaches source locations to its findings."""
         ...
@@ -699,10 +694,6 @@ class PolicyAdapter(Protocol):
         """Resolve this check's required predecessors from the validated earlier entries."""
         ...
 
-    def resolve_metric_version(self, default: str, required: CheckDef | None) -> str:
-        """Resolve this check's metric version from its parsed default and its validated required check."""
-        ...
-
 
 def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str | None:
     required_descriptor = required.descriptor
@@ -712,7 +703,7 @@ def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str 
         if required.produces_tests:
             return None
         return ("expected the id of an earlier check that produces tests, "
-                f"got {actual} that produces no tests{required_descriptor.no_tests_hint}")
+                f"got {actual} that produces no tests")
     if descriptor.requires_adapter not in (None, required.adapter):
         return f"expected the id of a {descriptor.requires_adapter} check declared earlier, got {actual}"
     language = descriptor.requires_suite_coverage
@@ -749,13 +740,7 @@ def _check_header(table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> 
 
 def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> CheckDef:
     descriptor = _check_header(table, adapters)
-    configured = table.fields.get("layer")
-    if descriptor.layer != "configured":
-        layer = None if descriptor.layer == "no_debt" else descriptor.layer
-    elif configured is None or isinstance(configured, str) and configured in Layer:
-        layer = configured
-    else:
-        raise table.error("layer", f"one of {', '.join(Layer)}", repr(configured))
+    layer = None if descriptor.layer == "no_debt" else descriptor.layer
     return CheckDef(
         id=name, adapter=descriptor.name,
         metric_version="", evidence=(), spec=None, threshold=None,
@@ -772,9 +757,7 @@ def _complete_check(
     required = descriptor.required_checks(parts.requires, list(checks.values()))
     return replace(
         check,
-        metric_version=check.metric_version or descriptor.resolve_metric_version(
-            parts.metric_version, checks.get(parts.requires) if parts.requires is not None else None,
-        ),
+        metric_version=parts.metric_version,
         evidence=parts.evidence,
         spec=parts.spec,
         threshold=parts.threshold,

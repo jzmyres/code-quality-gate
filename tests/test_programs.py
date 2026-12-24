@@ -82,16 +82,6 @@ class ProgramFileTests(FixtureCase):
         })
         self.assertEqual(self.programs_found(), {"script.py"})
 
-    def test_configured_runner_launches_script(self) -> None:
-        self.add_script()
-        self.write_config(_API_CONFIG + '[checks.probe]\nadapter = "command"\nclasses = ["python"]\n'
-                          'run = ["{python}", "script.py"]\ntests_pattern = "^(\\\\d+) passed"\n')
-        self.assertEqual(self.findings(), {
-            ("orphan.py", "dead", "unused-public"),
-            ("script.py", "main", "unused-public"),
-        })
-        self.assertEqual(self.programs_found(), {"script.py"})
-
     def test_test_runner_launches_script(self) -> None:
         self.add_script()
         self.write_config(_API_CONFIG + '[checks.tests]\nadapter = "tests"\n[checks.tests.python]\n'

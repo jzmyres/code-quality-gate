@@ -68,10 +68,10 @@ M the run's total output size, then each tail line as `check: | LINE`. An empty 
 See the [result schema](../SCHEMA.md#result-check---json).
 
 Each test run receives an empty, private `TMPDIR` under the gate's scratch root. This includes
-Python and Lisp suites, commands with `tests_pattern`, mutation runs, fails-first replays and
+Python and Lisp suites, mutation runs, fails-first replays and
 test-cost confirmations. Each entry left directly in that directory after a passing run produces
 a blocking finding naming the entry and the run. Native suites report `tests/leak`. The other
-checks report `command/leftover`, `mutation/leftover`, `fails_first/leftover` or `test_cost/leftover`.
+checks report `tests/leak`, `mutation/leftover`, `fails_first/leftover` or `test_cost/leftover`.
 The bound is zero and no policy key can disable the rule.
 
 The summary counts each top-level entry and all the files and directories below it. For example,
@@ -123,7 +123,7 @@ matches more than once (`ambiguous test summary`), `skipped_pattern` matches mor
 installed. On `pass` the adapter combines the registered coverage datasets and keeps the combined data
 as the evidence for checks that require it. The core keeps one run directory for all check evidence
 and removes it when the run ends, including when a check fails or the run limit stops the run. A run
-directory that cannot be removed is an error (exit 2). The `worklist` command runs its checks through
+directory that cannot be removed is an error (exit 2). A `check` run runs its checks through
 the same loop, so it uses the same run directory and run limit. Pattern matching runs in an
 interruptible child with its own budget.
 
@@ -152,7 +152,7 @@ it could not be measured. It is null when neither a diff base nor a changed-test
 
 `measurement.slowest_tests` contains up to ten rows ranked by `cost_medians`.
 `measurement.changed_tests` lists every measured changed test in subject order. Test rows carry
-the suite check ID, runner `language` (or null for a command check), native ID, subject,
+the suite check ID, runner `language` (or null when the suite has none), native ID, subject,
 `cost_medians`, `cpu_seconds`, `wall_seconds`, and a `reading` of
 `in-run` or `alone`. Findings carry the selected reading in their `measurement`.
 Changed-test rows carry `in_run_cost_medians`, `in_run_cpu_seconds`, and `confirmed`. Every test

@@ -66,14 +66,12 @@ def test_patterns(table: PolicyTable) -> tuple[
     return tests_text, tests_re, skipped_text, skipped_re
 
 
-def command_patterns(spec: SummaryPatterns, must_match: str | None = None) -> dict[str, str]:
+def command_patterns(spec: SummaryPatterns) -> dict[str, str]:
     """Collect the compiled output predicates used to judge a command result."""
     patterns: dict[str, str] = {}
     for name, value in (("tests", spec.tests_pattern), ("skipped", spec.skipped_pattern)):
         if value is not None:
             patterns[name] = value
-    if must_match is not None:
-        patterns["must_match"] = must_match
     return patterns
 
 
@@ -97,17 +95,15 @@ def capture_reason(result: RunResult, error: str | None) -> str | None:
 
 
 def match_summary(
-    spec: SummaryPatterns, result: RunResult, remaining: float, *, must_match: str | None = None,
+    spec: SummaryPatterns, result: RunResult, remaining: float,
 ) -> tuple[int | None, int | None, str | None]:
     """Verify the configured test summary and return counts or a refusal reason."""
     matches, evaluation = pattern_matches(
-        command_patterns(spec, must_match), retained_output(result), remaining,
+        command_patterns(spec), retained_output(result), remaining,
     )
     if matches is None:
         detail = "no matching result" if evaluation is None else evaluation.error or evaluation.execution
         return None, None, f"could not match the configured test summary: {detail}"
-    if must_match is not None and not matches.get("must_match"):
-        return None, None, f"must_match {must_match!r} did not match the command output"
     ran, skipped, reason = summarize_matches(spec, matches.get("tests", []), matches.get("skipped", []))
     return ran, skipped, capture_reason(result, reason)
 

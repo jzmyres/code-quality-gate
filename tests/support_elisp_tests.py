@@ -45,8 +45,4 @@ adapter = "tests"
 [checks.legacy-tests.lisp]
 suite = "tests/suite.el"
 {extra}
-[checks.smoke]
-adapter = "command"
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
 '''

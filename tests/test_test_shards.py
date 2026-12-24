@@ -431,7 +431,7 @@ class CoverageRestartTests(unittest.TestCase):
             "        subprocess.run(['true'], check=True)\n",
             encoding="utf-8",
         )
-        prefix = python_tests._coverage_prefix(root, temporary / "data", coverage_tool.CoverageMode.LINE)
+        prefix = python_tests._coverage_prefix(root, temporary / "data")
         environment = runner.explicit_environment()
         result = subprocess.run(
             [
@@ -471,7 +471,7 @@ class ShardsTests(unittest.TestCase):
         self, name: str, command: list[str], invocations: int,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, list[int]]]:
         data_dir = self.temporary / name
-        prefix = python_tests._coverage_prefix(self.root, data_dir, coverage_tool.CoverageMode.LINE)
+        prefix = python_tests._coverage_prefix(self.root, data_dir)
         environment = runner.explicit_environment()
         if command[0] == str(self.script):
             command = [
@@ -485,7 +485,7 @@ class ShardsTests(unittest.TestCase):
         combined = data_dir / "combined" / ".coverage"
         coverage_tool.combine_coverage(
             data_dir, combined,
-            coverage_tool.coverage_config_text(self.root, coverage_tool.CoverageMode.LINE),
+            coverage_tool.coverage_config_text(self.root),
         )
         manifest = coverage_tool.import_coverage().CoverageData(str(combined))
         manifest.read()

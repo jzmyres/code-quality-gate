@@ -359,13 +359,19 @@ class TestEvidenceTests(FixtureCase):
         argv = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
         self.write_config(python_policy(argv, skipped_pattern=r"skipped=(\d+)"))
         check = self.gate_rows("tests")
-        self.assertEqual(check["measurement"], {"tests": 3, "coverage_mode": "line"})
+        self.assertEqual(check["measurement"], {"tests": 3})
         self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.clear_work_logs()
         argv = [sys.executable, "-c", "print('Ran 5 tests in 1s')"]
-        self.write_config(python_policy(argv, adapter="command"))
+        self.write_config(python_policy(argv, adapter="tests"))
         check = self.gate_rows("tests")
-        self.assertEqual(check["measurement"], {"tests": 5})
+        self.assertEqual(check["measurement"], {
+            "tests": 5,
+            "missing_readers": [
+                {"language": "python", "driver": "test assertions", "paths": []},
+                {"language": "python", "driver": "test leaks", "paths": []},
+            ],
+        })
         self.assertNotIn("test_results", check)
 
     def test_unittest_empty_discovery_writes_receipt_with_no_tests_exit(self) -> None:

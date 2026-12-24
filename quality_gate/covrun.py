@@ -29,7 +29,6 @@ only a missing script is refused before the start.
 """
 from __future__ import annotations
 
-import configparser
 from dataclasses import dataclass
 import importlib.util
 import json
@@ -118,16 +117,6 @@ def _prepared(
             f"coverage configuration is missing at {config_file}; "
             "the Python runner of the tests check creates it"
         )
-    parser = configparser.ConfigParser(interpolation=None)
-    try:
-        parser.read_string(config_file.read_text(encoding="utf-8"))
-        branch = parser.getboolean("run", "branch")
-    except (OSError, UnicodeDecodeError, configparser.Error, ValueError) as error:
-        raise ValueError(
-            f"coverage configuration {config_file}: expected a [run] branch boolean, got {error}"
-        ) from error
-    if branch and not any((coverage_dir / "coverage").glob("tracer*.so")):
-        raise ValueError("can't import CTracer: the pinned coverage install has no C tracer")
     return data_dir, source_root, coverage_dir, config_file, registry, command
 
 
@@ -223,10 +212,9 @@ def _run_dataset(
 
 
 def _run(argv: list[str]) -> int | None:
-    """Run coverage with the gate-owned metric settings.
+    """Run line coverage with the gate-owned metric settings.
 
-    Line mode runs on the sysmon core and branch mode on the C tracer. The
-    consumer's configuration cannot change the mode or add omit rules.
+    The consumer's configuration cannot change the measure or add omit rules.
     """
     if len(argv) < 9:
         return _fail(

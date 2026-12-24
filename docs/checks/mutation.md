@@ -14,13 +14,11 @@ a selected language has no mutation site reader. `python_mutation` is an unknown
 
     [checks.elisp-mutation]
     adapter = "mutation"
-    scope = "changed"
-    base = "HEAD"
     requires = "elisp-tests"
 
 Use `requires` to name an earlier test check. Emacs Lisp uses the ERT suite and load paths
 from the required `tests` check with a Lisp runner. Python and Bash accept the same required
-checks: a command check with test summary patterns, a Python unittest suite, or an ERT suite.
+checks: a Python unittest suite or an ERT suite.
 The suite can establish that it reaches an Emacs Lisp or Bash function in a separate copy with a
 function-entry probe. A function in either language no test reaches is a finding.
 
@@ -47,8 +45,6 @@ and exit calls. The adapter swaps `-eq`/`-ne`, `-lt`/`-le`, `=`/`!=`, and
 
     [checks.mutation]
     adapter = "mutation"
-    scope = "changed"                     # only changed
-    base = "HEAD"                         # required; the diff base
     test_runner = "unittest"              # optional; use "pytest" for pytest tests
     mutant_seconds = 10                   # optional; one mutant's test run
     reasons.mutant_seconds = "allow up to 10 seconds for one mutant's tests"
@@ -128,7 +124,7 @@ the failing test. By default, the selected test files run against the original f
 function and against each mutant, using separate copies. The bounded runner starts
 `unittest discover -s DIR -p FILE` in isolated Python, one file at a time.
 
-Use `requires` to run a named Python unittest suite or test-producing command as a cohort.
+Use `requires` to run a named Python unittest suite as a cohort.
 The isolated interpreter for required suites and unittest discovery can import from the copy root and the configured
 `python_import_roots` within that copy. Unittest cohorts must complete at least one unskipped
 case. Skipped fixtures contribute zero cases. A required suite must also satisfy its configured
@@ -186,7 +182,7 @@ after its copy. In unittest mode, a mutant that exceeds its run is `timed out` a
 only when the original tests passed within `mutant_seconds`. If the original tests fail or exceed
 their own time, the check is an error. A check whose total time reaches `run_seconds` stops and
 reports an `over budget` finding for each unfinished function. It records each generated mutant
-that did not run as `not run (over budget)`. An invalid `base` is a check error.
+that did not run as `not run (over budget)`. An invalid `--diff-base` is a check error.
 
 A surviving mutant is one finding, value `1` against threshold `0`, with the exact message:
 
@@ -223,14 +219,15 @@ The finding's `measurement` carries `subject` (`FILE:FUNCTION`), `file`, `functi
 ## Policy
 
 * `mutation` replaces the `python_mutation` identifier, which is an unknown adapter.
-  It measures Python, Emacs Lisp, and shell through the language registry. It requires `base`. `scope`, when present, is
-  `changed`; `mutant_seconds` (default 10), `function_mutants` (default 20) and
+  It measures Python, Emacs Lisp, and shell through the language registry. It requires a
+  `--diff-base` run; `mutant_seconds` (default 10), `function_mutants` (default 20) and
   `run_seconds` (default 300) are positive integers. Each mutant is a single source span
-  replacement in a repository copy. `requires` names an earlier test-producing check.
+  replacement in a repository copy. Policy `scope` and `base` keys are unknown keys and are refused.
+  `requires` names an earlier test-producing check.
   The gate's shipped policy contains no checks using this adapter. `make mutation` runs the
   gate's Python, Emacs Lisp, and shell mutation tests on demand.
-  For Emacs Lisp this is an ERT suite from the Lisp runner. Bash uses a test-producing command or
-  Python unittest or ERT suite and reports functions with neither a test reference nor observed reach.
+  For Emacs Lisp this is an ERT suite from the Lisp runner. Bash uses a Python unittest or ERT suite
+  and reports functions with neither a test reference nor observed reach.
   Python runs the same required suites as Bash with `requires`. Omit `requires` to use
   discovery. Discovery accepts `test_runner = "unittest"` (the default) or `test_runner = "pytest"`. A policy that sets both
   `requires` and `test_runner` is an error. Test homes and temporary directories are created

@@ -26,7 +26,7 @@ from typing import Literal, TypedDict
 from unittest import mock
 
 from support import report_text
-from support import BASE_CONFIG, GATE, RUFF_VERSION, FixtureCase, output
+from support import GATE, RUFF_VERSION, FixtureCase, output
 
 from quality_gate import tools as gate_tools
 from quality_gate.cli import main
@@ -1956,10 +1956,7 @@ class ToolUseVerificationTests(FixtureCase):
         expected = self.payload_digest(installation)
         self.set_tool_payload("ruff", expected)
         self.write_config(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["{tool:ruff}", "--version"]',
-            )
+            "schema = 2\n\n[checks.smoke]\nadapter = \"lint\"\nclasses = [\"python\"]\n"
         )
         return tools, installation, binary, sentinel, expected
 
@@ -2040,17 +2037,10 @@ class ToolUseVerificationTests(FixtureCase):
             f"open({str(sentinel)!r}, 'w').write('ran\\n')\n",
         )
         self.write_config(
-            BASE_CONFIG.replace(
-                'adapter = "command"', 'adapter = "tests"'
-            )
-            .replace(
-                'run = ["python3", "-c", "print(1)"]',
-                f"[checks.smoke.python]\nrun = {json.dumps(['{python}', 'tests/probe.py'])}",
-            )
-            .replace(
-                "tests_pattern = '(\\d+)'",
-                f"tests_pattern = {json.dumps(r'^Ran (\\d+) tests?')}",
-            )
+            "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\n"
+            "[checks.smoke.python]\n"
+            f"run = {json.dumps(['{python}', 'tests/probe.py'])}\n"
+            f"tests_pattern = {json.dumps(r'^Ran (\d+) tests?')}\n"
         )
         result, document = self.run_json(tools_dir=tools)
         self.unsupported_check(

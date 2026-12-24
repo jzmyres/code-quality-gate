@@ -1,6 +1,7 @@
 """Mutation must run through each language driver's own test capability."""
 from __future__ import annotations
 
+import inspect
 import signal
 import unittest
 from dataclasses import replace
@@ -12,7 +13,7 @@ from support_mutation import MutationCase, mutation_attempt, mutation_config
 
 from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
 from quality_gate import mutation as engine
-from quality_gate.files import MeasurementUnavailableError
+from quality_gate.files import DiffBase, DiffBaseOverride, MeasurementUnavailableError
 from quality_gate.policy import ConfigError, GateError, PolicyTable, RawTable
 from quality_gate.runner import RunResult
 
@@ -138,17 +139,6 @@ class RequiredSuiteDriverTests(MutationCase):
             "tests/test_app.py": STRONG,
         })
 
-    def test_required_command_suite_kills_a_python_mutant_as_it_does_for_bash(self) -> None:
-        self.write_config(mutation_config(tests_check=False, requires="smoke").replace(
-            'run = ["python3", "-c", "print(1)"]', 'run = ["python3", "-I", "checks/run_checks.py"]',
-        ))
-        self.assert_suite_kills({
-            "checks/run_checks.py": (
-                "import sys\nsys.path.insert(0, 'src')\nfrom pkg.app import flag\n"
-                "print(1)\nraise SystemExit(0 if flag() else 1)\n"
-            ),
-        })
-
     def assert_original_unmeasured(self, tests: str, reason: str) -> None:
         self.base_commit({
             "pkg/app.py": "def flag():\n    return False\n",
@@ -196,7 +186,6 @@ class RequiredSuiteDriverTests(MutationCase):
         self.write_config(BASE_CONFIG + """
 [checks.mutation]
 adapter = "mutation"
-base = "HEAD"
 """)
         self.base_commit()
         self.add_file("tool.js", "export const flag = true;\n")
@@ -372,9 +361,13 @@ class DriverDeclarationTests(MutationCase):
         from support import fixture_check, fixture_context
 
         self.base_commit()
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10, "bogus")
+        spec = engine._MutationSpec(10, 20, 10, "bogus")
         check = fixture_check("mutation", "mutation", spec)
-        result = engine._run_mutation(fixture_context(root=self.repo, check=check))
+        context = replace(
+            fixture_context(root=self.repo, check=check),
+            base_override=DiffBaseOverride(base=DiffBase("HEAD", "--diff-base")),
+        )
+        result = engine._run_mutation(context)
         self.assertEqual(result.outcome, "error")
         reason = result.reason or ""
         self.assertIn("test_runner", reason)
@@ -530,10 +523,9 @@ class DriverEvidenceUnitTests(unittest.TestCase):
             output_truncated=True, output_tail=b"verbose tail\nRan 1 test in 0.1s\nOK\n",
         )
         self.assertIsNone(python_lang._required_unittest_reason(configured, result, 5.0))
-        _ran, _skipped, reason = output_patterns.match_summary(
-            configured, result, 5.0, must_match=r"^started correctly$",
+        self.assertNotIn(
+            "must_match", inspect.signature(output_patterns.match_summary).parameters,
         )
-        self.assertIn("must_match '^started correctly$' did not match", reason or "")
 
 
 class DriverHelperTests(unittest.TestCase):
@@ -733,7 +725,7 @@ class DriverHelperTests(unittest.TestCase):
             cohorts=lambda _context, _functions, _paths, _mode, _read: ({}, {}),
         )
         drivers = engine._SuiteDrivers(suites={}, runners={"empty": discover, "first": discover})
-        spec = engine._MutationSpec("changed", "HEAD", 10, 20, 10, "other")
+        spec = engine._MutationSpec(10, 20, 10, "other")
         with self.assertRaisesRegex(MeasurementUnavailableError, "first: test_runner 'other'.*custom"):
             engine._discovery_cohorts(fixture_context(), spec, changed, drivers, engine._SelectedSources())
 

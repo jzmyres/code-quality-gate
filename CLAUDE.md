@@ -14,8 +14,7 @@ cycles, folder interfaces, the per-file depth bound and the program-dependency r
 no module contract.
 Checks receive the drivers through their run context. The gate judges the tree it checks using
 that tree's own policy and tool configuration. Every tool of a run resolves from the tools lock
-read at its start. This repository's own
-`quality-gate.toml` enables `variant_dispatch` with `scope = "tree"`.
+read at its start.
 The regular gate and the CI run on push to `main` omit mutation testing. For mutation
 sessions, run `make mutation` locally or manually dispatch the CI workflow to run its mutation
 job. Record surviving mutants as backlog items.

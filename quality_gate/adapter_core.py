@@ -145,7 +145,6 @@ class AdapterDescriptor:
     suite_evidence: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
     parser_validates_keys: bool = False
-    no_tests_hint: str = ""
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
     profile_rule: ProfileRule = field(kw_only=True)
@@ -173,7 +172,7 @@ class AdapterDescriptor:
     selects_inventory_code: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False
-    metric_version: Callable[[CheckDef | None], str] | None = None
+    metric_version: str | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
     source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
@@ -249,12 +248,6 @@ class AdapterDescriptor:
                 if descriptor.provides_suite_coverage:
                     dependencies.append(check.id)
         return tuple(dependencies)
-
-    def resolve_metric_version(self, default: str, required: CheckDef | None) -> str:
-        """Return the metric version the adapter derives from its required check, else DEFAULT."""
-        if self.metric_version is None or required is None:
-            return default
-        return self.metric_version(required)
 
 
 @runtime_checkable
@@ -361,8 +354,6 @@ class _CoverageDetails(TypedDict, total=False):
     """Additional coverage observations supplied by a language driver."""
 
     excluded_lines: list[int] | tuple[int, ...]
-    branches: int
-    covered_branches: int
 
 
 @dataclass(frozen=True)

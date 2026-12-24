@@ -67,10 +67,8 @@ run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
 [checks.unused]
-adapter = "command"
+adapter = "mutation"
 classes = ["lisp"]
-layer = "detail"
-run = ["missing-command", "{files}"]
 """
 
 
@@ -102,19 +100,6 @@ class ProfileTests(FixtureCase):
         )
         row = next(item for item in report_rows(exported, "checks") if item["id"] == "unused")
         self.assertEqual(row["outcome"], "not_applicable")
-
-    def test_empty_command_file_selection_does_not_launch_the_command(self) -> None:
-        self.write_config(PROFILE_POLICY + '''
-[checks.empty-command]
-adapter = "command"
-classes = ["lisp"]
-run = ["missing-command", "{files}"]
-''')
-        result, document = self.run_json("--only", "empty-command")
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "empty-command")
-        self.assertEqual(check["outcome"], "not_applicable")
-        self.assertEqual(check["measurement"], {"files": 0})
 
     def test_empty_class_selection_distinguishes_populated_and_empty_classes(self) -> None:
         config = load_config(self.repo)
@@ -368,10 +353,11 @@ tests_pattern = '(\\d+)'
         self.assertEqual(clones.min_tokens, 50)
         shape = config.checks["shape"].spec
         assert isinstance(shape, _ShapeSpec)
-        self.assertEqual((shape.scope, shape.max_chain, shape.clone_min_tokens), (
-            "tree", 6, 30,
+        self.assertEqual((shape.max_chain, shape.clone_min_tokens, shape.clone_similarity), (
+            6, 30, 0.95,
         ))
-        self.assertEqual(shape.clone_similarity, 0.95)
+        self.assertNotIn("scope", vars(shape))
+        self.assertNotIn("base", vars(shape))
         self.assertIsNotNone(config.names)
         assert config.names is not None
         self.assertEqual(set(config.names.banned), set(names.STANDARD_BANNED_NAMES))
@@ -428,22 +414,22 @@ tests_pattern = '(\\d+)'
             ('\n[checks.lint]\nadapter = "lint"\nclasses = ["python"]\n', "checks.lint.classes"),
             ('\n[checks.lint-extra]\nadapter = "lint"\n', "checks.lint-extra.adapter"),
             (
-                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                '\n[checks.shape]\nadapter = "shape"\n'
                 'max_chain = 6\nreasons.max_chain = "fixture reason"\n',
                 "checks.shape.max_chain",
             ),
             (
-                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                '\n[checks.shape]\nadapter = "shape"\n'
                 'max_chain = 7\nreasons.max_chain = "fixture reason"\n',
                 "checks.shape.max_chain",
             ),
             (
-                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                '\n[checks.shape]\nadapter = "shape"\n'
                 'clone_min_tokens = 30\nreasons.clone_min_tokens = "fixture reason"\n',
                 "checks.shape.clone_min_tokens",
             ),
             (
-                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                '\n[checks.shape]\nadapter = "shape"\n'
                 'clone_similarity = 0.95\nreasons.clone_similarity = "fixture reason"\n',
                 "checks.shape.clone_similarity",
             ),
@@ -483,11 +469,11 @@ tests_pattern = '(\\d+)'
                 "checks.crap.requires",
             ),
             (
-                '\n[checks.crap]\nadapter = "command"\nrun = ["true"]\n',
+                '\n[checks.crap]\nadapter = "lint"\n',
                 "checks.crap.adapter",
             ),
             (
-                '\n[checks.names]\nadapter = "command"\nrun = ["true"]\n',
+                '\n[checks.names]\nadapter = "lint"\n',
                 "checks.names.adapter",
             ),
             (

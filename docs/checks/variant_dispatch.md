@@ -8,8 +8,6 @@ Each finding carries its catalog rule id in the `rule` field.
 
     [checks.variant-dispatch]
     adapter = "variant_dispatch"
-    scope = "tree"                        # tree or changed
-    base = "HEAD"                         # optional; the diff base, used with changed
 
 `variant-dispatch` refuses the same vocabulary of names written in two places: two functions
 dispatching on it, a function and a table, or two tables, so every vocabulary lives in one declared
@@ -97,13 +95,8 @@ by sourcing it. Where it does not (Python and Emacs Lisp), a use is owned by the
 of the literal in such a language, in path and line order. Where it does (Bash), a use prefers a
 table of its own file, then the first reachable one in that order.
 
-`scope = "tree"` (the default) reports every finding. `scope = "changed"` reports a finding only when
-the diff from `base` adds or changes one of its owners or, for `vocabulary-literal`, its use line.
-The whole tree is still read for related owners and uses. `base` defaults to `HEAD`. An invalid
-base is a check error.
-
-This repository's own `quality-gate.toml` enables `variant_dispatch` in the `python`, `entry`, `hooks` and `elisp`
-classes with `scope = "tree"`.
+The adapter always evaluates the whole selected tree and reports every finding. Policy
+`scope` and `base` keys are unknown keys and are refused.
 
 The same adapter reports `TRIAL`, Python only: a function whose body contains one of three exact
 statement shapes, with `f` and `g` different module-level functions of the same module called on
@@ -162,7 +155,6 @@ expressions in those positions for independent vocabulary uses. Its measurement 
 
     vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
 
-In tree scope, the subject binds the use path, finding code, literal, and table path and name.
-Its value counts matching occurrences and its message names the first one. In changed scope,
-the adapter reports a use when its line or the owning declaration is touched.
+The subject binds the use path, finding code, literal, and table path and name.
+Its value counts matching occurrences and its message names the first one.
 Ownership of a shared spelling follows the using language's `sourced_tables`, as described above.

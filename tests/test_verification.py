@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import re
 import subprocess
-import sys
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -163,72 +162,6 @@ class VerificationTests(FixtureCase):
         self.assertEqual(document["decision"], "rejected")
         self.assertEqual(check["outcome"], "fail")
         return result, document, check
-
-    def command_producer(self, summary: str, *, requires: str | None = None) -> None:
-        self.add_test()
-        text = verification_config(requires=requires).replace(
-            'adapter = "tests"', 'adapter = "command"'
-        ).replace("[checks.tests.python]\n", "").replace(
-            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-            f"run = {json.dumps([sys.executable, '-c', f'print({summary!r})'])}",
-        )
-        self.write_config(text)
-
-
-
-    def test_command_producer_counts_are_carried_into_verification(self) -> None:
-        self.command_producer("Ran 10 tests in 0.1s\nskipped=2")
-        result, document, check = self.run_verification()
-        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
-        skipped = self.finding(check, "tests:tests:skipped")
-        self.assertEqual(skipped["value"], 2)
-        self.assertEqual(skipped.get("measurement"), {"ran": 10, "skipped": 2})
-        subjects = [str(row["subject"]) for row in report_rows(check, "findings")]
-        self.assertFalse(any(":not-run:" in subject for subject in subjects))
-        self.assertIn("check: verification: tests: not measured (no test source)", result.stderr)
-        self.assertIn(
-            {"language": None, "driver": "test source", "paths": []},
-            report_rows(check, "measurement", "missing_readers"),
-        )
-
-    def test_verification_requires_accepts_command_producer(self) -> None:
-        self.command_producer("Ran 1 test in 0.1s", requires="tests")
-        result, _document, check = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(self.finding(check, "tests:tests:skipped")["value"], 0)
-
-    def test_command_count_survives_bounded_output(self) -> None:
-        self.command_producer("Ran 3 tests in 0.1s")
-        self.add_file(
-            "tests/long_summary.py",
-            "print('x' * (1024 * 1024 + 1))\n"
-            "print('Ran 3 tests in 0.1s')\n",
-        )
-        config = self.repo / "quality-gate.toml"
-        text = config.read_text(encoding="utf-8")
-        self.write_config(text.replace(
-            json.dumps([sys.executable, "-c", "print('Ran 3 tests in 0.1s')"]),
-            json.dumps([sys.executable, "tests/long_summary.py"]),
-        ))
-        result, document, _check = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        producer = self.check_by_id(document, "tests")
-        self.assertEqual(producer["measurement"], {"tests": 3})
-
-    def test_unmatched_command_summary_leaves_verification_unmeasured(self) -> None:
-        self.command_producer("no test summary")
-        result, document, check = self.run_verification()
-        self.assertEqual(result.returncode, 1, output(result))
-        producer = self.check_by_id(document, "tests")
-        self.assertEqual(producer["outcome"], "unsupported")
-        self.assertIn("tests_pattern", report_text(producer, "reason"))
-        self.assertIn("did not match", report_text(producer, "reason"))
-        self.assertNotIn("measurement", producer)
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(check["findings"], [])
-        self.assertNotIn("measurement", check)
-        self.assertIn("test counts unreliable: tests did not pass", _field(check["reason"], str))
-
 
     def test_a_test_check_without_test_flagged_files_is_not_measured(self) -> None:
         self.write_config(verification_config().replace(

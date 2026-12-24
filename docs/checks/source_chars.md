@@ -8,9 +8,6 @@ Each finding carries its catalog rule id in the `rule` field.
 
     [checks.source-chars]
     adapter = "source_chars"
-    scope = "all"                       # all | changed
-    base = "HEAD^"                      # used when scope = "changed"
-    include_untracked = true            # used when scope = "changed"
 
 `source-chars` reads every file its adapter judges — production, test-flagged and non-code alike — and scans their actual characters. Only a
 regular file is read: a tracked symlink, FIFO, socket or device is reported as `PATH:not-scanned` and is
@@ -18,9 +15,7 @@ never followed and never read, and that subject gates like any other.
 The table is fixed: TAB, LF, and CR only as part of CRLF are allowed; a form feed is allowed only at
 the start of a line as an Emacs page separator. NUL and the other C0 controls, bare CR, ESC, DEL,
 C1 controls (`U+0080`–`U+009F`), and bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) are
-rejected. The two-character escape `\r` is text, not a CR byte, and is not flagged. The character table is gate data; a policy that sets `allow` or `deny` is refused with the key named. `scope = "all"` is the default and scans the whole selected tree; the
-scan is cheap enough for every run. `scope = "changed"` limits it to files changed from `base` and,
-when enabled, untracked files. An invalid base is a check error, never a pass.
+rejected. The two-character escape `\r` is text, not a CR byte, and is not flagged. The character table is gate data; a policy that sets `allow` or `deny` is refused with the key named. The check always scans the whole selected tree; policy `scope`, `base` and `include_untracked` settings are unknown keys and refused.
 
 Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the total number of occurrences, a
 `location` of `PATH:LINE:COLUMN` for the first occurrence, a `measurement` containing that first

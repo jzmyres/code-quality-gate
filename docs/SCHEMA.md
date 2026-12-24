@@ -16,9 +16,9 @@ Likewise `lint` runs the `shellcheck` found on PATH when the selection contains 
 
 ## Worker count
 
-The gate counts workers with `runner.Workers.default()`. In a Python `tests` check or a `command`
-check's `run` list, the standalone argument `{workers}` expands to that count; embedding `{workers}`
-inside a longer argument is a usage error. The `check --cpu-unit` flag selects how the gate sizes
+The gate counts workers with `runner.Workers.default()`. In a Python `tests` check's `run` list,
+the standalone argument `{workers}` expands to that count; embedding `{workers}` inside a longer
+argument is a usage error. The `check --cpu-unit` flag selects how the gate sizes
 the worker count. With `logical` (the default), it counts logical CPUs in the process's affinity
 mask. With `physical`, it counts the distinct CPU sibling groups represented in the mask.
 Both units cap the count at the effective cgroup CPU quota. Physical mode reports an error for
@@ -53,25 +53,23 @@ Rules:
   pin with no policy edit.
 - A policy declares only what the gate cannot know: test suites and their commands, time limits
   with a reason, import and load paths, the package error root, untyped-data sources beyond the
-  gate's own for a language, and checks outside the standard (`command`, `mutation`,
-  `module_depth`, `test_cost`).
+  gate's own for a language, and checks outside the standard (`mutation`, `module_depth`,
+  `test_cost`).
 - A value the standard fixes is refused with its key named, whether it repeats the standard value
   or is looser or stricter: `[names]` banned names and minimum length, CRAP thresholds, clone
   lengths, `[hygiene].max_bytes`, the fixed shape bounds, the test-cost ceilings, and the `classes`
   of a required check.
 - Test suites are declared as `[checks.<id>]` with one `[checks.<id>.python]` or
   `[checks.<id>.lisp]` table. Python runners require `run` and `tests_pattern`; Lisp runners require
-  a repository-relative `suite`. `load_path`, `budget_seconds` with a reason, `coverage` and
+  a repository-relative `suite`. `load_path`, `budget_seconds` with a reason and
   `skipped_pattern` are accepted where the runner supports them.
 - `python_import_roots` and `module_dirs` keep their meanings. `lint` accepts `load_path`,
-  `budget_seconds`, `ruff_config`; `untyped_interior` accepts additional `sources`; `shape`,
-  `variant_dispatch` and `source_chars` accept `scope` and `base` where they apply. The standard's
-  own value of `scope` is `tree`.
+  `budget_seconds`, `ruff_config`; `untyped_interior` accepts additional `sources`. Policy `scope`
+  and `base` keys are unknown keys and are refused.
 - CRAP is not declared. Every production language is scored from the coverage of every suite that
   measures that language; a language with code and no such suite is refused by its name. CRAP,
   clones, shape and test-cost bounds and their reasons are gate data.
 - An optional check outside the standard keeps its adapter keys except the gate-owned bounds.
-  `command` remains available for an external tool.
 - `reasons` gives each explicitly configured nonzero numeric key in a check table a non-empty
   reason. Zero thresholds need none, and a reason for an absent or zero key is refused.
 - File classes and the `refactor (` prefix are gate constants. `[classes]`, `[[rule]]`, `[code]`,
@@ -79,8 +77,9 @@ Rules:
   refused by name.
 - Each `tests` check uses its runner's language as evidence; its coverage languages are those its
   runner traces. A `tests` check with no executed test fails. See [test suites](checks/tests.md).
-- `secrets` scans the snapshot and explicit root scanner ignore files; `sha256_provenance` may
-  declare public digests. See [secrets](checks/secrets.md).
+- `secrets` scans the snapshot and explicit root scanner ignore files. It reports every match,
+  including tracked file digests; the removed digest-proof policy keys are refused as unknown
+  keys. See [secrets](checks/secrets.md).
 - A class-scoped check with zero selected files reports `not_applicable`. A required check with an
   empty selection while its language has applicable code fails and names the file inventory.
 
@@ -169,19 +168,17 @@ every language: the check exits 1 and names the file and the reason in `reason` 
 `diagnostics.error`. It is a measurement gap rather than a finding, because no reader
 established anything about the file. `module-graph` and `module-depth` report the same
 error and also keep their partial measurements, with each refused file in
-`reader_refusals` or in the printed module notices. `secrets` withholds digest proof for
-content it cannot parse and continues scanning it.
+`reader_refusals` or in the printed module notices. `secrets` scans every snapshot input and
+reports each match; its measurement is always `{}`.
 
 Each [check document](checks/) states its adapter's standard profile rule and its catalog rules. The
 built-in checks have catalog rules only.
 
 The `secrets` check targets the private snapshot directory and scans
 root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
-The check reports repository-relative paths.
-Its measurement always has `verified_sha256_provenance` and `verified_tracked_file_digests`, the
-counts of findings verified by a declared payload digest and by the digest of a tracked regular
-file. Both proofs are recomputed, so they apply in every run.
-See [Public digests](checks/secrets.md#public-digests).
+The check reports repository-relative paths and every scanner finding, including tracked file
+digests. Its measurement is always `{}`; there is no digest-proof verification.
+See [tracked digests and guidance](checks/secrets.md#tracked-digests-and-guidance).
 
 The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
 `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
@@ -268,8 +265,6 @@ The same `tests` evidence identifies producers for verification and its
 
 | Adapter | Evidence |
 |---|---|
-| `command` without `tests_pattern` | `static` |
-| `command` with `tests_pattern` | `tests` |
 | `tests` | `tests` |
 | `test_cost` | `static` |
 | `lint` | `static` |
@@ -351,10 +346,9 @@ the production classes it should measure. It has
 a fixed threshold of zero. Each finding reports the definition's location and a test file that
 uses it. [Test-only check](checks/test_only.md)
 
-The `tests` and `secrets` adapters are correctness checks with no layer. A command
-check may declare a `layer` key set to one of the five layer names.
+The `tests` and `secrets` adapters are correctness checks with no layer.
 
-`check --json` and the default `worklist --json` report `active_layer` and `layers`.
+`check --json` reports `active_layer` and `layers`.
 Each layer has the following fields.
 
 | Field | Meaning |
@@ -368,14 +362,12 @@ Each layer has the following fields.
 | `failing` | Check IDs with findings that failed the gate in this run. |
 
 A finding is debt when its kind is `blocking`, by the rule under
-[Repository map](#repository-map). The ledger, the worklist and the map all apply this rule.
+[Repository map](#repository-map). The ledger and the map apply this rule.
 A finding whose subject has its own ceiling above the check's threshold is accepted while its value is
-above the threshold and within that ceiling. An accepted finding does not block, so it adds no debt,
-no worklist entry and no ranked map item. A value above its ceiling blocks and is debt.
+above the threshold and within that ceiling. An accepted finding does not block, so it adds no debt
+and no ranked map item. A value above its ceiling blocks and is debt.
 
 `active_layer` names the first layer whose `debt` is positive, or null when none is recorded.
-By default, `worklist` reports findings in the active layer. Pass explicit check IDs to select
-specific checks.
 
 ## Progress events
 
@@ -479,7 +471,7 @@ Top-level keys:
   each rule that reads a language some check of its adapter has a `measured` [ledger](#standard-profile)
   row for, and each repository-wide rule whose check completed with a `pass` or `fail` outcome.
   `not_run` names the rest, including those of the optional
-  adapters `command`, `mutation`, `module_depth` and `test_cost` when the policy does not enable
+  adapters `mutation`, `module_depth` and `test_cost` when the policy does not enable
   them. The `check: passed` line gives the same two lists. A finding whose `rule` is outside its
   adapter's catalog makes the decision `error`. Every catalog rule id is `<adapter>/<rule>`; each adapter descriptor names its rules with
   the exact languages its evidence drivers read, and the built-in `inventory` and `hygiene`
@@ -522,7 +514,7 @@ Top-level keys:
   changes. Unavailable or inapplicable values are null. A preflight has a null `base`; its `resolved_base` is the
   `--diff-base` commit and its `changed_paths` the path union against that commit.
 * `diff_base`, `policy_diff_bases` - the caller's resolved judged-diff override with
-  `commit` and `source`, or null. Policy base spellings and their resolved commits are
+  `commit` and `source`, or null. Resolved policy diff references and their commits are
   reported separately.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
 * `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
@@ -570,10 +562,10 @@ the rule flags every instance of its defect kind.
 ### Change cost
 
 A finalized check compares the candidate revision with the resolved `diff_base` override,
-the single resolved policy diff commit if the policy bases agree, or the scope's resolved
-merge base, in that order. The field is absent when none is available. Git supplies the
-changed paths and both versions of each changed blob. Staged, unstaged, and untracked
-worktree changes are outside this commit-to-commit measurement.
+the pinned `HEAD` that the shape check compares with when no override is given, or the
+scope's resolved merge base, in that order. The field is absent when none is available. Git
+supplies the changed paths and both versions of each changed blob. Staged, unstaged, and
+untracked worktree changes are outside this commit-to-commit measurement.
 
 `change_cost` has an `_added` and a `_removed` count for each of these measures.
 
@@ -607,7 +599,7 @@ file, or that lies under a symlinked directory, is refused (exit 2) without
 waiting on it or following it. A file that the gate's regular-file guard opened
 and then could not read, an input, the lock or a file the inventory or a check
 reads, makes the run an error (exit 2): `check --json` prints only the error
-result, `inventory` and `worklist` print no report, and `survey` writes no map.
+result, `inventory` prints no report, and `survey` writes no map.
 A file that is missing when the gate looks it up or opens it is absent, not
 unreadable. No check runs when the policy file no
 longer holds the bytes the run decoded.
@@ -646,7 +638,7 @@ Check keys:
   For other check subprocess output, it captures up to 1 MiB and counts and
   discards any later bytes.
 * `findings` records each check's findings, each with its `rule`.
-  An `inventory`, `hygiene` or `command` finding has `subject`, `rule`, `message` and `blocking`.
+  An `inventory` or `hygiene` finding has `subject`, `rule`, `message` and `blocking`.
   A `secrets` finding has `subject`, `rule`, the scanner's own rule ID in `code`, `line`, `column`
   and `blocking`, never the value.
   Findings from `tests` include `measurement.failure` (the failure
@@ -729,16 +721,16 @@ passed, failed, skipped, errored or not run and retain the native outcome for re
 executed tests, including an entirely skipped suite, fail with
 `no test executed: N ran, M skipped; zero tests is not a pass`. A nonzero Python command exit is
 included when applicable. The executed count is in `measurement`; a Python suite measurement and
-the measurement of a Python `crap` check that requires it also carry `coverage_mode` (`line` or `branch`). Verification reports the skipped
+the measurement of a Python `crap` check that requires it remain line-only. Verification reports the skipped
 count as `tests:ID:skipped`, which carries the original `ran` and `skipped` counts in its
 `measurement`, and each suite test file that no executed test accounts for as `tests:ID:not-run:FILE`.
-Configured summary patterns supply the aggregate counts for Python and command suites.
+Configured summary patterns supply the aggregate counts for Python suites.
 A Python unittest case that changes `sys.argv`, `sys.path` or `os.environ` fails with a `tests/leak`
 finding naming the changed variable and entries; `sys.argv` and `sys.path` are compared as lists and
 `os.environ` as a mapping. After a passing run, every entry left in a suite's gate-owned temporary
 directory is also a `tests/leak` finding naming the entry and the test run, with bound zero. A run
 that failed reports its failure only and its leftovers are removed with the directory. A passing
-suite without this measurement, an ERT, pytest or opaque Python command suite, names the reader gap
+suite without this measurement, an ERT, pytest or opaque Python suite, names the reader gap
 `test leaks`. A case that fails otherwise keeps its own outcome.
 The Python runner reports `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
@@ -775,7 +767,7 @@ one file get a one-based ordinal suffix after the first. An example's position
 does not affect its ID. An unsupported Python launcher leaves the check
 unmeasured with the configured command and supported kinds in the reason.
 Emacs Lisp uses ERT symbol names.
-Aggregate command and shell reports have no native IDs for this check.
+Opaque Python launchers and shell reports have no native IDs for this check.
 
 Discovery counts new and altered IDs. An ID present only in the candidate is
 new unless it uniquely matches an ID present only in the base by function name
@@ -1024,14 +1016,9 @@ measurement's reason in the diagnostic. Python supplies `no coverage statements 
 Emacs Lisp supplies `no Edebug stop point in this definition`, and Bash supplies
 `no Bash traceable statements`.
 
-Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`;
-in branch mode they also carry `branches` and `covered_branches`, and `coverage` is the smaller of
-statement and branch coverage. The metric version is `python-lines/1` in line mode and
-`python-lines-branches/1` in branch mode.
-Branch mode has two refusals. Branch collection runs on coverage's C tracer, and the pinned
-coverage exits nonzero with `can't import CTracer` when the tracer is missing, so the suite fails
-instead of falling back to the pure-Python tracer. Branch scoring of combined data with no arcs
-is a CRAP error naming the dataset.
+Python CRAP findings carry `measurement` with `cc`, `statements`, `executed` and `excluded_lines`.
+Coverage is line-only; the metric version is `python-lines/1`. The `coverage` setting is an unknown
+key and is refused.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
 Shell CRAP findings carry `measurement` with `cc`, `statements` and `executed`.
@@ -1041,10 +1028,9 @@ All three checks retain the numeric `measurement.functions` count and add
 `measurement.function_measurements`, an array with one row per scored subject, including
 subjects within threshold. Each row includes `subject`, `path`, one-based inclusive
 `start_line` and `end_line`, the unrounded CRAP `value` and the language's `measurement` counts
-with `coverage` as the fraction of points executed; for Python in branch mode, `coverage` also
-counts untaken branches, as the smaller of statement and branch coverage. Python and shell include
-scored module subjects, and Python also includes scored lambda subjects. A partially completed check can
-report scored rows alongside its failure reason; a partial Python report carries `coverage_mode` too.
+with `coverage` as the fraction of points executed. Python and shell include scored module subjects,
+and Python also includes scored lambda subjects. A partially completed check can report scored rows
+alongside its failure reason.
 Python and Emacs Lisp CRAP rows include a boolean `public` flag in complete and partial reports.
 Python counts a row public only when each dot-separated name component is a Python identifier and
 none is underscore-private, preserving double-underscore special names; module and lambda rows are
@@ -1079,19 +1065,6 @@ or gate file that changed during the run.
 
 A budget or signal makes the raw outcome fail, and policy satisfaction then decides
 acceptance.
-
-## Result: `worklist --json`
-
-Selected checks and their prerequisites run in the repository, in policy order. The default
-selection reports findings in the first layer with findings. With explicit check IDs,
-the report covers those checks. The text form prints one `CHECK: RULE: SUBJECT: MESSAGE` line per
-finding.
-
-| Field | Meaning |
-| --- | --- |
-| `schema` | Worklist result version, `1`. |
-| `findings` | [Debt](#fixed-debt-burn-down-order) findings in check and measurement order, each carrying its `check` ID. |
-| `active_layer`, `layers` | [Layer ledger](#fixed-debt-burn-down-order), present on the default selection. |
 
 ## History measurement
 
@@ -1173,7 +1146,7 @@ the fixture snapshot against the fingerprint recorded for its schema.
 | `unreported_findings` | The unavailable-overlay object that applies to a check missing from a node's `findings` object. |
 | `modules` | Module nodes sorted by name, followed by an `unassigned` node if needed. Survey maps assign every tracked file to its top-level folder and use `root` for top-level files. A check map derives owners from top-level folders for the paths the inventory rows mark as code, graph module paths and function measurement paths, using `root` for top-level code files. Files without an owner go under `unassigned`. |
 | `board_columns` | Ordered descriptions of the board's 12 columns. Each entry has a `key` matching a module board cell, a display `label`, and a plain-language `meaning` also shown in the Status glossary. |
-| `rows` | The five ordered section trees described under [Repository map outline](#repository-map-outline), built by the gate when it writes the snapshot. |
+| `rows` | The five ordered section trees described under [Repository map rows](#repository-map-rows), built by the gate when it writes the snapshot. |
 | `row_layouts` | Layout names mapped to the ordered arrays of column roles used by `rows`. |
 
 Overlay statuses include `measured`, `not measured`, and `not applicable`.
@@ -1264,10 +1237,9 @@ blocking findings with numeric values and file churn, sorted by descending churn
 Items whose value or churn is unavailable appear in the check’s reason counts. For older
 results, windowed churn supports ranking for paths in the saved history.
 
-### Repository map outline
+### Repository map rows
 
-`qg.py outline SNAPSHOT` prints the saved `rows` in order and works outside a checkout.
-Each row has `open` for its default fold state and a `kind` for styling.
+The snapshot saves ordered `rows` with `open` for each row's default fold state and a `kind` for styling.
 A row with descendants has an ordered `children` array.
 
 Each row other than `graph` has `columns`, an ordered array of strings, and `layout`,
@@ -1359,7 +1331,7 @@ A file may supply `addressed_text` for its heading when opened directly. A group
 may supply a `folded_suffix` for its folded heading. An `inline: true` row indents
 its children without increasing the folding depth. A check with a `preview`
 shows that many initial children when folded in the default view.
-Outline also reads older snapshots that supply row-level `text` in place of `columns`.
+Older snapshots can supply row-level `text` in place of `columns`.
 
 The editor keeps its History section locally. The saved Design section still
 includes the recorded history coupling measurements.
@@ -1398,10 +1370,9 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
 
 * Policy: `schema = 2`.
 * Result: `schema = 3`.
-* Worklist result: `schema = 1`.
 * Repository map: `schema = "repo-map/3"`.
-* Metric versions: `command-exit/1`, `test-count/1`,
-  `jscpd-clone-occurrences/1`, `python-lines/1`, `python-lines-branches/1`, `elisp-edebug/1`, `shell-xtrace/1`,
+* Metric versions: `test-count/1`,
+  `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-graph/4`.
 

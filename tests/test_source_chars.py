@@ -4,13 +4,12 @@ from __future__ import annotations
 import subprocess
 
 
-from support import report_text, report_value
+from support import report_value
 from support import report_rows
 from support import (
     BASE_CONFIG,
     FixtureCase,
     _add_check_to_class,
-    assert_base_measurement,
     output,
 )
 
@@ -283,61 +282,3 @@ class SourceCharsCheckTests(FixtureCase):
 
 
 
-    def test_changed_scope_honours_tracked_and_untracked_files(self) -> None:
-        self.add_file("pkg/tracked.py", "VALUE = 1\n")
-        self.commit_all()
-        self.add_file("pkg/tracked.py", b"VALUE = 1\x00\n")
-        self.add_file("pkg/untracked.py", b"VALUE = 2\x1b\n")
-        expected = {
-            "false": ["pkg/tracked.py:U+0000"],
-            "true": ["pkg/tracked.py:U+0000", "pkg/untracked.py:U+001B"],
-        }
-        for include_untracked, subjects in expected.items():
-            with self.subTest(include_untracked=include_untracked):
-                self.write_config(source_chars_config(
-                    extra='scope = "changed"\nbase = "HEAD"\n'
-                    f"include_untracked = {include_untracked}\n",
-                ))
-                result, _document, check = self.run_source_check()
-                self.assertEqual(result.returncode, 1, output(result))
-                self.assertEqual([item["subject"] for item in report_rows(check, "findings")], subjects)
-
-    def committed_change(self) -> str:
-        """A base commit without the change, then a commit that adds one NUL."""
-        self.write_config(
-            source_chars_config(extra='scope = "changed"\nbase = "HEAD"\n')
-        )
-        self.add_file("pkg/mod.py", "VALUE = 1\n")
-        self.commit_all("base")
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file("pkg/mod.py", b"VALUE = 1\x00\n")
-        self.commit_all("change")
-        return base
-
-    def test_the_override_base_judges_a_change_the_policy_base_hides(self) -> None:
-        base = self.committed_change()
-        head = self.git("rev-parse", "HEAD").stdout.strip()
-        cases: tuple[tuple[tuple[str, ...], str, str, int, list[str]], ...] = (
-            ((), head, "base", 0, []),
-            (("--diff-base", base), base, "--diff-base", 1, ["pkg/mod.py:U+0000"]),
-        )
-        for args, commit, source, code, subjects in cases:
-            with self.subTest(source=source):
-                result, _document, check = self.run_source_check(*args)
-                self.assertEqual(result.returncode, code, output(result))
-                self.assertEqual(
-                    [item["subject"] for item in report_rows(check, "findings")], subjects
-                )
-                assert_base_measurement(self, check, commit, source)
-
-    def test_an_unresolvable_value_is_a_configuration_error_naming_it(self) -> None:
-        self.committed_change()
-        for value in ("", "no-such-revision"):
-            with self.subTest(value=value):
-                result, document, check = self.run_source_check(
-                    "--diff-base", value
-                )
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(document["decision"], "error")
-                self.assertIn("--diff-base", report_text(document, "error"))
-                self.assertEqual(check["outcome"], "error")

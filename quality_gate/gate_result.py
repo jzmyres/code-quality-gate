@@ -1202,7 +1202,7 @@ def _file_churn(repository: Repository, file: str, revision: str | None) -> int 
 
 
 def measure_worklist_churn(root: Path, revision: str | None, checks: Iterable[CheckResult]) -> _WorklistChurn:
-    """Save the same file churn used by worklist for later standalone map projection."""
+    """Save each finding file's churn for the map's worklist."""
     repository = Repository(root, limits=runner.RunLimits(
         budget_seconds=_WORKLIST_HISTORY_BUDGET_SECONDS, capture_limit=None,
     ))

@@ -7,8 +7,6 @@ import dataclasses
 import importlib
 import inspect
 import io
-import json
-import re
 import sys
 import tempfile
 import tokenize
@@ -38,7 +36,6 @@ from quality_gate import (
     adapters,
     runner,
     checks,
-    command,
     compat_shims,
     files,
     gate_result,
@@ -50,11 +47,9 @@ from quality_gate import (
     python_lang,
     python_tests,
     ratchet,
-    secrets,
     swallowed_errors,
 )
 from quality_gate.adapter_core import AdapterContext, occurrence_spec
-from quality_gate.coverage_tool import CoverageMode
 from quality_gate.adapters import load_config
 from quality_gate.runner import RunResult
 
@@ -203,7 +198,7 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(constructors, [], "adapters.py must compose descriptors supplied by checks")
 
     def _assert_language_drivers_belong_to_composition(self) -> None:
-        composition_callers = {"checks.py", "cli.py", "survey.py", "worklist.py"}
+        composition_callers = {"checks.py", "cli.py", "survey.py"}
         for path in sorted((GATE / "quality_gate").rglob("*.py")):
             if path == Path(adapters.__file__):
                 continue
@@ -220,11 +215,10 @@ class ArchitectureTests(unittest.TestCase):
     def test_core_imports_only_core_modules(self) -> None:
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
-            "graph_evidence", "guidance", "json_input", "ledger", "map_derived", "map_rows", "outline",
+            "graph_evidence", "guidance", "json_input", "ledger", "map_derived", "map_rows",
             "output_patterns",
             "payload", "policy",
             "ratchet", "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "identity",
-            "worklist",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"
@@ -254,47 +248,26 @@ class AdapterHelperTests(unittest.TestCase):
         self.assertEqual(adapters.survey_graph_check(root, path, []).classes, ())
 
 
-class GitPayloadCommandTests(unittest.TestCase):
-    def test_only_expected_git_payload_statuses_are_returned(self) -> None:
-        cases = (
-            (("config", "--get-regexp", "fixture"), 1, True),
-            (("rev-parse", "--verify", "--quiet", "missing"), 1, True),
-            (("merge-base", "--is-ancestor", "one", "two"), 1, True),
-            (("cat-file", "blob", "missing"), 1, False),
-            (("merge-base", "--is-ancestor", "one", "two"), 128, False),
-        )
-        for args, code, expected in cases:
-            with self.subTest(args=args, code=code):
-                child = RunResult(("git",), "completed", code, stderr=b"fixture Git diagnostic")
-                with mock.patch.object(secrets, "run", return_value=child) as launch:
-                    command = partial(
-                        secrets._secrets_git_command, GATE, 60, args, {}, 8192,
-                    )
-                    if expected:
-                        self.assertIs(command(), child)
-                    else:
-                        with self.assertRaisesRegex(files.GitInspectionError, "fixture Git diagnostic"):
-                            command()
-                    launch.assert_called_once()
-
-
 class PolicyAdapterBoundaryTests(FixtureCase):
     def run_adapter(
         self, config: policy.Config, identifier: str, classes: dict[str, str],
         prior: dict[str, gate_result.CheckResult] | None = None,
+        base_override: files.DiffBaseOverride | None = None,
     ) -> gate_result.CheckResult:
         return checks._run_check(
             config.checks[identifier],
             workspace=checks._CheckWorkspace(
                 root=self.repo, config=config, files=list(classes), classes=classes
             ),
-            execution=checks._CheckExecution(prior=prior or {}),
+            execution=checks._CheckExecution(
+                prior=prior or {}, base_override=base_override or files.DiffBaseOverride(),
+            ),
             destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
         )
 
     def test_removed_adapter_and_keys_are_rejected(self) -> None:
         retired = "_".join(("shared", "files"))
-        adapter = 'adapter = "command"'
+        adapter = 'adapter = "source_chars"'
         self.write_config(BASE_CONFIG.replace(adapter, f'adapter = "{retired}"'))
         result = self.run_qg("check", "--only", "smoke")
         self.assertEqual(result.returncode, 2, result.stderr)
@@ -413,7 +386,6 @@ requires = "python-suite"
         with (
             mock.patch.object(python_crap, "import_coverage", return_value=self.coverage_double(analyses)),
             mock.patch.object(python_crap, "coverage_config_data", side_effect=lambda settings, _: settings),
-            mock.patch.object(python_crap, "coverage_mode", return_value="line"),
         ):
             yield
 
@@ -556,10 +528,17 @@ requires = "python-suite"
         ])
 
     def test_bash_mutants_run_the_registered_driver_command(self) -> None:
-        self.write_config(BASE_CONFIG + """
+        self.write_config("""\
+schema = 2
+
+[checks.smoke]
+adapter = "tests"
+[checks.smoke.python]
+run = ["{python}", "-m", "unittest"]
+tests_pattern = 'Ran (\\d+) tests'
+
 [checks.mutation]
 adapter = "mutation"
-base = "HEAD"
 requires = "smoke"
 function_mutants = 1
 reasons.function_mutants = "exercise one mutant per function"
@@ -567,11 +546,11 @@ reasons.function_mutants = "exercise one mutant per function"
         self.commit_all("base")
         self.add_file("value.sh", 'flag() { test "$1" -eq 1; }\nready() { test "$1" -eq 2; }\n')
 
-        def required_suite(context: AdapterContext, check: policy.CheckDef) -> languages.MutationSuite:
-            suite = command.mutation_suite(context, check)
-            return dataclasses.replace(suite, command=(
-                "bash", "-c", 'source value.sh; echo 1; flag 1 && ready 2',
-            ))
+        def required_suite(_context: AdapterContext, _check: policy.CheckDef) -> languages.MutationSuite:
+            return languages.MutationSuite(
+                ("bash", "-c", 'source value.sh; echo 1; flag 1 && ready 2'),
+                ("value.sh",),
+            )
 
         config = load_config(self.repo)
         registry = dict(adapters.language_drivers())
@@ -582,7 +561,10 @@ reasons.function_mutants = "exercise one mutant per function"
         )
         registry["bash"] = bash
         with mock.patch.object(checks, "language_drivers", return_value=registry):
-            result = self.run_adapter(config, "mutation", {"value.sh": "bash"})
+            result = self.run_adapter(
+                config, "mutation", {"value.sh": "bash"},
+                base_override=files.DiffBaseOverride(base=files.DiffBase("HEAD", "--diff-base")),
+            )
         self.assertEqual(result.outcome, "pass", result.reason)
         rows = report_rows(result.measurement, "mutants")
         self.assertEqual([report_value(row, "outcome") for row in rows], ["killed", "killed"])
@@ -615,7 +597,6 @@ class AdapterRegistrationTests(unittest.TestCase):
     def test_descriptors_declare_their_full_measurement_reason(self) -> None:
         expected_phrases = {
             "api_shape": "interface dependencies",
-            "command": "command runtime dependencies",
             "lint": "lint configuration and Emacs load inputs",
             "types": "full Python batch and its imports",
             "clones": "complete clone corpus",
@@ -764,8 +745,8 @@ class AdapterRegistrationTests(unittest.TestCase):
                 )
 
     def test_registration_refuses_missing_or_repeated_rules(self) -> None:
-        shipped = vars(adapters.ADAPTERS["command"]).get("rules", ())
-        for rules in (None, (), ("command",), (*shipped, *shipped)):
+        shipped = vars(adapters.ADAPTERS["source_chars"]).get("rules", ())
+        for rules in (None, (), ("source_chars",), (*shipped, *shipped)):
             descriptor = dataclasses.replace(STUB, name="rules-fixture")
             vars(descriptor)["rules"] = rules
             with self.subTest(rules=rules), mock.patch.dict(adapters.ADAPTERS):
@@ -799,7 +780,7 @@ class CheckDependencyTests(unittest.TestCase):
                 ),
             )
             for name, adapter, evidence in (
-                ("lint", "command", "static"),
+                ("lint", "source_chars", "static"),
                 ("unit", "tests", "tests"),
                 ("crap", "crap", "crap"),
                 ("acceptance", "tests", "tests"),
@@ -829,24 +810,6 @@ class CheckDependencyTests(unittest.TestCase):
             ("unit", "acceptance", "crap"),
         )
 
-    def test_metric_version_follows_the_required_suite_coverage_mode(self) -> None:
-        from support_crap import crap_descriptor
-
-        descriptor = crap_descriptor("python")
-        for mode, expected in (
-            (CoverageMode.LINE, "python-lines/1"), (CoverageMode.BRANCH, "python-lines-branches/1"),
-        ):
-            with self.subTest(mode=mode):
-                spec = python_tests._PythonTestsSpec(
-                    run=(), tests_pattern="Ran", tests_pattern_re=re.compile("Ran"),
-                    skipped_pattern=None, skipped_pattern_re=None, budget_seconds=1, coverage=mode,
-                )
-                suite = fixture_check("unit", "tests", spec)
-                self.assertEqual(descriptor.resolve_metric_version("parsed/1", suite), expected)
-                without_hook = self.descriptor(requires_tests=False)
-                self.assertEqual(without_hook.resolve_metric_version("parsed/1", suite), "parsed/1")
-        self.assertEqual(descriptor.resolve_metric_version("parsed/1", None), "parsed/1")
-
     def test_required_checks_without_tests_keeps_its_own_requires(self) -> None:
         descriptor = self.descriptor(requires_tests=False)
         self.assertEqual(
@@ -863,15 +826,6 @@ class CheckDependencyTests(unittest.TestCase):
 
 
 class MutationAdapterTests(unittest.TestCase):
-    def test_command_mutation_arguments_expand_files_and_pinned_tools(self) -> None:
-        spec = command.CommandSpec(("{tool:shfmt}", "--plain", "{workers}"), 5, None, None)
-        check = fixture_check("unit", "command", spec)
-        with mock.patch.object(command, "tool_binary", return_value=Path("/pinned/shfmt")) as binary:
-            suite = command.mutation_suite(fixture_context(), check)
-        self.assertEqual(suite.command[:2], ("/pinned/shfmt", "--plain"))
-        self.assertGreater(int(suite.command[2]), 0)
-        binary.assert_called_once_with("shfmt")
-
     def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
         context = fixture_context()
         unit = python_tests.parse_spec(
@@ -933,19 +887,15 @@ class PythonTestsAdapterTests(FixtureCase):
         message = str(raised.exception)
         self.assertIn("checks.tests.tests_pattern", message)
         self.assertIn("missing", message)
+        self.write_config(tests_config().replace(
+            "tests_pattern = \"^Ran (\\\\d+) tests? in\"",
+            "tests_pattern = \"^Ran (\\\\d+) tests? in\"\ncoverage = \"trace\"",
+        ))
         with self.assertRaises(policy.ConfigError) as raised:
-            python_tests.parse_spec(
-                {
-                    "run": ["prog.py"],
-                    "tests_pattern": r"^Ran (\d+) tests?",
-                    "coverage": "trace",
-                },
-                self.config_path,
-                "checks.tests",
-            )
+            load_config(self.repo)
         message = str(raised.exception)
-        self.assertIn("checks.tests.coverage", message)
-        self.assertIn("'line' or 'branch'", message)
+        self.assertIn("checks.tests.python.coverage", message)
+        self.assertIn("unknown key", message)
 
     def test_unavailable_evidence_directory_fails_the_check(self) -> None:
         self.write_config(tests_config())
@@ -1001,32 +951,6 @@ class StubAdapterTests(unittest.TestCase):
 
 
 
-    def test_only_exact_files_argument_expands_the_inventory(self) -> None:
-
-        for argument, suite in (
-            ("{files}", False),
-            ("prefix={files}", False),
-            ("{files}\n", False),
-            ("{files}", True),
-        ):
-            with self.subTest(argument=argument, suite=suite):
-                run = json.dumps([sys.executable, "-c", "print('Ran 1 test')", argument])
-                config_text = STUB_CONFIG.replace('adapter = "stub"', 'adapter = "command"')
-                config_text = config_text.replace(STUB_COUNT, f"run = {run}\n")
-                if suite:
-                    config_text += "\ntests_pattern = 'Ran ([0-9]+) test'\n"
-                config = self.config(config_text)
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    result = self.run_stub_check(config, ["a.py"])
-                    empty = self.run_stub_check(config, [])
-                self.assertEqual(result.outcome, "pass", result.reason)
-                expected = "a.py" if argument == "{files}" else argument
-                self.assertEqual((result.diagnostics.argv or [])[-1], expected)
-                if argument == "{files}":
-                    self.assertIn("no files selected", empty.reason or "")
-                else:
-                    self.assertEqual(empty.outcome, "pass", empty.reason)
-
     def test_coverage_checks_keep_their_runtime_prerequisites(self) -> None:
         descriptor = dataclasses.replace(
             STUB, name="coverage-bridge", keys=("requires",), parse=parse_coverage_bridge,
@@ -1038,7 +962,7 @@ class StubAdapterTests(unittest.TestCase):
 
         with mock.patch.object(profile, "validate", side_effect=lambda _root, config, _drivers: config):
             config = self.config(COVERAGE_CONFIG)
-        scheduled = checks.needed_order(config, [config.checks["verify"]])
+        scheduled = checks._needed_order(config, [config.checks["verify"]])
         for check in config.checks.values():
             if "crap" in check.evidence:
                 self.assertIn(check.id, scheduled)

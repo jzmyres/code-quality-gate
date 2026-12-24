@@ -264,24 +264,3 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIs(result.spec, spec)
         self.assertEqual(result.metric_version, "test-count/1")
 
-
-class TestFilesTests(unittest.TestCase):
-    def test_base_only_test_path_is_a_test_by_its_class_flag(self) -> None:
-        from support import _FixtureSources, fixture_config
-
-        with TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "tests").mkdir()
-            (root / "tests" / "live_test.py").write_text("", encoding="utf-8")
-            config = fixture_config(root)
-            inventory = ["tests/live_test.py"]
-            classes = {"tests/live_test.py": "python-test"}
-            live = fixture_context(
-                root=root, config=config,
-                sources=_FixtureSources(files=inventory, inventory_files=inventory, classes=classes),
-            )
-            historical ={"lisp": {"tests/gone.el": b"(ert-deftest gone () t)\n"}}
-            with_history = shape._include_historical_paths(live, historical)
-
-            self.assertEqual(with_history.test_paths, frozenset({"tests/gone.el", "tests/live_test.py"}))
-            self.assertEqual(live.test_files("python"), ["tests/live_test.py"])

@@ -12,7 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, redirect_stderr
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from inspect import getsource
 from io import StringIO
 from pathlib import Path, PurePosixPath
@@ -3629,18 +3629,46 @@ adapter = "clones"
         self.assertEqual(result.stderr.count("a.py:1: unresolved path load run_path"), 2)
 
     def declare_rewrite_command(self, path: str, replacement: str, status: int = 0) -> None:
-        program = (
-            "from pathlib import Path\n"
-            f"Path({path!r}).write_text({replacement!r}, encoding='utf-8')\n"
-            f"raise SystemExit({status})\n"
+        from quality_gate import gate_result, runner
+
+        @dataclass(frozen=True)
+        class _RewriteSpec:
+            path: str
+            replacement: str
+            status: int
+
+        def parse(
+            raw: policy.RawTable, _root: Path, policy_path: Path, full_key: str,
+        ) -> policy.ParsedSpec:
+            table = policy.PolicyTable(raw, policy_path, full_key)
+            return policy.ParsedSpec(
+                _RewriteSpec(table.string("path"), table.string("replacement"), table.integer("status")),
+                "rewrite/1", ("static",),
+            )
+
+        def run(context: adapters.AdapterContext) -> CheckResult:
+            spec = context.check.spec
+            assert isinstance(spec, _RewriteSpec)
+            (context.root / spec.path).write_text(spec.replacement, encoding="utf-8")
+            check_run = gate_result.CheckRun(context.check, context.prefix)
+            diagnostics = runner.Diagnostics(exit_code=spec.status)
+            if spec.status == 0:
+                return check_run.result("pass", diagnostics=diagnostics)
+            return check_run.result("fail", diagnostics=diagnostics, reason="rewrite status")
+
+        descriptor = replace(
+            adapters.ADAPTERS["source_chars"], name="rewrite-fixture",
+            keys=("path", "replacement", "status"), parse=parse, run=run,
         )
-        command = json.dumps(["python3", "-c", program])
+        self.enterContext(mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}))
+        reason = 'reasons.status = "exercise a failing rewrite check"\n' if status else ""
         self.write_config(self.read_file("quality-gate.toml") + f"""
 [checks.rewrite]
-adapter = "command"
-layer = "detail"
-run = {command}
-""")
+adapter = "rewrite-fixture"
+path = {json.dumps(path)}
+replacement = {json.dumps(replacement)}
+status = {status}
+{reason}""")
 
     def test_graph_consumers_reread_sources_after_command_dispatch(self) -> None:
         for status in (0, 7):

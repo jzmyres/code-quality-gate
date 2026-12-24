@@ -14,7 +14,7 @@ import time
 import unittest
 from pathlib import Path
 
-from support import BASE_CONFIG, GATE, FixtureCase, caller_environment, output, wait_until, written
+from support import GATE, FixtureCase, caller_environment, output, report_rows, wait_until, written
 
 __all__ = ()
 
@@ -30,9 +30,12 @@ class ScratchTests(FixtureCase):
 
     def configure_command(self, *command: str) -> None:
         """Commit a fixture with the given command as its only check."""
-        self.write_config(BASE_CONFIG.replace(
-            '["python3", "-c", "print(1)"]', json.dumps(command),
-        ))
+        self.write_config(
+            "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\nclasses = [\"doc\"]\n"
+            "[checks.smoke.python]\n"
+            f"run = {json.dumps(list(command))}\n"
+            "tests_pattern = '(1)'\n"
+        )
         self.commit_all()
 
     def test_passing_and_failing_runs_remove_scratch(self) -> None:
@@ -46,15 +49,17 @@ class ScratchTests(FixtureCase):
                     f"{cleanup}raise SystemExit({code})",
                 )
                 result = self.run_qg_process(
-                    "check", "--only", "smoke", env=self.scratch_env,
+                    "check", "--only", "smoke", "--json", env=self.scratch_env,
                 )
                 self.assertEqual(result.returncode, 0 if clean else 1, output(result))
                 self.assertEqual(list(self.scratch.iterdir()), [])
+                check = self.check_by_id(self.parse_json(result), "smoke")
+                rules = [row["rule"] for row in report_rows(check, "findings")]
                 if code == 0 and not clean:
-                    self.assertIn("command/leftover", result.stderr)
+                    self.assertIn("tests/leak", rules)
                     self.assertIn("left in the suite's TMPDIR", result.stderr)
                 else:
-                    self.assertNotIn("command/leftover", result.stderr)
+                    self.assertNotIn("tests/leak", rules)
 
     def test_sigterm_removes_scratch(self) -> None:
         """Wait for child scratch before terminating the parent gate."""

@@ -9,7 +9,6 @@ from pathlib import Path
 
 from . import languages, module_graph
 from .adapter_core import AdapterContext, optional_driver
-from .command import CommandSpec
 from .comments import make_code
 from .files import SourceLanguage, partition_languages
 from .policy import Config, ConfigDocument, DeclaredSuite, PolicyTable
@@ -34,11 +33,9 @@ def _surface_launches(context: AdapterContext, classified: Mapping[str, str]) ->
 
 
 def policy_commands(config: Config) -> Iterator[_Launch]:
-    """Give the words of each command and suite declaration the policy runs."""
+    """Give the words of each suite declaration the policy runs."""
     for check in config.checks.values():
-        if isinstance(check.spec, CommandSpec):
-            yield "", check.spec.run
-        elif isinstance(check.spec, DeclaredSuite):
+        if isinstance(check.spec, DeclaredSuite):
             yield "", check.spec.declared_paths
 
 

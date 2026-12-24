@@ -12,7 +12,7 @@ from quality_gate import adapters, checks, gate_result
 from quality_gate.adapters import ADAPTERS
 from quality_gate.json_input import JsonObject, load_json, mapping
 from support import (
-    BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, stub_check_result,
+    FixtureCase, fixture_check, output, report_object, report_rows, stub_check_result,
     with_clones,
 )
 
@@ -21,8 +21,8 @@ __all__ = ()
 
 class GuidanceTests(FixtureCase):
     def reject_smoke(self) -> None:
-        """Make the fixture's configured command fail."""
-        self.write_config(BASE_CONFIG.replace("print(1)", "raise SystemExit(1)"))
+        """Make the fixture's configured check fail."""
+        self.add_file("bad.py", "\x00\n")
 
     def test_rejected_check_prints_fix_guidance(self) -> None:
         """Print the adapter's principle and refusals before the final verdict."""
@@ -36,12 +36,14 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(result.returncode, 1, result.stdout)
         lines = result.stdout.splitlines()
         self.assertIn(
-            "smoke: Make the command verify a real guarantee and reliably signal success or failure.", lines,
+            "smoke: Keep source text readable and use visible, deliberate representations "
+            "of special characters.",
+            lines,
         )
         self.assertEqual(lines.count("Fix order:"), 1)
         self.assertEqual(lines.count("Principles:"), 1)
         self.assertIn(
-            "  1. Remove redundant work when another check already proves the same guarantee.", lines,
+            "  1. Remove unintended invisible, control or deceptive characters.", lines,
         )
         self.assertIn("Never:", lines)
         self.assertIn("  Never:", lines)
@@ -49,13 +51,16 @@ class GuidanceTests(FixtureCase):
 
         from quality_gate.guidance import fix_lines, load_guidance, run_guidance
 
-        catalog = run_guidance(load_guidance(ADAPTERS), ("inventory", "command", "command"))
-        self.assertEqual(list(catalog["adapters"]), ["inventory", "command"])
+        catalog = run_guidance(load_guidance(ADAPTERS), ("inventory", "source_chars", "source_chars"))
+        self.assertEqual(list(catalog["adapters"]), ["inventory", "source_chars"])
         from dataclasses import replace
 
         failures = [
-            replace(stub_check_result(fixture_check("smoke"), 1, satisfied=False), outcome="fail"),
-            stub_check_result(fixture_check("other"), 1),
+            replace(
+                stub_check_result(fixture_check("smoke", "source_chars"), 1, satisfied=False),
+                outcome="fail",
+            ),
+            stub_check_result(fixture_check("other", "source_chars"), 1),
         ]
         self.assertEqual(fix_lines(catalog, failures), lines[lines.index("Fix order:"):-1])
 
@@ -74,15 +79,17 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(lines.count("Fix order:"), 1)
         self.assertEqual(lines.count("Principles:"), 1)
         self.assertIn(
-            "smoke: measures command/exit-status, command/output-mismatch, "
-            "command/no-test-executed, command/leftover; bound: no threshold",
+            "smoke: measures source_chars/character, source_chars/decode, "
+            "source_chars/not-scanned; bound: at most 0",
             lines,
         )
-        advice = advice_lines("smoke", guidance["adapters"]["command"])
+        advice = advice_lines("smoke", guidance["adapters"]["source_chars"])
         start = lines.index(advice[0])
         self.assertEqual(lines[start:start + len(advice)], advice)
-        catalog = run_guidance(guidance, ("command",))
-        failure = replace(stub_check_result(fixture_check("smoke"), 1, satisfied=False), outcome="fail")
+        catalog = run_guidance(guidance, ("source_chars",))
+        failure = replace(
+            stub_check_result(fixture_check("smoke", "source_chars"), 1, satisfied=False), outcome="fail",
+        )
         self.assertEqual(fix_lines(catalog, [failure])[len(general):], advice)
         self.assertNotIn("a.py", result.stdout)
         repeated = self.run_qg("standard")
@@ -103,8 +110,8 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         lines = result.stdout.splitlines()
         self.assertIn(
-            "smoke: measures command/exit-status, command/output-mismatch, "
-            "command/no-test-executed, command/leftover; bound: no threshold",
+            "smoke: measures source_chars/character, source_chars/decode, "
+            "source_chars/not-scanned; bound: at most 0",
             lines,
         )
         self.assertIn(
@@ -124,7 +131,7 @@ class GuidanceTests(FixtureCase):
         except NotImplementedError as error:
             self.fail(f"the gate cannot print its standard: {error}")
         self.assertEqual(code, 0)
-        self.assertIn("smoke: measures command/exit-status", printed.getvalue())
+        self.assertIn("smoke: measures source_chars/character", printed.getvalue())
 
     def test_measures_text_and_policy_bound_name_rules_and_bounds(self) -> None:
         """Name catalog rules and policy bounds directly from their check definitions."""
@@ -145,8 +152,8 @@ class GuidanceTests(FixtureCase):
             self.assertEqual(
                 checks._policy_bound(clones, ADAPTERS["clones"]), "at most 0; min_tokens at most 50",
             )
-            unbounded = replace(fixture_check("smoke", "command"), threshold=None)
-            self.assertEqual(checks._policy_bound(unbounded, ADAPTERS["command"]), "no threshold")
+            unbounded = replace(fixture_check("smoke", "source_chars"), threshold=None)
+            self.assertEqual(checks._policy_bound(unbounded, ADAPTERS["source_chars"]), "no threshold")
         except NotImplementedError as error:
             self.fail(f"check definitions do not name their measures and bounds: {error}")
 
@@ -156,9 +163,9 @@ class GuidanceTests(FixtureCase):
         from quality_gate.guidance import fix_lines, load_guidance, run_guidance
 
         def unsatisfied(name: str) -> gate_result.CheckResult:
-            return stub_check_result(fixture_check(name), 1, satisfied=False)
+            return stub_check_result(fixture_check(name, "source_chars"), 1, satisfied=False)
 
-        catalog = run_guidance(load_guidance(ADAPTERS), ("command",))
+        catalog = run_guidance(load_guidance(ADAPTERS), ("source_chars",))
         finding = replace(unsatisfied("finding"), outcome="fail")
         lines = fix_lines(catalog, [
             replace(
@@ -175,7 +182,7 @@ class GuidanceTests(FixtureCase):
                 unsatisfied("first"), outcome="error", execution="error", reason="cannot read bad.py: boom",
             ),
         ])
-        advice = catalog["adapters"]["command"]
+        advice = catalog["adapters"]["source_chars"]
         expected = [
             "first: error: cannot read bad.py: boom",
             "  Command: python3 -I qg.py check --only first",
@@ -269,7 +276,7 @@ class GuidanceTests(FixtureCase):
         """Register a descriptor whose guidance carries DEFECT and require a refusal naming it."""
         from dataclasses import replace
 
-        descriptor = replace(ADAPTERS["command"], name="guidance-fixture")
+        descriptor = replace(ADAPTERS["source_chars"], name="guidance-fixture")
         vars(descriptor)["guidance"] = {
             "principle": "Fix the cause.", "fixes": ("Fix the cause.",),
             "refused": ("Raise the threshold.",), **defect,

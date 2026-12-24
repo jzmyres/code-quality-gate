@@ -151,9 +151,6 @@ class Resource:
     def close(self):
         return None
 
-    def release(self):
-        return None
-
 
 Names("a").label()
 Resource().close()
@@ -206,8 +203,6 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 
 [checks.shape]
 adapter = "{adapter}"
-scope = "changed"
-base = "HEAD"
 crap_check = "fixture-crap"
 max_chain = 2
 reasons.max_chain = "make the fixture chain exceed the cutoff"

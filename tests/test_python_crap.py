@@ -123,60 +123,6 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(finding["measurement"]["executed"], 0)
         self.assertGreater(finding["measurement"]["statements"], 0)
 
-    def test_crap_uses_the_smaller_of_line_and_branch_coverage(self) -> None:
-        self.add_file(
-            "pkg/choice.py",
-            "def choose(flag):\n    if flag:\n        flag = True\n    return int(flag)\n\n\n"
-            "def early(flag):\n    if flag:\n        return 1\n"
-            "    x = 2\n    y = 3\n    return x + y\n",
-        )
-        self.add_tests(
-            "    def test_choice(self):\n"
-            "        from pkg.choice import choose, early\n"
-            "        self.assertEqual(choose(True), 1)\n"
-            "        self.assertEqual(early(True), 1)\n"
-        )
-        config = crap_config(threshold=2)
-        expected = {
-            "line": ("python-lines/1", 2.0, 2.864),
-            "branch": ("python-lines-branches/1", 2.5, 2.864),
-        }
-        for mode, (metric_version, choose, early) in expected.items():
-            with self.subTest(mode=mode):
-                self.write_config(config.replace(
-                    "[checks.tests.python]", f'[checks.tests.python]\ncoverage = "{mode}"',
-                ))
-                result, document, crap = self.run_crap()
-                tests = self.check_by_id(document, "tests")
-                self.assertEqual(tests["outcome"], "pass", output(result))
-                self.assertEqual(report_value(tests, "measurement", "coverage_mode"), mode)
-                self.assertEqual(report_value(crap, "measurement", "coverage_mode"), mode)
-                self.assertEqual(crap["metric_version"], metric_version)
-                findings = self.findings(crap)
-                self.assertAlmostEqual(findings["pkg/choice.py:choose"]["value"], choose)
-                self.assertAlmostEqual(findings["pkg/choice.py:early"]["value"], early)
-                measurement = findings["pkg/choice.py:choose"].get("measurement", {})
-                self.assertEqual("branches" in measurement, mode == "branch")
-
-    def test_branch_scoring_ignores_the_no_branch_pragma(self) -> None:
-        self.add_file(
-            "pkg/choice.py",
-            "def choose(flag):\n    if flag:  # pragma: no branch\n        flag = 2\n    return flag\n",
-        )
-        self.add_tests(
-            "    def test_choice(self):\n"
-            "        from pkg.choice import choose\n"
-            "        self.assertEqual(choose(True), 2)\n"
-        )
-        config = crap_config(threshold=2)
-        self.write_config(config.replace(
-            "[checks.tests.python]", '[checks.tests.python]\ncoverage = "branch"',
-        ))
-        result, _document, crap = self.run_crap()
-        measurement = self.findings(crap)["pkg/choice.py:choose"].get("measurement", {})
-        self.assertEqual(measurement.get("branches"), 2, output(result))
-        self.assertEqual(measurement.get("covered_branches"), 1, output(result))
-
     def test_fractional_excess_over_the_mark_is_printed_exactly(self) -> None:
         self.write_config(crap_config(threshold=6))
         total, cut = 10000, 4980
@@ -206,53 +152,28 @@ class PythonCrapTests(FixtureCase):
         self.assertIn(f"value {value!r} exceeds threshold 6.0", result.stderr)
 
 
-    def test_branch_mode_without_arcs_is_an_error(self) -> None:
-        from quality_gate.coverage_tool import CoverageMode, coverage_config_text, import_coverage
-        from quality_gate.policy import GateError
-
-        source = self.add_file("pkg/one.py", "def one():\n    return 1\n")
-        evidence = self.base / "combined" / ".coverage"
-        evidence.parent.mkdir()
-        line_data = import_coverage().CoverageData(str(evidence))
-        line_data.add_lines({str(source): [1, 2]})
-        line_data.write()
-        with self.assertRaises(GateError) as raised:
-            python_crap._measure_records(
-                self.repo, ["pkg/one.py"], evidence, coverage_config_text(self.repo, CoverageMode.BRANCH),
-            )
-        message = str(raised.exception)
-        self.assertIn(str(evidence), message)
-        self.assertIn("no arcs", message)
-        records, failures = python_crap._measure_records(
-            self.repo, ["pkg/one.py"], evidence, coverage_config_text(self.repo, CoverageMode.LINE),
-        )
-        self.assertEqual(failures, [])
-        self.assertIn("pkg/one.py:one", [record.identity for record in records])
-
     def test_unexecuted_coverage_scores_every_line_as_missed(self) -> None:
         from quality_gate import coverage_tool
         from quality_gate.policy import GateError
 
         source = self.add_file("pkg/one.py", "def one():\n    return 1\n")
-        for mode in coverage_tool.CoverageMode:
-            with self.subTest(mode=mode):
-                settings = coverage_tool.coverage_config_text(self.repo, mode)
-                with self.assertRaisesRegex(Exception, "cannot write coverage data at") as refused:
-                    coverage_tool.write_unexecuted_coverage(source / ".coverage", settings, [str(source)])
-                self.assertIsInstance(refused.exception, GateError)
-                evidence = self.base / mode / ".coverage"
-                coverage_tool.write_unexecuted_coverage(evidence, settings, [str(source)])
-                self.assertTrue(evidence.is_file())
-                records, failures = python_crap._measure_records(
-                    self.repo, ["pkg/one.py"], evidence, settings,
-                )
-                self.assertEqual(failures, [])
-                measured = {record.identity: (record.points, record.hits) for record in records}
-                self.assertEqual(measured["pkg/one.py:one"], (1, 0))
+        settings = coverage_tool.coverage_config_text(self.repo)
+        with self.assertRaisesRegex(Exception, "cannot write coverage data at") as refused:
+            coverage_tool.write_unexecuted_coverage(source / ".coverage", [str(source)])
+        self.assertIsInstance(refused.exception, GateError)
+        evidence = self.base / "line" / ".coverage"
+        coverage_tool.write_unexecuted_coverage(evidence, [str(source)])
+        self.assertTrue(evidence.is_file())
+        records, failures = python_crap._measure_records(
+            self.repo, ["pkg/one.py"], evidence, settings,
+        )
+        self.assertEqual(failures, [])
+        measured = {record.identity: (record.points, record.hits) for record in records}
+        self.assertEqual(measured["pkg/one.py:one"], (1, 0))
 
     def test_unusable_coverage_evidence_is_refused_on_load(self) -> None:
         from quality_gate.coverage_tool import (
-            CoverageMode, coverage_config_data, coverage_config_text, import_coverage,
+            coverage_config_data, coverage_config_text, import_coverage,
         )
         from quality_gate.policy import GateError
 
@@ -273,19 +194,18 @@ class PythonCrapTests(FixtureCase):
             written.write()
 
         cases = (
-            ("missing file", missing, CoverageMode.LINE, "expected at least one measured file"),
-            ("empty data", empty, CoverageMode.LINE, "expected at least one measured file"),
-            ("line data in branch mode", line_data, CoverageMode.BRANCH, "no arcs"),
+            ("missing file", missing, "expected at least one measured file"),
+            ("empty data", empty, "expected at least one measured file"),
         )
-        for name, write, mode, expected in cases:
+        for name, write, expected in cases:
             with self.subTest(case=name):
                 evidence = self.base / name / ".coverage"
                 evidence.parent.mkdir()
                 write(evidence)
-                settings = coverage_config_text(self.repo, mode)
+                settings = coverage_config_text(self.repo)
                 cover = coverage.Coverage(config_file=coverage_config_data(settings, evidence))
                 with self.assertRaises(GateError) as raised:
-                    python_crap._load_usable_evidence(cover, evidence, branch=mode is CoverageMode.BRANCH)
+                    python_crap._load_usable_evidence(cover, evidence)
                 self.assertIn(str(evidence), str(raised.exception))
                 self.assertIn(expected, str(raised.exception))
 
@@ -1340,11 +1260,11 @@ class CoverageConfigurationAttackTests(FixtureCase):
         self.assert_risky_score(document)
 
     def test_settings_text_needs_no_coverage_installation(self) -> None:
-        from quality_gate.coverage_tool import CoverageMode, coverage_config_text
+        from quality_gate.coverage_tool import coverage_config_text
 
         with mock.patch("quality_gate.coverage_tool.import_coverage") as load:
             with mock.patch("quality_gate.coverage_tool._coverage_installation") as lookup:
-                settings = coverage_config_text(self.repo, CoverageMode.LINE)
+                settings = coverage_config_text(self.repo)
         self.assertIsInstance(settings, str)
         self.assertIn(f"source =\n    {self.repo}\n", settings)
         load.assert_not_called()
@@ -1370,7 +1290,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
     def assert_root_rule_matches_parsers(self, root: Path, coverage: types.ModuleType) -> None:
         """Construct each refused setting independently with parseable LF continuations."""
-        from quality_gate.coverage_tool import CoverageMode, _analysis_list, coverage_config_text
+        from quality_gate.coverage_tool import _analysis_list, coverage_config_text
         from quality_gate.policy import UsageError
 
         source = str(root)
@@ -1386,7 +1306,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
         analysis_sources = _analysis_list(analysis.get("run", "source"))
         unchanged = collection_sources == analysis_sources == [source]
         try:
-            actual_settings = coverage_config_text(root, CoverageMode.LINE)
+            actual_settings = coverage_config_text(root)
         except UsageError:
             accepted = False
         else:
@@ -1479,12 +1399,12 @@ class CoverageConfigurationAttackTests(FixtureCase):
 
     def assert_project_path_is_one_source_entry(self, name: str) -> None:
         from quality_gate.coverage_tool import (
-            CoverageMode, coverage_config_data, import_coverage, write_coverage_config,
+            coverage_config_data, import_coverage, write_coverage_config,
         )
 
         self.repo = self.repo.rename(self.base / name)
         data_dir = self.base / "coverage data"
-        config_file = write_coverage_config(data_dir, self.repo, CoverageMode.LINE)
+        config_file = write_coverage_config(data_dir, self.repo)
         coverage = import_coverage()
         collection = coverage.Coverage(config_file=str(config_file))
         analysis = coverage.Coverage(
@@ -1504,16 +1424,16 @@ class SuiteUnionTests(FixtureCase):
 
     enforce_profile = True
 
-    def score(self, second_call: str, *, second_coverage: str = "line") -> dict[str, object]:
+    def score(self, second_call: str) -> dict[str, object]:
         (self.repo / "a.py").unlink(missing_ok=True)
         self.add_file(
             "sample.py",
             'def choose(flag: bool) -> str:\n    if flag:\n        return "yes"\n    return "no"\n',
         )
         suites = ""
-        for name, call, coverage in (
-            ("one", 'self.assertEqual(choose(True), "yes")', "line"),
-            ("two", second_call, second_coverage),
+        for name, call in (
+            ("one", 'self.assertEqual(choose(True), "yes")'),
+            ("two", second_call),
         ):
             self.add_file(
                 f"tests/test_{name}.py",
@@ -1523,7 +1443,7 @@ class SuiteUnionTests(FixtureCase):
             suites += (
                 f'\n[checks.tests-{name}]\nadapter = "tests"\n\n[checks.tests-{name}.python]\n'
                 f'run = ["{{python}}", "-m", "unittest", "tests/test_{name}.py"]\n'
-                f"tests_pattern = '^Ran (\\d+) tests? in'\ncoverage = \"{coverage}\"\n"
+                f"tests_pattern = '^Ran (\\d+) tests? in'\n"
             )
         self.write_config('schema = 2\n\n[api_shape]\nerror_root = "errors.PackageError"\n' + suites)
         _result, document = self.run_json("--only", "crap", env=self.default_tool_env())
@@ -1540,13 +1460,6 @@ class SuiteUnionTests(FixtureCase):
     def test_each_suite_adds_the_lines_it_ran(self) -> None:
         self.assert_score('self.assertEqual(choose(True), "yes")', executed=2, value=2.148)
         self.assert_score('self.assertEqual(choose(False), "no")', executed=3, value=2.0)
-
-    def test_suites_of_different_coverage_modes_have_no_union(self) -> None:
-        check = self.score('self.assertEqual(choose(False), "no")', second_coverage="branch")
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(
-            check["reason"], "coverage unreliable: required suites use different coverage modes",
-        )
 
     def test_unreadable_coverage_has_no_union(self) -> None:
         coverage = python_crap.import_coverage()
@@ -1656,27 +1569,6 @@ class CrapRunTests(unittest.TestCase):
         self.assertEqual(failure.outcome, "fail")
         self.assertEqual(stderr.getvalue(), "crap: first\ncrap: second\n")
         self.assertEqual(failure.reason, "first\nsecond")
-
-    def test_measure_failure_rows_carry_the_coverage_mode(self) -> None:
-        from quality_gate.coverage_tool import CoverageMode, coverage_config_text
-
-        context = self.context()
-        partial = {"functions": 0, "function_measurements": []}
-        for mode in CoverageMode:
-            with self.subTest(mode=mode):
-                measurement = python_crap._CrapMeasurement([], ["unmeasurable"], None, partial)
-                with mock.patch.object(
-                    python_crap, "_measure_crap", return_value=measurement
-                ), mock.patch("sys.stderr", new=io.StringIO()):
-                    _result, failure = python_crap._crap_measure(
-                        context.root,
-                        inputs=python_crap._CrapInputs(
-                            selected=["pkg/example.py"], evidence_path=Path("evidence"),
-                            settings=coverage_config_text(Path("/repo"), mode),
-                        ),
-                        run=gate_result.CheckRun(context.check, "crap"),
-                    )
-                self.assertEqual(failure.measurement, {**partial, "coverage_mode": mode})
 
 
 class CyclomaticComplexityTests(unittest.TestCase):

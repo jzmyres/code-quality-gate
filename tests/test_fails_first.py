@@ -642,10 +642,8 @@ class FailsFirstTests(FixtureCase):
     def test_changing_the_suite_adapter_keeps_existing_tests_in_base_discovery(self) -> None:
         """Judge the new test and retain the existing test when the check changes adapters."""
         current = self.read_file("quality-gate.toml")
-        previous = current.replace('adapter = "tests"', 'adapter = "command"')
-        self._prepare_new_python_test_with_base_policy(
-            current, previous.replace("[checks.unit.python]\n", ""),
-        )
+        previous = current.replace('[checks.unit]\nadapter = "tests"', '[checks.unit]\nadapter = "mutation"')
+        self._prepare_new_python_test_with_base_policy(current, previous)
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
 
@@ -662,8 +660,8 @@ class FailsFirstTests(FixtureCase):
         self.use_ert()
         current = self.read_file("quality-gate.toml")
         previous = current.replace(
-            '[checks.ert]\nadapter = "tests"', '[checks.ert]\nadapter = "command"',
-        ).replace('[checks.ert.lisp]\nsuite = "tests/suite.el"', 'run = ["true"]')
+            '[checks.ert]\nadapter = "tests"', '[checks.ert]\nadapter = "source_chars"',
+        ).replace('[checks.ert.lisp]\nsuite = "tests/suite.el"', "")
         self.write_config(previous)
         (self.repo / "tests/suite.el").unlink()
         self.commit_all()
@@ -1562,15 +1560,6 @@ new_value = 2
         self.assertEqual((process.returncode, document["decision"]), (1, "rejected"), process.stderr)
         self.assertEqual(document["state"], "accepted")
 
-    def test_invalid_diff_base_with_layered_check_is_not_measured(self) -> None:
-        config = self.read_file("quality-gate.toml")
-        config = config.replace(
-            '[checks.smoke]\nadapter = "command"',
-            '[checks.smoke]\nadapter = "command"\nlayer = "detail"',
-        )
-        self.write_config(config)
-        self.test_invalid_diff_base_is_not_measured()
-
     def test_fails_first_rejection_keeps_state_accepted(self) -> None:
         identifier = "regression-proof"
         self.write_config(self.read_file("quality-gate.toml").replace("fails-first", identifier))
@@ -1668,8 +1657,19 @@ new_value = 2
         self.assertIn("base helper is missing", "".join(discovery.errors))
 
     def test_shell_summary_is_reported_as_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG + CHECK)
-        result = self.check()
+        from dataclasses import replace
+
+        from quality_gate.policy import ParsedSpec
+
+        descriptor = replace(
+            ADAPTERS["source_chars"], name="unsupported-suite", keys=(),
+            parse=lambda _raw, _root, _path, _key: ParsedSpec(None, "stub/1", ("tests",)),
+        )
+        self.write_config(
+            "schema = 2\n\n[checks.smoke]\nadapter = \"unsupported-suite\"\n\n" + CHECK
+        )
+        with mock.patch.dict(ADAPTERS, {descriptor.name: descriptor}):
+            result = self.check()
         self.assertEqual(result["outcome"], "unsupported", result)
         self.assertEqual(report_value(result, "measurement", "unmeasured_suites"), ["smoke"])
 

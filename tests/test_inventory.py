@@ -568,11 +568,7 @@ adapter = "path_scope"
         self.assertIn("valid TOML", text)
 
     def test_missing_code_section_is_accepted(self) -> None:
-        self.write_config(
-            'schema = 2\n'
-            '[checks.smoke]\nadapter = "command"\n'
-            'run = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'\n'
-        )
+        self.write_config(BASE_CONFIG)
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
@@ -660,8 +656,8 @@ adapter = "path_scope"
     def test_check_unknown_key_exits_2(self) -> None:
         self.write_config(
             BASE_CONFIG
-            + '\n[checks.bad]\nadapter = "command"\n'
-            'run = ["true"]\nextra = 1\n'
+            + '\n[checks.bad]\nadapter = "source_chars"\n'
+            'classes = ["python"]\nextra = 1\n'
         )
         result = self.run_qg("inventory")
         text = output(result)

@@ -35,12 +35,12 @@ _CHECKS = {
     "variant-dispatch": "variant_dispatch",
     "test-only": "test_only",
 }
-_SHAPE_OPTIONS = 'scope = "tree"\nbase = "HEAD"\ncrap_check = "fixture-crap"\n'
+_SHAPE_OPTIONS = 'crap_check = "fixture-crap"\n'
 _OPTIONS = {
     "untyped-interior": 'sources = []\n',
     "shape": _SHAPE_OPTIONS,
     "native-shape": _SHAPE_OPTIONS,
-    "variant-dispatch": 'scope = "tree"\n',
+    "variant-dispatch": "",
 }
 _READER_POLICY = """
 [checks.fixture-tests]
@@ -327,7 +327,7 @@ adapter = "module_graph"
             f'\n[checks.{check}]\nadapter = "{check.replace("-", "_")}"\n' for check in checks
         )
         self.write_config(BASE_CONFIG + """
-""" + tables + 'scope = "tree"\n')
+""" + tables)
         self.commit_all("base")
         self.add_file("bad.el", "(defun broken (\n")
         self.git("add", "bad.el")

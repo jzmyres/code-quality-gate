@@ -674,7 +674,7 @@ requires = "legacy-tests"
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest surprising () :expected-result :failed (should t))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        self.assert_outcome("fail", "surprising", "passed")
+        self.assert_outcome("fail", "surprising", "PASSED")
 
     def test_suite_contract_is_exactly_one_batch_call(self) -> None:
         for suite, message in (("(message \"no tests\")", "called 0 times"),

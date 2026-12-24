@@ -550,10 +550,6 @@ adapter = "clones"
 min_tokens = 50
 reasons.min_tokens = "exercise the standard minimum clone size"
 
-[checks.tests]
-adapter = "command"
-run = ["python3", "-c", "print('Ran 1 test in 0.001s')"]
-tests_pattern = "^Ran (\\\\d+) tests? in"
 """
         )
         (self.repo / "a.py").unlink()

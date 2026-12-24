@@ -68,8 +68,7 @@ with `--json` for one result document and `--only` for a partial run. See [check
 **Result.** The run reports a decision, an exit code and, with `--json`, one machine-readable result
 document. See [Exit codes](#exit-codes) and [the result contract](docs/SCHEMA.md).
 
-**Languages.** A language plugs in through an adapter, or through the generic `command` adapter for
-any tool that reports its result through an exit status. See [Configuration](#configuration).
+**Languages.** A language plugs in through an adapter. See [Configuration](#configuration).
 
 The three consumers differ in language, in the checks they configure, and in how each one invokes
 the gate.
@@ -77,8 +76,8 @@ the gate.
 | Consumer | Language | Checks | How it runs the gate |
 | --- | --- | --- | --- |
 | This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed-errors`, `compat-shims`, `speculative-generality`, `env-surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
-| A shell and Python agent harness | Shell and Python | command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
-| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
+| A shell and Python agent harness | Shell and Python | checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
+| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` | Ran beside its own older gate, recording parity first |
 
 ### Standard profile and consumer migration
 
@@ -104,7 +103,7 @@ a verified `@override`.
 The gate also owns the [banned names and the least name length](docs/checks/names.md#source-names).
 Bash requires the available shell checks. `lint`, `tests` and `verification` are required for Python,
 Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files
-installs ShellCheck and deletes its own ShellCheck `command` check.
+installs ShellCheck and removes any separate ShellCheck check from its policy.
 
 When upgrading the gate pin, install the pinned Betterleaks scanner and declare the package error
 root under `[api_shape]`.
@@ -196,13 +195,11 @@ drivers read. Every distinct kind of finding is its own rule, and the built-in `
 `hygiene` checks are catalog entries in the same form. A rule id is `<adapter>/<rule>`. For a
 delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
 ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
-`command`, `mutation`, `module_depth` and `test_cost` run only when a consumer's policy enables them.
+`mutation`, `module_depth` and `test_cost` run only when a consumer's policy enables them.
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and finding
 lines print it. Registration refuses a rule that lists a language its adapter's drivers do not read or
 omits one they do. A test adapter reports how many tests ran and
-were skipped, and its outcome. A metric adapter returns findings. Verification's
-test prerequisite is every earlier check with `tests` evidence: `tests`,
-and `command` checks with `tests_pattern`; a policy lists every Python `crap` check before its
+were skipped, and its outcome. A metric adapter returns findings. Verification's test prerequisite is every earlier check with `tests` evidence: `tests`; a policy lists every Python `crap` check before its
 `verification` check, and checks run in policy order.
 
 Independent checks can run concurrently in forked workers. Adjacent `module_graph` checks
@@ -474,8 +471,7 @@ An invalid explicit reference is a usage error.
 Targeted runs measure the current inputs on every invocation. Checks with a
 configured changed-file scope measure the judged selection. Inventory, hygiene,
 dependency checks, and other corpus-wide rules measure their current corpus.
-Commands, test suites, coverage, Emacs lint batches, and the pinned clone detector
-run over their ordinary inputs. This work still runs when the targeted path union
+Test suites, coverage, Emacs lint batches, and the pinned clone detector run over their ordinary inputs. This work still runs when the targeted path union
 is empty. The result keeps `scope: targeted` and reports its widening reasons.
 
 The [gate delta acceptance cases](docs/GATE-DELTA-CASES.md) exercise coverage,
@@ -484,8 +480,8 @@ and their Preflight answer column says what `check --preflight` answers for each
 
 A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
-the fails-first change check is `not_applicable` and diff-sensitive state checks
-use their configured bases. `--base` sets the scope reference independently.
+the fails-first change check is `not_applicable` and diff-sensitive checks compare with
+their fixed `HEAD` reference. `--base` sets the scope reference independently.
 When findings fail in multiple layers, the check summary identifies the first failing layer
 and names the later layers whose findings wait for it. A targeted pass has the same decision as
 full verification with the same current inputs and judged change. Full verification
@@ -565,8 +561,7 @@ a reader refusal, a changed path is not a module in the graph or no longer exist
 the policy file, the tool lock, a gate source file or in the gate checkout, the command built for
 the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, a package
 `__init__.py` at or below its start directory on the way to a selected file defines `load_tests`, or
-the suite runner has no file selection: the Emacs Lisp runner, or a `command` check with
-`tests_pattern`.
+the suite runner has no file selection: the Emacs Lisp runner.
 A preflight never refuses to run a suite. A selected failing test rejects
 the preflight as it rejects the full run.
 
@@ -630,7 +625,7 @@ filesystem.
 
 `diagnostics` carries `argv`, `exit_code` or `signal`, `output_bytes`, `output_tail` (at most 4 KiB),
 `output_truncated` and, when execution failed, `error`. Every subprocess the gate starts (git
-enumeration and identity, command checks, jscpd and test runs) uses one bounded runner: it starts in its
+enumeration and identity, lint and test suites, jscpd and test runs) uses one bounded runner: it starts in its
 own process group, is terminated at its own budget and is reaped. The budget is the smaller of the
 requested seconds and the current check's remaining time. At a check's budget it sends SIGTERM to the
 group followed immediately by SIGKILL; a subprocess outside a check has a five-second grace before
@@ -755,21 +750,7 @@ The gate uses the same order for every repository.
 5. **Detail** (CRAP, verification, comments, source characters and lint). These checks measure the code left after the earlier fixes.
 
 The active layer is the first with findings. The order prioritizes work. Test runners
-and secrets are correctness checks. A command check may declare its
-layer in policy. [Layer ledger](docs/SCHEMA.md#fixed-debt-burn-down-order)
-
-### worklist
-
-    python3 -I qg.py worklist
-    python3 -I qg.py worklist --json
-    python3 -I qg.py worklist CHECK
-
-`worklist` reports findings in the active layer by default. With check IDs it covers the
-specified checks. It runs selected checks and their prerequisites in the repository, in policy
-order. `--json` writes one structured report. See the [worklist result schema](docs/SCHEMA.md#result-worklist---json).
-
-The command exits 0 after writing the report, 1 when a prerequisite fails or a reported check could
-not be measured, and 2 when a check ID is unknown or repeated.
+and secrets are correctness checks. [Layer ledger](docs/SCHEMA.md#fixed-debt-burn-down-order)
 
 ### Locations
 
@@ -782,7 +763,7 @@ span can include intervening functions. Verification supplies every inline and f
 line, one location per directive, but its test-count metrics have no source location. Python test
 checks report partial location coverage. Findings for failed or errored pytest items name the
 defining file and line, or line 1 of the item's collecting test file when the definition lies
-outside the repository. Command checks, inventory and hygiene have no complete source locations.
+outside the repository. Inventory and hygiene have no complete source locations.
 
 Each result's `location_coverage` is `complete`, `partial` or `none`. A finding's `locations` is an
 array of `{path, start_line, end_line}` ranges, or null when its locations are incomplete.
@@ -892,26 +873,10 @@ It carries findings with source spans and measured CRAP, cyclomatic
 complexity and coverage. The map reads measurement fields declared by each adapter. Paths and
 messages are literal JSON strings.
 
-`outline` prints the Repository Map rows saved in the snapshot as plain text.
-The Status section shows which revision and files were checked, the result, and
-which layer to fix first, with up to three ranked items to start with. It names
-checks that were skipped or otherwise unmeasured and summarizes checks, problems,
-and limits. Expand **How to read this map** for explanations of each layer and
-module board column. The snapshot also provides the board labels and meanings
-in `board_columns`.
-
-For example, from this repository:
-
-```sh
-python3 -I qg.py check --map repo-map.json
-NAME=app
-python3 -I qg.py outline repo-map.json --module "$NAME" --depth 2
-```
-
-Use one of `--section N` (1–5), `--module NAME`, or `--file PATH` to open that node,
-or omit the node option to print the map from the root.
-Use `--depth N` with an integer of at least 1 to open rows below the addressed node,
-folding rows at depth N, or omit it to use the editor's default folds.
+The snapshot saves the Repository Map rows and their board labels and meanings in
+`board_columns`. The Status section shows which revision and files were checked, the result,
+and which layer to fix first, with up to three ranked items to start with. It names checks that
+were skipped or otherwise unmeasured and summarizes checks, problems, and limits.
 
 The snapshot carries `check_states`, `check_groups`, `check_findings`, and matching
 `findings` on each ranked row in a layer's worklist.
@@ -976,7 +941,7 @@ and the recommended and refused fixes for each failing check.
 * `2` - missing or invalid configuration, invalid command line, a repository that is not the top
   level of a git work tree, an unknown inventory class, a malformed tool lock, an
   input, tool payload or gate file that changed during the run, a run or
-  test temporary directory that cannot be removed, or an invalid outline snapshot or node.
+  test temporary directory that cannot be removed.
 
 ## Configuration
 
@@ -1025,12 +990,12 @@ equivalence test in `tests/test_support.py`, which runs both
 paths. A test that needs to patch the gate patches it in-process around `run_qg`; a
 `run_qg_process` call on a fixture gate copy starts the original `qg.py` through
 `fixture_runner`, so every gate it starts runs the measured `quality_gate` package. The
-evidence-cleanup helpers `run_evidence_check` and
-`run_worklist_with_evidence` start `qg.py` themselves to run it with fatal resource warnings, and
+evidence-cleanup helper `run_evidence_check` starts `qg.py` itself to run it with fatal resource
+warnings, and
 `tests/test_python_crap.py`'s `test_settings_stay_canonical_after_validation` starts a modified
 gate copy directly. The `run_qg_process` and evidence-cleanup subprocesses reuse the coverage
 launcher's arguments so the `crap` check measures them. Clone-gate tests use a fake jscpd in a
-temporary cache. One test requires the real pinned jscpd. Command-check tests use the real command; the real ruff test runs only when the pinned
+temporary cache. One test requires the real pinned jscpd. The real ruff test runs only when the pinned
 ruff binary exists and proves enforcement: an unused import is rejected with F401, then the repaired
 fixture is accepted, including files whose names contain a space and begin with `-`. `tools fetch`
 tests build local tarballs, wheels, and conda archives and fetch them via `file://`

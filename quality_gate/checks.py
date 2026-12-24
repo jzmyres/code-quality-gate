@@ -103,7 +103,7 @@ class _RunCleanupError(UsageError):
     """The run directory could not be removed after the checks ran."""
 
 
-def require_distinct(command: str, identifiers: list[str]) -> None:
+def _require_distinct(command: str, identifiers: list[str]) -> None:
     """Reject duplicate CLI selections before executing any checks."""
     seen: set[str] = set()
     for identifier in identifiers:
@@ -122,7 +122,7 @@ def _requirement_closures(config: Config) -> dict[str, set[str]]:
     return closures
 
 
-def needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
+def _needed_order(config: Config, selected: list[CheckDef]) -> list[str]:
     """Insert each selected check's prerequisites ahead of the check that consumes their evidence."""
     closures = _requirement_closures(config)
     needed = {check.id for check in selected}
@@ -1071,39 +1071,6 @@ def _inventory_row(
     return row
 
 
-def inventory_check(root: Path, config: Config) -> tuple[CheckResult, list[str], dict[str, str], int]:
-    """Record the candidate inventory and report any classification or read failures."""
-    print("check: inventory", flush=True)
-    start = time.monotonic()
-    failure: GateError | None = None
-    files: list[str] = []
-    classes: dict[str, str] = {}
-    violations: list[Violation] = []
-    reported: Sequence[Violation | GateError] = violations
-    rows = []
-    try:
-        files, classified, violations = Inventory(root, config).classify()
-        reported = violations
-        classes = classified
-        rows = [_inventory_row(root, path, classified, violations) for path in files]
-    except GateError as error:
-        failure = error
-        reported = [error]
-    messages = [f"inventory: {row}" for row in reported]
-    for message in messages:
-        print(message, file=sys.stderr)
-    if not messages:
-        print(f"inventory: {len(files)} files classified")
-    result = _builtin_result(
-        Builtin.INVENTORY, messages=messages,
-        completion=_BuiltinCompletion(
-            duration_seconds=time.monotonic() - start, violations=violations, error=failure,
-        ),
-    )
-    result.measurement = measurement_payload({Builtin.INVENTORY: rows})
-    return result, files, classes, int(_unsatisfied(result))
-
-
 DECISION_MESSAGES = {
     "accepted": "check: passed",
     _PARTIAL: "check: partial run passed",
@@ -1264,14 +1231,14 @@ def _selected_check_ids(config: Config, only_ids: list[str] | None) -> list[str]
     """Validate requested names and include the prerequisites needed for their execution."""
     if only_ids is None:
         return None
-    require_distinct("check", only_ids)
+    _require_distinct("check", only_ids)
     known = list(config.checks)
     for identifier in only_ids:
         if identifier not in known:
             raise UsageError(
                 f"qg.py check: unknown check {identifier!r}; known checks: {', '.join(known) or 'none'}"
             )
-    return needed_order(config, [config.checks[name] for name in only_ids])
+    return _needed_order(config, [config.checks[name] for name in only_ids])
 
 
 def _relative_path(root: Path, path: Path) -> str | None:
@@ -1358,7 +1325,35 @@ def _run_builtins(
     root: Path, config: Config, results: list[CheckResult], progress: CheckProgress,
 ) -> tuple[list[str], dict[str, str], int]:
     progress.start(Builtin.INVENTORY)
-    inventory, files, classes, code = inventory_check(root, config)
+    print("check: inventory", flush=True)
+    start = time.monotonic()
+    failure: GateError | None = None
+    files: list[str] = []
+    classes: dict[str, str] = {}
+    violations: list[Violation] = []
+    reported: Sequence[Violation | GateError] = violations
+    rows = []
+    try:
+        files, classified, violations = Inventory(root, config).classify()
+        reported = violations
+        classes = classified
+        rows = [_inventory_row(root, path, classified, violations) for path in files]
+    except GateError as error:
+        failure = error
+        reported = [error]
+    messages = [f"inventory: {row}" for row in reported]
+    for message in messages:
+        print(message, file=sys.stderr)
+    if not messages:
+        print(f"inventory: {len(files)} files classified")
+    inventory = _builtin_result(
+        Builtin.INVENTORY, messages=messages,
+        completion=_BuiltinCompletion(
+            duration_seconds=time.monotonic() - start, violations=violations, error=failure,
+        ),
+    )
+    inventory.measurement = measurement_payload({Builtin.INVENTORY: rows})
+    code = int(_unsatisfied(inventory))
     progress.done(inventory)
     results.append(inventory)
     progress.start(Builtin.HYGIENE)

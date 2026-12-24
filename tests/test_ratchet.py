@@ -125,7 +125,7 @@ class BaselineFileTests(unittest.TestCase):
             (float("nan"), "nan"),
             (10**400, str(10**400)),
         )
-        display = adapters.ADAPTERS["command"].display
+        display = adapters.ADAPTERS["source_chars"].display
         for value, expected in cases:
             with self.subTest(value=repr(value)[:20]):
                 self.assertEqual(ratchet.baseline_number(value), expected)

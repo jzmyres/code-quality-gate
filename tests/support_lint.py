@@ -1,8 +1,6 @@
 """Lint policy and Emacs Lisp source fixtures."""
 from __future__ import annotations
 
-from support import BASE_CONFIG
-
 __all__ = ()
 
 
@@ -33,4 +31,4 @@ CLEAN_MODULE = LISP_SOURCE.replace('value"', 'value."').replace("lint-sample-mis
 
 
 def config(options: str = "") -> str:
-    return BASE_CONFIG + LINT_CONFIG + options
+    return "schema = 2\n" + LINT_CONFIG + options

@@ -33,12 +33,6 @@ COVERED = ["inventory", "hygiene", "lint", "chars", "tests"]
 NO_GRAPH = "the policy has no module graph check that a preflight runs"
 ESCAPE = chr(27)
 VERIFICATION = '\n[checks.verification]\nadapter = "verification"\nrequires = "tests"\n'
-COMMAND_SUITE = r"""
-[checks.command-tests]
-adapter = "command"
-run = ["python3", "-c", "print('Ran 2 tests in 1s')"]
-tests_pattern = '^Ran (\d+) tests? in'
-"""
 SHELL_CRAP = """
 [checks.shell-crap]
 adapter = "crap"
@@ -217,13 +211,9 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
         self.assertIn("zero inputs is not a pass", report_text(self.check_by_id(document, "crap"), "reason"))
 
     def test_preflight_scores_a_change_no_test_executes_as_unexecuted(self) -> None:
-        branch = suite_policy().replace(
-            "[checks.tests.python]", '[checks.tests.python]\ncoverage = "branch"',
-        )
         empty: list[str] = []
         for name, policy, selected in (
             ("no test file", suite_policy(), empty),
-            ("no test file, branch coverage", branch, empty),
             ("a file without tests", suite_policy(), ["tests/helper.py"]),
         ):
             with self.subTest(selection=name):
@@ -285,15 +275,6 @@ reasons.max_test_cost_medians = "allow the selected suite"
             report_value(self.check_by_id(document, "shell-crap"), "measurement", "unmeasured"),
             [{"path": "run.sh", "reason": "no Bash trace (#!/bin/bash)"}],
         )
-
-    def test_preflight_lists_a_command_suite_as_widened(self) -> None:
-        self.delta.seed_suite_selection(suite_policy() + COMMAND_SUITE)
-        self.add_file("pkg/c.py", "value = 3\nother = 4\n")
-        result, document = self._preflight()
-        self.assertEqual(self._outcomes(document, "command-tests"), {"command-tests": "pass"}, output(result))
-        self.assertEqual(report_value(document, "preflight", "widened"), [
-            {"id": "command-tests", "reason": "the suite runner has no file selection"},
-        ])
 
     def test_preflight_without_diff_base_is_a_usage_error(self) -> None:
         self.delta.verify_base()
@@ -536,7 +517,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 result, document = self._preflight()
                 self.assertIn("preflight", document, output(result))
                 tests = self.check_by_id(document, "tests")
-                measurement: dict[str, object] = {"tests": 2, "coverage_mode": "line"}
+                measurement: dict[str, object] = {"tests": 2}
                 if name == "runner cannot select":
                     measurement["missing_readers"] = [
                         {"language": "python", "driver": driver, "paths": []}

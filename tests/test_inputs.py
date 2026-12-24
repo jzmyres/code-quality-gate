@@ -10,7 +10,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import IO
@@ -44,17 +43,46 @@ UNDOCUMENTED_IS_REFUSED = (GATE / "ruff.toml").read_text(encoding="utf-8").repla
 UNUSED_IMPORT_IS_REFUSED = (GATE / "ruff.toml").read_text(encoding="utf-8")
 
 
+def _smoke_table(script: str, *arguments: str) -> str:
+    run = json.dumps(["{python}", "tests/script_runner.py", script, *arguments])
+    return (
+        '[checks.smoke]\nadapter = "tests"\n'
+        "[checks.smoke.python]\n"
+        f"run = {run}\n"
+        "tests_pattern = \"([0-9]+)\"\n"
+    )
+
+
 def smoke_running(script: str, config: str = BASE_CONFIG, *arguments: str) -> str:
     """Make the smoke check of CONFIG run SCRIPT with ARGUMENTS."""
-    return config.replace(
-        'run = ["python3", "-c", "print(1)"]',
-        f"run = {json.dumps([sys.executable, '-c', script, *arguments])}",
+    old = (
+        '[checks.smoke]\nadapter = "source_chars"\n'
+        'classes = ["python"]\n'
     )
+    return config.replace(old, _smoke_table(script, *arguments))
 
 
 BASELINE_SCRIPT = (
     "import sys, tomllib; print(5); "
     "raise SystemExit(5 < tomllib.load(open(sys.argv[1], 'rb'))['floor'])"
+)
+RUNNER = (
+    '"""Run a fixture script from its source text."""\n'
+    "import pathlib\n"
+    "import runpy\n"
+    "import sys\n"
+    "import tempfile\n\n\n"
+    "def main() -> None:\n"
+    '    """Execute the script text with the supplied command-line arguments."""\n'
+    "    script: str = sys.argv[1]\n"
+    "    arguments: list[str] = sys.argv[2:]\n"
+    "    with tempfile.TemporaryDirectory() as directory:\n"
+    '        path = pathlib.Path(directory) / "fixture_script.py"\n'
+    '        path.write_text(script, encoding="utf-8")\n'
+    "        sys.argv = [str(path), *arguments]\n"
+    '        runpy.run_path(str(path), run_name="__main__")\n\n\n'
+    'if __name__ == "__main__":\n'
+    "    main()\n"
 )
 
 
@@ -105,14 +133,17 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
-JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
-    json.dumps(sys.executable), '"python3"',
-) + """
+JUDGED_POLICY = (
+    "schema = 2\n\n"
+    + _smoke_table(BASELINE_SCRIPT, "review/baseline.toml")
+    + """
 [api_shape]
 error_root = "errors.PackageError"
 """
+)
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
+    "tests/script_runner.py": RUNNER,
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
     "tests/a.py": '"""Print the fixture value."""\nprint(\'a\')\n',
@@ -130,7 +161,7 @@ class CandidateJudgedTests(FixtureCase):
     enforce_profile = True
 
     def write_tree(self, changes: dict[str, str]) -> None:
-        self.accept_types_of(["tests/a.py"])
+        self.accept_types_of(["tests/a.py", "tests/script_runner.py"])
         (self.repo / "a.py").unlink()
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
@@ -178,6 +209,15 @@ class CandidateJudgedTests(FixtureCase):
 
 
 class IdentityTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.default_tool_env()
+
+    def write_config(self, text: str | None = None) -> None:
+        if text is not None and "tests/script_runner.py" in text:
+            self.add_file("tests/script_runner.py", RUNNER)
+        super().write_config(text)
+
     def assert_changed_during_run(self, what: str) -> None:
         result, document = self.run_json()
         self.assertEqual(result.returncode, 2, output(result))
@@ -472,19 +512,15 @@ class RefusedInputTests(FixtureCase):
             result, document = self.run_json("--base", "HEAD")
         self.assert_failed_read(source, result, document)
 
-    def test_a_read_error_stops_a_survey_and_a_worklist_without_a_report(self) -> None:
-        self.write_config(BASE_CONFIG.replace(
-            'adapter = "command"', 'adapter = "command"\nlayer = "detail"',
-        ))
+    def test_a_read_error_stops_a_survey_without_a_report(self) -> None:
+        self.write_config(BASE_CONFIG)
         self.commit_all()
         report = self.base / "survey.json"
-        for arguments in (("survey", "--map", str(report)), ("worklist",)):
-            with self.subTest(command=arguments[0]), reads_failing(self.repo / "a.py"):
-                result = self.run_qg(*arguments)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertIn("a.py: input: expected a readable file", result.stderr.splitlines()[-1])
-                self.assertNotIn("worklist: findings", result.stdout)
-                self.assertFalse(report.exists())
+        with self.subTest(command="survey"), reads_failing(self.repo / "a.py"):
+            result = self.run_qg("survey", "--map", str(report))
+            self.assertEqual(result.returncode, 2, output(result))
+            self.assertIn("a.py: input: expected a readable file", result.stderr.splitlines()[-1])
+            self.assertFalse(report.exists())
 
     def test_only_a_file_that_never_opened_counts_as_absent(self) -> None:
         self.write_config(LINT_POLICY)

@@ -23,7 +23,10 @@ from .adapter_core import (
 from .files import Repository, partition_languages, source_languages
 from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload
 from .graph_evidence import SourceReadError
-from .policy import ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import (
+    ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError,
+)
+from .runner import Diagnostics, ExecutionOutcome
 
 
 @dataclass(frozen=True)
@@ -153,6 +156,11 @@ def measure_diagnostics(
         batch = measure()
     except SourceReadError as error:
         return run.failed(error)
+    except UnsupportedError as error:
+        return run.stopped(
+            str(error), outcome="unsupported", execution=ExecutionOutcome.RUN_ERROR,
+            diagnostics=Diagnostics(error=str(error)),
+        )
     except GateError as error:
         return run.stopped(str(error))
     findings = static_findings.aggregate(

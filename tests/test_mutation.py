@@ -511,13 +511,14 @@ class NativeMutationTests(FixtureCase):
 [checks.mutation]
 adapter = "mutation"
 requires = "native-tests"
-base = "HEAD"
 function_mutants = 1
 reasons.function_mutants = "exercise one mutant per function"
 """)
         self.commit_all("base")
         self.add_file(source_path, source)
-        result, document = self.run_json("--only", "mutation", env=self.default_tool_env())
+        result, document = self.run_json(
+            "--only", "mutation", "--diff-base", "HEAD", env=self.default_tool_env(),
+        )
         self.assertTrue(document["checks"], output(result))
         return result, self.check_by_id(document, "mutation")
 
@@ -617,39 +618,18 @@ reasons.function_mutants = "exercise one mutant per function"
         result, check = self.check_native(
             "src/value.sh", 'value() { test "$1" -eq 1; }\n',
             "tests/test_value.py",
-            'adapter = "command"\nrun = ["python3", "tests/test_value.py"]\n'
-            "tests_pattern = '^Ran ([0-9]+) tests?'",
-            "import subprocess\n"
-            "result = subprocess.run(['bash', '-c', 'source src/value.sh; value 1'])\n"
-            "print('Ran 1 test')\n"
-            "raise SystemExit(result.returncode)\n",
+            'adapter = "tests"\n[checks.native-tests.python]\n'
+            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+            "tests_pattern = '^Ran ([0-9]+) tests? in'",
+            "import subprocess\nimport unittest\n\n"
+            "class ValueTests(unittest.TestCase):\n"
+            "    def test_value(self):\n"
+            "        result = subprocess.run(['bash', '-c', 'source src/value.sh; value 1'])\n"
+            "        self.assertEqual(result.returncode, 0)\n",
         )
         self.assertEqual(result.returncode, 0, output(result))
         mutants = report_rows(check, "measurement", "mutants")
         self.assertEqual([report_value(row, "outcome") for row in mutants], ["killed"])
-
-    def test_shell_mutant_cannot_use_a_failed_command_without_test_evidence(self) -> None:
-        result, check = self.check_native(
-            "src/value.sh", 'value() { test "$1" -eq 1; }\n',
-            "tests/test_value.py",
-            'adapter = "command"\nrun = ["bash", "-c", "source src/value.sh; value 1 && echo Ran 1 test"]\n'
-            "tests_pattern = '^Ran ([0-9]+) tests?'",
-            "",
-        )
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("did not match", report_text(check, "reason"))
-
-    def test_shell_mutant_must_supply_the_configured_command_marker(self) -> None:
-        result, check = self.check_native(
-            "src/value.sh", 'value() { test "$1" -eq 1; }\n',
-            "tests/test_value.py",
-            'adapter = "command"\n'
-            'run = ["bash", "-c", "source src/value.sh; echo Ran 1 test; value 1 && echo checked"]\n'
-            "tests_pattern = '^Ran ([0-9]+) tests?'\nmust_match = '^checked$'",
-            "",
-        )
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("must_match '^checked$' did not match", report_text(check, "reason"))
 
     def test_elisp_reports_only_the_definition_that_no_test_reaches(self) -> None:
         result, check = self.check_elisp(

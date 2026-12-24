@@ -60,7 +60,7 @@ class MutationScheduleTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "quality-gate.toml").write_text(BASE_CONFIG.replace(
-                'adapter = "command"', 'adapter = "python_mutation"',
+                'adapter = "source_chars"', 'adapter = "python_mutation"',
             ), encoding="utf-8")
             message = "checks.smoke.adapter: expected one of .*python_mutation"
             with self.assertRaisesRegex(ConfigError, message):

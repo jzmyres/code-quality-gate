@@ -28,11 +28,11 @@ class CpuUnitCliTests(FixtureCase):
 class RemovedInputTests(FixtureCase):
     def write_smoke_baseline_policy(self) -> None:
         self.write_config(BASE_CONFIG.replace(
-            '[checks.smoke]\n', '[checks.smoke]\nlayer = "detail"\nbaseline = "smoke-baseline.toml"\n',
+            '[checks.smoke]\n', '[checks.smoke]\nbaseline = "smoke-baseline.toml"\n',
         ))
         self.add_file(
             "smoke-baseline.toml",
-            'check = "smoke"\nmetric_version = "command-exit/1"\n',
+            'check = "smoke"\nmetric_version = "source-chars/1"\n',
         )
 
     def test_check_prune_flag_is_refused(self) -> None:
@@ -69,8 +69,8 @@ class RemovedInputTests(FixtureCase):
 
     def test_direction_policy_key_is_refused(self) -> None:
         self.write_config(BASE_CONFIG.replace(
-            'classes = ["python"]\nrun',
-            'classes = ["python"]\ndirection = "max"\nrun',
+            'classes = ["python"]\n',
+            'classes = ["python"]\ndirection = "max"\n',
         ))
         result = self.run_qg_process("inventory")
         self.assertEqual(result.returncode, 2, output(result))
@@ -79,12 +79,50 @@ class RemovedInputTests(FixtureCase):
 
 
 class RepoMapCliTests(FixtureCase):
+    def test_policy_scope_and_base_keys_are_refused(self) -> None:
+        cases = (
+            ("source_chars", 'classes = ["python"]\nscope = "tree"\n', "scope"),
+            ("source_chars", 'classes = ["python"]\nbase = "HEAD"\n', "base"),
+            ("shape", 'scope = "tree"\n', "scope"),
+            ("shape", 'base = "HEAD"\n', "base"),
+            ("variant_dispatch", 'scope = "tree"\n', "scope"),
+            ("variant_dispatch", 'base = "HEAD"\n', "base"),
+            ("mutation", 'scope = "changed"\n', "scope"),
+            ("mutation", 'base = "HEAD"\n', "base"),
+        )
+        for adapter, settings, key in cases:
+            with self.subTest(adapter=adapter, key=key):
+                self.write_config(
+                    BASE_CONFIG
+                    + f'\n[checks.probe]\nadapter = "{adapter}"\n{settings}'
+                )
+                result = self.run_qg("inventory")
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(f"checks.probe.{key}: unknown key", result.stderr)
+
+    def test_command_adapter_is_refused(self) -> None:
+        self.write_config(BASE_CONFIG.replace(
+            'adapter = "source_chars"',
+            'adapter = "command"\nrun = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
+        ))
+        result = self.run_qg_process("inventory")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.smoke.adapter: expected one of", result.stderr)
+        self.assertIn("got str 'command'", result.stderr)
+
     def test_map_is_an_unknown_command(self) -> None:
         source = self.add_file("result.json", "{}")
         result = self.run_qg("map", str(source), include_repo=False)
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("argument command: invalid choice: 'map'", result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_worklist_and_outline_commands_are_refused(self) -> None:
+        for name in ("worklist", "outline"):
+            with self.subTest(command=name):
+                result = self.run_qg(name)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(f"invalid choice: {name!r}", result.stderr)
 
 
 class CliHelperContractTests(unittest.TestCase):

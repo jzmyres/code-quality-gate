@@ -9,10 +9,9 @@ The requirement applies to languages with a suppression reader.
 ## Policy
 
 * `verification.requires`, when present, names an earlier test-producing
-  check: a check whose parsed evidence includes `tests` (`tests`, or `command` with `tests_pattern`). Without it the adapter
+  check: a check whose parsed evidence includes `tests` (a configured `tests` suite). Without it the adapter
   uses every earlier check with that evidence. A reference to a check that
-  produces no tests is a configuration error naming its id and adapter;
-  for a command it also identifies the missing `tests_pattern`.
+  produces no tests is a configuration error naming its id and adapter.
 * List every `crap` check that supplies `excluded_lines` before every
   `verification` check. A configuration error names both checks if the order
   is wrong. Full runs and `--only verification` run those prerequisites first.
@@ -42,7 +41,7 @@ outside the suite's test files is not a finding, so generated tests are
 allowed. Each runner records the repository-relative file that defines a test:
 unittest the file of its test case class, pytest the file of its item, and ERT
 `ert-test-file-name`. When an executed test of a suite has no defining file, or
-the check records no per-test results (a `command` check), the suite is not
+the check records no per-test results (an opaque suite command), the suite is not
 measured. The runner then prints `CHECK: not measured (no test source)` with
 the verification prefix and adds a row to `measurement.missing_readers`. The
 row has the suite's `language`, `driver: "test source"` and the suite's test

@@ -58,14 +58,11 @@ METRIC_VERSION = "mutation/1"
 DEFAULT_MUTANT_SECONDS = 10
 DEFAULT_FUNCTION_MUTANTS = 20
 DEFAULT_RUN_SECONDS = 300
-SCOPES = ("changed",)
 
 
 @dataclass(frozen=True)
 class _MutationSpec:
-    """Set the comparison scope and budgets for generating and exercising mutants."""
-    scope: str
-    base: str
+    """Set the budgets for generating and exercising mutants."""
     mutant_seconds: int
     function_mutants: int
     run_seconds: int
@@ -104,24 +101,16 @@ def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str, *,
     modes: tuple[str, ...] = (),
 ) -> ParsedSpec:
-    """Parse the changed-scope base and the three mutation budgets."""
+    """Parse the test runner and the three mutation budgets."""
     table = PolicyTable(raw, path, full_key)
-    scope = table.string("scope", "changed")
-    if scope not in SCOPES:
-        raise ConfigError(
-            f"{path}: {full_key}.scope: expected changed; got {scope!r}"
-        )
     test_runner, requires = _parse_runner(table, modes)
     spec = _MutationSpec(
-        scope,
-        table.string("base"),
         table.integer("mutant_seconds", DEFAULT_MUTANT_SECONDS, minimum=1),
         table.integer("function_mutants", DEFAULT_FUNCTION_MUTANTS, minimum=1),
         table.integer("run_seconds", DEFAULT_RUN_SECONDS, minimum=1),
         test_runner,
     )
-    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0,
-                      requires=requires, diff_reference=spec.base)
+    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0, requires=requires)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -181,7 +170,7 @@ class _MutationSummary:
 
 
 def _changed_functions(
-    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *,
+    context: AdapterContext, base: DiffBase, *,
     drivers: Mapping[str, Language], selected: _SelectedSources,
 ) -> _ChangedFunctions:
     diff = shape.diff_lines(context.root, base.commit)
@@ -190,7 +179,7 @@ def _changed_functions(
     selected_paths, _classes = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    scoped = shape.scoped_paths(selected_paths, spec, diff)
+    scoped = sorted(diff.paths.intersection(selected_paths))
     groups = partition_languages(source_languages(context.root, scoped, context.classes))
     for language, paths in groups.items():
         if language is not None:
@@ -1213,7 +1202,7 @@ def _select_mutations(
     required = tuple(context.config.checks[name] for name in context.check.required)
     _validate_mode(context, spec, required, drivers=drivers)
     selected = _SelectedSources()
-    changed = _changed_functions(context, spec, base, drivers=drivers, selected=selected)
+    changed = _changed_functions(context, base, drivers=drivers, selected=selected)
     runners = {
         name: record.mutation_runner
         for name, record in drivers.items()
@@ -1242,7 +1231,11 @@ def _run_mutation(context: AdapterContext) -> CheckResult:
     assert isinstance(original_spec, _MutationSpec)
     run = CheckRun(context.check, context.prefix, time.monotonic())
     try:
-        base = context.base_override.for_scope(context.root, original_spec.base)
+        if context.base_override.error is not None:
+            raise context.base_override.error
+        if context.base_override.base is None:
+            raise GateError("mutation: --diff-base required to judge the change, got missing")
+        base = context.base_override.base
         selection, test_files = _select_mutations(
             context, original_spec, base, drivers=Languages(context.language_drivers),
         )
@@ -1282,7 +1275,7 @@ def _mutation_budget(spec: policy.AdapterSpec) -> int:
 
 ADAPTER = AdapterDescriptor(
     "mutation",
-    ("scope", "base", "mutant_seconds", "function_mutants", "run_seconds", "test_runner", "requires"),
+    ("mutant_seconds", "function_mutants", "run_seconds", "test_runner", "requires"),
     _parse_spec,
     _run_mutation,
     location_coverage="complete",

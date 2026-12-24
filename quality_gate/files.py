@@ -401,12 +401,11 @@ class Repository:
         names.update(path for path, live in hidden.items() if live.changed)
         return names
 
-    def live_diff_paths(self, commit: str, operation: str, *, include_deleted: bool) -> list[str]:
-        """Return the live changes against the judged commit, optionally retaining deletions."""
-        present = [] if include_deleted else ["--diff-filter=ACMRTUXB"]
-        names = dict.fromkeys(self._diff_names([*present, commit], operation))
+    def live_diff_paths(self, commit: str, operation: str) -> list[str]:
+        """Return every live change against the judged commit, keeping deletions."""
+        names = dict.fromkeys(self._diff_names([commit], operation))
         for path, live in self.compare_hidden_paths(commit, operation).items():
-            if live.changed and (include_deleted or live.live_mode is not None):
+            if live.changed:
                 names[path] = None
             else:
                 names.pop(path, None)
@@ -557,13 +556,6 @@ class DiffBase:
         """Expose the selected commit and reference used to judge changed-source checks."""
         return {"commit": self.commit, "source": self.source}
 
-    def is_implicit_clean_head(self, root: Path) -> bool:
-        """Whether a policy base names HEAD in a checkout with no pending changes."""
-        repository = Repository(root)
-        if self.source != "base" or self.commit != repository.commit("HEAD")[0]:
-            return False
-        return repository.worktree_clean(self.commit, "judged-diff clean-tree detection")
-
 
 @dataclass(frozen=True)
 class DiffBaseOverride:
@@ -571,9 +563,9 @@ class DiffBaseOverride:
 
     --diff-base names the change the caller judges: a runner's item base, a
     landing check's main commit, or CI's pushed base.  It replaces the policy
-    base and never falls back to it, so an unusable value is an error.  A check
-    whose scope judges the whole tree keeps its policy base.  A run passes its
-    one resolved value to every check, so a moving branch cannot change it.
+    base and never falls back to it, so an unusable value is an error.  A run
+    passes its one resolved value to every check, so a moving branch cannot
+    change it.
     """
 
     base: DiffBase | None = None

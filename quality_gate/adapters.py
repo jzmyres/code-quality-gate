@@ -13,7 +13,6 @@ from . import (
     api_shape,
     change_cost,
     clones,
-    command,
     comments,
     compat_shims,
     crap,
@@ -125,8 +124,6 @@ def _required_mutation_suite(
     context: AdapterContext, check: policy.CheckDef,
 ) -> languages.MutationSuite | None:
     """Build the mutation suite that the required check's own producer supplies."""
-    if isinstance(check.spec, command.CommandSpec):
-        return command.mutation_suite(context, check)
     if isinstance(check.spec, elisp_tests.ElispTestsSpec):
         return elisp_tests.required_mutation_suite(context, check)
     return python_lang.required_mutation_suite(context, check)
@@ -276,7 +273,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
             requires_suite_coverage=SourceLanguage.BASH,
-            metric_version=lambda _suite: "shell-xtrace/1",
+            metric_version="shell-xtrace/1",
         ),
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
@@ -324,7 +321,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         },
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=test_results.SuiteDriver(
-            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds", "coverage"),
+            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
             parse=lambda raw, _root, path, key: python_tests.parse_spec(raw, path, key),
             run=python_tests.run_python_tests,
             run_alone=python_tests.run_alone,
@@ -433,7 +430,6 @@ def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.
 
 
 for _descriptor in (
-    command.ADAPTER,
     clones.ADAPTER,
     source_chars.ADAPTER,
     path_scope.ADAPTER,

@@ -110,11 +110,16 @@ def _policy_with(blocks: list[str]) -> str:
     return BASE_CONFIG + "\n\n" + "\n\n".join(blocks) + "\n"
 
 
-def _command_block(identifier: str, source: str) -> str:
+def _policy_only(blocks: list[str]) -> str:
+    """A policy holding only the check tables BLOCKS."""
+    return "schema = 2\n\n" + "\n\n".join(blocks) + "\n"
+
+
+def _chars_block(identifier: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
-        'adapter = "command"',
-        f"run = {json.dumps(['python3', '-c', source])}",
+        'adapter = "source_chars"',
+        'classes = ["python"]',
     ])
 
 
@@ -145,14 +150,13 @@ def _test_chain_block(identifier: str, requires: str) -> str:
     ])
 
 
-def _tests_command_block(
-    identifier: str, source: str
-) -> str:
+def _suite_block(identifier: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
-        'adapter = "command"',
-        f"run = {json.dumps(['python3', '-c', source])}",
-        "tests_pattern = '^Ran ([0-9]+) tests? in'",
+        'adapter = "tests"',
+        f"[checks.{identifier}.python]",
+        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
+        "tests_pattern = '^Ran (\\d+) tests? in'",
     ])
 
 
@@ -166,8 +170,21 @@ def _verification_block() -> str:
 class ResultTests(FixtureCase):
 
     def test_full_run_reports_identity_and_check_evidence(self) -> None:
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER
+            + "\nclass Sample(unittest.TestCase):\n"
+            "    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        self.write_config(
+            "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\n"
+            "[checks.smoke.python]\n"
+            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+            "tests_pattern = '^Ran (\\d+) tests? in'\n"
+            'budget_seconds = 600\nreasons.budget_seconds = "exercise the check budget"\n'
+        )
         self.commit_all()
-        completed, document = self.run_json("--full")
+        completed, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(completed.returncode, 0, output(completed))
         identity = {
             "schema": 3, "decision": "accepted", "dirty": False,
@@ -179,7 +196,7 @@ class ResultTests(FixtureCase):
         self.assertNotIn("obligations", document)
         smoke = self.check_by_id(document, "smoke")
         evidence = {
-            "id": "smoke", "kind": "check", "adapter": "command",
+            "id": "smoke", "kind": "check", "adapter": "tests",
             "execution": "completed", "outcome": "pass", "satisfied": True, "reason": None,
             "evidence": ["tests"], "caused_by": None, "budget_seconds": 600, "measurement": {"tests": 1},
         }
@@ -223,19 +240,15 @@ class ResultTests(FixtureCase):
         ])
 
     def test_failure_is_rejected_and_exits_one(self) -> None:
-        for layer in ("", 'layer = "detail"\n'):
-            with self.subTest(layer=layer):
-                self.write_config(BASE_CONFIG.replace(
-                    'run = ["python3", "-c", "print(1)"]',
-                    layer + 'run = ["python3", "-c", "import sys; sys.exit(1)"]',
-                ))
-                result = self.run_qg("check", "--json")
-                self.assertEqual(result.returncode, 1, output(result))
-                document = self.parse_json(result)
-                self.assertEqual(document["decision"], "rejected")
-                check = self.check_by_id(document, "smoke")
-                self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
-                self.assertNotIn("check:", result.stdout)
+        self.write_config(BASE_CONFIG)
+        self.add_file("bad.py", "\x00\n")
+        result = self.run_qg("check", "--json")
+        self.assertEqual(result.returncode, 1, output(result))
+        document = self.parse_json(result)
+        self.assertEqual(document["decision"], "rejected")
+        check = self.check_by_id(document, "smoke")
+        self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
+        self.assertNotIn("check:", result.stdout)
 
     def test_policy_error_with_json_is_one_error_document(self) -> None:
         self.write_config(BASE_CONFIG.replace("schema = 2\n", ""))
@@ -288,7 +301,7 @@ class ResultTests(FixtureCase):
             "requires = \"tests\"\n"
         )
         return {
-            "command": BASE_CONFIG,
+            "source_chars": BASE_CONFIG,
             "clones": with_clones(),
             "tests": BASE_CONFIG + tests,
             "crap": BASE_CONFIG + tests + crap,
@@ -313,14 +326,6 @@ class ResultTests(FixtureCase):
                 self.assertEqual(document["decision"], "error")
                 self.assertEqual(document["checks"], [])
                 self.assertIn("bad-lock.toml", document["error"])
-
-
-def _failing_file_command_block(*arguments: str) -> str:
-    source = "raise SystemExit(9)"
-    return _command_block("skipped", source).replace(
-        json.dumps(["python3", "-c", source]),
-        json.dumps(["python3", "-c", source, *arguments]),
-    )
 
 
 class GateLedgerTests(FixtureCase):
@@ -370,8 +375,8 @@ run = {json.dumps(argv)}
 tests_pattern = 'Ran (\d+) tests?'
 
 [checks.lint]
-adapter = "command"
-run = ["python3", "-c", "raise SystemExit(8)", "{{files}}"]
+adapter = "source_chars"
+classes = ["python"]
 """]))
         self.add_file("tests/test_discovery.py", PYTHON_TEST_HEADER + """
 import time
@@ -512,7 +517,7 @@ class Discovery(unittest.TestCase):
     def test_dirty_only_run_records_prerequisites_and_the_policy_bytes_used(self) -> None:
         original = _policy_with([
             _chain_block("first", "smoke"), _chain_block("last", "first"),
-            _command_block("unselected", "raise SystemExit(8)"),
+            _chars_block("unselected"),
         ])
         self.write_config(original)
         self.commit_all()
@@ -556,7 +561,7 @@ adapter = "comments"
 
     def test_interruption_keeps_completed_checks_and_times_only_the_active_attempt(self) -> None:
         self.write_config(_policy_with([
-            _command_block("abort", "pass"), _command_block("unreached", "pass"),
+            _chars_block("abort"), _chars_block("unreached"),
         ]))
         self.commit_all()
         execute = checks._run_check
@@ -600,7 +605,7 @@ adapter = "comments"
     def test_builtin_ids_are_reserved_by_the_policy_loader(self) -> None:
         for identifier in ("inventory", "hygiene"):
             with self.subTest(identifier=identifier):
-                self.write_config(_policy_with([_command_block(identifier, "pass")]))
+                self.write_config(_policy_with([_chars_block(identifier)]))
                 with self.assertRaises(policy.ConfigError) as raised:
                     load_config(self.repo)
                 self.assertIn(f"configured check {identifier!r}", str(raised.exception))
@@ -625,29 +630,47 @@ adapter = "comments"
         self.assertEqual(document["decision"], "accepted")
         self.assertRegex(
             result.stderr.splitlines()[-1],
-            r"^check: passed \(3 checks\); 14 rules ran: inventory/.*, hygiene/.*, command/exit-status, .*; "
-            r"\d+ rules not run: .*mutation/SURVIVED",
+            r"^check: passed \(3 checks\); \d+ rules ran: inventory/.*, hygiene/.*, "
+            r"source_chars/character, .*; \d+ rules not run: .*mutation/SURVIVED",
         )
 
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
-        config = _policy_with([
-            _command_block("reject", "raise SystemExit(1)"),
-            _failing_file_command_block("{files}"),
-        ])
-        self.write_config(config)
+        self.write_config(
+            "schema = 2\n\n"
+            + "\n".join([
+                "[checks.reject]",
+                'adapter = "source_chars"',
+                'classes = ["python"]',
+                "",
+                "[checks.skipped]",
+                'adapter = "path_scope"',
+                'classes = ["python"]',
+            ])
+            + "\n"
+        )
+        self.add_file("bad.py", "\x00\n")
+        self.add_file("path.py", 'VALUE = "/home/fixture/private"\n')
         self.commit_all()
         for args in ((), ("--json",)):
             with self.subTest(args=args):
                 log = self.merged_check("--base", "HEAD", *args, status=1)
-                self.assertIn("check: skipped: command/exit-status: command exited 9", log)
+                self.assertIn("check: skipped: path_scope/path-scope:", log)
                 self.assertEqual(log.splitlines()[-1], "check: failed (reject, skipped)")
 
     def test_unterminated_tool_output_still_leaves_one_parseable_record(self) -> None:
-        self.write_config(_policy_with([
-            _command_block(
-                "diagnostic", "import sys; sys.stderr.write('fixture diagnostic'); sys.exit(1)",
-            ),
-        ]))
+        self.default_tool_env()
+        self.add_file(
+            "tests/probe.py",
+            "import sys\nsys.stderr.write('fixture diagnostic')\nraise SystemExit(1)\n",
+        )
+        self.write_config(_policy_with(["""
+[checks.diagnostic]
+adapter = "tests"
+[checks.diagnostic.python]
+run = ["{python}", "tests/probe.py"]
+tests_pattern = '(NOMATCH)'
+"""])
+        )
         log = self.merged_check(status=1)
         self.assertIn("fixture diagnostic", log)
 
@@ -690,7 +713,7 @@ adapter = "comments"
     def test_configured_and_builtin_rows_follow_fixture_order(self) -> None:
         text = _policy_with([
             _chain_block("later", "smoke"), _chain_block("last", "later"),
-            _command_block("outside", "raise SystemExit(1)"),
+            _chars_block("outside"),
             '[checks.comments]\nadapter = "comments"',
         ]) + self.module_policy
         self.write_config(text)
@@ -712,7 +735,7 @@ adapter = "comments"
 
     def test_dispatch_unwind_preserves_the_observed_prefix(self) -> None:
         self.write_config(_policy_with([
-            _command_block("abort", "pass"), _command_block("later", "pass"),
+            _chars_block("abort"), _chars_block("later"),
         ]))
         observed = []
         execute = checks._run_selected_check
@@ -785,6 +808,10 @@ class LedgerBoundaryTests(FixtureCase):
 class FailureCauseTests(FixtureCase):
     """A rejected check names its root failures and reports consequences apart."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        self.default_tool_env()
+
     def add_passing_test(self) -> None:
         self.add_file(
             "tests/test_sample.py",
@@ -856,8 +883,9 @@ class FailureCauseTests(FixtureCase):
         self.assertIsNone(self.check_by_id(document, "tests")["caused_by"])
 
     def test_a_two_step_chain_resolves_to_its_root(self) -> None:
-        self.write_config(_policy_with([
-            _command_block("a", "raise SystemExit(1)"),
+        self.add_file("bad.py", "\x00\n")
+        self.write_config(_policy_only([
+            _chars_block("a"),
             _chain_block("b", "a"),
             _chain_block("c", "b"),
         ]))
@@ -878,8 +906,9 @@ class FailureCauseTests(FixtureCase):
     def test_implicit_verification_dependency_is_a_consequence_of_the_suite(
         self,
     ) -> None:
+        self.add_failing_test()
         self.write_config(_policy_with([
-            _tests_command_block("tests", "print('no test summary')"),
+            _suite_block("tests"),
             _verification_block(),
         ]))
         result, document = self.run_json()
@@ -896,9 +925,10 @@ class FailureCauseTests(FixtureCase):
         )
 
     def test_a_check_with_two_roots_keeps_policy_order(self) -> None:
+        self.add_failing_test()
         self.write_config(_policy_with([
-            _tests_command_block("z", "raise SystemExit(1)"),
-            _tests_command_block("a", "raise SystemExit(1)"),
+            _suite_block("z"),
+            _suite_block("a"),
             _verification_block(),
         ]))
         result, document = self.run_json()
@@ -913,10 +943,12 @@ class FailureCauseTests(FixtureCase):
         )
 
     def test_multiple_roots_are_deduplicated_in_summary_order(self) -> None:
-        self.write_config(_policy_with([
-            _tests_command_block("a", "raise SystemExit(1)"),
+        self.add_failing_test()
+        self.add_file("bad.py", "\x00\n")
+        self.write_config(_policy_only([
+            _suite_block("a"),
             _test_chain_block("b", "a"),
-            _command_block("d", "raise SystemExit(1)"),
+            _chars_block("d"),
             _test_chain_block("c", "d"),
             _verification_block(),
         ]))

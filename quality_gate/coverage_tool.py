@@ -11,7 +11,6 @@ import errno
 import os
 import stat
 import sys
-from enum import StrEnum
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
@@ -28,19 +27,6 @@ PRAGMA_NO_COVER = r"#[ \t]*pragma:[ \t]*no cover"
 COVERAGE_TOOLS = ("coverage_cp312", "coverage_cp313")
 
 
-class CoverageMode(StrEnum):
-    """What the gate's coverage measures behind CRAP: statements only, or statements and branches."""
-
-    LINE = "line"
-    BRANCH = "branch"
-
-
-_COVERAGE_CORES = {
-    CoverageMode.LINE: "sysmon",
-    CoverageMode.BRANCH: "ctrace",
-}
-
-
 def coverage_tool_name(version: tuple[int, ...] = sys.version_info[:2]) -> str:
     """The pinned coverage tool built for the interpreter VERSION, or UnsupportedError."""
     name = f"coverage_cp{version[0]}{version[1]}"
@@ -52,8 +38,8 @@ def coverage_tool_name(version: tuple[int, ...] = sys.version_info[:2]) -> str:
     return name
 
 
-def coverage_config_text(root: Path, mode: CoverageMode) -> str:
-    """The one gate-owned coverage configuration for collection and analysis.
+def coverage_config_text(root: Path) -> str:
+    """The one gate-owned line-coverage configuration for collection and analysis.
 
     Coverage splits at commas and line feeds, substitutes variables and
     strips whitespace. Analysis also recognizes every str.splitlines()
@@ -70,8 +56,7 @@ def coverage_config_text(root: Path, mode: CoverageMode) -> str:
             )
     return (
         "[run]\n"
-        f"core = {_COVERAGE_CORES[mode]}\n"
-        f"branch = {mode is CoverageMode.BRANCH}\n"
+        "core = sysmon\n"
         "sigterm = true\n"
         f"source =\n    {source}\n"
         "[report]\n"
@@ -90,19 +75,12 @@ def _settings_parser(settings: str) -> configparser.ConfigParser:
     return parser
 
 
-def coverage_mode(settings: str) -> CoverageMode:
-    """The coverage mode that the gate-owned SETTINGS measure."""
-    branch = _settings_parser(settings).getboolean("run", "branch")
-    return CoverageMode.BRANCH if branch else CoverageMode.LINE
-
-
 def coverage_config_data(settings: str, data_file: Path) -> str:
     """The canonical configuration as coverage's in-memory `:data:` value."""
     parser = _settings_parser(settings)
     install = import_coverage()
     config = install.config.CoverageConfig()
-    config.set_option("run:core", _COVERAGE_CORES[coverage_mode(settings)])
-    config.set_option("run:branch", parser.getboolean("run", "branch"))
+    config.set_option("run:core", "sysmon")
     config.set_option("run:sigterm", parser.getboolean("run", "sigterm"))
     config.set_option(
         "run:source",
@@ -113,7 +91,6 @@ def coverage_config_data(settings: str, data_file: Path) -> str:
         "report:exclude_lines",
         _analysis_list(parser.get("report", "exclude_lines")),
     )
-    config.set_option("report:partial_branches", [])
     config.post_process()
     serialized: str = config.serialize()
     return ":data:" + serialized
@@ -169,12 +146,12 @@ def coverage_config_problem(data_dir: Path, settings: str) -> str | None:
     return None
 
 
-def write_coverage_config(data_dir: Path, root: Path, mode: CoverageMode) -> Path:
-    """Write the gate-owned settings for coverage MODE and return their path."""
+def write_coverage_config(data_dir: Path, root: Path) -> Path:
+    """Write the gate-owned line-coverage settings and return their path."""
     path = coverage_config_path(data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
-        path.write_text(coverage_config_text(root, mode), encoding="utf-8")
+        path.write_text(coverage_config_text(root), encoding="utf-8")
     except OSError as error:
         raise GateError(
             f"cannot write coverage configuration at {path}: {error}"
@@ -262,14 +239,13 @@ def _check_combinable_datasets(data_dir: Path, combined_file: Path) -> None:
             ) from error
 
 
-def write_unexecuted_coverage(combined_file: Path, settings: str, files: list[str]) -> None:
+def write_unexecuted_coverage(combined_file: Path, files: list[str]) -> None:
     """Write the dataset of a run that executed no line of the absolute paths FILES."""
     coverage = import_coverage()
     try:
         combined_file.parent.mkdir(parents=True, exist_ok=True)
         dataset = coverage.CoverageData(str(combined_file))
-        record = dataset.add_arcs if coverage_mode(settings) is CoverageMode.BRANCH else dataset.add_lines
-        record({})
+        dataset.add_lines({})
         dataset.touch_files(files)
         dataset.close()
     except (coverage.CoverageException, OSError) as error:

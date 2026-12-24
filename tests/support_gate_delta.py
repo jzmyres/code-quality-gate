@@ -33,13 +33,11 @@ schema = 2
 
 
 [checks.lint]
-adapter = "command"
-run = ["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]
+adapter = "path_scope"
+classes = ["python"]
 
 [checks.chars]
 adapter = "source_chars"
-scope = "changed"
-base = "HEAD"
 
 [checks.tests]
 adapter = "tests"
@@ -60,8 +58,6 @@ reasons.threshold = "exercise CRAP at the standard threshold"
 SHAPE_CONFIG = CONFIG + CRAP + """\
 [checks.shape]
 adapter = "shape"
-scope = "changed"
-base = "HEAD"
 crap_check = "crap"
 """
 
@@ -80,6 +76,22 @@ classes = ["python", "python-test"]
 
 
 UNITTEST_COMMAND = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
+
+RUFF_CONFIG = CONFIG.replace(
+    '[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]',
+    '[checks.lint]\nadapter = "lint"\nclasses = ["python"]',
+)
+
+RUNTIME_CONFIG = CONFIG.replace(
+    '[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]',
+    """[checks.lint]
+adapter = "tests"
+classes = ["doc"]
+[checks.lint.python]
+run = ["{python}", "tests/runtime_check.py"]
+tests_pattern = '^Ran (\\d+) tests? in'
+""",
+)
 
 
 @contextlib.contextmanager
@@ -107,9 +119,7 @@ def suite_policy(*, run: str = SHARD_COMMAND, graph_last: bool = False) -> str:
     return graph_before_suite(config)
 
 
-RUFF_CONFIG = CONFIG.replace(
-    '["python3", "-c", "import sys; print(sys.argv[1:])", "{files}"]', '["{tool:ruff}", "--version"]',
-)
+
 
 EXPECTED_CASES = {
     "coverage-loss-on-untouched-code",
@@ -381,25 +391,19 @@ class GateDeltaFixture:
         return component
 
     def source_policy(self) -> None:
-        self.test.write_config(
-            self.config_for_gate().replace('scope = "changed"\nbase = "HEAD"', 'scope = "all"'),
-        )
+        self.test.write_config(self.config_for_gate())
 
     def seed(self, case: str) -> Callable[..., _CheckRun]:
         """Commit CASE's base without a full run and make its candidate under a policy with a module graph
         check before the suite, as a consumer has; return the candidate's runner."""
         self.full_base = False
         write = self.test.write_config
-        gate_changes = {
-            "tool-change": (self.change_tool_lock, RUFF_CONFIG),
-            "gate-change": (self.change_gate_source, CONFIG),
-        }
         with mock.patch.object(self.test, "write_config", side_effect=lambda text: write(graph_before_suite(
             text, "imports",
         ))):
             self.test.write_config(self.test.config_path.read_text(encoding="utf-8"))
-            if case in gate_changes:
-                return self.seed_gate_checkout(*gate_changes[case])
+            if case == "gate-change":
+                return self.seed_gate_checkout(self.change_gate_source, CONFIG)
             seeding: Callable[[], Callable[..., _CheckRun]] = getattr(self, "seed_" + case.replace("-", "_"))
             return seeding()
 
@@ -482,11 +486,15 @@ class GateDeltaFixture:
         return self.run_gate
 
     def seed_runtime_data_reads(self) -> Callable[..., _CheckRun]:
+        self.test.write_config(RUNTIME_CONFIG)
         self.test.add_file(".gitignore", "__pycache__/\nstate.txt\n")
         self.test.add_file("state.txt", "ok")
+        self.test.add_file(
+            "tests/runtime_check.py",
+            "import pathlib\nprint('Ran 1 test in 0.001s')\n"
+            "raise SystemExit(pathlib.Path('state.txt').read_text() != 'ok')\n",
+        )
         self.write_case("from pathlib import Path", "self.assertEqual(Path('state.txt').read_text(), 'ok')")
-        command = 'from pathlib import Path; raise SystemExit(Path("state.txt").read_text() != "ok")'
-        self.test.write_config(CONFIG.replace("import sys; print(sys.argv[1:])", command.replace('"', r'\"')))
         self.accept_base()
         self.test.add_file("state.txt", "bad")
         return self.run_gate
@@ -496,9 +504,31 @@ class GateDeltaFixture:
             self.test.assertEqual(self.test.check_by_id(before, "lint")["outcome"], "pass")
             self.policy_sha256 = before["policy_sha256"]
 
+        self.test.add_file("notes.md", "/home/fixture/private/path\n")
         self.accept_base(expect=accepted)
-        self.test.write_config(CONFIG.replace("[checks.lint]", '[checks.lint]\nmust_match = "required text"'))
+        self.test.write_config(CONFIG.replace(
+            '[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]',
+            '[checks.lint]\nadapter = "path_scope"\nclasses = ["python", "doc"]',
+        ))
         return self.run_gate
+
+    def seed_tool_change(self) -> Callable[..., _CheckRun]:
+        gate = self.test.repo / "gate"
+        gate.mkdir()
+        shutil.copy2(TOOLS_LOCK, gate / "tools.lock.toml")
+        self.test.gate = gate
+        (self.test.repo / "pkg" / "b.py").unlink()
+        self.test.add_file("pkg/__init__.py", '"""Fixture package."""\n')
+        self.test.add_file("pkg/a.py", '"""Provide the fixture value."""\n\nvalue = 1\n')
+        self.test.write_config(RUFF_CONFIG)
+        self.accept_base()
+        self.change_tool_lock()
+
+        def run(*args: str) -> _CheckRun:
+            with gate_inputs_in(gate, gate / "tools.lock.toml"):
+                return self.run_gate(*args)
+
+        return run
 
     def change_tool_lock(self) -> None:
         self.test.set_tool_version("ruff", "missing-fixture-version")
@@ -519,7 +549,7 @@ class GateDeltaFixture:
         for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py"):
             (self.test.repo / relative).unlink()
         self.test.add_file("src/lint-sample.el", CLEAN_MODULE)
-        self.test.write_config(config('load_path = ["src"]\n'))
+        self.test.write_config(config('load_path = ["src"]\nclasses = ["lisp"]\n'))
         dependency = CLEAN_MODULE.replace("lint-sample", "dep")
         self.test.add_file(
             "src/dep.el", dependency.replace("(defun", "(defvar fixture-variable 1)\n\n(defun"),

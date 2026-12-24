@@ -13,7 +13,6 @@ from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, with_c
 from support_json import report_object
 from quality_gate import adapters
 from quality_gate.adapters import load_config
-from quality_gate.command import CommandSpec
 from quality_gate.python_tests import _PythonTestsSpec
 from quality_gate.policy import Config, ConfigDocument, PolicyTable, RawTable
 
@@ -133,14 +132,6 @@ min_tokens = 50
                 )
                 self.config_error(BASE_CONFIG + check, "checks.correct.enforcement", "unknown key")
 
-    def test_command_layer_validates_value_and_lists_allowed_layers(self) -> None:
-        config = BASE_CONFIG + (
-            '\n[checks.lint]\nadapter = "command"\n'
-            'run = ["true"]\nlayer = "after"\n'
-        )
-        self.config_error(config, "checks.lint.layer", "elimination, architecture, interface, shape, detail",
-                          "got 'after'")
-
     def inventory_failure(self, text: str, *needles: str) -> str:
         self.write_config(text)
         result = self.run_qg("inventory")
@@ -253,8 +244,8 @@ min_tokens = 50
     def test_unknown_check_key(self) -> None:
         self.config_error(
             BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)"]\nextra = true',
+                'classes = ["python"]\n',
+                'classes = ["python"]\nextra = true\n',
             ),
             "checks.smoke.extra",
             "allowed keys",
@@ -262,16 +253,16 @@ min_tokens = 50
 
     def test_check_adapter_must_be_known(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace('adapter = "command"', 'adapter = "mystery"'),
+            BASE_CONFIG.replace('adapter = "source_chars"', 'adapter = "mystery"'),
             "checks.smoke.adapter",
-            "one of command, clones",
+            "one of clones, source_chars",
         )
 
     def test_owners_adapter_is_unknown(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace('adapter = "command"', 'adapter = "owners"'),
+            BASE_CONFIG.replace('adapter = "source_chars"', 'adapter = "owners"'),
             "checks.smoke.adapter",
-            "one of command, clones",
+            "one of clones, source_chars",
             "got str 'owners'",
         )
 
@@ -280,7 +271,7 @@ min_tokens = 50
             with self.subTest(value=value):
                 self.config_error(
                     BASE_CONFIG.replace(
-                        'adapter = "command"', f'adapter = "command"\nenforcement = "{value}"'
+                        'adapter = "source_chars"', f'adapter = "source_chars"\nenforcement = "{value}"'
                     ),
                     "checks.smoke.enforcement",
                     "unknown key",
@@ -288,34 +279,15 @@ min_tokens = 50
 
     def test_check_tier_is_an_unknown_key(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace('adapter = "command"', 'adapter = "command"\ntier = 1'),
+            BASE_CONFIG.replace('adapter = "source_chars"', 'adapter = "source_chars"\ntier = 1'),
             "checks.smoke.tier: unknown key",
-        )
-
-    def test_completed_check_needs_an_argument_list(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]', "run = []"
-            ),
-            "checks.smoke.run",
-            "non-empty",
-        )
-
-    def test_must_match_must_be_a_valid_regular_expression(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)"]\nmust_match = "[unclosed"',
-            ),
-            "checks.smoke.must_match",
-            "valid regular expression",
         )
 
     def test_budget_seconds_must_be_positive(self) -> None:
         self.config_error(
             BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)"]\nbudget_seconds = 0',
+                'adapter = "source_chars"',
+                'adapter = "lint"\nbudget_seconds = 0',
             ),
             "checks.smoke.budget_seconds",
             ">= 1",
@@ -340,8 +312,8 @@ min_tokens = 50
             "allowed keys",
         )
 
-    def test_unknown_coverage_mode_is_a_configuration_error(self) -> None:
-        for value, shown in (('"arcs"', "'arcs'"), ("true", "True")):
+    def test_coverage_setting_is_refused_by_name(self) -> None:
+        for value in ('"branch"', '"line"', '"arcs"'):
             with self.subTest(value=value):
                 self.config_error(
                     BASE_CONFIG
@@ -351,8 +323,7 @@ min_tokens = 50
                     "tests_pattern = 'Ran (\\d+) tests'\n"
                     f"coverage = {value}\n",
                     "checks.tests.python.coverage",
-                    shown,
-                    "'line' or 'branch'",
+                    "unknown key",
                 )
 
     def test_python_tests_needs_a_tests_pattern(self) -> None:
@@ -392,7 +363,7 @@ min_tokens = 50
             + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
             'requires = "smoke"\n',
             "checks.crap.requires",
-            "is a command check",
+            "'smoke' is a source_chars check",
         )
 
     def test_python_crap_requires_an_earlier_check(self) -> None:
@@ -408,6 +379,33 @@ min_tokens = 50
             "'tests'",
             "declared earlier",
         )
+
+    def test_verification_requires_messages_match_72eb80c(self) -> None:
+        cases = (
+            (
+                BASE_CONFIG
+                + '\n[checks.verification]\nadapter = "verification"\n'
+                'requires = "missing"\n',
+                "unknown check 'missing'",
+            ),
+            (
+                BASE_CONFIG
+                + '\n[checks.verification]\nadapter = "verification"\n'
+                'requires = "smoke"\n',
+                "'smoke' is a source_chars check that produces no tests",
+            ),
+        )
+        for config, actual in cases:
+            with self.subTest(actual=actual):
+                self.write_config(config)
+                with self.assertRaises(policy.ConfigError) as raised:
+                    load_config(self.repo)
+                self.assertEqual(
+                    str(raised.exception),
+                    f"{self.config_path}: checks.verification.requires: "
+                    "expected the id of an earlier check that produces tests, "
+                    f"got {actual}",
+                )
 
     def test_python_crap_threshold_must_be_finite(self) -> None:
         for value in ("inf", "nan"):
@@ -551,7 +549,7 @@ min_tokens = 50
         parser = shards._build_parser()
         for identifier, check in config.checks.items():
             spec = check.spec
-            run = spec.run if isinstance(spec, (_PythonTestsSpec, CommandSpec)) else ()
+            run = spec.run if isinstance(spec, _PythonTestsSpec) else ()
             for position, arg in enumerate(run):
                 if Path(arg).parts[-2:] == ("quality_gate", "test_shards.py"):
                     options = shards._read_options(parser, run[position + 1:])
@@ -562,17 +560,17 @@ min_tokens = 50
         self.assert_default_shard_workers(load_config(GATE))
 
     def test_shard_worker_policy_rejects_fixed_counts(self) -> None:
-        config = BASE_CONFIG.replace('"smoke"', '"tests"').replace(
-            '[checks.smoke]\nadapter = "command"', '[checks.tests]\nadapter = "tests"',
-        )
         run = ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"]
-        original_run = 'run = ["python3", "-c", "print(1)"]'
-        self.write_config(config.replace(original_run, "[checks.tests.python]\nrun = " + json.dumps(run)))
+        config = BASE_CONFIG.split("[checks.smoke]", 1)[0] + (
+            '\n[checks.tests]\nadapter = "tests"\n'
+            '[checks.tests.python]\nrun = ' + json.dumps(run) + '\n'
+            "tests_pattern = 'Ran (\\\\d+) tests'\n"
+        )
+        self.write_config(config)
         self.assert_default_shard_workers(load_config(self.repo))
         for args in (("-j", "4"), ("-j4",), ("--workers", "4"), ("--workers=4",)):
-            suite_run = "[checks.tests.python]\nrun = " + json.dumps([*run, *args])
             with self.subTest(args=args):
-                self.write_config(config.replace(original_run, suite_run))
+                self.write_config(config.replace(json.dumps(run), json.dumps([*run, *args])))
                 fixture = load_config(self.repo)
                 with self.assertRaises(AssertionError):
                     self.assert_default_shard_workers(fixture)
@@ -702,46 +700,6 @@ error_root = "app.errors.AppError"
             ):
                 load_config(self.repo)
 
-    def test_verification_requires_messages_match_72eb80c(self) -> None:
-        cases = (
-            (
-                BASE_CONFIG
-                + '\n[checks.verification]\nadapter = "verification"\n'
-                'requires = "missing"\n',
-                "unknown check 'missing'",
-            ),
-            (
-                BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
-                + '\n[checks.verification]\nadapter = "verification"\n'
-                'requires = "smoke"\n',
-                "'smoke' is a command check that produces no tests "
-                "(no tests_pattern)",
-            ),
-        )
-        for config, actual in cases:
-            with self.subTest(actual=actual):
-                self.write_config(config)
-                with self.assertRaises(policy.ConfigError) as raised:
-                    load_config(self.repo)
-                self.assertEqual(
-                    str(raised.exception),
-                    f"{self.config_path}: checks.verification.requires: "
-                    "expected the id of an earlier check that produces tests, "
-                    f"got {actual}",
-                )
-
-    def test_verification_requires_refuses_command_without_tests_pattern(self) -> None:
-        self.config_error(
-            BASE_CONFIG.replace("tests_pattern = '(\\d+)'\n", "")
-            + '\n[checks.verification]\nadapter = "verification"\n'
-            'requires = "smoke"\n',
-            "checks.verification.requires",
-            "'smoke' is a command check",
-            "produces no tests",
-            "no tests_pattern",
-            "an earlier check that produces tests",
-        )
-
     def test_verification_requires_refuses_adapter_without_test_evidence(self) -> None:
         self.config_error(
             BASE_CONFIG
@@ -752,16 +710,22 @@ error_root = "app.errors.AppError"
             "'duplicates' is a clones check that produces no tests",
         )
 
-    def test_command_argument_with_nul_is_a_configuration_error(self) -> None:
+    def test_completed_check_needs_an_argument_list(self) -> None:
         self.config_error(
-            BASE_CONFIG.replace(
-                'run = ["python3", "-c", "print(1)"]',
-                'run = ["python3", "-c", "print(1)\\u0000"]',
-            ),
-            "checks.smoke.run[2]",
-            "NUL",
+            'schema = 2\n\n[checks.tests]\nadapter = "tests"\n'
+            '[checks.tests.python]\nrun = []\ntests_pattern = "Ran (\\\\d+) tests"\n',
+            "checks.tests.python.run",
+            "non-empty",
         )
 
+    def test_command_argument_with_nul_is_a_configuration_error(self) -> None:
+        self.config_error(
+            'schema = 2\n\n[checks.tests]\nadapter = "tests"\n'
+            '[checks.tests.python]\nrun = ["python3", "-c", "print(1)\\u0000"]\n'
+            'tests_pattern = "Ran (\\\\d+) tests"\n',
+            "checks.tests.python.run[2]",
+            "NUL",
+        )
 
 class PolicyValueHelperTests(unittest.TestCase):
     def test_a_parser_result_outside_toml_is_refused(self) -> None:
@@ -830,15 +794,11 @@ class PolicyValueHelperTests(unittest.TestCase):
             r"code file itself and does not accept a 'classes' key",
         ):
             policy._refuse_inventory_selection(path, {"clones": clones})
-        command = policy.CheckDef(
-            id="command", adapter="command", metric_version="", evidence=(), spec=None,
-            threshold=None, descriptor=adapters.ADAPTERS["command"], classes=("python",),
-        )
         orphan = policy.CheckDef(
             id="orphan", adapter="missing", metric_version="", evidence=(), spec=None,
             threshold=None, descriptor=None, classes=("python",),
         )
-        policy._refuse_inventory_selection(path, {"command": command, "orphan": orphan})
+        policy._refuse_inventory_selection(path, {"orphan": orphan})
 
 
 if __name__ == "__main__":

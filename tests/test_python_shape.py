@@ -67,10 +67,10 @@ from support import (
     syntax_node,
 )
 
-from quality_gate import files, languages, policy, python_lang, python_syntax, shape
+from quality_gate import files, languages, policy, python_lang, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
-from quality_gate.files import _SHEBANG_LIMIT, DiffBase, SourceLanguage
+from quality_gate.files import _SHEBANG_LIMIT, SourceLanguage
 from quality_gate.languages import (
     CallSite,
     FileIndex,
@@ -93,8 +93,7 @@ from quality_gate.python_lang import (
 )
 from quality_gate.ratchet import Finding
 from quality_gate.shape import (
-    Diff,
-    _added_functions,
+    _Diff,
     _added_lines,
     _after_path,
     _base_complexities,
@@ -110,7 +109,6 @@ from quality_gate.shape import (
     _ltc_findings,
     _ptw_findings,
     _scc_findings,
-    _shape_inputs,
     _ShapeIndexes,
     _ShapeInput,
     _ShapeSpec,
@@ -118,8 +116,6 @@ from quality_gate.shape import (
     _uncalled_findings,
     _uses,
     diff_lines,
-    scoped_paths,
-    touched,
 )
 
 __all__ = ()
@@ -128,8 +124,6 @@ __all__ = ()
 SHAPE_TABLE = (
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
-    'scope = "changed"\n'
-    'base = "HEAD^"\n'
     'crap_check = "crap"\n'
 )
 
@@ -197,6 +191,9 @@ def _signed(item):
     if item < 0:
         return -item
     return 1
+
+
+process([], False)
 """
 
 QF12_TEST = """\
@@ -235,6 +232,9 @@ def main(data):
 
 def render_json(data):
     return json.dumps(data, indent=2, sort_keys=True)
+
+
+main({})
 """
 
 PTW_ZERO_PARAMETER = """\
@@ -279,6 +279,9 @@ def main(data):
 def render_json(data):
     log(data)
     return json.dumps(data, indent=2, sort_keys=True)
+
+
+main({})
 """
 
 PTW_PARAMETER_CALLEE = """\
@@ -300,6 +303,9 @@ def main(data, flag):
 
 def render_json(data, flag):
     return json.dumps(data, indent=2)
+
+
+main({}, True)
 """
 
 LTC_DUPLICATE = """\
@@ -463,6 +469,10 @@ LABELS = {
 
 def label(kind):
     return LABELS.get(kind, "unknown")
+
+
+label("a")
+label("b")
 """
 
 DECISION_AND_ADAPTER = """\
@@ -527,6 +537,9 @@ def _run_check(kind):
 
 
 TABLE = {"files": _run_files, "tool": _run_tool, "check": _run_check}
+
+
+run("files")
 """
 
 DISPATCH_TEST = """\
@@ -558,6 +571,9 @@ def ordered(items):
 
 def by_length(text):
     return len(text)
+
+
+ordered([1])
 """
 
 KEY_TEST = """\
@@ -604,6 +620,10 @@ class DeadTests(unittest.TestCase):
 SINGLEDISPATCH_BASE = """\
 def entry(value):
     return render(value)
+
+
+entry(1)
+entry(2)
 """
 
 SINGLEDISPATCH = """\
@@ -652,6 +672,10 @@ class HandlerTests(unittest.TestCase):
 GETATTR_BASE = """\
 def dispatch(handler):
     return getattr(handler, "handle")
+
+
+dispatch(None)
+dispatch(None)
 """
 
 GETATTR_ONLY = """\
@@ -681,6 +705,9 @@ from pkg.app import Registry
 def use(value):
     registry = Registry()
     return registry.required(value) + Registry.dependency(value)
+
+
+use(1)
 """
 
 SINGLE_USE_METHODS = """\
@@ -721,6 +748,9 @@ def entry(value):
 
 def helper(value):
     return value + 1
+
+
+entry(1)
 """
 
 EDITED_BASE = """\
@@ -733,6 +763,9 @@ def edited(value):
     if value:
         return value + 1
     return value
+
+
+edited(1)
 """
 
 
@@ -788,6 +821,8 @@ class ShapeCase(FixtureCase):
     def run_shape(
         self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
+        if "--diff-base" not in args:
+            args = ("--diff-base", "HEAD^", *args)
         result, document = self.run_json("--only", "shape", *args)
         return result, document, self.check_by_id(document, "shape")
 
@@ -795,7 +830,7 @@ class ShapeCase(FixtureCase):
         """The measurement of the base the policy's revision resolves to."""
         return {
             "commit": self.git("rev-parse", revision).stdout.strip(),
-            "source": "base",
+            "source": "--diff-base",
         }
 
     def rejected(self) -> dict[str, object]:
@@ -1124,126 +1159,6 @@ class UncalledTests(ShapeCase):
             subjects[0].startswith(f"UNCALLED pkg/app.py:{name} "), subjects
         )
 
-    def test_orphan_from_deleted_caller_and_same_file_span(self) -> None:
-        notes = "pkg/notes.py"
-        archive = "pkg/archive"
-        shifted = "pkg/shifted.py"
-        removed = "pkg/removed.py"
-        deleted_caller = "pkg/legacy"
-        policy_caller = "pkg/commands-old"
-        surviving_caller = "pkg/commands-still"
-        moved_caller = "pkg/commands-moved"
-        normalized_caller = "pkg/normalized.py"
-        test_path = "tests/test_notes.py"
-        definitions = {
-            f"{archive}:Archive.archive_note": True,
-            f"{notes}:from_policy": True,
-            f"{notes}:retained": True,
-            f"{notes}:relocated": True,
-            f"{notes}:normalized": True,
-            f"{notes}:covered": True,
-            f"{notes}:already_unused": True,
-            f"{shifted}:shifted": True,
-            f"{shifted}:recursive_only": True,
-            f"{removed}:removed": False,
-        }
-        self_calls = {f"{shifted}:shifted", f"{shifted}:recursive_only"}
-        before = {
-            deleted_caller: ("archive_note", "retained", "relocated", "normalized", "covered", "removed"),
-            policy_caller: ("from_policy",),
-            surviving_caller: ("retained", "relocated"),
-            normalized_caller: ("normalized",),
-            shifted: ("shifted",),
-        }
-        deletion_only = {
-            path: calls for path, calls in before.items() if path not in (deleted_caller, policy_caller)
-        }
-        after_move = {
-            surviving_caller: ("retained",), moved_caller: ("relocated",),
-            normalized_caller: before[normalized_caller],
-        }
-        direct_tests = {"covered"}
-        prior_names = set().union(*before.values())
-        expected = []
-        for after in (deletion_only, after_move):
-            current_names = set().union(*after.values())
-            expected.append({
-                identity for identity, survives in definitions.items()
-                if survives and (name := identity.rsplit(":", 1)[1].rsplit(".", 1)[-1])
-                in prior_names and name not in current_names
-                and name not in direct_tests
-            })
-
-        self.write_config(shape_config())
-        sources: dict[str, str] = {}
-        for identity in definitions:
-            path, qualified = identity.split(":")
-            owner, _, name = qualified.rpartition(".")
-            indent = "    " if owner else ""
-            header = f"class {owner}:\n" if owner else ""
-            value = f"{qualified}()" if identity in self_calls else "None"
-            definition = f"{header}{indent}def {name}():\n{indent}    return {value}\n"
-            sources[path] = sources.get(path, "") + definition
-        script = "#!/usr/bin/env python3\n"
-        sources[archive] = script + sources[archive]
-        for path, calls in before.items():
-            prefix = "" if path.endswith(".py") else script
-            spellings = (
-                [name.replace("z", "\uff5a") for name in calls] if path == normalized_caller else calls
-            )
-            sources[path] = prefix + "".join(f"{name}()\n" for name in spellings) + sources.get(path, "")
-        sources[test_path] = (
-            "def test_covered():\n" + "".join(f"    {name}()\n" for name in sorted(direct_tests))
-            + "\narchive_note()\n"
-        )
-        self.base_commit({**sources, f"{deleted_caller}-stub": "#!/usr/bin/env python3\n"})
-        self.git("rm", "--", deleted_caller, policy_caller, removed)
-        self.commit_all("remove the legacy caller and an obsolete definition")
-
-        locations = {
-            f"{archive}:Archive.archive_note": (archive, 3, 4),
-            f"{notes}:from_policy": (notes, 1, 2),
-            f"{shifted}:shifted": (shifted, 1, 3),
-        }
-        for moved, identities in enumerate(expected):
-            if moved:
-                for path, calls in after_move.items():
-                    if calls != deletion_only.get(path):
-                        prefix = "" if path.endswith(".py") else script
-                        self.add_file(path, prefix + "".join(f"{name}()\n" for name in calls))
-                definition = sources[shifted].removeprefix("shifted()\n")
-                definition = definition.replace("def recursive_only", "\n\n\ndef recursive_only")
-                self.add_file(shifted, definition.replace("    return", "\n    return", 1))
-            for override in ((), ("--base", "HEAD", "--diff-base", "HEAD^")):
-                with self.subTest(moved=bool(moved), base=override):
-                    result, document = self.run_json("--only", "shape", *override)
-                    self.assertEqual(result.returncode, 1, output(result))
-                    self.assertEqual(document["decision"], "rejected")
-                    check = self.check_by_id(document, "shape")
-                    actual = [
-                        (
-                            f"{report_text(item, 'measurement', 'file')}:"
-                            f"{report_text(item, 'measurement', 'name')}",
-                            item,
-                        )
-                        for item in report_rows(check, "findings")
-                        if report_value(item, "measurement", "rule") == "UNCALLED"
-                    ]
-                    self.assertCountEqual([identity for identity, _ in actual], identities, output(result))
-                    for identity, item in actual:
-                        path, start, end = locations[identity]
-                        self.assertEqual((item["value"], item["threshold"], item["blocking"]), (1, 0, True))
-                        self.assertEqual(item["location"], f"{path}:{start}-{end}")
-                        self.assertEqual(
-                            item["locations"], [{"path": path, "start_line": start, "end_line": end}],
-                        )
-                    self.assertEqual(report_value(check, "measurement", "functions"), len(identities))
-                    self.assertEqual(report_value(check, "measurement", "added"), 0)
-                    base = self.policy_base()
-                    if override:
-                        base["source"] = "--diff-base"
-                    self.assertEqual(report_value(check, "measurement", "base"), base)
-
     def test_an_orphan_base_blob_without_a_language_is_not_read(self) -> None:
         tool = "pkg/tool"
         self.write_config(shape_config())
@@ -1251,7 +1166,7 @@ class UncalledTests(ShapeCase):
         self.git("rm", "--", "pkg/legacy.py")
         self.commit({tool: "#!/usr/bin/env python3\ndef helper():\n    return None\n"})
 
-        result, document = self.run_json("--only", "shape")
+        result, document = self.run_json("--only", "shape", "--diff-base", "HEAD^")
 
         check = self.check_by_id(document, "shape")
         subjects = self.uncalled_subjects(check)
@@ -1407,18 +1322,19 @@ class UncalledTests(ShapeCase):
 class DiffBaseTests(ShapeCase):
     """--diff-base names the change, and the measurement says which one."""
 
+    def run_shape(
+        self, *args: str
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
+        if "--diff-base" not in args:
+            args = ("--diff-base", "HEAD", *args)
+        return super().run_shape(*args)
+
     def test_base_content_read_error_names_the_check_and_path(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
         base = self.git("rev-parse", "HEAD").stdout.strip()
         sources = shape.BaseSources(self.repo, base)
         with self.assertRaisesRegex(policy.GateError, r"^python-shape: base content for pkg/missing\.py:"):
             sources.blob("pkg/missing.py")
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.write_config(shape_config(table=SHAPE_TABLE.replace(
-            'base = "HEAD^"', 'base = "HEAD"'
-        )))
 
     def override_base(self) -> str:
         return self.git("rev-parse", "HEAD").stdout.strip()
@@ -1433,7 +1349,7 @@ class DiffBaseTests(ShapeCase):
         subject = report_text(report_rows(check, "findings")[0], "subject")
         self.assertIn("CPF pkg/app.py:process CC 7 -> 3", report_text(subject))
         self.assertIn("helper pkg/app.py:_step", report_text(subject))
-        assert_base_measurement(self, check, base, "--diff-base")
+        assert_base_measurement(self, check, base)
 
     def test_hidden_worktree_edits_keep_the_judged_lines(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1445,18 +1361,6 @@ class DiffBaseTests(ShapeCase):
         visible = diff_lines(self.repo, base)
         self.assertTrue(visible.added["pkg/app.py"])
         self.assertEqual(hidden, visible)
-
-    def test_an_explicit_head_judges_no_changed_definitions(self) -> None:
-        self.base_commit({"pkg/app.py": COMPLEX_BASE})
-        self.commit({"pkg/app.py": CPF_FRAGMENT})
-        head = self.override_base()
-        result, document = self.run_json("--only", "shape", "--diff-base", "HEAD")
-        check = self.check_by_id(document, "shape")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "pass")
-        self.assertEqual(report_value(check, "measurement", "functions"), 0)
-        assert_base_measurement(self, check, head, "--diff-base")
-        self.assertIn(f"check: shape: judged {head}: no changed definitions", result.stderr)
 
     def test_a_dirty_head_judges_the_worktree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1471,57 +1375,6 @@ class DiffBaseTests(ShapeCase):
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "functions"), 0)
 
-    def test_a_shape_check_with_a_policy_alias_for_clean_head_is_unmeasured(self) -> None:
-        self.write_config(shape_config(table=SHAPE_TABLE.replace(
-            'base = "HEAD^"', 'base = "judged"'
-        )))
-        self.base_commit()
-        self.git("branch", "judged")
-        result, document, check = self.run_shape()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        self.assertEqual(check["execution"], "not_run")
-        self.assertFalse(check["satisfied"])
-        self.assertIn("check: failed (shape)", result.stderr)
-
-    def test_full_check_rejects_an_unmeasured_commit_and_judges_an_explicit_base(self) -> None:
-        config = _add_check_to_class(shape_config(table=SHAPE_TABLE.replace(
-            'base = "HEAD^"', 'base = "HEAD"'
-        )), "python", "crap")
-        self.write_config(config)
-        self.base_commit({"pkg/app.py": COMPLEX_BASE})
-        base = self.override_base()
-        self.commit({
-            "pkg/app.py": CPF_FRAGMENT,
-            "tests/test_app.py": self.names_test("process") + (
-                "\n    def test_process(self):\n"
-                "        self.assertEqual(process([1, -2, 0], True), 4)\n"
-                "        self.assertEqual(process([1, 0], False), 2)\n"
-            ),
-        })
-        self.assertEqual(self.git("status", "--porcelain").stdout, "")
-        environment = self.default_tool_env()
-        result, document = self.run_json("--full", env=environment)
-        check = self.check_by_id(document, "shape")
-        self.assertEqual(document["decision"], "rejected", output(result))
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(check["execution"], "not_run")
-        self.assertFalse(check["satisfied"])
-        self.assertEqual(check["reason"], (
-            "no change from HEAD to judge on a clean tree; pass --diff-base"
-        ))
-        self.assertNotIn("measurement", check)
-
-        result, document = self.run_json("--full", "--diff-base", base, env=environment)
-        check = self.check_by_id(document, "shape")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["decision"], "rejected")
-        assert_base_measurement(self, check, base, "--diff-base")
-        self.assertIn(
-            "CPF pkg/app.py:process CC 7 -> 3", report_text(report_rows(check, "findings")[0], "subject")
-        )
-
     def test_the_same_split_with_a_test_naming_the_helper_passes(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         base = self.override_base()
@@ -1529,7 +1382,7 @@ class DiffBaseTests(ShapeCase):
         result, _document, check = self.run_shape("--diff-base", base)
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
-        assert_base_measurement(self, check, base, "--diff-base")
+        assert_base_measurement(self, check, base)
 
     def test_an_empty_value_is_a_configuration_error_naming_it(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
@@ -1546,19 +1399,7 @@ class DiffBaseTests(ShapeCase):
 
 
 class ScopeTests(ShapeCase):
-    def test_changed_scope_ignores_an_untouched_long_chain(self) -> None:
-        self.base_commit({"pkg/chain.py": chain_module(6)})
-        self.commit({"notes.md": "# the chain is untouched\n"})
-        check = self.accepted()
-        self.assertEqual(
-            check["measurement"],
-            {"functions": 0, "added": 0, "base": self.policy_base()},
-        )
-
     def test_tree_scope_reports_the_untouched_long_chain(self) -> None:
-        self.write_config(shape_config(table=SHAPE_TABLE.replace(
-            'scope = "changed"', 'scope = "tree"'
-        )))
         self.base_commit({"pkg/chain.py": chain_module(6)})
         self.commit({"notes.md": "# the chain is untouched\n"})
         finding = self.rejected()
@@ -1567,143 +1408,6 @@ class ScopeTests(ShapeCase):
             finding["subject"],
         )
         self.assertEqual(report_value(finding, "measurement", "chain_depth"), 7)
-
-    def test_a_changed_scope_run_without_a_python_change_passes(self) -> None:
-        self.base_commit()
-        self.commit({"notes.md": "# change\n"})
-        self.accepted()
-
-    def test_changed_scope_measures_the_functions_the_diff_touches(self) -> None:
-        self.base_commit({"pkg/app.py": PTW_BASE})
-        self.commit({
-            "pkg/app.py": PTW_BASE + "\n\ndef extra():\n    return 2\n",
-            "tests/test_app.py": self.names_test("extra"),
-        })
-        check = self.accepted()
-        self.assertEqual(
-            check["measurement"],
-            {"functions": 1, "added": 1, "base": self.policy_base()},
-        )
-
-    def test_changed_scope_selects_a_deletion_inside_a_function(self) -> None:
-        self.base_commit({
-            "pkg/app.py": (
-                "def process(value):\n"
-                "    total = value + 1\n"
-                "    total = total * 2\n"
-                "    return total\n"
-            ),
-            "tests/test_app.py": self.names_test("process"),
-        })
-        self.commit({"pkg/app.py": (
-            "def process(value):\n"
-            "    total = value + 1\n"
-            "    return total\n"
-        )})
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "functions"), 1)
-        self.assertEqual(report_value(check, "measurement", "added"), 0)
-
-    def test_changed_scope_ignores_a_moved_unchanged_function(self) -> None:
-        both = (
-            "def first(value):\n"
-            "    return value + 1\n"
-            "\n\n"
-            "def second(value):\n"
-            "    return value + 2\n"
-        )
-        moved = (
-            "def second(value):\n"
-            "    return value + 2\n"
-            "\n\n"
-            "def first(value):\n"
-            "    return value + 1\n"
-        )
-        self.base_commit({
-            "pkg/app.py": both,
-            "tests/test_app.py": self.names_test("first", "second"),
-        })
-        self.commit({"pkg/app.py": moved})
-        check = self.accepted()
-        self.assertEqual(
-            check["measurement"],
-            {"functions": 0, "added": 0, "base": self.policy_base()},
-        )
-
-    def test_changed_scope_selects_a_renamed_function(self) -> None:
-        self.base_commit({"pkg/app.py": (
-            "def before(value):\n"
-            "    return value + 1\n"
-        )})
-        self.commit({
-            "pkg/app.py": (
-                "def after(value):\n"
-                "    return value + 1\n"
-            ),
-            "tests/test_app.py": self.names_test("after"),
-        })
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "functions"), 1)
-        self.assertEqual(report_value(check, "measurement", "added"), 1)
-
-    def test_changed_scope_selects_a_decorator_change(self) -> None:
-        self.base_commit({"pkg/app.py": (
-            "def marker(function):\n"
-            "    return function\n"
-            "\n\n"
-            "def decorated(value):\n"
-            "    return value + 1\n"
-        )})
-        self.commit({
-            "pkg/app.py": (
-                "def marker(function):\n"
-                "    return function\n"
-                "\n\n"
-                "@marker\n"
-                "def decorated(value):\n"
-                "    return value + 1\n"
-            ),
-            "tests/test_app.py": self.names_test("decorated"),
-        })
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "functions"), 1)
-        self.assertEqual(report_value(check, "measurement", "added"), 0)
-
-    def test_changed_scope_selects_a_nested_function_change(self) -> None:
-        self.base_commit({"pkg/app.py": (
-            "def outer(value):\n"
-            "    def inner(item):\n"
-            "        return item + 1\n"
-            "\n"
-            "    return inner(value)\n"
-        )})
-        self.commit({
-            "pkg/app.py": (
-                "def outer(value):\n"
-                "    def inner(item):\n"
-                "        return item + 2\n"
-                "\n"
-                "    return inner(value)\n"
-            ),
-            "tests/test_app.py": self.names_test("outer"),
-        })
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "functions"), 2)
-        self.assertEqual(report_value(check, "measurement", "added"), 0)
-
-    def test_changed_scope_judges_only_the_added_functions(self) -> None:
-        """Change every function in the chain without adding any of them."""
-        base = chain_module(6)
-        self.base_commit({"pkg/chain.py": base})
-        edited = base.replace("first = value + 1", "first = value + 2").replace(
-            "total = value * 2", "total = value * 3"
-        )
-        self.commit({"pkg/chain.py": edited})
-        check = self.accepted()
-        self.assertEqual(
-            check["measurement"],
-            {"functions": 7, "added": 0, "base": self.policy_base()},
-        )
 
 
 class CallSiteTests(ShapeCase):
@@ -1769,26 +1473,6 @@ class KeyTests(ShapeCase):
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(needle, output(result))
 
-    def test_invalid_scope_is_a_configuration_error(self) -> None:
-        result = self.run_config(table=SHAPE_TABLE.replace(
-            'scope = "changed"', 'scope = "repository"'
-        ))
-        self.assert_config_error(result, "checks.shape.scope")
-        self.assertIn("changed, tree", output(result))
-
-    def test_missing_base_is_a_configuration_error(self) -> None:
-        result = self.run_config(table=SHAPE_TABLE.replace('base = "HEAD^"\n', ""))
-        self.assert_config_error(result, "checks.shape.base")
-        self.assertIn("missing", output(result))
-
-    def test_a_base_that_is_not_a_revision_is_an_error_not_a_skip(self) -> None:
-        result = self.run_config(table=SHAPE_TABLE.replace(
-            'base = "HEAD^"', 'base = "no-such-revision"'
-        ))
-        self.assert_config_error(result, "no-such-revision")
-        self.assertIn("no such revision", output(result))
-        self.assertNotIn("skipped", output(result))
-
     def test_max_chain_must_be_a_positive_integer(self) -> None:
         for value in ("0", '"seven"', "true", "2.5"):
             with self.subTest(value=value):
@@ -1815,33 +1499,23 @@ class KeyTests(ShapeCase):
         self.assertIn("unknown check", output(result))
 
     def test_crap_check_must_name_a_crap_check(self) -> None:
-        result = self.run_config(table=SHAPE_TABLE.replace(
-            'crap_check = "crap"', 'crap_check = "smoke"'
-        ))
+        table = SHAPE_TABLE.replace('crap_check = "crap"', 'crap_check = "smoke"')
+        self.write_config(shape_config(table=table))
+        result = self.run_qg("check", "--only", "shape")
         self.assert_config_error(result, "crap_check 'smoke'")
-        self.assertIn("got command check 'smoke'", output(result))
+        self.assertIn("got source_chars check 'smoke'", output(result))
 
     def test_an_unknown_key_is_a_configuration_error(self) -> None:
         result = self.run_config(extra="max_chain_length = 3\n")
         self.assert_config_error(result, "checks.shape.max_chain_length")
         self.assertIn("allowed keys", output(result))
 
-    def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
-        spec = load_config(self.repo).checks["shape"].spec
-        assert isinstance(spec, _ShapeSpec)
-        self.assertEqual(
-            (spec.scope, spec.base, spec.max_chain, spec.clone_min_tokens,
-             spec.clone_similarity, spec.crap_check),
-            ("changed", "HEAD^", 6, 30, 0.95, "crap"),
-        )
-
-
 def function_node(source: str) -> ast.FunctionDef:
     """The first function definition of a source snippet."""
     return syntax_node(ast.parse(source).body[0], ast.FunctionDef)
 
 
-SHAPE_SPEC = _ShapeSpec("changed", "HEAD", 6, 30, 0.95, "crap")
+SHAPE_SPEC = _ShapeSpec(6, 30, 0.95, "crap")
 
 
 CPF_HELPER_SOURCE = {
@@ -1908,7 +1582,7 @@ class ProductionCallerTests(unittest.TestCase):
         )
         uses = _uses(_ShapeIndexes(indexes, ()), {helper.final_name})
         shape = _ShapeInput(
-            (helper,), {}, (helper,), (helper,), (), uses, SHAPE_SPEC, 6,
+            (helper,), {}, (helper,), uses, SHAPE_SPEC, 6,
         )
         return _cpf_findings(shape)
 
@@ -2096,34 +1770,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(uses.calls, {"render_json": (site,)})
         self.assertEqual(uses.tests, frozenset({"render_json", "helper"}))
 
-    def test_measured_paths_keep_production_files_in_scope(self) -> None:
-        diff = Diff(frozenset({"pkg/app.py"}), {}, frozenset())
-        production = ["pkg/app.py", "pkg/other.py"]
-        self.assertEqual(scoped_paths(production, SHAPE_SPEC, diff), ["pkg/app.py"])
-        tree_spec = _ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
-        self.assertEqual(scoped_paths(production, tree_spec, diff), production)
-
-    def test_touched_compares_tree_whole_files_and_added_lines(self) -> None:
-        function = shape_function("def f():\n    return 1\n")
-        changed = Diff(
-            frozenset({"pkg/app.py"}),
-            {"pkg/app.py": frozenset({1})},
-            frozenset(),
-        )
-        self.assertTrue(touched(SHAPE_SPEC, changed, function))
-        outside = Diff(
-            frozenset({"pkg/app.py"}),
-            {"pkg/app.py": frozenset({3})},
-            frozenset(),
-        )
-        self.assertFalse(touched(SHAPE_SPEC, outside, function))
-        whole = Diff(frozenset({"pkg/app.py"}), {}, frozenset({"pkg/app.py"}))
-        self.assertTrue(touched(SHAPE_SPEC, whole, function))
-        tree_spec = _ShapeSpec("tree", "HEAD", 6, 30, 0.95, "crap")
-        self.assertTrue(
-            touched(tree_spec, Diff(frozenset(), {}, frozenset()), function)
-        )
-
     def test_cpf_targets_need_a_payoff_within_the_limit(self) -> None:
         paid = shape_function("def paid():\n    return 1\n", cc=2)
         still_complex = shape_function(
@@ -2132,7 +1778,7 @@ class HelperTests(unittest.TestCase):
         facts = _ShapeInput(
             (paid, still_complex),
             {"pkg/app.py": {paid.identity: 7, still_complex.identity: 7}},
-            (), (), (), shape._ShapeUses(), SHAPE_SPEC, 6,
+            (), shape._ShapeUses(), SHAPE_SPEC, 6,
         )
         self.assertEqual(_cpf_targets(facts), {paid.identity: (7, paid)})
 
@@ -2142,7 +1788,7 @@ class HelperTests(unittest.TestCase):
         outside = shape_function("def outside():\n    return 3\n")
         candidates = (head, tail, outside)
         facts = _ShapeInput(
-            candidates, {}, (), candidates, (),
+            candidates, {}, (),
             shape._ShapeUses(calls={
                 "tail": (
                     CallSite(
@@ -2195,7 +1841,7 @@ class HelperTests(unittest.TestCase):
     def test_rules_accept_a_directly_tested_small_function(self) -> None:
         function = shape_function("def call(value):\n    return handler(value)\n")
         facts = _ShapeInput(
-            (function,), {}, (function,), (function,), (),
+            (function,), {}, (function,),
             shape._ShapeUses(tests=frozenset({"call"})), SHAPE_SPEC, 6,
         )
         self.assertEqual(_ptw_findings(facts), [])
@@ -2218,7 +1864,7 @@ class HelperTests(unittest.TestCase):
         first = shape_function("def first():\n    return 1\n")
         second = shape_function("def second():\n    return 2\n")
         facts = _ShapeInput(
-            (first, second), {}, (), (first, second), (), shape._ShapeUses(), SHAPE_SPEC, 6,
+            (first, second), {}, (), shape._ShapeUses(), SHAPE_SPEC, 6,
         )
         tokens = {first.identity: ("ID",), second.identity: ()}
         self.assertIsNone(_clone_finding(facts, first, second, tokens))
@@ -2232,7 +1878,6 @@ class HelperTests(unittest.TestCase):
         lonely = shape_function("def lonely():\n    return 3\n")
         facts = _ShapeInput(
             (recursive, named, tested, lonely), {}, (),
-            (recursive, named, tested, lonely), (lonely,),
             shape._ShapeUses(calls={
                 "recursive": (
                     CallSite(
@@ -2307,7 +1952,7 @@ class HelperInputTests(ShapeCase):
             "pkg/app.py",
             "def first():\n    return 1\n\n\ndef second():\n    return 2\n",
         )
-        diff = Diff(
+        diff = _Diff(
             frozenset({"pkg/app.py"}),
             {"pkg/app.py": frozenset({1})},
             frozenset(),
@@ -2318,13 +1963,16 @@ class HelperInputTests(ShapeCase):
         )
         self.assertEqual([function.name for function in added], ["first"])
 
-    def test_added_functions_need_a_new_qualified_name(self) -> None:
-        first = shape_function("def first():\n    return 1\n")
-        second = shape_function("def second():\n    return 2\n")
-        added = _added_functions(
-            (first, second), {"pkg/app.py": {first.identity: first}}
-        )
-        self.assertEqual([function.name for function in added], ["second"])
+    def test_definition_comparison_recursion_names_the_path(self) -> None:
+        path = "pkg/app.py"
+        before = python_lang._file_index(path, "def first():\n    return 1\n")
+        after = python_lang._file_index(path, "def first():\n    return 2\n")
+        previous: dict[str, dict[str, FunctionShape]] = {
+            path: {item.identity: item for item in before.functions},
+        }
+        with mock.patch.object(ast, "dump", side_effect=RecursionError("definition recursion")):
+            with self.assertRaisesRegex(policy.GateError, r"pkg/app\.py.*recursion"):
+                shape.changed_functions({path: after}, previous)
 
     def test_scan_files_reads_only_files_the_inventory_names(self) -> None:
         self.add_file("pkg/app.py", "VALUE = 0\n")
@@ -2365,84 +2013,6 @@ class HelperInputTests(ShapeCase):
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(report_value(result.measurement, "functions"), 0)
         checks.__getitem__.assert_not_called()
-
-    def test_orphan_shape_input_reuses_each_revision_index(self) -> None:
-        path = "pkg/app.py"
-        other = "pkg/other.py"
-        first = "def first():\n    return 1\n\n"
-        before = first + "first()\n"
-        after = first + "def second():\n    return 2\n\nsecond()\n"
-        other_source = "def untouched():\n    return 3\n"
-        self.base_commit({path: before, other: other_source})
-        self.add_file(path, after)
-        context = self.shape_context([path, path, other, other])
-        base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with mock.patch.object(python_lang, "read_python", wraps=python_syntax.read_python) as parse:
-            measured, = _shape_inputs(
-                context,
-                6,
-                base,
-                driver_for=shape._shape_driver(language_drivers()),
-            )
-        self.assertCountEqual(
-            parse.call_args_list, [
-                mock.call(path, before.encode()),
-                mock.call(path, self.repo / path),
-                mock.call(other, self.repo / other),
-            ],
-        )
-        self.assertEqual(
-            [function.name for function in measured.added], ["second"]
-        )
-        self.assertEqual(
-            [function.name for function in measured.candidates], ["second"]
-        )
-        self.assertEqual([function.name for function in measured.functions], ["second"])
-        self.assertEqual([function.name for function in measured.orphans], ["first"])
-        self.assertEqual(set(measured.uses.calls), {"second"})
-        self.assertEqual(measured.uses.tests, frozenset())
-
-    def test_orphan_invalid_deleted_base_source_names_the_path(self) -> None:
-        path = "pkg/broken.py"
-        self.base_commit({path: "def invalid(\n"})
-        self.git("rm", "--", path)
-        base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with self.assertRaisesRegex(policy.GateError, r"^pkg/broken\.py:"):
-            _shape_inputs(
-                self.shape_context([]),
-                6,
-                base,
-                driver_for=shape._shape_driver(language_drivers()),
-            )
-
-    def test_orphan_deleted_base_source_exhausts_index_recursion(self) -> None:
-        path = "pkg/deep.py"
-        source = "+".join(["0"] * 1500) + "\n"
-        self.assertIsInstance(ast.parse(source), ast.Module)
-        self.base_commit({path: source})
-        self.git("rm", "--", path)
-        base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with self.assertRaisesRegex(policy.GateError, r"pkg/deep\.py.*recursion"):
-            _shape_inputs(
-                self.shape_context([]),
-                6,
-                base,
-                driver_for=shape._shape_driver(language_drivers()),
-            )
-
-    def test_orphan_definition_comparison_recursion_names_the_path(self) -> None:
-        path = "pkg/app.py"
-        self.base_commit({path: "def first():\n    return 1\n\nfirst()\n"})
-        self.add_file(path, "def first():\n    return 2\n")
-        base = DiffBase(self.git("rev-parse", "HEAD").stdout.strip(), "base")
-        with mock.patch.object(ast, "dump", side_effect=RecursionError("definition recursion")):
-            with self.assertRaisesRegex(policy.GateError, r"pkg/app\.py.*recursion"):
-                _shape_inputs(
-                    self.shape_context([path]),
-                    6,
-                    base,
-                    driver_for=shape._shape_driver(language_drivers()),
-                )
 
     def test_orphan_base_blob_classification_uses_the_bounded_shebang(self) -> None:
         self.write_config(shape_config())
@@ -2644,10 +2214,6 @@ MUTATIONS = {
         "        or first.name.startswith(second.name + \".\")",
         "        False",
     ),
-    "changed scope judges the added": (
-        "    return functions, added, added",
-        "    return functions, added, functions",
-    ),
 }
 
 
@@ -2669,10 +2235,10 @@ class MutationTests(ShapeCase):
 
     def run_copy(self, gate: Path) -> subprocess.CompletedProcess[str]:
         if gate == GATE:
-            return self.run_qg_process("check", "--only", "shape")
+            return self.run_qg_process("check", "--only", "shape", "--diff-base", "HEAD^")
         argv = [*self.python_prefix(), str(gate / "qg.py"), "--repo", str(self.repo)]
         return subprocess.run(
-            [*argv, "check", "--only", "shape"],
+            [*argv, "check", "--only", "shape", "--diff-base", "HEAD^"],
             cwd=self.repo, env=self.env(), capture_output=True, text=True,
         )
 
@@ -2757,17 +2323,6 @@ class MutationTests(ShapeCase):
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
         self.commit({"pkg/app.py": LTC_ANCESTOR})
         self.assert_guard_keeps_its_fixture_passing("LTC ancestor")
-
-    def test_changed_scope_needs_to_judge_only_the_added(self) -> None:
-        base = chain_module(6)
-        self.base_commit({"pkg/chain.py": base})
-        self.commit({"pkg/chain.py": base.replace(
-            "first = value + 1", "first = value + 2"
-        ).replace("total = value * 2", "total = value * 3")})
-        self.assert_guard_keeps_its_fixture_passing(
-            "changed scope judges the added"
-        )
-
 
 ORDINARY_CALLS_SOURCE = """\
 class Parent:

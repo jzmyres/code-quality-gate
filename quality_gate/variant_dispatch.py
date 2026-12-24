@@ -15,7 +15,7 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Final
@@ -26,29 +26,15 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
     CatalogRule,
 )
-from .files import (
-    DiffBase,
-    partition_languages,
-    select_files,
-)
+from .files import partition_languages, select_files
 from .gate_result import CheckResult, CheckRun, measurement_payload, ResultField
 from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import edge_driver, read_graph
-from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import GateError, Layer, ParsedSpec, RawTable
 from .ratchet import Finding, Location
 from .runner import CheckDeadline
-from .shape import (
-    CALLER_FIELD,
-    CHANGED_SCOPE,
-    FIRST_FIELD,
-    SCOPES,
-    SECOND_FIELD,
-    TREE_SCOPE,
-    Diff,
-    diff_lines,
-    touched,
-)
+from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD
 
 METRIC_VERSION = "variant-dispatch/3"
 _VSD_HEADER = (
@@ -60,20 +46,6 @@ _VOCABULARY_LITERAL = "vocabulary-literal"
 OWNER_FIELD: Final = "owner"
 LITERALS_FIELD: Final = "literals"
 
-@dataclass(frozen=True)
-class _VariantSpec:
-    scope: str
-    base: str
-
-
-@dataclass(frozen=True)
-class _Candidate:
-    """One finding and the source spans a changed-scope run may judge it by."""
-
-    finding: Finding
-    owners: tuple[Owner, ...]
-
-
 _VariantLanguages = Callable[[str], tuple[VariantDriver, languages.Language]]
 _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBinding]]]
 
@@ -81,19 +53,8 @@ _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBindi
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate the comparison scope for the adapter."""
-    table = PolicyTable(raw, path, full_key)
-    scope = table.string("scope", TREE_SCOPE)
-    if scope not in SCOPES:
-        raise ConfigError(
-            f"{path}: {full_key}.scope: expected one of {', '.join(SCOPES)}; "
-            f"got {scope!r}"
-        )
-    spec = _VariantSpec(scope, table.string("base", "HEAD"))
-    return ParsedSpec(
-        spec, METRIC_VERSION, ("static",), threshold=0,
-        diff_reference=spec.base if scope == CHANGED_SCOPE else None,
-    )
+    """Return the fixed tree measurement of the adapter."""
+    return ParsedSpec(None, METRIC_VERSION, ("static",), threshold=0)
 
 
 def _linked_pairs(owners: list[Owner]) -> list[tuple[int, int]]:
@@ -259,7 +220,7 @@ class _DeclaredTables:
 
 def _literal_candidates(
     shapes: VariantShapes, production: _Production, dependencies: tuple[list[Edge], list[ImportBinding]],
-) -> list[_Candidate]:
+) -> list[Finding]:
     edges, bindings = dependencies
     tables = _DeclaredTables(shapes, _VocabularyReferences(edges, bindings, production))
     candidates = []
@@ -272,7 +233,7 @@ def _literal_candidates(
                 f"outside its owning table {owner.path}:{owner.start_line} {owner.name}. "
                 "Read this value through its owning table."
             )
-            candidates.append(_Candidate(Finding(
+            candidates.append(Finding(
                 message, 1, str(location),
                 {
                     static_findings.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
@@ -286,15 +247,12 @@ def _literal_candidates(
                 (location,),
                 kind=_VOCABULARY_LITERAL,
                 rule=f"{ADAPTER.name}/{_VOCABULARY_LITERAL}",
-            ), (owner,)))
+            ))
     return candidates
 
 
-def _candidate_findings(shapes: VariantShapes) -> list[_Candidate]:
-    candidates = [
-        _Candidate(_vsd_finding(group), tuple(group))
-        for group in _groups(shapes.owners)
-    ]
+def _candidate_findings(shapes: VariantShapes) -> list[Finding]:
+    candidates = [_vsd_finding(group) for group in _groups(shapes.owners)]
     for trial in shapes.trials:
         span = trial.owner
         first, second, argument_text = trial.first, trial.second, trial.argument
@@ -304,7 +262,7 @@ def _candidate_findings(shapes: VariantShapes) -> list[_Candidate]:
             "the reader from the table that names the formats, by the record's "
             "declared format, instead of trying each."
         )
-        candidates.append(_Candidate(Finding(
+        candidates.append(Finding(
             subject,
             1,
             f"{span.path}:{span.start_line}",
@@ -316,21 +274,8 @@ def _candidate_findings(shapes: VariantShapes) -> list[_Candidate]:
             },
             (Location(span.path, span.start_line, span.end_line),),
             rule=f"{ADAPTER.name}/TRIAL",
-        ), (span,)))
+        ))
     return candidates
-
-
-def _changed_candidates(
-    spec: _VariantSpec, diff: Diff, candidates: list[_Candidate]
-) -> list[_Candidate]:
-    changed: list[_Candidate] = []
-    for candidate in candidates:
-        spans: tuple[Owner | Location, ...] = (
-            *candidate.owners, *(candidate.finding.locations or ())
-        )
-        if any(touched(spec, diff, span) for span in spans):
-            changed.append(candidate)
-    return changed
 
 
 def _read_shapes(
@@ -349,14 +294,7 @@ def _read_shapes(
 def _measure(
     context: AdapterContext, language_for: _VariantLanguages,
     edges_for: _DependencyEdges,
-) -> tuple[list[_Candidate], int, DiffBase | None]:
-    spec = context.check.spec
-    assert isinstance(spec, _VariantSpec)
-    diff = None
-    base = None
-    if spec.scope == CHANGED_SCOPE:
-        base = context.base_override.for_scope(context.root, spec.base)
-        diff = diff_lines(context.root, base.commit)
+) -> tuple[list[Finding], int]:
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
@@ -364,16 +302,17 @@ def _measure(
     candidates = _candidate_findings(shapes)
     if shapes.uses and any(owner.table for owner in shapes.owners):
         candidates.extend(_literal_candidates(shapes, production, edges_for(context)))
-    if diff is not None:
-        candidates = _changed_candidates(spec, diff, candidates)
-    return candidates, len(shapes.owners), base
+    return candidates, len(shapes.owners)
 
 
-def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
+def _finish(
+    run: CheckRun,
+    measured: tuple[list[Finding], int],
+) -> CheckResult:
+    candidates, count = measured
     findings = []
     literals: dict[str, Finding] = {}
-    for candidate in candidates:
-        finding = candidate.finding
+    for finding in candidates:
         if finding.kind == _VOCABULARY_LITERAL:
             previous = literals.get(finding.subject)
             literals[finding.subject] = (
@@ -382,20 +321,9 @@ def _individual_findings(candidates: list[_Candidate]) -> list[Finding]:
         else:
             findings.append(finding)
     findings.extend(literals.values())
-    return findings
-
-
-def _finish(
-    run: CheckRun,
-    measured: tuple[list[_Candidate], int, DiffBase | None],
-) -> CheckResult:
-    candidates, count, base = measured
-    findings = _individual_findings(candidates)
     findings.sort(key=lambda finding: finding.subject)
     ratchet, failure = run.evaluate(findings)
-    measurement: dict[str, int | dict[str, str]] = {ResultField.OWNERS: count}
-    if base is not None:
-        measurement["base"] = base.measurement()
+    measurement: dict[str, int] = {ResultField.OWNERS: count}
     if ratchet is None:
         assert failure is not None
         return run.measured(failure, measurement=measurement_payload(measurement), reason=failure)
@@ -442,7 +370,7 @@ def _variant_edges(
 
 ADAPTER = AdapterDescriptor(
     "variant_dispatch",
-    ("scope", "base"),
+    (),
     _parse_spec,
     _run_variant_dispatch,
     location_coverage="complete",

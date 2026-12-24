@@ -27,8 +27,6 @@ _CC_FIELD = "cc"
 EXCLUDED_LINES: Final = "excluded_lines"
 POINTS = "points"
 HITS = "hits"
-BRANCHES: Final = "branches"
-COVERED_BRANCHES: Final = "covered_branches"
 
 
 def _parse(
@@ -41,7 +39,7 @@ def _parse(
     assert driver.metric_version is not None
     return ParsedSpec(
         None,
-        driver.metric_version(None),
+        driver.metric_version,
         ("crap",),
         threshold=table.number("threshold", DEFAULT_CRAP_THRESHOLD, minimum=0),
         requires=table.string("requires"),
@@ -128,8 +126,6 @@ class _FunctionCoverage(TypedDict, total=False):
     executed: int
     points: int
     hits: int
-    branches: int
-    covered_branches: int
     coverage: float
 
 
@@ -173,7 +169,7 @@ def _is_function_coverage[Value](counts: Mapping[str, Value]) -> TypeGuard[_Func
     excluded = counts.get(EXCLUDED_LINES, ())
     numbers = (
         counts.get(key, 0)
-        for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS, BRANCHES, COVERED_BRANCHES)
+        for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS)
     )
     return (
         isinstance(excluded, (list, tuple))
@@ -191,7 +187,7 @@ def _function_row(finding: Finding) -> _FunctionReport:
     assert _is_function_coverage(counts)
     location = finding.locations[0]
     coverage = counts.copy()
-    coverage["coverage"] = _scored_coverage(hits, points, counts)
+    coverage["coverage"] = _scored_coverage(hits, points)
     return _FunctionReport(
         subject=finding.subject, value=finding.value,
         path=location.path, start_line=location.start_line, end_line=location.end_line,
@@ -199,13 +195,9 @@ def _function_row(finding: Finding) -> _FunctionReport:
     )
 
 
-def _scored_coverage[Value](hits: int, points: int, counts: Mapping[str, Value]) -> float:
-    """The smaller of statement coverage and, when the span has branches, branch coverage."""
-    statement = hits / points
-    branches = counts.get(BRANCHES, 0)
-    covered = counts.get(COVERED_BRANCHES, 0)
-    assert isinstance(branches, int) and isinstance(covered, int)
-    return min(statement, covered / branches) if branches else statement
+def _scored_coverage(hits: int, points: int) -> float:
+    """The fraction of measurable points executed."""
+    return hits / points
 
 
 def _location(record: adapter_core.Measurement) -> str:
@@ -228,7 +220,7 @@ def score(records: list[adapter_core.Measurement]) -> Scores:
 
 
 def _finding(record: adapter_core.Measurement, location: str) -> Finding:
-    coverage = _scored_coverage(record.hits, record.points, record.extra_fields)
+    coverage = _scored_coverage(record.hits, record.points)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     own_hits = record.hits if record.own_hits is None else record.own_hits
     measurement = mapping({

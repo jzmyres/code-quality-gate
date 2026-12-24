@@ -1,6 +1,7 @@
 """Exercise affected selection through the gate in a disposable repository."""
 from __future__ import annotations
 
+import inspect
 import os
 import shlex
 import subprocess
@@ -13,7 +14,7 @@ from typing import Unpack
 from unittest import mock
 
 import support_gate_delta
-from support_gate_delta import CONFIG, EXPECTED_CASES, RUFF_CONFIG, _strings, _text
+from support_gate_delta import CONFIG, EXPECTED_CASES, _strings, _text
 from support import fixture_mapping
 from support import report_array, report_rows, report_text, report_value
 from support import (
@@ -143,17 +144,11 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         lint = self.check_by_id(targeted[1], "lint")
         self.assertNotEqual(targeted[1]["policy_sha256"], self.delta.policy_sha256)
         self.assertEqual(lint["outcome"], "fail")
-        self.assertIn("required text", report_text(lint, "reason"))
+        self.assertIn("path scope findings", report_text(lint, "reason"))
         self.delta.compare_rejected_candidate("policy-change", targeted)
 
     def test_owner_case_tool_change(self) -> None:
-        self.fixture_gate()
-        self.write_config(RUFF_CONFIG)
-        before = self.delta.verify_base()
-        diagnostics = self.check_by_id(before, "lint")["diagnostics"]
-        self.assertEqual(report_value(diagnostics, "argv"), [str(self.ruff_binary()), "--version"])
-        self.assertIn("ruff ", report_text(diagnostics, "output_tail"))
-        self.delta.change_tool_lock()
+        self.delta.seed_tool_change()
         targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
         lint = self.check_by_id(targeted[1], "lint")
         self.assertFalse(lint["satisfied"])
@@ -221,16 +216,6 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
             report = self.assert_widened("runtime dependencies")
             self.assertEqual(report["changed_paths"], [])
 
-    def test_changed_scope_reads_only_the_judged_selection(self) -> None:
-        self.delta.verify_base()
-        self.add_file("pkg/b.py", "import pkg.a\nvalue = 3\n")
-        with mock.patch.object(source_chars, "_scan_file", wraps=source_chars._scan_file) as scan:
-            targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
-        result, _ = targeted
-        self.assertEqual(result.returncode, 0, output(result))
-        self.delta.candidate_reports("judged-source-selection", targeted)
-        self.assertEqual([call.args[1] for call in scan.call_args_list], ["pkg/b.py"])
-
     def test_live_change_hidden_by_index_flags_still_reaches_the_check(self) -> None:
         self.delta.verify_base()
         for flag in ("assume-unchanged", "skip-worktree"):
@@ -243,8 +228,12 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
                 findings = self.check_by_id(report, "chars")["findings"]
                 self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/b.py:U+001B"])
                 self.add_file("pkg/b.py", "import pkg.a\n")
+                self.assertNotIn(
+                    "include_deleted",
+                    inspect.signature(files.Repository.live_diff_paths).parameters,
+                )
                 self.assertEqual(files.Repository(self.repo).live_diff_paths(
-                    self.delta.revision, "fixture change selection", include_deleted=False,
+                    self.delta.revision, "fixture change selection",
                 ), [])
                 self.git("update-index", f"--no-{flag}", "pkg/b.py")
 
@@ -365,8 +354,8 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.assertIsNone(document["resolved_base"])
 
     def test_empty_targeted_diff_reports_zero_file_command_as_not_applicable(self) -> None:
-        lint = '[checks.lint]\nadapter = "command"\nclasses = ["lisp"]'
-        policy = CONFIG.replace('[checks.lint]\nadapter = "command"', lint, 1)
+        lint = '[checks.lint]\nadapter = "mutation"\nclasses = ["lisp"]\n\n'
+        policy = "schema = 2\n\n" + lint + CONFIG[CONFIG.index("[checks.chars]"):]
         self.write_config(policy)
         self.commit_all()
         result, document = self.delta.run_gate("--base", "HEAD")

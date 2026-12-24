@@ -265,8 +265,6 @@ class BashOnlySuiteTests(FixtureCase):
         self.write_config(BASH_SUITE_CONFIG + source + """
 [checks.shape]
 adapter = "shape"
-scope = "tree"
-base = "HEAD"
 crap_check = "shell-crap"
 """)
         result, document = self.run_bash_only_example(commit=True)

@@ -19,8 +19,8 @@ caught or not caught.
 | `new-clone-with-untouched-peer` | A new file clones an untouched file. Both locations appear in the finding. | Caught: `clones` reports the clone `c2b2c51d3926a135` at `a.py:1-10; b.py:1-10`. |
 | `last-caller-deletion` | Removing the last production caller leaves an untouched function uncalled. | Caught: `shape` reports `UNCALLED pkg/a.py:helper`. |
 | `new-cycle-through-untouched-nodes` | One changed source closes a cycle containing untouched dependencies. | Caught: `graph` reports the cycle with `component [pkg/a.py, pkg/b.py, pkg/c.py]`. |
-| `runtime-data-reads` | An ignored runtime file changes under an empty Git path union. Both the suite and the command that read it fail. | Caught: `lint` reports `command exited 1`. |
-| `policy-change` | The gate measures with the current effective policy. | Caught: `lint` reports `output did not match must_match 'required text'`. |
+| `runtime-data-reads` | An ignored runtime file changes under an empty Git path union. Both the suite and the check that reads it fail. | Caught: `lint` reports `command exited 1`. |
+| `policy-change` | The gate measures with the current effective policy. | Caught: `lint` reports `path_scope/path-scope`. |
 | `tool-change` | The tool lock changes independently of the policy. | Caught: `lint` reports `ruff missing-fixture-version is not installed`. |
 | `gate-change` | The gate program changes independently of the policy and tools. | Not caught: the preflight judges the consumer's diff under its pinned gate, so the changed gate source in `gate/` does not run. The new gate is judged by its own full check and by the consumer's full gate after the pin bump. |
 | `newly-resolved-import` | A new provider makes an untouched import resolve and closes a cycle. | Caught: `graph` reports the cycle with `component [pkg/b.py, pkg/new_provider.py]`. |

@@ -60,9 +60,9 @@ class InProcessRunQGTests(FixtureCase):
         inside the measured source. Using the coverage wrapper for this
         comparison would add an already-imported warning on stderr.
         """
-        failing = BASE_CONFIG.replace(
-            'run = ["python3", "-c", "print(1)"]',
-            'run = ["python3", "-c", "import sys; sys.exit(1)"]',
+        self.add_file("bad.py", 'PATH = "/home/user/data"\n')
+        failing = BASE_CONFIG + (
+            '\n[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]\n'
         )
         elapsed = re.compile(r", \d+\.\d+s\)")
 

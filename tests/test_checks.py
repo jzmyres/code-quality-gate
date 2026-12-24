@@ -347,15 +347,13 @@ class CheckHelperContractTests(unittest.TestCase):
         from quality_gate.files import Inventory
         from quality_gate.policy import Builtin
 
-        inventory = mock.Mock(id=Builtin.INVENTORY)
         hygiene = mock.Mock(messages=[], summary="hygiene summary", violations=[], error=None)
         config = mock.Mock()
         progress = mock.Mock()
         results: list[CheckResult] = []
         with (
-            mock.patch.object(
-                checks, "inventory_check", return_value=(inventory, ["a.py"], {"a.py": "python"}, 0),
-            ),
+            mock.patch.object(Inventory, "classify", return_value=(["a.py"], {"a.py": "python"}, [])),
+            mock.patch.object(checks, "_inventory_row", return_value={"path": "a.py"}),
             mock.patch.object(Inventory, "hygiene", return_value=hygiene),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
@@ -383,9 +381,7 @@ class CheckHelperContractTests(unittest.TestCase):
         results: list[CheckResult] = []
         stderr = io.StringIO()
         with (
-            mock.patch.object(
-                checks, "inventory_check", return_value=(mock.Mock(id=Builtin.INVENTORY), [], {}, 1),
-            ),
+            mock.patch.object(Inventory, "classify", side_effect=GateError("inventory failed")),
             mock.patch.object(Inventory, "hygiene", return_value=hygiene),
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(stderr),

@@ -42,7 +42,7 @@ from support_adapters import SLEEP_STUB, STUB_ADAPTER, still_alarm
 from support_crap import crap_config
 
 from quality_gate import elisp_lint, python_lang, python_types
-from quality_gate.adapter_core import AdapterContext, AdapterDescriptor
+from quality_gate.adapter_core import AdapterContext
 from quality_gate.checks import (
     _ConfiguredDispatch,
     _measure_unit_in_worker,
@@ -92,21 +92,19 @@ REQUIRES_STUB = dataclasses.replace(
 )
 
 
-def _two_check_config(lint_run: str = '["python3", "-c", "print(1)"]') -> str:
+def _two_check_config() -> str:
     return BASE_CONFIG + (
-        '\n[checks.lint]\nadapter = "command"\n'
-        f"run = {lint_run}\n"
-        "tests_pattern = '(\\d+)'\n"
+        '\n[checks.lint]\nadapter = "source_chars"\n'
+        'classes = ["python"]\n'
     )
 
 
-def _prerequisite_config() -> str:
+def _python_tests_config() -> str:
     return BASE_CONFIG + (
-        '\n[checks.tests]\nadapter = "command"\n'
-        'run = ["python3", "-c", "print(1)"]\n'
-        "tests_pattern = '(\\d+)'\n\n"
-        '[checks.verify]\nadapter = "requires-stub"\n'
-        'requires = "tests"\n'
+        '\n[checks.tests]\nadapter = "tests"\n'
+        '[checks.tests.python]\n'
+        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+        "tests_pattern = '^Ran (\\d+) tests? in'\n"
     )
 
 
@@ -256,11 +254,17 @@ class CheckTests(FixtureCase):
 
     def test_checks_run_again_on_each_invocation(self) -> None:
         marker = self.base / "runs"
-        code = f"open({str(marker)!r}, 'a').write('x'); print(1)"
-        command = json.dumps([sys.executable, "-I", "-c", code])
-        self.write_config(BASE_CONFIG.replace('["python3", "-c", "print(1)"]', command))
+        self.add_file(
+            "tests/test_sample.py",
+            PYTHON_TEST_HEADER
+            + f"import pathlib\npathlib.Path({str(marker)!r}).open('a').write('x')\n"
+            + "class Sample(unittest.TestCase):\n"
+            + "    def test_ok(self):\n"
+            + "        self.assertTrue(True)\n",
+        )
+        self.write_config(_python_tests_config())
         for _ in range(2):
-            result = self.run_qg("check")
+            result = self.run_qg("check", env=self.default_tool_env())
             self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(marker.read_text(encoding="utf-8"), "xx")
 
@@ -275,7 +279,7 @@ class CheckTests(FixtureCase):
         self.assertIn("inventory: 4 files classified", text)
         self.assertIn("check: hygiene", text)
         self.assertIn("hygiene: 4 files within 10485760 bytes", text)
-        self.assertIn("check: smoke (command)", text)
+        self.assertIn("check: smoke (source_chars)", text)
         self.assertIn("check: passed (3 checks)", text)
 
     def test_check_reports_inventory_failure_and_still_runs_hygiene(self) -> None:
@@ -380,42 +384,57 @@ class PartialRunTests(FixtureCase):
         self.assertEqual(result.returncode, 0, text)
         self.assertIn("check: inventory", text)
         self.assertIn("check: hygiene", text)
-        self.assertIn("check: smoke (command)", text)
-        self.assertNotIn("check: lint (command)", text)
+        self.assertIn("check: smoke (source_chars)", text)
+        self.assertNotIn("check: lint (source_chars)", text)
         self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["smoke"])
         self.assertIn("check: partial run passed (3 checks)", text)
 
     def test_only_runs_selected_checks_in_policy_order(self) -> None:
         marker = self.repo / "smoke-ran"
-        smoke = json.dumps([
-            sys.executable, "-I", "-c",
-            f"open({str(marker)!r}, 'w').write('x'); print(1)",
-        ])
-        lint = json.dumps([
-            sys.executable, "-I", "-c",
-            f"assert open({str(marker)!r}).read() == 'x'; print(1)",
-        ])
+        self.add_file(
+            "tests/smoke_order.py",
+            f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
+            "print('Ran 1 test in 0.001s')\n",
+        )
+        self.add_file(
+            "tests/lint_order.py",
+            f"import pathlib\nassert pathlib.Path({str(marker)!r}).read_text() == 'x'\n"
+            "print('Ran 1 test in 0.001s')\n",
+        )
         self.write_config(
-            _two_check_config(lint).replace(
-                'run = ["python3", "-c", "print(1)"]', f"run = {smoke}", 1
-            )
+            "schema = 2\n\n"
+            + "\n".join([
+                "[checks.smoke]",
+                'adapter = "tests"',
+                'classes = ["doc"]',
+                "[checks.smoke.python]",
+                'run = ["{python}", "tests/smoke_order.py"]',
+                "tests_pattern = '^Ran (\\d+) tests? in'",
+                "",
+                "[checks.lint]",
+                'adapter = "tests"',
+                'classes = ["doc"]',
+                "[checks.lint.python]",
+                'run = ["{python}", "tests/lint_order.py"]',
+                "tests_pattern = '^Ran (\\d+) tests? in'",
+            ])
+            + "\n"
         )
         result, document = self.run_json("--only", "lint", "smoke")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("check: smoke (command)", text)
-        self.assertIn("check: lint (command)", text)
+        self.assertIn("check: smoke (tests)", text)
+        self.assertIn("check: lint (tests)", text)
         self.assertLess(
-            text.index("check: smoke (command)"),
-            text.index("check: lint (command)"),
+            text.index("check: smoke (tests)"),
+            text.index("check: lint (tests)"),
         )
         self.assertEqual(document["selected"], ["smoke", "lint"])
 
     def test_a_selected_failing_check_is_rejected(self) -> None:
-        self.write_config(
-            _two_check_config('["python3", "-c", "raise SystemExit(1)"]')
-        )
+        self.write_config(_two_check_config())
+        self.add_file("bad.py", "\x00\n")
         result, document = self.run_json("--only", "lint")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
@@ -423,15 +442,23 @@ class PartialRunTests(FixtureCase):
         self.assertEqual(document["selected"], ["lint"])
 
     def test_a_selected_check_runs_its_prerequisite_first(self) -> None:
-        self.write_config(_prerequisite_config())
+        self.add_file("tests/prereq.py", "print('Ran 1 test in 0.001s')\n")
+        self.write_config(
+            BASE_CONFIG
+            + "\n[checks.tests]\nadapter = \"tests\"\nclasses = [\"doc\"]\n"
+            "[checks.tests.python]\n"
+            'run = ["{python}", "tests/prereq.py"]\n'
+            "tests_pattern = '^Ran (\\d+) tests? in'\n"
+            '[checks.verify]\nadapter = "requires-stub"\nrequires = "tests"\n'
+        )
         with mock.patch.dict(adapters.ADAPTERS, {REQUIRES_STUB.name: REQUIRES_STUB}):
             result, document = self.run_json("--only", "verify")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("check: tests (command)", text)
+        self.assertIn("check: tests (tests)", text)
         self.assertIn("check: verify (requires-stub)", text)
         self.assertLess(
-            text.index("check: tests (command)"),
+            text.index("check: tests (tests)"),
             text.index("check: verify (requires-stub)"),
         )
         self.assertEqual(document["decision"], "partial")
@@ -474,9 +501,8 @@ class RunDirectoryTests(FixtureCase):
         self.assertEqual(_run_directories(self.temporary_root), [])
 
     def test_a_failing_run_leaves_no_run_directory(self) -> None:
-        self.write_config(
-            _two_check_config('["python3", "-c", "raise SystemExit(1)"]')
-        )
+        self.write_config(_two_check_config())
+        self.add_file("bad.py", "\x00\n")
         result = self.run_with_temporary("check")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(_run_directories(self.temporary_root), [])
@@ -623,11 +649,6 @@ class ConcurrentCheckTests(FixtureCase):
         finished = [self.base / name for name in ("first-finished", "peer-finished")]
         suite_done = self.base / "suite-done"
         command_done = self.base / "command-done"
-        command = (
-            "from pathlib import Path; "
-            f"assert Path({str(suite_done)!r}).exists(); "
-            f"Path({str(command_done)!r}).touch()"
-        )
 
         def run(context: AdapterContext) -> CheckResult:
             match context.check.id:
@@ -635,6 +656,10 @@ class ConcurrentCheckTests(FixtureCase):
                     self.assertEqual(os.getpid(), parent)
                     self.assertTrue(all(path.exists() for path in finished))
                     suite_done.touch()
+                case "command":
+                    self.assertEqual(os.getpid(), parent)
+                    self.assertTrue(suite_done.exists())
+                    command_done.touch()
                 case "last":
                     self.assertTrue(command_done.exists())
                 case _:
@@ -645,22 +670,10 @@ class ConcurrentCheckTests(FixtureCase):
             "first": 'adapter = "pooled-stub"',
             "peer": 'adapter = "pooled-stub"',
             "suite": 'adapter = "suite-stub"',
-            "command": f'adapter = "command"\nrun = {json.dumps([sys.executable, "-c", command])}',
+            "command": 'adapter = "suite-stub"',
             "last": 'adapter = "pooled-stub"',
         }, run)
-        descriptor: AdapterDescriptor = adapters.ADAPTERS["command"]
-        original = descriptor.run
-        assert original is not None
-
-        def run_command(context: AdapterContext) -> CheckResult:
-            self.record_check_run(context)
-            self.assertEqual(os.getpid(), parent)
-            return original(context)
-
-        with (
-            mock.patch.dict(adapters.ADAPTERS, {"command": dataclasses.replace(descriptor, run=run_command)}),
-            mock.patch.object(runner, "CHECK_POOL", 2, create=True),
-        ):
+        with mock.patch.object(runner, "CHECK_POOL", 2, create=True):
             result = self.run_qg("check")
         self.assertEqual(result.returncode, 0, output(result))
         pids = self.assert_check_runs("first", "peer", "suite", "command", "last")

@@ -24,12 +24,11 @@ from support_json import report_object, report_rows
 
 from quality_gate import adapters, elisp_lang, languages, python_lang, ratchet, shell_lang, variant_dispatch
 from quality_gate.adapters import load_config
-from quality_gate.files import DiffBase, SourceLanguage
+from quality_gate.files import SourceLanguage
 from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.graph_evidence import Edge, GraphSource, ImportBinding
 from quality_gate.json_input import JsonObject
 from quality_gate.runner import RunResult
-from quality_gate.shape import Diff
 from quality_gate.shell_syntax import GRAPH_SHELL_PARSER
 from quality_gate.variant_dispatch import _variant_language
 
@@ -38,17 +37,12 @@ __all__ = ()
 
 VARIANT_CHECK = "variant-dispatch"
 
-def variant_config(
-    *, scope: str = "tree", base: str | None = None, extra: str = ""
-) -> str:
+def variant_config(*, extra: str = "") -> str:
     table = (
         "\n[checks.variant-dispatch]\n"
         'adapter = "variant_dispatch"\n'
-        f'scope = "{scope}"\n'
         'classes = ["python", "lisp", "bash"]\n'
     )
-    if base is not None:
-        table += f'base = "{base}"\n'
     return BASE_CONFIG + table + extra
 
 
@@ -1022,10 +1016,16 @@ class LispDispatchTests(VariantCase):
         finding = self.rejected()[0]
         self.assertEqual(report_value(finding, "measurement", "literals"), ["alpha", "beta"])
 
+    def test_constant_lisp_subjects_are_ignored(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            "(defun first (kind) (pcase kind ('alpha 1) ('beta 2)))\n"
+            "(defun second () (cl-case 'alpha (alpha 3) (beta 4)))\n"
+            "(defun third () (cond ((eq '(kind) 'alpha) 5) ((eq '(kind) 'beta) 6)))\n",
+        )
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
+
     def test_changed_lisp_owner_links_to_python(self) -> None:
-        self.write_config(variant_config(
-            scope="changed", base="HEAD^",
-        ))
         self.base_commit({
             "pkg/app.py": PY_COMPARE_ONE,
             "dispatch.el": "(defun second (kind) kind)\n",
@@ -1038,15 +1038,6 @@ class LispDispatchTests(VariantCase):
             [owner["path"] for owner in report_rows(finding, "measurement", "owners")],
             ["dispatch.el", "pkg/app.py"],
         )
-
-    def test_constant_lisp_subjects_are_ignored(self) -> None:
-        self.add_file(
-            "dispatch.el",
-            "(defun first (kind) (pcase kind ('alpha 1) ('beta 2)))\n"
-            "(defun second () (cl-case 'alpha (alpha 3) (beta 4)))\n"
-            "(defun third () (cond ((eq '(kind) 'alpha) 5) ((eq '(kind) 'beta) 6)))\n",
-        )
-        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
     def test_lisp_reader_failure_is_a_check_error(self) -> None:
         self.add_file("dispatch.el", "(defun broken (kind)")
@@ -1188,58 +1179,6 @@ class GroupTests(VariantCase):
         self.accepted()
 
 
-class ChangedScopeTests(VariantCase):
-    def setUp(self) -> None:
-        super().setUp()
-        self.write_config(variant_config(scope="changed", base="HEAD^"))
-
-    def test_changed_vocabulary_literal_use_is_reported(self) -> None:
-        self.base_commit({"owner.py": TABLE_DICT_ONE, "use.py": 'import owner\nsend("unknown")\n'})
-        self.change({"use.py": 'import owner\nsend("alpha")\n'})
-        self.assert_vocabulary_literals("use.py", [2], "TABLE", owner_path="owner.py")
-
-    def test_a_changed_function_owner_reports_the_finding(self) -> None:
-        self.base_commit({"pkg/app.py": PY_COMPARE_ONE})
-        self.change({"pkg/app.py": PY_COMPARE})
-        findings = self.rejected()
-        self.assertEqual(len(findings), 1, findings)
-        self.assertEqual(len(report_rows(findings[0], "measurement", "owners")), 2)
-
-    def test_a_changed_table_owner_reports_the_finding(self) -> None:
-        self.base_commit({"pkg/app.py": TABLE_AND_FUNCTION})
-        self.change({
-            "pkg/app.py": TABLE_AND_FUNCTION + '\nOTHER = ("alpha", "beta")\n'
-        })
-        findings = self.rejected()
-        names = [
-            owner["name"] for owner in report_rows(findings[0], "measurement", "owners")
-        ]
-        self.assertIn("OTHER", names)
-
-    def test_unchanged_owners_are_not_reported(self) -> None:
-        self.base_commit({"pkg/app.py": PY_COMPARE})
-        self.change({"notes.md": "# nothing changed\n"})
-        self.accepted()
-
-    def test_an_invalid_base_is_a_check_error(self) -> None:
-        self.write_config(variant_config(
-            scope="changed", base="no-such-revision"
-        ))
-        self.assert_check_error("no-such-revision")
-
-    def test_the_measurement_names_the_base(self) -> None:
-        self.base_commit({"pkg/app.py": PY_COMPARE_ONE})
-        self.change({"pkg/app.py": PY_COMPARE})
-        _result, _document, check = self.run_variant()
-        self.assertEqual(
-            report_value(check, "measurement", "base"),
-            {
-                "commit": self.git("rev-parse", "HEAD^").stdout.strip(),
-                "source": "base",
-            },
-        )
-
-
 class InputTests(VariantCase):
     def test_an_unparsable_python_file_is_a_check_error(self) -> None:
         self.add_file("pkg/broken.py", "def broken(:\n")
@@ -1253,21 +1192,6 @@ class SpecTests(VariantCase):
     def test_the_adapter_declares_its_parse_and_run_functions(self) -> None:
         self.assertTrue(callable(variant_dispatch._parse_spec))
         self.assertTrue(callable(variant_dispatch._run_variant_dispatch))
-
-    def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
-        self.write_config(variant_config().replace('scope = "tree"\n', ''))
-        parsed = load_config(self.repo).checks[VARIANT_CHECK]
-        self.assertEqual(
-            parsed.spec, variant_dispatch._VariantSpec("tree", "HEAD")
-        )
-        self.assertEqual(parsed.metric_version, "variant-dispatch/3")
-        self.assertEqual(parsed.evidence, ("static",))
-        self.assertEqual(parsed.threshold, 0)
-        self.write_config(variant_config(scope="changed", base="main"))
-        changed = load_config(self.repo).checks[VARIANT_CHECK]
-        self.assertEqual(
-            changed.spec, variant_dispatch._VariantSpec("changed", "main")
-        )
 
     def test_the_run_hook_reports_a_one_finding_fixture(self) -> None:
         self.add_file("pkg/app.py", PY_COMPARE)
@@ -1290,13 +1214,12 @@ class SpecTests(VariantCase):
         self.assertEqual(len(report_rows(document, "findings")), 1)
         self.assertIn("VSD variant-dispatch:", report_text(report_rows(document, "findings")[0], "subject"))
 
-    def test_invalid_scope_is_a_configuration_error(self) -> None:
-        self.write_config(variant_config(scope="repository"))
-        result = self.run_qg("check", "--only", VARIANT_CHECK)
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("checks.variant-dispatch.scope", output(result))
-        self.assertIn("changed, tree", output(result))
-
+    def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
+        parsed = load_config(self.repo).checks[VARIANT_CHECK]
+        self.assertIsNone(parsed.spec)
+        self.assertEqual(parsed.metric_version, "variant-dispatch/3")
+        self.assertEqual(parsed.evidence, ("static",))
+        self.assertEqual(parsed.threshold, 0)
 
     def test_an_unknown_key_is_a_configuration_error(self) -> None:
         self.write_config(variant_config(extra="min_places = 2\n"))
@@ -1306,27 +1229,24 @@ class SpecTests(VariantCase):
 
 
 class FinishTests(unittest.TestCase):
-    def measured(self) -> tuple[list[variant_dispatch._Candidate], int, DiffBase]:
+    def measured(self) -> tuple[list[ratchet.Finding], int]:
         candidates = [
-            variant_dispatch._Candidate(
-                ratchet.Finding(subject, 1, "a.py:1", rule="variant_dispatch/VSD"), ()
-            )
+            ratchet.Finding(subject, 1, "a.py:1", rule="variant_dispatch/VSD")
             for subject in ("second", "first")
         ]
-        base = DiffBase("abc", "base")
-        return candidates, 3, base
+        return candidates, 3
 
     def run_finish(
         self, evaluated: tuple[ratchet.RatchetResult | None, str | None],
     ) -> tuple[CheckResult, CheckResult, mock.MagicMock, mock.MagicMock]:
-        candidates, count, base = self.measured()
+        candidates, count = self.measured()
         result = stub_check_result(fixture_check(), 60)
         with (
             mock.patch.object(CheckRun, "evaluate", return_value=evaluated) as evaluate,
             mock.patch.object(CheckRun, "measured", return_value=result) as finish,
         ):
             returned = variant_dispatch._finish(
-                CheckRun(fixture_check(), "pkg"), (candidates, count, base),
+                CheckRun(fixture_check(), "pkg"), (candidates, count),
             )
         return returned, result, evaluate, finish
 
@@ -1342,10 +1262,7 @@ class FinishTests(unittest.TestCase):
         )
         self.assertEqual(
             finish.call_args.kwargs["measurement"],
-            {
-                "owners": 3,
-                "base": {"commit": "abc", "source": "base"},
-            },
+            {"owners": 3},
         )
         self.assertEqual(finish.call_args.args[0], "pass")
 
@@ -1532,7 +1449,6 @@ class ReaderHelperTests(VariantCase):
         )
         self.assertEqual(owners[0].literals, frozenset({"alpha", "beta"}))
 
-
     def test_vocabulary_grouping_and_findings(self) -> None:
         def owner(name: str, literals: set[str]) -> languages.Owner:
             return languages.Owner("pkg/app.py", name, 1, 2, frozenset(literals))
@@ -1557,14 +1473,6 @@ class ReaderHelperTests(VariantCase):
         self.assertIn('VSD variant-dispatch: "alpha", "beta"', finding.subject)
         candidates = variant_dispatch._candidate_findings(languages.VariantShapes(owners))
         self.assertEqual(len(candidates), 1)
-        spec = variant_dispatch._VariantSpec("changed", "HEAD")
-        with mock.patch.object(variant_dispatch, "touched", return_value=True):
-            self.assertEqual(
-                len(variant_dispatch._changed_candidates(
-                    spec, Diff(frozenset(), {}, frozenset()), candidates
-                )),
-                1,
-            )
 
     def test_trial_reader_pieces(self) -> None:
         tree = ast.parse(TRIAL_OR)
@@ -1769,11 +1677,11 @@ class ReaderHelperTests(VariantCase):
             "quality_gate.variant_dispatch.select_files",
             return_value=(["pkg/app.py"], []),
         ):
-            candidates, count, base = variant_dispatch._measure(
+            measured = variant_dispatch._measure(
                 context, partial(_variant_language, adapters.language_drivers()),
                 variant_dispatch._variant_edges,
             )
-        self.assertEqual((candidates, count, base), ([], 1, None))
+        self.assertEqual(measured, ([], 1))
 
 
 class TrialTests(VariantCase):

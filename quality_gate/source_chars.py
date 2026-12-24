@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import bisect
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
@@ -18,11 +17,7 @@ from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule,
 )
-from .files import (
-    DiffBase,
-    Repository,
-    select_files,
-)
+from .files import Repository, select_files
 from .gate_result import CheckResult, CheckRun, ResultField
 from .json_input import mapping
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
@@ -42,13 +37,6 @@ _REJECTED_BYTES = re.compile(
 )
 
 
-@dataclass(frozen=True)
-class _SourceCharsSpec:
-    scope: str
-    base: str
-    include_untracked: bool
-
-
 def _validated_names(table: PolicyTable, key: str, expected: tuple[str, ...]) -> None:
     """Read a name array and reject missing, duplicate or blank entries."""
     values = table.strings(key, expected)
@@ -62,25 +50,11 @@ def _validated_names(table: PolicyTable, key: str, expected: tuple[str, ...]) ->
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate source selection controls and any allowed code points in policy."""
+    """Validate any allowed code points in policy."""
     table = PolicyTable(raw, path, full_key)
     _validated_names(table, "allow", ALLOW_NAMES)
     _validated_names(table, "deny", DENY_NAMES)
-    scope = table.string("scope", "all")
-    if scope not in ("all", "changed"):
-        raise ConfigError(f"{path}: {full_key}.scope: expected one of all, changed; got {scope!r}")
-    spec = _SourceCharsSpec(
-        scope,
-        table.string("base", "HEAD^"),
-        table.boolean("include_untracked", default=True),
-    )
-    return ParsedSpec(
-        spec,
-        METRIC_VERSION,
-        ("static",),
-        threshold=0,
-        diff_reference=spec.base if spec.scope == "changed" else None,
-    )
+    return ParsedSpec(None, METRIC_VERSION, ("static",), threshold=0)
 
 
 def _subject(relative: str, name: str) -> str:
@@ -203,44 +177,30 @@ def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
 
 def _source_chars_measurement(
     context: AdapterContext,
-) -> tuple[list[str], list[Finding], DiffBase | None]:
-    spec = context.check.spec
-    assert isinstance(spec, _SourceCharsSpec)
+) -> tuple[list[str], list[Finding]]:
     CheckDeadline.mark("file selection")
     selected = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )[0]
-    base = None
-    if spec.scope == "changed":
-        base, repository = context.base_override.for_scope(context.root, spec.base), Repository(context.root)
-        names = repository.live_diff_paths(
-            base.commit, "source-character change selection", include_deleted=False,
-        )
-        if spec.include_untracked:
-            names.extend(repository.untracked_files())
-        changed = set(dict.fromkeys(names))
-        selected = [relative for relative in selected if relative in changed]
     CheckDeadline.mark("source character scan")
-    return selected, _measure_source_chars(context.root, selected), base
+    return selected, _measure_source_chars(context.root, selected)
 
 
 def _run_source_chars(context: AdapterContext) -> CheckResult:
     """Report suspicious source characters at exact file and line locations."""
     run = CheckRun(context.check, context.prefix)
     try:
-        _selected, findings, base = _source_chars_measurement(context)
+        _selected, findings = _source_chars_measurement(context)
     except ConfigError as error:
         return run.misconfigured(error)
     except GateError as error:
         return run.failed(error)
-    result = run.judge(findings, f"{len(findings)} character subjects measured")
-    result.measurement = None if base is None else {"base": base.measurement()}
-    return result
+    return run.judge(findings, f"{len(findings)} character subjects measured")
 
 
 ADAPTER = AdapterDescriptor(
     "source_chars",
-    ("scope", "base", "include_untracked", "allow", "deny"),
+    ("allow", "deny"),
     _parse_spec,
     _run_source_chars,
     location_coverage="complete",

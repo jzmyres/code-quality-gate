@@ -13,7 +13,6 @@ from support import (
     GATE,
     FixtureCase,
     output,
-    report_rows,
 )
 from support_environment_skips import undeclared_skips
 
@@ -40,39 +39,6 @@ requires = "tests"
 threshold = 6
 reasons.threshold = "exercise CRAP at the standard threshold"
 """
-DETAIL_COMMAND = '''
-[checks.detail]
-adapter = "command"
-layer = "detail"
-run = ["python3", "-c", """
-from pathlib import Path
-raise SystemExit(Path('README.md').read_text().startswith('Existing'))
-"""]
-'''
-
-
-RETIRED_ADAPTER = "_".join(("shared", "files"))
-RETIRED_CHECK = f"""
-[checks.retired]
-adapter = "{RETIRED_ADAPTER}"
-window = 20
-modules = 2
-sweep = 3
-"""
-RETIRED_REASON = f"adapter {RETIRED_ADAPTER} no longer registered"
-RETIRED_NOTICE = f"retired ({RETIRED_REASON})"
-
-
-
-
-
-
-
-
-
-
-
-
 class LayerOrderTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
@@ -95,33 +61,6 @@ class LayerOrderTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         return result, self.parse_json(result)
 
-
-
-
-
-
-
-
-
-
-
-
-
-    def worklist_json(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        result = self.run_qg("worklist", "--json", env=self.default_tool_env())
-        return result, self.parse_json(result)
-
-
-    def test_default_worklist_includes_findings_without_a_baseline(self) -> None:
-        self.write_config(self.config + DETAIL_COMMAND.replace('"detail"', '"architecture"'))
-        self.add_file("README.md", "Existing finding\n")
-        self.add_file("left.py", "import right\n")
-        self.add_file("right.py", "import left\n")
-        result, report = self.worklist_json()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(report["active_layer"], "architecture")
-        self.assertEqual([item["check"] for item in report_rows(report, "findings")], ["tree", "detail"])
-
     def break_detail_crap(self) -> None:
         branches = "".join(f"    if flag == {number}:\n        return {number}\n" for number in range(2, 10))
         self.add_file(
@@ -139,37 +78,18 @@ class LayerOrderTests(FixtureCase):
             completed.stderr,
         )
 
-    def test_default_worklist_selects_only_the_active_layer(self) -> None:
-        earlier = DETAIL_COMMAND.replace("[checks.detail]", "[checks.earlier]").replace(
-            'layer = "detail"', 'layer = "architecture"',
-        )
-        self.write_config(self.config + earlier + DETAIL_COMMAND)
-        self.add_file("README.md", "Existing finding\n")
-        completed, report = self.worklist_json()
-        self.assertEqual(completed.returncode, 0, output(completed))
-        self.assertEqual(report["active_layer"], "architecture")
-        self.assertEqual([row["check"] for row in report_rows(report, "findings")], ["earlier"])
-        self.assertNotIn("check: detail", completed.stderr)
 
-    def test_worklist_prints_findings_for_an_explicit_layered_command(self) -> None:
-        self.write_config(self.config + DETAIL_COMMAND)
-        self.add_file("README.md", "Existing finding\n")
-        result = self.run_qg("worklist", "detail")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("detail: command/exit-status: check: command exited 1", result.stdout)
 
-    def test_worklist_refuses_a_check_it_could_not_measure(self) -> None:
-        missing = DETAIL_COMMAND.replace('run = ["python3"', 'run = ["missing-command"')
-        self.write_config(self.config + missing)
-        for arguments, message in (
-            (["detail"], "worklist: detail: expected a passing check, got error"),
-            ([], "worklist: findings unavailable for detail"),
-        ):
-            with self.subTest(arguments=arguments):
-                result = self.run_qg("worklist", *arguments, env=self.default_tool_env())
-                self.assertEqual(result.returncode, 1, output(result))
-                self.assertIn(message, result.stderr)
-                self.assertNotIn("worklist: findings\n", result.stdout)
+
+
+
+
+
+
+
+
+
+
 
 
 class LayerRegistryTests(FixtureCase):
@@ -211,8 +131,8 @@ class RatchetArchitectureTests(unittest.TestCase):
 
         modules = (
             "policy", "ratchet", "gate_result", "checks", "adapter_core", "profile", "files",
-            "test_results", "static_findings", "worklist", "map_derived", "map_rows", "survey",
-            "outline", "identity", "languages", "crap",
+            "test_results", "static_findings", "map_derived", "map_rows", "survey",
+            "identity", "languages", "crap",
         )
         comparisons = []
         for module in modules:

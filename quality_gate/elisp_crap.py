@@ -386,6 +386,6 @@ DRIVER = replace(
     crap.ADAPTER,
     run=_run_elisp_crap,
     requires_suite_coverage=SourceLanguage.LISP,
-    metric_version=lambda _suite: "elisp-edebug/1",
+    metric_version="elisp-edebug/1",
     can_skip_empty_selection=_has_edebug_evidence,
 )

@@ -16,9 +16,9 @@ import itertools
 import re
 from collections import defaultdict
 from collections.abc import Callable, Container, Iterable, Iterator, Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Final, Protocol
+from typing import Final
 
 from .guidance import AdapterGuidance
 from . import crap
@@ -53,9 +53,7 @@ from .ratchet import Finding, Location
 from .runner import CheckDeadline, Scratch
 
 METRIC_VERSION = "python-shape/1"
-CHANGED_SCOPE = "changed"
-TREE_SCOPE = "tree"
-SCOPES = (CHANGED_SCOPE, TREE_SCOPE)
+DEFAULT_BASE = "HEAD"
 DEFAULT_MAX_CHAIN = 6
 DEFAULT_CLONE_MIN_TOKENS = 30
 DEFAULT_CLONE_SIMILARITY = 0.95
@@ -87,8 +85,6 @@ TOKENS_FIELD: Final = "tokens"
 
 @dataclass(frozen=True)
 class _ShapeSpec:
-    scope: str
-    base: str
     max_chain: int
     clone_min_tokens: int
     clone_similarity: float
@@ -98,14 +94,8 @@ class _ShapeSpec:
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate the comparison scope, complexity prerequisite and structural cutoffs."""
+    """Validate the complexity prerequisite and structural cutoffs."""
     table = PolicyTable(raw, path, full_key)
-    scope = table.string("scope", CHANGED_SCOPE)
-    if scope not in SCOPES:
-        raise ConfigError(
-            f"{path}: {full_key}.scope: expected one of changed, tree; "
-            f"got {scope!r}"
-        )
     similarity = table.number("clone_similarity", DEFAULT_CLONE_SIMILARITY, minimum=0.5)
     if similarity > 1.0:
         raise ConfigError(
@@ -113,18 +103,16 @@ def _parse_spec(
             f"in [0.5, 1.0], got {similarity:g}"
         )
     spec = _ShapeSpec(
-        scope,
-        table.string("base"),
         table.integer("max_chain", DEFAULT_MAX_CHAIN, minimum=1),
         table.integer("clone_min_tokens", DEFAULT_CLONE_MIN_TOKENS, minimum=20, maximum=CLONE_MAX_TOKENS),
         similarity,
         table.string("crap_check") if "crap_check" in raw else None,
     )
-    return ParsedSpec(spec, METRIC_VERSION, ("duplication",), threshold=0, diff_reference=spec.base)
+    return ParsedSpec(spec, METRIC_VERSION, ("duplication",), threshold=0, diff_reference=DEFAULT_BASE)
 
 
 @dataclass(frozen=True)
-class Diff:
+class _Diff:
     """What the diff adds: its paths, its added lines and its new files."""
 
     paths: frozenset[str]
@@ -154,14 +142,11 @@ class _ShapeInput:
     functions: tuple[FunctionShape, ...]
     before: dict[str, dict[str, int]]
     added: tuple[FunctionShape, ...]
-    candidates: tuple[FunctionShape, ...]
-    orphans: tuple[FunctionShape, ...]
     uses: _ShapeUses
     spec: _ShapeSpec
     limit: float
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
-    production_functions: tuple[FunctionShape, ...] = ()
     programs: frozenset[str] = frozenset()
 
 
@@ -227,7 +212,7 @@ def _live_added_lines(repository: Repository, base: str, path: str, source_bytes
     }
 
 
-def diff_lines(root: Path, base: str) -> Diff:
+def diff_lines(root: Path, base: str) -> _Diff:
     """The added line numbers of every changed path, and new whole files."""
     repository = Repository(root)
     patch = repository.run(
@@ -250,7 +235,7 @@ def diff_lines(root: Path, base: str) -> Diff:
                 added[path] = _live_added_lines(repository, base, path, live.content)
     untracked = frozenset(repository.untracked_files("shape untracked-file selection"))
     changed_paths = frozenset(paths) | untracked
-    return Diff(
+    return _Diff(
         changed_paths,
         {name: frozenset(lines) for name, lines in added.items()},
         untracked | new_live_paths,
@@ -308,38 +293,6 @@ def _base_complexities(
     }
 
 
-class _Scoped(Protocol):
-    @property
-    def scope(self) -> str:
-        ...
-
-
-class _SourceSpan(Protocol):
-    @property
-    def path(self) -> str:
-        ...
-
-    @property
-    def start_line(self) -> int:
-        ...
-
-    @property
-    def end_line(self) -> int:
-        ...
-
-
-def touched(
-    spec: _Scoped, diff: Diff, function: _SourceSpan,
-) -> bool:
-    """A tree run evaluates every function; a changed run the ones it touches."""
-    if spec.scope == "tree" or function.path in diff.whole:
-        return True
-    return any(
-        function.start_line <= line <= function.end_line
-        for line in diff.added.get(function.path, frozenset())
-    )
-
-
 def changed_functions[Function: FunctionShape](
     indexes: Mapping[str, FileIndex[Function]],
     before: dict[str, dict[str, FunctionShape]],
@@ -362,32 +315,6 @@ def changed_functions[Function: FunctionShape](
         except RecursionError as error:
             raise GateError(f"cannot compare definitions in {relative}: {error}") from error
     return tuple(changed)
-
-
-def _tree_selection(
-    indexes: dict[str, FileIndex[FunctionShape]], diff: Diff,
-) -> tuple[tuple[FunctionShape, ...], tuple[FunctionShape, ...]]:
-    """Every measured function, and the definitions the diff adds."""
-    functions = _selected_functions(indexes, lambda function: True)
-    added = _selected_functions(
-        indexes,
-        lambda function: function.path in diff.whole or bool(
-            {function.start_line, function.signature_line}
-            & diff.added.get(function.path, frozenset())
-        ),
-    )
-    return functions, added
-
-
-def _added_functions(
-    functions: tuple[FunctionShape, ...],
-    before: dict[str, dict[str, FunctionShape]],
-) -> tuple[FunctionShape, ...]:
-    """The functions whose qualified name is absent from the base tree."""
-    return tuple(
-        function for function in functions
-        if function.identity not in before.get(function.path, {})
-    )
 
 
 def _sites_by_name(
@@ -423,47 +350,18 @@ def _selected_functions(
     )
 
 
-def scoped_paths(production: list[str], spec: _Scoped, diff: Diff) -> list[str]:
-    """Select production definitions from the configured tree or changed-path scope."""
-    if spec.scope == "tree":
-        return production
-    return [path for path in production if path in diff.paths]
-
-
-def _orphan_candidates(
-    index: FileIndex[FunctionShape], evidence: _ShapeReferences,
-) -> list[FunctionShape]:
-    return [
-        function for function in index.functions
-        if function.final_name in evidence.prior
-        and _has_no_use(function, evidence.current)
-    ]
-
-
-def _orphaned_functions(
-    candidates: dict[str, list[FunctionShape]], previous: dict[str, FileIndex[FunctionShape]],
-    prior_uses: dict[str, tuple[CallSite, ...]],
-) -> tuple[FunctionShape, ...]:
-    orphans = []
-    for path, functions in candidates.items():
-        definitions = index_definitions(previous, [path])[path]
-        for function in functions:
-            before = definitions.get(function.identity)
-            if before is not None and any(_outside_sites(prior_uses.get(before.final_name, ()), before)):
-                orphans.append(function)
-    return tuple(orphans)
-
-
-def _shape_functions(
-    spec: _ShapeSpec, diff: Diff, indexes: dict[str, FileIndex[FunctionShape]],
-    before: dict[str, dict[str, FunctionShape]],
-) -> tuple[tuple[FunctionShape, ...], tuple[FunctionShape, ...], tuple[FunctionShape, ...]]:
-    if spec.scope == "tree":
-        functions, added = _tree_selection(indexes, diff)
-        return functions, added, functions
-    functions = changed_functions(indexes, before)
-    added = _added_functions(functions, before)
-    return functions, added, added
+def _tree_selection(
+    indexes: dict[str, FileIndex[FunctionShape]], diff: _Diff,
+) -> tuple[tuple[FunctionShape, ...], tuple[FunctionShape, ...]]:
+    functions = _selected_functions(indexes, lambda function: True)
+    added = _selected_functions(
+        indexes,
+        lambda function: function.path in diff.whole or bool(
+            {function.start_line, function.signature_line}
+            & diff.added.get(function.path, frozenset())
+        ),
+    )
+    return functions, added
 
 
 @dataclass(frozen=True)
@@ -486,27 +384,7 @@ class _ShapeCorpus:
     inputs: set[str]
     current: _ShapeIndexes[FunctionShape]
     historical: _ShapeIndexes[FunctionShape]
-    sources: _ShapeReader
-    language: str
-
-
-@dataclass(frozen=True, kw_only=True)
-class _ShapeReferences:
-    prior: dict[str, tuple[CallSite, ...]]
-    current: _ShapeUses
-
-
-@dataclass(frozen=True, kw_only=True)
-class _ShapeTrees:
-    indexes: dict[str, FileIndex[FunctionShape]]
-    previous: dict[str, FileIndex[FunctionShape]]
-
-
-@dataclass(frozen=True, kw_only=True)
-class _ShapeBaseline:
-    diff: Diff
-    base: BaseSources
-    config: Config
+    diff: _Diff
 
 
 def _shape_input(
@@ -514,70 +392,26 @@ def _shape_input(
     limit: float,
     *,
     corpus: _ShapeCorpus,
-    baseline: _ShapeBaseline,
     programs: frozenset[str] = frozenset(),
 ) -> _ShapeInput:
     """Build the current and historical indexes shared by the rules."""
-    diff = baseline.diff
-    scoped = scoped_paths([path for path in corpus.production if path in corpus.inputs], spec, diff)
+    diff = corpus.diff
+    scoped = [path for path in corpus.production if path in corpus.inputs]
     previous = corpus.historical
-    prior = _prior_uses(previous, spec)
     indexes = corpus.current
     selected = {path: indexes[path] for path in scoped if not indexes[path].is_test}
     base_functions = index_definitions(previous, sorted(diff.paths.intersection(scoped)))
-    functions, added, candidates = _shape_functions(spec, diff, selected, base_functions)
-    names = {function.final_name for function in candidates} | prior.keys()
+    functions, added = _tree_selection(selected, diff)
+    names = {function.final_name for function in functions}
     current = _uses(indexes, names)
-    orphans = _shape_orphans(
-                  baseline,
-                  corpus,
-                  reference_evidence=_ShapeReferences(prior=prior, current=current),
-                  indexes_by_tree=_ShapeTrees(indexes=indexes, previous=previous))
     unresolved = _unresolved_sites(indexes)
-    return _ShapeInput(functions, _base_complexities(base_functions), added, candidates,
-                      orphans, current, spec, limit, tuple(scoped), unresolved,
-                      _selected_functions(selected, lambda item: True), programs)
+    return _ShapeInput(functions, _base_complexities(base_functions), added,
+                      current, spec, limit, tuple(scoped), unresolved, programs)
 
 
 def _unresolved_sites(indexes: _ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
     sites = itertools.chain.from_iterable(index.calls for index in indexes.values())
     return tuple(site for site in sites if site.unresolved)
-
-
-def _prior_uses(
-    previous: _ShapeIndexes[FunctionShape], spec: _ShapeSpec,
-) -> dict[str, tuple[CallSite, ...]]:
-    if spec.scope != CHANGED_SCOPE:
-        return {}
-    prior = _uses(previous, None)
-    return {
-        name: prior.calls.get(name, ()) + prior.references.get(name, ())
-        for name in prior.calls.keys() | prior.references.keys()
-    }
-
-
-def _shape_orphans(
-    baseline: _ShapeBaseline,
-    corpus: _ShapeCorpus,
-    *,
-    reference_evidence: _ShapeReferences,
-    indexes_by_tree: _ShapeTrees,
-) -> tuple[FunctionShape, ...]:
-    prior = reference_evidence.prior
-    previous = indexes_by_tree.previous
-    if not prior:
-        return ()
-    base = baseline.base
-    readable = base.regular_paths | previous.keys()
-    historical_paths = indexes_by_tree.indexes.keys() & corpus.production & readable
-    candidates = {}
-    for path in sorted(historical_paths):
-        index = indexes_by_tree.indexes[path]
-        if not index.is_test and (matches := _orphan_candidates(index, reference_evidence)):
-            candidates[path] = matches
-    unread = _base_inputs(base, candidates.keys() - previous.keys())
-    previous.update(corpus.sources.read(base.repository.root, unread.get(corpus.language, {})))
-    return _orphaned_functions(candidates, previous, prior)
 
 
 _STRING_NAME = re.compile(r"[\w-]+(?:\.[\w-]+)*")
@@ -704,20 +538,6 @@ def _read_current_shape(
     return _read_shape_revision(root, readers, sources)
 
 
-def _include_historical_paths(
-    context: AdapterContext, historical: Mapping[str, Mapping[str, bytes]],
-) -> AdapterContext:
-    """Apply the same convention to sources that only exist in the base."""
-    blobs = dict(itertools.chain.from_iterable(files.items() for files in historical.values()))
-    added = sorted(blobs.keys() - set(context.inventory_files))
-    classes = dict(context.classes)
-    for path in added:
-        name = Source.of_blob(path, blobs[path]).file_class(path, discovery=context.config.discovery)
-        if name is not None:
-            classes[path] = name
-    return replace(context, inventory_files=[*context.inventory_files, *added], classes=classes)
-
-
 def _shape_inputs(
     context: AdapterContext,
     limit: float,
@@ -737,17 +557,13 @@ def _shape_inputs(
     selected_kinds = context.registered_languages(selected)
     sources = BaseSources(context.root, base.commit)
     before_paths = selected_kinds.keys() & diff.paths
-    if spec.scope == CHANGED_SCOPE:
-        before_paths.update(sources.repository.live_diff_paths(
-            sources.base, "shape base caller selection", include_deleted=True,
-        ))
     historical = _base_inputs(sources, before_paths)
     drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
     selected_paths = _current_paths(selected_kinds, drivers)
     active = selected_paths.keys() or historical.keys() & drivers.keys()
     if not active:
         return []
-    readers = _shape_readers(_include_historical_paths(context, historical), drivers)
+    readers = _shape_readers(context, drivers)
     current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     previous = _read_shape_revision(context.root, readers, historical)
     return [
@@ -760,10 +576,8 @@ def _shape_inputs(
                 historical=_with_string_references(
                     previous[language], previous, fallback=current[language],
                 ),
-                sources=readers[language],
-                language=language,
+                diff=diff,
             ),
-            baseline=_ShapeBaseline(diff=diff, base=sources, config=context.config),
             programs=programs,
         )
         for language in sorted(active)
@@ -1040,9 +854,9 @@ def _cpf_targets(
 
 
 def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
-    """Each candidate or orphan without an outside call, value reference or direct test."""
+    """Each function without an outside call, value reference or direct test."""
     findings: dict[str, Finding] = {}
-    for function in (*shape.candidates, *shape.orphans):
+    for function in shape.functions:
         if (
             function.identity in findings or function.protocol_method
             or function.path in shape.programs
@@ -1072,7 +886,7 @@ def _same_file_cpf_findings(
     shape: _ShapeInput, helper: FunctionShape, site: CallSite,
 ) -> tuple[Finding, ...]:
     """The finding for a same-file helper whose inlining keeps its caller within the limit."""
-    for caller in shape.production_functions:
+    for caller in shape.functions:
         if caller.identity == site.caller and caller.cc + helper.cc - 1 <= shape.limit:
             subject = (
                 f"CPF {helper.identity} -> {caller.identity} (1 call site, no direct "
@@ -1167,7 +981,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
 def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
     """Each candidate that is a pass-through wrapper with one untested call site."""
     findings = []
-    for function in shape.candidates:
+    for function in shape.functions:
         wrapper = function.wrapper
         if (
             _single_call_site(shape, function) is not None
@@ -1203,7 +1017,7 @@ def _chain_edges(
     """The single-caller edges among the candidates, and the chain heads."""
     successors: dict[str, list[str]] = {}
     called: set[str] = set()
-    for function in shape.candidates:
+    for function in shape.functions:
         site = _single_call_site(shape, function)
         if site is not None and site.caller in candidates:
             successors.setdefault(site.caller, []).append(function.identity)
@@ -1227,7 +1041,7 @@ def _chain_path(
 
 def _scc_findings(shape: _ShapeInput) -> list[Finding]:
     """One finding per chain of more than max_chain single-caller functions."""
-    candidates = {function.identity: function for function in shape.candidates}
+    candidates = {function.identity: function for function in shape.functions}
     successors, heads = _chain_edges(shape, candidates)
     findings = []
     for head in heads:
@@ -1351,14 +1165,14 @@ def _clone_finding(
 def _ltc_findings(shape: _ShapeInput) -> list[Finding]:
     tokens = {
         function.identity: function.tokens
-        for function in shape.candidates
+        for function in shape.functions
     }
     by_identity = {
-        function.identity: function for function in shape.candidates
+        function.identity: function for function in shape.functions
     }
     findings = []
     for first, second in _clone_pairs(
-        shape.candidates, tokens, shape.spec.clone_min_tokens
+        shape.functions, tokens, shape.spec.clone_min_tokens
     ):
         finding = _clone_finding(
             shape, by_identity[first], by_identity[second], tokens
@@ -1392,9 +1206,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _ShapeSpec)
     try:
         limit = _crap_limit(context.config, spec)
-        base = context.base_override.for_scope(context.root, spec.base)
-        if spec.scope == CHANGED_SCOPE and base.is_implicit_clean_head(context.root):
-            return run.not_measured("no change from HEAD to judge on a clean tree; pass --diff-base")
+        base = context.base_override.for_scope(context.root, DEFAULT_BASE)
         CheckDeadline.mark("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(
@@ -1405,22 +1217,19 @@ def _run_shape(context: AdapterContext) -> CheckResult:
                      programs=program_files(context))
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
-    return _finish_shape(run, shapes, base, spec)
+    return _finish_shape(run, shapes, base)
 
 
 def _finish_shape(
-    run: CheckRun, shapes: list[_ShapeInput], base: DiffBase, spec: _ShapeSpec,
+    run: CheckRun, shapes: list[_ShapeInput], base: DiffBase,
 ) -> CheckResult:
     CheckDeadline.mark("shape rules")
-    functions = set(itertools.chain.from_iterable(shape.functions + shape.orphans for shape in shapes))
+    functions = set(itertools.chain.from_iterable(shape.functions for shape in shapes))
     findings = sorted(
         itertools.chain.from_iterable(map(_findings, shapes)), key=lambda item: item.subject,
     )
     measurement = _shape_measurement(shapes, base, len(functions), run.prefix)
-    if spec.scope == CHANGED_SCOPE and base.source != "base" and len(functions) == 0:
-        summary = f"judged {base.commit}: no changed definitions"
-    else:
-        summary = f"{len(functions)} functions measured"
+    summary = f"{len(functions)} functions measured"
     return run.judge(findings, summary, measurement)
 
 
@@ -1450,10 +1259,7 @@ _SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
 
 ADAPTER = AdapterDescriptor(
     "shape",
-    (
-        "scope", "base", "max_chain", "clone_min_tokens", "clone_similarity",
-        "crap_check",
-    ),
+    ("max_chain", "clone_min_tokens", "clone_similarity", "crap_check"),
     _parse_spec,
     _run_shape,
     location_coverage="complete",

@@ -1,6 +1,8 @@
 """Git presentation settings cannot hide changes from the gate."""
 from __future__ import annotations
 
+import inspect
+
 from support import (
     FixtureCase, fixture_check, output, report_field, report_object, report_rows, stub_check_result,
 )
@@ -93,8 +95,6 @@ class GitVisibilityTests(FixtureCase):
         self.add_file("ignored.py", "value = 1\n")
         self.add_file("info.py", "value = 2\n")
         self.add_file(".git/info/exclude", "info.py\n")
-        head = self.git("rev-parse", "HEAD").stdout.strip()
-        self.assertFalse(files.DiffBase(head, "base").is_implicit_clean_head(self.repo))
         self.add_file("global.py", "value = 3\n")
         excludes = self.base / "excludes"
         excludes.write_text("global.py\n", encoding="utf-8")
@@ -157,10 +157,11 @@ class GitVisibilityTests(FixtureCase):
         diff = shape.diff_lines(self.repo, "HEAD^")
         self.assertEqual(diff.added, {"pkg/mod.py": {1, 3}, "hidden.sh": {1, 3}, "new.el": {2}})
         self.assertEqual(diff.whole, {"global.py", "private.py"})
-        live = repository.live_diff_paths("HEAD^", "live", include_deleted=False)
-        self.assertEqual(set(live), diff.added.keys())
-        all_paths = repository.live_diff_paths("HEAD^", "rename sources", include_deleted=True)
-        self.assertEqual(set(all_paths), diff.added.keys() | {"old.el"})
+        self.assertNotIn(
+            "include_deleted", inspect.signature(repository.live_diff_paths).parameters,
+        )
+        live = repository.live_diff_paths("HEAD^", "live")
+        self.assertEqual(set(live), diff.added.keys() | {"old.el"})
         self.assertEqual(gate_result._file_churn(repository, "new.el", "HEAD"), 2)
 
         result, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")

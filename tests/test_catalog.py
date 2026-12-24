@@ -24,7 +24,7 @@ _CODE_SHAPE = (
     "shape", "speculative_generality", "api_shape", "variant_dispatch", "untyped_interior", "compat_shims",
     "swallowed_errors", "comments", "names",
 )
-_ANALYSER_AND_POLICY = ("lint", "types", "command", "test_only", "inventory", "hygiene")
+_ANALYSER_AND_POLICY = ("lint", "types", "test_only", "inventory", "hygiene")
 _MEASURED_AND_OWNERSHIP = (
     "crap", "clones", "source_chars", "path_scope", "module_graph", "module_depth", "surface_owner",
     "env_surface", "secrets",
@@ -229,9 +229,6 @@ class CatalogFixtureTests(_CatalogCase):
 
     def test_test_only_rules(self) -> None:
         self.prove("test_only", *_LANGUAGES)
-
-    def test_command_rules(self) -> None:
-        self.prove_files("command-*.toml")
 
     def test_hygiene_rules(self) -> None:
         self.prove_files("hygiene-*.toml")
@@ -493,7 +490,7 @@ class CatalogCommandTests(_CatalogCase):
         from dataclasses import replace
 
         self.write_case("clean.toml", "value = 1\n", expect="pass")
-        descriptor = replace(adapters.ADAPTERS["command"], name="guidance-fixture")
+        descriptor = replace(adapters.ADAPTERS["source_chars"], name="guidance-fixture")
         vars(descriptor)["guidance"] = {}
         with mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}):
             result = self.catalog()
@@ -505,7 +502,7 @@ class CatalogCommandTests(_CatalogCase):
         self.assertTrue("_standard_gaps" in vars(checks))
         from dataclasses import replace
 
-        descriptor = replace(adapters.ADAPTERS["command"], name="standard-fixture")
+        descriptor = replace(adapters.ADAPTERS["source_chars"], name="standard-fixture")
         vars(descriptor)["guidance"] = {}
         try:
             gaps = checks._standard_gaps({descriptor.name: descriptor})
@@ -532,7 +529,7 @@ class CatalogCommandTests(_CatalogCase):
 
         from quality_gate.adapter_core import ProfileRule
 
-        descriptor = replace(adapters.ADAPTERS["command"], name="standard-fixture")
+        descriptor = replace(adapters.ADAPTERS["source_chars"], name="standard-fixture")
         profile = ProfileRule(
             required=False, repository_wide=True, threshold=3,
             limits=(("ceiling", 0), ("floor_tokens", 2)),

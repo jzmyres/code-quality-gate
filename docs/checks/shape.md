@@ -8,8 +8,6 @@ Each finding carries its catalog rule id in the `rule` field.
 
     [checks.shape]
     adapter = "shape"
-    scope = "tree"                        # optional override; standard value is tree
-    base = "HEAD"                         # optional override; the diff base
 
 The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
 fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell
@@ -56,10 +54,10 @@ threshold of `0`.
   counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
   counts, including quoted data, `pcase` patterns, and property lists. A production string literal
   can name a definition or its module, including from another language. For example,
-  `getattr(obj, "handle")` references the method named `handle`. In changed scope, UNCALLED checks added
-  definitions and surviving definitions that lost their last outside call or function value
-  reference. A finding points to the current definition. Matching uses the callable's name, so an
-  unrelated name with the same spelling can count as a use. Private functions that call only
+  `getattr(obj, "handle")` references the method named `handle`. UNCALLED checks every
+  production definition for an outside call, value reference or direct test. A finding points to
+  the current definition. Matching uses the callable's name, so an unrelated name with the same
+  spelling can count as a use. Private functions that call only
   each other are not reported. Python data-model methods such as `__post_init__` and
   `__enter__`, and methods of classes with a base outside the repository, are protocol methods.
 
@@ -86,24 +84,18 @@ matched by name within one language. The native readers track which definitions 
 including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
-`scope = "changed"` compares definitions in selected changed files by their path, qualified name
-and their reader's structural representation. Python shares this selection with `mutation`
-and compares the `ast.dump` of the definition, with decorators included. This selects a deletion
-inside a function and skips a moved unchanged definition. PTW-SU, SCC and LTC judge added functions
-(a new qualified name). A relocated or rewritten call or value reference still counts for
-UNCALLED when the current reader matches the function name.
+The adapter always evaluates every function of the selected production files. It compares
+definitions against the base commit using each reader's structural representation; Python compares
+the `ast.dump` of the definition, with decorators included. PTW-SU, SCC and LTC judge added functions
+(a new qualified name), and UNCALLED matches current reader call and value references by function
+name. Current call evidence includes inventoried files selected by policy and sources recognised by
+suffix or shebang, including inventoried untracked sources. Historical evidence comes from regular
+Git blobs at changed or deleted paths, using the current policy and the base blob's suffix or
+shebang. Policy `scope` and `base` keys are unknown keys and are refused.
 
-`scope = "tree"` evaluates every function of the selected production files. CPF compares against
-`base` in both scopes. Current call evidence includes inventoried files selected by policy and
-sources recognised by suffix or shebang, including inventoried untracked sources. Historical call
-evidence comes from regular Git blobs at changed or deleted paths, using the current policy and the
-base blob's suffix or shebang.
-
-A missing or invalid input is
-a configuration error, never a skipped rule: unknown keys,
-a `scope` other than `changed` or `tree`, a missing or non-existent `base` and a
-bound set by the policy are all rejected. A required source that cannot
-be read, decoded or parsed raises an error naming the path. A path Git still quotes in the patch also raises an error.
+A missing or invalid input is a configuration error, never a skipped rule: unknown keys and a bound
+set by the policy are rejected. A required source that cannot be read, decoded or parsed raises an
+error naming the path. A path Git still quotes in the patch also raises an error.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
 PTW-SU; a helper with two call sites passes them too. A same-file helper whose inlining would put
@@ -129,14 +121,11 @@ The `measurement` carries the measured values per rule: `rule`, `file`, `name`, 
 `{"functions": N, "added": M}` in its measurement, so a run shows how much it measured. The metric
 version is `python-shape/1`.
 
-The standard's one `shape` check reads Python, Emacs Lisp and shell with `scope = "tree"`, so it
-judges every function with or without a diff base. The base defaults to `HEAD` for local
-changes. The landing harness judges each change on its exact range with `make check DIFF_BASE=REV`,
-with `REV` set to the main commit it lands on, before `main` moves.
-With `scope = "changed"`, when the policy supplies the base and it resolves to HEAD
-on a clean tree, the shape check reports that it was not measured and the gate rejects the run.
-An empty diff from an explicit base passes and reports the judged commit with no changed definitions.
-A caller can also pass `--diff-base` directly. A runner gates one item from
+The standard's one `shape` check reads Python, Emacs Lisp and shell and judges every function of
+the selected production files with or without a diff base. The comparison base defaults to `HEAD`
+for local changes and can be overridden with `--diff-base`. The landing harness judges each change
+on its exact range with `make check DIFF_BASE=REV`, with `REV` set to the main commit it lands on,
+before `main` moves. A caller can also pass `--diff-base` directly. A runner gates one item from
 the item's base commit, and the pre-push hook of a repository without the landing harness supplies
 the destination's advertised commit as the base. Push CI runs the full check on the whole pushed
 tree without a diff base; the shape check judges that tree, and `fails-first` reports that there is
@@ -155,7 +144,7 @@ names them. A file is a program when one of these launches it:
   after `-m`;
 * a shell command that executes the file, or `runpy.run_path` or `runpy.run_module` with
   `run_name="__main__"`;
-* a `command` check or a test suite the policy configures;
+* a test suite the policy configures;
 * a makefile, outside its comments;
 * the `scripts`, `gui-scripts` or `entry-points` tables of the root `pyproject.toml`, by module.
 
@@ -169,8 +158,8 @@ or `setup.cfg` names, is not measured, so its file is judged like any other.
 
 ## Policy
 
-* `shape` replaces the `python_shape` adapter identifier. A policy that names the
-  check sets `base`, and may set `scope` to `changed` or `tree`. The bounds are the gate's own.
+* `shape` replaces the `python_shape` adapter identifier. A policy that names `scope` or `base`
+  is refused as an unknown key, and the bounds are the gate's own.
   The registry provides Python facts through `ast`, Emacs Lisp facts through the batch Emacs
   reader and shell facts through pinned shfmt. Python test functions and Emacs Lisp
   `ert-deftest` bodies supply direct-test references, and shell functions take theirs from
@@ -184,10 +173,3 @@ or `setup.cfg` names, is not measured, so its file is judged like any other.
   definitions across Python, Emacs Lisp and shell. CPF skips a helper with a value reference outside its own
   definition because the reference can introduce another caller. A direct callee occurrence
   counts once as a call. PTW-SU and SCC use call-site counts.
-  With `scope = "changed"`, a policy base that resolves to HEAD on a clean tree leaves
-  the check unmeasured when the caller omits `--diff-base`.
-  The result has `execution: "not_run"`, `outcome: "unsupported"`, `satisfied: false`,
-  no `measurement` field, and the reason
-  `no change from HEAD to judge on a clean tree; pass --diff-base`.
-  The gate rejects the run. An explicit base with an
-  empty diff passes and records the commit and zero changed definitions in the measurement.

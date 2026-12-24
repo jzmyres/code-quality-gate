@@ -110,7 +110,7 @@ class LaunchConsumerTests(_ConsumerCase):
         ))
 
     def test_a_policy_command_launch_names_its_function(self) -> None:
-        self.write_config(_CONFIG + '\n[checks.prepare]\nadapter = "command"\nclasses = ["python"]\n'
+        self.write_config(_CONFIG + '\n[checks.prepare]\nadapter = "tests"\n[checks.prepare.python]\n'
                           'run = ["emacs", "--batch", "-f", "pkg-prepare"]\ntests_pattern = "(\\\\d+)"\n')
         self.assertEqual(self.api_shape(), ({_IDLE}, set()))
 

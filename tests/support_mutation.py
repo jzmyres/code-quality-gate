@@ -41,13 +41,10 @@ def mutation_attempt(
 
 
 def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> str:
-    base = values.pop("base", "HEAD^")
     lines = [
         "",
         "[checks.mutation]",
         'adapter = "mutation"',
-        'scope = "changed"',
-        f'base = "{base}"',
     ]
     for key, value in values.items():
         if isinstance(value, str):
@@ -68,6 +65,7 @@ class MutationCase(FixtureCase):
 
     def setUp(self) -> None:
         super().setUp()
+        self.mutation_base: str | None = None
         self.write_config(mutation_config())
 
     def base_commit(self, files: dict[str, str] | None = None) -> None:
@@ -80,11 +78,14 @@ class MutationCase(FixtureCase):
         for relative, content in (files or {}).items():
             self.add_file(relative, content)
         self.commit_all(message)
+        if message == "base":
+            self.mutation_base = self.git("rev-parse", "HEAD").stdout.strip()
 
     def run_mutation(
         self, env: dict[str, str] | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
-        result, document = self.run_json("--only", "mutation", env=env)
+        base = self.mutation_base or "HEAD^"
+        result, document = self.run_json("--only", "mutation", "--diff-base", base, env=env)
         return result, document, self.check_by_id(document, "mutation")
 
     def mutants(self, check: dict[str, object]) -> list[dict[str, object]]:

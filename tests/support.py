@@ -177,10 +177,8 @@ BASE_CONFIG = """\
 schema = 2
 
 [checks.smoke]
-adapter = "command"
+adapter = "source_chars"
 classes = ["python"]
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
 
 """
 
@@ -385,6 +383,7 @@ class FixtureCase(unittest.TestCase):
     """A disposable git repository, a disposable HOME, and the gate's command."""
 
     enforce_profile = False
+    runner_setup = ""
 
     def setUp(self) -> None:
         global _REAL_PROFILE_VALIDATE
@@ -629,6 +628,7 @@ class FixtureCase(unittest.TestCase):
             "import sys\n"
             f"sys.path.insert(0, {str(GATE)!r})\n"
             + ("" if self.enforce_profile else _ISOLATE_ADAPTERS)
+            + self.runner_setup
             + "tools = importlib.import_module('quality_gate.tools')\n"
             f"tools.default_lock_path = lambda: __import__('pathlib').Path("
             f"{str(self.gate / 'tools.lock.toml')!r})\n"
@@ -1041,12 +1041,11 @@ def assert_base_measurement(
     case: unittest.TestCase,
     check: Mapping[str, object],
     commit: str,
-    source: str,
 ) -> None:
     """The check's measurement names the commit it judged and what named it."""
     measurement = check["measurement"]
     assert isinstance(measurement, dict)
-    case.assertEqual(measurement["base"], {"commit": commit, "source": source})
+    case.assertEqual(measurement["base"], {"commit": commit, "source": "--diff-base"})
 
 
 def assert_temporary_finding(
@@ -1097,22 +1096,6 @@ def assert_suite_failure_only(
     case.assertFalse(Path(marker.read_text(encoding="utf-8")).exists())
 
 
-def assert_command_leftover_finding(
-    case: unittest.TestCase, check: Mapping[str, object]
-) -> None:
-    """The command check reported one leftover finding naming its entry and test run."""
-    findings = report_rows(check, "findings")
-    case.assertEqual(len(findings), 1, findings)
-    finding = findings[0]
-    assert isinstance(finding, Mapping)
-    case.assertEqual(report_text(finding, "rule"), "command/leftover")
-    case.assertEqual(report_text(finding, "subject"), "leftover.txt")
-    message = report_text(finding, "message")
-    case.assertIn("lint", message)
-    case.assertIn("leftover.txt", message)
-    case.assertIn("left in the suite's TMPDIR", message)
-
-
 def long_temporary_directory(case: unittest.TestCase) -> Path:
     """A caller TMPDIR whose absolute path is exactly 48 characters.
 
@@ -1160,7 +1143,7 @@ def assert_temporary_listing_error(
     case.assertFalse(suite_tmpdir.exists())
 
 
-def fixture_check(name: str = "fixture", adapter: str = "command", spec: AdapterSpec = None,
+def fixture_check(name: str = "fixture", adapter: str = "source_chars", spec: AdapterSpec = None,
                   *, threshold: float = 0) -> CheckDef:
     from quality_gate.adapters import AdapterDescriptor
     from quality_gate.policy import CheckDef

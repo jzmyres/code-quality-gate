@@ -276,7 +276,7 @@ def _measure(context: AdapterContext) -> tuple[list[FindingDocument], list[str]]
     if judged.base is not None:
         base, repository = judged.base.commit, Repository(context.root)
         changed = {
-            *repository.live_diff_paths(base, "module-depth diff", include_deleted=True),
+            *repository.live_diff_paths(base, "module-depth diff"),
             *repository.untracked_files(),
         }
         moved = _moved_users(graph, _base_files(context, _base_blobs(context, changed, base)), changed)

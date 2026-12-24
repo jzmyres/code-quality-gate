@@ -458,13 +458,7 @@ class PytestRealTests(FixtureCase):
         policy = tests_config(
             run='["{python}", "-m", "pytest", "-n", "1", "-q", "tests"]',
             tests_pattern=r"(\d+) passed",
-        ) + '''
-[checks.smoke]
-adapter = "command"
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
-
-'''
+        )
         self.write_config(policy)
         self.use_tool_cache(self.base / "empty-tools")
         result, document = self.run_pytest_json("--full")

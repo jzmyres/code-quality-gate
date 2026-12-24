@@ -22,16 +22,14 @@ __all__ = ()
 
 _OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "mutation", "fails_first")
 _SOURCE_ADAPTERS = (
-    "api_shape", "clones", "command", "comments", "compat_shims", "embedded_programs", "env_surface",
+    "api_shape", "clones", "comments", "compat_shims", "embedded_programs", "env_surface",
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
 _SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "test_only", "tests", "verification")
 _UNCHECKED_CONFIG = BASE_CONFIG.replace("""[checks.smoke]
-adapter = "command"
+adapter = "source_chars"
 classes = ["python"]
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
 """, "")
 _SOURCE_CONFIG = _UNCHECKED_CONFIG + SECRETS_CHECK + """
 [api_shape]
@@ -91,29 +89,9 @@ adapter = "swallowed_errors"
 
 [checks.dispatch]
 adapter = "variant_dispatch"
-scope = "tree"
 
 [checks.clones]
 adapter = "clones"
-
-[checks.exit]
-adapter = "command"
-run = ["false"]
-
-[checks.output]
-adapter = "command"
-run = ["echo", "other"]
-must_match = "expected"
-
-[checks.untested]
-adapter = "command"
-run = ["echo", "Ran 0 tests"]
-tests_pattern = 'Ran (\\d+) tests'
-
-[checks.leftover]
-adapter = "command"
-run = ["bash", "-c", ': > "$TMPDIR/leftover.txt"; echo Ran 1 tests']
-tests_pattern = 'Ran (\\d+) tests'
 """
 _APP = '''"""Hold the fixture definitions."""
 # a comment
@@ -271,8 +249,6 @@ requires = "tests"
 
 [checks.shape]
 adapter = "shape"
-scope = "changed"
-base = "HEAD"
 crap_check = "crap"
 max_chain = 1
 reasons.max_chain = "make the shortest chain a finding"
@@ -502,6 +478,7 @@ class RuleCatalogTests(FixtureCase):
         late = mutation_config(run_seconds=1).partition("[checks.mutation]")[2]
         self.write_config(mutation_config() + "\n[checks.late]" + late)
         self.commit_all("base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("pkg/app.py", "def survivor():\n    return True\n")
         self.add_file("pkg/untested.py", "def untested():\n    return True\n")
         self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
@@ -512,7 +489,7 @@ class RuleCatalogTests(FixtureCase):
             "        self.assertIsNot(survivor, None)\n"
         ))
         self.commit_all("change")
-        self.assert_every_rule(("mutation",), self.reported_rules())
+        self.assert_every_rule(("mutation",), self.reported_rules("--diff-base", base))
 
     def test_module_graph_names_every_rule(self) -> None:
         (self.repo / "a.py").unlink()
