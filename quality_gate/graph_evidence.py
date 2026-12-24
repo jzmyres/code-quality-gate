@@ -27,11 +27,6 @@ class Edge:
     via: tuple[str, ...] = field(default=(), kw_only=True, compare=False)
     uses_names: bool = field(default=True, kw_only=True, compare=False)
 
-    @property
-    def runs_program(self) -> bool:
-        """Tell a run of the target as a program from an import, a source or a load of its names."""
-        return self.kind == "execute" or not self.uses_names
-
     def to_json(self) -> EdgeRow:
         """Expose the resolved target, dependency kind and source location to graph consumers."""
         row: EdgeRow = {
@@ -60,7 +55,6 @@ class UnresolvedDiagnostic(_LocatedDiagnostic):
     reason: str
     possible_targets: list[str]
     extraction_finding: NotRequired[bool]
-    uses_names: NotRequired[bool]
 
 
 class ReaderRefusal(_LocatedDiagnostic):
@@ -162,13 +156,8 @@ class DependencyEvidence:
         roots = (
             list(self.python_import_roots) if self.python_import_roots != Config.python_import_roots else []
         )
-        unresolved = []
-        for row in sorted(self.unresolved, key=_LOCATED_ORDER):
-            public = row.copy()
-            public.pop("uses_names", None)
-            unresolved.append(public)
         report = _DependencyReport(
-            unresolved=unresolved,
+            unresolved=[row.copy() for row in sorted(self.unresolved, key=_LOCATED_ORDER)],
             reader_refusals=[row.copy() for row in self.reader_refusals],
             providers=[row.copy() for row in self.providers],
             python_import_roots=roots,

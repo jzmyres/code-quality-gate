@@ -1443,7 +1443,7 @@ class ModuleGraphTests(_GraphFixture):
             {(row.source, row.target) for row in launches},
             {(f"quality_gate/{source}", f"quality_gate/{target}") for source, target in expected},
         )
-        self.assertTrue(all(row.runs_program and not row.uses_names for row in launches))
+        self.assertTrue(all(not row.uses_names for row in launches))
 
     def test_staged_elisp_worker_launch_has_no_guessed_target(self) -> None:
         launcher = "quality_gate/elisp_shards.py"

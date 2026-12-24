@@ -1083,7 +1083,7 @@ def _clone_finding(
     )
 
 
-def _ltc_findings(shape: _ShapeInput) -> list[Finding]:
+def _rfb_findings(shape: _ShapeInput) -> list[Finding]:
     tokens = {
         function.identity: function.tokens
         for function in shape.functions
@@ -1104,7 +1104,7 @@ def _ltc_findings(shape: _ShapeInput) -> list[Finding]:
 
 
 RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
-    _cpf_findings, _ptw_findings, _scc_findings, _ltc_findings,
+    _cpf_findings, _ptw_findings, _scc_findings, _rfb_findings,
 )
 
 

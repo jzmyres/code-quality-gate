@@ -8,14 +8,14 @@ from .adapter_core import AdapterContext
 from .files import SourceLanguage, partition_languages
 from .policy import Config, ConfigDocument, DeclaredSuite, PolicyTable
 
-type _Launch = tuple[str, tuple[str, ...]]
+type _Launch = tuple[str, ...]
 
 
 def policy_commands(config: Config) -> Iterator[_Launch]:
     """Give the words of each suite declaration the policy runs."""
     for check in config.checks.values():
         if isinstance(check.spec, DeclaredSuite):
-            yield "", check.spec.declared_paths
+            yield check.spec.declared_paths
 
 
 def _tables(parents: Iterable[PolicyTable], *names: str) -> list[PolicyTable]:

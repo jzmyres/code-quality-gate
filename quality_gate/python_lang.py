@@ -1706,7 +1706,6 @@ def _path_loads(
             f"unresolved path load {target}: {reason}",
             reference=UnresolvedReference(
                 kind=module_graph.PATH_LOAD, operand=target, possible_targets=possible,
-                uses_names=uses_names,
             ),
         ))
 
@@ -1760,7 +1759,7 @@ def _launch_edges(
         outside.append(unresolved(
             source, script.line, reason, f"unresolved launch {script.launcher}: {reason}",
             reference=UnresolvedReference(
-                kind=Edge.LAUNCH, operand=script.launcher, possible_targets=(), uses_names=False,
+                kind=Edge.LAUNCH, operand=script.launcher, possible_targets=(),
             ),
         ))
 

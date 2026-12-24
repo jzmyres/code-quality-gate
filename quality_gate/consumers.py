@@ -67,7 +67,7 @@ def measure_consumers(
     spelled: defaultdict[Entry, list[tuple[Launch, str]]] = defaultdict(list)
     unresolved: list[Launch] = []
     declared = (
-        launch for _, words in programs.policy_commands(context.config)
+        launch for words in programs.policy_commands(context.config)
         for launch in command_launches(context.config.path.name, 1, words)
     )
     for launch in [*_language_launches(context, classified), *declared]:

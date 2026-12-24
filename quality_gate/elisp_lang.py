@@ -719,7 +719,6 @@ def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -
                 source, _line(row), _text(row, _GraphField.REASON), _text(row, "message"),
                 reference=UnresolvedReference(
                     kind=Edge.LAUNCH, operand=_text(row, "operand"), possible_targets=(),
-                    uses_names=False,
                 ),
             ))
         elif _text(row, "form") != "provide":

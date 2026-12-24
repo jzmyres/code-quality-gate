@@ -54,8 +54,7 @@ runtime interface, and delete a reported digest from tracked content. Do not
 encode, split or rename a credential, exempt a value or file from the scanner,
 or track checksums or declare a digest public to excuse a finding.
 
-The removed digest-proof policy keys (`sha256_provenance`, `digest_fields` and
-the retired public prover keys) are refused as ordinary unknown keys. The
-scanner's report still supplies `RuleID`, `File`, `StartLine`, `EndLine`,
-`StartColumn` and `EndColumn`; the check validates those fields and rejects a
-malformed or inconsistent report.
+The check declares no policy settings of its own; any other key is refused as
+an ordinary unknown key. The scanner's report still supplies
+`RuleID`, `File`, `StartLine`, `EndLine`, `StartColumn` and `EndColumn`; the
+check validates those fields and rejects a malformed or inconsistent report.

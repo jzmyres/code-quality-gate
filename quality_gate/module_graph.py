@@ -156,7 +156,6 @@ class UnresolvedReference:
     operand: str | None
     possible_targets: tuple[str, ...]
     extraction_finding: bool = False
-    uses_names: bool = True
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -187,8 +186,6 @@ def unresolved(
     )
     if reference.extraction_finding:
         row["extraction_finding"] = True
-    if not reference.uses_names:
-        row["uses_names"] = False
     return row
 
 

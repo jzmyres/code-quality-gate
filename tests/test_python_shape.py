@@ -106,7 +106,7 @@ from quality_gate.shape import (
     _findings,
     _hunks,
     _longest_common_run,
-    _ltc_findings,
+    _rfb_findings,
     _ptw_findings,
     _scc_findings,
     _ShapeIndexes,
@@ -307,7 +307,7 @@ def render_json(data, flag):
 main({}, True)
 """
 
-LTC_DUPLICATE = """\
+RFB_DUPLICATE = """\
 def chip_class(lane: dict) -> str:
     window = "chip--peak" if lane.get("window") == "peak" else "chip--off"
     fill = "chip--working" if lane.get("working") else "chip--idle"
@@ -324,7 +324,7 @@ chip_class({})
 lane_class({})
 """
 
-LTC_REVERSED = """\
+RFB_REVERSED = """\
 def lane_class(lane: dict) -> str:
     window = "lane--peak" if lane.get("window") == "peak" else "lane--off"
     fill = "lane--working" if lane.get("working") else "lane--idle"
@@ -341,7 +341,7 @@ lane_class({})
 chip_class({})
 """
 
-LTC_NEAR_MISS = """\
+RFB_NEAR_MISS = """\
 def _codex_payload(record):
     if not isinstance(record, dict):
         return None
@@ -367,7 +367,7 @@ _codex_payload({})
 _top_usage({})
 """
 
-LTC_BELOW_MINIMUM = """\
+RFB_BELOW_MINIMUM = """\
 def first_label(lane):
     window = "peak" if lane else "off"
     fill = "working" if lane else "idle"
@@ -425,7 +425,7 @@ _first_class({})
 _second_class({})
 """
 
-LTC_ANCESTOR = """\
+RFB_ANCESTOR = """\
 def outer(lane):
     def inner(lane):
         window = "chip--peak" if lane.get("window") == "peak" else "chip--off"
@@ -978,7 +978,7 @@ class RuleTests(ShapeCase):
 
     def test_a_shattered_duplicate_fails(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_DUPLICATE})
+        self.commit({"pkg/app.py": RFB_DUPLICATE})
         finding = self.rejected()
         self.assertIn(
             "RFB pkg/app.py:chip_class <-> pkg/app.py:lane_class", report_text(finding, "subject")
@@ -996,7 +996,7 @@ class RuleTests(ShapeCase):
 
     def test_a_clone_pair_is_reported_in_source_order(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_REVERSED})
+        self.commit({"pkg/app.py": RFB_REVERSED})
         finding = self.rejected()
         self.assertIn(
             "RFB pkg/app.py:lane_class <-> pkg/app.py:chip_class",
@@ -1007,13 +1007,13 @@ class RuleTests(ShapeCase):
 
     def test_a_near_duplicate_at_lower_similarity_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_NEAR_MISS})
+        self.commit({"pkg/app.py": RFB_NEAR_MISS})
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "added"), 2)
 
     def test_a_duplicate_below_the_token_minimum_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_BELOW_MINIMUM})
+        self.commit({"pkg/app.py": RFB_BELOW_MINIMUM})
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "added"), 2)
 
@@ -1049,7 +1049,7 @@ adapter = "clones"
 
     def test_a_duplicate_of_its_own_ancestor_passes(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_ANCESTOR})
+        self.commit({"pkg/app.py": RFB_ANCESTOR})
         check = self.accepted()
         self.assertEqual(report_value(check, "measurement", "added"), 2)
 
@@ -1712,7 +1712,7 @@ class HelperTests(unittest.TestCase):
         )
         self.assertEqual(_ptw_findings(facts), [])
         self.assertEqual(_scc_findings(facts), [])
-        self.assertEqual(_ltc_findings(facts), [])
+        self.assertEqual(_rfb_findings(facts), [])
         self.assertEqual(function.signature_line, 1)
 
     def test_clone_pairs_follow_source_order(self) -> None:
@@ -2014,7 +2014,7 @@ MUTATIONS = {
         "            False",
     ),
     "SCC depth": ("if depth > shape.spec.max_chain", "if False"),
-    "LTC rule": (
+    "RFB rule": (
         "    if (\n"
         "        run < shape.spec.clone_min_tokens\n"
         "        or ratio < shape.spec.clone_similarity\n"
@@ -2037,11 +2037,11 @@ MUTATIONS = {
         "if len(statements) != 1:",
         "if False:",
     ),
-    "LTC similarity": (
+    "RFB similarity": (
         "or ratio < shape.spec.clone_similarity",
         "or False",
     ),
-    "LTC ancestor": (
+    "RFB ancestor": (
         "        second.name.startswith(first.name + \".\")\n"
         "        or first.name.startswith(second.name + \".\")",
         "        False",
@@ -2106,10 +2106,10 @@ class MutationTests(ShapeCase):
         self.commit({"pkg/chain.py": chain_module(6)})
         self.assert_rule_dies_without_its_condition("SCC depth")
 
-    def test_ltc_needs_its_rule(self) -> None:
+    def test_rfb_needs_its_rule(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_DUPLICATE})
-        self.assert_rule_dies_without_its_condition("LTC rule")
+        self.commit({"pkg/app.py": RFB_DUPLICATE})
+        self.assert_rule_dies_without_its_condition("RFB rule")
 
     def test_ptw_su_needs_every_parameter_forwarded(self) -> None:
         self.base_commit({"pkg/app.py": PTW_BASE})
@@ -2141,15 +2141,15 @@ class MutationTests(ShapeCase):
         })
         self.assert_guard_keeps_its_fixture_passing("PTW-SU one statement")
 
-    def test_ltc_needs_its_similarity_bound(self) -> None:
+    def test_rfb_needs_its_similarity_bound(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_NEAR_MISS})
-        self.assert_guard_keeps_its_fixture_passing("LTC similarity")
+        self.commit({"pkg/app.py": RFB_NEAR_MISS})
+        self.assert_guard_keeps_its_fixture_passing("RFB similarity")
 
-    def test_ltc_needs_its_ancestor_exclusion(self) -> None:
+    def test_rfb_needs_its_ancestor_exclusion(self) -> None:
         self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.commit({"pkg/app.py": LTC_ANCESTOR})
-        self.assert_guard_keeps_its_fixture_passing("LTC ancestor")
+        self.commit({"pkg/app.py": RFB_ANCESTOR})
+        self.assert_guard_keeps_its_fixture_passing("RFB ancestor")
 
 ORDINARY_CALLS_SOURCE = """\
 class Parent:

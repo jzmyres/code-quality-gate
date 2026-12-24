@@ -33,7 +33,7 @@ class _PackageEntryTests(FixtureCase):
         self.assertEqual(status, 0)
 
 
-class ProgramFileTests(FixtureCase):
+class PackagingConsumerTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.add_file("errors.py", "class PackageError(Exception):\n    pass\n")
@@ -51,6 +51,17 @@ class ProgramFileTests(FixtureCase):
 
     def add_script(self, path: str = "script.py") -> None:
         self.add_file(path, 'def main():\n    """Run the documented tool."""\n    return 1\n')
+
+    def test_packaging_tables_keep_named_definitions_in_use_and_tool_settings_name_none(self) -> None:
+        self.add_script()
+        self.add_script("window.py")
+        self.add_script("plugin.py")
+        self.add_file("pyproject.toml", '[project]\nname = "fixture"\n'
+                      '[project.scripts]\ntool = "script:main"\n'
+                      '[project.gui-scripts]\nwindow = "window:main [extra]"\n'
+                      '[project.entry-points.host]\nplugin = "plugin:main"\n'
+                      '[tool.ruff]\nexclude = ["orphan.py"]\n')
+        self.assertEqual(self.findings(), {("orphan.py", "dead", "unused-public")})
 
     def test_packaging_entry_uses_import_root(self) -> None:
         (self.repo / "errors.py").unlink()
