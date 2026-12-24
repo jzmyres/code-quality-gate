@@ -45,7 +45,7 @@ from .languages import (
     ShapeSources,
 )
 from .policy import (
-    CheckDef, Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
+    Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
 )
 from .consumers import measure_consumers
 from .programs import program_files
@@ -93,36 +93,6 @@ class _ShapeSpec:
     clone_min_tokens: int
     clone_similarity: float
     crap_check: str | None
-
-    def crap_limit(self, config: Config) -> float:
-        """Return the CRAP score threshold the shape CPF limit uses."""
-        if self.crap_check is None:
-            return crap.DEFAULT_CRAP_THRESHOLD
-        return self._crap_threshold(self._crap_check(config))
-
-    def _crap_check(self, config: Config) -> CheckDef:
-        assert self.crap_check is not None
-        check = config.checks.get(self.crap_check)
-        if check is None:
-            known = ", ".join(config.checks) or "none"
-            raise GateError(
-                f"crap_check {self.crap_check!r}: expected the id of a crap check, "
-                f"got an unknown check; known checks: {known}"
-            )
-        return check
-
-    def _crap_threshold(self, check: CheckDef) -> float:
-        descriptor = check.descriptor
-        if (
-            descriptor is None
-            or not descriptor.coverage_scored_functions
-            or check.threshold is None
-        ):
-            raise GateError(
-                f"crap_check {self.crap_check!r}: expected the id of a crap check, "
-                f"got {check.adapter_label} check {check.id!r}"
-            )
-        return check.threshold
 
 
 def _parse_spec(
@@ -801,8 +771,22 @@ def _shape_inputs(
 
 
 def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
-    """Return the CRAP score threshold the shape CPF limit uses."""
-    return spec.crap_limit(config)
+    if spec.crap_check is None:
+        return crap.DEFAULT_CRAP_THRESHOLD
+    expected = "expected the id of a crap check"
+    check = config.checks.get(spec.crap_check)
+    if check is None:
+        known = ", ".join(config.checks)
+        raise GateError(
+            f"crap_check {spec.crap_check!r}: {expected}, got an unknown check; known checks: {known}"
+        )
+    descriptor = check.descriptor
+    if descriptor is None or not descriptor.coverage_scored_functions or check.threshold is None:
+        raise GateError(
+            f"crap_check {spec.crap_check!r}: {expected}, "
+            f"got {check.adapter_label} check {check.id!r}"
+        )
+    return check.threshold
 
 
 def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:

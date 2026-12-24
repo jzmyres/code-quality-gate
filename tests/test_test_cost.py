@@ -485,8 +485,7 @@ class TestCostTests(FixtureCase):
         idle, loaded, full and on three CPUs. The failed one is the reading that failed an unchanged
         main on 2026-12-18, with the widest spread of those runs below it.
         """
-        ceiling = test_cost.STANDARD_TEST_COST_MEDIANS
-        self._configure(ceiling=ceiling, run=_UNITTEST_RUN)
+        self._configure(ceiling=test_cost.STANDARD_CEILING, run=_UNITTEST_RUN)
         tests = (*_MEASURED_READINGS, _FAILED_READINGS)
         typical = (1.0,) * (len(tests) + 1)
         for spreads in (0, 1, 2):

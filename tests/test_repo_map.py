@@ -30,7 +30,7 @@ from support import (
 
 __all__ = ()
 
-MAP_STRUCTURE = ("repo-map/3", "eaade7b76c4afb8a2d3e3f98d5aa5b6cd246e576e1c519790af8bb6b89206b53")
+MAP_STRUCTURE = ("repo-map/3", "b2e2c00f52ee76fb8b9c1afcbd1f9ce0d6533abd03bfd517f9f547eb4f8f9c93")
 
 MAP_CONFIG = """\
 schema = 2

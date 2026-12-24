@@ -5,6 +5,7 @@ import json
 import os
 import sys
 from collections.abc import Mapping
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import TypedDict, TypeGuard
@@ -298,25 +299,16 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     return [_identity(definition) for definition in definitions]
 
 
-def _valid_visits[Value](value: Value, points: int) -> bool:
-    return (
-        isinstance(value, list)
-        and len(value) == points
-        and all(type(count) is int and count >= 0 for count in value)
-    )
-
-
 def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
     if not isinstance(rows, list):
         return False
     for row in rows:
         match row:
             case {
-                "file": str(), "symbol": str(), "position": int(), "stop_points": int(points),
-                "reached": int(), "entered": bool(),
+                "file": str(), "symbol": str(), "position": int(), "stop_points": int(),
+                "reached": int(), "visits": list(), "entered": bool(),
             }:
-                if "visits" not in row or _valid_visits(row["visits"], points):
-                    continue
+                continue
         return False
     return True
 
@@ -330,55 +322,33 @@ def _has_edebug_evidence(context: AdapterContext) -> bool:
     )
 
 
-def _merge_edebug_suites(
-    collected: list[list[_EdebugDefinition]],
-) -> tuple[list[_EdebugDefinition] | None, str | None]:
-    if len(collected) == 1:
-        return collected[0], None
-    copied: list[_EdebugDefinition] = []
-    for row in collected[0]:
-        entry: _EdebugDefinition = {
-            "file": row["file"], "symbol": row["symbol"], "position": row["position"],
-            "stop_points": row["stop_points"], "reached": row["reached"], "entered": row["entered"],
-        }
-        if "visits" in row:
-            entry["visits"] = list(row["visits"])
-        copied.append(entry)
-    try:
-        for group in collected[1:]:
-            sum_edebug_definitions(copied, group)
-    except ValueError as error:
-        return None, f"coverage unreliable: {error}"
-    return copied, None
-
-
-def _collect_edebug(
+def _summed_evidence(
     prior: Mapping[str, CheckResult], requires: tuple[str, ...],
-) -> tuple[list[list[_EdebugDefinition]] | None, str | None]:
-    if problem := crap.unreliable_suite(prior, requires):
-        return None, problem
-    collected: list[list[_EdebugDefinition]] = []
+) -> list[_EdebugDefinition]:
+    """Sum the stop-point visits that every required suite recorded for each definition."""
+    collected = []
     for name in requires:
-        evidence = prior[name].adapter_data
-        if evidence is None:
-            return None, f"coverage unreliable: {name} produced no Edebug evidence"
-        if not _edebug_evidence(evidence):
-            return None, f"coverage unreliable: {name} produced invalid Edebug evidence"
-        collected.append(evidence)
-    return collected, None
+        definitions = prior[name].adapter_data
+        if not _edebug_evidence(definitions):
+            kind = "no" if definitions is None else "invalid"
+            raise ValueError(f"{name} produced {kind} Edebug evidence")
+        collected.append(deepcopy(definitions))
+    for definitions in collected[1:]:
+        sum_edebug_definitions(collected[0], definitions)
+    return collected[0]
 
 
 def _required(
     context: AdapterContext, check_run: CheckRun,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
-    collected, problem = _collect_edebug(context.prior, context.check.required)
-    if collected is not None:
-        merged, problem = _merge_edebug_suites(collected)
-        if merged is not None:
-            return merged, None
-    assert problem is not None
-    print(f"{context.prefix}: {problem}", file=sys.stderr)
-    return None, check_run.measured("unsupported", reason=problem)
+    reason = crap.unreliable_suite(context.prior, context.check.required)
+    if reason is None:
+        try:
+            return _summed_evidence(context.prior, context.check.required), None
+        except ValueError as error:
+            reason = f"coverage unreliable: {error}"
+    print(f"{context.prefix}: {reason}", file=sys.stderr)
+    return None, check_run.measured("unsupported", reason=reason)
 
 
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
@@ -31,19 +31,26 @@ def _trace_path(start: bytes, cwd: bytes, command: bytes, source: bytes) -> Path
     return (Path(os.fsdecode(directory)) / os.fsdecode(source)).resolve()
 
 
-def _executed_lines(root: Path, paths: list[str], trace: Path) -> dict[str, dict[str, set[int]]]:
+def _trace_rows(traces: Iterable[Path]) -> Iterator[bytes]:
+    for trace in traces:
+        with trace.open("rb") as rows:
+            yield from rows
+
+
+def _executed_lines(
+    root: Path, paths: list[str], traces: Iterable[Path],
+) -> dict[str, dict[str, set[int]]]:
     executed: dict[Path, dict[str, set[int]]] = {}
     selected = {path: executed.setdefault((root / path).resolve(), {}) for path in paths}
     cached: dict[tuple[bytes, bytes, bytes, bytes], dict[str, set[int]] | None] = {}
-    with trace.open("rb") as rows:
-        for row in rows:
-            if match := _TRACE_LINE.match(row):
-                start, cwd, command, source, line, function = match.groups()
-                key = (start, cwd, command, source)
-                if key not in cached:
-                    cached[key] = executed.get(_trace_path(*key))
-                if (by_function := cached[key]) is not None:
-                    by_function.setdefault(os.fsdecode(function), set()).add(int(line))
+    for row in _trace_rows(traces):
+        if match := _TRACE_LINE.match(row):
+            start, cwd, command, source, line, function = match.groups()
+            key = (start, cwd, command, source)
+            if key not in cached:
+                cached[key] = executed.get(_trace_path(*key))
+            if (by_function := cached[key]) is not None:
+                by_function.setdefault(os.fsdecode(function), set()).add(int(line))
     return selected
 
 
@@ -60,21 +67,17 @@ def _unmeasured(content: bytes) -> str:
 
 
 def _measure(
-    context: AdapterContext, selected: list[str], requires: tuple[str, ...], driver: ShellMeasurement,
+    context: AdapterContext, selected: list[str], driver: ShellMeasurement,
 ) -> _Measurements:
     CheckDeadline.mark("Bash trace attribution")
-    executed: dict[str, dict[str, set[int]]] = {}
-    for name in requires:
-        trace = context.evidence_dir.parent / name / shell_syntax.TRACE_LOG
-        for path, functions in _executed_lines(context.root, selected, trace).items():
-            target = executed.setdefault(path, {})
-            for function, line_set in functions.items():
-                target.setdefault(function, set()).update(line_set)
+    traces = [
+        context.evidence_dir.parent / name / shell_syntax.TRACE_LOG for name in context.check.required
+    ]
     result = _Measurements()
-    for path, functions in executed.items():
+    for path, lines in _executed_lines(context.root, selected, traces).items():
         content = (context.root / path).read_bytes()
-        if functions:
-            result.records.extend(driver(path, content, functions))
+        if lines:
+            result.records.extend(driver(path, content, lines))
         else:
             result.unmeasured[path] = _unmeasured(content)
     return result
@@ -116,11 +119,10 @@ def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> Che
     _, run, selected, _names = adapter_selection(context)
     if failure := crap.instrumentation_failure(context, run, selected):
         return failure
-    requires = context.check.required
-    if message := crap.unreliable_suite(context.prior, requires):
+    if message := crap.unreliable_suite(context.prior, context.check.required):
         return _unsupported(run, message)
     try:
-        measured = _measure(context, selected, requires, measure)
+        measured = _measure(context, selected, measure)
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
         return run.failed(error)
     return _finish(run, measured, changed_only=context.changed_only)

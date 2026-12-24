@@ -18,7 +18,6 @@ RATCHET_BUDGET_SECONDS = 600
 RULE_FIELD: Final = "rule"
 _SUITE_BUDGET_SECONDS = 900
 _SUPPORTED_SCHEMA = 2
-_HISTORY_KEY = "history"
 _REASONS_KEY = "reasons"
 _CLASSES_KEY = "classes"
 _CODE_KEY = "code"
@@ -73,7 +72,6 @@ _TOP_LEVEL_KEYS = (
     _CHECKS_KEY,
     _NAMES_KEY,
     _API_SHAPE_KEY,
-    _HISTORY_KEY,
 )
 
 
@@ -319,12 +317,23 @@ class PolicyTable:
             None, f"exactly one {kind} table ({allowed_languages})", ", ".join(sorted(tables)) or "none",
         )
 
-    def parse_checks(
-        self, root: Path, adapters: Mapping[str, PolicyAdapter],
-    ) -> dict[str, CheckDef]:
-        """Parse the ordered check tables this table holds into validated check definitions."""
-        checks = _parse_checks(self, root, adapters=adapters)
-        return {name: _narrow_check(check, self.table(name)) for name, check in checks.items()}
+    def parse_checks(self, root: Path, adapters: Mapping[str, PolicyAdapter]) -> dict[str, CheckDef]:
+        """Parse the check tables this table holds, in order, into validated definitions."""
+        definitions = {name: _check_definition(name, self.table(name), adapters) for name in self.fields}
+        checks: dict[str, CheckDef] = {}
+        for name, check in definitions.items():
+            table = self.table(name)
+            descriptor = check.descriptor
+            assert descriptor is not None
+            if not descriptor.parser_validates_keys:
+                table.check_keys(descriptor.allowed_keys())
+            parse = descriptor.parse
+            assert parse is not None
+            parsed = parse(table.fields, root, Path(table.path), table.key)
+            table.check_reasons()
+            checks[name] = _complete_check(_narrow_check(check, table), parsed, checks, table)
+        _validate_declaration_order(checks, replace(self, key=""))
+        return checks
 
     def check_reasons(self) -> None:
         """Require a reason for each nonzero numeric setting in current policy."""
@@ -358,17 +367,11 @@ class CheckDef:
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     classes: tuple[str, ...] | None = None
-    standard: bool = dataclass_field(default=False, repr=False, compare=False)
 
     @property
     def produces_tests(self) -> bool:
         """Report whether the check runs tests whose outcomes later checks read."""
         return "tests" in self.evidence
-
-    @property
-    def driver_scoped(self) -> bool:
-        """Report whether a standard check selects files by language driver instead of policy classes."""
-        return self.standard and self.classes is None
 
     @property
     def suite_language(self) -> str | None:
@@ -399,8 +402,13 @@ class CheckDef:
 
 @dataclass(frozen=True)
 class _HistorySpec:
-    """Set the commit window and inclusion cutoffs for repository coupling evidence."""
-    commits: int
+    """Set the commit window and inclusion cutoffs for repository coupling evidence.
+
+    GTD1 12-03: of the 491 first-parent commits, windows of 100 and 250 keep 16 and 18 of the
+    full-history top 20 hotspots; 500 is the smallest measured window that keeps all 20, at 1.79 s
+    projection time.
+    """
+    commits: int = 500
     min_revs: int = 5
     min_shared_revs: int = 5
     min_coupling: int = 30
@@ -425,9 +433,6 @@ class NamesPolicy:
         return None
 
 
-_SURVEY_HISTORY_COMMITS = 500
-
-
 @dataclass(frozen=True)
 class Config:
     """Store the validated policy snapshot, repository root and all effective check selections."""
@@ -440,20 +445,10 @@ class Config:
     module_dirs: tuple[str, ...] | None = None
     python_import_roots: tuple[str, ...] = (".",)
     forbidden_paths: tuple[str, ...] = ()
-    history: _HistorySpec | None = None
+    history: _HistorySpec = _HistorySpec()
     names: NamesPolicy | None = None
     error_root: str | None = None
     declared: RawTable = dataclass_field(default_factory=dict, repr=False, compare=False)
-
-    def apply_standard(self, checks: dict[str, CheckDef], names_policy: NamesPolicy) -> Config:
-        """Return this policy with the standard checks and fixed profile values applied."""
-        return replace(
-            self,
-            checks=checks,
-            names=names_policy,
-            max_bytes=Config.max_bytes,
-            history=_HistorySpec(_SURVEY_HISTORY_COMMITS),
-        )
 
     @classmethod
     def for_survey(cls, path: Path, files: Mapping[str, str], check: CheckDef) -> Config:
@@ -462,7 +457,6 @@ class Config:
         return cls(
             path=path, root=path.parent,
             checks={check.id: check}, policy_sha256=hashlib.sha256(identity.encode()).hexdigest(),
-            history=_HistorySpec(_SURVEY_HISTORY_COMMITS),
         )
 
     @cached_property
@@ -826,29 +820,6 @@ def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapt
     return declared
 
 
-def _parse_checks(
-    declared: PolicyTable, root: Path, *, adapters: Mapping[str, PolicyAdapter],
-) -> dict[str, CheckDef]:
-    definitions = {
-        name: _check_definition(name, declared.table(name), adapters)
-        for name in declared.fields
-    }
-    checks: dict[str, CheckDef] = {}
-    for name, check in definitions.items():
-        table = declared.table(name)
-        descriptor = check.descriptor
-        assert descriptor is not None
-        if not descriptor.parser_validates_keys:
-            table.check_keys(descriptor.allowed_keys())
-        parse = descriptor.parse
-        assert parse is not None
-        parsed = parse(table.fields, root, Path(table.path), table.key)
-        table.check_reasons()
-        checks[name] = _complete_check(check, parsed, checks, table)
-    _validate_declaration_order(checks, replace(declared, key=""))
-    return checks
-
-
 def _narrow_check(check: CheckDef, table: PolicyTable) -> CheckDef:
     """Apply a check's classes key; the registry checks each name against the convention."""
     if _CLASSES_KEY not in table.fields:
@@ -913,36 +884,6 @@ def _parse_python_import_roots(document: PolicyTable) -> tuple[str, ...]:
             document.exact_path(item, directory)
         document.unique(seen, directory, item, "a unique directory")
     return roots
-
-
-def _parse_history(document: PolicyTable) -> _HistorySpec | None:
-    history = document.optional_table(_HISTORY_KEY)
-    if history is None:
-        return None
-    history.check_keys((
-        "commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size", _REASONS_KEY,
-    ))
-    spec = _HistorySpec(
-        commits=history.integer("commits", minimum=1),
-        min_revs=history.integer("min_revs", _HistorySpec.min_revs, minimum=1),
-        min_shared_revs=history.integer("min_shared_revs", _HistorySpec.min_shared_revs, minimum=1),
-        min_coupling=history.integer("min_coupling", _HistorySpec.min_coupling, minimum=0, maximum=100),
-        max_changeset_size=history.integer(
-            "max_changeset_size", _HistorySpec.max_changeset_size, minimum=1,
-        ),
-    )
-    history.check_reasons()
-    return spec
-
-
-def _parse_names(document: PolicyTable, required_tables: set[str]) -> NamesPolicy | None:
-    table = document.optional_table(_NAMES_KEY)
-    if table is None:
-        if _NAMES_KEY in required_tables:
-            raise document.error(_NAMES_KEY, "a table for the names check", "missing")
-        return None
-    table.check_keys(("banned", "min_length"))
-    return NamesPolicy(frozenset(table.strings("banned")), table.integer("min_length", minimum=1))
 
 
 def _qualified_error_root(table: PolicyTable) -> str:
@@ -1056,12 +997,10 @@ class ConfigDocument:
         schema = _declared_schema(document)
         path = Path(self.path)
         max_bytes, forbidden_paths = _parse_hygiene(document)
+        names = PolicyTable.of(document.fields.get(_NAMES_KEY, {}), path, _NAMES_KEY)
+        names.check_keys(("banned", "min_length"))
         declared = _configured_checks(document, adapters)
-        parsed_checks = _parse_checks(declared, path.parent, adapters=adapters)
-        checks = {
-            name: _narrow_check(check, declared.table(name))
-            for name, check in parsed_checks.items()
-        }
+        checks = declared.parse_checks(path.parent, adapters)
         _refuse_inventory_selection(path, checks)
         module_dirs = _parse_module_dirs(document)
         required_tables = {
@@ -1077,11 +1016,11 @@ class ConfigDocument:
             max_bytes=max_bytes,
             forbidden_paths=forbidden_paths,
             checks=checks,
-            history=_parse_history(document),
-            names=_parse_names(document, required_tables),
+            names=NamesPolicy(
+                frozenset(names.strings("banned", ())), names.integer("min_length", 1, minimum=1),
+            ),
             error_root=_parse_error_root(document, required_tables),
             module_dirs=module_dirs,
             python_import_roots=_parse_python_import_roots(document),
             declared=document.fields,
         )
-

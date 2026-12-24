@@ -1,6 +1,7 @@
 """History report tests on disposable Git repositories."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
@@ -20,21 +21,15 @@ from support import (
     stub_check_result,
 )
 
-from quality_gate import history
+from quality_gate import history, policy, profile
 from quality_gate.files import Repository
 
 __all__ = ()
 
-HISTORY = """
-[history]
-commits = 5
-reasons.commits = "include the commits in the fixture history"
-"""
-
 
 class HistoryReportTests(FixtureCase):
     def test_history_report_has_no_hub_measurement(self) -> None:
-        self.write_config(BASE_CONFIG + HISTORY)
+        self.write_config()
         self.commit_all()
 
         result, document = self.run_json("--only", "smoke")
@@ -52,16 +47,13 @@ class HistoryReportTests(FixtureCase):
 
     def test_scripted_history_measures_churn_coupling_and_function_offsets(self) -> None:
         (self.repo / "a.py").unlink()
-        self.write_config(BASE_CONFIG + HISTORY + r"""
-min_revs = 2
-reasons.min_revs = "include files changed in two fixture commits"
-min_shared_revs = 2
-reasons.min_shared_revs = "include the fixture pair with two shared commits"
-min_coupling = 66
-reasons.min_coupling = "exercise the coupling percentage cutoff"
-max_changeset_size = 2
-reasons.max_changeset_size = "exclude the larger fixture changeset"
-
+        window = policy._HistorySpec(
+            commits=5, min_revs=2, min_shared_revs=2, min_coupling=66, max_changeset_size=2,
+        )
+        self.enterContext(mock.patch.object(
+            profile, "validate", side_effect=lambda _root, config, _drivers: replace(config, history=window),
+        ))
+        self.write_config(BASE_CONFIG + r"""
 [checks.tests]
 adapter = "tests"
 [checks.tests.python]
@@ -139,7 +131,7 @@ class Sample(unittest.TestCase):
         }])
 
     def test_first_parent_window_uses_the_merge_diff_and_counts_empty_commits(self) -> None:
-        self.write_config(BASE_CONFIG + HISTORY)
+        self.write_config()
         self.add_file("binary.md", b"\x00initial")
         self.commit_all("root")
         root = self.git("rev-parse", "HEAD").stdout.strip()
@@ -169,7 +161,7 @@ class Sample(unittest.TestCase):
         )
 
     def test_shallow_checkout_reports_only_the_available_commits(self) -> None:
-        self.write_config(BASE_CONFIG + HISTORY)
+        self.write_config()
         for value in range(3):
             self.add_file("a.py", f"VALUE = {value}\n")
             self.commit_all(f"version {value}")
@@ -270,7 +262,7 @@ class Sample(unittest.TestCase):
         return report
 
     def test_malformed_log_reports_failed_measurement_with_command(self) -> None:
-        self.write_config(BASE_CONFIG + HISTORY)
+        self.write_config()
         self.commit_all()
         sha = b"0" * 40
         invalid = (b"", b"\0not-a-commit\0", b"\0" + sha + b"\0\n?\t1\ta.py\0",
@@ -285,18 +277,8 @@ class Sample(unittest.TestCase):
                 self.assertIn("invalid output", report_text(report, "reason"))
                 self.assertIn("--numstat", report_array(report, "command"))
 
-    def test_absent_history_is_reported(self) -> None:
-        self.commit_all()
-
-        result, document = self.run_json("--only", "smoke")
-
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["history"], {
-            "status": "not measured", "reason": "the policy declares no [history]",
-        })
-
     def test_secrets_rejects_enforcement_key(self) -> None:
-        self.write_config(BASE_CONFIG + HISTORY + """
+        self.write_config(BASE_CONFIG + """
 [checks.secrets]
 adapter = "secrets"
 enforcement = "optional"
@@ -310,7 +292,7 @@ enforcement = "optional"
         self.assertIn("unknown key", report_text(document, "error"))
 
     def test_unborn_head_reports_the_failed_git_log_command(self) -> None:
-        self.write_config(BASE_CONFIG + HISTORY)
+        self.write_config()
 
         report = self.assert_failed_history_log()
 

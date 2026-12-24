@@ -9,29 +9,23 @@ Each finding carries its catalog rule id in the `rule` field.
     [checks.path-scope]
     adapter = "path_scope"
 
-The check judges code, documentation, CI and configuration files of the selected classes; narrow it
-with `classes` to scan only some classes. It does not read files of the convention test classes,
+The check judges code, documentation, CI and configuration files. It does not read files of the convention test classes,
 so fixtures may use home-root paths and escaping relative paths. The check reports absolute paths
 under the conventional Linux and macOS home roots, and relative paths whose parent-directory segments
 climb out of the checkout from the containing file's directory. Other absolute paths, such as
 `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp`, are allowed, as are URLs with a scheme. The same
 tree gives the same findings wherever the checkout sits.
-The check judges the whole selected tree, with or without a diff base. The standard profile requires
-this check. A class outside the check's `classes` narrowing, such as one for documentation files, is
-exempt: the check prints `PATH: not measured (class 'NAME' is not selected)` for each of its files.
+The check judges the whole selected tree, with or without a diff base.
 
 The diagnostic reads `path_scope/path-scope: FILE:LINE: 'PATH': expected a path relative to the checkout, or a location from $HOME, XDG or a named variable`.
 See the [policy and finding fields](#path-scope-1).
 
 ## Path scope
 
-Declare a check such as `[checks.path-scope]` with `adapter = "path_scope"`,
-narrowed by its optional `classes` key.
 The adapter supplies static evidence in the detail layer with metric version `path-scope/1`
-and a zero-finding threshold. The standard profile requires it. Every
-inventoried file outside the selected classes is printed as `not measured`.
+and a zero-finding threshold. The standard profile requires it.
 
-The check scans regular text files in the selected inventory classes outside the convention test
+The check scans regular text files outside the convention test
 classes, and prints each test file as `not measured`. Paths in a user
 directory under Linux's `/home` or macOS's `/Users`, or in the Linux root user's home, fail.
 Other absolute paths, such as `/dev/null`, `/bin/sh`, `/usr/bin/env`, and `/tmp`, and URLs of the

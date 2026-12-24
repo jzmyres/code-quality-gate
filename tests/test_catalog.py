@@ -381,7 +381,7 @@ class CatalogBoundTests(_CatalogCase):
             for name in (*_MEASURED_AND_OWNERSHIP, *_EVIDENCE_ADAPTERS)
         }
         bounded = {name for name, rule in profiles.items() if rule.threshold or rule.limits}
-        self.assertEqual(bounded, set(bounds) | {"module_depth"})
+        self.assertEqual(bounded, set(bounds) | {"module_depth", "test_cost"})
         for adapter, (module, default, moves) in bounds.items():
             for expect, moved in moves.items():
                 with self.subTest(adapter=adapter, bound=moved):
@@ -420,7 +420,7 @@ class CatalogBoundTests(_CatalogCase):
             with self.subTest(expect=expect):
                 shutil.rmtree(self.cases())
                 fixture = self.collect(f"test_cost-test-cost-any-{expect}.toml")[0]
-                with mock.patch.object(test_cost, "STANDARD_CHANGED_TEST_COST_MEDIANS", moved):
+                with mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", moved):
                     result = self.catalog()
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertIn(f"{fixture}: test_cost/test-cost: {problem}", result.stderr)

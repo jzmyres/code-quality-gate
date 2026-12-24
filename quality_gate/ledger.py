@@ -11,7 +11,7 @@ from typing import TypedDict
 
 from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
 from .files import (
-    DynamicEvaluation, InventoryClasses, partition_languages, select_files, source_languages,
+    DynamicEvaluation, InventoryClasses, partition_languages, selection_classes, source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
 from .policy import GateError, UnsupportedError
@@ -50,13 +50,9 @@ def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, li
 def _judged_code(context: AdapterContext) -> _Paths:
     """Return the code of the classes the adapter judges by language, before the policy narrows them."""
     classes = context.classes
+    names = selection_classes(replace(context.check, classes=None), classes)
     code = classes.code_paths if isinstance(classes, InventoryClasses) else classes.keys()
-    drivers = context.language_drivers if context.check.driver_scoped else None
-    paths, _ = select_files(
-        context.config, replace(context.check, classes=None),
-        [path for path in context.files if path in code], classes, drivers,
-    )
-    return _partition(context, paths)
+    return _partition(context, [path for path in context.files if path in code and classes[path] in names])
 
 
 class _Gaps:

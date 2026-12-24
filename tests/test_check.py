@@ -704,6 +704,7 @@ class ConcurrentCheckTests(FixtureCase):
                 stderr.detach()
 
         self.configure_checks(dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run)
+        self.commit_all()
         for extra in ((), ("--json",)):
             with (
                 self.subTest(extra=extra),

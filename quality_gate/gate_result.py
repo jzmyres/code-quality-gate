@@ -158,7 +158,7 @@ class EdebugDefinition(TypedDict):
     position: int
     stop_points: int
     reached: int
-    visits: NotRequired[list[int]]
+    visits: list[int]
     entered: bool
 
 

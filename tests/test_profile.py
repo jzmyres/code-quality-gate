@@ -21,8 +21,8 @@ from quality_gate.test_cost import _TestCostSpec
 from quality_gate.untyped_interior import _Policy
 from quality_gate.verification import _VerificationSpec
 from quality_gate.adapters import load_config
-from quality_gate.files import Inventory, SourceLanguage
-from quality_gate.policy import ConfigError
+from quality_gate.files import Inventory, SourceLanguage, select_files
+from quality_gate.policy import Config, ConfigError, GateError
 
 __all__ = ()
 
@@ -157,17 +157,19 @@ run = ["missing-command", "{files}"]
         drivers = dict(adapters.language_drivers())
         reader = mock.Mock(return_value=([names.Binding("entry.sh", 2, "data")], []))
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], names=reader)
-        self.enterContext(mock.patch.object(adapters, "language_drivers", return_value=drivers))
-        self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
+        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
         _result, document = self.run_json("--only", "names")
         findings = report_rows(self.check_by_id(document, "names"), "measurement", "findings")
         self.assertEqual([(row["path"], row["name"]) for row in findings], [("entry.sh", "data")])
 
-    def test_a_missing_reader_is_named_by_the_check(self) -> None:
+    def load_policy(self) -> Config:
         try:
-            config = load_config(self.repo)
+            return load_config(self.repo)
         except ConfigError as error:
             self.fail(str(error))
+
+    def test_a_missing_reader_is_named_by_validation_and_by_the_check(self) -> None:
+        config = self.load_policy()
         check = config.checks["surface-owner"]
         drivers = dict(adapters.language_drivers())
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], surfaces=None)
@@ -178,6 +180,34 @@ run = ["missing-command", "{files}"]
         run = adapters.ADAPTERS["surface_owner"].run
         assert run is not None
         self.assertEqual(run(context).reason, "bash: surfaces not measured")
+        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers):
+            self.assertNotIn("bash", self.load_policy().checks["surface-owner"].classes or ("bash",))
+
+    def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
+        self.assertIsNone(self.load_policy().checks["env-surface"].classes)
+        drivers = dict(adapters.language_drivers())
+        drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], env_surface=None)
+        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
+        self.assertNotIn("bash", self.load_policy().checks["env-surface"].classes or ("bash",))
+
+    def test_the_declared_native_suite_alone_supports_the_tests_check(self) -> None:
+        config = self.load_policy()
+        tests, complete = adapters.ADAPTERS["tests"], adapters.language_drivers()
+        drivers = {**complete, SourceLanguage.PYTHON: replace(complete[SourceLanguage.PYTHON], suite=None)}
+        remaining = {
+            SourceLanguage.PYTHON: False, SourceLanguage.BASH: False, SourceLanguage.LISP: True,
+        }
+        for language, remains in remaining.items():
+            with self.subTest(language=language):
+                self.assertTrue(tests.profile_rule.supports(language, complete))
+                self.assertIs(tests.profile_rule.supports(language, drivers), remains)
+        context = adapter_core.AdapterContext(
+            self.repo, config, config.checks["tests"], ["a.py"], {"a.py": "python"}, "check: tests", {},
+            self.base, language_drivers=drivers, inventory_files=["a.py"],
+        )
+        assert tests.run is not None
+        with self.assertRaisesRegex(GateError, "check tests: no suite driver for python"):
+            tests.run(context)
 
     def test_a_configuration_reader_leaves_its_files_outside_the_standard_profile(self) -> None:
         self.add_file("settings.yaml", "key: 1\n")
@@ -196,7 +226,7 @@ run = ["missing-command", "{files}"]
         )
         self.add_file("ruff.toml", f"[lint]\nselect = {selection}\n")
         load_config(self.repo)
-        self.add_file("ruff.toml", f"[lint]\nselect = {selection.replace('\"ANN\", ', '')}\n")
+        self.add_file("ruff.toml", f"[lint]\nselect = {selection.replace('"ANN", ', '')}\n")
         with self.assertRaisesRegex(ConfigError, r"ruff\.toml.*ANN"):
             load_config(self.repo)
         self.add_file(
@@ -284,14 +314,20 @@ run = ["missing-command", "{files}"]
         ):
             load_config(self.repo)
 
-    def test_unmeasured_code_is_refused_without_narrowing_checks(self) -> None:
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.add_file("main.go", "package main\n")
-        with self.assertRaisesRegex(
-            ConfigError, r"api_shape check that measures go code .*main\.go in class 'go'",
+    def test_files_need_only_the_checks_that_judge_them(self) -> None:
+        self.add_file("test_a.py", "print('a')\n")
+        self.add_file("data/seed.py", "SEED = 1\n")
+        config = self.load_policy()
+        inventoried, classes, _ = Inventory(self.repo, config).classify()
+        code = {"a.py", "data/seed.py", "entry.sh", "test_a.py"}
+        for name, expected in (
+            ("lint", code), ("names", code - {"entry.sh"}), ("types", code - {"entry.sh"}),
+            ("env-surface", code), ("api-shape", {"a.py", "data/seed.py"}),
+            ("path-scope", set(inventoried) - {"test_a.py"}),
         ):
-            load_config(self.repo)
+            with self.subTest(check=name):
+                read, _names = select_files(config, config.checks[name], inventoried, classes)
+                self.assertEqual(set(read), expected)
 
 
 class StandardPolicyTests(FixtureCase):
@@ -341,8 +377,6 @@ tests_pattern = '(\\d+)'
         self.assertEqual(set(config.names.banned), set(names.STANDARD_BANNED_NAMES))
         self.assertEqual(config.names.min_length, names.STANDARD_MIN_NAME_LENGTH)
         self.assertEqual(config.max_bytes, 10485760)
-        self.assertIsNotNone(config.history)
-        assert config.history is not None
         self.assertEqual(config.history.commits, 500)
         untyped = config.checks["untyped-interior"].spec
         assert isinstance(untyped, _Policy)
@@ -450,7 +484,11 @@ tests_pattern = '(\\d+)'
             ),
             (
                 '\n[checks.crap]\nadapter = "command"\nrun = ["true"]\n',
-                "checks.crap",
+                "checks.crap.adapter",
+            ),
+            (
+                '\n[checks.names]\nadapter = "command"\nrun = ["true"]\n',
+                "checks.names.adapter",
             ),
             (
                 '\n[checks.source-chars]\nadapter = "source_chars"\n'
@@ -462,10 +500,6 @@ tests_pattern = '(\\d+)'
                 'deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]\n',
                 "checks.source-chars.deny",
             ),
-            (
-                '\n[history]\ncommits = 500\nreasons.commits = "fixture reason"\n',
-                "history.commits",
-            ),
         )
         for addition, key in cases:
             with self.subTest(key=key, addition=addition):
@@ -474,6 +508,16 @@ tests_pattern = '(\\d+)'
                     ConfigError, rf"{re.escape(key)}: fixed by the standard",
                 ):
                     load_config(self.repo)
+
+    def test_a_check_added_to_the_standard_later_needs_no_policy_edit(self) -> None:
+        self.write_config(self._minimal_policy())
+        added = replace(adapters.ADAPTERS["names"], name="later_names")
+        with mock.patch.dict(adapters.ADAPTERS, {added.name: added}):
+            try:
+                config = load_config(self.repo)
+            except ConfigError as error:
+                self.fail(str(error))
+        self.assertEqual(config.checks["later-names"].adapter, "later_names")
 
     def test_policy_settings_outside_the_standard_load_and_merge(self) -> None:
         (self.repo / "lib").mkdir()
@@ -518,26 +562,29 @@ adapter = "module_depth"
         self.assertEqual(test_cost.spec.changed_ceiling, 38.0)
         self.assertEqual(test_cost.threshold, 153.0)
         self.assertEqual(config.checks["module-depth"].threshold, 18)
-        optional_depth = profile._optional_table("module_depth")
-        self.assertIsInstance(optional_depth.get("reasons"), dict)
-        assert isinstance(optional_depth["reasons"], dict)
-        self.assertTrue(optional_depth["reasons"].get("threshold"))
         verification = config.checks["verification"].spec
         assert isinstance(verification, _VerificationSpec)
         self.assertEqual(verification.requires, "tests")
 
     def test_crap_is_derived_for_each_language_from_its_suites(self) -> None:
         self.add_file("script.sh", "#!/bin/bash\nexit 0\n")
-        self.write_config(self._minimal_policy())
+        self.write_config(self._minimal_policy() + """
+[checks.more-tests]
+adapter = "tests"
+
+[checks.more-tests.python]
+run = ["python3", "-c", "print(1)"]
+tests_pattern = '(\\d+)'
+""")
         try:
             config = load_config(self.repo)
         except ConfigError as error:
             self.fail(str(error))
         self.assertEqual(config.checks["crap"].adapter, "crap")
         self.assertEqual(config.checks["crap"].threshold, 6.0)
-        self.assertEqual(config.checks["crap"].required, ("tests",))
+        self.assertEqual(config.checks["crap"].required, ("tests", "more-tests"))
         self.assertEqual(config.checks["shell-crap"].adapter, "crap")
-        self.assertEqual(config.checks["shell-crap"].required, ("tests",))
+        self.assertEqual(config.checks["shell-crap"].required, ("tests", "more-tests"))
 
     def test_language_with_code_and_no_measuring_suite_is_refused_by_name(self) -> None:
         self.write_config("""\
@@ -546,7 +593,7 @@ schema = 2
 [api_shape]
 error_root = "errors.PackageError"
 """)
-        with self.assertRaisesRegex(ConfigError, r"python.*suite"):
+        with self.assertRaisesRegex(ConfigError, r"got no suite that measures python"):
             load_config(self.repo)
 
 

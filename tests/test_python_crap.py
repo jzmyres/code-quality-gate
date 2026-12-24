@@ -1499,6 +1499,73 @@ class CoverageConfigurationAttackTests(FixtureCase):
         self.assert_risky_score(document)
 
 
+class SuiteUnionTests(FixtureCase):
+    """Score Python from the union of the lines that every suite ran."""
+
+    enforce_profile = True
+
+    def score(self, second_call: str, *, second_coverage: str = "line") -> dict[str, object]:
+        (self.repo / "a.py").unlink(missing_ok=True)
+        self.add_file(
+            "sample.py",
+            'def choose(flag: bool) -> str:\n    if flag:\n        return "yes"\n    return "no"\n',
+        )
+        suites = ""
+        for name, call, coverage in (
+            ("one", 'self.assertEqual(choose(True), "yes")', "line"),
+            ("two", second_call, second_coverage),
+        ):
+            self.add_file(
+                f"tests/test_{name}.py",
+                "import unittest\nfrom sample import choose\n\n\n"
+                f"class Sample(unittest.TestCase):\n    def test_{name}(self) -> None:\n        {call}\n",
+            )
+            suites += (
+                f'\n[checks.tests-{name}]\nadapter = "tests"\n\n[checks.tests-{name}.python]\n'
+                f'run = ["{{python}}", "-m", "unittest", "tests/test_{name}.py"]\n'
+                f"tests_pattern = '^Ran (\\d+) tests? in'\ncoverage = \"{coverage}\"\n"
+            )
+        self.write_config('schema = 2\n\n[api_shape]\nerror_root = "errors.PackageError"\n' + suites)
+        _result, document = self.run_json("--only", "crap", env=self.default_tool_env())
+        return self.check_by_id(document, "crap")
+
+    def assert_score(self, second_call: str, *, executed: int, value: float) -> None:
+        row, = (
+            row for row in report_rows(self.score(second_call), "findings")
+            if row["subject"] == "sample.py:choose"
+        )
+        self.assertEqual(report_value(row, "measurement", "executed"), executed)
+        self.assertAlmostEqual(report_field(row, float, "value"), value, places=3)
+
+    def test_each_suite_adds_the_lines_it_ran(self) -> None:
+        self.assert_score('self.assertEqual(choose(True), "yes")', executed=2, value=2.148)
+        self.assert_score('self.assertEqual(choose(False), "no")', executed=3, value=2.0)
+
+    def test_suites_of_different_coverage_modes_have_no_union(self) -> None:
+        check = self.score('self.assertEqual(choose(False), "no")', second_coverage="branch")
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertEqual(
+            check["reason"], "coverage unreliable: required suites use different coverage modes",
+        )
+
+    def test_unreadable_coverage_has_no_union(self) -> None:
+        coverage = python_crap.import_coverage()
+        update = coverage.CoverageData.update
+
+        def refuse_the_union(target: types.SimpleNamespace, *sources: object, **options: object) -> None:
+            if target.data_filename().endswith("combined-suites.coverage"):
+                raise coverage.CoverageException("fixture damage")
+            update(target, *sources, **options)
+
+        with mock.patch.object(coverage.CoverageData, "update", refuse_the_union):
+            check = self.score('self.assertEqual(choose(False), "no")')
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertRegex(
+            report_text(check, "reason"),
+            r"coverage unreliable: cannot combine coverage data from .*fixture damage",
+        )
+
+
 class CrapRunTests(unittest.TestCase):
     def check(self) -> CheckDef:
         return CheckDef(
@@ -1523,129 +1590,6 @@ class CrapRunTests(unittest.TestCase):
             evidence_dir=Path("."),
             language_drivers=adapters.language_drivers(),
         )
-
-    def test_combining_required_suites_unions_coverage_evidence(self) -> None:
-        import json
-
-        from support import report_object
-
-        def run_case(
-            second_call: str, *, expected_code: int = 0, second_coverage: str = "line",
-        ) -> dict[str, object]:
-            with tempfile.TemporaryDirectory() as temporary:
-                repo = Path(temporary)
-                subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
-                subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=repo, check=True)
-                subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
-                (repo / "tests").mkdir()
-                (repo / "sample.py").write_text(
-                    'def choose(flag: bool) -> str:\n    if flag:\n        return "yes"\n    return "no"\n',
-                    encoding="utf-8",
-                )
-                (repo / "tests" / "test_one.py").write_text(
-                    'import unittest\nfrom sample import choose\n\n\n'
-                    'class One(unittest.TestCase):\n'
-                    '    def test_yes(self) -> None:\n        self.assertEqual(choose(True), "yes")\n',
-                    encoding="utf-8",
-                )
-                (repo / "tests" / "test_two.py").write_text(
-                    'import unittest\nfrom sample import choose\n\n\n'
-                    'class Two(unittest.TestCase):\n'
-                    f'    def test_two(self) -> None:\n        {second_call}\n',
-                    encoding="utf-8",
-                )
-                (repo / "quality-gate.toml").write_text(
-                    'schema = 2\n\n'
-                    '[api_shape]\nerror_root = "errors.PackageError"\n\n'
-                    '[checks.tests-one]\nadapter = "tests"\n\n'
-                    '[checks.tests-one.python]\n'
-                    'run = ["{python}", "-m", "unittest", "tests/test_one.py"]\n'
-                    'tests_pattern = "^Ran (\\\\d+) tests? in"\n\n'
-                    '[checks.tests-two]\nadapter = "tests"\n\n'
-                    '[checks.tests-two.python]\n'
-                    'run = ["{python}", "-m", "unittest", "tests/test_two.py"]\n'
-                    'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
-                    f'coverage = "{second_coverage}"\n',
-                    encoding="utf-8",
-                )
-                subprocess.run(["git", "add", "-A", "-f"], cwd=repo, check=True)
-                subprocess.run(["git", "commit", "-qm", "init"], cwd=repo, check=True)
-                result = subprocess.run(
-                    [sys.executable, "-I", str(GATE / "qg.py"), "--repo", str(repo),
-                     "check", "--json", "--only", "crap"],
-                    capture_output=True, text=True, check=False,
-                )
-                self.assertEqual(result.returncode, expected_code, output(result))
-                document = json.loads(result.stdout)
-                checks = {row["id"]: row for row in report_rows(document, "checks")}
-                return checks["crap"]
-
-        overlap = run_case('self.assertEqual(choose(True), "yes")')
-        overlap_entry = next(
-            row for row in report_rows(overlap, "findings")
-            if row["subject"] == "sample.py:choose"
-        )
-        overlap_measurement = report_object(overlap_entry, "measurement")
-        self.assertLess(
-            report_field(overlap_measurement, int, "executed"),
-            report_field(overlap_measurement, int, "statements"),
-        )
-        self.assertGreater(report_field(overlap_entry, float, "value"), 2.0)
-
-        disjoint = run_case('self.assertEqual(choose(False), "no")')
-        disjoint_entry = next(
-            row for row in report_rows(disjoint, "findings")
-            if row["subject"] == "sample.py:choose"
-        )
-        disjoint_measurement = report_object(disjoint_entry, "measurement")
-        self.assertEqual(
-            report_field(disjoint_measurement, int, "executed"),
-            report_field(disjoint_measurement, int, "statements"),
-        )
-        self.assertEqual(report_field(disjoint_entry, float, "value"), 2.0)
-
-        mismatch = run_case(
-            'self.assertEqual(choose(False), "no")', expected_code=1, second_coverage="branch",
-        )
-        self.assertEqual(mismatch["outcome"], "unsupported")
-        self.assertEqual(
-            report_text(mismatch, "reason"),
-            "coverage unreliable: required suites use different coverage modes",
-        )
-
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            source = root / "one.coverage"
-            source.write_text("not coverage", encoding="utf-8")
-            settings = "[run]\nbranch = false\nsigterm = false\nsource =\n"
-            single = python_crap._combine_suites([(source, settings)], "crap", root)
-            self.assertEqual(single, (source, settings, None, None))
-            with mock.patch.object(python_crap, "_combine_coverage"):
-                combined = python_crap._combine_suites(
-                    [(source, settings), (source, settings)], "crap", root,
-                )
-            self.assertEqual(combined, (root / "combined-suites.coverage", settings, None, None))
-            branch_settings = "[run]\nbranch = true\nsigterm = false\nsource =\n"
-            stderr = io.StringIO()
-            with mock.patch("sys.stderr", new=stderr):
-                different = python_crap._combine_suites(
-                    [(source, settings), (source, branch_settings)], "crap", root,
-                )
-            self.assertEqual(
-                different[3],
-                "coverage unreliable: required suites use different coverage modes",
-            )
-            with mock.patch("sys.stderr", new=stderr):
-                unreadable = python_crap._combine_suites(
-                    [(source, settings), (source, settings)], "crap", root,
-                )
-            self.assertIsNotNone(unreadable[3])
-            assert unreadable[3] is not None
-            self.assertIn("cannot combine coverage data", unreadable[3])
-            from quality_gate.policy import GateError
-
-            with self.assertRaisesRegex(GateError, "cannot combine coverage data"):
-                python_crap._combine_coverage([source], root / "combined.coverage")
 
     def test_run_leaves_an_empty_selection_to_dispatch(self) -> None:
         with mock.patch("sys.stderr", new=io.StringIO()):

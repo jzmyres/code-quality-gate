@@ -11,7 +11,7 @@ Every gate run includes this built-in check. Its settings are the `[hygiene]` ta
 | `ignored-file` | A tracked file matches Git's ignore rules. |
 | `unreadable-file` | A path's size cannot be measured. |
 | `unsupported-file` | A path is neither a regular file nor a symlink. |
-| `oversized-file` | A file is larger than `[hygiene].max_bytes`. |
+| `oversized-file` | A file is larger than 10485760 bytes. |
 | `forbidden-path` | A path matches a `[hygiene].forbidden_paths` pattern. |
 
 A finding has `subject`, the path, and `rule`, `message` and `blocking`. Each printed line starts with

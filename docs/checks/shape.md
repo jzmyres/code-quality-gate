@@ -32,7 +32,7 @@ threshold of `0`.
   occurrences such as `#'helper`, `'helper`, or a bare symbol in data. A direct callee occurrence
   counts once as a call. CPF counts direct calls from production files, and a direct test names
   the function. UNCALLED handles functions with zero production call sites. CPF takes its CRAP
-  limit from the `threshold` of the check named by `crap_check`.
+  limit from the gate's CRAP threshold.
 * **PTW-SU**, pass-through wrapper, single-use, untested. An added function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
@@ -101,10 +101,8 @@ base blob's suffix or shebang.
 
 A missing or invalid input is
 a configuration error, never a skipped rule: unknown keys,
-a `scope` other than `changed` or `tree`, a missing or non-existent `base`, `max_chain` below 1,
-`clone_min_tokens` outside 20-49,
-`clone_similarity` outside 0.5-1.0, and a `crap_check` naming no check or a check other than
-a `crap` check are all rejected. A required source that cannot
+a `scope` other than `changed` or `tree`, a missing or non-existent `base` and a
+bound set by the policy are all rejected. A required source that cannot
 be read, decoded or parsed raises an error naming the path. A path Git still quotes in the patch also raises an error.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
@@ -131,9 +129,8 @@ The `measurement` carries the measured values per rule: `rule`, `file`, `name`, 
 `{"functions": N, "added": M}` in its measurement, so a run shows how much it measured. The metric
 version is `python-shape/1`.
 
-This repository's own `quality-gate.toml` uses the adapter for Python in the `shape` check
-and for Emacs Lisp and shell in the `native-shape` check, both with `scope = "tree"`, so both judge
-every function with or without a diff base. The base defaults to the policy's `HEAD` for local
+The standard's one `shape` check reads Python, Emacs Lisp and shell with `scope = "tree"`, so it
+judges every function with or without a diff base. The base defaults to `HEAD` for local
 changes. The landing harness judges each change on its exact range with `make check DIFF_BASE=REV`,
 with `REV` set to the main commit it lands on, before `main` moves.
 With `scope = "changed"`, when the policy supplies the base and it resolves to HEAD
@@ -142,7 +139,7 @@ An empty diff from an explicit base passes and reports the judged commit with no
 A caller can also pass `--diff-base` directly. A runner gates one item from
 the item's base commit, and the pre-push hook of a repository without the landing harness supplies
 the destination's advertised commit as the base. Push CI runs the full check on the whole pushed
-tree without a diff base; both shape checks judge that tree, and `fails-first` reports that there is
+tree without a diff base; the shape check judges that tree, and `fails-first` reports that there is
 no change to judge.
 A gate run resolves the caller's base once before any adapter runs, and every
 check that diffs uses that commit, so a branch that moves during the run cannot
@@ -172,11 +169,8 @@ or `setup.cfg` names, is not measured, so its file is judged like any other.
 
 ## Policy
 
-* `shape` replaces the `python_shape` adapter identifier. It requires `base` and `crap_check`
-  fields. `scope` is `changed` or `tree`. `crap_check` names a `crap` check of any language;
-  its `threshold` is CPF's limit; `max_chain` is an integer of at least 1; `clone_min_tokens` is 20-49;
-  `clone_similarity` is a finite number in [0.5, 1.0]. An unknown or invalid value is a
-  configuration error, never a skipped rule.
+* `shape` replaces the `python_shape` adapter identifier. A policy that names the
+  check sets `base`, and may set `scope` to `changed` or `tree`. The bounds are the gate's own.
   The registry provides Python facts through `ast`, Emacs Lisp facts through the batch Emacs
   reader and shell facts through pinned shfmt. Python test functions and Emacs Lisp
   `ert-deftest` bodies supply direct-test references, and shell functions take theirs from

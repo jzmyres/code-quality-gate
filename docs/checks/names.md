@@ -39,24 +39,8 @@ give the path, line, name, and rule. See the [policy schema](#names-policy).
 ## Names policy
 
 `names` is a static check in the `interface` layer. It uses metric version
-`names/1`, a fixed maximum threshold of zero, and the common check keys.
-All configured `names` checks share one
-top-level policy table. Both keys are required when the adapter is configured.
-
-```toml
-[names]
-banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
-min_length = 2
-
-[checks.names]
-adapter = "names"
-```
-
-`banned` is a case-sensitive array of strings. `min_length` is an integer of at
-least 2 under the standard profile. The profile requires the standard banned list
-`x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l`, `s`; a consumer
-may add names and raise the length, while narrowing either is refused at policy load and names the
-missing name or limit. The adapter measures the source spellings of Python and Emacs Lisp
+`names/1` and a fixed maximum threshold of zero.
+The banned list is case-sensitive. The adapter measures the source spellings of Python and Emacs Lisp
 bindings. It exempts comprehension and loop targets at their binding sites
 and the discard name `_`. It compares banned names both as spelled and
 after trimming surrounding underscores, and counts length after trimming.
@@ -71,5 +55,4 @@ private intent. For example, `sample-internal-update` requires `sample--`.
 The batch reader inspects the source without evaluating it.
 
 The first violation fails the check. A reader error also fails and names the
-file. Bash has no `names` reader: a policy whose selection contains shell files is refused when it
-loads until the check's `classes` key leaves them out.
+file. Bash has no `names` reader, so the standard leaves shell files out of this check.

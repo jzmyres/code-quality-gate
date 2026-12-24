@@ -72,8 +72,6 @@ Rules:
   clones, shape and test-cost bounds and their reasons are gate data.
 - An optional check outside the standard keeps its adapter keys except the gate-owned bounds.
   `command` remains available for an external tool.
-- `[history]` is not policy: the gate reads its standard history window (500 first-parent commits)
-  itself when it measures a repository.
 - `reasons` gives each explicitly configured nonzero numeric key in a check table a non-empty
   reason. Zero thresholds need none, and a reason for an absent or zero key is refused.
 - File classes and the `refactor (` prefix are gate constants. `[classes]`, `[[rule]]`, `[code]`,
@@ -89,8 +87,9 @@ Rules:
 ### Standard profile
 
 The gate applies the standard profile to every repository, defined in
-[`quality_gate/profile.py`](../quality_gate/profile.py). Every required check runs over every
-detected language its driver supports without being declared in policy. The inventory alone decides
+[`quality_gate/profile.py`](../quality_gate/profile.py). The standard leaves out of a required
+check each code class whose language the check's adapter has no reader for, and the ledger lists
+that class as `excluded`. The inventory alone decides
 which files are code: a file is code when its language, name or shebang names a programming
 language; the fixed convention table places it in a code class and never hides code in another
 class. The adapter's descriptor states whether it judges test-flagged files and whether it judges
@@ -144,10 +143,10 @@ Dynamic evaluation rows also carry `kind` and `subject` (`FILE:LINE`). The statu
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
   and the rows' causes as its `reason`. A source file the gate cannot read for the rows below
   has such a row.
-* `excluded` - the policy leaves the code out of this check or the check reports
-  `not_applicable`. The reason names the class left out.
+* `excluded` - the standard, or the policy of a check outside it, leaves the code out of this check,
+  or the check reports `not_applicable`. The reason names the class left out.
 
-The gate never excludes a language because it has no reader and never waives dynamic evaluation.
+The gate never waives dynamic evaluation.
 
 Dynamic evaluation of data is:
 
@@ -192,8 +191,7 @@ tighten any limit; a missing selected rule or a limit above
 the standard is refused while the policy loads, naming the rule or limit.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
-When upgrading the gate pin, every consumer installs the pinned Betterleaks scanner. The
-standard profile supplies `secrets`, `names` and every other required check.
+When upgrading the gate pin, every consumer installs the pinned Betterleaks scanner.
 
 ### Hygiene path policy
 
@@ -230,10 +228,8 @@ mutation fail when two files in their inputs provide the same dotted name.
 
 The `test_cost` adapter reports `metric_version = "test-cost/4"`. It uses the pooled
 `measurement.median_cpu_seconds` of the original suite runs as the denominator for all readings.
-The general `max_test_cost_medians` ceiling applies to unchanged tests. The optional
-`max_changed_test_cost_medians` applies to new, assertion-altered and setup-changed native test
-IDs as classified by fails-first. Changed tests use the general ceiling when the changed-test
-ceiling is unset. Whether a test changed selects its ceiling and nothing else.
+The gate allows 153 check medians for an unchanged test, and 38 for a new, assertion-altered or
+setup-changed native test ID as classified by fails-first. Whether a test changed selects its ceiling and nothing else.
 `measurement.changed_test_scope` gives the base or the reason the scope could not be measured.
 Without a judged diff base the general ceiling applies.
 
@@ -1099,19 +1095,10 @@ finding.
 
 ## History measurement
 
-The optional top-level `[history]` policy table configures the `history` report in the gate result.
-The report is independent of the layer ledger. A survey measures
-history over up to 500 first-parent commits and uses the defaults below for the
-remaining measurement settings.
-
-| Key | Type and default | Meaning |
-| --- | --- | --- |
-| `commits` | Positive integer, required | Maximum number of first-parent commits ending at the measured revision. |
-| `min_revs` | Positive integer, 5 | Minimum eligible revisions for each file in a coupling pair. |
-| `min_shared_revs` | Positive integer, 5 | Minimum eligible revisions shared by the pair. |
-| `min_coupling` | Integer from 0 to 100, 30 | Minimum coupling degree for a reported pair. |
-| `max_changeset_size` | Positive integer, 30 | Maximum number of files touched by an eligible commit. |
-| `reasons` | Table of non-empty strings | Reason for each explicitly set nonzero history key. |
+The gate result carries a `history` report over up to 500 first-parent commits ending at the
+measured revision. The report is independent of the layer ledger. Coupling
+leaves out each commit that touches more than 30 files, and lists a pair of files when each has at
+least 5 of the remaining revisions, they share at least 5 and their coupling degree is at least 30.
 
 The report uses one `git log --numstat --no-renames` over locally available first-parent commits.
 Its fixed diff options ignore attributes files and repository diff settings. Git presents a shallow
@@ -1120,8 +1107,8 @@ merge. A separate zero-context diff walk maps the function spans provided by the
 
 `history.status` is `"measured"` when the report contains the fields below. When it reads
 `"not measured"`, the report contains a string `reason` and, for a failed Git command or invalid
-output, `command` with the Git argument array. The reason for an omitted policy table is
-`the policy declares no [history]`. An error that prevents evaluation also supplies its reason.
+output, `command` with the Git argument array. An error that prevents evaluation also supplies its
+reason.
 
 | Measurement field | Contents |
 | --- | --- |

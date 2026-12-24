@@ -7,8 +7,7 @@ Each finding carries its catalog rule id in the `rule` field.
 ## Source comments
 
 Use the `comments` check to reject comments in every selected file. It judges every kind, so it
-selects every inventoried file its language drivers read, narrowed only by an optional `classes`
-key. Inventory records the language once for the comments, module graph,
+selects every inventoried file its language drivers read. Inventory records the language once for the comments, module graph,
 and clone adapters. A recognized shebang takes precedence over the suffix.
 The shell family includes `sh`, `bash`,
 `rbash`, `dash`, `ksh`, `mksh`, and `posh`, and the shell suffixes are
@@ -44,7 +43,7 @@ check configuration and result.
 
 ## Source comments policy
 
-The `comments` adapter reads every selected file; it judges test and non-code files, so kind selection admits every class, narrowed only by an optional `classes` key.
+The `comments` adapter reads every selected file; it judges test and non-code files, so kind selection admits every class.
 It accepts the common check keys and uses a fixed table of
 [tool-required lines](#source-comments).
 

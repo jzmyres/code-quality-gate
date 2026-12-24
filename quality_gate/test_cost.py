@@ -20,8 +20,10 @@ from .runner import Scratch
 from .test_results import Outcome, SuiteDriver, reported_test_rows
 
 
-STANDARD_TEST_COST_MEDIANS = 153.0
-STANDARD_CHANGED_TEST_COST_MEDIANS = 38.0
+_CEILING_FIELD = "max_test_cost_medians"
+_CHANGED_CEILING_FIELD = "max_changed_test_cost_medians"
+STANDARD_CEILING = 153
+STANDARD_CHANGED_CEILING = 38
 
 
 @dataclass(frozen=True)
@@ -31,14 +33,12 @@ class _TestCostSpec:
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     table = PolicyTable(raw, path, key)
-    ceiling = table.number("max_test_cost_medians", STANDARD_TEST_COST_MEDIANS, minimum=0)
+    ceiling = table.number(_CEILING_FIELD, STANDARD_CEILING, minimum=0)
     changed_ceiling = None
-    if "max_changed_test_cost_medians" in raw:
-        changed_ceiling = table.number("max_changed_test_cost_medians", minimum=0)
+    if _CHANGED_CEILING_FIELD in raw or _CEILING_FIELD not in raw:
+        changed_ceiling = table.number(_CHANGED_CEILING_FIELD, STANDARD_CHANGED_CEILING, minimum=0)
         if changed_ceiling > ceiling:
-            raise table.error(
-                "max_changed_test_cost_medians", f"a number at most {ceiling}", repr(changed_ceiling),
-            )
+            raise table.error(_CHANGED_CEILING_FIELD, f"a number at most {ceiling}", repr(changed_ceiling))
     requires = table.string("requires") if "requires" in raw else None
     return ParsedSpec(
         _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
@@ -439,7 +439,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "test_cost",
-    ("max_test_cost_medians", "max_changed_test_cost_medians", "requires"),
+    (_CEILING_FIELD, _CHANGED_CEILING_FIELD, "requires"),
     _parse_spec,
     _run,
     subject_noun="test",
@@ -449,7 +449,25 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
-    profile_rule=ProfileRule(required=False, repository_wide=True),
+    profile_rule=ProfileRule(
+        STANDARD_CEILING, required=False, repository_wide=True,
+        limits=((_CHANGED_CEILING_FIELD, STANDARD_CHANGED_CEILING),),
+        threshold_reason=(
+            "GCOSTBOUND 12-19: twice the 99.9th percentile of per-test cost, rounded up to a whole "
+            "check median, so a test as heavy as the heaviest in a thousand passes at double its cost. "
+            "Six runs of one gate tree (idle, loaded, full, three CPUs; 18,792 readings): p50 1.00, "
+            "p90 10.48, p99 44.36, p99.9 76.19, max 105.34 check medians; 2 x 76.19 = 152.37. The "
+            "highest reading plus its test's spread over the runs is 132.85. Editor: highest reading in "
+            "its gate logs 113.01; its main suite reports no per-test CPU, so it has no percentile"
+        ),
+        limit_reasons={
+            _CHANGED_CEILING_FIELD: (
+                "99th percentile of per-test cost, 38 check medians over 2,567 gate tests at milestone "
+                "1320096 (owner 12-03 via Fable review); new, assertion-altered and setup-changed tests "
+                "are confirmed alone against this ceiling"
+            ),
+        },
+    ),
     can_skip_empty_selection=lambda _context: True,
     layer=Layer.DETAIL,
     sampled=True,

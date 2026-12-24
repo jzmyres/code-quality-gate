@@ -17,8 +17,8 @@ only the changed files and selected tests.
 The test classes are the convention table's test classes (see [inventory](inventory.md)); the
 policy does not declare them.
 
-The standard profile requires this check for Python and Emacs Lisp. Narrow it
-with `classes` to the relevant convention code classes, and supply the judged base with `--diff-base REV`.
+The standard profile requires this check for Python and Emacs Lisp. Supply the judged base with
+`--diff-base REV`.
 The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
 `python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and

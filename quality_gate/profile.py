@@ -1,13 +1,13 @@
-"""The standard profile's check settings and the code that applies it to a policy."""
+"""The standard profile: the settings it fixes and the code that applies it to a policy."""
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
-from . import languages, lint, names, test_cost
+from . import languages, lint, names
 from .adapter_core import ADAPTERS, AdapterDescriptor
 from .files import Inventory, InventoryClasses, Repository
 from .policy import (
@@ -16,360 +16,207 @@ from .policy import (
 
 _RUFF_FLOOR = "profile/ruff-floor"
 _RUFF_NAME_EXEMPTIONS = ("ignore-names", "extend-ignore-names")
-_CHECKS_KEY = "checks"
 _SUITE_ADAPTER = "tests"
 _CRAP_ADAPTER = "crap"
+_UNTYPED_ADAPTER = "untyped_interior"
 _CRAP_CHECKS = MappingProxyType({"python": "crap", "bash": "shell-crap", "lisp": "elisp-crap"})
-_STANDARD_SOURCES = MappingProxyType({
-    "python": ("json.loads", "json.load", "tomllib.loads", "tomllib.load"),
+_KNOWN_SOURCES = ("json.loads", "json.load", "tomllib.loads", "tomllib.load")
+_SETTINGS: Mapping[str, RawTable] = MappingProxyType({
+    "shape": {"scope": "tree", "base": "HEAD"},
+    _UNTYPED_ADAPTER: {"sources": []},
 })
-_FIXED_TOP_TABLES = MappingProxyType({
-    "names": ("banned", "min_length"),
-    "history": (
-        "commits", "min_revs", "min_shared_revs", "min_coupling", "max_changeset_size", "reasons",
-    ),
-    "hygiene": ("max_bytes",),
-})
-_FIXED_CHECK_KEYS = MappingProxyType({
+_FIXED_TABLES = MappingProxyType({"names": ("banned", "min_length"), "hygiene": ("max_bytes",)})
+_FIXED_SETTINGS = MappingProxyType({
+    _CRAP_ADAPTER: ("threshold", "requires"),
     "clones": ("min_tokens",),
     "shape": ("max_chain", "clone_min_tokens", "clone_similarity", "crap_check"),
     "module_depth": ("threshold",),
     "test_cost": ("max_test_cost_medians", "max_changed_test_cost_medians"),
     "source_chars": ("allow", "deny"),
-    "crap": ("threshold", "requires"),
-})
-_TEST_COST_REASONS = MappingProxyType({
-    "max_test_cost_medians": (
-        "GCOSTBOUND 12-19: twice the 99.9th percentile of per-test cost, rounded up to a whole "
-        "check median, so a test as heavy as the heaviest in a thousand passes at double its cost. "
-        "Six runs of one gate tree (idle, loaded, full, three CPUs; 18,792 readings): p50 1.00, "
-        "p90 10.48, p99 44.36, p99.9 76.19, max 105.34 check medians; 2 x 76.19 = 152.37. The "
-        "highest reading plus its test's spread over the runs is 132.85. Editor: highest reading in "
-        "its gate logs 113.01; its main suite reports no per-test CPU, so it has no percentile"
-    ),
-    "max_changed_test_cost_medians": (
-        "99th percentile of per-test cost, 38 check medians over 2,567 gate tests at milestone "
-        "1320096 (owner 12-03 via Fable review); new, assertion-altered and setup-changed tests are "
-        "confirmed alone against this ceiling"
-    ),
 })
 
 
-def _standard_adapters() -> dict[str, str]:
-    ordered = sorted(ADAPTERS.items(), key=lambda item: item[1].profile_rule.coverage_priority)
-    excluded = (_SUITE_ADAPTER, _CRAP_ADAPTER, "verification")
-    return {
-        name.replace("_", "-"): name
-        for name, descriptor in ordered
-        if descriptor.profile_rule.required and name not in excluded
-    }
-
-
-def _fixed_error(config: Config, key: str, value: RawValue) -> ConfigError:
-    return ConfigError(f"{config.path}: {key}: fixed by the standard, got {value!r}")
-
-
-def _declared_checks(config: Config) -> RawTable:
-    return PolicyTable.of(config.declared.get(_CHECKS_KEY, {}), config.path, _CHECKS_KEY).fields
-
-
-def _check_fields(raw_checks: RawTable, check_id: str, path: Path) -> RawTable:
-    return PolicyTable.of(raw_checks.get(check_id, {}), path, f"checks.{check_id}").fields
-
-
-def _top_table_keys(section: str, fixed: tuple[str, ...], table: RawTable) -> list[str]:
-    hits = [f"{section}.{field}" for field in fixed if field in table]
-    if hits:
-        return hits
-    return [] if section == "hygiene" else [section]
-
-
-def _refuse_top_tables(config: Config) -> None:
-    for section, fixed in _FIXED_TOP_TABLES.items():
-        if section not in config.declared:
-            continue
-        raw = config.declared[section]
-        keys = _top_table_keys(section, fixed, PolicyTable.of(raw, config.path, section).fields)
-        if keys:
-            detail = "; ".join(map("{}: fixed by the standard".format, keys))
-            raise ConfigError(f"{config.path}: {detail}, got {raw!r}")
-
-
-def _refuse_untyped_sources(config: Config, check_id: str, fields: RawTable) -> None:
-    sources = PolicyTable(fields, config.path, f"checks.{check_id}").strings("sources", ())
-    for index, source in enumerate(sources):
-        if source in _STANDARD_SOURCES["python"]:
-            raise _fixed_error(config, f"checks.{check_id}.sources[{index}]", source)
-
-
-def _refuse_check_identity(
-    config: Config, check_id: str, fields: RawTable, adapter: str, required: frozenset[str],
-) -> None:
-    if adapter == _CRAP_ADAPTER or check_id in _CRAP_CHECKS.values():
-        raise _fixed_error(config, f"checks.{check_id}", fields)
-    if adapter in required - {_SUITE_ADAPTER} and check_id != adapter.replace("_", "-"):
-        raise _fixed_error(config, f"checks.{check_id}.adapter", adapter)
-    if adapter == "untyped_interior":
-        _refuse_untyped_sources(config, check_id, fields)
-
-
-def _refuse_check_entry(
-    config: Config, check_id: str, raw: RawValue, required: frozenset[str],
-) -> None:
-    fields = PolicyTable.of(raw, config.path, f"checks.{check_id}").fields
-    adapter = fields.get("adapter")
-    if not isinstance(adapter, str):
-        return
-    candidates = (
-        *(("classes",) if adapter in required else ()),
-        *_FIXED_CHECK_KEYS.get(adapter, ()),
-    )
-    for field in candidates:
-        if field in fields:
-            raise _fixed_error(config, f"checks.{check_id}.{field}", fields[field])
-    _refuse_check_identity(config, check_id, fields, adapter, required)
-
-
-def _refuse_fixed(config: Config) -> None:
-    _refuse_top_tables(config)
-    required = frozenset(
-        name for name, descriptor in ADAPTERS.items() if descriptor.profile_rule.required
-    )
-    for check_id, raw in _declared_checks(config).items():
-        _refuse_check_entry(config, check_id, raw, required)
-
-
-def _bound_fields(adapter: str, limits: Mapping[str, int | float]) -> RawTable:
-    rule = ADAPTERS[adapter].profile_rule
-    fields: RawTable = dict(limits)
-    reasons: RawTable = {}
-    for key in limits:
-        reason = rule.threshold_reason if key == "threshold" else rule.limit_reasons.get(key)
-        if reason:
-            reasons[key] = reason
-    if reasons:
-        fields["reasons"] = reasons
-    return fields
-
-
-def _standard_table(check_id: str, adapter: str) -> RawTable:
-    fields: RawTable = {"adapter": adapter}
-    match check_id:
-        case "clones":
-            from . import clones
-
-            fields.update(_bound_fields(adapter, {"min_tokens": clones.DEFAULT_MIN_TOKENS}))
-        case "shape":
-            from . import shape
-
-            fields.update(_bound_fields(adapter, {
-                "max_chain": shape.DEFAULT_MAX_CHAIN,
-                "clone_min_tokens": shape.DEFAULT_CLONE_MIN_TOKENS,
-                "clone_similarity": shape.DEFAULT_CLONE_SIMILARITY,
-            }))
-            fields["scope"] = "tree"
-            fields["base"] = "HEAD"
-        case "untyped-interior":
-            fields["sources"] = list(_STANDARD_SOURCES["python"])
-        case "variant-dispatch":
-            fields["scope"] = "tree"
-    return fields
-
-
-def _module_depth_table() -> RawTable:
-    from . import module_depth
-
-    return {
-        "adapter": "module_depth",
-        **_bound_fields("module_depth", {"threshold": module_depth.standard_bound()}),
-    }
-
-
-def _test_cost_table() -> RawTable:
-    return {
-        "adapter": "test_cost",
-        "max_test_cost_medians": test_cost.STANDARD_TEST_COST_MEDIANS,
-        "max_changed_test_cost_medians": test_cost.STANDARD_CHANGED_TEST_COST_MEDIANS,
-        "reasons": dict(_TEST_COST_REASONS),
-    }
-
-
-_OPTIONAL_BUILDERS = MappingProxyType({
-    "module_depth": _module_depth_table,
-    "test_cost": _test_cost_table,
-})
-
-
-def _optional_table(adapter: str) -> RawTable:
-    return _OPTIONAL_BUILDERS[adapter]()
-
-
-def _merge_standard(
-    base: RawTable, fields: RawTable, path: Path, check_id: str, *, untyped: bool = False,
-) -> RawTable:
-    merged = {**base, **fields}
-    reasons = fields.get("reasons")
-    existing = base.get("reasons")
-    if isinstance(reasons, dict):
-        merged["reasons"] = {**(existing if isinstance(existing, dict) else {}), **reasons}
-    if untyped and "sources" in fields:
-        extra = PolicyTable(fields, path, f"checks.{check_id}").strings("sources", ())
-        merged["sources"] = list(dict.fromkeys((*_STANDARD_SOURCES["python"], *extra)))
-    return merged
-
-
-def _production_languages(inventory: InventoryClasses) -> dict[str, list[str]]:
-    groups: dict[str, list[str]] = {}
-    for path in sorted(inventory.code_paths):
-        if InventoryClasses.is_test(inventory.get(path)):
-            continue
-        language = inventory.languages.get(path)
-        if language is not None:
-            groups.setdefault(language, []).append(path)
-    return groups
-
-
-def _applies(
-    adapter: str, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> bool:
-    rule = ADAPTERS[adapter].profile_rule
-    return rule.repository_wide or any(
-        rule.supports(language, drivers)
-        for language in inventory.languages.values() if language is not None
-    )
-
-
-def _unmeasured_descriptor(
-    language: str | None,
-    drivers: Mapping[str, languages.Language],
-    descriptors: list[AdapterDescriptor],
-) -> AdapterDescriptor | None:
-    for item in descriptors:
-        if language is not None and item.profile_rule.supports(language, drivers):
-            return None
-    return descriptors[0]
-
-
-def _required_descriptors() -> list[AdapterDescriptor]:
+def _required_adapters() -> list[AdapterDescriptor]:
     return sorted(
-        (
-            descriptor for descriptor in ADAPTERS.values()
-            if descriptor.profile_rule.required and not descriptor.profile_rule.repository_wide
-        ),
+        (descriptor for descriptor in ADAPTERS.values() if descriptor.profile_rule.required),
         key=lambda item: item.profile_rule.coverage_priority,
     )
+
+
+def _standard_ids() -> dict[str, str]:
+    """Name the one check of each required adapter that needs no suite of its own."""
+    return {
+        descriptor.name.replace("_", "-"): descriptor.name for descriptor in _required_adapters()
+        if descriptor.name not in (_SUITE_ADAPTER, _CRAP_ADAPTER)
+    }
+
+
+def _fixed_keys(check: CheckDef) -> tuple[str, ...]:
+    """Name the keys of a check's table that the standard fixes."""
+    owners = {**_standard_ids(), **dict.fromkeys(_CRAP_CHECKS.values(), _CRAP_ADAPTER)}
+    reserved = owners.get(check.id) != (check.adapter if check.adapter in owners.values() else None)
+    return (
+        *_FIXED_SETTINGS.get(check.adapter, ()),
+        *(("classes",) if ADAPTERS[check.adapter].profile_rule.required else ()),
+        *(("adapter",) if reserved else ()),
+    )
+
+
+def _given(table: PolicyTable, keys: Iterable[str]) -> list[tuple[str, RawValue]]:
+    return [(table.where(key), table.fields[key]) for key in keys if key in table.fields]
+
+
+def _fixed_settings(config: Config, declared: PolicyTable) -> Iterator[tuple[str, RawValue]]:
+    """List each setting of the policy that the standard fixes, with the value it gives."""
+    for section, keys in _FIXED_TABLES.items():
+        yield from _given(PolicyTable.of(config.declared.get(section, {}), config.path, section), keys)
+    for name in declared.fields:
+        table = declared.table(name)
+        yield from _given(table, _fixed_keys(config.checks[name]))
+        if config.checks[name].adapter == _UNTYPED_ADAPTER:
+            yield from (
+                (table.where(f"sources[{index}]"), source)
+                for index, source in enumerate(table.strings("sources")) if source in _KNOWN_SOURCES
+            )
+
+
+def _judged_languages(
+    descriptor: AdapterDescriptor, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
+) -> Iterator[str]:
+    """List the language of each inventoried file that the adapter judges and reads."""
+    for path, language in inventory.languages.items():
+        judged = descriptor.judges_tests or not InventoryClasses.is_test(inventory.get(path))
+        if judged and language is not None and descriptor.profile_rule.supports(language, drivers):
+            yield language
+
+
+def _unread_languages(
+    readers: list[AdapterDescriptor], drivers: Mapping[str, languages.Language],
+    inventory: InventoryClasses,
+) -> set[str | None]:
+    """List the languages of the code that none of the adapters has a reader for."""
+    return {
+        language for path in inventory.code_paths
+        if (language := inventory.languages[path]) is None
+        or not any(item.profile_rule.supports(language, drivers) for item in readers)
+    }
+
+
+def _language_adapters() -> list[AdapterDescriptor]:
+    """List the required adapters that read files by their language."""
+    return [item for item in _required_adapters() if not item.profile_rule.repository_wide]
 
 
 def _refuse_unmeasured(
     config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
 ) -> None:
-    descriptors = _required_descriptors()
-    counts = Counter(inventory.languages.get(item) for item in inventory.code_paths)
-    for path in sorted(inventory.code_paths):
-        language = inventory.languages.get(path)
-        descriptor = _unmeasured_descriptor(language, drivers, descriptors)
-        if descriptor is None:
-            continue
+    """Refuse code in a language that no required per-file check reads."""
+    readers = _language_adapters()
+    unread = _unread_languages(readers, drivers, inventory)
+    paths = [path for path in sorted(inventory.code_paths) if inventory.languages[path] in unread]
+    if paths:
+        language = inventory.languages[paths[0]]
+        count = list(map(inventory.languages.get, paths)).count(language)
         raise ConfigError(
-            f"{config.path}: standard profile requires a {descriptor.name} check that "
-            f"measures {language or 'unknown language'} code ({counts[language]} "
-            f"files detected): {path} in class {inventory.get(path)!r} is not measured "
-            f"(no {descriptor.profile_rule.driver} reader)"
+            f"{config.path}: standard profile requires a {readers[0].name} check that "
+            f"measures {language or 'unknown language'} code ({count} "
+            f"files detected): {paths[0]} in class {inventory.get(paths[0])!r} is not measured "
+            f"(no {readers[0].profile_rule.driver} reader)"
         )
 
 
-def _declared_standard_tables(
-    config: Config, standard: Mapping[str, str],
-) -> tuple[dict[str, RawTable], RawTable]:
-    raw_checks = _declared_checks(config)
-    tables: dict[str, RawTable] = {}
-    verification: RawTable = {}
-    for check_id in config.checks:
-        fields = _check_fields(raw_checks, check_id, config.path)
-        adapter = fields.get("adapter")
-        if adapter == "verification":
-            verification = fields
-        elif check_id in standard:
-            tables[check_id] = _merge_standard(
-                _standard_table(check_id, standard[check_id]), fields, config.path, check_id,
-                untyped=adapter == "untyped_interior",
+def _crap_suites(
+    config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
+) -> dict[str, tuple[str, ...]]:
+    """Name every suite that measures each language with production code to score."""
+    scored = Counter(_judged_languages(ADAPTERS[_CRAP_ADAPTER], drivers, inventory))
+    suites = {
+        language: tuple(check.id for check in config.checks.values() if language in check.suite_coverage)
+        for language in scored
+    }
+    for language, measuring in suites.items():
+        if not measuring:
+            raise ConfigError(
+                f"{config.path}: checks: expected a tests check whose suite measures {language} code "
+                f"({scored[language]} files detected), got no suite that measures {language}"
             )
-        elif isinstance(adapter, str) and adapter in _OPTIONAL_BUILDERS:
-            tables[check_id] = _merge_standard(
-                _optional_table(adapter), fields, config.path, check_id,
-            )
-        else:
-            tables[check_id] = dict(fields)
-    return tables, verification
-
-
-def _declared_suites(config: Config) -> dict[str, list[str]]:
-    suites: dict[str, list[str]] = {}
-    for check in config.checks.values():
-        for language in check.suite_coverage:
-            suites.setdefault(language, []).append(check.id)
     return suites
 
 
-def _add_crap_tables(
-    config: Config,
-    drivers: Mapping[str, languages.Language],
-    inventory: InventoryClasses,
-    tables: dict[str, RawTable],
-) -> dict[str, tuple[str, ...]]:
-    from . import crap
-
-    suites = _declared_suites(config)
-    profiled = languages.Languages(drivers).profiled()
-    requirements: dict[str, tuple[str, ...]] = {}
-    for language, paths in _production_languages(inventory).items():
-        record = profiled.get(language)
-        if record is None or record.crap is None:
-            continue
-        bound = suites.get(language)
-        if not bound:
-            raise ConfigError(
-                f"{config.path}: {language}: standard profile requires a tests check that "
-                f"measures {language} code ({len(paths)} files detected): {paths[0]} has no suite; "
-                f"expected a suite that measures {language}"
-            )
-        check_id = _CRAP_CHECKS.get(language, f"{language}-crap")
-        tables[check_id] = {
-            "adapter": _CRAP_ADAPTER, "requires": bound[0], language: {},
-            **_bound_fields(_CRAP_ADAPTER, {"threshold": crap.DEFAULT_CRAP_THRESHOLD}),
-        }
-        requirements[check_id] = tuple(bound)
-    return requirements
+def _standard_table(adapter: str, fields: RawTable) -> RawTable:
+    table = {"adapter": adapter, **_SETTINGS.get(adapter, {}), **fields}
+    if adapter == _UNTYPED_ADAPTER:
+        table["sources"] = [*_KNOWN_SOURCES, *PolicyTable(table, "").strings("sources")]
+    return table
 
 
 def _standard_tables(
-    config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> tuple[dict[str, RawTable], dict[str, tuple[str, ...]]]:
-    standard = _standard_adapters()
-    tables, verification = _declared_standard_tables(config, standard)
-    for check_id, adapter in standard.items():
-        if check_id not in tables and _applies(adapter, drivers, inventory):
-            tables[check_id] = _standard_table(check_id, adapter)
-    requirements = _add_crap_tables(config, drivers, inventory, tables)
-    if verification or _applies("verification", drivers, inventory):
-        tables["verification"] = _merge_standard(
-            _standard_table("verification", "verification"), verification,
-            config.path, "verification",
+    declared: PolicyTable, suites: Mapping[str, tuple[str, ...]], applied: Iterable[str],
+) -> RawTable:
+    """Give the policy's own checks, then CRAP for each language, then the rest of the standard."""
+    standard = _standard_ids()
+    own = {name: fields for name, fields in declared.fields.items() if name not in standard}
+    crap: RawTable = {
+        _CRAP_CHECKS[language]: {"adapter": _CRAP_ADAPTER, "requires": measuring[0], language: {}}
+        for language, measuring in suites.items()
+    }
+    tables = replace(declared, fields=dict.fromkeys(applied, {}) | declared.fields)
+    return own | crap | {
+        name: _standard_table(adapter, tables.table(name).fields)
+        for name, adapter in standard.items() if name in tables.fields
+    }
+
+
+def _read_classes(
+    check: CheckDef, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
+) -> tuple[str, ...] | None:
+    """Leave out of a standard check the classes whose language its adapter has no reader for."""
+    reader = ADAPTERS[check.adapter]
+    if not reader.profile_rule.required:
+        return check.classes
+    unread = _unread_languages([reader], drivers, inventory)
+    left_out = {inventory[path] for path in inventory.code_paths if inventory.languages[path] in unread}
+    return tuple(sorted(InventoryClasses.TABLE.keys() - left_out)) if left_out else None
+
+
+def _standard_checks(
+    config: Config, declared: PolicyTable, drivers: Mapping[str, languages.Language],
+    inventory: InventoryClasses,
+) -> dict[str, CheckDef]:
+    suites = _crap_suites(config, drivers, inventory)
+    applied = [
+        name for name, adapter in _standard_ids().items()
+        if ADAPTERS[adapter].profile_rule.repository_wide
+        or any(_judged_languages(ADAPTERS[adapter], drivers, inventory))
+    ]
+    tables = replace(declared, fields=_standard_tables(declared, suites, applied))
+    required = {_CRAP_CHECKS[language]: measuring for language, measuring in suites.items()}
+    return {
+        name: replace(
+            check, required=required.get(name, check.required),
+            classes=_read_classes(check, drivers, inventory),
         )
-    return tables, requirements
+        for name, check in tables.parse_checks(config.root, ADAPTERS).items()
+    }
 
 
-def _require_error_root(
-    config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> None:
-    if config.error_root is not None:
-        return
-    applies = ADAPTERS["api_shape"].profile_rule.supports
-    if any(applies(language, drivers) for language in _production_languages(inventory)):
+def _apply_standard(
+    root: Path, config: Config, declared: PolicyTable, drivers: Mapping[str, languages.Language],
+) -> Config:
+    """Give the policy every check of the standard for the languages of its tree."""
+    _files, inventory, _ = Inventory(root, config).classify()
+    profiled = languages.Languages(drivers).profiled()
+    _refuse_unmeasured(config, profiled, inventory)
+    standard = _standard_checks(config, declared, profiled, inventory)
+    if config.error_root is None and "api-shape" in standard:
         raise ConfigError(
             f"{config.path}: api_shape.error_root: expected a fully qualified Python class name, "
             "got missing"
         )
+    return replace(
+        config, checks=standard,
+        names=NamesPolicy(frozenset(names.STANDARD_BANNED_NAMES), names.STANDARD_MIN_NAME_LENGTH),
+    )
 
 
 def _ruff_tables(settings: RawTable) -> tuple[RawTable, ...]:
@@ -495,31 +342,15 @@ def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) 
 
 
 def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.Language]) -> Config:
-    """Apply the standard check settings to POLICY and refuse settings the standard owns."""
-    _refuse_fixed(config)
-    if root is None or not (root / ".git").exists():
-        return config
-    _files, inventory, _ = Inventory(root, config).classify()
-    profiled = languages.Languages(drivers).profiled()
-    _refuse_unmeasured(config, profiled, inventory)
-    tables, requirements = _standard_tables(config, profiled, inventory)
-    declared = PolicyTable(
-        {name: dict(fields) for name, fields in tables.items()}, config.path, _CHECKS_KEY,
+    """Return POLICY with every check of the standard, refusing the settings that the standard fixes."""
+    declared = PolicyTable.of(config.declared.get("checks", {}), config.path, "checks")
+    if fixed := list(_fixed_settings(config, declared)):
+        refusals = "; ".join(f"{key}: fixed by the standard, got {value!r}" for key, value in fixed)
+        raise ConfigError(f"{config.path}: {refusals}")
+    standard = (
+        _apply_standard(root, config, declared, drivers)
+        if root is not None and (root / ".git").exists() else config
     )
-    standard_ids = set(_standard_adapters()) | set(_CRAP_CHECKS.values()) | {"verification"}
-    checks = {
-        check_id: replace(
-            check,
-            required=requirements.get(check_id, check.required),
-            standard=check_id in standard_ids,
-        )
-        for check_id, check in declared.parse_checks(config.root, ADAPTERS).items()
-    }
-    updated = config.apply_standard(
-        checks,
-        NamesPolicy(frozenset(names.STANDARD_BANNED_NAMES), names.STANDARD_MIN_NAME_LENGTH),
-    )
-    _require_error_root(updated, profiled, inventory)
-    for check in updated.checks.values():
-        _validate_ruff_standard(updated, check, root)
-    return updated
+    for check in standard.checks.values():
+        _validate_ruff_standard(standard, check, root)
+    return standard

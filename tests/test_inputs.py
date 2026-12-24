@@ -105,7 +105,9 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
-JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml") + """
+JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml").replace(
+    json.dumps(sys.executable), '"python3"',
+) + """
 [api_shape]
 error_root = "errors.PackageError"
 """

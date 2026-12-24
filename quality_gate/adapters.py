@@ -488,7 +488,7 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     )
     if not set(selected).isdisjoint(context.files):
         return None
-    if selected or check.driver_scoped:
+    if selected:
         return names, None
     rule = descriptor.profile_rule
     language = descriptor.requires_suite_coverage

@@ -76,7 +76,7 @@ the gate.
 
 | Consumer | Language | Checks | How it runs the gate |
 | --- | --- | --- | --- |
-| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed_errors`, `compat_shims`, `speculative_generality`, `env_surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `native-shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
+| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed-errors`, `compat-shims`, `speculative-generality`, `env-surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | command checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` (`command`) | Ran beside its own older gate, recording parity first |
 
@@ -87,15 +87,11 @@ inventory. Each [check document](docs/checks) states its standard profile rule a
 Each rule is repository-wide or names a language evidence driver, and the runner records and
 prints `{prefix}: {language}: not measured (no {driver} reader)` once per selected language
 without that driver.
-The gate's own policy uses the standard thresholds.
 
-Policy loading fails if a required adapter lacks its standard coverage, if a required rule
-reads code in a language it has no driver for, if no required per-file rule has a driver for a
-language with code, or if a check loosens a standard threshold. An unmeasured language's error names
-the rule, the language (`unknown language` when none is detected) and one file with its class. A
-coverage error names the adapter and, when applicable,
-the language and file count, and the first unselected file with its class. A threshold error
-names the check, configured threshold and standard.
+Policy loading fails if a policy sets a value the standard fixes, if no required per-file rule has a
+driver for a language with code, or if no suite measures a language with code. An unmeasured
+language's error names the rule, the language (`unknown language` when none is detected) and one
+file with its class.
 The gate owns the Ruff floor: a Ruff configuration that sets `select` must include `E`, `F`, `W`,
 `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
 configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
@@ -105,21 +101,13 @@ names the rule or limit. A Ruff configuration also may not exempt a name or a fl
 `ignore-names`/`extend-ignore-names` entries and ignores of floor rules are refused while the
 policy loads, naming the setting and entry. Names a framework imposes are accepted only under
 a verified `@override`.
-The gate also owns the naming minimums: `[names].banned` must include `x`, `tmp`, `temp`, `data`,
-`obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s`, and `min_length` must be at least 2.
-A consumer may add banned names and raise the length; a missing banned name or a shorter length is
-refused while the policy loads.
+The gate also owns the [banned names and the least name length](docs/checks/names.md#source-names).
 Bash requires the available shell checks. `lint`, `tests` and `verification` are required for Python,
-Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files selects them in
-`lint` and `verification`, installs ShellCheck, and deletes its own ShellCheck `command` check.
+Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files
+installs ShellCheck and deletes its own ShellCheck `command` check.
 
-The candidate policy must cover the candidate tree.
-When upgrading the gate pin, add a `secrets` check to every consumer policy and install
-the pinned Betterleaks scanner. Consumers with Python also need a `types` check assigned
-to their Python convention classes. They also need an [`untyped_interior` check](docs/checks/untyped_interior.md#untyped-data-entry)
-selecting Python. Consumers with Python or Emacs Lisp must configure
-the [naming policy](docs/checks/names.md#source-names), assign `names` and `api_shape` checks
-to their source convention classes, and declare the package error root under `[api_shape]`.
+When upgrading the gate pin, install the pinned Betterleaks scanner and declare the package error
+root under `[api_shape]`.
 The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
 When upgrading the gate pin, each consumer's pin job also meets the suite temporary-directory rule:
 every check that runs repository tests gives each run an empty private `TMPDIR`, a leftover after a
@@ -318,8 +306,9 @@ Inventory fails (exit 1) and prints every violation when the table places a file
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
 a path is unsupported or unreadable. The policy has no classification rules and no preserving
 subject prefixes: a policy that sets `classes`, `rule`, or a fails-first `preserving_subjects` is
-refused at load, naming the key. Each check selects files by the kinds its adapter judges, narrowed
-by its optional `classes` key, whose values are convention-table class names.
+refused at load, naming the key. Each check selects files by the kinds its adapter judges. A
+check outside the standard may narrow that with `classes`, whose values are convention-table class
+names.
 
 Set the optional top-level `module_dirs` field in `quality-gate.toml` to enforce where code lives.
 For example, add this before the first TOML table.
@@ -340,7 +329,7 @@ list disallows all code files.
     python3 -I qg.py hygiene
 
 Hygiene fails (exit 1) for tracked ignored files, paths matching a configured forbidden pattern,
-files larger than `[hygiene].max_bytes` (default `10485760`), and FIFO, socket or device paths.
+files larger than 10485760 bytes, and FIFO, socket or device paths.
 Enumeration and size measurement errors also fail. Git supplies the tracked ignored paths. Sizes use
 `lstat`, including each symlink's own metadata.
 See the [forbidden-path policy](docs/SCHEMA.md#hygiene-path-policy).
@@ -837,7 +826,7 @@ approves the CI run in GitHub.
 
 ### History
 
-The gate measures history itself; policy has no `[history]` table. The report reads the measured
+The report reads the measured
 revision's first-parent history with one `git log --numstat --no-renames` whose fixed presentation
 options ignore attributes files and repository diff settings, over up to 500 commits. A measured
 report has `status: "measured"`, a `range` with the inclusive `newest` and `oldest` commit IDs and
@@ -1007,21 +996,10 @@ and the allowed keys. The smallest policy that works supplies the suite and the 
     run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
     tests_pattern = "^Ran (\\d+) tests? in"
 
-Every standard check applies automatically at its standard settings over every detected language;
-a check the gate adds to its standard later joins from the next pin without a policy edit. A policy
-holds only what the gate cannot know: test suites and how to start them, their time limits with a
-reason, import and load paths, the error root, `untyped_interior` sources beyond the gate's own
-for a language, and checks outside the standard (`command`, `mutation`, `module_depth`,
-`test_cost`).
+Every standard check applies at its standard settings with no declaration. A policy holds only what
+the gate cannot know, and one that sets a value the standard fixes is refused with the key named.
 
-A value the standard fixes is refused with its key named, whether repeated, looser or stricter:
-`[names]` banned names and minimum length, CRAP thresholds, clone lengths, `[hygiene].max_bytes`,
-the shape bounds and the test-cost ceilings. A required check's `classes` key is refused as well.
-CRAP is declared nowhere: each production language is scored from every suite that measures it,
-and a language with code and no such suite is refused by name. `[history]` is gone; the gate reads
-its standard 500-commit window itself.
-
-The complete shape is described once in [`docs/SCHEMA.md`](docs/SCHEMA.md#policy-quality-gatetoml).
+The rules are in [`docs/SCHEMA.md`](docs/SCHEMA.md#policy-quality-gatetoml).
 
 ## Pinned tools and this repository
 

@@ -320,8 +320,6 @@ class ElispTests(FixtureCase):
             first = json.loads(first_path.read_text(encoding="utf-8"))
             second = json.loads((directory / "child-1" / "result.json").read_text(encoding="utf-8"))
             first.update(selected=2, passed=2, test_results=first["test_results"] + second["test_results"])
-            for definition in first["definitions"]:
-                del definition["visits"]
             first_path.write_text(json.dumps(first), encoding="utf-8")
             (directory / "workers.json").write_text("1", encoding="utf-8")
 
@@ -947,15 +945,20 @@ classes = ["lisp"]
              "test_results": [valid["test_results"][0], {**valid["test_results"][0], "position": 1}]},
             {**valid, "definitions": ["bad"]},
             {**valid, "definitions": [{"symbol": None, "file": "src/core.el", "position": 1,
-                                        "stop_points": 1, "reached": 0, "entered": False}]},
+                                        "stop_points": 1, "reached": 0, "visits": [0],
+                                        "entered": False}]},
             {**valid, "definitions": [{"symbol": "x", "file": "../outside.el", "position": 1,
-                                        "stop_points": 1, "reached": 0, "entered": False}]},
+                                        "stop_points": 1, "reached": 0, "visits": [0],
+                                        "entered": False}]},
             {**valid, "definitions": [{"symbol": "x", "file": "src/core.el", "position": 0,
-                                        "stop_points": 1, "reached": 0, "entered": False}]},
+                                        "stop_points": 1, "reached": 0, "visits": [0],
+                                        "entered": False}]},
             {**valid, "definitions": [{"symbol": "x", "file": "src/core.el", "position": 1,
-                                        "stop_points": 1, "reached": 2, "entered": True}]},
+                                        "stop_points": 1, "reached": 2, "visits": [1],
+                                        "entered": True}]},
             {**valid, "definitions": [{"symbol": "x", "file": "tests/suite.el", "position": 1,
-                                        "stop_points": 1, "reached": 1, "entered": True}]},
+                                        "stop_points": 1, "reached": 1, "visits": [1],
+                                        "entered": True}]},
         ]
         selection = collector._ShardSelection(selected=["src/core.el"])
         for document in documents:

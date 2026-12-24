@@ -31,7 +31,8 @@ make -k check DIFF_BASE=origin/main
 
 See [the README](README.md#check) for how the gate judges a candidate tree.
 
-Policy declares `schema = 2` and one `[checks.ID]` table per check using an adapter from the
+Policy declares `schema = 2` and only what the gate cannot know; `quality_gate/profile.py` applies
+every standard check itself. A `[checks.ID]` table uses an adapter from the
 registry in `adapters.py`. The gate fixes file classes in one convention table, `InventoryClasses.TABLE`
 in `quality_gate/files.py` (see [inventory](docs/checks/inventory.md#convention-table)), which carries
 each class's authoritative `test` flag; the behaviour-preserving commit prefix is the gate constant
@@ -39,8 +40,8 @@ each class's authoritative `test` flag; the behaviour-preserving commit prefix i
 `preserving_subjects` key, is refused at load. Each check selects the files by the kinds its adapter
 judges — production code files are selected by every check whose driver reads their language,
 test-flagged files only by adapters that judge tests, and non-code files only by adapters that judge
-non-code — narrowed by the check's optional `classes` key; a clones check selects every inventory code
-file itself and accepts no `classes` key. Adapters declare evidence (`tests`, `crap`, `duplication`,
+non-code. A check outside the standard may narrow that selection with `classes`; a clones check
+selects every inventory code file itself. Adapters declare evidence (`tests`, `crap`, `duplication`,
 `static`) and the result reports each inventoried class with its checks.
 Adapters measure subjects; the core in `ratchet.py` decides raw outcome and policy satisfaction
 against the configured threshold. Every subprocess goes through `runner.py`. Python

@@ -6,7 +6,7 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## External surface ownership
 
-Narrow `surface_owner` with its `classes` key to the code classes you want it to scan. The check
+The check
 belongs to the architecture layer and groups literal external surfaces by
 role and spelling across Python, Emacs Lisp and shell production files.
 
@@ -48,8 +48,7 @@ children receive their file paths as arguments.
 
 ## External surface ownership policy
 
-The `surface_owner` adapter measures the production files its adapter judges, narrowed by an
-optional `classes` key. It belongs to the architecture layer and uses the
+The `surface_owner` adapter measures the production files its adapter judges. It belongs to the architecture layer and uses the
 registered Python AST, batch Emacs Lisp and shell readers.
 
 ```toml

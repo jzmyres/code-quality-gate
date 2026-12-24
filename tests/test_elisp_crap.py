@@ -174,7 +174,7 @@ class ElispCrapTests(FixtureCase):
         self.assertFalse(elisp_crap._edebug_evidence([{"file": "src/core.el"}]))
         valid = elisp_crap._EdebugDefinition(
             file="src/core.el", symbol="sample", position=1,
-            stop_points=1, reached=1, entered=True,
+            stop_points=1, reached=1, visits=[1], entered=True,
         )
         self.assertTrue(elisp_crap._edebug_evidence([valid]))
 
@@ -217,14 +217,14 @@ class ElispCrapTests(FixtureCase):
         }
         entry = elisp_crap._EdebugDefinition(
             file="src/core.el", symbol="sample", position=10,
-            stop_points=1, reached=1, entered=True,
+            stop_points=1, reached=1, visits=[1], entered=True,
         )
         self.assertTrue(elisp_crap._within_span(definition, entry, file_keys))
         for file, position in (("src/core.el", 9), ("src/core.el", 20), ("src/other.el", 10)):
             with self.subTest(file=file, position=position):
                 other = elisp_crap._EdebugDefinition(
                     file=file, symbol="sample", position=position,
-                    stop_points=1, reached=1, entered=True,
+                    stop_points=1, reached=1, visits=[1], entered=True,
                 )
                 self.assertFalse(elisp_crap._within_span(definition, other, file_keys))
 
@@ -647,24 +647,6 @@ class EdebugMergeTests(FixtureCase):
         measurement = report_object(disjoint, "measurement")
         self.assertEqual(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))
         self.assertEqual(report_field(disjoint, float, "value"), 2.0)
-
-        missing_visits: list[elisp_crap._EdebugDefinition] = [{
-            "file": "src/sample.el", "symbol": "sample-branch", "position": 1,
-            "stop_points": 2, "reached": 1, "entered": True,
-        }]
-        self.assertEqual(
-            elisp_crap._merge_edebug_suites([missing_visits, missing_visits]),
-            (None, "coverage unreliable: cannot merge Edebug evidence for "
-                   "src/sample.el:sample-branch without visit counts"),
-        )
-        with_visits: list[elisp_crap._EdebugDefinition] = [{
-            "file": "src/sample.el", "symbol": "sample-branch", "position": 1,
-            "stop_points": 2, "reached": 1, "entered": True, "visits": [1, 0],
-        }]
-        merged, problem = elisp_crap._merge_edebug_suites([with_visits, with_visits])
-        self.assertIsNone(problem)
-        assert merged is not None
-        self.assertEqual(merged[0]["reached"], 1)
 
     def test_suite_problems_name_the_unreliable_suite(self) -> None:
         self._prepare('(should nil)')

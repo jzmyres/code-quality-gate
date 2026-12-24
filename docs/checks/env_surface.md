@@ -62,7 +62,7 @@ Each finding contains the locations of matching occurrences. The
 ## Environment access policy
 
 The `env_surface` adapter reads all code and test-flagged files its adapter judges. Its only
-accepted keys are `adapter`, `classes` and `reasons`. `allow` and
+accepted keys are `adapter` and `reasons`. `allow` and
 `allow_computed_python` are refused at load, naming the key.
 
 The Python AST driver reads `.py` files and Python shebang scripts. The Emacs

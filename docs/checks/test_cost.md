@@ -1,6 +1,6 @@
 # test_cost
 
-Standard profile: optional; no threshold; judges test files; skips files the inventory does not decide are code.
+Standard profile: optional; threshold 153; `max_changed_test_cost_medians` at most 38; judges test files; skips files the inventory does not decide are code.
 Rules: `test_cost/test-cost` (repository-wide); `test_cost/leftover` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
 
@@ -15,9 +15,9 @@ Pytest includes the setup and teardown work done in that node's protocol. Unitte
 per-case setup, teardown and cleanup when they run inside the case. ERT needs
 `current-cpu-time` and a waited-child CPU counter.
 
-Declare a `test_cost` check after the suite checks it consumes. Its ceilings are gate data:
-153 check medians for unchanged tests and 38 check medians for changed tests, with the reasons the
-standard records. A policy sets neither ceiling. In `check --preflight`, test-cost reads the
+Declare a `test_cost` check after the suite checks it consumes. Its two ceilings belong to the
+gate: 153 check medians for unchanged tests and 38 for changed tests. A policy that sets either is
+refused. In `check --preflight`, test-cost reads the
 selected suite run and judges only the changed files and selected tests.
 
 ```toml
@@ -26,11 +26,9 @@ adapter = "test_cost"
 ```
 
 The check divides each test's CPU seconds by the median CPU seconds of all tests measured
-by the check in the same run, across suites. The example allows up to twice the check median
-for unchanged tests and up to the median for changed tests. The check uses all earlier checks
+by the check in the same run, across suites. The check uses all earlier checks
 producing test evidence unless `requires` names one. With a judged diff base, test-cost and
 fails-first share the classification of new, assertion-altered and setup-changed native test IDs.
-If the changed-test ceiling is unset, changed tests use the general ceiling.
 Without a diff base, the general ceiling applies and the report gives the reason the changed-test
 ceiling was not measured.
 

@@ -421,22 +421,20 @@ def _valid_visits[Value](item: JsonObject, visits: Value) -> bool:
             and all(map(_count, visits)) and _reached(visits) == item["reached"])
 
 
-def _definition_report[Value](item: Value, selected: list[str], workers: int) -> bool:
+def _definition_report[Value](item: Value, selected: list[str]) -> bool:
     if not isinstance(item, dict):
         return False
-    if workers == 1 and "visits" not in item:
-        return _definition(item, selected)
     fields = item.copy()
     visits = fields.pop("visits", None)
     return _definition(fields, selected) and _valid_visits(fields, visits)
 
 
-def _validate_definitions(document: JsonObject, selected: list[str], workers: int) -> None:
+def _validate_definitions(document: JsonObject, selected: list[str]) -> None:
     definitions = document["definitions"]
     if not isinstance(definitions, list):
         raise ValueError("a list of valid instrumented definitions")
     for definition in definitions:
-        if not _definition_report(definition, selected, workers):
+        if not _definition_report(definition, selected):
             name = definition.get("symbol") if isinstance(definition, dict) else definition
             raise ValueError(f"valid instrumented definition and stop-point counts, got invalid {name!r}")
 
@@ -509,7 +507,7 @@ def _valid_document[Value](
         _compare_selection(selection.expected, ids)
     positions = range(selection.index, len(ids), selection.workers)
     _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions))
-    _validate_definitions(document, selection.selected, selection.workers)
+    _validate_definitions(document, selection.selected)
     return True
 
 
@@ -550,21 +548,11 @@ def sum_edebug_definitions(first: list[EdebugDefinition], current: list[EdebugDe
         before, after = _definition_signature(previous), _definition_signature(definition)
         if before != after:
             raise ValueError("instrumented definitions differ: "
-                             f"expected {before!r} from child 0, got {after!r}")
+                             f"expected {before!r} from the first report, got {after!r}")
         assert previous is not None and definition is not None
-        before_visits = previous.get("visits")
-        after_visits = definition.get("visits")
-        if None in (before_visits, after_visits):
-            raise ValueError(
-                f"cannot merge Edebug evidence for {previous['file']}:{previous['symbol']} "
-                "without visit counts"
-            )
-        assert before_visits is not None
-        assert after_visits is not None
         previous["entered"] |= definition["entered"]
-        visits = [a + b for a, b in zip(before_visits, after_visits, strict=True)]
-        previous["visits"] = visits
-        previous["reached"] = _reached(visits)
+        previous["visits"] = [a + b for a, b in zip(previous["visits"], definition["visits"], strict=True)]
+        previous["reached"] = _reached(previous["visits"])
 
 
 def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
@@ -576,9 +564,6 @@ def _merge_documents(documents: list[_ErtReport]) -> _ErtReport:
         merged["skipped"] += document["skipped"]
         merged["test_results"].extend(document["test_results"])
     merged["test_results"].sort(key=lambda row: row["position"])
-    for definition in merged["definitions"]:
-        if "visits" in definition:
-            definition["reached"] = _reached(definition["visits"])
     return merged
 
 

@@ -54,8 +54,8 @@ selection fails. A tool that cannot run or returns invalid output fails the chec
 input paths. A tool run with zero diagnostics passes. Lint supplies static evidence.
 
 The `elisp_compile` and `elisp_checkdoc` adapters were removed. A policy that uses either adapter
-fails to load with the standard unknown-adapter error. Choose a check ID for the `lint` adapter,
-narrow it with `classes` where needed, and move the Emacs `load_path` to that check's table.
+fails to load with the standard unknown-adapter error. Move the Emacs `load_path` to
+`[checks.lint]`.
 
 The gate's Ruff floor requires parameter and return annotations (`ANN`, including `ANN401`),
 rejects Boolean positional parameters and arguments (`FBT`), limits function definitions to five
@@ -101,5 +101,4 @@ limit above the standard is refused by the standard profile.
   share a row with `language: null`. `measurement.not_measured` is empty for lint.
 * The `elisp_compile` and `elisp_checkdoc` adapters were removed. Policies
   that use them fail to load with the standard unknown-adapter error.
-  Check IDs are consumer-chosen. Use an entry with `adapter = "lint"`,
-  narrow it with `classes` where needed, and move the Elisp `load_path` there.
+  Move the Elisp `load_path` to `[checks.lint]`.

@@ -84,41 +84,17 @@ min_tokens = 50
 
         history = fixture + 'reasons.min_tokens = "use the pinned tool default"\n\n[history]\ncommits = 17\n'
         self.write_config(history)
-        with self.assertRaisesRegex(policy.ConfigError, r"history\.commits:.*reason.*17"):
+        with self.assertRaisesRegex(policy.ConfigError, r"history: unknown key"):
             load_config(self.repo)
         self.write_config(history + 'reasons.commits = "include the fixture commits"\n')
-        self.assertIsNotNone(load_config(self.repo).history)
+        with self.assertRaisesRegex(policy.ConfigError, r"history: unknown key"):
+            load_config(self.repo)
 
     def test_reason_for_absent_or_zero_key_is_refused(self) -> None:
         for threshold in ("", "threshold = 0\n"):
             with self.subTest(threshold=threshold):
                 self.write_config(THRESHOLD_POLICY + threshold + 'reasons = {threshold = "fixture cutoff"}\n')
                 with self.assertRaisesRegex(policy.ConfigError, r"checks\.crap\.reasons\.threshold:"):
-                    load_config(self.repo)
-
-    def test_parse_history_requires_commits_and_supplies_coupling_defaults(self) -> None:
-        path = self.config_path
-        with self.assertRaisesRegex(policy.ConfigError, r"history\.commits"):
-            policy._parse_history(PolicyTable({"history": {}}, path))
-        self.write_config(BASE_CONFIG + """
-[history]
-commits = 17
-reasons.commits = "exercise a custom history window"
-""")
-        history = load_config(self.repo).history
-        self.assertEqual(history, policy._HistorySpec(17, 5, 5, 30, 30))
-
-    def test_history_policy_rejects_invalid_fields(self) -> None:
-        for table, key in (
-            ('history = true\n' + BASE_CONFIG, "history"),
-            (BASE_CONFIG + '\n[history]\ncommits = 0\n', "history.commits"),
-            (BASE_CONFIG + '\n[history]\ncommits = true\n', "history.commits"),
-            (BASE_CONFIG + '\n[history]\ncommits = 5\nmin_coupling = 101\n', "history.min_coupling"),
-            (BASE_CONFIG + '\n[history]\ncommits = 5\nenforcement = "optional"\n', "history.enforcement"),
-        ):
-            with self.subTest(key=key):
-                self.write_config(table)
-                with self.assertRaisesRegex(policy.ConfigError, rf": {key.replace('.', '[.]')}:"):
                     load_config(self.repo)
 
     def test_module_graph_rejects_shared_base_as_an_unknown_key(self) -> None:

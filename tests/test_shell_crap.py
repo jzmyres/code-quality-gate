@@ -183,6 +183,39 @@ tests_pattern = "^Ran (\\\\d+) tests? in"
 BASH_SUITE = "#!/bin/bash\nprintf 'Ran 1 test in 0.001s\\n'\n"
 
 
+class SuiteUnionTests(FixtureCase):
+    """Score Bash from the union of the lines that every suite ran."""
+
+    enforce_profile = True
+
+    def test_each_suite_adds_the_lines_it_ran(self) -> None:
+        (self.repo / "a.py").unlink()
+        self.add_file("example.sh", (
+            "#!/bin/bash\none() {\n    printf 'one\\n'\n}\n"
+            "two() {\n    printf 'two\\n'\n}\n\"$1\"\n"
+        )).chmod(0o755)
+        policy = "schema = 2\n"
+        for name in ("one", "two"):
+            self.add_file(f"tests/test_{name}.py", (
+                "import subprocess\nimport unittest\n\n\nclass RunScript(unittest.TestCase):\n"
+                "    def test_script(self) -> None:\n"
+                f"        ran = subprocess.run(['./example.sh', '{name}'], capture_output=True, text=True)\n"
+                f"        self.assertEqual(ran.stdout, '{name}\\n')\n"
+            ))
+            policy += (
+                f'\n[checks.tests-{name}]\nadapter = "tests"\n\n[checks.tests-{name}.python]\n'
+                f'run = ["{{python}}", "-m", "unittest", "tests/test_{name}.py"]\n'
+                "tests_pattern = '^Ran (\\d+) tests? in'\n"
+            )
+        self.write_config(policy)
+        result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        rows = report_rows(self.check_by_id(document, "shell-crap"), "findings")
+        self.assertEqual({row["subject"]: row["value"] for row in rows}, {
+            "example.sh:<module>": 1.0, "example.sh:one": 1.0, "example.sh:two": 1.0,
+        })
+
+
 class BashOnlySuiteTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()

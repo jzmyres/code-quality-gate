@@ -437,7 +437,6 @@ def _function_churn(
 
 def _measure(config: Config, revision: str, results: Iterable[CheckResult]) -> Measurement:
     root, spec = config.root, config.history
-    assert spec is not None
     args = [*LOG, f"--max-count={spec.commits}", revision, "--"]
     commits = _git_output(root, args, lambda log_bytes: _parse_log(log_bytes, spec.commits))
     eligible = _eligible_commits(commits, spec.max_changeset_size)
@@ -463,8 +462,6 @@ def measure(
     config: Config, revision: str | None, results: Iterable[CheckResult],
 ) -> Measurement:
     """Measure file churn, function churn, and change coupling."""
-    if config.history is None:
-        return {"status": "not measured", "reason": "the policy declares no [history]"}
     try:
         return _measure(config, revision or "HEAD", results)
     except GitInspectionError as error:
