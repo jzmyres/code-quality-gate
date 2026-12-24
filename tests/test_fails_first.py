@@ -436,6 +436,114 @@ class FailsFirstTests(FixtureCase):
     def test_ert_fix_reports_setup_only_changes_without_replay(self) -> None:
         self.assert_setup_changed("gpw-old", ert=True)
 
+    def judge_moved_test(self, source: str) -> tuple[dict[str, object], str, str, str]:
+        moved_file = "tests/test_moved.py"
+        moved_id = "test_moved.Feature.test_old"
+        (self.repo / TEST_FILE).unlink()
+        self.add_file(moved_file, source)
+        self.add_file("a.py", "answer = 2\n")
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        return self.check_by_id(document, "fails-first"), process.stderr, moved_file, moved_id
+
+    def judge_moved_assertion(self, expected: str) -> tuple[dict[str, object], str, str, str]:
+        changed = OLD_TEST.replace(
+            "        a.answer = 2", f"        self.assertEqual(a.answer, {expected})",
+        )
+        return self.judge_moved_test(PYTHON_TEST_HEADER + changed)
+
+    def test_moved_test_is_a_setup_change_with_its_origin_and_without_replay(self) -> None:
+        result, output, moved_file, moved_id = self.judge_moved_test(PYTHON_TEST_HEADER + OLD_TEST)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(
+            (finding["subject"], finding["file"], finding["kind"], finding["status"], finding["blocking"]),
+            (moved_id, moved_file, "setup", "setup_changed", False),
+        )
+        self.assertEqual(
+            (finding.get("moved_from"), finding.get("moved_from_file")),
+            (OLD_TEST_ID, TEST_FILE),
+        )
+        for text in (OLD_TEST_ID, TEST_FILE, moved_id, moved_file, "moved from"):
+            self.assertIn(text, output)
+
+    def test_moved_test_with_changed_assertion_is_altered_and_replayed(self) -> None:
+        result, output, moved_file, moved_id = self.judge_moved_assertion("2")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [moved_id])
+        self.assertEqual(report_rows(result, "measurement", "red_test_details"), [{
+            "subject": moved_id, "file": moved_file, "kind": "altered",
+            "moved_from": OLD_TEST_ID, "moved_from_file": TEST_FILE,
+        }])
+        self.assertIn(f"altered test {moved_id} proved red", output)
+        self.assertIn(f"moved from {OLD_TEST_ID} ({TEST_FILE})", output)
+
+    def test_moved_test_with_changed_assertion_passing_on_base_is_refused(self) -> None:
+        result, output, moved_file, moved_id = self.judge_moved_assertion("1")
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual(result["reason"], "altered tests passed on the base")
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 1)
+        finding, = report_rows(result, "findings")
+        self.assertEqual(
+            (finding["subject"], finding["file"], finding["kind"], finding["status"], finding["blocking"]),
+            (moved_id, moved_file, "altered", "passed_on_base", True),
+        )
+        self.assertEqual(
+            (finding.get("moved_from"), finding.get("moved_from_file")),
+            (OLD_TEST_ID, TEST_FILE),
+        )
+        self.assertIn(OLD_TEST_ID, output)
+        self.assertIn(moved_id, output)
+
+    def test_moved_match_requires_a_single_test_and_leaves_other_new_tests_new(self) -> None:
+        ambiguous = PYTHON_TEST_HEADER + (
+            "import a\n\nclass Feature(unittest.TestCase):\n"
+            "    def test_same(self):\n"
+            "        self.assertEqual(a.answer, 1)\n"
+        )
+        removed = PYTHON_TEST_HEADER + (
+            "import a\n\nclass Feature(unittest.TestCase):\n"
+            "    def test_removed(self):\n"
+            "        self.assertEqual(a.answer, 1)\n"
+        )
+        self.add_file("tests/test_ambiguous.py", ambiguous)
+        self.add_file("tests/test_deleted.py", removed)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.repo / TEST_FILE).unlink()
+        (self.repo / "tests/test_ambiguous.py").unlink()
+        (self.repo / "tests/test_deleted.py").unlink()
+        self.add_file("tests/test_moved.py", PYTHON_TEST_HEADER + OLD_TEST)
+        self.add_file("tests/test_first.py", ambiguous)
+        self.add_file("tests/test_second.py", ambiguous)
+        self.add_file("tests/test_new.py", PYTHON_TEST_HEADER + (
+            "import a\n\nclass Feature(unittest.TestCase):\n"
+            "    def test_other(self):\n"
+            "        self.assertEqual(a.answer, 2)\n"
+        ))
+        config = load_config(self.repo)
+        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
+        moved_id = "test_moved.Feature.test_old"
+        first_id = "test_first.Feature.test_same"
+        second_id = "test_second.Feature.test_same"
+        new_id = "test_new.Feature.test_other"
+        removed_id = "test_deleted.Feature.test_removed"
+        self.assertEqual(
+            changes.ids, {("unit", "python"): {moved_id, first_id, second_id, new_id}},
+        )
+        self.assertEqual(
+            changes.new_ids(), {("unit", "python"): {first_id, second_id, new_id}},
+        )
+        self.assertNotIn(removed_id, changes.ids[("unit", "python")])
+        self.assertNotIn(removed_id, changes.new_ids()[("unit", "python")])
+
     def assert_strict_failure(self, result: dict[str, object], name: str) -> None:
         self.assertEqual(result["outcome"], "fail", result)
         finding, = report_rows(result, "findings")

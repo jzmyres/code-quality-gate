@@ -868,7 +868,13 @@ Emacs Lisp uses ERT symbol names.
 Aggregate command and shell reports have no native IDs for this check.
 
 Discovery counts new and altered IDs. An ID present only in the candidate is
-new. A shared ID is altered when its assertion digest differs. Python hashes
+new unless it uniquely matches an ID present only in the base by function name
+(the final ID component after `::` when present, otherwise after `.`). A unique
+match with the same assertion digest is reported as `setup_changed` from the
+base ID and file to the candidate ID and file and is excluded from replay; a
+unique match with a different assertion digest is altered. When more than one
+candidate-only or base-only ID has the same function name, no pair matches and
+each candidate-only ID is new. A shared ID is altered when its assertion digest differs. Python hashes
 the parsed `assert` statements, `self.assert*` calls and `pytest.raises`
 calls of the unwrapped function in source order. ERT hashes the printed
 `should`, `should-not` and `should-error` forms before macro expansion.
@@ -937,13 +943,15 @@ Under the strict rule, a Git commit in `BASE..HEAD` can exempt an exact ID with 
 `status = "exempted"`, `blocking = false` and the commit SHA in `commit`.
 An ID passing on the base has `status = "passed_on_base"` and blocks only
 strict changes. Replay findings have `subject`, `rule`, `file`, `kind` (`new` or
-`altered`), `status` and `blocking`. A `not_runnable_on_base` finding also lists
+`altered`), `status` and `blocking`. A moved test finding adds `moved_from`
+and, when known, `moved_from_file` naming its base ID and file. A `not_runnable_on_base` finding also lists
 the verified `missing_definitions`. A finding for a public name has the name as `subject`, its
 `file`, `kind = "interface"`, `status = "hidden_behaviour_change"`, `change` (`added` or
 `removed`) and a `message`. The result's `measurement` records
 `commit_kind` (`strict` or `preserving`) and counts in `new_tests`,
 `altered_tests`, and `proved_red`. It also records the IDs in `red_tests`,
-rows with `subject`, `file`, and `kind` in `red_test_details`, and the check IDs in
+rows with `subject`, `file`, and `kind` in `red_test_details` (with
+`moved_from` and `moved_from_file` for a moved test), and the check IDs in
 `unmeasured_suites` that have no native driver. `duration_seconds` includes
 checkout, discovery and replay.
 

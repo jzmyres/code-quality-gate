@@ -31,7 +31,16 @@ its source and expected output, so inserting, deleting or moving neighbours
 does not change its ID; identical examples in one file differ by an ordinal
 suffix. A changed doctest source or expected output gets a new ID and is judged
 on the base as a new test. A test whose definition changed but whose assertions
-stayed the same is reported as `setup changed` and excluded from replay. Aggregate
+stayed the same is reported as `setup changed` and excluded from replay. An ID
+present only in the candidate and an ID present only in the base match when
+their function name is the same and each has no other candidate-only or
+base-only ID with that function name: the final ID component after `::` when
+the ID contains it, otherwise after `.`. A unique match whose assertions are
+the same is reported as `setup changed` from the base ID and file to the
+candidate ID and file, and excluded from replay. A unique match whose
+assertions differ is an altered test. When more than one test fits, each
+candidate-only ID is a new test and a base-only ID with no match follows
+removal. Aggregate
 shell summary counts are unmeasured. An unsupported Python test launcher
 leaves the check unmeasured and reports the command and supported launcher kinds.
 

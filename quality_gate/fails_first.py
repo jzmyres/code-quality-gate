@@ -422,7 +422,10 @@ class _Evidence:
         if self.errors:
             lines.append(f"{prefix}: not measured ({'; '.join(self.errors)})")
         for test in sorted(self.red, key=lambda item: (item.name, item.file)):
-            lines.append(f"{prefix}: {test.kind} test {test.name} proved red")
+            line = f"{prefix}: {test.kind} test {test.name} proved red"
+            if test.moved_from is not None:
+                line = f"{line}: {_move_text(test.moved_from, test.moved_from_file, test.name, test.file)}"
+            lines.append(line)
         lines.extend(self.summary(prefix))
         lines.extend(
             f"{prefix}: suite {name} not measured (no native suite driver)" for name in self.unsupported
@@ -441,15 +444,23 @@ class _JudgedTest:
     name: str
     file: str
     kind: _TestKind
+    moved_from: str | None = None
+    moved_from_file: str = ""
 
     def report(self) -> _TestDetails:
-        return _TestDetails(subject=self.name, file=self.file, kind=self.kind)
+        details = _TestDetails(subject=self.name, file=self.file, kind=self.kind)
+        if self.moved_from is not None:
+            details["moved_from"] = self.moved_from
+            details["moved_from_file"] = self.moved_from_file
+        return details
 
 
 class _TestDetails(TypedDict):
     subject: str
     file: str
     kind: _TestKind
+    moved_from: NotRequired[str]
+    moved_from_file: NotRequired[str]
 
 
 class _TestFinding(TypedDict):
@@ -463,6 +474,12 @@ class _TestFinding(TypedDict):
     missing_definitions: NotRequired[list[str]]
     change: NotRequired[str]
     message: NotRequired[str]
+    moved_from: NotRequired[str]
+    moved_from_file: NotRequired[str]
+
+
+def _move_text(origin: str, origin_file: str, destination: str, destination_file: str) -> str:
+    return f"moved from {origin} ({origin_file}) to {destination} ({destination_file})"
 
 
 def _finding_line(row: FindingDocument) -> str:
@@ -470,7 +487,19 @@ def _finding_line(row: FindingDocument) -> str:
         return f"{row['rule']}: {message}"
     status = str(row["status"])
     kind = "" if status == _SETUP_CHANGED else f"{row[ResultField.KIND]} "
-    return f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
+    line = f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
+    if (origin := row.get("moved_from")) is not None:
+        move = _move_text(
+            str(origin), str(row.get("moved_from_file", "")), str(row["subject"]), str(row.get("file", "")),
+        )
+        line = f"{line}: {move}"
+    return line
+
+
+def _add_origin(finding: _TestFinding, origin: str, origin_file: str) -> None:
+    finding["moved_from"] = origin
+    if origin_file:
+        finding["moved_from_file"] = origin_file
 
 
 def _finding(
@@ -481,11 +510,25 @@ def _finding(
         subject=test.name, file=test.file, kind=test.kind,
         blocking=blocking, status=status, rule=f"{ADAPTER.name}/{status}",
     )
+    if test.moved_from is not None:
+        _add_origin(finding, test.moved_from, test.moved_from_file)
     if commit is not None:
         finding["commit"] = commit
         finding["status"] = _EXEMPTED
         finding["blocking"] = False
         finding["rule"] = f"{ADAPTER.name}/{_EXEMPTED}"
+    return finding
+
+
+def _setup_finding(
+    name: str, file: str, origin: str | None = None, origin_file: str = "",
+) -> _TestFinding:
+    finding = _TestFinding(
+        subject=name, file=file, kind="setup", blocking=False, status=_SETUP_CHANGED,
+        rule=f"{ADAPTER.name}/{_SETUP_CHANGED}",
+    )
+    if origin is not None:
+        _add_origin(finding, origin, origin_file)
     return finding
 
 
@@ -526,7 +569,9 @@ class _HistoricDiscovery:
 
     def record(self, suite: _Suite, receipt: SuiteEvidence) -> None:
         self.seen.setdefault(suite.key, {}).update({
-            name: _TestDefinition(receipt.definitions.get(name), receipt.assertions.get(name))
+            name: _TestDefinition(
+                receipt.definitions.get(name), receipt.assertions.get(name), receipt.tests[name],
+            )
             for name in receipt.tests
         })
         if receipt.collection_errors:
@@ -543,15 +588,63 @@ class _HistoricDiscovery:
 class _TestDefinition:
     source: str | None
     assertions: str | None
+    file: str = ""
+
+    def _assertions_changed(self, after: _TestDefinition, test: _JudgedTest) -> bool:
+        if None in (self.assertions, after.assertions):
+            raise MeasurementUnavailableError(f"no comparable test assertions for {test.name} in {test.file}")
+        return self.assertions != after.assertions
 
     def change(self, after: _TestDefinition, test: _JudgedTest) -> Literal["altered", "setup"] | None:
         if None in (self.source, after.source):
             raise MeasurementUnavailableError(f"no comparable test definition for {test.name} in {test.file}")
-        if None in (self.assertions, after.assertions):
-            raise MeasurementUnavailableError(f"no comparable test assertions for {test.name} in {test.file}")
-        if self.assertions != after.assertions:
+        if self._assertions_changed(after, test):
             return "altered"
         return "setup" if self.source != after.source else None
+
+
+def _function_name(test_name: str) -> str:
+    if "::" in test_name:
+        return test_name.rsplit("::", 1)[1]
+    return test_name.rsplit(".", 1)[-1]
+
+
+def _moved_pairs(candidate_only: Iterable[str], base_only: Iterable[str]) -> dict[str, str]:
+    candidates: dict[str, list[str]] = {}
+    bases: dict[str, list[str]] = {}
+    for name in sorted(candidate_only):
+        candidates.setdefault(_function_name(name), []).append(name)
+    for name in sorted(base_only):
+        bases.setdefault(_function_name(name), []).append(name)
+    pairs: dict[str, str] = {}
+    for function, base_names in bases.items():
+        candidate_names = candidates.get(function, [])
+        if len(base_names) == len(candidate_names) == 1:
+            pairs[candidate_names[0]] = base_names[0]
+    return pairs
+
+
+def _classify_test(
+    name: str, file: str, discovered: SuiteEvidence, known: dict[str, _TestDefinition],
+    moved: dict[str, str],
+) -> _JudgedTest | _TestFinding | None:
+    if origin := moved.get(name):
+        before = known[origin]
+        after = _TestDefinition(discovered.definitions.get(name), discovered.assertions.get(name), file)
+        altered = _JudgedTest(name, file, "altered", origin, before.file)
+        if before._assertions_changed(after, altered):
+            return altered
+        return _setup_finding(name, file, origin, before.file)
+    if name not in known:
+        return _JudgedTest(name, file, "new")
+    altered = _JudgedTest(name, file, "altered")
+    after = _TestDefinition(discovered.definitions.get(name), discovered.assertions.get(name))
+    change = known[name].change(after, altered)
+    if change == "altered":
+        return altered
+    if change == "setup":
+        return _setup_finding(name, file)
+    return None
 
 
 def _changed_tests(
@@ -559,21 +652,16 @@ def _changed_tests(
 ) -> tuple[dict[str, _JudgedTest], list[_TestFinding]]:
     tests: dict[str, _JudgedTest] = {}
     setup: list[_TestFinding] = []
+    moved = _moved_pairs(
+        discovered.tests.keys() - known.keys(),
+        known.keys() - discovered.tests.keys(),
+    )
     for name in sorted(discovered.tests):
-        file = discovered.tests[name]
-        if name not in known:
-            tests[name] = _JudgedTest(name, file, "new")
-            continue
-        altered = _JudgedTest(name, file, "altered")
-        after = _TestDefinition(discovered.definitions.get(name), discovered.assertions.get(name))
-        change = known[name].change(after, altered)
-        if change == "altered":
-            tests[name] = altered
-        elif change == "setup":
-            setup.append(_TestFinding(
-                subject=name, file=file, kind="setup", blocking=False, status=_SETUP_CHANGED,
-                rule=f"{ADAPTER.name}/{_SETUP_CHANGED}",
-            ))
+        outcome = _classify_test(name, discovered.tests[name], discovered, known, moved)
+        if isinstance(outcome, _JudgedTest):
+            tests[name] = outcome
+        elif outcome is not None:
+            setup.append(outcome)
     return tests, setup
 
 
