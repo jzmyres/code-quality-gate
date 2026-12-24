@@ -144,7 +144,7 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("a.py: code file outside declared module directories (none)", result.stderr)
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(result.stdout, "inventory: 4 files classified\n")

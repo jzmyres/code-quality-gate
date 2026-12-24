@@ -40,6 +40,7 @@ from support import (
 )
 from support_adapters import SLEEP_STUB, STUB_ADAPTER, still_alarm
 from support_crap import crap_config
+from support_python_tests import tests_config
 
 from quality_gate import elisp_lint, python_lang, python_types
 from quality_gate.adapter_core import AdapterContext
@@ -98,14 +99,6 @@ def _two_check_config() -> str:
         'classes = ["python"]\n'
     )
 
-
-def _python_tests_config() -> str:
-    return BASE_CONFIG + (
-        '\n[checks.tests]\nadapter = "tests"\n'
-        '[checks.tests.python]\n'
-        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-        "tests_pattern = '^Ran (\\d+) tests? in'\n"
-    )
 
 
 def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
@@ -262,7 +255,7 @@ class CheckTests(FixtureCase):
             + "    def test_ok(self):\n"
             + "        self.assertTrue(True)\n",
         )
-        self.write_config(_python_tests_config())
+        self.write_config(tests_config())
         for _ in range(2):
             result = self.run_qg("check", env=self.default_tool_env())
             self.assertEqual(result.returncode, 0, output(result))
@@ -392,36 +385,26 @@ class PartialRunTests(FixtureCase):
 
     def test_only_runs_selected_checks_in_policy_order(self) -> None:
         marker = self.repo / "smoke-ran"
-        self.add_file(
-            "tests/smoke_order.py",
-            f"import pathlib\npathlib.Path({str(marker)!r}).write_text('x')\n"
-            "print('Ran 1 test in 0.001s')\n",
-        )
-        self.add_file(
-            "tests/lint_order.py",
-            f"import pathlib\nassert pathlib.Path({str(marker)!r}).read_text() == 'x'\n"
-            "print('Ran 1 test in 0.001s')\n",
-        )
-        self.write_config(
-            "schema = 2\n\n"
-            + "\n".join([
-                "[checks.smoke]",
-                'adapter = "tests"',
-                'classes = ["doc"]',
-                "[checks.smoke.python]",
-                'run = ["{python}", "tests/smoke_order.py"]',
-                "tests_pattern = '^Ran (\\d+) tests? in'",
-                "",
-                "[checks.lint]",
-                'adapter = "tests"',
-                'classes = ["doc"]',
-                "[checks.lint.python]",
-                'run = ["{python}", "tests/lint_order.py"]',
-                "tests_pattern = '^Ran (\\d+) tests? in'",
-            ])
-            + "\n"
-        )
-        result, document = self.run_json("--only", "lint", "smoke")
+        suites = []
+        for name, action in (
+            ("smoke", 'self.assertEqual(marker.write_text("x"), 1)'),
+            ("lint", 'self.assertEqual(marker.read_text(), "x")'),
+        ):
+            filename = f"{name}_order.py"
+            self.add_file(
+                f"tests/{filename}",
+                PYTHON_TEST_HEADER + "from pathlib import Path\n"
+                "class OrderTests(unittest.TestCase):\n"
+                "    def test_order(self):\n"
+                f"        marker = Path({str(marker)!r})\n"
+                f"        {action}\n",
+            )
+            argv = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", filename]
+            suites.append(tests_config(run=json.dumps(argv)).partition("schema = 2")[2].replace(
+                "checks.tests", f"checks.{name}",
+            ))
+        self.write_config("schema = 2\n" + "".join(suites))
+        result, document = self.run_json("--only", "lint", "smoke", env=self.default_tool_env())
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
         self.assertIn("check: smoke (tests)", text)
@@ -442,17 +425,17 @@ class PartialRunTests(FixtureCase):
         self.assertEqual(document["selected"], ["lint"])
 
     def test_a_selected_check_runs_its_prerequisite_first(self) -> None:
-        self.add_file("tests/prereq.py", "print('Ran 1 test in 0.001s')\n")
+        self.add_file(
+            "tests/test_prereq.py", PYTHON_TEST_HEADER
+            + "from pathlib import Path\nclass PrerequisiteTests(unittest.TestCase):\n"
+            "    def test_input(self):\n"
+            "        self.assertTrue(Path('a.py').is_file())\n",
+        )
         self.write_config(
-            BASE_CONFIG
-            + "\n[checks.tests]\nadapter = \"tests\"\nclasses = [\"doc\"]\n"
-            "[checks.tests.python]\n"
-            'run = ["{python}", "tests/prereq.py"]\n'
-            "tests_pattern = '^Ran (\\d+) tests? in'\n"
-            '[checks.verify]\nadapter = "requires-stub"\nrequires = "tests"\n'
+            tests_config() + '[checks.verify]\nadapter = "requires-stub"\nrequires = "tests"\n'
         )
         with mock.patch.dict(adapters.ADAPTERS, {REQUIRES_STUB.name: REQUIRES_STUB}):
-            result, document = self.run_json("--only", "verify")
+            result, document = self.run_json("--only", "verify", env=self.default_tool_env())
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
         self.assertIn("check: tests (tests)", text)

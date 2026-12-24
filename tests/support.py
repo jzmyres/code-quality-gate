@@ -412,7 +412,7 @@ class FixtureCase(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         for name, content in BASE_FILES.items():
             self.add_file(name, content)
-        self.write_config()
+        self.write_config(BASE_CONFIG)
 
     @staticmethod
     def adapter_policy(_root: Path | None, config: Config, _drivers: Mapping[str, Language]) -> Config:
@@ -442,10 +442,8 @@ class FixtureCase(unittest.TestCase):
     def read_file(self, relative: str) -> str:
         return (self.repo / relative).read_text(encoding="utf-8")
 
-    def write_config(self, text: str | None = None) -> None:
-        self.config_path.write_text(
-            BASE_CONFIG if text is None else text, encoding="utf-8"
-        )
+    def write_config(self, text: str) -> None:
+        self.config_path.write_text(text, encoding="utf-8")
 
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(

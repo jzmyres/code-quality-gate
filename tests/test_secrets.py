@@ -95,9 +95,14 @@ class SecretsTests(SharedRepoCase):
         self.evidence = self.base / "evidence"
         self.evidence.mkdir()
 
+    def test_sha256_provenance_is_an_unknown_key(self) -> None:
+        self.write_config(BASE_CONFIG + DECLARATION + "sha256_provenance = []\n")
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("checks.secrets.sha256_provenance: unknown key", result.stderr)
+
     def test_removed_public_prover_keys_are_policy_usage_errors(self) -> None:
         for key in (
-            "sha256_provenance",
             "public_vocabulary",
             "public_hardware_model_v1",
             "public_git_revision_v1",
@@ -451,7 +456,7 @@ class SecretsTests(SharedRepoCase):
         finding, = report_rows(check, "findings")
         self.assertEqual(finding["subject"], "path: 'report.json'")
         self.assertEqual(finding["rule"], "secrets/secret")
-        self.assertIs(finding["blocking"], True)
+        self.assertIs(finding["blocking"], expr2=True)
         self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
         self.assertIn("A repository does not track checksums", result.stderr)
         self.assertIn("the scanner cannot tell a checksum from a credential", result.stderr)

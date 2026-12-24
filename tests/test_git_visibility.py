@@ -1,9 +1,8 @@
 """Git presentation settings cannot hide changes from the gate."""
 from __future__ import annotations
 
-import inspect
-
 from support import (
+    BASE_CONFIG,
     FixtureCase, fixture_check, output, report_field, report_object, report_rows, stub_check_result,
 )
 
@@ -69,7 +68,7 @@ class GitVisibilityTests(FixtureCase):
         self.assertNotIn("pkg/blob.md", diff.paths)
 
     def test_history_and_change_cost_read_text_hidden_by_attributes(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         self.add_file("pkg/mod.py", "VALUE = 1\n")
         self.commit_all("base")
         self.add_file(".gitattributes", "*.py binary\n")
@@ -127,7 +126,7 @@ class GitVisibilityTests(FixtureCase):
         self.assertEqual(shape.diff_lines(self.repo, "HEAD").added, {"a.py": {1, 3}})
 
     def test_repository_settings_and_attributes_change_nothing(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         self.add_file(".gitattributes", "*.py binary\n")
         self.add_file("pkg/mod.py", "def answer():\n    return 1\n")
         self.add_file("hidden.sh", LINES)
@@ -157,11 +156,10 @@ class GitVisibilityTests(FixtureCase):
         diff = shape.diff_lines(self.repo, "HEAD^")
         self.assertEqual(diff.added, {"pkg/mod.py": {1, 3}, "hidden.sh": {1, 3}, "new.el": {2}})
         self.assertEqual(diff.whole, {"global.py", "private.py"})
-        self.assertNotIn(
-            "include_deleted", inspect.signature(repository.live_diff_paths).parameters,
-        )
-        live = repository.live_diff_paths("HEAD^", "live")
-        self.assertEqual(set(live), diff.added.keys() | {"old.el"})
+        live = diff.paths - diff.whole
+        self.assertEqual(set(live), diff.added.keys())
+        all_paths = repository.live_diff_paths("HEAD^", "rename sources")
+        self.assertEqual(set(all_paths), diff.added.keys() | {"old.el"})
         self.assertEqual(gate_result._file_churn(repository, "new.el", "HEAD"), 2)
 
         result, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")
@@ -189,7 +187,7 @@ class GitVisibilityTests(FixtureCase):
 
     def test_function_history_under_private_attributes_preserves_quoted_paths(self) -> None:
         path = "pkg/\u00e9\tmod.py"
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         self.add_file(path, "\ndef answer():\n    return 1\n")
         self.commit_all("define")
         self.add_file(".git/info/attributes", "*.py -diff\n")

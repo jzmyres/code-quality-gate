@@ -322,22 +322,19 @@ class PythonTestsTests(FixtureCase):
         argv = ["-m", "unittest", "discover", "-s", "tests", "-p", "selected.py", "-v"]
         tools_dir = self.restricted_tools(coverage_tool.coverage_tool_name())
         environment = {"PATH": self.restricted_path("git", "python3")}
-        for adapter, interpreter in (("tests", "{python}"),):
-            with self.subTest(adapter=adapter):
-                self.write_config(tests_config(run=json.dumps([interpreter, *argv]), adapter=adapter))
-                result, document = self.run_json("--full", tools_dir=tools_dir, env=environment)
-                check = assert_tests_pass(self, result, document, 1)
-                self.assertEqual(document["scope"], "full")
-                diagnostics = report_object(check, "diagnostics")
-                self.assertIn(
-                    "test_selected (selected.Sample.test_selected) ... ok",
-                    report_text(diagnostics, "output_tail"),
-                )
-                arguments = argv[2:] if adapter == "tests" else argv
-                self.assertEqual(report_array(diagnostics, "argv")[-len(arguments):], arguments)
-                if adapter == "tests":
-                    row, = report_rows(check, "test_results")
-                    self.assertIn("cpu_seconds", row)
+        self.write_config(tests_config(run=json.dumps(["{python}", *argv])))
+        result, document = self.run_json("--full", tools_dir=tools_dir, env=environment)
+        check = assert_tests_pass(self, result, document, 1)
+        self.assertEqual(document["scope"], "full")
+        diagnostics = report_object(check, "diagnostics")
+        self.assertIn(
+            "test_selected (selected.Sample.test_selected) ... ok",
+            report_text(diagnostics, "output_tail"),
+        )
+        arguments = argv[2:]
+        self.assertEqual(report_array(diagnostics, "argv")[-len(arguments):], arguments)
+        row, = report_rows(check, "test_results")
+        self.assertIn("cpu_seconds", row)
 
     def test_a_crashing_suite_fails_with_its_exit_status(self) -> None:
         self.add_test(

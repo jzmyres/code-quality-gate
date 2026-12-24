@@ -6,7 +6,6 @@ import errno
 import hashlib
 import io
 import itertools
-import json
 import os
 import shutil
 import subprocess

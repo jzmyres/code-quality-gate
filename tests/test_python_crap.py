@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import NotRequired, TypedDict, TypeGuard
 from unittest import mock
 
-from support import report_field, report_rows, report_text, report_value
+from support import report_field, report_object, report_rows, report_text, report_value
 from support import (
     GATE,
     PYTHON_TEST_HEADER,
@@ -141,7 +141,7 @@ class PythonCrapTests(FixtureCase):
         tests = self.check_by_id(document, "tests")
         self.assertEqual(tests["outcome"], "pass", output(result))
         self.assertEqual(tests["measurement"], {"tests": 1})
-        self.assertNotIn("coverage_mode", crap["measurement"])
+        self.assertNotIn("coverage_mode", report_object(crap, "measurement"))
         self.assertEqual(crap["metric_version"], "python-lines/1")
         findings = self.findings(crap)
         self.assertAlmostEqual(findings["pkg/choice.py:choose"]["value"], 2.0)

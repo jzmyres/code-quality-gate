@@ -150,7 +150,8 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
     def test_owner_case_tool_change(self) -> None:
         with mock.patch.object(python_lang, "run", wraps=runner.run) as launches:
             self.delta.seed_tool_change()
-        self.assertIn([str(self.ruff_binary()), "check"], [call.args[0][:2] for call in launches.call_args_list])
+        commands = [call.args[0][:2] for call in launches.call_args_list]
+        self.assertIn([str(self.ruff_binary()), "check"], commands)
         targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
         lint = self.check_by_id(targeted[1], "lint")
         self.assertFalse(lint["satisfied"])

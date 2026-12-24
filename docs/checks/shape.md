@@ -31,18 +31,18 @@ threshold of `0`.
   counts once as a call. CPF counts direct calls from production files, and a direct test names
   the function. UNCALLED handles functions with zero production call sites. CPF takes its CRAP
   limit from the gate's CRAP threshold.
-* **PTW-SU**, pass-through wrapper, single-use, untested. An added function's body, after an
+* **PTW-SU**, pass-through wrapper, single-use, untested. A function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
   its own parameter, and the function has exactly one outside call site, no outside function
   value reference, and no direct test. A method's
   leading `self` or `cls` is not a parameter.
-* **SCC**, single-caller chain. Among the added functions, an edge `f -> g` exists when `g`'s only
+* **SCC**, single-caller chain. Among production functions, an edge `f -> g` exists when `g`'s only
   outside call site is inside `f` and `g` has no outside function value reference. A chain
   deeper than `max_chain` fails, naming every function in it. A
   chain head that branches reports only its deepest path, so each function appears in one finding.
-* **LTC**, lower-threshold token clone. Two functions added by the same commit, both production and
-  neither an ancestor of the other, whose bodies share a normalised token run of
+* **LTC**, lower-threshold token clone. Two production functions, neither an ancestor
+  of the other, whose bodies share a normalised token run of
   `clone_min_tokens` to 49 tokens at similarity at least `clone_similarity`. Tokenising the body
   excludes the docstring and the signature, normalises identifiers to `ID`, numbers to `N` and
   strings to `S`, and keeps keywords and operators; an f-string's data is not structure. The upper
@@ -84,10 +84,9 @@ matched by name within one language. The native readers track which definitions 
 including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
-The adapter always evaluates every function of the selected production files. It compares
-definitions against the base commit using each reader's structural representation; Python compares
-the `ast.dump` of the definition, with decorators included. PTW-SU, SCC and LTC judge added functions
-(a new qualified name), and UNCALLED matches current reader call and value references by function
+PTW-SU, SCC, LTC and UNCALLED judge all functions in the selected production files. CPF
+compares complexity with the base commit and checks helpers in new files or whose first line
+or signature line the diff adds. UNCALLED matches current call and value references by function
 name. Current call evidence includes inventoried files selected by policy and sources recognised by
 suffix or shebang, including inventoried untracked sources. Historical evidence comes from regular
 Git blobs at changed or deleted paths, using the current policy and the base blob's suffix or

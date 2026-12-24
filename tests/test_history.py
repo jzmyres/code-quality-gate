@@ -29,7 +29,7 @@ __all__ = ()
 
 class HistoryReportTests(FixtureCase):
     def test_history_report_has_no_hub_measurement(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         self.commit_all()
 
         result, document = self.run_json("--only", "smoke")
@@ -131,7 +131,7 @@ class Sample(unittest.TestCase):
         }])
 
     def test_first_parent_window_uses_the_merge_diff_and_counts_empty_commits(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         self.add_file("binary.md", b"\x00initial")
         self.commit_all("root")
         root = self.git("rev-parse", "HEAD").stdout.strip()
@@ -161,7 +161,7 @@ class Sample(unittest.TestCase):
         )
 
     def test_shallow_checkout_reports_only_the_available_commits(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         for value in range(3):
             self.add_file("a.py", f"VALUE = {value}\n")
             self.commit_all(f"version {value}")
@@ -262,7 +262,7 @@ class Sample(unittest.TestCase):
         return report
 
     def test_malformed_log_reports_failed_measurement_with_command(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
         self.commit_all()
         sha = b"0" * 40
         invalid = (b"", b"\0not-a-commit\0", b"\0" + sha + b"\0\n?\t1\ta.py\0",
@@ -292,7 +292,7 @@ enforcement = "optional"
         self.assertIn("unknown key", report_text(document, "error"))
 
     def test_unborn_head_reports_the_failed_git_log_command(self) -> None:
-        self.write_config()
+        self.write_config(BASE_CONFIG)
 
         report = self.assert_failed_history_log()
 

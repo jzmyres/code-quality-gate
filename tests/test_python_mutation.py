@@ -924,11 +924,8 @@ class BudgetTests(MutationCase):
             "pkg/app.py": CLASSIFY,
             "tests/test_app.py": STRONG_CLASSIFY,
         })
-        result, document = self.run_json("--only", "mutation", "--diff-base", "no-such-revision")
-        check = self.check_by_id(document, "mutation")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        self.assertEqual(check["outcome"], "error")
+        self.mutation_base = "no-such-revision"
+        check = self.assert_check_error()
         outcome = check.get("outcome")
         assert isinstance(outcome, str)
         self.assertNotIn("pass", outcome)

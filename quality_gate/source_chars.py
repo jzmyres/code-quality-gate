@@ -175,20 +175,16 @@ def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:
     return findings
 
 
-def _source_chars_measurement(context: AdapterContext) -> list[Finding]:
-    CheckDeadline.mark("file selection")
-    selected = select_files(
-        context.config, context.check, context.files, context.classes, context.language_drivers,
-    )[0]
-    CheckDeadline.mark("source character scan")
-    return _measure_source_chars(context.root, selected)
-
-
 def _run_source_chars(context: AdapterContext) -> CheckResult:
     """Report suspicious source characters at exact file and line locations."""
     run = CheckRun(context.check, context.prefix)
     try:
-        findings = _source_chars_measurement(context)
+        CheckDeadline.mark("file selection")
+        selected, _ = select_files(
+            context.config, context.check, context.files, context.classes, context.language_drivers,
+        )
+        CheckDeadline.mark("source character scan")
+        findings = _measure_source_chars(context.root, selected)
     except ConfigError as error:
         return run.misconfigured(error)
     except GateError as error:

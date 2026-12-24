@@ -480,8 +480,8 @@ and their Preflight answer column says what `check --preflight` answers for each
 
 A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
-the fails-first change check is `not_applicable` and diff-sensitive checks compare with
-their fixed `HEAD` reference. `--base` sets the scope reference independently.
+fails-first reports `not_applicable` and shape compares with `HEAD`. If enabled,
+mutation requires `--diff-base`. `--base` sets the scope reference independently.
 When findings fail in multiple layers, the check summary identifies the first failing layer
 and names the later layers whose findings wait for it. A targeted pass has the same decision as
 full verification with the same current inputs and judged change. Full verification
