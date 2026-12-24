@@ -33,7 +33,7 @@ class _PackageEntryTests(FixtureCase):
         self.assertEqual(status, 0)
 
 
-class PackagingConsumerTests(FixtureCase):
+class ConsumerTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.add_file("errors.py", "class PackageError(Exception):\n    pass\n")
