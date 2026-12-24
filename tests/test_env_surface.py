@@ -801,6 +801,7 @@ adapter = "env_surface"
         self.assertEqual([row for row in rows if row.read], [])
 
     def test_self_policy_enforces_elisp_environment_surface(self) -> None:
+        self.enforce_profile = True
         classified, _classes, _violations = files.Inventory(GATE, load_config(GATE)).classify()
         elisp_paths = sorted(path for path in classified if path.endswith(".el"))
         self.assertTrue(elisp_paths)
@@ -812,11 +813,11 @@ adapter = "env_surface"
             shutil.copy2(GATE / relative, destination, follow_symlinks=False)
         self.git("add", "-A", "-f")
 
-        args = ("check", "--only", "env_surface", "--json")
+        args = ("check", "--only", "env-surface", "--json")
         env = self.default_tool_env()
         result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(self.parse_json(result), "env_surface")
+        check = self.check_by_id(self.parse_json(result), "env-surface")
         self.assertTrue(check["satisfied"])
         self.assertNotIn("enforcement", check)
 
@@ -830,7 +831,7 @@ adapter = "env_surface"
 
         result = self.run_qg_process(*args, env=env)
         self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(self.parse_json(result), "env_surface")
+        check = self.check_by_id(self.parse_json(result), "env-surface")
         self.assertEqual(check["outcome"], "fail")
         actual = {
             (row["path"], row["line"]) for row in report_rows(check, "measurement", "findings")

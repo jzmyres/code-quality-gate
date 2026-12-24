@@ -8,16 +8,21 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
-    BASE_CONFIG,
-    SECRETS_CHECK,
     FixtureCase,
     output,
+    report_rows,
 )
 
 from quality_gate import adapter_core, adapters, checks, gate_result, languages, names, profile
+from quality_gate.clones import _CloneSpec
+from quality_gate.lint import LintSpec
+from quality_gate.shape import _ShapeSpec
+from quality_gate.test_cost import _TestCostSpec
+from quality_gate.untyped_interior import _Policy
+from quality_gate.verification import _VerificationSpec
 from quality_gate.adapters import load_config
 from quality_gate.files import Inventory, SourceLanguage
-from quality_gate.policy import ConfigError, GateError
+from quality_gate.policy import ConfigError
 
 __all__ = ()
 
@@ -48,130 +53,25 @@ class ProfileReasonsTests(unittest.TestCase):
                         self.assertTrue(rule.limit_reasons.get(key, "").strip(), key)
 
 
-API_SHAPE_CHECK = """
+PROFILE_POLICY = """\
+schema = 2
+
 [api_shape]
 error_root = "errors.PackageError"
 
-[checks.api-shape]
-adapter = "api_shape"
-classes = ["python"]
-"""
-
-
-TYPES_CHECK = """
-[checks.types]
-adapter = "types"
-classes = ["python"]
-"""
-
-
-UNTYPED_INTERIOR_CHECK = """
-[checks.untyped-interior]
-adapter = "untyped_interior"
-classes = ["python"]
-sources = []
-"""
-
-
-PROFILE_POLICY = BASE_CONFIG + r'''
-[names]
-banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
-min_length = 2
-
-[checks.module-graph]
-adapter = "module_graph"
-classes = ["python", "bash"]
-
-[checks.lint]
-adapter = "lint"
-
-[checks.names]
-adapter = "names"
-classes = ["python"]
-
-[checks.clones]
-adapter = "clones"
-
-[checks.chars]
-adapter = "source_chars"
-
-[checks.comments]
-adapter = "comments"
-
-[checks.embedded]
-adapter = "embedded_programs"
-
-[checks.swallowed]
-adapter = "swallowed_errors"
-
-[checks.shims]
-adapter = "compat_shims"
-
-[checks.generality]
-adapter = "speculative_generality"
-classes = ["python"]
-
-[checks.env]
-adapter = "env_surface"
-
-[checks.variants]
-adapter = "variant_dispatch"
-
-[checks.surface-owner]
-adapter = "surface_owner"
-classes = ["python", "bash"]
-
 [checks.tests]
 adapter = "tests"
+
 [checks.tests.python]
 run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\d+)'
-
-[checks.fails-first]
-adapter = "fails_first"
-
-[checks.crap]
-adapter = "crap"
-python = {}
-requires = "tests"
-threshold = 6
-reasons.threshold = "exercise CRAP at the standard threshold"
-
-[checks.shell-crap]
-adapter = "crap"
-bash = {}
-requires = "tests"
-
-[checks.shape]
-adapter = "shape"
-base = "HEAD"
-crap_check = "crap"
-
-[checks.verification]
-adapter = "verification"
-requires = "tests"
-
-[checks.test-only]
-adapter = "test_only"
-
-[checks.path-scope]
-adapter = "path_scope"
+tests_pattern = '(\\d+)'
 
 [checks.unused]
 adapter = "command"
 classes = ["lisp"]
 layer = "detail"
 run = ["missing-command", "{files}"]
-''' + SECRETS_CHECK + TYPES_CHECK + API_SHAPE_CHECK + UNTYPED_INTERIOR_CHECK
-
-
-def mixed_policy() -> str:
-    """Narrow every narrowed check to the classes of the Python, Bash and Python test files."""
-    return PROFILE_POLICY.replace(
-        'classes = ["python", "bash"]', 'classes = ["python", "bash", "python-test"]',
-    ).replace(
-        'classes = ["python"]', 'classes = ["python", "python-test"]',
-    )
+"""
 
 
 def _drivers_without_shell_lint() -> dict[str, languages.Language]:
@@ -188,86 +88,7 @@ class ProfileTests(FixtureCase):
         self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")
         self.write_config(PROFILE_POLICY)
 
-    def test_a_narrowed_check_must_still_select_every_judged_file(self) -> None:
-        self.add_file("pkg/mod.py", "VALUE = 1\n")
-        self.write_config(PROFILE_POLICY.replace(
-            'adapter = "lint"\n',
-            'adapter = "lint"\nclasses = ["bash"]\n',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"lint check selecting python .* in class 'python' is not selected",
-        ):
-            load_config(self.repo)
-
-    def test_missing_python_lint_in_two_language_tree(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(
-            '[checks.lint]\nadapter = "lint"\n', "",
-        ))
-        with self.assertRaisesRegex(ConfigError, r"lint.*python.*1 file"):
-            load_config(self.repo)
-
-    def test_types_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(', "types"', "").replace(TYPES_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"types check.*python.*1 file"):
-            load_config(self.repo)
-
-    def test_api_shape_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(', "api-shape"', "").replace(API_SHAPE_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"api_shape check.*python.*1 file"):
-            load_config(self.repo)
-
-    def test_untyped_interior_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(', "untyped-interior"', "")
-                          .replace(UNTYPED_INTERIOR_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"untyped_interior check.*python.*1 file"):
-            load_config(self.repo)
-
-    def test_test_only_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(
-            'adapter = "test_only"',
-            'adapter = "test_only"\nclasses = ["bash"]',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"test_only check.*python.*1 file.*a\.py in class 'python' is not selected",
-        ):
-            load_config(self.repo)
-
-    def test_looser_crap_threshold_is_rejected(self) -> None:
-        self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 8"))
-        with self.assertRaisesRegex(ConfigError, r"checks.crap.*8.*standard.*6"):
-            load_config(self.repo)
-
-    def test_module_depth_bound_can_be_lowered_but_not_raised(self) -> None:
-        bound = adapters.ADAPTERS["module_depth"].profile_rule.threshold
-        assert bound is not None
-        lowered = bound - 1
-        base = PROFILE_POLICY + "\n[checks.module-depth]\nadapter = \"module_depth\"\n"
-        self.write_config(base + f"threshold = {lowered}\nreasons.threshold = \"exercise a lower bound\"\n")
-        self.assertEqual(load_config(self.repo).checks["module-depth"].threshold, lowered)
-        raised = bound + 1
-        self.write_config(base + f"threshold = {raised}\nreasons.threshold = \"exercise a raised bound\"\n")
-        with self.assertRaisesRegex(
-            ConfigError, rf"checks\.module-depth\.threshold: {raised}, standard is {bound}",
-        ):
-            load_config(self.repo)
-
-    def test_required_check_with_empty_class_names_detected_shell_files(self) -> None:
-        from support import report_text
-
-        self.write_config(PROFILE_POLICY + '''
-[checks.empty-variants]
-adapter = "variant_dispatch"
-classes = ["lisp"]
-''')
-        result, document = self.run_json("--only", "empty-variants")
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "empty-variants")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertRegex(report_text(check, "reason"), r"lisp.*bash.*1 file")
-
     def test_empty_optional_check_is_not_applicable(self) -> None:
-        from support import report_rows
-
         result, document = self.run_json("--only", "unused")
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "unused")
@@ -283,8 +104,7 @@ classes = ["lisp"]
         self.assertEqual(row["outcome"], "not_applicable")
 
     def test_empty_command_file_selection_does_not_launch_the_command(self) -> None:
-        text = PROFILE_POLICY
-        self.write_config(text + '''
+        self.write_config(PROFILE_POLICY + '''
 [checks.empty-command]
 adapter = "command"
 classes = ["lisp"]
@@ -333,71 +153,22 @@ run = ["missing-command", "{files}"]
         self.assertTrue(fails_first.supports(SourceLanguage.LISP, drivers))
         self.assertFalse(fails_first.supports(SourceLanguage.BASH, drivers))
 
-    def test_missing_tests_are_reported_before_other_required_checks(self) -> None:
-        for missing, first in (
-            ({"tests", "env", "fails-first"}, "tests"),
-            ({"tests", "comments", "env"}, "comments"),
-        ):
-            with self.subTest(first=first):
-                with self.assertRaisesRegex(ConfigError, rf"requires a {first} check selecting python"):
-                    config = load_config(self.repo)
-                    incomplete = replace(config, checks={
-                        name: check for name, check in config.checks.items() if name not in missing
-                    })
-                    profile.validate(self.repo, incomplete, adapters.language_drivers())
-
-    def test_fails_first_must_select_python(self) -> None:
-        self.write_config(PROFILE_POLICY.replace(
-            'adapter = "fails_first"',
-            'adapter = "fails_first"\nclasses = ["bash"]',
-        ))
-        with self.assertRaisesRegex(ConfigError, r"fails_first check.*python.*1 file"):
-            load_config(self.repo)
-
-    def test_language_independent_check_is_required_even_without_a_known_language(self) -> None:
-        (self.repo / "a.py").unlink()
-        (self.repo / "entry.sh").unlink()
-        (self.repo / "README.md").unlink()
-        self.write_config(PROFILE_POLICY.replace('"chars", ', "").replace(
-            '[checks.chars]\nadapter = "source_chars"\n', "",
-        ))
-        with self.assertRaisesRegex(ConfigError, r"source_chars check.*repository.*files detected"):
-            load_config(self.repo)
-
-    def test_secrets_is_required_even_without_a_known_language(self) -> None:
-        (self.repo / "a.py").unlink()
-        (self.repo / "entry.sh").unlink()
-        self.write_config(PROFILE_POLICY.replace(SECRETS_CHECK, ""))
-        with self.assertRaisesRegex(ConfigError, r"secrets check.*repository.*files detected"):
-            load_config(self.repo)
-
-    def test_lint_without_a_shell_reader_is_refused_when_shell_is_the_only_code(self) -> None:
-        drivers = _drivers_without_shell_lint()
-        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
-        (self.repo / "a.py").unlink()
-        with self.assertRaisesRegex(
-            ConfigError,
-            r"lint check that measures bash code .*entry\.sh in class 'bash' is not measured",
-        ):
-            load_config(self.repo)
-
     def test_a_reader_supplied_once_is_accepted_by_validation_and_used_by_the_check(self) -> None:
-        from support import report_rows
-
         drivers = dict(adapters.language_drivers())
         reader = mock.Mock(return_value=([names.Binding("entry.sh", 2, "data")], []))
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], names=reader)
-        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
-        self.write_config(PROFILE_POLICY.replace(
-            'adapter = "names"\nclasses = ["python"]\n', 'adapter = "names"\n',
-        ))
+        self.enterContext(mock.patch.object(adapters, "language_drivers", return_value=drivers))
+        self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
         _result, document = self.run_json("--only", "names")
         findings = report_rows(self.check_by_id(document, "names"), "measurement", "findings")
         self.assertEqual([(row["path"], row["name"]) for row in findings], [("entry.sh", "data")])
 
-    def test_a_missing_reader_is_named_by_validation_and_by_the_check(self) -> None:
-        config = load_config(self.repo)
-        check = replace(config.checks["surface-owner"], classes=None)
+    def test_a_missing_reader_is_named_by_the_check(self) -> None:
+        try:
+            config = load_config(self.repo)
+        except ConfigError as error:
+            self.fail(str(error))
+        check = config.checks["surface-owner"]
         drivers = dict(adapters.language_drivers())
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], surfaces=None)
         context = adapter_core.AdapterContext(
@@ -407,50 +178,9 @@ run = ["missing-command", "{files}"]
         run = adapters.ADAPTERS["surface_owner"].run
         assert run is not None
         self.assertEqual(run(context).reason, "bash: surfaces not measured")
-        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers), self.assertRaisesRegex(
-            ConfigError, r"surface_owner check that measures bash code .*entry\.sh .*\(no surfaces reader\)",
-        ):
-            load_config(self.repo)
-
-    def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
-        drivers = dict(adapters.language_drivers())
-        drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], env_surface=None)
-        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
-        with self.assertRaisesRegex(
-            ConfigError, r"env_surface check that measures bash code .*entry\.sh .*\(no env_surface reader\)",
-        ):
-            load_config(self.repo)
-
-    def test_the_declared_native_suite_alone_supports_the_tests_check(self) -> None:
-        config = load_config(self.repo)
-        tests, complete = adapters.ADAPTERS["tests"], adapters.language_drivers()
-        drivers = {**complete, SourceLanguage.PYTHON: replace(complete[SourceLanguage.PYTHON], suite=None)}
-        remaining = {
-            SourceLanguage.PYTHON: False, SourceLanguage.BASH: False, SourceLanguage.LISP: True,
-        }
-        for language, remains in remaining.items():
-            with self.subTest(language=language):
-                self.assertTrue(tests.profile_rule.supports(language, complete))
-                self.assertIs(tests.profile_rule.supports(language, drivers), remains)
-        context = adapter_core.AdapterContext(
-            self.repo, config, config.checks["tests"], ["a.py"], {"a.py": "python"}, "check: tests", {},
-            self.base, language_drivers=drivers, inventory_files=["a.py"],
-        )
-        assert tests.run is not None
-        with self.assertRaisesRegex(GateError, "check tests: no suite driver for python"):
-            tests.run(context)
-        self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
-        with self.assertRaisesRegex(
-            ConfigError, r"tests check that measures python code .*a\.py .*\(no suite reader\)",
-        ):
-            load_config(self.repo)
 
     def test_a_configuration_reader_leaves_its_files_outside_the_standard_profile(self) -> None:
         self.add_file("settings.yaml", "key: 1\n")
-        self.write_config(PROFILE_POLICY.replace(
-            'adapter = "comments"\n', 'adapter = "comments"\nclasses = ["python", "bash"]\n',
-        ) + '''
-''')
         config = load_config(self.repo)
         drivers = adapters.language_drivers()
         self.assertTrue(adapters.ADAPTERS["comments"].profile_rule.supports(SourceLanguage.YAML, drivers))
@@ -459,41 +189,6 @@ run = ["missing-command", "{files}"]
         except ConfigError as error:
             self.fail(f"the standard profile judged a configuration file: {error}")
 
-    def test_a_tighter_crap_threshold_loads(self) -> None:
-        self.write_config(PROFILE_POLICY.replace("threshold = 6", "threshold = 5"))
-        self.assertEqual(load_config(self.repo).checks["crap"].threshold, 5)
-
-    def test_measurement_cutoffs_cannot_be_raised(self) -> None:
-        for table, setting, value, standard in (
-            ("clones", "min_tokens", 51, 50),
-            ("shape", "max_chain", 7, 6),
-            ("shape", "clone_min_tokens", 31, 30),
-            ("shape", "clone_similarity", 0.96, 0.95),
-        ):
-            with self.subTest(setting=setting):
-                self.write_config(PROFILE_POLICY.replace(
-                    f"[checks.{table}]\n",
-                    f"[checks.{table}]\n{setting} = {value}\n"
-                    f'reasons.{setting} = "exercise a looser cutoff"\n',
-                ))
-                error = rf"checks\.{table}\.{setting}.*{value}.*standard.*{standard}"
-                with self.assertRaisesRegex(ConfigError, error):
-                    load_config(self.repo)
-
-    def test_required_check_validation_skips_unknown_adapter_and_rejects_loosened_threshold(self) -> None:
-        config = load_config(self.repo)
-        orphan = replace(
-            config.checks["crap"], id="orphan", adapter="missing", descriptor=None, threshold=None,
-        )
-        profile._validate_required_checks(
-            replace(config, checks={**config.checks, "orphan": orphan}), None,
-        )
-        loosened = replace(config.checks["crap"], threshold=7)
-        with self.assertRaisesRegex(ConfigError, r"checks\.crap\.threshold: 7, standard is 6"):
-            profile._validate_required_checks(
-                replace(config, checks={**config.checks, "crap": loosened}), None,
-            )
-
     def test_ruff_floor_refuses_narrowed_rules_and_limits(self) -> None:
         selection = (
             '["E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", '
@@ -501,7 +196,7 @@ run = ["missing-command", "{files}"]
         )
         self.add_file("ruff.toml", f"[lint]\nselect = {selection}\n")
         load_config(self.repo)
-        self.add_file("ruff.toml", f"[lint]\nselect = {selection.replace('"ANN", ', '')}\n")
+        self.add_file("ruff.toml", f"[lint]\nselect = {selection.replace('\"ANN\", ', '')}\n")
         with self.assertRaisesRegex(ConfigError, r"ruff\.toml.*ANN"):
             load_config(self.repo)
         self.add_file(
@@ -580,43 +275,6 @@ run = ["missing-command", "{files}"]
         )
         load_config(self.repo)
 
-    def test_names_floor_refuses_missing_names_and_short_bindings(self) -> None:
-        load_config(self.repo)
-        self.write_config(PROFILE_POLICY.replace('"tmp", ', ""))
-        with self.assertRaisesRegex(ConfigError, r"names\.banned.*tmp.*standard"):
-            load_config(self.repo)
-        self.write_config(PROFILE_POLICY.replace("min_length = 2", "min_length = 1"))
-        with self.assertRaisesRegex(ConfigError, r"names\.min_length: 1, standard is 2"):
-            load_config(self.repo)
-        self.write_config(
-            PROFILE_POLICY.replace('"s"]', '"s", "extra"]').replace(
-                "min_length = 2", "min_length = 3",
-            )
-        )
-        config = load_config(self.repo)
-        assert config.names is not None
-        self.assertIn("extra", config.names.banned)
-        self.assertEqual(config.names.min_length, 3)
-
-    def add_mixed_files(self) -> None:
-        self.add_file("test_a.py", "print('a')\n")
-        self.add_file("data/seed.py", "SEED = 1\n")
-
-    def test_a_check_narrowed_away_from_a_test_class_fails(self) -> None:
-        self.add_mixed_files()
-        self.write_config(mixed_policy().replace(
-            'adapter = "comments"', 'adapter = "comments"\nclasses = ["python", "bash"]',
-        ))
-        with self.assertRaisesRegex(
-            ConfigError, r"comments check selecting python .*test_a\.py in class 'python-test'",
-        ):
-            load_config(self.repo)
-
-    def test_files_need_only_the_checks_that_judge_them(self) -> None:
-        self.add_mixed_files()
-        self.write_config(mixed_policy())
-        load_config(self.repo)
-
     def test_a_code_file_no_required_check_measures_fails(self) -> None:
         self.add_file("main.go", "package main\n")
         with self.assertRaisesRegex(
@@ -626,18 +284,243 @@ run = ["missing-command", "{files}"]
         ):
             load_config(self.repo)
 
-    def test_narrowing_every_check_does_not_let_an_unmeasurable_language_load(self) -> None:
-        narrowed = re.sub(
-            r'(adapter = "(?!clones|secrets|source_chars|path_scope|command)\w+"\n)(?!classes)',
-            r'\1classes = ["python", "bash"]\n', PROFILE_POLICY,
-        )
-        self.write_config(narrowed)
+    def test_unmeasured_code_is_refused_without_narrowing_checks(self) -> None:
         result = self.run_qg("inventory")
         self.assertEqual(result.returncode, 0, output(result))
         self.add_file("main.go", "package main\n")
         with self.assertRaisesRegex(
-            ConfigError, r"api_shape check that measures go code .*main.go in class 'go'",
+            ConfigError, r"api_shape check that measures go code .*main\.go in class 'go'",
         ):
+            load_config(self.repo)
+
+
+class StandardPolicyTests(FixtureCase):
+    enforce_profile = True
+
+    def _minimal_policy(self) -> str:
+        return """\
+schema = 2
+
+[api_shape]
+error_root = "errors.PackageError"
+
+[checks.tests]
+adapter = "tests"
+
+[checks.tests.python]
+run = ["python3", "-c", "print(1)"]
+tests_pattern = '(\\d+)'
+"""
+
+    def test_standard_checks_are_applied_without_declarations(self) -> None:
+        self.write_config(self._minimal_policy())
+        try:
+            config = load_config(self.repo)
+        except ConfigError as error:
+            self.fail(str(error))
+        adapter_names = {check.adapter for check in config.checks.values()}
+        required = {
+            descriptor.name for descriptor in adapters.ADAPTERS.values()
+            if descriptor.profile_rule.required
+        }
+        self.assertTrue(
+            required - {"tests", "crap"} <= adapter_names,
+            required - adapter_names,
+        )
+        clones = config.checks["clones"].spec
+        assert isinstance(clones, _CloneSpec)
+        self.assertEqual(clones.min_tokens, 50)
+        shape = config.checks["shape"].spec
+        assert isinstance(shape, _ShapeSpec)
+        self.assertEqual((shape.scope, shape.max_chain, shape.clone_min_tokens), (
+            "tree", 6, 30,
+        ))
+        self.assertEqual(shape.clone_similarity, 0.95)
+        self.assertIsNotNone(config.names)
+        assert config.names is not None
+        self.assertEqual(set(config.names.banned), set(names.STANDARD_BANNED_NAMES))
+        self.assertEqual(config.names.min_length, names.STANDARD_MIN_NAME_LENGTH)
+        self.assertEqual(config.max_bytes, 10485760)
+        self.assertIsNotNone(config.history)
+        assert config.history is not None
+        self.assertEqual(config.history.commits, 500)
+        untyped = config.checks["untyped-interior"].spec
+        assert isinstance(untyped, _Policy)
+        self.assertIn("json.loads", untyped.sources)
+
+    def test_fixed_standard_values_are_refused_with_the_key_named(self) -> None:
+        standard_names = (
+            '["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", '
+            '"l", "s"]'
+        )
+        cases = (
+            (f'\n[names]\nbanned = {standard_names}\nmin_length = 2\n', "names.banned"),
+            (f'\n[names]\nbanned = {standard_names}\nmin_length = 3\n', "names.banned"),
+            ('\n[names]\nbanned = ["tmp"]\nmin_length = 2\n', "names.banned"),
+            (f'\n[names]\nbanned = {standard_names}\nmin_length = 1\n', "names.min_length"),
+            ('\n[hygiene]\nmax_bytes = 10485760\n', "hygiene.max_bytes"),
+            ('\n[hygiene]\nmax_bytes = 2048\n', "hygiene.max_bytes"),
+            ('\n[hygiene]\nmax_bytes = 20000000\n', "hygiene.max_bytes"),
+            (
+                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 50\n'
+                'reasons.min_tokens = "fixture reason"\n',
+                "checks.clones.min_tokens",
+            ),
+            (
+                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 51\n'
+                'reasons.min_tokens = "fixture reason"\n',
+                "checks.clones.min_tokens",
+            ),
+            (
+                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 49\n'
+                'reasons.min_tokens = "fixture reason"\n',
+                "checks.clones.min_tokens",
+            ),
+            (
+                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\nthreshold = 6\n'
+                'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
+                "checks.crap.threshold",
+            ),
+            (
+                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\nthreshold = 7\n'
+                'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
+                "checks.crap.threshold",
+            ),
+            (
+                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\nthreshold = 5\n'
+                'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
+                "checks.crap.threshold",
+            ),
+            ('\n[checks.lint]\nadapter = "lint"\nclasses = ["python"]\n', "checks.lint.classes"),
+            ('\n[checks.lint-extra]\nadapter = "lint"\n', "checks.lint-extra.adapter"),
+            (
+                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                'max_chain = 6\nreasons.max_chain = "fixture reason"\n',
+                "checks.shape.max_chain",
+            ),
+            (
+                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                'max_chain = 7\nreasons.max_chain = "fixture reason"\n',
+                "checks.shape.max_chain",
+            ),
+            (
+                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                'clone_min_tokens = 30\nreasons.clone_min_tokens = "fixture reason"\n',
+                "checks.shape.clone_min_tokens",
+            ),
+            (
+                '\n[checks.shape]\nadapter = "shape"\nscope = "tree"\nbase = "HEAD"\n'
+                'clone_similarity = 0.95\nreasons.clone_similarity = "fixture reason"\n',
+                "checks.shape.clone_similarity",
+            ),
+            (
+                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 18\n'
+                'reasons.threshold = "fixture reason"\n',
+                "checks.module-depth.threshold",
+            ),
+            (
+                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 19\n'
+                'reasons.threshold = "fixture reason"\n',
+                "checks.module-depth.threshold",
+            ),
+            (
+                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
+                'max_test_cost_medians = 153.0\nreasons.max_test_cost_medians = "fixture reason"\n',
+                "checks.test-cost.max_test_cost_medians",
+            ),
+            (
+                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
+                'max_test_cost_medians = 154.0\nreasons.max_test_cost_medians = "fixture reason"\n',
+                "checks.test-cost.max_test_cost_medians",
+            ),
+            (
+                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
+                'max_changed_test_cost_medians = 38.0\n'
+                'reasons.max_changed_test_cost_medians = "fixture reason"\n',
+                "checks.test-cost.max_changed_test_cost_medians",
+            ),
+            (
+                '\n[checks.untyped-interior]\nadapter = "untyped_interior"\n'
+                'sources = ["json.loads"]\n',
+                "checks.untyped-interior.sources[0]",
+            ),
+            (
+                '\n[history]\ncommits = 500\nreasons.commits = "fixture reason"\n',
+                "history.commits",
+            ),
+        )
+        for addition, key in cases:
+            with self.subTest(key=key, addition=addition):
+                self.write_config(self._minimal_policy() + addition)
+                with self.assertRaisesRegex(
+                    ConfigError, rf"{re.escape(key)}: fixed by the standard",
+                ):
+                    load_config(self.repo)
+
+    def test_policy_settings_outside_the_standard_load_and_merge(self) -> None:
+        (self.repo / "lib").mkdir()
+        self.write_config(self._minimal_policy().replace(
+            "schema = 2\n", 'schema = 2\npython_import_roots = [".", "lib"]\n',
+        ) + """\
+[checks.lint]
+adapter = "lint"
+load_path = ["lib"]
+budget_seconds = 120
+reasons.budget_seconds = "fixture time limit"
+
+[checks.untyped-interior]
+adapter = "untyped_interior"
+sources = ["custom.read"]
+
+[checks.verification]
+adapter = "verification"
+requires = "tests"
+
+[checks.test-cost]
+adapter = "test_cost"
+requires = "tests"
+""")
+        try:
+            config = load_config(self.repo)
+        except ConfigError as error:
+            self.fail(str(error))
+        lint = config.checks["lint"].spec
+        assert isinstance(lint, LintSpec)
+        self.assertEqual((lint.load_path, lint.budget_seconds), (("lib",), 120))
+        untyped = config.checks["untyped-interior"].spec
+        assert isinstance(untyped, _Policy)
+        self.assertIn("json.loads", untyped.sources)
+        self.assertIn("custom.read", untyped.sources)
+        self.assertEqual(config.python_import_roots, (".", "lib"))
+        test_cost = config.checks["test-cost"]
+        assert isinstance(test_cost.spec, _TestCostSpec)
+        self.assertEqual(test_cost.spec.changed_ceiling, 38.0)
+        self.assertEqual(test_cost.threshold, 153.0)
+        verification = config.checks["verification"].spec
+        assert isinstance(verification, _VerificationSpec)
+        self.assertEqual(verification.requires, "tests")
+
+    def test_crap_is_derived_for_each_language_from_its_suites(self) -> None:
+        self.add_file("script.sh", "#!/bin/bash\nexit 0\n")
+        self.write_config(self._minimal_policy())
+        try:
+            config = load_config(self.repo)
+        except ConfigError as error:
+            self.fail(str(error))
+        self.assertEqual(config.checks["crap"].adapter, "crap")
+        self.assertEqual(config.checks["crap"].threshold, 6.0)
+        self.assertEqual(config.checks["crap"].required, ("tests",))
+        self.assertEqual(config.checks["shell-crap"].adapter, "crap")
+        self.assertEqual(config.checks["shell-crap"].required, ("tests",))
+
+    def test_language_with_code_and_no_measuring_suite_is_refused_by_name(self) -> None:
+        self.write_config("""\
+schema = 2
+
+[api_shape]
+error_root = "errors.PackageError"
+""")
+        with self.assertRaisesRegex(ConfigError, r"python.*suite"):
             load_config(self.repo)
 
 

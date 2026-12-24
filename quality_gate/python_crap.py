@@ -1145,24 +1145,81 @@ def _crap_missing_evidence(required: CheckResult) -> str | None:
     return None
 
 
+class _CrapSuites:
+    """Validate required suites and combine their coverage data."""
+
+    def __init__(self, prior: dict[str, CheckResult], prefix: str) -> None:
+        self.prior = prior
+        self.prefix = prefix
+
+    def required(
+        self, requires: str | tuple[str, ...],
+    ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
+        names = (requires,) if isinstance(requires, str) else requires
+        evidence: list[tuple[Path, str]] = []
+        for name in names:
+            item, problem = self._suite(name)
+            if problem is not None:
+                return self._fail(problem)
+            assert item is not None
+            evidence.append(item)
+        return self._combined(evidence)
+
+    def _suite(self, name: str) -> tuple[tuple[Path, str] | None, str | None]:
+        required = self.prior.get(name)
+        if required is None or required.outcome != "pass":
+            return None, f"coverage unreliable: {name} did not pass"
+        missing = _crap_missing_evidence(required)
+        if missing is not None:
+            return None, f"coverage unreliable: {name} produced no {missing}"
+        assert required.evidence_path is not None
+        assert isinstance(required.adapter_data, CoverageEvidence)
+        return (required.evidence_path, required.adapter_data.settings), None
+
+    def _fail(
+        self, message: str,
+    ) -> tuple[None, None, Diagnostics, str]:
+        print(f"{self.prefix}: {message}", file=sys.stderr)
+        return None, None, Diagnostics(error=message), message
+
+    def _combined(
+        self, evidence: list[tuple[Path, str]],
+    ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
+        first, settings = evidence[0]
+        if len(evidence) == 1:
+            return first, settings, None, None
+        modes = {coverage_mode(item_settings) for _path, item_settings in evidence}
+        if len(modes) != 1:
+            return self._fail("coverage unreliable: required suites use different coverage modes")
+        destination = first.parent / "combined-suites.coverage"
+        try:
+            self._combine([path for path, _settings in evidence], destination)
+        except (GateError, OSError) as error:
+            return self._fail(f"coverage unreliable: {error}")
+        return destination, settings, None, None
+
+    def _combine(self, paths: list[Path], destination: Path) -> None:
+        coverage = import_coverage()
+        combined = coverage.CoverageData(str(destination))
+        try:
+            for path in paths:
+                coverage_data = coverage.CoverageData(str(path))
+                coverage_data.read()
+                combined.update(coverage_data)
+            combined.write()
+        except (coverage.CoverageException, OSError) as error:
+            raise GateError(
+                f"cannot combine coverage data from {', '.join(map(str, paths))} at "
+                f"{destination}: {error}"
+            ) from error
+
+
 def _crap_required(
     prior: dict[str, CheckResult],
-    requires: str,
+    requires: str | tuple[str, ...],
     prefix: str,
 ) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
-    required = prior.get(requires)
-    if required is None or required.outcome != "pass":
-        message = f"coverage unreliable: {requires} did not pass"
-    else:
-        missing = _crap_missing_evidence(required)
-        if missing is None:
-            assert isinstance(required.adapter_data, CoverageEvidence)
-            return required.evidence_path, required.adapter_data.settings, None, None
-        message = (
-            f"coverage unreliable: {requires} produced no {missing}"
-        )
-    print(f"{prefix}: {message}", file=sys.stderr)
-    return None, None, Diagnostics(error=message), message
+    return _CrapSuites(prior, prefix).required(requires)
 
 
 @overload
@@ -1218,7 +1275,7 @@ def _crap_measure(
 def _run_python_crap(context: AdapterContext) -> CheckResult:
     """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
     _, run, selected, _names = adapter_selection(context)
-    requires, = context.check.required
+    requires = context.check.required
     CheckDeadline.mark("coverage evidence validation")
     evidence_path, settings, failure_diagnostics, message = _crap_required(
         context.prior, requires, context.prefix

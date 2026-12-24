@@ -319,30 +319,59 @@ def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
 
 
 def _has_edebug_evidence(context: AdapterContext) -> bool:
-    requires, = context.check.required
-    suite = context.prior.get(requires)
-    return (
+    suites = [context.prior.get(name) for name in context.check.required]
+    return all(
         suite is not None and suite.outcome == gate_result.CheckOutcome.PASS
         and suite.adapter_data is not None
+        for suite in suites
     )
+
+
+def _merge_edebug(rows: list[list[_EdebugDefinition]]) -> list[_EdebugDefinition]:
+    merged: dict[tuple[str, str, int, int], _EdebugDefinition] = {}
+    for group in rows:
+        for row in group:
+            key = (row["file"], row["symbol"], row["position"], row["stop_points"])
+            current = merged.get(key)
+            if current is None:
+                merged[key] = _EdebugDefinition(
+                    file=row["file"], symbol=row["symbol"], position=row["position"],
+                    stop_points=row["stop_points"], reached=row["reached"], entered=row["entered"],
+                )
+            else:
+                reached = min(current["stop_points"], current["reached"] + row["reached"])
+                current["reached"] = reached
+                current["entered"] = current["entered"] or row["entered"]
+    return list(merged.values())
+
+
+def _edebug_suite(
+    name: str, required: CheckResult | None,
+) -> tuple[list[_EdebugDefinition] | None, str | None]:
+    if required is None or required.outcome != "pass":
+        return None, f"coverage unreliable: {name} did not pass"
+    definitions = required.adapter_data
+    if definitions is None:
+        return None, f"coverage unreliable: {name} produced no Edebug evidence"
+    if not _edebug_evidence(definitions):
+        return None, f"coverage unreliable: {name} produced invalid Edebug evidence"
+    return definitions, None
 
 
 def _required(
     context: AdapterContext, check_run: CheckRun,
 ) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
-    name, = context.check.required
-    required = context.prior.get(name)
-    if required is None or required.outcome != "pass":
-        reason = f"coverage unreliable: {name} did not pass"
-    elif required.adapter_data is None:
-        reason = f"coverage unreliable: {name} produced no Edebug evidence"
-    else:
-        definitions = required.adapter_data
-        if _edebug_evidence(definitions):
-            return definitions, None
-        reason = f"coverage unreliable: {name} produced invalid Edebug evidence"
-    print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, check_run.measured("unsupported", reason=reason)
+    collected: list[list[_EdebugDefinition]] = []
+    for name in context.check.required:
+        definitions, problem = _edebug_suite(name, context.prior.get(name))
+        if problem is not None:
+            print(f"{context.prefix}: {problem}", file=sys.stderr)
+            return None, check_run.measured("unsupported", reason=problem)
+        assert definitions is not None
+        collected.append(definitions)
+    if len(collected) == 1:
+        return collected[0], None
+    return _merge_edebug(collected), None
 
 
 def _run_elisp_crap(context: AdapterContext) -> CheckResult:

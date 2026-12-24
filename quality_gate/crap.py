@@ -73,20 +73,20 @@ def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]
 def instrumentation_failure(
     context: AdapterContext, run: CheckRun, selected: list[str],
 ) -> CheckResult | None:
-    """Reject the first selected file whose class the prerequisite suite does not select."""
-    requires, = context.check.required
-    required = context.config.checks[requires]
-    selected_classes = set(selection_classes(required, context.classes))
-    for path in selected:
-        if context.classes[path] not in selected_classes:
-            message = (
-                f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
-            )
-            print(f"{context.prefix}: {message}", file=sys.stderr)
-            return run.result(
-                ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR, reason=message,
-                configuration_error=True,
-            )
+    """Reject the first selected file whose class a prerequisite suite does not select."""
+    for requires in context.check.required:
+        required = context.config.checks[requires]
+        selected_classes = set(selection_classes(required, context.classes))
+        for path in selected:
+            if context.classes[path] not in selected_classes:
+                message = (
+                    f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
+                )
+                print(f"{context.prefix}: {message}", file=sys.stderr)
+                return run.result(
+                    ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR, reason=message,
+                    configuration_error=True,
+                )
     return None
 
 

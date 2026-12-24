@@ -46,6 +46,7 @@ RUFF_VERSION = "0.17.0"
 TOOLS_LOCK = GATE / "tools.lock.toml"
 if str(GATE) not in sys.path:
     sys.path.insert(0, str(GATE))
+_REAL_PROFILE_VALIDATE: Callable[..., object] | None = None
 
 
 def inheriting(command: list[str], environment: Mapping[str, str]) -> list[str]:
@@ -60,6 +61,15 @@ def inheriting(command: list[str], environment: Mapping[str, str]) -> list[str]:
 def search_path(first: Path | str) -> str:
     """Put one directory ahead of the directories this process searches for programs."""
     return os.pathsep.join([str(first), *os.get_exec_path()])
+
+
+@contextlib.contextmanager
+def real_profile() -> Iterator[None]:
+    """Run policy loading with the standard profile active despite FixtureCase isolation."""
+    from quality_gate import profile
+
+    with mock.patch.object(profile, "validate", _REAL_PROFILE_VALIDATE):
+        yield
 
 
 @contextlib.contextmanager
@@ -377,8 +387,10 @@ class FixtureCase(unittest.TestCase):
     enforce_profile = False
 
     def setUp(self) -> None:
+        global _REAL_PROFILE_VALIDATE
         from quality_gate import profile
 
+        _REAL_PROFILE_VALIDATE = profile.validate
         if not self.enforce_profile:
             self.enterContext(mock.patch.object(profile, "validate", side_effect=self.adapter_policy))
         self.enterContext(DrivenClock().driving())

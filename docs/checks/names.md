@@ -20,12 +20,9 @@ floor (`ignore-names`, `extend-ignore-names`, or an ignore of a floor rule),
 naming the setting and entry.
 
 The `names` adapter uses Python's AST and the Emacs Lisp batch reader to
-measure source bindings. Put the exact, case-sensitive spellings in the shared
-`[names].banned` list and set `[names].min_length`. The standard profile requires
-`banned` to include `x`, `tmp`, `temp`, `data`, `obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`,
-`l` and `s`, and `min_length` to be at least 2; a consumer may add banned names and raise the
-length. A missing banned name or a shorter length is refused by the standard profile while the
-policy loads, naming the missing name or limit.
+measure source bindings. The standard profile owns the banned spellings `x`, `tmp`, `temp`, `data`,
+`obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s` and the minimum length 2. A policy
+that sets `[names]` is refused with the key named.
 Comprehension and loop index bindings and the discard name `_` are exempt.
 Leading and trailing underscores do not count toward length or hide a banned name.
 

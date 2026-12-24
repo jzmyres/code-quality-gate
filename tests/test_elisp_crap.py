@@ -5,7 +5,9 @@ import json
 import shlex
 import shutil
 import subprocess
+import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from support import (
     FixtureCase,
@@ -581,3 +583,52 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(counter.read_text(encoding="utf-8").splitlines(), ["run"])
+
+
+class EdebugMergeTests(unittest.TestCase):
+    def test_merges_multiple_suite_branches(self) -> None:
+        merge = getattr(elisp_crap, "_merge_edebug", None)
+        self.assertIsNotNone(merge)
+        assert merge is not None
+        first = {
+            "file": "a.el", "symbol": "foo", "position": 10, "stop_points": 5,
+            "reached": 4, "entered": False,
+        }
+        second = {
+            "file": "a.el", "symbol": "foo", "position": 10, "stop_points": 5,
+            "reached": 3, "entered": True,
+        }
+        extra = {
+            "file": "a.el", "symbol": "bar", "position": 20, "stop_points": 2,
+            "reached": 1, "entered": False,
+        }
+        self.assertEqual(merge([[first], [second, extra]]), [
+            {**first, "reached": 5, "entered": True},
+            extra,
+        ])
+
+    def test_suite_problems_name_the_unreliable_suite(self) -> None:
+        suite = getattr(elisp_crap, "_edebug_suite", None)
+        self.assertIsNotNone(suite)
+        assert suite is not None
+        rows = [{
+            "file": "a.el", "symbol": "foo", "position": 10, "stop_points": 5,
+            "reached": 4, "entered": False,
+        }]
+        passed = SimpleNamespace(outcome="pass", adapter_data=rows)
+        self.assertEqual(suite("tests", passed), (rows, None))
+        failed = SimpleNamespace(outcome="fail", adapter_data=None)
+        self.assertEqual(
+            suite("tests", failed),
+            (None, "coverage unreliable: tests did not pass"),
+        )
+        empty = SimpleNamespace(outcome="pass", adapter_data=None)
+        self.assertEqual(
+            suite("tests", empty),
+            (None, "coverage unreliable: tests produced no Edebug evidence"),
+        )
+        invalid = SimpleNamespace(outcome="pass", adapter_data=[{"bad": 1}])
+        self.assertEqual(
+            suite("tests", invalid),
+            (None, "coverage unreliable: tests produced invalid Edebug evidence"),
+        )

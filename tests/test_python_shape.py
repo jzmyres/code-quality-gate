@@ -2523,6 +2523,8 @@ def _format(value, indented):
 class ShippedPolicyTests(FixtureCase):
     """The gate's own policy measures shape across the tree."""
 
+    enforce_profile = True
+
     def setUp(self) -> None:
         super().setUp()
         self.write_config(SHIPPED_POLICY)
@@ -2574,7 +2576,7 @@ class ShippedPolicyTests(FixtureCase):
         )
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(report_value(check, "measurement", "functions"), 3)
+        self.assertEqual(report_value(check, "measurement", "functions"), 4)
         self.assertEqual(
             [report_text(item["subject"]).split()[:2] for item in report_rows(check, "findings")],
             [
@@ -2595,7 +2597,7 @@ class ShippedPolicyTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(report_value(check, "measurement", "functions"), 3)
+        self.assertEqual(report_value(check, "measurement", "functions"), 4)
         self.assertIn("PTW-SU quality_gate/mod.py:render ", result.stderr)
 
 

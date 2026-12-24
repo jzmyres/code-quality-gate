@@ -23,6 +23,11 @@ from .policy import Layer
 from .shape import BaseSources
 
 _STANDARD_BOUND = 18
+
+
+def standard_bound() -> int:
+    """Return the standard module-depth bound the adapter enforces."""
+    return _STANDARD_BOUND
 _BOUND_RULE = "bound"
 _MOVE_RULE = "move"
 
@@ -32,7 +37,7 @@ def _parse_spec(
 ) -> policy.ParsedSpec:
     """Read the bound a production file's used names may not exceed."""
     table = policy.PolicyTable(raw, path, key)
-    threshold = table.integer("threshold", _STANDARD_BOUND, minimum=0)
+    threshold = table.integer("threshold", standard_bound(), minimum=0)
     return policy.ParsedSpec(None, "module-depth/1", ("static",), threshold=threshold)
 
 

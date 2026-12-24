@@ -158,7 +158,6 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "names", required=True, coverage_priority=12),
     layer=Layer.INTERFACE,
-    required_policy_table="names",
     guidance=AdapterGuidance(
         principle=(
             "Names should reveal a binding's role and follow the language's public and private conventions."

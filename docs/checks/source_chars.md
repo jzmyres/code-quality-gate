@@ -11,8 +11,6 @@ Each finding carries its catalog rule id in the `rule` field.
     scope = "all"                       # all | changed
     base = "HEAD^"                      # used when scope = "changed"
     include_untracked = true            # used when scope = "changed"
-    allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]
-    deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]
 
 `source-chars` reads every file its adapter judges — production, test-flagged and non-code alike — and scans their actual characters. Only a
 regular file is read: a tracked symlink, FIFO, socket or device is reported as `PATH:not-scanned` and is
@@ -20,9 +18,7 @@ never followed and never read, and that subject gates like any other.
 The table is fixed: TAB, LF, and CR only as part of CRLF are allowed; a form feed is allowed only at
 the start of a line as an Emacs page separator. NUL and the other C0 controls, bare CR, ESC, DEL,
 C1 controls (`U+0080`–`U+009F`), and bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) are
-rejected. The two-character escape `\r` is text, not a CR byte, and is not flagged. `allow` and `deny`
-name the standard table and may be omitted; any other values are a configuration error, so the table
-cannot be tuned to one case. `scope = "all"` is the default and scans the whole selected tree; the
+rejected. The two-character escape `\r` is text, not a CR byte, and is not flagged. The character table is gate data; a policy that sets `allow` or `deny` is refused with the key named. `scope = "all"` is the default and scans the whole selected tree; the
 scan is cheap enough for every run. `scope = "changed"` limits it to files changed from `base` and,
 when enabled, untracked files. An invalid base is a check error, never a pass.
 

@@ -29,109 +29,62 @@ The startup log on stderr contains one line,
 
 ## Policy: `quality-gate.toml`
 
+The smallest policy that works supplies only what the gate cannot know: where a
+suite starts and the package error root.
+
 ```toml
 schema = 2
 
-[hygiene]
-max_bytes = 10485760          # optional
-forbidden_paths = ["*.log", "*/artifact/*"]  # optional
-
-[checks.module-graph]
-adapter = "module_graph"
-classes = ["python", "python-test"]
-
-[checks.lint]
-adapter = "lint"
-# load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
-# budget_seconds = 900                # optional
-
 [api_shape]
 error_root = "app.errors.AppError"
-
-[checks.api-shape]
-adapter = "api_shape"
-
-[checks.types]
-adapter = "types"
-# budget_seconds = 900                # optional
-
-[checks.clones]
-adapter = "clones"
-min_tokens = 50               # optional
-reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
 
 [checks.tests]
 adapter = "tests"
 
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
-tests_pattern = "^Ran (\\d+) tests? in"   # required; one capture group
-skipped_pattern = "skipped=(\\d+)"        # optional; one capture group
-budget_seconds = 900          # optional
-reasons.budget_seconds = "allow up to 15 minutes for the configured command"
-coverage = "line"             # optional; "line" (default) or "branch"
-
-[checks.legacy-tests]
-adapter = "tests"
-
-[checks.legacy-tests.lisp]
-suite = "tests/config-tests.el"     # required repository-relative regular file
-load_path = ["lisp", "emacs/lisp"]  # optional repository-relative directories
-budget_seconds = 900                # optional
-reasons.budget_seconds = "allow up to 15 minutes for the configured command"
-
-[checks.crap]
-adapter = "crap"
-requires = "tests"            # an earlier tests check with a Python runner
-threshold = 6                 # optional; finite
-reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-
-[checks.crap.python]
-
-[checks.legacy-crap]
-adapter = "crap"
-requires = "legacy-tests"     # an earlier tests check with a Lisp runner
-threshold = 6                 # optional; finite
-reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-
-[checks.legacy-crap.lisp]
-
-[checks.shell-crap]
-adapter = "crap"
-requires = "tests"            # an earlier tests check with a Python runner
-threshold = 6                 # optional; finite
-reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
-
-[checks.shell-crap.bash]
-
-[checks.verification]
-adapter = "verification"
-requires = "tests"            # optional; defaults to every earlier test-producing check
+tests_pattern = "^Ran (\\d+) tests? in"
 ```
-
-Each `tests` check requires exactly one runner table. Use `[checks.<id>.python]` for
-Python or `[checks.<id>.lisp]` for Emacs Lisp. Keep runner settings and their numeric
-reasons inside that table. See [Test suites](checks/tests.md) for the runner contracts.
 
 Rules:
 
-* `schema = 2` is mandatory. Unknown keys are configuration errors.
-* Optional top-level `python_import_roots` configures Python import analysis. See
-  [Python import roots](#python-import-roots).
-* Module structure is measured from the dependency graph, not declared: there are no module
-  tables or entry-point lists in policy. A policy that still sets `[modules]` or `[capabilities]`
-  is refused as an unknown key, naming it.
-* Each `[checks.ID]` table and the optional `[history]` table can declare a
-  `reasons` table. Give each explicitly set nonzero numeric key a non-empty
-  string explaining the value. A zero
-  threshold allows no findings under the rule itself and needs no reason.
-  Every reason must refer to an explicitly set nonzero numeric key that requires one.
-  For example, `reasons.min_tokens` in `[checks.clones]` records the reason
-  for that check's configured `min_tokens`.
-* File classes are fixed by the gate's convention table (see
-  [inventory](checks/inventory.md#convention-table)). A policy that sets `classes` or `rule` is
-  refused as an unknown top-level key, naming it. A check's optional `classes` key names classes
-  from that table.
+- Every standard check is already in the standard profile at the standard settings over every
+  detected language. A check the gate adds to its standard later joins the repository from its next
+  pin with no policy edit.
+- A policy declares only what the gate cannot know: test suites and their commands, time limits
+  with a reason, import and load paths, the package error root, untyped-data sources beyond the
+  gate's own for a language, and checks outside the standard (`command`, `mutation`,
+  `module_depth`, `test_cost`).
+- A value the standard fixes is refused with its key named, whether it repeats the standard value
+  or is looser or stricter: `[names]` banned names and minimum length, CRAP thresholds, clone
+  lengths, `[hygiene].max_bytes`, the fixed shape bounds, the test-cost ceilings, and the `classes`
+  of a required check.
+- Test suites are declared as `[checks.<id>]` with one `[checks.<id>.python]` or
+  `[checks.<id>.lisp]` table. Python runners require `run` and `tests_pattern`; Lisp runners require
+  a repository-relative `suite`. `load_path`, `budget_seconds` with a reason, `coverage` and
+  `skipped_pattern` are accepted where the runner supports them.
+- `python_import_roots` and `module_dirs` keep their meanings. `lint` accepts `load_path`,
+  `budget_seconds`, `ruff_config`; `untyped_interior` accepts additional `sources`; `shape`,
+  `variant_dispatch` and `source_chars` accept `scope` and `base` where they apply. The standard's
+  own value of `scope` is `tree`.
+- CRAP is not declared. Every production language is scored from the coverage of every suite that
+  measures that language; a language with code and no such suite is refused by its name. CRAP,
+  clones, shape and test-cost bounds and their reasons are gate data.
+- An optional check outside the standard keeps its adapter keys except the gate-owned bounds.
+  `command` remains available for an external tool.
+- `[history]` is not policy: the gate reads its standard history window (500 first-parent commits)
+  itself when it measures a repository.
+- `reasons` gives each explicitly configured nonzero numeric key in a check table a non-empty
+  reason. Zero thresholds need none, and a reason for an absent or zero key is refused.
+- File classes and the `refactor (` prefix are gate constants. `[classes]`, `[[rule]]`, `[code]`,
+  `[modules]`, `[capabilities]`, `[protect]`, `[history]` and a `preserving_subjects` key are
+  refused by name.
+- Each `tests` check uses its runner's language as evidence; its coverage languages are those its
+  runner traces. A `tests` check with no executed test fails. See [test suites](checks/tests.md).
+- `secrets` scans the snapshot and explicit root scanner ignore files; `sha256_provenance` may
+  declare public digests. See [secrets](checks/secrets.md).
+- A class-scoped check with zero selected files reports `not_applicable`. A required check with an
+  empty selection while its language has applicable code fails and names the file inventory.
 
 ### Standard profile
 
@@ -267,11 +220,8 @@ the standard is refused while the policy loads, naming the rule or limit. The st
 the length; a missing banned name or a shorter length is refused while the policy loads.
 The comments adapter also reads selected Make, TOML, and YAML files.
 
-When upgrading the gate pin, every consumer must declare a `secrets` check and install
-the pinned Betterleaks scanner.
-Consumers with Python or Emacs Lisp must declare a `names` check, assign it to
-the relevant classes, and supply the shared `[names]` table. These requirements apply to the editor
-repository on its next pin bump.
+When upgrading the gate pin, every consumer installs the pinned Betterleaks scanner. The
+standard profile supplies `secrets`, `names` and every other required check.
 
 A class-scoped check with zero selected files reports `not_applicable`, with `0 files` in its
 reason and `measurement.files = 0` in JSON. This outcome contributes no evidence and does not block
@@ -651,8 +601,8 @@ which fails the fixture.
 
 `catalog --complete` names every missing fixture and, when the gate records why the fixture cannot be
 built, that reason. A rule with an impossible fixture is therefore not proven and is never skipped
-silently. The catalog also records the `profile/ruff-floor` and `profile/names-floor` refusals:
-their fixtures are judged by loading the policy instead of by a check finding.
+silently. The catalog also records the `profile/ruff-floor` refusal: its fixtures are judged by loading
+the policy instead of by a check finding.
 
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.

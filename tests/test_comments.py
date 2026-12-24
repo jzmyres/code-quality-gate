@@ -17,6 +17,7 @@ from support import (
     output,
     report_object,
     report_rows,
+    real_profile,
     report_text,
 )
 
@@ -616,7 +617,8 @@ classes = ["python", "lisp", "bash", "javascript", "config"]
             f"{path}:{number}: {line.strip()}"
             for number, line in enumerate(workflow, 1) if line.startswith("    # Fixed at about ")
         ], [])
-        config = load_config(GATE)
+        with real_profile():
+            config = load_config(GATE)
         check = config.checks["comments"]
         _, classes, _ = inventory.Inventory(GATE, config).classify()
         selected, _ = inventory.select_files(config, check, [path], classes)

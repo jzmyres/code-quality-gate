@@ -20,6 +20,10 @@ from .runner import Scratch
 from .test_results import Outcome, SuiteDriver, reported_test_rows
 
 
+STANDARD_TEST_COST_MEDIANS = 153.0
+STANDARD_CHANGED_TEST_COST_MEDIANS = 38.0
+
+
 @dataclass(frozen=True)
 class _TestCostSpec:
     changed_ceiling: float | None
@@ -27,7 +31,7 @@ class _TestCostSpec:
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     table = PolicyTable(raw, path, key)
-    ceiling = table.number("max_test_cost_medians", minimum=0)
+    ceiling = table.number("max_test_cost_medians", STANDARD_TEST_COST_MEDIANS, minimum=0)
     changed_ceiling = None
     if "max_changed_test_cost_medians" in raw:
         changed_ceiling = table.number("max_changed_test_cost_medians", minimum=0)

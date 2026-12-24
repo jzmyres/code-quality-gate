@@ -1523,6 +1523,97 @@ class CrapRunTests(unittest.TestCase):
             language_drivers=adapters.language_drivers(),
         )
 
+    def test_combining_required_suites_unions_coverage_evidence(self) -> None:
+        line_settings = "[run]\nbranch = false\nsigterm = false\nsource =\n"
+        branch_settings = "[run]\nbranch = true\nsigterm = false\nsource =\n"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            settings = root / "coverage.ini"
+            settings.write_text("fixture", encoding="utf-8")
+            paths = [root / "one.coverage", root / "two.coverage"]
+            for path in paths:
+                path.write_text("data", encoding="utf-8")
+            created: list[object] = []
+
+            class _FakeData:
+                def __init__(self, path: str) -> None:
+                    self.path = Path(path)
+                    self.updates: list[Path] = []
+                    created.append(self)
+
+                def read(self) -> None:
+                    pass
+
+                def update(self, other: _FakeData) -> None:
+                    self.updates.append(other.path)
+
+                def write(self) -> None:
+                    self.path.write_text("combined", encoding="utf-8")
+
+            def prior(branch: bool) -> dict[str, object]:
+                mode = branch_settings if branch else line_settings
+                return {
+                    name: types.SimpleNamespace(
+                        outcome="pass",
+                        evidence_path=path,
+                        adapter_data=gate_result.CoverageEvidence(path, settings, mode),
+                    )
+                    for name, path in zip(("tests-one", "tests-two"), paths)
+                }
+
+            fake = types.SimpleNamespace(CoverageData=_FakeData, CoverageException=RuntimeError)
+            with mock.patch.object(python_crap, "import_coverage", return_value=fake):
+                destination, mode, diagnostics, message = python_crap._crap_required(
+                    prior(False), ("tests-one", "tests-two"), "crap",
+                )
+            self.assertEqual(destination, root / "combined-suites.coverage")
+            self.assertEqual(mode, line_settings)
+            self.assertIsNone(diagnostics)
+            self.assertIsNone(message)
+            combined = created[0]
+            assert isinstance(combined, _FakeData)
+            self.assertEqual(combined.updates, paths)
+            self.assertEqual(destination.read_text(encoding="utf-8"), "combined")
+
+            with mock.patch("sys.stderr", new=io.StringIO()):
+                mismatched = python_crap._crap_required(
+                    prior(False) | {
+                        "tests-two": types.SimpleNamespace(
+                            outcome="pass", evidence_path=paths[1],
+                            adapter_data=gate_result.CoverageEvidence(
+                                paths[1], settings, branch_settings,
+                            ),
+                        ),
+                    },
+                    ("tests-one", "tests-two"), "crap",
+                )
+            self.assertIsNone(mismatched[0])
+            self.assertEqual(
+                mismatched[3],
+                "coverage unreliable: required suites use different coverage modes",
+            )
+
+            class _FailingData(_FakeData):
+                def write(self) -> None:
+                    raise OSError("disk full")
+
+            failure = types.SimpleNamespace(
+                CoverageData=_FailingData, CoverageException=RuntimeError,
+            )
+            stderr = io.StringIO()
+            with (
+                mock.patch.object(python_crap, "import_coverage", return_value=failure),
+                mock.patch("sys.stderr", new=stderr),
+            ):
+                failed = python_crap._crap_required(
+                    prior(False), ("tests-one", "tests-two"), "crap",
+                )
+            self.assertIsNone(failed[0])
+            self.assertIsNotNone(failed[3])
+            assert failed[3] is not None
+            self.assertIn("cannot combine coverage data", failed[3])
+            self.assertIn("crap: coverage unreliable: cannot combine coverage data", stderr.getvalue())
+
     def test_run_leaves_an_empty_selection_to_dispatch(self) -> None:
         with mock.patch("sys.stderr", new=io.StringIO()):
             result = python_crap._run_python_crap(self.context())

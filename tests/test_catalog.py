@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import GATE, DrivenClock, FixtureCase, output
 
-from quality_gate import adapters, checks, clones, crap, module_depth, shape
+from quality_gate import adapters, checks, clones, crap, module_depth, shape, test_cost
 from quality_gate.json_input import JsonObject
 from quality_gate.policy import UsageError
 
@@ -203,23 +203,28 @@ class CatalogFixtureTests(_CatalogCase):
 
     def test_profile_and_allowance_rules(self) -> None:
         proven = self.prove_files("profile-*-any-*.toml")
-        for rule in ("profile/ruff-floor", "profile/names-floor"):
+        for rule in ("profile/ruff-floor",):
             for expect in ("flag", "pass"):
                 self.assertIn(f"{rule} any {expect} {expect}", proven)
 
     def test_a_profile_flag_fixture_needs_its_own_refusal(self) -> None:
-        fixture = self.collect("profile-names-any-flag.toml")[0]
+        fixture = self.collect("profile-ruff-any-pass.toml")[0]
         path = self.cases() / fixture
+        replacement = (
+            r'schema = 2\n\n[names]\nbanned = [\"x\", \"tmp\", \"temp\", \"data\", \"obj\", '
+            r'\"res\", \"val\", \"ret\", \"foo\", \"bar\", \"baz\", \"l\", \"s\"]\n'
+            r'min_length = 2'
+        )
         path.write_text(
-            path.read_text(encoding="utf-8").replace("min_length = 2", 'min_length = \\"two\\"'),
+            path.read_text(encoding="utf-8").replace("schema = 2", replacement),
             encoding="utf-8",
         )
         result = self.catalog()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertRegex(
             result.stderr,
-            rf"{re.escape(fixture)}: profile/names-floor: not measured: \S+quality-gate\.toml: "
-            r"names\.min_length: expected an integer, got str 'two'",
+            rf"{re.escape(fixture)}: profile/ruff-floor: not measured: \S+quality-gate\.toml: "
+            r"names\.banned: fixed by the standard",
         )
 
     def test_test_only_rules(self) -> None:
@@ -332,6 +337,8 @@ class CatalogFixtureTests(_CatalogCase):
 
 
 class CatalogBoundTests(_CatalogCase):
+    enforce_profile = True
+
     def test_a_raised_standard_bound_fails_its_flag_fixtures(self) -> None:
         cases = {
             "max_chain": (shape, "DEFAULT_MAX_CHAIN", 7, "shape-SCC"),
@@ -406,22 +413,15 @@ class CatalogBoundTests(_CatalogCase):
 
     def test_a_moved_test_cost_bound_fails_the_fixtures_beside_it(self) -> None:
         moves = {
-            "flag": ("2.0", "expected flag, got no finding"),
-            "pass": ("0.999", "expected pass, got test_cost/test-cost"),
+            "flag": (120.0, "expected flag, got no finding"),
+            "pass": (0.5, "expected pass, got test_cost/test-cost"),
         }
         for expect, (moved, problem) in moves.items():
             with self.subTest(expect=expect):
                 shutil.rmtree(self.cases())
                 fixture = self.collect(f"test_cost-test-cost-any-{expect}.toml")[0]
-                path = self.cases() / fixture
-                path.write_text(
-                    path.read_text(encoding="utf-8").replace(
-                        "max_changed_test_cost_medians = 1.0",
-                        f"max_changed_test_cost_medians = {moved}",
-                    ),
-                    encoding="utf-8",
-                )
-                result = self.catalog()
+                with mock.patch.object(test_cost, "STANDARD_CHANGED_TEST_COST_MEDIANS", moved):
+                    result = self.catalog()
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertIn(f"{fixture}: test_cost/test-cost: {problem}", result.stderr)
 

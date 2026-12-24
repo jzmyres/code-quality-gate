@@ -8,15 +8,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
     [checks.shape]
     adapter = "shape"
-    scope = "changed"                     # changed or tree
-    base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a CRAP check
-    max_chain = 6                         # optional; this is the default
-    reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
-    clone_min_tokens = 30                 # optional; 20-49; this is the default
-    reasons.clone_min_tokens = "not derived: no recorded origin; derivation is queue row GTD"
-    clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
-    reasons.clone_similarity = "not derived: no recorded origin; derivation is queue row GTD"
+    scope = "tree"                        # optional override; standard value is tree
+    base = "HEAD"                         # optional override; the diff base
 
 The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
 fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell

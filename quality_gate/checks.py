@@ -33,7 +33,6 @@ from .adapters import (
     AdapterDescriptor,
     GraphCache,
     bounded_graph_report,
-    candidate_policy,
     check_descriptor,
     empty_class_selection,
     judging_files,
@@ -41,7 +40,6 @@ from .adapters import (
     load_config,
     measure_change_cost,
     measure_history,
-    parse_config,
 )
 from .files import (
     CheckScope,
@@ -97,7 +95,7 @@ _PREFLIGHT: Final = "preflight"
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
     Builtin.INVENTORY: CatalogRule.catalog((), *Inventory.RULES),
     Builtin.HYGIENE: CatalogRule.catalog((), *Inventory.HYGIENE_RULES),
-    "profile": CatalogRule.catalog((), "ruff-floor", "names-floor", kind=CatalogRule.REFUSAL),
+    "profile": CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL),
 }
 
 
@@ -1738,11 +1736,13 @@ def _fixture_check(root: Path, adapter: str) -> tuple[str, list[str] | None]:
     """Name the adapter's one check and its selection, which is none for a check that every run includes."""
     if adapter in BUILTIN_RULES:
         return adapter, None
-    document = ConfigDocument.read(root / ConfigDocument.POLICY_NAME).table
-    checks = document.table(ResultField.CHECKS)
-    matches = [name for name in checks.fields if checks.table(name).string("adapter") == adapter]
+    config = load_config(root)
+    matches = [name for name, check in config.checks.items() if check.adapter == adapter]
     if len(matches) != 1:
-        raise document.error(ResultField.CHECKS, f"one check of adapter {adapter!r}", repr(matches))
+        raise ConfigError(
+            f"{root / ConfigDocument.POLICY_NAME}: checks: expected one check of adapter "
+            f"{adapter!r}, got {matches!r}"
+        )
     return matches[0], matches
 
 
@@ -1888,7 +1888,7 @@ def _policy_bound(check: CheckDef, descriptor: AdapterDescriptor) -> str:
 
 def command_standard(root: Path) -> int:
     """Print the general principles, then each policy-enabled check's measures, bound and guidance."""
-    config = parse_config(candidate_policy(root))
+    config = load_config(root)
     guidance = load_guidance(ADAPTERS)
     lines = general_lines(guidance)
     for check in config.checks.values():

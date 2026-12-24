@@ -1034,7 +1034,10 @@ class StubAdapterTests(unittest.TestCase):
         adapters._register_adapter(descriptor)
         self.addCleanup(adapters._remove_adapter, descriptor.name)
         (self.root / "suite.el").touch()
-        config = self.config(COVERAGE_CONFIG)
+        from quality_gate import profile
+
+        with mock.patch.object(profile, "validate", side_effect=lambda _root, config, _drivers: config):
+            config = self.config(COVERAGE_CONFIG)
         scheduled = checks.needed_order(config, [config.checks["verify"]])
         for check in config.checks.values():
             if "crap" in check.evidence:

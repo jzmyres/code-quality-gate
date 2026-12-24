@@ -31,6 +31,7 @@ from support import (
     report_rows,
     report_strings,
     report_text,
+    real_profile,
     report_value,
 )
 
@@ -3073,13 +3074,10 @@ adapter = "clones"
             load_config(self.repo)
 
     def test_repository_module_checks_reject_an_import_cycle(self) -> None:
-        with (GATE / "quality-gate.toml").open("rb") as stream:
-            checks = tomllib.load(stream)["checks"]
         name = "module-graph"
         self.write_config(BASE_CONFIG)
-        configured = checks[name]
         self.declare_check(
-            name, configured["adapter"],
+            name, "module_graph",
             classes=["python"],
         )
         self.add_file("first.py", "import second\n")
@@ -3093,7 +3091,8 @@ adapter = "clones"
         self.assertFalse(check["satisfied"])
 
     def test_module_graph_measures_this_repository_directly(self) -> None:
-        spec = load_config(GATE).checks["module-graph"].spec
+        with real_profile():
+            spec = load_config(GATE).checks["module-graph"].spec
         assert isinstance(spec, module_graph._GraphSpec)
         self.assertNotIn("suites", spec.__dataclass_fields__)
         self.assertEqual(spec.programs, ())

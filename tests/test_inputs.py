@@ -19,7 +19,6 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
-    SECRETS_CHECK,
     FixtureCase,
     output,
     report_rows,
@@ -106,24 +105,10 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
-PROFILE_CHECKS = {
-    **{adapter: adapter for adapter in (
-        "lint", "comments", "source_chars", "compat_shims", "swallowed_errors",
-        "speculative_generality", "env_surface", "names", "types", "verification", "fails_first",
-        "path_scope",
-    )},
-    "module-graph": "module_graph",
-}
 JUDGED_POLICY = smoke_running(BASELINE_SCRIPT, BASE_CONFIG, "review/baseline.toml") + """
-[names]
-banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
-min_length = 2
-
-""" + "".join(
-    f'\n[checks.{identifier}]\nadapter = "{adapter}"\n'
-    for identifier, adapter in (PROFILE_CHECKS | {"clones": "clones"}).items()
-).replace('adapter = "path_scope"', 'adapter = "path_scope"\nclasses = ["python"]') + SECRETS_CHECK
-JUDGED_POLICY = JUDGED_POLICY.replace('classes = ["python"]', 'classes = ["python-test"]')
+[api_shape]
+error_root = "errors.PackageError"
+"""
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,

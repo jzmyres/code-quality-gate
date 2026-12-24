@@ -15,16 +15,14 @@ Pytest includes the setup and teardown work done in that node's protocol. Unitte
 per-case setup, teardown and cleanup when they run inside the case. ERT needs
 `current-cpu-time` and a waited-child CPU counter.
 
-Declare a `test_cost` check after the suite checks it consumes. In `check --preflight`, test-cost
-reads the selected suite run and judges only the changed files and selected tests.
+Declare a `test_cost` check after the suite checks it consumes. Its ceilings are gate data:
+153 check medians for unchanged tests and 38 check medians for changed tests, with the reasons the
+standard records. A policy sets neither ceiling. In `check --preflight`, test-cost reads the
+selected suite run and judges only the changed files and selected tests.
 
 ```toml
 [checks.test-cost]
 adapter = "test_cost"
-max_test_cost_medians = 2.0
-reasons.max_test_cost_medians = "allow up to twice the check median CPU time"
-max_changed_test_cost_medians = 1.0
-reasons.max_changed_test_cost_medians = "hold changed tests to the check median CPU time"
 ```
 
 The check divides each test's CPU seconds by the median CPU seconds of all tests measured

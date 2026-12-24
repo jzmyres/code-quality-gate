@@ -1,10 +1,8 @@
 """Accept clean repositories of one language and of several under the whole standard profile."""
 from __future__ import annotations
 
-import fnmatch
-import json
 import unittest
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from support import FixtureCase, report_rows
 
@@ -21,9 +19,7 @@ class _Sources:
     suffix: str
     files: dict[str, str]
     suite: str
-    crap_options: str = ""
     policy: str = ""
-    options: dict[str, str] = field(default_factory=dict)
 
 
 SOURCES: dict[str, _Sources] = {
@@ -57,11 +53,7 @@ SOURCES: dict[str, _Sources] = {
             'run = ["{python}", "-m", "doctest", "-v", "tests/test_programs.py"]\n'
             'tests_pattern = "^(\\\\d+) passed"\n'
         ),
-        crap_options='threshold = 6\nreasons = { threshold = "the standard threshold" }\n',
         policy='python_import_roots = ["src"]\n',
-        options={
-            "untyped_interior": "sources = []\n",
-        },
     ),
     SourceLanguage.LISP: _Sources(
         suffix="el",
@@ -71,7 +63,7 @@ SOURCES: dict[str, _Sources] = {
                 ";;; Commentary:\n\n;;; Code:\n\n"
                 "(defun salute--text (reader)\n"
                 '  "Return the salute that names READER."\n'
-                '  (concat "Hello, " reader))\n\n'
+                '  (let ((name reader)) (concat "Hello, " name)))\n\n'
                 "(defun salute-reader ()\n"
                 '  "Show the salute for the current reader."\n'
                 '  (message "%s" (salute--text "reader")))\n\n'
@@ -100,15 +92,13 @@ SOURCES: dict[str, _Sources] = {
             ),
         },
         suite='suite = "tests/salute-tests.el"\nload_path = ["src"]\n',
-        crap_options='threshold = 6\nreasons = { threshold = "the standard threshold" }\n',
-        options={"lint": 'load_path = ["src"]\n'},
     ),
     SourceLanguage.BASH: _Sources(
         suffix="sh",
         files={
             "src/hail.sh": (
                 "#!/bin/bash\nset -euo pipefail\n\n"
-                "hail() {\n    printf 'Hello, %s\\n' \"$1\"\n}\n\n"
+                "hail() {\n    local reader=\"$1\"\n    printf 'Hello, %s\\n' \"$reader\"\n}\n\n"
                 "hail reader\n"
             ),
             "tests/suite.sh": (
@@ -121,29 +111,6 @@ SOURCES: dict[str, _Sources] = {
     ),
 }
 
-COMMON_OPTIONS = {
-    "api_shape": '\n[api_shape]\nerror_root = "greeting.GreetingError"\n',
-    "shape": 'base = "HEAD"\ncrap_check = "crap-{0}"\n',
-    "verification": 'requires = "tests-{0}"\n',
-}
-
-COMMON_POLICY = """\
-schema = 2
-
-[names]
-banned = ["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", "l", "s"]
-min_length = 2
-
-"""
-
-
-def _patterns(language: str, files: dict[str, str]) -> dict[str, str]:
-    """Map the language's production and test classes to their files, leaving out a class without any."""
-    suffix = SOURCES[language].suffix
-    patterns = {language: f"src/*.{suffix}", f"{language}-test": f"tests/*.{suffix}"}
-    return {name: pattern for name, pattern in patterns.items() if fnmatch.filter(files, pattern)}
-
-
 def _suite_check(language: str) -> str:
     runner = SourceLanguage.PYTHON if language == SourceLanguage.BASH else language
     return (
@@ -152,41 +119,19 @@ def _suite_check(language: str) -> str:
     )
 
 
-def _crap_check(language: str, suites: tuple[str, ...]) -> str:
-    """Score a language from its own suite, or from the first suite when it has none."""
-    suite = language if language in suites else suites[0]
-    return (
-        f'\n[checks.crap-{language}]\nadapter = "crap"\nrequires = "tests-{suite}"\n'
-        f"{SOURCES[language].crap_options}[checks.crap-{language}.{language}]\n"
-    )
-
-
-def _check(
-    descriptor: adapters.AdapterDescriptor, selected: tuple[str, ...], files: dict[str, str],
-) -> str:
-    """Declare a required check over the languages it has a reader for, or nothing when there are none."""
-    rule = descriptor.profile_rule
-    read = [name for name in selected if rule.supports(name, adapters.LANGUAGE_DRIVERS)]
-    if not rule.required or not read:
-        return ""
-    identifier = descriptor.name.replace("_", "-")
-    table = f'\n[checks.{identifier}]\nadapter = "{descriptor.name}"\n'
-    if len(read) < len(selected):
-        classes = [kind for name in read for kind in _patterns(name, files)]
-        table += f"classes = {json.dumps(classes)}\n"
-    table += COMMON_OPTIONS.get(descriptor.name, "").format(selected[0])
-    return table + "".join(SOURCES[name].options.get(descriptor.name, "") for name in read)
-
-
 def policy_for(files: dict[str, str], selected: tuple[str, ...], suites: tuple[str, ...]) -> str:
-    """Compose the standard profile's checks for the selected languages from the shipped registry."""
+    """Compose a policy that supplies only the settings the gate cannot know."""
+    error_root = (
+        '\n[api_shape]\nerror_root = "greeting.GreetingError"\n'
+        if any(name in (SourceLanguage.PYTHON, SourceLanguage.LISP) for name in selected) else ""
+    )
+    lint = (
+        '\n[checks.lint]\nadapter = "lint"\nload_path = ["src"]\n'
+        if SourceLanguage.LISP in selected else ""
+    )
     return (
-        "".join(SOURCES[name].policy for name in selected) + COMMON_POLICY
-        + "".join(map(_suite_check, suites)) + "".join(_crap_check(name, suites) for name in selected)
-        + "".join(
-            _check(descriptor, selected, files) for descriptor in adapters.ADAPTERS.values()
-            if descriptor.name not in {"tests", "crap"}
-        )
+        "schema = 2\n" + "".join(SOURCES[name].policy for name in selected) + error_root
+        + "".join(map(_suite_check, suites)) + lint
     )
 
 

@@ -47,12 +47,23 @@ def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, li
     )
 
 
-def _judged_code(context: AdapterContext) -> _Paths:
+def _judged_code(context: AdapterContext, descriptor: AdapterDescriptor) -> _Paths:
     """Return the code of the classes the adapter judges by language, before the policy narrows them."""
     classes = context.classes
     names = selection_classes(replace(context.check, classes=None), classes)
     code = classes.code_paths if isinstance(classes, InventoryClasses) else classes.keys()
-    return _partition(context, [path for path in context.files if path in code and classes[path] in names])
+    rule = descriptor.profile_rule
+    eligible = set(code) & set(context.files)
+    paths = sorted(path for path in eligible if classes[path] in names)
+    if descriptor.profile_rule.driver is None or (context.check.standard, context.check.classes) != (
+        True, None,
+    ):
+        return _partition(context, paths)
+    languages = source_languages(context.root, paths, classes)
+    return _partition(context, sorted(
+        path for path in paths
+        if languages[path] is None or rule.supports(languages[path], context.language_drivers)
+    ))
 
 
 class _Gaps:
@@ -168,7 +179,7 @@ def _entries(
     rule = descriptor.profile_rule
     if not rule.required and rule.driver is None:
         return
-    judged = {**dict.fromkeys(filterfalse(read.get, read), ()), **_judged_code(context)}
+    judged = {**dict.fromkeys(filterfalse(read.get, read), ()), **_judged_code(context, descriptor)}
     for language in sorted(judged, key=_by_name):
         verdict = _verdict(result, context.check.id, language, gaps)
         yield from _rows(context, language, judged[language], read.get(language, ()), verdict)

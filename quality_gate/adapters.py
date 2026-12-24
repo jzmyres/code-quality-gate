@@ -488,7 +488,7 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     )
     if not set(selected).isdisjoint(context.files):
         return None
-    if selected:
+    if selected or (check.classes, check.standard) == (None, True):
         return names, None
     rule = descriptor.profile_rule
     language = descriptor.requires_suite_coverage
@@ -507,19 +507,6 @@ def candidate_policy(root: Path) -> policy.ConfigDocument:
     return policy.ConfigDocument(path, raw)
 
 
-def parse_config(document: policy.ConfigDocument) -> Config:
-    """Validate adapter declarations and class selections without inspecting the worktree."""
-    config = document.config(ADAPTERS)
-    for check in config.checks.values():
-        unknown = sorted(set(check.classes or ()) - InventoryClasses.TABLE.keys())
-        if unknown:
-            raise ConfigError(
-                f"{config.path}: checks.{check.id}.classes: expected inventory classes from "
-                f"[{', '.join(sorted(InventoryClasses.TABLE))}], got unknown classes {unknown}"
-            )
-    return config
-
-
 def load_config(
     root: Path, document: policy.ConfigDocument | None = None,
 ) -> Config:
@@ -527,7 +514,14 @@ def load_config(
 
     DOCUMENT is the policy the caller has already read.
     """
-    config = parse_config(document or candidate_policy(root))
+    config = (document or candidate_policy(root)).config(ADAPTERS)
+    for check in config.checks.values():
+        unknown = sorted(set(check.classes or ()) - InventoryClasses.TABLE.keys())
+        if unknown:
+            raise ConfigError(
+                f"{config.path}: checks.{check.id}.classes: expected inventory classes from "
+                f"[{', '.join(sorted(InventoryClasses.TABLE))}], got unknown classes {unknown}"
+            )
     return profile.validate(root, config, LANGUAGE_DRIVERS)
 
 

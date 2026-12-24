@@ -7,7 +7,6 @@ import subprocess
 import sys
 import textwrap
 import time
-import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -486,8 +485,7 @@ class TestCostTests(FixtureCase):
         idle, loaded, full and on three CPUs. The failed one is the reading that failed an unchanged
         main on 2026-12-18, with the widest spread of those runs below it.
         """
-        with (GATE / "quality-gate.toml").open("rb") as stream:
-            ceiling = tomllib.load(stream)["checks"]["test-cost"]["max_test_cost_medians"]
+        ceiling = test_cost.STANDARD_TEST_COST_MEDIANS
         self._configure(ceiling=ceiling, run=_UNITTEST_RUN)
         tests = (*_MEASURED_READINGS, _FAILED_READINGS)
         typical = (1.0,) * (len(tests) + 1)

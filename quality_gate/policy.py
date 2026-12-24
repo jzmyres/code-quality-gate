@@ -319,6 +319,13 @@ class PolicyTable:
             None, f"exactly one {kind} table ({allowed_languages})", ", ".join(sorted(tables)) or "none",
         )
 
+    def parse_checks(
+        self, root: Path, adapters: Mapping[str, PolicyAdapter],
+    ) -> dict[str, CheckDef]:
+        """Parse the ordered check tables this table holds into validated check definitions."""
+        checks = _parse_checks(self, root, adapters=adapters)
+        return {name: _narrow_check(check, self.table(name)) for name, check in checks.items()}
+
     def check_reasons(self) -> None:
         """Require a reason for each nonzero numeric setting in current policy."""
         reasons = PolicyTable.of(self.fields.get(_REASONS_KEY, {}), self.path, self.where(_REASONS_KEY))
@@ -351,6 +358,7 @@ class CheckDef:
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     classes: tuple[str, ...] | None = None
+    standard: bool = dataclass_field(default=False, repr=False, compare=False)
 
     @property
     def produces_tests(self) -> bool:
@@ -395,7 +403,7 @@ class _HistorySpec:
 
 
 @dataclass(frozen=True)
-class _NamesPolicy:
+class NamesPolicy:
     """Hold the disallowed source spellings and minimum length for binding validation."""
     banned: frozenset[str]
     min_length: int
@@ -428,8 +436,19 @@ class Config:
     python_import_roots: tuple[str, ...] = (".",)
     forbidden_paths: tuple[str, ...] = ()
     history: _HistorySpec | None = None
-    names: _NamesPolicy | None = None
+    names: NamesPolicy | None = None
     error_root: str | None = None
+    declared: RawTable = dataclass_field(default_factory=dict, repr=False, compare=False)
+
+    def apply_standard(self, checks: dict[str, CheckDef], names_policy: NamesPolicy) -> Config:
+        """Return this policy with the standard checks and fixed profile values applied."""
+        return replace(
+            self,
+            checks=checks,
+            names=names_policy,
+            max_bytes=Config.max_bytes,
+            history=_HistorySpec(_SURVEY_HISTORY_COMMITS),
+        )
 
     @classmethod
     def for_survey(cls, path: Path, files: Mapping[str, str], check: CheckDef) -> Config:
@@ -911,14 +930,14 @@ def _parse_history(document: PolicyTable) -> _HistorySpec | None:
     return spec
 
 
-def _parse_names(document: PolicyTable, required_tables: set[str]) -> _NamesPolicy | None:
+def _parse_names(document: PolicyTable, required_tables: set[str]) -> NamesPolicy | None:
     table = document.optional_table(_NAMES_KEY)
     if table is None:
         if _NAMES_KEY in required_tables:
             raise document.error(_NAMES_KEY, "a table for the names check", "missing")
         return None
     table.check_keys(("banned", "min_length"))
-    return _NamesPolicy(frozenset(table.strings("banned")), table.integer("min_length", minimum=1))
+    return NamesPolicy(frozenset(table.strings("banned")), table.integer("min_length", minimum=1))
 
 
 def _qualified_error_root(table: PolicyTable) -> str:
@@ -1058,4 +1077,6 @@ class ConfigDocument:
             error_root=_parse_error_root(document, required_tables),
             module_dirs=module_dirs,
             python_import_roots=_parse_python_import_roots(document),
+            declared=document.fields,
         )
+

@@ -50,10 +50,11 @@ configuration is one instance of it, and the three examples below are the others
 consumer's own tree. The [quick start](#quick-start-in-a-consuming-repository) adds it; the gate's
 convention table classifies the submodule as `submodule`.
 
-**Policy.** `quality-gate.toml` declares one `[checks.ID]` table per
-configured check naming its adapter and that
-adapter’s keys, including its threshold when applicable. The gate owns the file convention table and
-the refactor label. The shape is in
+**Policy.** `quality-gate.toml` supplies only what the gate cannot know: test suites and
+their commands, time limits with a reason, import and load paths, the package error root,
+untyped-data sources beyond the gate's own, and checks outside the standard. The standard profile
+supplies every required check and its settings. The gate owns the file convention table, the
+standard settings and the refactor label. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
 **Tools.** `tools fetch` installs the pinned tools once, and every later run is offline and verifies
@@ -836,23 +837,15 @@ approves the CI run in GitHub.
 
 ### History
 
-```toml
-[history]
-commits = 500
-reasons.commits = "not derived: chosen in GM2 without measuring map cost; derivation is queue row GTD"
-```
+The gate measures history itself; policy has no `[history]` table. The report reads the measured
+revision's first-parent history with one `git log --numstat --no-renames` whose fixed presentation
+options ignore attributes files and repository diff settings, over up to 500 commits. A measured
+report has `status: "measured"`, a `range` with the inclusive `newest` and `oldest` commit IDs and
+the actual `commits` count, and `follow_renames: false`. History stays with literal paths across
+renames. Short and shallow checkouts use the commits available locally. Git presents the shallow
+boundary as a root diff. Merge commits use the diff against their first parent.
 
-The top-level `[history]` policy table adds a report to the `history` field in the gate result.
-The report reads the measured revision's first-parent history with one `git log --numstat --no-renames`
-whose fixed presentation options ignore attributes files and repository diff settings.
-The required positive integer `commits` sets the window. A measured report has `status: "measured"`,
-a `range` with the inclusive `newest` and `oldest` commit IDs and the actual `commits` count,
-and `follow_renames: false`. History stays with literal paths across renames.
-Short and shallow checkouts use the commits available locally. Git presents the shallow boundary
-as a root diff. Merge commits use the diff against their first parent.
-
-An omitted `[history]` table gives `status: "not measured"` with `reason: "the policy declares no [history]"`.
-Git and parsing errors also give `status: "not measured"` and record the `reason` and Git `command`
+A Git or parsing failure gives `status: "not measured"` and records the `reason` and Git `command`
 (argument array). History is independent of the gate decision.
 
 The `files` object is keyed by path. Each value has `revisions`, `added` and `deleted`.
@@ -866,19 +859,12 @@ is null while mapping can continue, or gives the `commit` and `reason` when mapp
 Uncommitted edits can shift or end mapping and contribute no committed churn. A null stopping commit
 identifies such an edit. Select CRAP checks to include function churn in a partial run.
 
-Coupling uses four optional integer keys.
-
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `min_revs` | 5 | Minimum eligible revisions per file. |
-| `min_shared_revs` | 5 | Minimum eligible revisions shared by the pair. |
-| `min_coupling` | 30 | Minimum coupling degree, from 0 to 100. |
-| `max_changeset_size` | 30 | Maximum file count for an eligible commit. |
-
-The degree is `floor(100 × shared revisions / mean(file revisions))`. Changesets over the size
+Coupling uses four fixed cutoffs: five eligible revisions, five shared revisions, 30 percent
+coupling degree and changesets of at most 30 files. The degree is
+`floor(100 × shared revisions / mean(file revisions))`. Changesets over the size
 limit are excluded from both parts of the coupling calculation. The report records the number skipped
-in `skipped_large_changesets` and includes those changesets in churn. Each `coupling` row gives
-the `left` and `right` paths, `shared_revisions` and `degree`. See the
+in `skipped_large_changesets` and includes those changesets in churn. Each `coupling` row gives the
+`left` and `right` paths, `shared_revisions` and `degree`. See the
 [history measurement fields](docs/SCHEMA.md#history-measurement).
 
 The `shared-files` check was removed because it measured which files were committed together
@@ -1007,35 +993,12 @@ and the recommended and refused fixes for each failing check.
 
 `quality-gate.toml` is read with `tomllib`. A missing file or an invalid value exits 2, naming the
 file, the key, and expected versus actual. Unknown keys anywhere are configuration errors naming the key
-and the allowed keys. The complete shape is:
+and the allowed keys. The smallest policy that works supplies the suite and the package error root:
 
     schema = 2
 
-    [hygiene]
-    max_bytes = 10485760                  # optional; this is the default
-
-    [checks.module-graph]
-    adapter = "module_graph"
-    classes = ["python", "python-test"]  # optional: narrows the files the adapter judges to these convention classes
-
-    [checks.lint]
-    adapter = "lint"
-
-    [checks.clones]
-    adapter = "clones"
-    min_tokens = 50                       # optional; this is the default
-    reasons.min_tokens = "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
-
-    [checks.source-chars]
-    adapter = "source_chars"
-    scope = "all"                         # optional; all or changed
-    base = "HEAD^"                        # optional; used with changed
-    include_untracked = true              # optional; used with changed
-    # allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]
-    # deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]
-
-    [checks.embedded-programs]
-    adapter = "embedded_programs"
+    [api_shape]
+    error_root = "app.errors.AppError"
 
     [checks.tests]
     adapter = "tests"
@@ -1043,156 +1006,22 @@ and the allowed keys. The complete shape is:
     [checks.tests.python]
     run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
     tests_pattern = "^Ran (\\d+) tests? in"
-    skipped_pattern = "skipped=(\\d+)"  # optional; one capture group
-    budget_seconds = 900                  # optional; this is the default
-    reasons.budget_seconds = "allow up to 15 minutes for the configured command"
 
-    [checks.crap]
-    adapter = "crap"
-    requires = "tests"                    # an earlier tests check with a Python runner id
-    threshold = 6                         # optional; finite; this is the default
-    reasons.threshold = "owner 2026-11-14: CRAP at most 6, with no baselines"
+Every standard check applies automatically at its standard settings over every detected language;
+a check the gate adds to its standard later joins from the next pin without a policy edit. A policy
+holds only what the gate cannot know: test suites and how to start them, their time limits with a
+reason, import and load paths, the error root, `untyped_interior` sources beyond the gate's own
+for a language, and checks outside the standard (`command`, `mutation`, `module_depth`,
+`test_cost`).
 
-    [checks.crap.python]
+A value the standard fixes is refused with its key named, whether repeated, looser or stricter:
+`[names]` banned names and minimum length, CRAP thresholds, clone lengths, `[hygiene].max_bytes`,
+the shape bounds and the test-cost ceilings. A required check's `classes` key is refused as well.
+CRAP is declared nowhere: each production language is scored from every suite that measures it,
+and a language with code and no such suite is refused by name. `[history]` is gone; the gate reads
+its standard 500-commit window itself.
 
-    [checks.shape]
-    adapter = "shape"
-    scope = "changed"                     # optional; changed or tree
-    base = "HEAD"                         # required; the diff base
-    crap_check = "crap"                   # required; the id of a CRAP check
-    max_chain = 6                         # optional; this is the default
-    reasons.max_chain = "not derived: no recorded origin; derivation is queue row GTD"
-    clone_min_tokens = 30                 # optional; 20-49; this is the default
-    reasons.clone_min_tokens = "not derived: no recorded origin; derivation is queue row GTD"
-    clone_similarity = 0.95               # optional; 0.5-1.0; this is the default
-    reasons.clone_similarity = "not derived: no recorded origin; derivation is queue row GTD"
-
-    [checks.mutation]
-    adapter = "mutation"
-    scope = "changed"                     # only changed
-    base = "HEAD"                         # required; the diff base
-    mutant_seconds = 10                   # optional; this is the default
-    reasons.mutant_seconds = "allow up to 10 seconds for one mutant's tests"
-    function_mutants = 20                 # optional; this is the default
-    reasons.function_mutants = "cap the example at 20 mutants per function"
-    run_seconds = 300                     # optional; this is the default
-    reasons.run_seconds = "cap the whole mutation check at five minutes"
-
-    [checks.variant-dispatch]
-    adapter = "variant_dispatch"
-    scope = "tree"                        # optional; tree or changed
-    base = "HEAD"                         # optional; used with changed
-
-    [checks.verification]
-    adapter = "verification"
-    requires = "tests"                    # optional; an earlier test-producing check
-
-Give each explicitly configured nonzero numeric key in a check or in `[history]`
-a non-empty entry in its `reasons` table, as shown by `reasons.min_tokens` above.
-A zero threshold allows no findings and
-needs no reason. Consumers add these reasons at their next gate pin bump. The
-editor adds them at EHC.
-
-Notes:
-
-* File classes are fixed by the gate's [convention table](docs/checks/inventory.md#convention-table).
-  The policy has no `[classes]`, `[[rule]]` or `[code]` tables: a policy that sets `classes` or
-  `rule` is refused at load, naming the key. A file the table cannot place is unclassified and fails
-  inventory; move or rename it to the convention.
-* Module structure is measured from the dependency graph. The policy format has no module tables or
-  entry-point lists; a policy that sets `[modules]` or `[capabilities]` is refused as an unknown key.
-* A check's optional `classes` key names convention-table classes and narrows the files its adapter
-  judges; an empty array or unknown class name is a configuration error. A clones check takes every
-  inventory code file and accepts no `classes` key.
-* The behaviour-preserving commit prefix is the gate constant `refactor (` for every repository. A
-  policy that sets `preserving_subjects` is refused, naming the key.
-* A command check's `run` is an argument list. The token `{files}` expands in place to the sorted files
-  this check selects, as separate arguments. A selected path beginning with `-` is
-  passed as `./PATH`, so it cannot become a tool option. The token `{tool:NAME}` expands to the binary
-  of a tool pinned in `tools.lock.toml`; an unknown or unfetched tool makes the check `unsupported`
-  and names `qg.py tools fetch`. The standalone token `{workers}` expands to the gate's worker count;
-  embedding `{workers}` inside a longer argument is a usage error. A check using `{files}` with no selected files reports
-  `not_applicable` and does not run its command. A command check without `tests_pattern` produces `static` evidence; with a one-group
-  `tests_pattern` it produces `tests` evidence, counts executed tests as `ran - skipped`, and fails when
-  none executed. Its recorded ran and skipped counts are available to verification.
-* Clone checks take every inventory code file, and source character checks take every file their adapter judges (all kinds). The character table is fixed;
-  `allow` and `deny` may restate it but cannot change it. `scope` defaults
-  to `all`; `changed` uses `base` (default `HEAD^`) and includes untracked files unless
-  `include_untracked = false`. A file that is not valid UTF-8 reports `PATH:decode`. For a
-  `changed` scope, the caller's judged-diff override replaces `base`. The check's measurement
-  reports the judged commit and its source.
-* The `tests` adapter requires exactly one runner sub-table per check, either
-  `[checks.<id>.python]` or `[checks.<id>.lisp]`. See [Test suites](docs/checks/tests.md).
-* The Python runner needs `run` and a one-group `tests_pattern`; `skipped_pattern` is optional
-  with one group. Its `{python}` and `{python-prefix}` tokens are described in [Per-test CPU budgets](docs/checks/test_cost.md#per-test-cpu-budgets), and standalone `{workers}` expands to the gate's worker count.
-  Test-cost confirmation can re-run a single pytest node ID with the suite's configured xdist options.
-  `coverage = "line"` (the default) or `coverage = "branch"` chooses what the dependent Python `crap`
-  check scores; any other value is a configuration error. Line mode runs coverage's sysmon core;
-  branch mode runs its C tracer and also measures branches. Branch mode refuses two cases: coverage
-  fails the suite when it cannot import its C tracer, and the CRAP check fails when the combined
-  data has no arcs. The tests and CRAP measurements report `coverage_mode`. See
-  [CRAP scoring](docs/checks/crap.md#scoring) for the formula.
-  Pytest's base temporary directory is `pytest-basetemp` in the check's data directory, and a `--basetemp` given before the first `--` in `run` is kept unchanged.
-  Coverage includes local pytest-xdist workers: each worker measures itself with the pinned coverage
-  package and saves `.coverage.WORKER_ID` in the data directory. A worker that finds another
-  `coverage` package already imported or a coverage session already active refuses to start, and a
-  worker that ran tests without saving its dataset fails the check. `--tx` values other than `popen`
-  or `N*popen`, and any `--px`, are usage errors.
-* A `crap` check names exactly one language sub-table: `python`, `lisp` or `bash`.
-  At check level, `requires` names an earlier `tests` check, `threshold` is finite and defaults
-  to 6. A check takes the production files its adapter judges for its language.
-* The Lisp runner needs a repository-relative `suite` file. The `load_path` and
-  `budget_seconds` settings are optional. It instruments the production Emacs Lisp files it selects, never test-flagged ones.
-* `lint` selects the code and test-flagged files its adapter judges. It accepts `budget_seconds`,
-  and the Emacs Lisp setting `load_path`.
-* Python and Bash CRAP use a Python suite. Lisp CRAP uses an ERT suite with a Lisp runner. For Lisp and Bash, every
-  selected file must be instrumented by the required suite.
-* A `shape` check measures findings against threshold zero. It requires `base`
-  and `crap_check`, and accepts `scope` (`changed` or `tree`, default `changed`), `max_chain`
-  (default 6), `clone_min_tokens` (20-49, default 30) and `clone_similarity` (0.5-1.0, default
-  0.95). Its files are the production files its adapter judges, and CPF's limit is the
-  `threshold` of the `crap` check `crap_check` names. CPF also flags an added non-method function
-  whose only production call site is in its own file, with no direct test or value reference, when
-  caller CC + helper CC - 1 is at most that limit; a helper whose inlining would exceed the limit
-  is not flagged. `--diff-base` replaces `base` in both scopes. The check's measurement names the
-  judged commit and its source.
-* A `mutation` check enforces every finding. `scope` is
-  `changed`; `base` is required. `mutant_seconds` (default 10), `function_mutants` (default 20)
-  and `run_seconds` (default 300) are positive integers. Its files are the production files its
-  adapter judges; test-flagged files are excluded. `requires` names the test check that covers those files.
-* A `variant_dispatch` check uses threshold zero. `scope` is
-  `tree` (the default) or `changed`; `base` defaults to `HEAD` and is used with `changed`.
-* A `verification` check’s optional `requires` names an earlier check with `tests` evidence:
-  `tests`, or a `command` with `tests_pattern`.
-  A reference to a check without test evidence is a configuration error; for a command the error
-  identifies its missing `tests_pattern`. Without `requires` every earlier test-producing check is used. It
-  measures skipped tests and every suite test file no executed test accounts for
-  (`tests:ID:not-run:FILE`, see [verification](docs/checks/verification.md)), and inline `# noqa`
-  comments and file-wide lint suppressions for the selected Python files, without running the tests
-  again. The `no-cover` count is the lines CRAP's coverage excluded in the measured functions of the
-  policy's Python `crap` checks: one `exclusions:FILE:no-cover` subject per file, with each distinct
-  excluded line counted once even when several CRAP checks measure the file. It comes from the
-  `excluded_lines` those checks reported, not from matching text and not from verification's file
-  selection, so a file a CRAP check measures but verification's classes do not select is counted too.
-  A policy must list every Python `crap` check before every `verification` check: loading one
-  that does not is a configuration error naming both checks, because verification counts the
-  exclusions of every CRAP check. Checks run in policy order, so a run and `--only verification`
-  run every Python `crap` check before verification. A Python `crap` check
-  that ran without a measurement leaves the exclusion count unmeasured: the check is an error
-  naming that check, never 0. With no Python `crap` check there are no `no-cover` subjects. The
-  noqa and file-wide counts still scan the selected files. A selected file is Python when its name
-  ends in `.py`, or when it is a regular file whose shebang interpreter is `python`, `python3` or
-  `python3.N` for one or more digits N (as `env` and its options resolve), so an executable Python
-  program without the suffix is measured too; `python3-config` and `pythonw` are not Python
-  interpreters here. Any other selected file stays out of the scan. An empty Python selection has
-  nothing to scan, but the test counts still come from every producer; without valid producer
-  results the counts are not measured and the check is unsupported. File-wide directives are
-  counted separately as `exclusions:FILE:file-suppression`: Ruff's `# ruff: noqa`, with or without
-  codes, `# ruff: file-ignore[...]`, Flake8's `# flake8: noqa` forms, and isort's `# isort: skip_file`
-  (also recognized by Ruff). Directives are recognized in comment tokens, so text inside strings does
-  not count. Inline and file-wide suppressions each have a threshold of zero.
-* The lint check passes `--config ruff.toml` explicitly, or `--isolated` when that default file is
-  absent, so Ruff cannot discover a different configuration file elsewhere.
+The complete shape is described once in [`docs/SCHEMA.md`](docs/SCHEMA.md#policy-quality-gatetoml).
 
 ## Pinned tools and this repository
 
