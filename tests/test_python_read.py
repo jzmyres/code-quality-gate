@@ -33,7 +33,7 @@ _CHECKS = {
     "shape": "shape",
     "native-shape": "shape",
     "variant-dispatch": "variant_dispatch",
-    "test-only": "test_only",
+    "unused": "unused",
 }
 _SHAPE_OPTIONS = 'crap_check = "fixture-crap"\n'
 _OPTIONS = {
@@ -322,7 +322,7 @@ adapter = "module_graph"
                 self.assertIn("bad.sh", entry["reason"], entry)
 
     def test_one_unreadable_lisp_file_is_the_same_error_in_every_check(self) -> None:
-        checks = ("module-graph", "comments", "lint", "test-only", "variant-dispatch")
+        checks = ("module-graph", "comments", "lint", "unused", "variant-dispatch")
         tables = "".join(
             f'\n[checks.{check}]\nadapter = "{check.replace("-", "_")}"\n' for check in checks
         )

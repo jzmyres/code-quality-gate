@@ -6,7 +6,6 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
-    PYTHON_TEST_HEADER,
     FixtureCase,
     _FixtureSources,
     caller_environment,
@@ -23,8 +22,7 @@ from support import (
 from quality_gate import adapters, elisp_lang, languages, runner, shape, shell_lang
 from quality_gate.files import SourceLanguage
 from quality_gate.json_input import JsonObject
-from quality_gate.languages import CallSite, FileIndex, FunctionShape
-from quality_gate.ratchet import FindingResult
+from quality_gate.languages import FileIndex, FunctionShape
 
 __all__ = ()
 
@@ -60,7 +58,6 @@ ELISP_CASES = {
 (ltc-first 1)
 (ltc-second 2)
 """),
-    "UNCALLED": ("", "(defmacro shape--forgotten () (list #'shape--forgotten))\n"),
     "clean": ("", "(defun export-value (item) (format \"%s\" item))\n"),
 }
 
@@ -125,63 +122,12 @@ ltc_second() {
 ltc_first 1 2 3
 ltc_second 1 2 3
 """),
-    "UNCALLED": ("", "forgotten() { :; }\n"),
     "clean": ("", """export_value() { printf "%s" "$1"; }
 export_value one
 export_value two
 render_dynamic() { printf "%s" "$@" "$suffix"; }
 render_dynamic one
 """),
-}
-
-
-PYTHON_PROTOCOL_BASE = """\
-from dataclasses import dataclass
-
-
-@dataclass
-class Names:
-    value: str
-
-    def label(self):
-        return self.value
-
-
-class Resource:
-    def close(self):
-        return None
-
-
-Names("a").label()
-Resource().close()
-"""
-
-PYTHON_PROTOCOL_CASES = {
-    "dataclass __post_init__": ("clean", PYTHON_PROTOCOL_BASE.replace(
-        "    def label(self):\n",
-        "    def __post_init__(self):\n        self.value.strip()\n\n    def label(self):\n",
-    )),
-    "class __enter__": ("clean", PYTHON_PROTOCOL_BASE.replace(
-        "    def close(self):\n",
-        "    def __enter__(self):\n        return self\n\n    def close(self):\n",
-    )),
-    "unused method": ("UNCALLED", PYTHON_PROTOCOL_BASE.replace(
-        "    def close(self):\n",
-        "    def _helper(self):\n        return self\n\n    def close(self):\n",
-    )),
-    "external base": ("clean", PYTHON_PROTOCOL_BASE + """
-from ast import NodeVisitor
-
-class Visitor(NodeVisitor):
-    def visit_Constant(self, node):
-        return node.value
-"""),
-    "repository base override": ("UNCALLED", PYTHON_PROTOCOL_BASE + """
-class SpecialResource(Resource):
-    def release(self):
-        return 1
-"""),
-    "module-level __x__": ("UNCALLED", PYTHON_PROTOCOL_BASE + "\n\ndef __x__():\n    return 1\n"),
 }
 
 
@@ -210,7 +156,7 @@ reasons.max_chain = "make the fixture chain exceed the cutoff"
 
 
 def word_functions(sources: languages.ShapeSources) -> dict[str, FileIndex[FunctionShape]]:
-    """A test-only shape reader: each word in a file defines one function."""
+    """A fixture shape reader: each word in a file defines one function."""
     indexes: dict[str, FileIndex[FunctionShape]] = {}
     for path, content in sources.contents.items():
         text = (content if content is not None else (sources.root / path).read_bytes()).decode()
@@ -221,36 +167,25 @@ def word_functions(sources: languages.ShapeSources) -> dict[str, FileIndex[Funct
 
 
 class SharedShapeTests(FixtureCase):
-    def test_test_only_definitions_filter_by_subject_and_outside_uses(self) -> None:
-        source = "sample.py"
-        suite = "suite.py"
-        helper = shape_function("def helper():\n    helper()\n", path=source)
-        used = shape_function("def used():\n    pass\n", path=source)
-        unused = shape_function("def unused():\n    pass\n", path=source)
-        indexes: shape._ShapeIndexes[FunctionShape] = shape._ShapeIndexes({
-            source: FileIndex((helper, used, unused), (
-                CallSite("helper", "helper", source, 2, helper.identity),
-            ), frozenset()),
-            suite: FileIndex((), (), frozenset({"helper", "used"}), is_test=True),
-            "consumer.py": FileIndex((), (), frozenset()),
-        }, (CallSite("used", "used", "consumer.py", 1, None, definition=used.identity),))
-
-        self.assertEqual(list(shape._test_only({source, suite}, indexes)), [(helper, suite)])
-        self.assertEqual(list(shape._test_only({suite}, indexes)), [])
-
-    def test_test_only_definitions_read_the_selected_files_and_their_suite(self) -> None:
+    def test_unused_definitions_read_the_selected_files_and_their_suite(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n\n\ndef used():\n    return 2\n\n\nused()\n")
-        self.add_file("tests/suite.py", PYTHON_TEST_HEADER + (
-            "from sample import helper\n\n\nclass Sample(unittest.TestCase):\n"
-            "    def test_helper(self):\n        self.assertEqual(helper(), 1)\n"
-        ))
-        self.write_config(self.read_file("quality-gate.toml") + '\n[checks.only]\nadapter = "test_only"\n')
-        result, document = self.run_json("--only", "only")
-        findings = report_rows(self.check_by_id(document, "only"), "findings")
-        self.assertEqual(
-            [(row["subject"], report_text(row, "measurement", "test")) for row in findings],
-            [("TEST-ONLY sample.py:helper (used by tests/suite.py)", "tests/suite.py")], output(result),
+        self.add_file("tests/test_sample.py", "from sample import helper\nhelper()\n")
+        check = fixture_check("unused", "unused")
+        context = fixture_context(
+            root=self.repo,
+            check=check,
+            config=fixture_config(self.repo, checks={"unused": check}),
+            sources=_FixtureSources(
+                files=["sample.py"],
+                inventory_files=["sample.py", "tests/test_sample.py"],
+                classes={"sample.py": "python", "tests/test_sample.py": "python-test"},
+            ),
         )
+        try:
+            found = [(function.name, test) for function, test in shape.unused_definitions(context)]
+        except NotImplementedError as error:
+            self.fail(f"shape does not implement unused_definitions: {error}")
+        self.assertEqual(found, [("helper", "tests/test_sample.py")])
 
     def test_current_indexes_include_references_from_other_classes(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n")
@@ -295,9 +230,7 @@ class SharedShapeTests(FixtureCase):
         result = shape._run_shape(context)
 
         self.assertEqual(report_field(result.measurement, int, "functions"), 1, result.measurement)
-        subjects = [finding.subject for finding in result.findings if isinstance(finding, FindingResult)]
-        self.assertEqual([subject.split(" ", 2)[:2] for subject in subjects], [["UNCALLED", f"{path}:tick"]])
-        self.assertEqual(len(result.findings), 1)
+        self.assertEqual(result.findings, [])
 
     def test_a_file_without_a_language_is_not_read_as_python(self) -> None:
         path = "src/tool.lua"
@@ -387,13 +320,13 @@ class SharedShapeTests(FixtureCase):
         self.commit_all("fixture base")
         for rule, (_, after) in ELISP_CASES.items():
             self.add_file(f"src/{rule.lower()}.el", after)
+        self.add_file("src/uncalled.el", "(defmacro shape--forgotten () (list #'shape--forgotten))\n")
 
         self.assert_single_shape_run({
             "src/cpf.el": "CPF",
             "src/ptw-su.el": "PTW-SU",
             "src/scc.el": "SCC",
             "src/ltc.el": "LTC",
-            "src/uncalled.el": "UNCALLED",
         }, 10)
 
     def test_lisp_suite_files_are_test_flagged_lisp_files(self) -> None:
@@ -451,76 +384,6 @@ class SharedShapeTests(FixtureCase):
         source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
         self.assert_rules({"clean": (before, source)})
 
-    def test_elisp_function_references_in_hooks(self) -> None:
-        self.add_file("tests/shape-suite.el", "")
-        self.assert_rules({"clean": ("", """\
-(defun refresh () (message "refresh")) (add-hook 'after-save-hook #'refresh)
-(defun finish () (message "finish"))
-(add-hook 'after-save-hook 'finish)
-""")})
-
-    def assert_elisp_references(self, source: str) -> None:
-        self.add_file("tests/shape-suite.el", "")
-        self.assert_rules({"clean": ("", source)})
-
-    def test_elisp_pcase_predicate_is_used(self) -> None:
-        self.assert_elisp_references("""\
-(defun sample-identity-p (value) (stringp value))
-(pcase record (`(:identity ,(pred sample-identity-p)) t))
-""")
-
-    def test_elisp_quoted_table_predicate_is_used(self) -> None:
-        self.assert_elisp_references("""\
-(defun sample-port-p (value) (integerp value))
-(defconst sample-fields '(("Port" (sample-port-p "an optional integer"))))
-(funcall (caadr (assoc "Port" sample-fields)) port)
-""")
-
-    def test_elisp_quoted_project_hook_is_used(self) -> None:
-        self.assert_elisp_references("""\
-(defun sample-project (directory) (cons 'transient directory))
-(let ((project-find-functions '(sample-project)))
-  (project-current))
-""")
-
-    def test_elisp_menu_visibility_predicate_is_used(self) -> None:
-        self.assert_elisp_references("""\
-(defun sample-server-project-p () (file-remote-p default-directory))
-(define-key map [server] '(menu-item "Server Terminal" sample-server
-                                     :visible (sample-server-project-p)))
-""")
-
-    def test_elisp_string_reference_reaches_function_outside_its_body(self) -> None:
-        source = """\
-(defun sample-forgotten ()
-  "Return sample-forgotten as a symbol."
-  'sample-forgotten)
-;; sample-forgotten
-"""
-        self.add_file("tests/shape-suite.el", "")
-        self.assert_rules({
-            "UNCALLED": ("", source),
-            "clean": ("", source + '(message "Run sample-forgotten now")\n'),
-        })
-
-    def test_removing_a_python_string_reference_orphans_an_elisp_definition(self) -> None:
-        self.configure_shape("el")
-        self.add_file("src/sample.el", "(defun sample-helper () 1)\n")
-        self.add_file("tests/shape-suite.el", "")
-        self.add_file("consumer.py", 'command = "(sample-helper)"\n')
-        self.commit_all("fixture base")
-        self.add_file("consumer.py", 'command = ""\n')
-
-        self.assert_single_shape_run({"src/sample.el": "UNCALLED"}, 1)
-
-    def test_python_protocol_method_is_not_uncalled(self) -> None:
-        code = self.read_file("quality-gate.toml")
-        python_shape = code
-        self.write_config(python_shape + shape_checks("shape"))
-        self.assert_cases("src/sample.py", {
-            case: (rule, PYTHON_PROTOCOL_BASE, after) for case, (rule, after) in PYTHON_PROTOCOL_CASES.items()
-        })
-
     def test_shell_rules(self) -> None:
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
         self.configure_shape("sh")
@@ -529,34 +392,14 @@ class SharedShapeTests(FixtureCase):
         self.commit_all("fixture base")
         for rule, (_, after) in SHELL_CASES.items():
             self.add_file(f"src/{rule.lower()}.sh", after)
+        self.add_file("src/uncalled.sh", "forgotten() { :; }\n")
 
         self.assert_single_shape_run({
             "src/cpf.sh": "CPF",
             "src/ptw-su.sh": "PTW-SU",
             "src/scc.sh": "SCC",
             "src/ltc.sh": "LTC",
-            "src/uncalled.sh": "UNCALLED",
         }, 11)
-
-    def test_bash_expansion_does_not_use_a_function(self) -> None:
-        self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
-        self.configure_shape("sh")
-        self.add_file("src/uncalled.sh", "")
-        self.add_file("src/other.sh", "")
-        self.commit_all("fixture base")
-        self.add_file("src/uncalled.sh", "forgotten() { :; }\n")
-        self.add_file("src/other.sh", 'echo "$forgotten"\n')
-        self.assert_single_shape_run({"src/uncalled.sh": "UNCALLED"}, 1)
-
-    def test_elisp_bare_symbol_does_not_use_a_function(self) -> None:
-        self.add_file("tests/shape-suite.el", "")
-        self.configure_shape("el")
-        self.add_file("src/uncalled.el", "")
-        self.add_file("src/other.el", "")
-        self.commit_all("fixture base")
-        self.add_file("src/uncalled.el", "(defun forgotten () nil)\n")
-        self.add_file("src/other.el", "forgotten\n")
-        self.assert_single_shape_run({"src/uncalled.el": "UNCALLED"}, 1)
 
     def test_shell_shape_records_top_level_values_and_expansions(self) -> None:
         fields = shell_lang._ShellFields("src/sample.sh", b"")

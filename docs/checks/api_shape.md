@@ -19,9 +19,9 @@ standard profile requires it for Python and Emacs Lisp.
   `stem--name` symbols are private to the defining file. Tests can reach private symbols in code
   they exercise.
 * A public definition with no production [consumer](#consumers) is `unused-public`: it belongs
-  behind a private name. A test-only use does not count. The shape check measures whether a
-  function is called or directly tested, and API shape measures whether other production files need
-  it exposed. A public Emacs Lisp name is one without `--`. A `(defvar NAME)` declaration without a
+  behind a private name. A test-only use does not count. The unused check measures whether live
+  production code reaches a function, and API shape measures whether other production files need it
+  exposed. A public Emacs Lisp name is one without `--`. A `(defvar NAME)` declaration without a
   value defines nothing: no check reads it as a definition. Bash has no `api_shape` reader, so
   `unused-public` is not measured for shell files.
 * A docstring must add information beyond the name. The check compares lowercase words after
@@ -56,7 +56,7 @@ Both collect evidence from production files and report findings in the check's s
 ## Consumers
 
 A public definition has a production consumer when one of these is measured. No definition is
-exempt from the rule and no name pattern counts. [Test-only definitions](test_only.md) uses the same
+exempt from the rule and no name pattern counts. [Unused definitions](unused.md) uses the same
 consumers.
 
 * **A reference from another production file**: a Python import or attribute use, or an occurrence

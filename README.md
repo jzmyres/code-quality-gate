@@ -75,7 +75,7 @@ the gate.
 
 | Consumer | Language | Checks | How it runs the gate |
 | --- | --- | --- | --- |
-| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed-errors`, `compat-shims`, `speculative-generality`, `env-surface`, `tests`, `crap`, `shell-crap`, `test-only`, `shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
+| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed-errors`, `compat-shims`, `speculative-generality`, `env-surface`, `tests`, `crap`, `shell-crap`, `unused`, `shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
 | A shell and Python agent harness | Shell and Python | checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
 | An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` | Ran beside its own older gate, recording parity first |
 
@@ -734,8 +734,9 @@ module: a rule such as "Opus never builds from scratch" stays a test in the repo
 
 The gate uses the same order for every repository.
 
-1. **Elimination**. The `test-only` check reports definitions reachable from tests
-   whose production callers are also test-only. [Test-only definitions](docs/checks/test_only.md)
+1. **Elimination**. The `unused` check reports definitions no live production code reaches,
+   including test-only definitions and dead definitions that only call each other.
+   [Unused definitions](docs/checks/unused.md)
 2. **Architecture** (`module_graph`, `surface_owner`). Module boundaries decide where code lives and which module owns an external operation.
 3. **Interface** (`module_depth`, `variant_dispatch`, `env_surface`, `untyped_interior`, `clones`, `names`). This layer measures variants, inputs, duplication and names.
    [Module depth](docs/checks/module_depth.md) allows a production file at most 18 names that other

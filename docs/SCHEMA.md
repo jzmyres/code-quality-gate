@@ -340,11 +340,11 @@ no payload digest.
 ### Fixed debt burn-down order
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
-Each adapter declares its layer and measurement source. The `test_only` adapter belongs to
-`elimination` and checks the current tree. Configure it as `[checks.test-only]` and assign it to
-the production classes it should measure. It has
-a fixed threshold of zero. Each finding reports the definition's location and a test file that
-uses it. [Test-only check](checks/test_only.md)
+Each adapter declares its layer and measurement source. The `unused` adapter belongs to
+`elimination` and checks the current tree. Configure it as `[checks.unused]` and assign it to
+the production classes it should measure. It has a fixed threshold of zero. Each finding reports
+the definition's location, names a reaching test when one exists, and otherwise says that nothing
+uses it. [Unused definitions](checks/unused.md)
 
 The `tests` and `secrets` adapters are correctness checks with no layer.
 

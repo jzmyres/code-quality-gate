@@ -22,7 +22,7 @@ enclosing function. TABLE_BASE moves the decisions into one data table.
 DECISION_AND_ADAPTER directly tests the decision function and its
 thin adapter.
 
-For UNCALLED, DISPATCH_BASE routes three decisions through subscripts
+For the unused rule, DISPATCH_BASE routes three decisions through subscripts
 with no named call sites. KEY_BASE passes a function as a keyword
 value, TABLE_REGISTERED registers one in a descriptor table, and
 DEAD_FUNCTION gives a function with no references. SINGLEDISPATCH_BASE
@@ -112,7 +112,6 @@ from quality_gate.shape import (
     _ShapeInput,
     _ShapeSpec,
     _tree_selection,
-    _uncalled_findings,
     _uses,
     diff_lines,
 )
@@ -1143,181 +1142,6 @@ class SingleUseMethodTests(ShapeCase):
         self.accepted()
 
 
-class UncalledTests(ShapeCase):
-    """An added or newly orphaned function needs an outside call or direct test."""
-
-    def uncalled_subjects(self, check: dict[str, object]) -> list[str]:
-        return [report_text(finding, "subject") for finding in report_rows(check, "findings")]
-
-    def assert_uncalled(self, name: str) -> None:
-        result, _document, check = self.run_shape()
-        self.assertEqual(result.returncode, 1, output(result))
-        subjects = self.uncalled_subjects(check)
-        self.assertEqual(len(subjects), 1, subjects)
-        self.assertTrue(
-            subjects[0].startswith(f"UNCALLED pkg/app.py:{name} "), subjects
-        )
-
-    def test_an_orphan_base_blob_without_a_language_is_not_read(self) -> None:
-        tool = "pkg/tool"
-        self.write_config(shape_config())
-        self.base_commit({tool: "helper ( {\n", "pkg/legacy.py": "helper()\n"})
-        self.git("rm", "--", "pkg/legacy.py")
-        self.commit({tool: "#!/usr/bin/env python3\ndef helper():\n    return None\n"})
-
-        result, document = self.run_json("--only", "shape", "--diff-base", "HEAD^")
-
-        check = self.check_by_id(document, "shape")
-        subjects = self.uncalled_subjects(check)
-        self.assertEqual(len(subjects), 1, output(result))
-        self.assertTrue(subjects[0].startswith(f"UNCALLED {tool}:helper "), subjects)
-        self.assertEqual(report_value(check, "measurement", "added"), 1, output(result))
-
-    def test_a_dispatch_table_with_literal_names_is_accepted(self) -> None:
-        self.base_commit({"pkg/app.py": DISPATCH_BASE})
-        source = DISPATCH_TABLE
-        for name in ("_run_files", "_run_tool", "_run_check"):
-            source = source.replace(f": {name}", f': globals()["{name}"]')
-        self.commit({"pkg/app.py": source})
-        self.accepted()
-
-    def test_a_direct_test_naming_each_table_entry_passes(self) -> None:
-        self.base_commit({"pkg/app.py": DISPATCH_BASE})
-        self.commit({
-            "pkg/app.py": DISPATCH_TABLE, "tests/test_app.py": DISPATCH_TEST,
-        })
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "added"), 3)
-
-    def test_a_function_called_once_by_name_is_not_uncalled(self) -> None:
-        self.base_commit({"pkg/app.py": CALLED_BASE})
-        self.commit({"pkg/app.py": CALLED_BY_NAME})
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "added"), 1)
-
-    def test_a_function_only_passed_as_a_keyword_is_used(self) -> None:
-        self.base_commit({"pkg/app.py": KEY_BASE})
-        self.commit({"pkg/app.py": KEY_PASSED})
-        self.accepted()
-
-    def test_a_function_only_registered_in_a_table_is_used(self) -> None:
-        self.base_commit({"pkg/app.py": "TABLE = {}\n"})
-        self.commit({"pkg/app.py": TABLE_REGISTERED})
-        self.accepted()
-
-    def test_a_function_bound_in_a_registry_field_is_used(self) -> None:
-        self.base_commit({"pkg/registry.py": "from pkg import app\n"})
-        self.commit({
-            "pkg/app.py": "def callback(value):\n    return value + 1\n",
-            "pkg/registry.py": (
-                "from dataclasses import dataclass\nfrom typing import Callable\nfrom pkg import app\n"
-                "@dataclass\nclass Driver:\n    callback: Callable[[int], int]\n"
-                "DRIVER = Driver(callback=app.callback)\n"
-            ),
-        })
-        self.accepted()
-
-    def test_only_an_outside_value_reference_is_a_use(self) -> None:
-        self.base_commit()
-        self.commit({
-            "pkg/app.py": (
-                "def used():\n    return 1\n\n"
-                "def lonely():\n    return lonely\n"
-            ),
-            "tests/test_app.py": "from pkg.app import used\nTEST_CALLBACK = used\n",
-        })
-        self.assert_uncalled("lonely")
-
-    def test_removing_the_last_value_reference_orphans_a_function(self) -> None:
-        self.base_commit({
-            "pkg/app.py": "def _files(kind):\n    return kind\n",
-            "tests/test_app.py": "from pkg.app import _files\nCALLBACK = _files\n",
-        })
-        self.git("rm", "--", "tests/test_app.py")
-        self.commit_all("remove the last callback reference")
-        self.assert_uncalled("_files")
-
-    def test_a_dead_function_is_uncalled(self) -> None:
-        self.base_commit()
-        self.commit({"pkg/app.py": DEAD_FUNCTION})
-        self.assert_uncalled("lonely")
-
-    def test_a_direct_test_naming_a_dead_function_passes(self) -> None:
-        self.base_commit()
-        self.commit({
-            "pkg/app.py": DEAD_FUNCTION, "tests/test_app.py": DEAD_TEST,
-        })
-        self.accepted()
-
-    def test_a_singledispatch_handler_is_reached_by_registration(self) -> None:
-        self.base_commit({"pkg/driver.py": SINGLEDISPATCH_BASE})
-        self.commit({
-            "pkg/app.py": SINGLEDISPATCH,
-            "tests/test_app.py": SINGLEDISPATCH_RENDER_TEST,
-        })
-        self.accepted()
-
-    def test_a_direct_test_naming_a_singledispatch_handler_passes(self) -> None:
-        self.base_commit({"pkg/driver.py": SINGLEDISPATCH_BASE})
-        self.commit({
-            "pkg/app.py": SINGLEDISPATCH,
-            "tests/test_app.py": SINGLEDISPATCH_TEST,
-        })
-        self.accepted()
-
-    def test_a_getattr_string_reaches_the_method(self) -> None:
-        self.base_commit({"pkg/driver.py": GETATTR_BASE})
-        self.commit({"pkg/app.py": GETATTR_ONLY})
-        self.accepted()
-
-    def test_a_direct_test_naming_a_getattr_only_method_passes(self) -> None:
-        self.base_commit({"pkg/driver.py": GETATTR_BASE})
-        self.commit({
-            "pkg/app.py": GETATTR_ONLY, "tests/test_app.py": GETATTR_TEST,
-        })
-        self.accepted()
-
-    def test_a_direct_test_naming_the_passed_function_passes(self) -> None:
-        self.base_commit({"pkg/app.py": KEY_BASE})
-        self.commit({
-            "pkg/app.py": KEY_PASSED, "tests/test_app.py": KEY_TEST,
-        })
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "added"), 1)
-
-    def test_an_edited_existing_function_is_not_added(self) -> None:
-        self.base_commit({"pkg/app.py": EDITED_BASE})
-        self.commit({"pkg/app.py": EDITED})
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "added"), 0)
-
-    def test_a_makefile_launched_script_is_not_reported_uncalled(self) -> None:
-        self.write_config(shape_config())
-        self.base_commit()
-        self.commit({
-            "pkg/__init__.py": "",
-            "pkg/defs.py": "shared = 1\n",
-            "pkg/face.py": "from .defs import shared as shared\n",
-            "script.py": (
-                "from pkg.face import shared\n"
-                "import importlib\n"
-                "import importlib.util\n"
-                "import runpy\n"
-                "def main():\n"
-                '    """Run the documented script."""\n'
-                '    runpy.run_path("loaded.py").main(shared)\n'
-                '    importlib.import_module("loaded").main(shared)\n'
-                '    spec = importlib.util.spec_from_file_location("loaded", "loaded.py")\n'
-                "    loaded = importlib.util.module_from_spec(spec)\n"
-                "    return loaded.main(shared)\n"
-            ),
-            "loaded.py": "value = 1\n",
-            "Makefile": "run:\n\tpython3 script.py\n",
-        })
-        check = self.accepted()
-        self.assertEqual(report_value(check, "measurement", "added"), 1)
-
-
 class DiffBaseTests(ShapeCase):
     """--diff-base names the change, and the measurement says which one."""
 
@@ -1876,35 +1700,6 @@ class HelperTests(unittest.TestCase):
         tokens = {first.identity: ("ID",), second.identity: ()}
         self.assertIsNone(_clone_finding(facts, first, second, tokens))
 
-    def test_uncalled_findings_need_no_call_or_test(self) -> None:
-        recursive = shape_function(
-            "def recursive():\n    return recursive()\n"
-        )
-        named = shape_function("def named():\n    return 1\n")
-        tested = shape_function("def tested():\n    return 2\n")
-        lonely = shape_function("def lonely():\n    return 3\n")
-        facts = _ShapeInput(
-            (recursive, named, tested, lonely), {}, (),
-            shape._ShapeUses(calls={
-                "recursive": (
-                    CallSite(
-                        "recursive", "recursive", "pkg/app.py", 2,
-                        recursive.identity,
-                    ),
-                ),
-                "named": (
-                    CallSite("named", "named", "pkg/other.py", 1, "entry"),
-                ),
-            }, tests=frozenset({"tested"})),
-            shape_spec(), 6,
-        )
-        findings = _uncalled_findings(facts)
-        self.assertEqual(
-            [report_value(item.measurement, "name") for item in findings],
-            ["recursive", "lonely"],
-        )
-        self.assertEqual(findings[0].value, 1)
-
     def test_findings_are_in_subject_order(self) -> None:
         before = SimpleNamespace(subject="b")
         after = SimpleNamespace(subject="a")
@@ -2160,7 +1955,6 @@ class ShippedPolicyTests(FixtureCase):
                 ["CPF", "quality_gate/mod.py:_format"],
                 ["CPF", "quality_gate/mod.py:render"],
                 ["PTW-SU", "quality_gate/mod.py:render"],
-                ["UNCALLED", "quality_gate/mod.py:build"],
             ],
         )
         self.assertEqual(
@@ -2538,12 +2332,22 @@ class Leaf(Left, Right):
     pass
 """})
         result, _document, check = self.run_shape()
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(report_value(check, "measurement", "unresolved_calls"), [
             {"file": "pkg/app.py", "line": 8, "target": "work"},
         ])
-        findings = [report_text(row["subject"]) for row in report_rows(check, "findings")]
-        self.assertFalse(any("UNCALLED pkg/app.py:Right.work " in row for row in findings))
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.write_config(shape_config() + '\n[checks.unused]\nadapter = "unused"\n')
+        unused_result, unused_document = self.run_json(
+            "--only", "unused", env=self.default_tool_env(),
+        )
+        self.assertEqual(unused_result.returncode, 1, output(unused_result))
+        unused = self.check_by_id(unused_document, "unused")
+        unused_names = {
+            report_text(row, "measurement", "name")
+            for row in report_rows(unused, "findings")
+        }
+        self.assertNotIn("Right.work", unused_names)
         indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, {"pkg/app.py": None}))
         sites = [site for site in indexes["pkg/app.py"].calls if site.name == "work"]
         self.assertEqual([(site.definition, site.unresolved) for site in sites], [(None, True)])

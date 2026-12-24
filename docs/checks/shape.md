@@ -1,7 +1,7 @@
 # shape
 
 Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips files the inventory does not decide are code.
-Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/LTC` (python, lisp, bash); `shape/UNCALLED` (python, lisp, bash).
+Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/LTC` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Function shape
@@ -11,7 +11,7 @@ Each finding carries its catalog rule id in the `rule` field.
 
 The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
 fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell
-readers supply facts to five shared structural rules. Every finding has value `1` against a
+readers supply facts to four shared structural rules. Every finding has value `1` against a
 threshold of `0`.
 
 * **CPF**, CRAP-payoff fragmentation and an untested single-use helper. A function present before
@@ -29,8 +29,8 @@ threshold of `0`.
   CPF skips the helper. This includes Python callbacks passed as arguments and Emacs Lisp symbol
   occurrences such as `#'helper`, `'helper`, or a bare symbol in data. A direct callee occurrence
   counts once as a call. CPF counts direct calls from production files, and a direct test names
-  the function. UNCALLED handles functions with zero production call sites. CPF takes its CRAP
-  limit from the gate's CRAP threshold.
+  the function. The unused check reports functions with no live production consumer. CPF takes its
+  CRAP limit from the gate's CRAP threshold.
 * **PTW-SU**, pass-through wrapper, single-use, untested. A function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
@@ -47,20 +47,6 @@ threshold of `0`.
   excludes the docstring and the signature, normalises identifiers to `ID`, numbers to `N` and
   strings to `S`, and keeps keywords and operators; an f-string's data is not structure. The upper
   bound keeps the rule in the gap the 50-token clone check does not cover.
-* **UNCALLED**, no outside use. An outside production call, a direct test, or a function value
-  reference in production or test code counts as a use. A definition in a file
-  [run as a program](#files-run-as-programs) is exempt. A Python name or attribute used as an
-  argument (including a keyword argument), registry or mapping entry, assignment, or return value
-  counts. In Emacs Lisp, any occurrence of the function's symbol outside its own definition
-  counts, including quoted data, `pcase` patterns, and property lists. A production string literal
-  can name a definition or its module, including from another language. For example,
-  `getattr(obj, "handle")` references the method named `handle`. UNCALLED checks every
-  production definition for an outside call, value reference or direct test. A finding points to
-  the current definition. Matching uses the callable's name, so an unrelated name with the same
-  spelling can count as a use. Private functions that call only
-  each other are not reported. Python data-model methods such as `__post_init__` and
-  `__enter__`, and methods of classes with a base outside the repository, are protocol methods.
-
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
 * Python uses `ast` and the Python CRAP complexity counter. In a selected test file, a direct
@@ -84,10 +70,9 @@ matched by name within one language. The native readers track which definitions 
 including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
-PTW-SU, SCC, LTC and UNCALLED judge all functions in the selected production files. CPF
+PTW-SU, SCC and LTC judge all functions in the selected production files. CPF
 compares complexity with the base commit and checks helpers in new files or whose first line
-or signature line the diff adds. UNCALLED matches current call and value references by function
-name. Current call evidence includes inventoried files selected by policy and sources recognised by
+or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by policy and sources recognised by
 suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
 regular Git blobs at changed paths in the selected tree, using the base blob's suffix or shebang.
 Policy `scope` and `base` keys are unknown keys and are refused.
@@ -100,7 +85,7 @@ The shapes the rules accept are deliberate. A single-use helper with a direct te
 PTW-SU; a helper with two call sites passes them too. A same-file helper whose inlining would put
 its caller over the CRAP limit also passes CPF. A refactor that moves decisions into a data
 table adds no single-use helper, so CPF does not fire, but each table entry still needs a direct test
-or UNCALLED refuses it. A tested decision function plus a thin effect adapter is accepted when the
+or the unused check refuses it. A tested decision function plus a thin effect adapter is accepted when the
 adapter has a direct test or a second caller. That is the QF12 shape: its helpers are directly
 tested, so CPF reports nothing.
 
@@ -112,7 +97,6 @@ limit. The human report adds the check id and the location:
     check: shape: PTW-SU pkg/app.py:render_json -> json.dumps (forwards data, 2 constants, 1 call site, no direct test; limit 1 call site with no direct test; expected a direct test, a second caller, or no wrapper): value 1 exceeds threshold 0 at pkg/app.py:8-9
     check: shape: SCC chain depth 7: pkg/chain.py:run -> pkg/chain.py:_chain_1 -> pkg/chain.py:_chain_2 -> pkg/chain.py:_chain_3 -> pkg/chain.py:_chain_4 -> pkg/chain.py:_chain_5 -> pkg/chain.py:_chain_6 (limit 6; expected at most 6 consecutive single-caller functions): value 1 exceeds threshold 0 at pkg/chain.py:1-3
     check: shape: LTC pkg/app.py:chip_class <-> pkg/app.py:lane_class (34 normalised tokens, similarity 1.00; limit 30-49 tokens at similarity 0.95; expected no duplicated run below the clone detector's 50-token minimum): value 1 exceeds threshold 0 at pkg/app.py:1-4
-    check: shape: UNCALLED pkg/app.py:_run_files (0 call sites, no value reference or direct test; expected a direct test, an outside call or value reference, or the decision kept as data in its one owner): value 1 exceeds threshold 0 at pkg/app.py:5-6
 
 The `measurement` carries the measured values per rule: `rule`, `file`, `name`, `caller`, `helper`,
 `caller_cc`, `helper_cc`, `call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,
@@ -163,12 +147,7 @@ or `setup.cfg` names, is not measured, so its file is judged like any other.
   reader and shell facts through pinned shfmt. Python test functions and Emacs Lisp
   `ert-deftest` bodies supply direct-test references, and shell functions take theirs from
   test-flagged shell files. The metric version is `python-shape/1`.
-  UNCALLED accepts an outside production call, a direct test, or a function value reference
-  in production or test code. A definition and references inside it supply no use
-  evidence. Python value references include non-callee names or attributes in arguments,
-  registry or mapping entries, assignments and return values. In Emacs Lisp, every occurrence
-  of a function's symbol outside its own definition counts, including occurrences in quoted
-  data, `pcase` patterns and property lists. Production string literals can reference
-  definitions across Python, Emacs Lisp and shell. CPF skips a helper with a value reference outside its own
-  definition because the reference can introduce another caller. A direct callee occurrence
-  counts once as a call. PTW-SU and SCC use call-site counts.
+  CPF skips a helper with a value reference outside its own definition because the reference
+  can introduce another caller. A direct callee occurrence counts once as a call. PTW-SU and
+  SCC use call-site counts. [Unused definitions](unused.md) states the use evidence shared
+  with the unused check.

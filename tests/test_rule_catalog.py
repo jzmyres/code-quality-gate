@@ -26,7 +26,7 @@ _SOURCE_ADAPTERS = (
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
-_SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "test_only", "tests", "verification")
+_SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "unused", "tests", "verification")
 _UNCHECKED_CONFIG = BASE_CONFIG.replace("""[checks.smoke]
 adapter = "source_chars"
 classes = ["python"]
@@ -258,8 +258,8 @@ adapter = "test_cost"
 max_test_cost_medians = 1.0
 reasons.max_test_cost_medians = "make every slower test a finding"
 
-[checks.test-only]
-adapter = "test_only"
+[checks.unused]
+adapter = "unused"
 
 [checks.verification]
 adapter = "verification"

@@ -107,13 +107,13 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.delta.seed_last_caller_deletion()
         report = self.delta.compare_rejected_candidate("last-caller-deletion")
         self.assertEqual(report["changed_paths"], ["pkg/caller.py"])
-        rows = self.check_by_id(report, "shape")["findings"]
+        rows = self.check_by_id(report, "unused")["findings"]
         self.assertEqual(
             [
                 (report_value(row, "measurement", "rule"), report_value(row, "measurement", "file"))
                 for row in report_rows(rows)
             ],
-            [("UNCALLED", "pkg/a.py")],
+            [("definition", "pkg/a.py")],
         )
 
     def test_owner_case_new_cycle_through_untouched_nodes(self) -> None:

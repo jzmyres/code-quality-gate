@@ -1,7 +1,7 @@
-"""Function-shape checks: uncalled functions, CRAP-payoff fragmentation,
-pass-through wrappers, single-caller chains and shattered duplicates.
+"""Function-shape checks: CRAP-payoff fragmentation, pass-through wrappers,
+single-caller chains and shattered duplicates.
 
-One parse of the selected production files feeds five structural rules.  A
+One parse of the selected production files feeds four structural rules.  A
 finding is a violation of the rule's predicate, reported as value 1 against
 threshold 0, so any finding fails the check: there is no baseline key and no
 suppression.  A missing or invalid input is a configuration error, never a
@@ -147,7 +147,6 @@ class _ShapeInput:
     limit: float
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
-    programs: frozenset[str] = frozenset()
 
 
 def _after_path(header: str) -> str | None:
@@ -392,7 +391,6 @@ def _shape_input(
     limit: float,
     *,
     corpus: _ShapeCorpus,
-    programs: frozenset[str] = frozenset(),
 ) -> _ShapeInput:
     """Build the current and historical indexes shared by the rules."""
     diff = corpus.diff
@@ -406,7 +404,7 @@ def _shape_input(
     current = _uses(indexes, names)
     unresolved = _unresolved_sites(indexes)
     return _ShapeInput(functions, _base_complexities(base_functions), added,
-                      current, spec, limit, tuple(scoped), unresolved, programs)
+                      current, spec, limit, tuple(scoped), unresolved)
 
 
 def _unresolved_sites(indexes: _ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
@@ -542,7 +540,6 @@ def _shape_inputs(
     base: DiffBase,
     *,
     driver_for: Callable[[str], ShapeDriver],
-    programs: frozenset[str] = frozenset(),
 ) -> list[_ShapeInput]:
     spec = context.check.spec
     assert isinstance(spec, _ShapeSpec)
@@ -574,7 +571,6 @@ def _shape_inputs(
                 historical=previous[language],
                 diff=diff,
             ),
-            programs=programs,
         )
         for language in sorted(active)
     ]
@@ -665,69 +661,59 @@ def _production_uses(
 
 
 def _caller_sets(
-    function: FunctionShape, uses: _ShapeUses, known: Container[str],
+    function: FunctionShape, uses: _ShapeUses,
 ) -> tuple[frozenset[str], ...]:
     """Return the enclosing production identities of each outside use of a definition."""
-    sites = itertools.chain(_outside_sites(uses.calls.get(function.final_name, ()), function),
-                  _outside_sites(uses.references.get(function.final_name, ()), function))
-    caller_sets = []
-    for site in sites:
-        owners = site.enclosing if site.enclosing is not None else ((site.caller,) if site.caller else ())
-        caller_sets.append(frozenset(owner for owner in owners if owner in known))
-    return tuple(caller_sets)
+    sites = itertools.chain(
+        _outside_sites(uses.calls.get(function.final_name, ()), function),
+        _outside_sites(uses.references.get(function.final_name, ()), function),
+    )
+    return tuple(
+        frozenset()
+        if site.unresolved
+        else frozenset(
+            site.enclosing
+            if site.enclosing is not None
+            else ((site.caller,) if site.caller else ())
+        )
+        for site in sites
+    )
 
 
-def _reached_step(
-    reached: set[str], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
-) -> set[str]:
-    """The definitions one production-caller step beyond a reached set."""
-    return {identity for identity, sets in caller_sets.items()
-            if identity not in reached and any(owners & reached for owners in sets)}
-
-
-def _reached_definitions(
+def _live_closure(
     roots: set[str], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
 ) -> frozenset[str]:
-    """Close the directly test-reached definitions over production callers."""
-    reached = roots
+    """Close the live roots over production callers."""
+    live = roots
     while True:
-        grown = reached | _reached_step(reached, caller_sets)
-        if grown == reached:
-            return frozenset(reached)
-        reached = grown
-
-
-def _closed_definitions(
-    direct: Mapping[str, str], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
-) -> frozenset[str]:
-    """Keep definitions that are test-reached and have no outside production caller."""
-    closed = _reached_definitions(set(direct), caller_sets)
-    while True:
-        supported = {
-            identity: caller_sets[identity] for identity in closed
-            if all(owners & closed for owners in caller_sets[identity])
+        grown = live | {
+            identity for identity, sets in caller_sets.items()
+            if any(owners & live for owners in sets)
         }
-        kept = _reached_definitions(direct.keys() & supported.keys(), supported)
-        if kept == closed:
-            return closed
-        closed = kept
+        if grown == live:
+            return frozenset(live)
+        live = grown
 
 
-def _unseen_reported_predecessors(
-    current: str, reported: frozenset[str], seen: set[str],
-    predecessors: Mapping[str, frozenset[str]],
-) -> tuple[str, ...]:
-    """The reported callers of one definition that the walk has not visited."""
-    return tuple(
-        predecessor for predecessor in predecessors.get(current, ())
-        if predecessor in reported and predecessor not in seen
-    )
+def _live_definitions(
+    functions: list[FunctionShape], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
+    programs: frozenset[str],
+) -> frozenset[str]:
+    """Close the definitions with a use outside reported code over their production callers."""
+    rootless = {
+        identity for identity, sets in caller_sets.items() if not all(sets)
+    }
+    live = {
+        function.identity for function in functions
+        if function.protocol_method or function.path in programs
+    } | rootless
+    return _live_closure(live, caller_sets)
 
 
 def _reaching_test(
     identity: str, direct: Mapping[str, str], reported: frozenset[str],
     predecessors: Mapping[str, frozenset[str]],
-) -> str:
+) -> str | None:
     """Name a reaching test for a reported definition through reported callers."""
     tests = {direct[identity]} if identity in direct else set()
     frontier = [identity]
@@ -736,20 +722,18 @@ def _reaching_test(
         current = frontier.pop()
         if current in direct:
             tests.add(direct[current])
-        added = _unseen_reported_predecessors(current, reported, seen, predecessors)
+        added = (predecessors.get(current, frozenset()) & reported) - seen
         seen.update(added)
         frontier.extend(added)
-    return min(tests)
+    return min(tests) if tests else None
 
 
 def _direct_tests(
-    functions: list[FunctionShape], consumers: Mapping[str, set[str]], candidates: Container[str],
+    functions: list[FunctionShape], consumers: Mapping[str, set[str]],
 ) -> dict[str, str]:
-    """Name a consuming test for each candidate a test file reaches."""
+    """Name a consuming test for each definition a test file reaches."""
     direct: dict[str, str] = {}
     for function in functions:
-        if function.identity not in candidates:
-            continue
         consuming = consumers.get(function.final_name, set()) | consumers.get(function.identity, set())
         if consuming:
             direct[function.identity] = min(consuming)
@@ -766,21 +750,10 @@ def _predecessors(
     }
 
 
-def _production_callers(
-    functions: list[FunctionShape], uses: _ShapeUses,
-) -> dict[str, tuple[frozenset[str], ...]]:
-    """Record production references to eligible definitions."""
-    known = {function.identity for function in functions}
-    candidates = (
-        function for function in functions
-        if not function.protocol_method and not _has_direct_test(function, uses)
-    )
-    return {function.identity: _caller_sets(function, uses, known) for function in candidates}
-
-
-def test_only_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str]]:
-    """Name each selected production definition that only tests reach, with one of those tests."""
+def unused_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str | None]]:
+    """Name each selected definition without live production reach and its reaching test."""
     consumed_by, _ = measure_consumers(context)
+    programs = program_files(context)
     for subjects, indexes in _current_shape_indexes(context):
         production = dict(_production_indexes(indexes))
         consumed = consumed_by(production)
@@ -789,12 +762,14 @@ def test_only_definitions(context: AdapterContext) -> Iterator[tuple[FunctionSha
             for path, index in production.items() for function in index.functions
             if (function.path, function.name) in consumed
         )
-        yield from _test_only(subjects, _ShapeIndexes(indexes, indexes.references + references))
+        yield from _unused(
+            subjects, _ShapeIndexes(indexes, indexes.references + references), programs,
+        )
 
 
-def _test_only(
-    subjects: set[str], indexes: _ShapeIndexes[FunctionShape],
-) -> Iterator[tuple[FunctionShape, str]]:
+def _unused(
+    subjects: set[str], indexes: _ShapeIndexes[FunctionShape], programs: frozenset[str],
+) -> Iterator[tuple[FunctionShape, str | None]]:
     production = dict(_production_indexes(indexes))
     test_paths = indexes.keys() - production.keys()
     consumers = _test_consumers(indexes, test_paths)
@@ -802,9 +777,10 @@ def _test_only(
     functions = list(itertools.chain.from_iterable(
         production[path].functions for path in sorted(production)
     ))
-    caller_sets = _production_callers(functions, uses)
-    direct = _direct_tests(functions, consumers, caller_sets)
-    reported = _closed_definitions(direct, caller_sets)
+    caller_sets = {function.identity: _caller_sets(function, uses) for function in functions}
+    live = _live_definitions(functions, caller_sets, programs)
+    reported = frozenset(caller_sets.keys() - live)
+    direct = _direct_tests(functions, consumers)
     predecessors = _predecessors(caller_sets)
     for function in functions:
         if function.path in subjects and function.identity in reported:
@@ -813,16 +789,6 @@ def _test_only(
 
 def _has_direct_test(function: FunctionShape, uses: _ShapeUses) -> bool:
     return function.final_name in uses.tests or function.identity in uses.tests
-
-
-def _has_no_use(function: FunctionShape, uses: _ShapeUses) -> bool:
-    if _has_direct_test(function, uses):
-        return False
-    name = function.final_name
-    return not (
-        any(_outside_sites(uses.calls.get(name, ()), function))
-        or any(_outside_sites(uses.references.get(name, ()), function))
-    )
 
 
 def _span(function: FunctionShape) -> str:
@@ -847,35 +813,6 @@ def _cpf_targets(
         if before is not None and before > shape.limit >= function.cc:
             targets[function.identity] = (before, function)
     return targets
-
-
-def _uncalled_findings(shape: _ShapeInput) -> list[Finding]:
-    """Each function without an outside call, value reference or direct test."""
-    findings: dict[str, Finding] = {}
-    for function in shape.functions:
-        if (
-            function.identity in findings or function.protocol_method
-            or function.path in shape.programs
-            or not _has_no_use(function, shape.uses)
-        ):
-            continue
-        subject = (
-            f"UNCALLED {function.identity} (0 call sites, no value reference or direct test; "
-            "expected a direct test, an outside call or value reference, "
-            "or the decision kept as data in its one owner)"
-        )
-        measurement: JsonObject = {
-            RULE_FIELD: "UNCALLED",
-            "file": function.path,
-            ResultField.NAME: function.name,
-            CALL_SITES_FIELD: 0,
-            DIRECT_TEST_FIELD: False,
-        }
-        findings[function.identity] = Finding(
-            subject, 1, _span(function), measurement,
-            (_location(function),), rule=f"{ADAPTER.name}/UNCALLED",
-        )
-    return list(findings.values())
 
 
 def _same_file_cpf_findings(
@@ -1179,8 +1116,7 @@ def _ltc_findings(shape: _ShapeInput) -> list[Finding]:
 
 
 RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
-    _uncalled_findings, _cpf_findings, _ptw_findings, _scc_findings,
-    _ltc_findings,
+    _cpf_findings, _ptw_findings, _scc_findings, _ltc_findings,
 )
 
 
@@ -1209,8 +1145,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
                      context,
                      limit,
                      base,
-                     driver_for=driver_for,
-                     programs=program_files(context))
+                     driver_for=driver_for)
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
     return _finish_shape(run, shapes, base)
@@ -1288,5 +1223,5 @@ ADAPTER = AdapterDescriptor(
             "Moving lines into untested single-use helpers to qualify on complexity.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "LTC", "UNCALLED"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "LTC"),
 )

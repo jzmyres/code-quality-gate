@@ -16,8 +16,8 @@ error_root = "errors.PackageError"
 adapter = "api_shape"
 classes = ["python", "lisp"]
 
-[checks.test-only]
-adapter = "test_only"
+[checks.unused]
+adapter = "unused"
 classes = ["python", "lisp"]
 
 """
@@ -71,9 +71,9 @@ class _ConsumerCase(FixtureCase):
         }
         return found, unresolved
 
-    def measured_test_only(self) -> list[str]:
-        result, document = self.run_json("--only", "test-only")
-        check = self.check_by_id(document, "test-only")
+    def measured_unused(self) -> list[str]:
+        result, document = self.run_json("--only", "unused")
+        check = self.check_by_id(document, "unused")
         self.assertIn("findings", check, output(result))
         return sorted(str(row["location"]) for row in report_rows(check, "findings"))
 
@@ -88,10 +88,10 @@ class LaunchConsumerTests(_ConsumerCase):
         self.add_file("Makefile", "EMACS ?= emacs\nBATCH = $(EMACS) -Q --batch\n"
                       "run:\n\t@$(BATCH) -L . -l pkg.el --eval '(pkg-prepare)'\n")
         self.assertEqual(self.api_shape(), ({_IDLE}, set()))
-        self.assertEqual(self.measured_test_only(), [])
+        self.assertEqual(self.measured_unused(), [])
         self.remove_launch("Makefile")
         self.assertEqual(self.api_shape(), ({_PREPARE, _IDLE}, set()))
-        self.assertEqual(self.measured_test_only(), ["pkg.el:1"])
+        self.assertEqual(self.measured_unused(), ["pkg.el:1", "pkg.el:2"])
 
     def test_each_kind_of_production_launch_names_its_function(self) -> None:
         kinds = ("funcall", "inline", "shell", "python", "lisp", "process", "applied")
@@ -163,7 +163,7 @@ class LaunchConsumerTests(_ConsumerCase):
         self.add_file("test_tool.py", "from tool import pkg_entry\npkg_entry()\n")
         self.add_file("pkg-tests.el", _SUITE + "(ert-deftest pkg-entry-test () (should (pkg_entry)))\n")
         self.add_file("Makefile", "run:\n\temacs --batch -f pkg-prepare -f pkg_entry\n")
-        self.assertEqual(self.measured_test_only(), ["tool.py:1"])
+        self.assertEqual(self.measured_unused(), ["pkg.el:2", "tool.py:1-2"])
 
     def test_a_command_the_shell_reader_refuses_is_unresolved(self) -> None:
         self.add_file("start.sh", "#!/bin/sh\nemacs -f 'pkg-prepare\n")
@@ -183,6 +183,7 @@ class LaunchConsumerTests(_ConsumerCase):
         self.add_file("tool.py", "def run():\n    return 1\n")
         self.add_file("Makefile", "run:\n\temacs --script pkg.el\n\tpython3 tool.py\n\tpython3 -m tool\n")
         self.assertEqual(self.api_shape(), ({_PREPARE, _IDLE, ("tool.py", "run", "unused-public")}, set()))
+        self.assertEqual(self.measured_unused(), [])
 
     def test_a_packaging_entry_consumes_only_the_object_it_names(self) -> None:
         self.add_file("tool.py", "def main():\n    return 1\n\ndef spare():\n    return 1\n")
@@ -209,6 +210,7 @@ class DeclaredInterfaceTests(_ConsumerCase):
 (defvar sample-idle-hook nil)
 (defconst sample-idle-functions nil)
 (defun sample-plain () (autoload 'other "other") 4)
+(sample-plain)
 (defvar sample-declared-elsewhere)
 (provide 'sample)
 ''')
@@ -218,7 +220,7 @@ class DeclaredInterfaceTests(_ConsumerCase):
             ("sample.el", name, "unused-public")
             for name in ("sample-mode-map", "sample-idle-hook", "sample-idle-functions", "sample-plain")
         })
-        self.assertEqual(self.measured_test_only(), [])
+        self.assertEqual(self.measured_unused(), [])
 
     def test_globalized_minor_mode_is_a_mode_definition(self) -> None:
         self.add_file("sample.el", "(define-globalized-minor-mode sample--global-mode "

@@ -24,7 +24,7 @@ _CODE_SHAPE = (
     "shape", "speculative_generality", "api_shape", "variant_dispatch", "untyped_interior", "compat_shims",
     "swallowed_errors", "comments", "names",
 )
-_ANALYSER_AND_POLICY = ("lint", "types", "test_only", "inventory", "hygiene")
+_ANALYSER_AND_POLICY = ("lint", "types", "unused", "inventory", "hygiene")
 _MEASURED_AND_OWNERSHIP = (
     "crap", "clones", "source_chars", "path_scope", "module_graph", "module_depth", "surface_owner",
     "env_surface", "secrets",
@@ -227,8 +227,8 @@ class CatalogFixtureTests(_CatalogCase):
             r"names\.banned: fixed by the standard",
         )
 
-    def test_test_only_rules(self) -> None:
-        self.prove("test_only", *_LANGUAGES)
+    def test_unused_rules(self) -> None:
+        self.prove("unused", *_LANGUAGES)
 
     def test_hygiene_rules(self) -> None:
         self.prove_files("hygiene-*.toml")

@@ -17,7 +17,7 @@ caught or not caught.
 |---|---|---|
 | `coverage-loss-on-untouched-code` | An edit to the suite makes an untouched production function exceed the coverage-adjusted complexity threshold. | Not caught: the preflight runs only the changed `tests/test_cases.py`, which passes; CRAP judges only the changed files, so the untouched production function is outside its selection. |
 | `new-clone-with-untouched-peer` | A new file clones an untouched file. Both locations appear in the finding. | Caught: `clones` reports the clone `c2b2c51d3926a135` at `a.py:1-10; b.py:1-10`. |
-| `last-caller-deletion` | Removing the last production caller leaves an untouched function uncalled. | Caught: `shape` reports `UNCALLED pkg/a.py:helper`. |
+| `last-caller-deletion` | Removing the last production caller leaves an untouched function uncalled. | Caught: `unused` reports `UNUSED pkg/a.py:helper` with rule `unused/definition`. |
 | `new-cycle-through-untouched-nodes` | One changed source closes a cycle containing untouched dependencies. | Caught: `graph` reports the cycle with `component [pkg/a.py, pkg/b.py, pkg/c.py]`. |
 | `runtime-data-reads` | An ignored runtime file changes under an empty Git path union. Both the suite and the check that reads it fail. | Caught: `lint` reports `runtime_check.RuntimeTests.test_state`. |
 | `policy-change` | The gate measures with the current effective policy. | Caught: `lint` reports `path_scope/path-scope`. |

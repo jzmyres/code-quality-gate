@@ -5,7 +5,7 @@ Rules: `module_depth/bound` (python, lisp, bash); `module_depth/move` (python, l
 Each finding carries its catalog rule id in the `rule` field.
 
 `module-depth` bounds the distinct module-level names that other files use from each production file.
-It uses the same Python, Emacs Lisp and shell readers as the shape check's `UNCALLED` rule and
+It uses the same Python, Emacs Lisp and shell readers as the shape and unused checks and
 the dependency edges that `module-graph` resolves. A module-level definition counts toward the
 file's interface if a production file in another file calls it or references it as a value and
 that use resolves to the defining file through an import of that file, either `from m import name`

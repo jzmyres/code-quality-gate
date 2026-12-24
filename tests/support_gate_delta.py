@@ -456,7 +456,9 @@ class GateDeltaFixture:
         return self.run_gate
 
     def seed_last_caller_deletion(self) -> Callable[..., _CheckRun]:
-        self.test.write_config(SHAPE_CONFIG.replace('"chars", "shape"', '"chars", "crap", "shape"'))
+        self.test.write_config(SHAPE_CONFIG.replace(
+            '"chars", "shape"', '"chars", "crap", "shape"',
+        ) + '\n[checks.unused]\nadapter = "unused"\n')
         self.test.add_file("pkg/a.py", "def helper():\n    return 1\n")
         self.test.add_file("pkg/caller.py", "from pkg.a import helper\nvalue = helper()\n")
         self.write_case(

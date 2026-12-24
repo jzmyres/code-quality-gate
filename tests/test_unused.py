@@ -1,12 +1,12 @@
-"""Exercise the elimination check through the shared language readers."""
+"""Exercise the unused-definition check through the shared language readers."""
 from __future__ import annotations
 
 from dataclasses import replace
 from unittest import mock
 
 from support import (
-    FixtureCase, _FixtureSources, fixture_check, fixture_config, fixture_context,
-    output, report_rows, report_text,
+    BASE_CONFIG, FixtureCase, _FixtureSources, fixture_check, fixture_config, fixture_context,
+    output, report_rows, report_text, report_value,
 )
 
 from quality_gate import python_tests
@@ -15,12 +15,12 @@ from quality_gate.adapter_core import SelectedRun
 __all__ = ()
 
 
-class TestOnlyTests(FixtureCase):
+class UnusedTests(FixtureCase):
     def findings(self, *, native: bool = False, discovery: bool = False) -> list[dict[str, object]]:
         config = self.read_file("quality-gate.toml")
         config = config + """
-[checks.test-only]
-adapter = "test_only"
+[checks.unused]
+adapter = "unused"
 
 [checks.suite]
 adapter = "tests"
@@ -45,8 +45,8 @@ suite = "tests/suite.el"
 
 """
         self.write_config(config)
-        result, document = self.run_json("--only", "test-only", env=self.default_tool_env())
-        check = self.check_by_id(document, "test-only")
+        result, document = self.run_json("--only", "unused", env=self.default_tool_env())
+        check = self.check_by_id(document, "unused")
         rows = report_rows(check, "findings")
         self.assertEqual(result.returncode, 1 if rows else 0, output(result))
         self.assertEqual(check["execution"], "completed", output(result))
@@ -208,7 +208,10 @@ Registered().callback()
 """)
         self.assertEqual(
             {report_text(row, "measurement", "name") for row in self.findings()},
-            {"Constructed.run", "Receiver.execute", "SelfReferenced.allocate"},
+            {
+                "Constructed.run", "Receiver.execute", "SelfReferenced.allocate",
+                "Registered.register", "Registered.callback",
+            },
         )
 
     def test_external_bases_reach_methods_and_repository_bases_do_not(self) -> None:
@@ -336,7 +339,7 @@ def protocol_helper():
         self.add_file("tests/test_sample.sh", "")
         self.assertEqual(
             {report_text(row, "measurement", "name") for row in self.findings(native=True)},
-            {"chain-first", "chain-second", "cycle-first", "cycle-second"},
+            {"chain-first", "chain-second", "cycle-first", "cycle-second", "untouched_helper"},
         )
 
     def test_a_shell_test_only_chain_and_cycle_are_fully_reported(self) -> None:
@@ -350,7 +353,7 @@ cycle_second() { cycle_first; }
         self.add_file("tests/test_sample.sh", "chain_first\ncycle_first\n")
         self.assertEqual(
             {report_text(row, "measurement", "name") for row in self.findings(native=True)},
-            {"chain_first", "chain_second", "cycle_first", "cycle_second"},
+            {"chain_first", "chain_second", "cycle_first", "cycle_second", "untouched-helper"},
         )
 
     def test_elisp_and_shell_definitions_are_measured(self) -> None:
@@ -362,3 +365,292 @@ cycle_second() { cycle_first; }
             report_text(row, "measurement", "name"): report_text(row, "measurement", "test")
             for row in self.findings(native=True)
         }, {"elisp-helper": "tests/suite.el", "shell_helper": "tests/test_sample.sh"})
+
+    def test_dead_functions_that_only_call_each_other_are_reported_without_a_test(self) -> None:
+        self.add_file("sample.py", """def first():
+    return second()
+
+def second():
+    return first()
+""")
+        self.add_file("tests/test_sample.py", "")
+        rows = self.findings()
+        self.assertEqual(
+            {report_text(row, "measurement", "name") for row in rows},
+            {"first", "second"},
+        )
+        self.assertTrue(all("nothing uses it" in report_text(row, "subject") for row in rows))
+        self.assertTrue(all(report_value(row, "measurement", "test") is None for row in rows))
+
+    def test_a_dead_chain_reached_by_a_test_names_that_test(self) -> None:
+        self.add_file("sample.py", """def first():
+    return second()
+
+def second():
+    return 3
+
+def lonely():
+    return 4
+""")
+        self.add_file("tests/test_sample.py", "from sample import first\nfirst()\n")
+        rows = self.findings()
+        by_name = {report_text(row, "measurement", "name"): row for row in rows}
+        self.assertEqual(set(by_name), {"first", "second", "lonely"})
+        self.assertEqual(report_text(by_name["first"], "measurement", "test"), "tests/test_sample.py")
+        self.assertEqual(report_text(by_name["second"], "measurement", "test"), "tests/test_sample.py")
+        self.assertIsNone(report_value(by_name["lonely"], "measurement", "test"))
+        self.assertIn("nothing uses it", report_text(by_name["lonely"], "subject"))
+
+    def test_entry_points_programs_and_protocol_methods_keep_definitions_alive(self) -> None:
+        self.add_file("sample.py", """from ast import NodeVisitor
+
+class Visitor(NodeVisitor):
+    def visit_Constant(self, node):
+        return helper()
+
+def helper():
+    return 1
+
+def launched():
+    return 2
+
+if __name__ == "__main__":
+    launched()
+""")
+        self.add_file("script.py", "def main():\n    return helper()\nmain()\n\ndef spare():\n    return 3\n")
+        self.add_file("Makefile", "run:\n\tpython3 script.py\n")
+        self.add_file("tests/test_sample.py", "")
+        self.assertEqual(self.findings(), [])
+
+    def test_languages_share_the_unused_rule(self) -> None:
+        for path, source, test_path in (
+            ("sample.el", "(defun lonely-helper () 1)\n", "tests/suite.el"),
+            ("sample.sh", "lonely_helper() { return 0; }\n", "tests/test_sample.sh"),
+        ):
+            with self.subTest(path=path):
+                self.add_file(path, source)
+                self.add_file(test_path, "")
+        self.add_file("tests/suite.el", "(require 'ert)\n")
+        rows = self.findings(native=True)
+        self.assertEqual(
+            {report_text(row, "measurement", "name") for row in rows},
+            {"lonely-helper", "lonely_helper"},
+        )
+        self.assertTrue(all(report_text(row, "rule") == "unused/definition" for row in rows))
+
+
+PROTOCOL_BASE = """\
+from dataclasses import dataclass
+
+
+@dataclass
+class Names:
+    value: str
+
+    def label(self):
+        return self.value
+
+
+class Resource:
+    def close(self):
+        return None
+
+
+Names("a").label()
+Resource().close()
+"""
+
+
+class UnusedReaderTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.default_tool_env()
+        self.write_config(BASE_CONFIG + '\n[checks.unused]\nadapter = "unused"\n')
+
+    def findings(self) -> list[dict[str, object]]:
+        result, document = self.run_json("--only", "unused")
+        check = self.check_by_id(document, "unused")
+        rows = report_rows(check, "findings")
+        self.assertEqual(result.returncode, 1 if rows else 0, output(result))
+        self.assertEqual(check["outcome"], "fail" if rows else "pass", output(result))
+        return rows
+
+    def names(self) -> set[str]:
+        return {report_text(row, "measurement", "name") for row in self.findings()}
+
+    def test_elisp_value_references_keep_definitions_alive(self) -> None:
+        self.add_file("src/sample.el", """\
+(defun refresh () (message "refresh")) (add-hook 'after-save-hook #'refresh)
+(defun finish () (message "finish"))
+(add-hook 'after-save-hook 'finish)
+(defun sample-identity-p (value) (stringp value))
+(pcase record (`(:identity ,(pred sample-identity-p)) t))
+(defun sample-port-p (value) (integerp value))
+(defconst sample-fields '(("Port" (sample-port-p "an optional integer"))))
+(funcall (caadr (assoc "Port" sample-fields)) port)
+(defun sample-project (directory) (cons 'transient directory))
+(let ((project-find-functions '(sample-project)))
+  (project-current))
+(defun sample-server-project-p () (file-remote-p default-directory))
+(define-key map [server] '(menu-item "Server Terminal" sample-server
+                                     :visible (sample-server-project-p)))
+""")
+        self.add_file("tests/shape-suite.el", "")
+        self.assertEqual(self.findings(), [])
+
+    def test_self_and_comment_references_do_not_keep_definitions_alive(self) -> None:
+        self.add_file("src/sample.el", """\
+(defun sample-forgotten ()
+  "Return sample-forgotten as a symbol."
+  'sample-forgotten)
+;; sample-forgotten
+(defun forgotten () nil)
+forgotten
+""")
+        self.add_file("src/sample.sh", """\
+shell_forgotten() { return 0; }
+echo "$shell_forgotten"
+""")
+        self.add_file("tests/shape-suite.el", "")
+        self.add_file("tests/shape-suite.sh", "")
+        self.assertEqual(self.names(), {"sample-forgotten", "forgotten", "shell_forgotten"})
+
+    def test_elisp_string_reference_from_production_keeps_definition_alive(self) -> None:
+        self.add_file("src/sample.el", "(defun sample-forgotten () 1)\n")
+        self.add_file("tests/shape-suite.el", "")
+        self.add_file("consumer.py", 'command = "(sample-forgotten)"\n')
+        self.assertEqual(self.findings(), [])
+        self.add_file("consumer.py", 'command = ""\n')
+        self.assertEqual(self.names(), {"sample-forgotten"})
+
+    def test_python_protocol_method_cases(self) -> None:
+        cases = {
+            "dataclass __post_init__": (
+                "clean", PROTOCOL_BASE.replace(
+                    "    def label(self):\n",
+                    "    def __post_init__(self):\n        self.value.strip()\n\n    def label(self):\n",
+                ),
+            ),
+            "class __enter__": (
+                "clean", PROTOCOL_BASE.replace(
+                    "    def close(self):\n",
+                    "    def __enter__(self):\n        return self\n\n    def close(self):\n",
+                ),
+            ),
+            "unused method": (
+                "Resource._helper", PROTOCOL_BASE.replace(
+                    "    def close(self):\n",
+                    "    def _helper(self):\n        return self\n\n    def close(self):\n",
+                ),
+            ),
+            "external base": (
+                "clean", PROTOCOL_BASE + """
+from ast import NodeVisitor
+
+class Visitor(NodeVisitor):
+    def visit_Constant(self, node):
+        return node.value
+""",
+            ),
+            "repository base override": (
+                "SpecialResource.release", PROTOCOL_BASE + """
+class SpecialResource(Resource):
+    def release(self):
+        return 1
+""",
+            ),
+            "module-level __x__": (
+                "__x__", PROTOCOL_BASE + "\n\ndef __x__():\n    return 1\n",
+            ),
+        }
+        for case, (expected, source) in cases.items():
+            with self.subTest(case=case):
+                self.add_file("src/sample.py", source)
+                self.assertEqual(
+                    self.names(), set() if expected == "clean" else {expected},
+                )
+
+    def test_python_production_references_keep_definitions_alive(self) -> None:
+        self.add_file("sample.py", """\
+from functools import singledispatch
+
+
+def ordered(items):
+    return sorted(items, key=by_length)
+
+
+def by_length(text):
+    return len(text)
+
+
+def _files(kind):
+    return kind
+
+
+TABLE = {"files": _files}
+
+
+@singledispatch
+def render(value):
+    return [value]
+
+
+@render.register
+def _render_int(value):
+    return "int"
+
+
+def entry(value):
+    return render(value)
+
+
+def thrown_out(kind):
+    return kind
+
+
+ordered([1])
+entry(1)
+""")
+        self.add_file("driver.py", """\
+def dispatch(handler):
+    return getattr(handler, "handle")
+
+
+def outer():
+    return inner()
+
+
+def inner():
+    return 1
+
+
+dispatch(None)
+outer()
+""")
+        self.add_file("sample_classes.py", """\
+class Handler:
+    def handle(self):
+        return 1
+""")
+        self.add_file("registry.py", """\
+from dataclasses import dataclass
+from typing import Callable
+from sample import render
+
+
+@dataclass
+class Driver:
+    callback: Callable[[int], int]
+
+
+DRIVER = Driver(callback=render)
+""")
+        self.add_file("tests/test_sample.py", "")
+        self.assertEqual(self.names(), {"thrown_out"})
+
+    def test_a_direct_test_does_not_keep_a_dead_definition_alive(self) -> None:
+        self.add_file("sample.py", "def lonely():\n    return 1\n")
+        self.add_file("tests/test_sample.py", "from sample import lonely\nlonely()\n")
+        rows = self.findings()
+        self.assertEqual([report_text(row, "measurement", "name") for row in rows], ["lonely"])
+        self.assertEqual(report_text(rows[0], "measurement", "test"), "tests/test_sample.py")

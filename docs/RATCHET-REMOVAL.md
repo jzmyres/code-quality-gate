@@ -89,7 +89,7 @@ The repository map still ranks blocking findings. Its worklist row types, rankin
 function and location helper became private when their other callers were removed.
 The Git churn reader is private to `quality_gate/gate_result.py`, its only user.
 
-The test-only check reaches a fixed point across Python, Emacs Lisp and shell.
-The chain-and-cycle fixtures exercise two links and two mutually recursive definitions
-in each language. Running the same check on the gate’s own tree reports zero test-only
-definitions.
+The unused check reaches a fixed point over live production reach across Python, Emacs
+Lisp and shell. The chain-and-cycle fixtures exercise two links and two mutually recursive
+definitions in each language. Running the same check on the gate’s own tree reports zero
+unused definitions.

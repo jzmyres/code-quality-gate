@@ -66,7 +66,7 @@ adapter = "tests"
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
-[checks.unused]
+[checks.optional]
 adapter = "mutation"
 classes = ["lisp"]
 """
@@ -87,9 +87,9 @@ class ProfileTests(FixtureCase):
         self.write_config(PROFILE_POLICY)
 
     def test_empty_optional_check_is_not_applicable(self) -> None:
-        result, document = self.run_json("--only", "unused")
+        result, document = self.run_json("--only", "optional")
         self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, "unused")
+        check = self.check_by_id(document, "optional")
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
         self.assertIn("passed with 1 not applicable", result.stderr)
@@ -98,13 +98,13 @@ class ProfileTests(FixtureCase):
         exported = gate_result.project_repository_map(
             source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
         )
-        row = next(item for item in report_rows(exported, "checks") if item["id"] == "unused")
+        row = next(item for item in report_rows(exported, "checks") if item["id"] == "optional")
         self.assertEqual(row["outcome"], "not_applicable")
 
     def test_empty_class_selection_distinguishes_populated_and_empty_classes(self) -> None:
         config = load_config(self.repo)
         files, classes, _ = Inventory(self.repo, config).classify()
-        for name, empty in (("lint", None), ("unused", (["lisp"], None))):
+        for name, empty in (("lint", None), ("optional", (["lisp"], None))):
             with self.subTest(check=name):
                 context = adapter_core.AdapterContext(
                     self.repo, config, config.checks[name], files, classes, name, {}, self.base,
