@@ -1214,7 +1214,7 @@ ADAPTER = AdapterDescriptor(
             "purpose."
         ),
         fixes=(
-            "Delete unused definitions and redundant forwarding functions.",
+            "Delete redundant forwarding functions.",
             "Replace cloned behavior with one cohesive implementation.",
             "Shorten single-caller chains and keep a helper only when it owns a clear responsibility.",
         ),

@@ -41,8 +41,3 @@ production uses. Shell direct-test references come from test-flagged shell files
 
 The standard profile requires this check: an unused definition fails the gate. The metric version is
 `unused/1` and the measurement reports the number of `definitions` found.
-
-```toml
-[checks.unused]
-adapter = "unused"
-```

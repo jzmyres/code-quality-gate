@@ -398,8 +398,15 @@ def lonely():
         self.assertEqual(set(by_name), {"first", "second", "lonely"})
         self.assertEqual(report_text(by_name["first"], "measurement", "test"), "tests/test_sample.py")
         self.assertEqual(report_text(by_name["second"], "measurement", "test"), "tests/test_sample.py")
+        self.assertIn("only tests/test_sample.py reaches it", report_text(by_name["first"], "subject"))
+        self.assertIn("only tests/test_sample.py reaches it", report_text(by_name["second"], "subject"))
         self.assertIsNone(report_value(by_name["lonely"], "measurement", "test"))
         self.assertIn("nothing uses it", report_text(by_name["lonely"], "subject"))
+        for row in rows:
+            self.assertIn(
+                "delete the definition and the tests that exist only for it",
+                report_text(row, "subject"),
+            )
 
     def test_entry_points_programs_and_protocol_methods_keep_definitions_alive(self) -> None:
         self.add_file("sample.py", """from ast import NodeVisitor
@@ -507,13 +514,24 @@ class UnusedReaderTests(FixtureCase):
 (defun forgotten () nil)
 forgotten
 """)
+        self.add_file("src/sample.py", """\
+def self_value():
+    return self_value
+
+
+def self_recursive():
+    return self_recursive()
+""")
         self.add_file("src/sample.sh", """\
 shell_forgotten() { return 0; }
 echo "$shell_forgotten"
 """)
         self.add_file("tests/shape-suite.el", "")
         self.add_file("tests/shape-suite.sh", "")
-        self.assertEqual(self.names(), {"sample-forgotten", "forgotten", "shell_forgotten"})
+        self.assertEqual(
+            self.names(),
+            {"sample-forgotten", "forgotten", "shell_forgotten", "self_value", "self_recursive"},
+        )
 
     def test_elisp_string_reference_from_production_keeps_definition_alive(self) -> None:
         self.add_file("src/sample.el", "(defun sample-forgotten () 1)\n")
@@ -588,6 +606,13 @@ def _files(kind):
 
 
 TABLE = {"files": _files}
+
+
+def dispatched():
+    return 1
+
+
+LITERAL_TABLE = {"run": globals()["dispatched"]}
 
 
 @singledispatch
