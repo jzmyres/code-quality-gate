@@ -869,7 +869,8 @@ Aggregate command and shell reports have no native IDs for this check.
 
 Discovery counts new and altered IDs. An ID present only in the candidate is
 new unless it uniquely matches an ID present only in the base by function name
-(the final ID component after `::` when present, otherwise after `.`). A unique
+(after the first `::`, the final `::` component before any `[` with the
+`[...]` suffix kept; otherwise the final component after `.`). A unique
 match with the same assertion digest is reported as `setup_changed` from the
 base ID and file to the candidate ID and file and is excluded from replay; a
 unique match with a different assertion digest is altered. When more than one

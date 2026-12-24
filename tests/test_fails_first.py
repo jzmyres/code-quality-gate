@@ -544,6 +544,56 @@ class FailsFirstTests(FixtureCase):
         self.assertNotIn(removed_id, changes.ids[("unit", "python")])
         self.assertNotIn(removed_id, changes.new_ids()[("unit", "python")])
 
+    def configure_pytest_suite(self, *options: str) -> None:
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        run = json.dumps([str(pytest_python), "-m", "pytest", *options, "--confcutdir=.", "tests"])
+        self.write_config(self.read_file("quality-gate.toml").replace(
+            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+        ))
+        self.repo.joinpath(TEST_FILE).unlink()
+
+    def test_moved_pytest_param_with_double_colon_keeps_function_and_param(self) -> None:
+        self.configure_pytest_suite()
+        original = (
+            "import a\nimport pytest\n\n"
+            "@pytest.mark.parametrize('spec', ['a::x'])\n"
+            "def test_parse(spec: str) -> None:\n"
+            "    assert a.parse(spec) == 1\n"
+        )
+        other = (
+            "@pytest.mark.parametrize('spec', ['b::x'])\n"
+            "def test_other(spec: str) -> None:\n"
+            "    assert a.parse(spec) == 1\n"
+        )
+        self.add_file("a.py", "def parse(spec):\n    return 1\n")
+        self.add_file("tests/test_a.py", original)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        (self.repo / "tests/test_a.py").unlink()
+        self.add_file("tests/test_b.py", "import a\nimport pytest\n\n" + other)
+        config = load_config(self.repo)
+        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
+        self.assertEqual(changes.new_ids(), {("unit", "python"): {"tests/test_b.py::test_other[b::x]"}})
+        self.add_file("a.py", "def parse(spec):\n    return 2\n")
+        self.add_file("tests/test_b.py", original + "\n" + other)
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual(result["reason"], "new tests passed on the base")
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 1)
+        self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
+        findings = {finding["subject"]: finding for finding in report_rows(result, "findings")}
+        self.assertEqual(
+            (findings["tests/test_b.py::test_other[b::x]"]["kind"],
+             findings["tests/test_b.py::test_other[b::x]"]["status"]),
+            ("new", "passed_on_base"),
+        )
+        moved = findings["tests/test_b.py::test_parse[a::x]"]
+        self.assertEqual(
+            (moved["kind"], moved["status"], moved.get("moved_from"), moved.get("moved_from_file")),
+            ("setup", "setup_changed", "tests/test_a.py::test_parse[a::x]", "tests/test_a.py"),
+        )
+
     def assert_strict_failure(self, result: dict[str, object], name: str) -> None:
         self.assertEqual(result["outcome"], "fail", result)
         finding, = report_rows(result, "findings")
@@ -2098,12 +2148,7 @@ literal""", str(value))
 
     def judge_pytest_change(self, options: tuple[str, ...], *, candidate_tests: str) -> dict[str, object]:
         """Judge value() moving from 0 to 1 under real pytest run with the given options."""
-        pytest_python = create_pytest_venv(self.base / "pytest-venv")
-        run = json.dumps([str(pytest_python), "-m", "pytest", *options, "--confcutdir=.", "tests"])
-        self.write_config(self.read_file("quality-gate.toml").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
-        ))
-        self.repo.joinpath(TEST_FILE).unlink()
+        self.configure_pytest_suite(*options)
         self.add_file("a.py", "def value():\n    return 0\n")
         self.add_file(PYTEST_FILE, PYTEST_EQUAL)
         self.commit_all()

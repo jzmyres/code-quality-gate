@@ -605,7 +605,9 @@ class _TestDefinition:
 
 def _function_name(test_name: str) -> str:
     if "::" in test_name:
-        return test_name.rsplit("::", 1)[1]
+        _, rest = test_name.split("::", 1)
+        head, bracket, tail = rest.partition("[")
+        return head.rsplit("::", 1)[-1] + bracket + tail
     return test_name.rsplit(".", 1)[-1]
 
 

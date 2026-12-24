@@ -34,8 +34,9 @@ on the base as a new test. A test whose definition changed but whose assertions
 stayed the same is reported as `setup changed` and excluded from replay. An ID
 present only in the candidate and an ID present only in the base match when
 their function name is the same and each has no other candidate-only or
-base-only ID with that function name: the final ID component after `::` when
-the ID contains it, otherwise after `.`. A unique match whose assertions are
+base-only ID with that function name: after the first `::`, the final `::`
+component before any `[` with the `[...]` suffix kept, or the final component
+after `.` when the ID has no `::`. A unique match whose assertions are
 the same is reported as `setup changed` from the base ID and file to the
 candidate ID and file, and excluded from replay. A unique match whose
 assertions differ is an altered test. When more than one test fits, each
