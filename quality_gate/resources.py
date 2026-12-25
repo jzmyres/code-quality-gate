@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import errno
+import math
 import os
 import sys
 import threading
 import time as time
 from collections import defaultdict
-from operator import itemgetter
 from pathlib import Path
 from types import TracebackType
 from typing import NamedTuple, TypedDict, TypeGuard
@@ -38,6 +38,7 @@ class _MemorySummary(TypedDict):
     peak_rss_mib: float | None
     processes_at_peak_pss: int | None
     processes_at_peak_rss: int | None
+    peak_pss_upper_bound: bool | None
     memory_reason: str | None
     workers: list[_WorkerMemory]
 
@@ -46,7 +47,14 @@ def memory_text(summary: _MemorySummary) -> str:
     """Describe the suite's peak memory in a phrase, or why no sample gives it."""
     if summary["peak_pss_mib"] is None:
         return f"peak memory not measured ({summary['memory_reason']})"
-    return f"peak {summary['peak_pss_mib']:.0f} MiB PSS, {summary['processes_at_peak_pss']} processes"
+    bound = (
+        " (upper bound: unreadable processes counted at resident size)"
+        if summary["peak_pss_upper_bound"] else ""
+    )
+    return (
+        f"peak {math.ceil(summary['peak_pss_mib'])} MiB PSS{bound}, "
+        f"{summary['processes_at_peak_pss']} processes"
+    )
 
 
 class _Process(NamedTuple):
@@ -120,15 +128,34 @@ def _lost_address_space(error: OSError, directory: Path, process: _Process) -> b
     return current is None or current.birth != process.birth
 
 
-def _memory(directory: Path, process: _Process) -> tuple[int, int] | None:
+class _MemoryUsage(NamedTuple):
+    pss: int
+    rss: int
+    upper_bound: bool
+
+
+def _resident(directory: Path, process: _Process) -> int | None:
     try:
-        pss = _kib(directory / "smaps_rollup", "Pss:")
-        rss = _kib(directory / "status", "VmRSS:")
+        return _kib(directory / "status", "VmRSS:")
     except OSError as error:
         if _lost_address_space(error, directory, process):
             return None
         raise
-    return pss, rss
+
+
+def _memory(directory: Path, process: _Process) -> _MemoryUsage | None:
+    rss = _resident(directory, process)
+    if rss is None:
+        return None
+    try:
+        pss = _kib(directory / "smaps_rollup", "Pss:")
+    except PermissionError:
+        return _MemoryUsage(rss, rss, upper_bound=True)
+    except OSError as error:
+        if _lost_address_space(error, directory, process):
+            return None
+        raise
+    return _MemoryUsage(pss, rss, upper_bound=False)
 
 
 def _descendants(processes: dict[int, _Process], roots: set[int]) -> list[int]:
@@ -197,6 +224,8 @@ class Sampler:
         self._samples: dict[int | None, list[tuple[float, int]]] = defaultdict(list)
         self._peak_pss = (-1, 0)
         self._peak_rss = (-1, 0)
+        self._peak_pss_upper_bound = False
+        self._sample_upper_bound = False
         self._thread: _SamplingThread | None = None
 
     def __enter__(self) -> Sampler:
@@ -273,15 +302,28 @@ class Sampler:
             self.direct_workers.add(pid)
 
     def _read_memory(self, processes: dict[int, _Process], order: list[int]) -> dict[int, tuple[int, int]]:
-        return {
-            pid: values for pid in order
-            if (values := _memory(self.proc / str(pid), processes[pid])) is not None
-        }
+        memory: dict[int, tuple[int, int]] = {}
+        self._sample_upper_bound = False
+        for pid in order:
+            usage = _memory(self.proc / str(pid), processes[pid])
+            if usage is None:
+                continue
+            memory[pid] = (usage.pss, usage.rss)
+            self._sample_upper_bound |= usage.upper_bound
+        return memory
 
-    def _record(self, timestamp: float, memory: dict[int, tuple[int, int]], rss: dict[int, int]) -> None:
-        pss_total, rss_total = map(sum, zip(*memory.values(), strict=True))
-        self._peak_pss = max(self._peak_pss, (pss_total, len(memory)), key=itemgetter(0))
-        self._peak_rss = max(self._peak_rss, (rss_total, len(memory)), key=itemgetter(0))
+    def _record(
+        self, timestamp: float, memory: dict[int, tuple[int, int]], rss: dict[int, int],
+    ) -> None:
+        pss_total = sum(values[0] for values in memory.values())
+        rss_total = sum(values[1] for values in memory.values())
+        pss_peak = (pss_total, len(memory))
+        if pss_peak > self._peak_pss:
+            self._peak_pss = pss_peak
+            self._peak_pss_upper_bound = self._sample_upper_bound
+        rss_peak = (rss_total, len(memory))
+        if rss_peak > self._peak_rss:
+            self._peak_rss = rss_peak
         for pid, amount in rss.items():
             self._samples[pid].append((timestamp, amount))
 
@@ -314,16 +356,18 @@ class Sampler:
         rss_count: int | None
         pss, pss_count = self._peak_pss
         rss, rss_count = self._peak_rss
+        upper_bound: bool | None = self._peak_pss_upper_bound
         reason = None
         if pss < 0 or self.error:
             reason = self.error or _NO_SAMPLE
-            pss = pss_count = rss = rss_count = None
+            pss = pss_count = rss = rss_count = upper_bound = None
         workers = self._roots if pids is None else pids
         return {
             "peak_pss_mib": _mib(pss),
             "peak_rss_mib": _mib(rss),
             "processes_at_peak_pss": pss_count,
             "processes_at_peak_rss": rss_count,
+            "peak_pss_upper_bound": upper_bound,
             "memory_reason": reason,
             "workers": [self._worker(pid) for pid in sorted(workers)],
         }

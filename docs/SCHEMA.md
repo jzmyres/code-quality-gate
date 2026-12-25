@@ -702,15 +702,20 @@ Check keys:
 * `test_resources` - run-level resource evidence for each attempted Python or ERT test check.
   The parent samples the suite subprocess and its live descendants every 100 ms. It sums
   `Pss` from `/proc/PID/smaps_rollup` and `VmRSS` from `/proc/PID/status` at each sample.
+  When the kernel denies `smaps_rollup` for a process, that process contributes the `VmRSS`
+  from `status` as an upper bound on its PSS and still counts with the other live processes.
   The object has numeric `peak_pss_mib` and `peak_rss_mib` and integer
   `processes_at_peak_pss` and `processes_at_peak_rss`. Each process count comes from the
-  sample at the corresponding peak. `workers` is an array ordered by numeric `worker_pid`.
+  sample at the corresponding peak. `peak_pss_upper_bound` is true when the PSS peak includes
+  resident size standing in for an unreadable share and null when no peak was measured.
+  `workers` is an array ordered by numeric `worker_pid`.
   Each worker has `worker_pid`, `peak_rss_mib` including its descendants, and `memory_reason`.
   `slowest_tests` and `highest_memory_tests` have up to ten `test_results` rows each, ordered
   by descending duration or RSS respectively, with ties broken by position. A ranking
   includes only rows with a measured value for its metric. When the sampler cannot read
-  its memory inputs, all memory peaks and associated process counts are null, and
-  `memory_reason` explains why. A suite without any live samples also has null peaks.
+  its process tree, all memory peaks, associated process counts and
+  `peak_pss_upper_bound` are null, and `memory_reason` explains why. A suite without any live
+  samples also has null peaks. A process that ends while sampled is omitted without error.
   `cpu_reason` is null when case CPU evidence is available and gives a reason otherwise.
   Check evidence contains `test-resources.json`, an array of the validated per-test rows,
   empty when per-test evidence is unavailable. The measurements have no verdict thresholds.

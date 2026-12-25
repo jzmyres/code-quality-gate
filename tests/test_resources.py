@@ -1,5 +1,6 @@
 """Exercise resource attribution against real Linux process trees."""
 
+import contextlib
 import errno
 import os
 import subprocess
@@ -9,6 +10,7 @@ import threading
 import time
 import unittest
 from support import report_field
+from collections.abc import Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -116,6 +118,13 @@ class ResourceTests(unittest.TestCase):
         )
         sampler._peak_pss = (3 * 1024, 2)
         self.assertEqual(resources.memory_text(sampler.summary()), "peak 3 MiB PSS, 2 processes")
+
+    @contextlib.contextmanager
+    def _sampling_allowed(self) -> Iterator[None]:
+        try:
+            yield
+        except OSError as error:
+            self.fail(f"sampling failed on an unreadable process: {error}")
 
     def _sample_phase(self, sampler: Sampler, pid: int) -> resources._TestMemory:
         started = time.time()
@@ -279,30 +288,144 @@ class ResourceTests(unittest.TestCase):
         with mock.patch.object(resources, "_kib", side_effect=ProcessLookupError(errno.ESRCH, "exited")):
             self.assertIsNone(resources._memory(Path("/proc/123"), mock.Mock()))
 
-    def test_unreadable_smaps_withholds_rss_as_well_as_pss(self) -> None:
-        read_kib = resources._kib
+    def test_unreadable_smaps_counts_resident_size_as_an_upper_bound(self) -> None:
+        launcher_pid = os.getpid()
+        root_pid = launcher_pid + 1
+        with tempfile.TemporaryDirectory() as directory:
+            sampler = Sampler(Path(directory))
+            sampler._previous = set()
+            path = sampler.proc / str(root_pid)
+            path.mkdir()
+            (path / "smaps_rollup").write_text("Pss: 999 kB\n", encoding="utf-8")
+            (path / "status").write_text("VmRSS: 512 kB\n", encoding="utf-8")
+            read_kib = resources._kib
 
-        def denied(path: Path, field: str) -> int:
-            if path.name == "smaps_rollup":
-                raise PermissionError(f"{path}: permission denied")
-            return read_kib(path, field)
+            def denied(path: Path, field: str) -> int:
+                if path.name == "smaps_rollup":
+                    raise PermissionError(errno.EACCES, "permission denied", str(path))
+                return read_kib(path, field)
 
-        with mock.patch.object(resources, "_kib", side_effect=denied), Sampler() as sampler:
-            start = time.time()
-            with subprocess.Popen(
-                [sys.executable, "-S", "-c", "import time; time.sleep(0.35)"], start_new_session=True,
-            ) as worker:
-                self.assertEqual(worker.wait(), 0)
-            end = time.time()
+            processes = {root_pid: resources._Process(launcher_pid, root_pid, 1)}
+            with (
+                mock.patch.object(sampler, "_children", return_value={root_pid}),
+                mock.patch.object(resources, "_processes", return_value=processes),
+                mock.patch.object(resources, "_kib", side_effect=denied),
+                mock.patch.object(resources.time, "time", return_value=2.0),
+                self._sampling_allowed(),
+            ):
+                sampler._sample()
 
-        run = sampler.summary({worker.pid})
-        self.assertIn(f"{worker.pid}/smaps_rollup: permission denied", run["memory_reason"] or "")
-        self.assertIsNone(run["peak_pss_mib"])
-        self.assertIsNone(run["peak_rss_mib"])
-        self.assertIsNone(run["workers"][0]["peak_rss_mib"])
-        self.assertEqual(sampler.test_memory(worker.pid, start, end), {
-            "peak_rss_mib": None, "samples": 0, "memory_reason": run["memory_reason"],
+        run = sampler.summary({root_pid})
+        self.assertIsNone(run["memory_reason"])
+        self.assertTrue(run["peak_pss_upper_bound"])
+        self.assertEqual(run["processes_at_peak_pss"], 1)
+        self.assertEqual(run["processes_at_peak_rss"], 1)
+        self.assertEqual(
+            (report_field(run, float, "peak_pss_mib"), report_field(run, float, "peak_rss_mib")),
+            (0.5, 0.5),
+        )
+        self.assertIn("upper bound", resources.memory_text(run))
+        worker_memory = run["workers"][0]
+        self.assertEqual(worker_memory["worker_pid"], root_pid)
+        self.assertEqual(worker_memory["peak_rss_mib"], 0.5)
+        self.assertIsNone(worker_memory["memory_reason"])
+        self.assertEqual(sampler.test_memory(root_pid, 1.5, 2.5), {
+            "peak_rss_mib": 0.5, "samples": 1, "memory_reason": None,
         })
+
+    def test_unreadable_process_counts_with_readable_processes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sampler = Sampler(Path(directory))
+            for pid in (100, 101):
+                path = sampler.proc / str(pid)
+                path.mkdir()
+                (path / "smaps_rollup").write_text("Pss: 128 kB\n", encoding="utf-8")
+                (path / "status").write_text("VmRSS: 512 kB\n", encoding="utf-8")
+            read_kib = resources._kib
+
+            def denied(path: Path, field: str) -> int:
+                if path.parent.name == "100" and path.name == "smaps_rollup":
+                    raise PermissionError(errno.EACCES, "permission denied", str(path))
+                return read_kib(path, field)
+
+            processes = {pid: resources._Process(1, 100, pid) for pid in (100, 101)}
+            with mock.patch.object(resources, "_kib", side_effect=denied), self._sampling_allowed():
+                memory = sampler._read_memory(processes, [100, 101])
+            self.assertEqual(memory, {100: (512, 512), 101: (128, 512)})
+            self.assertTrue(sampler._sample_upper_bound)
+            sampler._record(1.0, memory, resources._totals(processes, [100, 101], memory))
+
+        run = sampler.summary({100, 101})
+        self.assertEqual(run["peak_pss_mib"], 0.625)
+        self.assertEqual(run["peak_rss_mib"], 1.0)
+        self.assertEqual(run["processes_at_peak_pss"], 2)
+        self.assertEqual(run["processes_at_peak_rss"], 2)
+        self.assertTrue(run["peak_pss_upper_bound"])
+
+    def test_peak_keeps_the_largest_value_seen_across_unreadable_samples(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            sampler = Sampler(Path(directory))
+            path = sampler.proc / "100"
+            path.mkdir()
+            process = resources._Process(1, 100, 1)
+            values = {"pss": 2048, "rss": 4096}
+            unreadable = False
+
+            def read(path: Path, field: str) -> int:
+                if unreadable and path.name == "smaps_rollup":
+                    raise PermissionError(errno.EACCES, "permission denied", str(path))
+                return values["pss" if path.name == "smaps_rollup" else "rss"]
+
+            for state, rss in ((False, 4096), (True, 512), (True, 8192)):
+                unreadable = state
+                values["rss"] = rss
+                with mock.patch.object(resources, "_kib", side_effect=read), self._sampling_allowed():
+                    memory = sampler._read_memory({100: process}, [100])
+                sampler._record(1.0, memory, resources._totals({100: process}, [100], memory))
+                run = sampler.summary({100})
+                if rss == 512:
+                    self.assertEqual(run["peak_pss_mib"], 2.0)
+                    self.assertEqual(run["peak_rss_mib"], 4.0)
+                    self.assertIsNotNone(run["peak_pss_upper_bound"])
+                    self.assertFalse(run["peak_pss_upper_bound"])
+                if rss == 8192:
+                    self.assertEqual(run["peak_pss_mib"], 8.0)
+                    self.assertEqual(run["peak_rss_mib"], 8.0)
+                    self.assertTrue(run["peak_pss_upper_bound"])
+                    self.assertIn("upper bound", resources.memory_text(run))
+
+    def test_unreadable_share_of_an_ended_process_is_no_error(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "100"
+            path.mkdir()
+            process = resources._Process(1, 100, 1)
+            smaps_error: OSError = PermissionError(errno.EACCES, "permission denied", str(path))
+
+            def read(file: Path, field: str) -> int:
+                if file.name == "status":
+                    return 512
+                raise smaps_error
+
+            with (
+                mock.patch.object(resources, "_kib", side_effect=read),
+                mock.patch.object(resources, "_process", return_value=None),
+                self._sampling_allowed(),
+            ):
+                self.assertIsNotNone(resources._memory(path, process))
+            smaps_error = FileNotFoundError(errno.ENOENT, "process ended", str(path))
+            with (
+                mock.patch.object(resources, "_kib", side_effect=read),
+                mock.patch.object(resources, "_process", return_value=None),
+                self._sampling_allowed(),
+            ):
+                self.assertIsNone(resources._memory(path, process))
+            smaps_error = OSError(errno.EINVAL, "share unavailable", str(path))
+            with (
+                mock.patch.object(resources, "_kib", side_effect=read),
+                mock.patch.object(resources, "_process", return_value=process),
+            ):
+                with self.assertRaises(OSError):
+                    resources._memory(path, process)
 
     def test_lost_address_space_classifies_vanished_and_permission_errors(self) -> None:
         directory = Path("/proc/123")

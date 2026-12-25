@@ -50,9 +50,11 @@ core for shared test evidence. The `tests` adapter dispatches the runner through
 The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
 `/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
 Run peaks include the suite subprocess and its descendants. Each worker and test peak uses
-the RSS of that worker and its descendants. Per-test memory is null with a reason when the
-worker has no sample during the test or when memory inputs are unreadable. Test durations
-are recorded independently of memory. Opaque Python commands still get run-level peaks.
+the RSS of that worker and its descendants. When the kernel refuses `/proc/PID/smaps_rollup`,
+the process counts at the resident size from `/proc/PID/status` as an upper bound on its PSS,
+and the report names the upper bound. Per-test memory is null with a reason when the worker has
+no sample during the test or when the process tree cannot be sampled. Test durations are
+recorded independently of memory. Opaque Python commands still get run-level peaks.
 
 ## Python tests
 
