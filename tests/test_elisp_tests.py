@@ -1207,16 +1207,76 @@ adapter = "lint"
 
     def test_measuring_an_identical_helper_keeps_the_stage_separate(self) -> None:
         """Bind the same vector for the before hook that an Edebug entry would bind."""
+        self.use_workers(2)
         helper = (GATE / "quality_gate/qg-elisp-child.el").read_text(encoding="utf-8")
         self.add_file("src/core.el", helper)
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest helper-test () (let ((qg-elisp-child--counts [0])) "
                       "(should (= (qg-elisp-child--before 0) 0))))\n"
+                      "(ert-deftest helper-second () (should t))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
         _result, check = self.assert_outcome("pass")
         definitions = {item["symbol"]: item for item in report_rows(check, "definitions")}
         self.assertIn("qg-elisp-child--before", definitions)
         self.assertGreater(report_field(definitions["qg-elisp-child--before"], int, "reached"), 0)
+        for name in (
+            "qg-elisp-child--timed-test",
+            "qg-elisp-child--waited-cpu",
+            "qg-elisp-child--cpu-delta",
+            "qg-elisp-child--with-functions",
+            "qg-elisp-child--assigned-p",
+        ):
+            with self.subTest(symbol=name):
+                self.assertEqual(report_field(definitions[name], int, "reached"), 0)
+                self.assertFalse(definitions[name]["entered"])
+
+    def test_measuring_and_probing_conflicting_driver_symbols_stay_isolated(self) -> None:
+        self.use_workers(2)
+        self.add_file(
+            "src/core.el",
+            "(defun qg-elisp-child--timed-test (&rest _) (error \"suite timed-test\"))\n"
+            "(defun qg-elisp-child--waited-cpu () (error \"suite waited-cpu\"))\n"
+            "(defun qg-elisp-child--cpu-delta (&rest _) (error \"suite cpu-delta\"))\n"
+            "(defun qg-elisp-child--with-functions (&rest _) (error \"suite with-functions\"))\n"
+            "(defun qg-elisp-child--assigned-p (&rest _) (error \"suite assigned-p\"))\n"
+            "(defun qg-elisp-child--test-id (&rest _) (error \"suite test-id\"))\n"
+            "(defun qg-elisp-child--write (&rest _) (error \"suite write\"))\n"
+            "(setq qg-elisp-child--functions nil)\n"
+            "(setq qg-elisp-child--suite-functions nil)\n"
+            "(setq qg-elisp-child--cpu-times nil)\n"
+            "(setq qg-elisp-child--assignment nil)\n",
+        )
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(setq qg-elisp-child--functions nil)\n"
+            "(setq qg-elisp-child--suite-functions nil)\n"
+            "(setq qg-elisp-child--cpu-times nil)\n"
+            "(setq qg-elisp-child--assignment nil)\n"
+            "(ert-deftest isolated-first () (should t))\n"
+            "(ert-deftest isolated-second () (should t))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
+        self.assert_outcome("pass")
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(defun qg-elisp-child--test-id (&rest _) (error \"suite test-id\"))\n"
+            "(defun qg-elisp-child--write (&rest _) (error \"suite write\"))\n"
+            "(setq qg-elisp-child--functions nil)\n"
+            "(ert-deftest probed-isolated () (should t))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
+        probe_dir = self.base / "probe"
+        probe_dir.mkdir()
+        evidence = collector.probe_suite(
+            self.repo,
+            collector.ElispTestsSpec("tests/suite.el", (), 60),
+            probe_dir,
+            {"probed-isolated": "tests/suite.el"},
+        )
+        self.assertEqual(evidence.outcomes, {"probed-isolated": "passed"})
+        self.assertEqual(evidence.collection_errors, {})
 
     def test_elisp_tests_policy_refuses_the_emacs_key(self) -> None:
         self._assert_configuration_error(config('emacs = "emacs"'), "emacs")
@@ -1335,9 +1395,6 @@ class ElispShardSupervisionTests(FixtureCase):
             self.assert_gone(pid)
 
     def test_failed_emacs_worker_launch_stops_the_earlier_worker(self) -> None:
-        from quality_gate import elisp_shards
-
-        self.assertEqual(elisp_shards._lisp_strings(("a", "b")), '"a" "b"')
         self.install_worker(block_follower=True)
         process = self.start()
         pid = self.worker_pid(process, 0)

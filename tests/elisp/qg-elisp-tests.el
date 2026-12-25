@@ -596,10 +596,14 @@ gate's instrumentation."
 
 (ert-deftest qg-elisp-tests-child-execution-selector ()
   "Select the whole selection with one worker and its share with several."
-  (should (equal (qg-elisp-child--execution-selector 'selector '(first second) 1)
-                 '(member first second)))
-  (should (equal (qg-elisp-child--execution-selector 'selector '(first second) 2)
-                 '(and selector (satisfies qg-elisp-child--assigned-p)))))
+  (let* ((first (make-ert-test :name 'first :body #'ignore))
+         (second (make-ert-test :name 'second :body #'ignore))
+         (selection (list first second))
+         (qg-elisp-child--assignment (list (qg-elisp-child--positions selection) 1 2)))
+    (should (equal (qg-elisp-child--execution-selector selection 1)
+                   `(member ,@selection)))
+    (should (equal (qg-elisp-child--execution-selector selection 2)
+                   `(member ,second)))))
 
 (ert-deftest qg-elisp-tests-child-run-shard ()
   "Run worker zero's share of a three-test suite and publish the count."
@@ -634,11 +638,9 @@ gate's instrumentation."
 
 (ert-deftest qg-elisp-tests-child-run-alone ()
   "Run only the selected test argument and refuse a missing one."
-  (qg-elisp-child--with-functions nil
-    (lambda ()
-      (let* ((directory (qg-elisp-tests--temporary-directory))
-             (root (file-name-as-directory directory))
-             (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
+  (let* ((directory (qg-elisp-tests--temporary-directory))
+         (root (file-name-as-directory directory))
+         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (unwind-protect
         (progn
           (qg-elisp-tests--write
@@ -654,6 +656,17 @@ gate's instrumentation."
                                       (qg-elisp-child--test-results stats))
                            ["qg-elisp-tests-alone-second"])))
           (qg-elisp-tests--write
+           directory "default.el"
+           (concat "(require 'ert)\n"
+                   "(ert-deftest qg-elisp-tests-default-only () (should t))\n"
+                   "(ert-run-tests-batch-and-exit)\n"))
+          (let* ((stats (car (qg-elisp-child--suite-report
+                              root "default.el" nil nil "qg-elisp-tests-default-only"))))
+            (should (= (ert-stats-total stats) 1))
+            (should (equal (alist-get 'selected_ids
+                                      (qg-elisp-child--test-results stats))
+                           ["qg-elisp-tests-default-only"])))
+          (qg-elisp-tests--write
            directory "missing.el"
            (concat "(require 'ert)\n"
                    "(ert-deftest qg-elisp-tests-missing-only () (should t))\n"
@@ -663,7 +676,7 @@ gate's instrumentation."
                             root "missing.el" nil nil "qg-elisp-tests-missing-absent"))))
             (should (string-match-p "Suite selector did not select test"
                                     (error-message-string failure)))))
-        (qg-elisp-tests--delete directory))))))
+      (qg-elisp-tests--delete directory))))
 
 (ert-deftest qg-elisp-tests-lint-compile ()
   "Compile a clean and a warning fixture into a temporary directory."
@@ -1151,7 +1164,10 @@ Record nil when the counter for children is unavailable."
             (times (list '(100 . 1000) '(350 . 1000))))
         (cl-letf (((symbol-function 'process-attributes) (lambda (_pid) (pop children)))
                   ((symbol-function 'current-cpu-time) (lambda () (pop times))))
-          (should (equal (qg-elisp-child--timed-test (lambda (item) (list :ran item)) test)
+          (should (equal (qg-elisp-child--timed-test
+                          (lambda (item) (list :ran item)) test
+                          #'qg-elisp-child--waited-cpu #'qg-elisp-child--cpu-delta
+                          qg-elisp-child--cpu-times)
                          (list :ran test)))
           (should (equal (gethash test qg-elisp-child--cpu-times :missing) seconds)))))))
 
