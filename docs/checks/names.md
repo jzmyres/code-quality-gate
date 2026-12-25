@@ -14,10 +14,8 @@ a base method with that name exists, so an unverified spelling is reported
 by lint and a bogus override is reported by types. The one imposed name
 typeshed does not declare, `unittest.TestSuite._handleClassSetUp`, is
 defined in snake_case, installed under its runtime name, and verifies the
-base callable exists when it is called. The standard profile
-refuses a Ruff configuration that exempts a name or a naming rule from the
-floor (`ignore-names`, `extend-ignore-names`, or an ignore of a floor rule),
-naming the setting and entry.
+base callable exists when it is called. See the [standard profile](profile.md)
+for the Ruff floor and exemption refusals.
 
 The `names` adapter uses Python's AST and the Emacs Lisp batch reader to
 measure source bindings. The standard profile owns the banned spellings `x`, `tmp`, `temp`, `data`,

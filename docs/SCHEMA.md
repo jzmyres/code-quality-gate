@@ -864,7 +864,8 @@ Each production file over the bound adds one finding with `subject` and `file` (
 files use, with `name` and its using `files`, the most used name first. The rule is
 `module_depth/bound`, or `module_depth/move` when the file exceeds the bound only with the names
 that the judged change moved out of it. Only module-level names count, and a use counts only when
-it resolves to the defining file. `checks.ID.threshold` may lower the bound of 18.
+it resolves to the defining file. The bound of 18 is fixed by the standard; a policy that sets
+`checks.ID.threshold` is refused.
 
 Python supplies values for classes and assigned names in module and class scope. Emacs Lisp
 and Bash supply value bindings in a namespace distinct from functions. The runner records

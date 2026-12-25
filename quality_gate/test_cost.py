@@ -453,16 +453,18 @@ ADAPTER = AdapterDescriptor(
         STANDARD_CEILING, required=False, repository_wide=True,
         limits=((_CHANGED_CEILING_FIELD, STANDARD_CHANGED_CEILING),),
         threshold_reason=(
-            "twice the 99.9th percentile of per-test cost, rounded up to a whole "
+            "GCOSTBOUND 12-19: twice the 99.9th percentile of per-test cost, rounded up to a whole "
             "check median, so a test as heavy as the heaviest in a thousand passes at double its cost. "
             "Six runs of one gate tree (idle, loaded, full, three CPUs; 18,792 readings): p50 1.00, "
             "p90 10.48, p99 44.36, p99.9 76.19, max 105.34 check medians; 2 x 76.19 = 152.37. The "
-            "highest reading plus its test's spread over the runs is 132.85"
+            "highest reading plus its test's spread over the runs is 132.85. Editor: highest reading in "
+            "its gate logs 113.01; its main suite reports no per-test CPU, so it has no percentile"
         ),
         limit_reasons={
             _CHANGED_CEILING_FIELD: (
-                "99th percentile of per-test cost, 38 check medians over 2,567 gate tests; new, "
-                "assertion-altered and setup-changed tests are confirmed alone against this ceiling"
+                "99th percentile of per-test cost, 38 check medians over 2,567 gate tests at milestone "
+                "1320096 (owner 12-03 via Fable review); new, assertion-altered and setup-changed tests "
+                "are confirmed alone against this ceiling"
             ),
         },
     ),

@@ -1,4 +1,4 @@
-"""The generic reasoned threshold evaluator for measured findings."""
+"""The generic threshold evaluator for measured findings."""
 from __future__ import annotations
 
 import math
@@ -105,7 +105,7 @@ class ThresholdResult:
     satisfied: bool = field(kw_only=True)
 
 
-def baseline_number(value: float | int) -> str:
+def format_number(value: float | int) -> str:
     """Format a numeric bound without padding integers with a decimal suffix."""
     if isinstance(value, int):
         return str(value)
@@ -117,14 +117,14 @@ def baseline_number(value: float | int) -> str:
 def _display_number(value: float, descriptor: _ThresholdDescriptor | None) -> str:
     if descriptor is not None:
         return descriptor.display(value)
-    return baseline_number(value)
+    return format_number(value)
 
 
 def _occurrence_detail(finding: Finding, threshold: float) -> str:
     times = "time" if finding.value == 1 else "times"
     return (
-        f"occurs {baseline_number(finding.value)} {times}, exceeding threshold "
-        f"{baseline_number(threshold)}"
+        f"occurs {format_number(finding.value)} {times}, exceeding threshold "
+        f"{format_number(threshold)}"
     )
 
 

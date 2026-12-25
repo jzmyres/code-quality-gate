@@ -135,7 +135,7 @@ class AdapterDescriptor:
     parse: PolicyParser | None
     run: Callable[[AdapterContext], CheckResult] | None
     location_coverage: str = "none"
-    display: Callable[[float], str] = thresholds.baseline_number
+    display: Callable[[float], str] = thresholds.format_number
     subject_noun: str = ""
     failure_wording: str = "metric"
     requires_adapter: str | None = None

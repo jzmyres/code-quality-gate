@@ -3,15 +3,21 @@ from __future__ import annotations
 
 import contextlib
 import io
+import types
 import unittest
+from typing import TYPE_CHECKING
 
-from quality_gate import adapters, policy, thresholds as ratchet
+from quality_gate import adapters, policy
+
+if TYPE_CHECKING:
+    from quality_gate import thresholds as ratchet
 
 __all__ = ()
 
 
 class ThresholdTests(unittest.TestCase):
     def test_location_string_formats_points_and_ranges(self) -> None:
+        from quality_gate import thresholds as ratchet
         point = ratchet.Location("pkg/main.py", 2, 2)
         span = ratchet.Location("pkg/main.py", 2, 4)
         self.assertEqual(point.__str__(), "pkg/main.py:2")
@@ -22,6 +28,7 @@ class ThresholdTests(unittest.TestCase):
         findings: list[tuple[str, float]], *,
         threshold: float = 0, adapter: str | adapters.AdapterDescriptor = "metric",
     ) -> tuple[ratchet.ThresholdResult, str, str]:
+        from quality_gate import thresholds as ratchet
         output = io.StringIO()
         errors = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
@@ -75,6 +82,7 @@ class ThresholdTests(unittest.TestCase):
 
 
     def evaluate_invalid_value(self, value: object) -> None:
+        from quality_gate import thresholds as ratchet
         finding = ratchet.Finding("subject", 1, "file:1", rule="crap/score")
         object.__setattr__(finding, "value", value)
         ratchet.evaluate(
@@ -126,7 +134,10 @@ class BaselineFileTests(unittest.TestCase):
             (10**400, str(10**400)),
         )
         display = adapters.ADAPTERS["source_chars"].display
+        assert isinstance(display, types.FunctionType)
+        self.assertEqual(display.__name__, "format_number")
+        from quality_gate import thresholds
         for value, expected in cases:
             with self.subTest(value=repr(value)[:20]):
-                self.assertEqual(ratchet.baseline_number(value), expected)
+                self.assertEqual(thresholds.format_number(value), expected)
                 self.assertEqual(display(value), expected)

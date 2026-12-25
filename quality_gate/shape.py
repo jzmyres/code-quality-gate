@@ -1145,7 +1145,7 @@ def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDri
     return Languages(registry).reader("shape_facts")
 
 
-_SHAPE_REASON = "gate-owned standard bound"
+_SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
 
 
 ADAPTER = AdapterDescriptor(

@@ -697,7 +697,7 @@ The gate uses the same order for every repository.
    [Module depth](docs/checks/module_depth.md) allows a production file at most 18 names that other
    files use: only module-level definitions count, and a use counts only when it resolves to the
    defining file through an import or sibling path load (existing feature and source resolution for
-   Emacs Lisp and shell). A policy may lower the bound and may not raise it. Names that a change
+   Emacs Lisp and shell). The bound is fixed by the standard; a policy that sets `threshold` is refused. Names that a change
    moves out of a file still count toward that file. The rule judges one change, so it does not catch
    a split followed by growth in a later change. A file over the bound fails the check.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
