@@ -453,8 +453,11 @@ class PythonCrapTests(FixtureCase):
 
     def test_no_files_selected_fails(self) -> None:
         self.add_default_test()
+        self.add_file("tests/helper.sh", "#!/bin/bash\nexit 0\n")
         self.write_config(
-            crap_config().replace('requires = "tests"', 'requires = "tests"\nclasses = ["lisp"]')
+            crap_config().replace("python = {}", "bash = {}").replace(
+                "[checks.crap.python]", "[checks.crap.bash]"
+            )
         )
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))

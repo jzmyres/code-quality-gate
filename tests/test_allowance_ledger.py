@@ -61,9 +61,7 @@ class AllowanceLedgerTests(FixtureCase):
         self.assertEqual([row["subject"] for row in self.dynamic_rows(document)], ["a.py:2"])
 
     def test_shell_dynamic_evaluation_is_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG.replace(
-            'classes = ["python"]', 'classes = ["python", "bash"]',
-        ))
+        self.write_config(BASE_CONFIG)
         self.add_file(
             "script.sh",
             "#!/bin/bash\n"
@@ -106,9 +104,7 @@ class AllowanceLedgerTests(FixtureCase):
         self.assertIn("script.sh:2", result.stderr)
 
     def test_elisp_dynamic_evaluation_is_not_measured(self) -> None:
-        self.write_config(BASE_CONFIG.replace(
-            'classes = ["python"]', 'classes = ["python", "lisp"]',
-        ))
+        self.write_config(BASE_CONFIG)
         self.add_file(
             "script.el",
             '; (eval comment)\n'

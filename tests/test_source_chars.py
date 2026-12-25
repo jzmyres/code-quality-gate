@@ -9,7 +9,6 @@ from support import report_rows
 from support import (
     BASE_CONFIG,
     FixtureCase,
-    _add_check_to_class,
     output,
 )
 
@@ -26,12 +25,11 @@ DENY = '["nul", "bare-cr", "esc", "del", "c1", "bidi"]'
 
 
 def source_chars_config(*, extra: str = "") -> str:
-    text = BASE_CONFIG + (
+    return BASE_CONFIG + (
         "\n[checks.source-chars]\n"
         'adapter = "source_chars"\n'
         + f"{extra}"
     )
-    return _add_check_to_class(text, "python", "source-chars")
 
 
 

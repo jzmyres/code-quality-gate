@@ -8,13 +8,13 @@ The requirement applies to languages with a suppression reader.
 
 ## Policy
 
-* `verification.requires`, when present, names an earlier test-producing
-  check: a check whose parsed evidence includes `tests` (a configured `tests` suite). Without it the adapter
-  uses every earlier check with that evidence. A reference to a check that
-  produces no tests is a configuration error naming its id and adapter.
-* List every `crap` check that supplies `excluded_lines` before every
-  `verification` check. A configuration error names both checks if the order
-  is wrong. Full runs and `--only verification` run those prerequisites first.
+* `verification` judges every earlier test-producing check: a check whose parsed
+  evidence includes `tests` (a configured `tests` suite). A `verification.requires`
+  key is refused as an unknown key.
+* List every `crap` check that supplies `excluded_lines` and every `tests` check
+  before every `verification` check. A configuration error names both checks if
+  the order is wrong. Full runs and `--only verification` run those prerequisites
+  first.
 
 The `verification` adapter measures verification loss. In `check --preflight` it consumes the suite
 run the preflight already selects and judges only the changed files and selected test files.
@@ -26,7 +26,8 @@ unsupported, regardless of the source file selection.
 
 Every test file the suite defines must have run. For each native suite check,
 verification takes the suite's test files: the files of convention test classes
-in the runner's language. A file is
+in the runner's language, plus test-flagged files named by the suite's own
+declaration: the Python `run` command or the ERT `suite` file. A file is
 satisfied when:
 
 * an executed test, neither skipped nor not run, was defined in it;
@@ -40,15 +41,18 @@ Threshold 0 enforces it. A test that ran from a file
 outside the suite's test files is not a finding, so generated tests are
 allowed. Each runner records the repository-relative file that defines a test:
 unittest the file of its test case class, pytest the file of its item, and ERT
-`ert-test-file-name`. When an executed test of a suite has no defining file, or
-the check records no per-test results (an opaque suite command), the suite is not
-measured. The runner then prints `CHECK: not measured (no test source)` with
+`ert-test-file-name`. When a suite records per-test results whose executed tests
+do not all name their defining file, the suite is not measured. The runner then
+prints `CHECK: not measured (no test source)` with
 the verification prefix and adds a row to `measurement.missing_readers`. The
 row has the suite's `language`, `driver: "test source"` and the suite's test
-files.
+files. A runner that records no per-test results, such as an opaque doctest
+command (`python -m doctest -v tests/shell-tests.txt`), is measured instead: the
+test-flagged files its declared command names count as run, and every other
+unrun suite file remains a not-run finding.
 
-A passing test check whose recorded sources name no suite file (no test-flagged file
-is in the runner's language) is not measured either: the runner
+A passing test check whose suite files name no test-flagged file in the runner's
+language or its declaration is not measured either: the runner
 prints `CHECK: not measured (no suite file)` with the verification prefix and adds a
 row with `driver: "suite file"` and no files. A missing input is not a value, so the
 not-run rule never reports such a suite as passing.

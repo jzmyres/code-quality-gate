@@ -687,7 +687,7 @@ adapter = "path_scope"
         self.write_config(
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "source_chars"\n'
-            'classes = ["python"]\nextra = 1\n'
+            'extra = 1\n'
         )
         result = self.run_qg("inventory")
         text = output(result)

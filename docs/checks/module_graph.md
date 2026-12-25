@@ -6,8 +6,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## Module graph
 
-The `module_graph` adapter measures Python, Emacs Lisp, and shell files in the inventory classes
-that list it, using the inventory's language classification.
+The `module_graph` adapter measures every code and test-flagged Python, Emacs Lisp and shell
+file it can read, using the inventory's language classification.
 Python imports anywhere in a file count, including function bodies and `TYPE_CHECKING` blocks.
 The extractor also resolves direct calls bound to `importlib.import_module`, including
 aliases imported from `importlib` and aliases for the `importlib` module itself.
@@ -284,7 +284,7 @@ occurrence within that component.
 
 ## Static dependency extraction
 
-The graph uses the classes that select it and the inventory's language classification. File and
+The graph uses the check's selected files and the inventory's language classification. File and
 folder rules share the same extraction. Configured graph checks can reuse completed
 evidence for matching language partitions and effective Python roots. Dispatching another
 adapter invalidates extraction and diagnostic reuse. Later consumers reread sources from the

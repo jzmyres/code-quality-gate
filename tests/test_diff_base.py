@@ -10,7 +10,6 @@ from support import report_value
 from support import (
     BASE_CONFIG,
     FixtureCase,
-    _add_check_to_class,
     output,
     report_text,
 )
@@ -50,10 +49,7 @@ BASE_FILES = {
 
 
 def combined_config() -> str:
-    text = BASE_CONFIG + SOURCE_CHECK + SHAPE_CHECKS
-    for identifier in ("source-chars", "shape"):
-        text = _add_check_to_class(text, "python", identifier)
-    return text
+    return BASE_CONFIG + SOURCE_CHECK + SHAPE_CHECKS
 
 
 class OneResolutionTests(FixtureCase):

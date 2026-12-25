@@ -19,7 +19,6 @@ RULE_FIELD: Final = "rule"
 _SUITE_BUDGET_SECONDS = 900
 _SUPPORTED_SCHEMA = 2
 _REASONS_KEY = "reasons"
-_CLASSES_KEY = "classes"
 _CODE_KEY = "code"
 _CHECKS_KEY = "checks"
 _SCHEMA_KEY = "schema"
@@ -63,6 +62,10 @@ class Layer(StrEnum):
     SHAPE = "shape"
     DETAIL = "detail"
 
+
+_HYGIENE_KEYS = ("max_bytes", "forbidden_paths")
+NAMES_KEYS = ("banned", "min_length")
+_API_SHAPE_KEYS = ("error_root",)
 
 _TOP_LEVEL_KEYS = (
     _SCHEMA_KEY,
@@ -326,7 +329,7 @@ class PolicyTable:
             assert parse is not None
             parsed = parse(table.fields, root, Path(table.path), table.key)
             table.check_reasons()
-            checks[name] = _complete_check(_narrow_check(check, table), parsed, checks, table)
+            checks[name] = _complete_check(check, parsed, checks, table)
         _validate_declaration_order(checks, replace(self, key=""))
         return checks
 
@@ -348,7 +351,7 @@ class PolicyTable:
 class CheckDef:
     """Represent a validated check entry with its adapter, dependencies and effective limits."""
 
-    COMMON_KEYS: ClassVar[tuple[str, ...]] = (_ADAPTER_KEY, _REASONS_KEY, _CLASSES_KEY)
+    COMMON_KEYS: ClassVar[tuple[str, ...]] = (_ADAPTER_KEY, _REASONS_KEY)
 
     id: str
     adapter: str
@@ -361,7 +364,6 @@ class CheckDef:
     descriptor: PolicyAdapter | None = dataclass_field(default=None, repr=False, compare=False)
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
-    classes: tuple[str, ...] | None = None
 
     @property
     def produces_tests(self) -> bool:
@@ -589,7 +591,7 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def declared_after(self) -> str | None:
+    def declared_after(self) -> tuple[str, ...]:
         """Identify evidence whose providers must all be declared before this adapter."""
         ...
 
@@ -694,16 +696,19 @@ def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str 
     required_descriptor = required.descriptor
     assert required_descriptor is not None
     actual = f"{required.id!r} is a {required.adapter} check"
+    outcomes = (
+        "expected the id of an earlier check that produces tests, "
+        f"got {actual} that produces no tests",
+        None,
+    )
     if descriptor.requires_tests:
-        if required.produces_tests:
-            return None
-        return ("expected the id of an earlier check that produces tests, "
-                f"got {actual} that produces no tests")
+        return outcomes[required.produces_tests]
     if descriptor.requires_adapter not in (None, required.adapter):
         return f"expected the id of a {descriptor.requires_adapter} check declared earlier, got {actual}"
     language = descriptor.requires_suite_coverage
-    if language is None or language in required.suite_coverage:
+    if language in {*required.suite_coverage, None}:
         return None
+    assert language is not None
     runner = required_descriptor.suite_coverage_runners.get(language, "runner that provides it")
     prefix = f"{required.id!r} runs {required.suite_language}; {language} coverage needs a tests check"
     return f"{prefix} with a {runner}"
@@ -779,8 +784,8 @@ def _validate_declaration_order(checks: dict[str, CheckDef], document: PolicyTab
                 f"{producer} check {check.id!r} declared after {consumer.adapter} "
                 f"check {consumer.id!r}",
             )
-        if descriptor.declared_after is not None:
-            latest_consumers[descriptor.declared_after] = check
+        for evidence in descriptor.declared_after:
+            latest_consumers[evidence] = check
 
 
 def _reject_builtin_check(name: str, path: Path | str) -> None:
@@ -798,16 +803,6 @@ def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapt
     return declared
 
 
-def _narrow_check(check: CheckDef, table: PolicyTable) -> CheckDef:
-    """Apply a check's classes key; the registry checks each name against the convention."""
-    if _CLASSES_KEY not in table.fields:
-        return check
-    names = table.strings(_CLASSES_KEY)
-    if not names:
-        raise table.error(_CLASSES_KEY, "at least one inventory class", "an empty list")
-    return replace(check, classes=names)
-
-
 def _declared_schema(document: PolicyTable) -> int:
     declared_schema = document.fields.get(_SCHEMA_KEY)
     if isinstance(declared_schema, bool) or declared_schema != _SUPPORTED_SCHEMA:
@@ -819,11 +814,12 @@ def _declared_schema(document: PolicyTable) -> int:
 
 def _parse_hygiene(document: PolicyTable) -> tuple[int, tuple[str, ...]]:
     hygiene = document.optional_table(Builtin.HYGIENE) or replace(document, fields={})
-    hygiene.check_keys(("max_bytes", "forbidden_paths"))
-    max_bytes = hygiene.integer("max_bytes", Config.max_bytes, minimum=0)
-    forbidden = hygiene.strings("forbidden_paths", ())
+    max_bytes_key, forbidden_paths_key = _HYGIENE_KEYS
+    hygiene.check_keys(_HYGIENE_KEYS)
+    max_bytes = hygiene.integer(max_bytes_key, Config.max_bytes, minimum=0)
+    forbidden = hygiene.strings(forbidden_paths_key, ())
     for index, pattern in enumerate(forbidden):
-        hygiene.relative_path(f"forbidden_paths[{index}]", pattern)
+        hygiene.relative_path(f"{forbidden_paths_key}[{index}]", pattern)
     return max_bytes, forbidden
 
 
@@ -865,7 +861,7 @@ def _parse_python_import_roots(document: PolicyTable) -> tuple[str, ...]:
 
 
 def _qualified_error_root(table: PolicyTable) -> str:
-    table.check_keys(("error_root",))
+    table.check_keys(_API_SHAPE_KEYS)
     root = table.string("error_root")
     parts = root.split(".")
     if len(parts) < 2 or not all(part.isidentifier() for part in parts):
@@ -882,20 +878,6 @@ def _parse_error_root(document: PolicyTable, required_tables: set[str]) -> str |
             f"{_API_SHAPE_KEY}.error_root", "a fully qualified Python class name", "missing",
         )
     return None
-
-
-def _refuse_inventory_selection(path: Path, checks: dict[str, CheckDef]) -> None:
-    """Refuse class selections for checks that select every inventory code file themselves."""
-    for check in checks.values():
-        descriptor = check.descriptor
-        if (
-            descriptor is not None and descriptor.selects_inventory_code
-            and check.classes is not None
-        ):
-            raise ConfigError(
-                f"{path}: checks.{check.id}.{_CLASSES_KEY}: check {check.id!r} selects every "
-                f"inventory code file itself and does not accept a {_CLASSES_KEY!r} key"
-            )
 
 
 def _is_raw_value[Value](value: Value) -> TypeGuard[RawValue]:
@@ -976,10 +958,10 @@ class ConfigDocument:
         path = Path(self.path)
         max_bytes, forbidden_paths = _parse_hygiene(document)
         names = PolicyTable.of(document.fields.get(_NAMES_KEY, {}), path, _NAMES_KEY)
-        names.check_keys(("banned", "min_length"))
+        banned_key, min_length_key = NAMES_KEYS
+        names.check_keys(NAMES_KEYS)
         declared = _configured_checks(document, adapters)
         checks = declared.parse_checks(path.parent, adapters)
-        _refuse_inventory_selection(path, checks)
         module_dirs = _parse_module_dirs(document)
         required_tables = {
             descriptor.required_policy_table
@@ -995,7 +977,8 @@ class ConfigDocument:
             forbidden_paths=forbidden_paths,
             checks=checks,
             names=NamesPolicy(
-                frozenset(names.strings("banned", ())), names.integer("min_length", 1, minimum=1),
+                frozenset(names.strings(banned_key, ())),
+                names.integer(min_length_key, 1, minimum=1),
             ),
             error_root=_parse_error_root(document, required_tables),
             module_dirs=module_dirs,

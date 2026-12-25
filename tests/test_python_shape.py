@@ -52,7 +52,6 @@ from support import (
     BASE_CONFIG,
     GATE,
     FixtureCase,
-    _add_check_to_class,
     _FixtureSources,
     assert_base_measurement,
     fixture_check,
@@ -144,8 +143,7 @@ CRAP_CHECK = (
 
 
 def shape_config(*, extra: str = "", table: str = SHAPE_TABLE) -> str:
-    text = BASE_CONFIG + TEST_CHECK + CRAP_CHECK + table + extra
-    return _add_check_to_class(text, "python", "shape")
+    return BASE_CONFIG + TEST_CHECK + CRAP_CHECK + table + extra
 
 
 COMPLEX_BASE = """\

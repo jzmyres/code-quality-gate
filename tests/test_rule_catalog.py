@@ -29,7 +29,6 @@ _SOURCE_ADAPTERS = (
 _SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "unused", "tests", "verification")
 _UNCHECKED_CONFIG = BASE_CONFIG.replace("""[checks.smoke]
 adapter = "source_chars"
-classes = ["python"]
 """, "")
 _SOURCE_CONFIG = _UNCHECKED_CONFIG + SECRETS_CHECK + """
 [api_shape]
@@ -41,23 +40,18 @@ min_length = 2
 
 [checks.api]
 adapter = "api_shape"
-classes = ["python"]
 
 [checks.names]
 adapter = "names"
-classes = ["python", "lisp"]
 
 [checks.general]
 adapter = "speculative_generality"
-classes = ["python", "lisp"]
 
 [checks.types]
 adapter = "types"
-classes = ["python"]
 
 [checks.interior]
 adapter = "untyped_interior"
-classes = ["python"]
 sources = ["json.loads"]
 
 [checks.chars]
@@ -220,7 +214,6 @@ _INVENTORY_CONFIG = 'module_dirs = ["src", "missing"]\n' + BASE_CONFIG
 _GRAPH_CONFIG = _UNCHECKED_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "python-test"]
 programs = ["library/cli.py"]
 """
 _GRAPH_FILES = {
@@ -266,7 +259,6 @@ adapter = "verification"
 
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "python-test"]
 
 [checks.depth]
 adapter = "module_depth"

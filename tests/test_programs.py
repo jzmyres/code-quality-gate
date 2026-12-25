@@ -74,9 +74,7 @@ class ConsumerTests(FixtureCase):
         self.assertEqual(self.findings(), {("orphan.py", "dead", "unused-public")})
 
     def add_shell(self, content: str) -> None:
-        self.write_config(_API_CONFIG + '''classes = ["python"]
-
-''')
+        self.write_config(_API_CONFIG)
         self.add_file("start.sh", content)
 
     def test_a_shell_file_without_its_parser_is_not_measured(self) -> None:

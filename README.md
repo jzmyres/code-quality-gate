@@ -302,10 +302,9 @@ class and nowhere else, so a classification cannot hide code.
 Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
 a path is unsupported or unreadable. The policy has no classification rules and no preserving
-subject prefixes: a policy that sets `classes`, `rule`, or a fails-first `preserving_subjects` is
-refused at load, naming the key. Each check selects files by the kinds its adapter judges. A
-check outside the standard may narrow that with `classes`, whose values are convention-table class
-names.
+subject prefixes: a policy that sets `classes`, `rule`, a check's `classes` key, or a fails-first
+`preserving_subjects` is refused at load, naming the key. Each check selects files by the kinds
+its adapter judges and the languages its readers cover; no policy key narrows that selection.
 
 Set the optional top-level `module_dirs` field in `quality-gate.toml` to enforce where code lives.
 For example, add this before the first TOML table.

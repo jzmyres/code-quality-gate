@@ -24,7 +24,6 @@ ORDER = ("elimination", "architecture", "interface", "shape", "detail")
 CHECKS = r"""
 [checks.tree]
 adapter = "module_graph"
-classes = ["python"]
 
 [checks.tests]
 adapter = "tests"

@@ -62,10 +62,13 @@ class ElispLintTests(FixtureCase):
         self.assertLess(vc_index, command.index(form))
 
     def test_load_path_resolves_dependency_and_compilation_leaves_no_artifacts(self) -> None:
-        self.add_file("tests/lib/dependency.el", "(defun dependency-value () 42)\n(provide 'dependency)\n")
+        self.add_file(
+            "tests/lib/dependency.el",
+            CLEAN_MODULE.replace("lint-sample", "dependency"),
+        )
         self.add_file("src/lint-sample.el", CLEAN_MODULE.replace("(defun", "(require 'dependency)\n\n(defun")
                       .replace("42)", "(dependency-value))"))
-        self.write_config(config('classes = ["lisp"]\nload_path = ["tests/lib", "src"]\n'))
+        self.write_config(config('load_path = ["tests/lib", "src"]\n'))
         self.commit_all()
         self.assertEqual(report_rows(self.check_lint(0), "measurement", "diagnostics"), [])
         self.assertEqual(list(self.repo.rglob("*.elc")), [])

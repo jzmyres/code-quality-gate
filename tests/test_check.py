@@ -96,7 +96,6 @@ REQUIRES_STUB = dataclasses.replace(
 def _two_check_config() -> str:
     return BASE_CONFIG + (
         '\n[checks.lint]\nadapter = "source_chars"\n'
-        'classes = ["python"]\n'
     )
 
 
@@ -749,8 +748,8 @@ class ConcurrentCheckTests(FixtureCase):
 
         self.configure_checks({
             "first": 'adapter = "pooled-stub"',
-            "graph-one": 'adapter = "module_graph"\nclasses = ["python"]',
-            "graph-two": 'adapter = "module_graph"\nclasses = ["python"]',
+            "graph-one": 'adapter = "module_graph"',
+            "graph-two": 'adapter = "module_graph"',
         }, run)
         with mock.patch.object(runner, "CHECK_POOL", 2):
             result = self.run_qg("check")

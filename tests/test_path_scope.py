@@ -6,7 +6,6 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     FixtureCase,
-    _add_check_to_class,
     fixture_check,
     fixture_context,
     output,
@@ -29,12 +28,10 @@ class PathScopeTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.add_file(TEST_DATA, "")
-        text = BASE_CONFIG + """
+        self.write_config(BASE_CONFIG + """
 [checks.path-scope]
 adapter = "path_scope"
-"""
-        text = _add_check_to_class(text, "doc", CHECK)
-        self.write_config(_add_check_to_class(text, "fixture", CHECK))
+""")
 
     def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> list[dict[str, object]]:
         result, document = self.run_json("--only", CHECK, *args)
@@ -140,18 +137,17 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
         self.commit_all()
         self.assert_paths([])
 
-    def test_ci_workflow_paths_are_not_measured(self) -> None:
+    def test_ci_workflow_paths_are_measured(self) -> None:
+        policy_text = self.config_path.read_text(encoding="utf-8")
+        self.write_config(policy_text + 'classes = ["doc"]\n')
+        refused = self.run_qg("check")
+        self.assertEqual(refused.returncode, 2, output(refused))
+        self.assertIn("checks.path-scope.classes: unknown key", refused.stderr)
+        self.write_config(policy_text)
         workflow = ".github/workflows/check.yml"
         self.add_file(workflow, "cache: /home/gate/tools\n")
-        self.write_config(self.config_path.read_text(encoding="utf-8") + """
-""")
         self.commit_all()
-        result, document = self.run_json("--only", CHECK)
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(document, CHECK)
-        self.assertEqual(check["outcome"], "pass", output(result))
-        self.assertEqual(report_rows(check, "findings"), [])
-        self.assertIn(f"{workflow}: not measured (class 'ci' is not selected)", result.stderr)
+        self.assert_paths([(workflow, 1, "/home/gate/tools")])
 
     def test_measurement_errors_mark_configuration_errors_by_kind(self) -> None:
         check = fixture_check(CHECK, "path_scope", None)

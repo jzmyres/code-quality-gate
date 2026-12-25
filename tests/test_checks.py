@@ -49,7 +49,6 @@ class LanguageEvidenceTests(FixtureCase):
         self.write_config(config.replace('"*.el"]', '"*.el", "*.js"]') + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
 
 [checks.module-depth]
 adapter = "module_depth"
@@ -107,7 +106,7 @@ adapter = "fails_first"
         context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
         self.assertEqual(read_languages(context), {"python": ()})
 
-    def test_a_selected_language_without_the_driver_is_reported_not_measured(self) -> None:
+    def test_a_selected_language_without_the_driver_is_excluded(self) -> None:
         from support_python_tests import tests_config
 
         from quality_gate import checks
@@ -135,31 +134,25 @@ adapter = "comments"
                 "--only", "lint", "tests", "source-chars", "comments", env=self.default_tool_env(),
             )
 
-        notice = "bash: not measured (no lint reader)"
-        lines = result.stderr.splitlines()
-        self.assertEqual(lines.count(f"check: lint: {notice}"), 1, result.stderr)
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         reader.assert_called_once()
         check = self.check_by_id(document, "lint")
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False), output(result))
+        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True), output(result))
         self.assertEqual(_ledger_rows(document, "lint"), [
-            ("bash", "not measured", "no lint reader", ["tests/one.sh", "tests/two.sh"]),
+            ("bash", "excluded", "the check leaves out class bash-test", ["tests/one.sh", "tests/two.sh"]),
             ("python", "measured", "read by checks.lint", ["tests/test_example.py"]),
         ], result.stderr)
         self.assertEqual(_ledger_rows(document, "source-chars"), [
             ("bash", "measured", "read by checks.source-chars", ["tests/one.sh", "tests/two.sh"]),
             ("python", "measured", "read by checks.source-chars", ["tests/test_example.py"]),
         ], result.stderr)
-        unknown_notice = "check: comments: unknown language: not measured"
-        expected = f"{unknown_notice} (3 files: .gitignore, tests/one.example, tests/two.example)"
-        self.assertEqual(lines.count(expected), 1, result.stderr)
-        self.assertEqual(report_array(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "lint", "paths": ["tests/one.sh", "tests/two.sh"]},
-        ])
+        self.assertNotIn("bash: not measured (no lint reader)", result.stderr)
+        self.assertNotIn("check: comments: unknown language: not measured", result.stderr)
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertNotIn("lint not measured", result.stderr)
         self.assertNotIn("not measured (no suite_translation reader)", result.stderr)
-        for check_id in ("tests", "source-chars"):
+        for check_id in ("tests", "source-chars", "comments"):
             self.assertNotIn(f"check: {check_id}: unknown language: not measured", result.stderr)
             other = self.check_by_id(document, check_id)
             self.assertNotIn("missing_readers", report_object(other.get("measurement", {})))
@@ -171,18 +164,11 @@ adapter = "comments"
             result, document = self.run_json("--only", "comments", env=self.default_tool_env())
 
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn(
-            f"{unknown_notice} (13 files: .gitignore, {', '.join(extra_paths[:9])} and 3 more)",
-            result.stderr.splitlines(),
-        )
+        self.assertNotIn("check: comments: unknown language: not measured", result.stderr)
         check = self.check_by_id(document, "comments")
-        self.assertIn({
-            "language": None,
-            "driver": "comments",
-            "paths": [".gitignore", *extra_paths, "tests/one.example", "tests/two.example"],
-        }, report_array(check, "measurement", "missing_readers"))
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
 
-    def test_a_missing_reader_for_a_code_language_fails_and_names_rule_and_language(self) -> None:
+    def test_a_code_language_without_the_driver_is_excluded(self) -> None:
         from quality_gate import checks
 
         self.write_config(BASE_CONFIG + LINT_CONFIG + """
@@ -195,20 +181,32 @@ adapter = "comments"
         check = self.check_by_id(document, "lint")
         self.assertEqual(
             (result.returncode, check["outcome"], check["satisfied"]),
-            (1, "unsupported", False),
+            (0, "pass", True),
             output(result),
         )
-        self.assertIn(
+        self.assertNotIn(
             "check: lint: javascript: not measured (no lint reader)", result.stderr.splitlines(),
         )
         self.assertEqual(_ledger_rows(document, "lint"), [
-            ("javascript", "not measured", "no lint reader", ["b.js"]),
+            ("javascript", "excluded", "the check leaves out class javascript", ["b.js"]),
             ("python", "measured", "read by checks.lint", ["a.py"]),
         ], result.stderr)
         self.assertIn(
-            "check: lint: ledger lint/javascript: not measured (no lint reader)", result.stderr.splitlines(),
+            "check: lint: ledger lint/javascript: excluded (the check leaves out class javascript)",
+            result.stderr.splitlines(),
         )
-        self.assertIn("lint: not measured: javascript: no lint reader", result.stderr.splitlines())
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        from support import fixture_check, fixture_context
+        from quality_gate import adapters, ledger as ledger_module
+
+        gaps = ledger_module._Gaps(fixture_context(check=fixture_check("lint", "lint")))
+        unknown = [f"tests/{index:02}.example" for index in range(11)]
+        gaps.languages(adapters.ADAPTERS["lint"], {None: unknown})
+        self.assertEqual(gaps.readers, [{"language": None, "driver": "lint", "paths": unknown}])
+        self.assertEqual(
+            gaps.causes[None],
+            "no lint reader for 11 files: " + ", ".join(unknown[:10]) + " and 1 more",
+        )
 
 
 class CheckProgressTests(FixtureCase):

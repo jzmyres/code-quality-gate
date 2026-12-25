@@ -145,10 +145,7 @@ def simple_suite(body: str = "(should t)") -> str:
 
 
 def uncovered_config() -> str:
-    return crap_config().replace(
-        '[checks.legacy-tests]\nadapter = "tests"\n',
-        '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["lisp-test"]\n',
-    )
+    return crap_config()
 
 
 def by_subject(check: dict[str, object]) -> dict[str, dict[str, object]]:
@@ -468,10 +465,9 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(result.outcome, "pass", result.reason)
 
     def test_no_selected_files_fails(self) -> None:
-        self.write_config(crap_config().replace(
-            '[checks.crap]\nadapter = "crap"\n',
-            '[checks.crap]\nadapter = "crap"\nclasses = ["bash"]\n',
-        ))
+        (self.repo / "src/core.el").unlink()
+        self.add_file("tests/suite.el", simple_suite())
+        self.write_config(crap_config())
         result, document = self.run_json()
         check = self.check_by_id(document, "crap")
         self.assertIn("no files selected", result.stderr)
@@ -484,15 +480,6 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "unsupported")
         self.assertIn("coverage unreliable: legacy-tests did not pass", report_text(check, "reason"))
-
-    def test_missing_instrumentation_is_configuration_error(self) -> None:
-        self.add_file("other/uncovered.el", "(defun other () 1)\n")
-        self.write_config(uncovered_config())
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(document["decision"], "error")
-        for text in ("other/uncovered.el", "crap", "legacy-tests"):
-            self.assertIn(text, result.stderr)
 
     def test_duplicate_identity_names_both_lines(self) -> None:
         self.add_file("src/core.el", "(defun same () (+ 1 2))\n\n(defun same () (+ 3 4))\n")

@@ -35,13 +35,13 @@ every standard check itself. A `[checks.ID]` table uses an adapter from the
 registry in `adapters.py`. The gate fixes file classes in one convention table, `InventoryClasses.TABLE`
 in `quality_gate/files.py` (see [inventory](docs/checks/inventory.md#convention-table)), which carries
 each class's authoritative `test` flag; the behaviour-preserving commit prefix is the gate constant
-`refactor (`. A policy that declares a top-level `classes` or `rule`, or a fails-first
-`preserving_subjects` key, is refused at load. Each check selects the files by the kinds its adapter
-judges — production code files are selected by every check whose driver reads their language,
-test-flagged files only by adapters that judge tests, and non-code files only by adapters that judge
-non-code. A check outside the standard may narrow that selection with `classes`; a clones check
-selects every inventory code file itself. Adapters declare evidence (`tests`, `crap`, `duplication`,
-`static`) and the result reports each inventoried class with its checks.
+`refactor (`. A policy that declares a top-level `classes` or `rule`, a check's `classes` key, or a
+fails-first `preserving_subjects` key, is refused at load. Each check selects the files by the kinds
+its adapter judges and the languages its readers cover — production code files are selected by every
+check whose driver reads their language, test-flagged files only by adapters that judge tests, and
+non-code files only by adapters that judge non-code. No policy key narrows that selection; a clones
+check selects every inventory code file itself. Adapters declare evidence (`tests`, `crap`,
+`duplication`, `static`) and the result reports each inventoried class with its checks.
 Adapters measure subjects; the core in `ratchet.py` decides raw outcome and policy satisfaction
 against the configured threshold. Every subprocess goes through `runner.py`. Python
 coverage uses one gate-owned

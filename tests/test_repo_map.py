@@ -48,13 +48,11 @@ reasons.threshold = "make the small coverage fixture produce a finding"
 
 [checks.tree]
 adapter = "module_graph"
-classes = ["python", "python-test"]
 """
 
 MODULE_GRAPH_CHECK = """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "python-test"]
 """
 GRAPH_MAP_CONFIG = MAP_CONFIG.replace('"tree"]', '"tree", "module-graph"]')
 

@@ -62,7 +62,7 @@ class InProcessRunQGTests(FixtureCase):
         """
         self.add_file("bad.py", 'PATH = "/home/user/data"\n')
         failing = BASE_CONFIG + (
-            '\n[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]\n'
+            '\n[checks.lint]\nadapter = "path_scope"\n'
         )
         elapsed = re.compile(r", \d+\.\d+s\)")
 

@@ -82,7 +82,7 @@ CEILING_ADAPTER = dataclasses.replace(
 
 def ceiling_config(subjects: str) -> str:
     return BASE_CONFIG.replace(
-        '[checks.smoke]\nadapter = "source_chars"\nclasses = ["python"]\n',
+        '[checks.smoke]\nadapter = "source_chars"\n',
         f'[checks.ceiling]\nadapter = "ceiling-stub"\nsubjects = "{subjects}"',
     )
 

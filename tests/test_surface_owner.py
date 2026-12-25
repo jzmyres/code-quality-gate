@@ -1,11 +1,12 @@
 """Exercise the external surface check through the gate."""
 from __future__ import annotations
 
+import dataclasses
 import unittest
 
 from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
 
-from quality_gate import python_lang
+from quality_gate import adapters, python_lang
 
 __all__ = ()
 
@@ -55,11 +56,9 @@ _JAILED_MODEL = (
 _POLICY = BASE_CONFIG + """
 [checks.surface-owner]
 adapter = "surface_owner"
-classes = ["python", "lisp"]
 """
 
 
-_SHELL_POLICY = _POLICY.replace('classes = ["python", "lisp"]', 'classes = ["python", "lisp", "bash"]')
 _PYTHON_LAUNCHES: tuple[tuple[str, list[str | None]], ...] = (
     ("for command in TABLE.values(): os.execvp(command[0], command)", ["claude", "codex"]),
     ("for name in TABLE: subprocess.run(TABLE[name])", ["claude", "codex"]),
@@ -108,6 +107,7 @@ _PYTHON_LAUNCHES: tuple[tuple[str, list[str | None]], ...] = (
 class SurfaceOwnerTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
+        self.default_tool_env()
         self.add_file("empty.el", "\n")
         self.add_file("example.sh", "#!/bin/sh\nprintf '%s\\n' shared\n")
 
@@ -214,6 +214,12 @@ class SurfaceOwnerTests(FixtureCase):
 
     def test_shared_surface_includes_all_locations_across_languages(self) -> None:
         self.write_config(_POLICY)
+        self.assertNotIn(
+            "classes",
+            {field.name for field in dataclasses.fields(
+                adapters.load_config(self.repo).checks["surface-owner"]
+            )},
+        )
         self.add_file(
             "first.py",
             'from subprocess import run as launch\nfrom os import execv\n'
@@ -237,8 +243,8 @@ class SurfaceOwnerTests(FixtureCase):
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertIn("ledger", report)
         self.assertIn({
-            "check": "surface-owner", "rule": "surface_owner", "language": "bash", "status": "excluded",
-            "reason": "the policy of checks.surface-owner leaves out class bash", "paths": ["example.sh"],
+            "check": "surface-owner", "rule": "surface_owner", "language": "bash", "status": "measured",
+            "reason": "read by checks.surface-owner", "paths": ["example.sh"],
         }, report_rows(report, "ledger"))
 
     def test_python_reads_definition_headers_and_respects_parameter_shadowing(self) -> None:
@@ -552,7 +558,7 @@ class SurfaceOwnerTests(FixtureCase):
 
     def _launch_report(self, files: dict[str, str]) -> tuple[dict[str, object], list[object]]:
         """Judge FILES under every class and return the check with its unmeasured launches."""
-        self.write_config(_SHELL_POLICY)
+        self.write_config(_POLICY)
         for path, source in files.items():
             self.add_file(path, source)
         self.git("add", "-A")

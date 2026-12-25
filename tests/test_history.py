@@ -131,7 +131,7 @@ class Sample(unittest.TestCase):
         }])
 
     def test_first_parent_window_uses_the_merge_diff_and_counts_empty_commits(self) -> None:
-        self.write_config(BASE_CONFIG)
+        self.write_config('schema = 2\n[checks.smoke]\nadapter = "module_graph"\n')
         self.add_file("binary.md", b"\x00initial")
         self.commit_all("root")
         root = self.git("rev-parse", "HEAD").stdout.strip()

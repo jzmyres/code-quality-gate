@@ -6,8 +6,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## Swallowed errors
 
-Add the `swallowed_errors` check to the classes whose source it should measure.
-The check allows zero findings and reports the path, line, language, and construct.
+The check measures every code and test-flagged file whose language has a reader.
+It allows zero findings and reports the path, line, language, and construct.
 It uses the inventory language and the same registry as source comments.
 
 | Language | Finding |
@@ -17,9 +17,8 @@ It uses the inventory language and the same registry as source comments.
 | Emacs Lisp | `ignore-errors`, `ignore-error`, or a `condition-case` handler for any condition other than `:success` with an empty body or a body of `nil`, or a broad handler that does not use the caught condition |
 
 A parse error or an unavailable driver produces an `error` outcome and names the file.
-For a deliberate file exception, give the exact repository-relative path a
-reasoned rule in a class that omits the check. Source comments and directives
-have no effect on findings. See the [policy schema](#swallowed-errors-policy).
+Source comments and directives have no effect on findings.
+See the [policy schema](#swallowed-errors-policy).
 
 ## Swallowed errors policy
 
@@ -38,6 +37,4 @@ Python uses its AST, shell uses the shared shfmt JSON parser, and Emacs Lisp
 uses the batch reader. The [source guide](#swallowed-errors)
 lists the measured constructs. Files with no driver produce the diagnostic
 `<language>: swallowed errors not measured` with the path. Parser errors also
-name the path. For a whole-file exception, use a reasoned rule
-whose pattern is the exact path, and assign it to a class that omits this
-check. The adapter has no inline suppression syntax.
+name the path. The adapter has no inline suppression syntax.

@@ -46,7 +46,7 @@ SMOKE_SUITE = """\
 [checks.smoke]
 adapter = "tests"
 [checks.smoke.python]
-run = ["{python}", "tests/probe.py"]
+run = ["{python}", "tests/probe.py", "tests/a.py"]
 tests_pattern = '([0-9]+)'
 """
 
@@ -187,7 +187,7 @@ class IdentityTests(FixtureCase):
 
     def smoke_running(self, script: str, config: str = BASE_CONFIG) -> str:
         self.add_file("tests/probe.py", script)
-        return config.replace('[checks.smoke]\nadapter = "source_chars"\nclasses = ["python"]\n', SMOKE_SUITE)
+        return config.replace('[checks.smoke]\nadapter = "source_chars"\n', SMOKE_SUITE)
 
     def assert_changed_during_run(self, what: str) -> None:
         result, document = self.run_json()

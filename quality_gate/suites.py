@@ -77,6 +77,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
+    declaration_evidence="tests",
     profile_rule=ProfileRule(
         required=True, driver="suite", measured_languages=_traced_languages, coverage_priority=7,
     ),

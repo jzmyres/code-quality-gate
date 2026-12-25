@@ -14,10 +14,7 @@ __all__ = ()
 
 
 
-def verification_config(
-    *,
-    requires: str | None = "tests",
-) -> str:
+def verification_config() -> str:
     lines = [
         *tests_config_lines(r"^Ran (\d+) tests? in"),
         f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}",
@@ -25,6 +22,4 @@ def verification_config(
         "[checks.verification]",
         'adapter = "verification"',
     ]
-    if requires is not None:
-        lines.append(f"requires = {json.dumps(requires)}")
     return "\n".join(lines) + "\n"

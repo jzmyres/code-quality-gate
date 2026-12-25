@@ -1,7 +1,7 @@
 """Exercise swallowed-error findings through the gate command."""
 from unittest import mock
 
-from support import report_rows, report_text, report_value
+from support import assert_excluded_ledger_row, report_object, report_rows, report_text, report_value
 from support import BASE_CONFIG, FixtureCase, output
 
 from quality_gate import comments, elisp_lang, python_lang, shell_lang, shell_syntax
@@ -363,17 +363,15 @@ class SwallowedErrorsTests(FixtureCase):
         for path in ("sample.py", "sample.sh", "sample.el"):
             self.assertIn(f"cannot read {path}", reason)
 
-    def test_missing_driver_is_visible_as_not_measured(self) -> None:
+    def test_missing_driver_language_is_excluded(self) -> None:
         self.add_file("sample.js", "let value = 1;\n")
-        self.git("add", "-A")
         result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(report, CHECK)
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "swallowed_errors", "paths": ["sample.js"]},
-        ])
-        self.assertIn("javascript: not measured (no swallowed_errors reader)", result.stderr)
+        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        assert_excluded_ledger_row(self, report, CHECK, "javascript", ["sample.js"])
+        self.assertNotIn("javascript: not measured (no swallowed_errors reader)", result.stderr)
 
     def test_exception_class_does_not_exempt_its_file(self) -> None:
         self.write_config(CONFIG + """

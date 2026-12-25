@@ -19,7 +19,6 @@ class FolderRuleTests(FixtureCase):
         self.policy = BASE_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python", "lisp", "bash"]
 """
         self.write_config(self.policy)
 

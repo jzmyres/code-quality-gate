@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_value
+from support import BASE_CONFIG, FixtureCase, output, report_object, report_rows
 
 from quality_gate import elisp_lang
 
@@ -84,9 +84,7 @@ class _ApiShapeTests(FixtureCase):
         })
 
     def test_lisp_unused_public_ignores_declarations(self) -> None:
-        self.write_config(_CONFIG.replace(
-            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["lisp", "python"]\n',
-        ))
+        self.write_config(_CONFIG)
         self.add_file("sample.el", '''
 (defvar sample-declared)
 (defun sample-helper () 4)
@@ -102,9 +100,7 @@ class _ApiShapeTests(FixtureCase):
         })
 
     def test_lisp_unused_public_exempts_customization_entry_points(self) -> None:
-        self.write_config(_CONFIG.replace(
-            'adapter = "api_shape"\n', 'adapter = "api_shape"\nclasses = ["lisp", "python"]\n',
-        ))
+        self.write_config(_CONFIG)
         self.add_file("sample.el", '''
 (defcustom sample-option 4 "Choose the sample option.")
 (defface sample-face ((t (:weight bold))) "Highlight the sample face.")
@@ -215,22 +211,17 @@ if __name__ == "__main__":
         self.add_file("test_helpers.py", "from helpers import _detail\n")
         self.add_file("sample.el", "(defun sample--detail () 4)\n(sample--detail)\n")
         self.add_file("tests/test-sample.el", "(sample--detail)\n")
-        selecting_shell = self.config_path.read_text(encoding="utf-8")
-        without_shell = selecting_shell.replace(
-            'adapter = "api_shape"\n',
-            'adapter = "api_shape"\nclasses = ["lisp", "python"]\n',
-        )
-        self.write_config(without_shell)
-        self.assertEqual(self._findings(0), set())
-        self.write_config(selecting_shell)
         result, document = self.run_json("--only", "api-shape")
-        self.assertIn("bash: not measured (no api_shape reader)", result.stderr)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self._findings(0), set())
+        self.assertNotIn("bash: not measured (no api_shape reader)", result.stderr)
         check = self.check_by_id(document, "api-shape")
-        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no api_shape reader"))
-        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
-        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "api_shape", "paths": ["fixture.sh"]},
-        ])
+        self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
+        self.assertNotIn("missing_readers", report_object(check, "measurement"))
+        self.assertIn({
+            "check": "api-shape", "rule": "api_shape", "language": "bash", "status": "excluded",
+            "reason": "the check leaves out class bash", "paths": ["fixture.sh"],
+        }, report_rows(document, "ledger"))
 
 
 class _ElispApiRowTests(unittest.TestCase):

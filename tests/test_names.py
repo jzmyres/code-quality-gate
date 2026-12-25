@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 import unittest
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows
 
 from quality_gate import adapters, names
 from quality_gate.files import SourceLanguage
@@ -96,7 +96,7 @@ class NamesTests(FixtureCase):
         self.assertEqual((finding["name"], finding["rule"]), ("sample-internal-compute", "private_prefix"))
         self.assertIn("expected prefix 'sample--'", result.stderr)
 
-    def test_clean_names_with_unmeasured_shell_do_not_pass(self) -> None:
+    def test_clean_names_exclude_shell_without_a_reader(self) -> None:
         self.add_file(
             "a.py", "from math import prod\n\n"
             "def calculate(values):\n"
@@ -112,15 +112,23 @@ class NamesTests(FixtureCase):
             "  (dolist (x values) (identity x))\n"
             "  '(defvar data 1))\n",
         )
-        result, check = self.check_names()
-        self.assertEqual((check["outcome"], check["reason"]), ("unsupported", "bash: no names reader"))
-
-        self.assertEqual(check["measurement"], {
-            "findings": [],
-            "not_measured": [],
-            "missing_readers": [{"language": "bash", "driver": "names", "paths": ["sample.sh"]}],
-        })
-        self.assertIn("bash: not measured (no names reader)", result.stderr)
+        self.add_file("sample.sh", "#!/bin/bash\nx=1\n")
+        self.write_config(NAMES_POLICY)
+        result, document = self.run_json("--only", "names")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "names")
+        self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        self.assertEqual(
+            [row for row in report_rows(document, "ledger")
+             if row["check"] == "names" and row["language"] == "bash"],
+            [{
+                "check": "names", "rule": "names", "language": "bash",
+                "status": "excluded", "reason": "the check leaves out class bash",
+                "paths": ["sample.sh"],
+            }],
+        )
+        self.assertNotIn("bash: not measured (no names reader)", result.stderr)
         rule = adapters.ADAPTERS["names"].profile_rule
         self.assertTrue(rule.required)
         self.assertTrue(rule.supports(SourceLanguage.PYTHON, adapters.language_drivers()))

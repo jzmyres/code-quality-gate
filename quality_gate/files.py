@@ -749,18 +749,17 @@ def _scope_paths(repository: Repository, commit: str, operation: str) -> frozens
 
 
 def _selects_class(check: CheckDef, name: str) -> bool:
-    """Tell whether a check's adapter judges the files of a class and its classes key keeps them."""
+    """Tell whether a check's adapter judges the files of a class."""
     item = InventoryClasses.TABLE.get(name)
     return (
-        item is not None and item.selectable and (check.classes is None or name in check.classes)
+        item is not None and item.selectable
         and check.judges(test=item.test, code=item.code)
     )
 
 
 def selection_classes(check: CheckDef, classes: Mapping[str, str]) -> list[str]:
-    """Return the classes a check selects, of those its classes key names, else of those the files hold."""
-    names = classes.values() if check.classes is None else check.classes
-    return sorted(name for name in set(names) if _selects_class(check, name))
+    """Return the classes of the files that a check's adapter judges."""
+    return sorted(name for name in set(classes.values()) if _selects_class(check, name))
 
 
 def _driver_supported(check: CheckDef, language: str | None, drivers: LanguageRegistry | None) -> bool:

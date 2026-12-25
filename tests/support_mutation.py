@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from support import (
-    BASE_CONFIG, FixtureCase, _add_check_to_class, output, report_rows, report_text,
+    BASE_CONFIG, FixtureCase, output, report_rows, report_text,
 )
 
 if TYPE_CHECKING:
@@ -53,11 +53,7 @@ def mutation_config(*, tests_check: bool = True, **values: str | int | bool) -> 
             lines.append(f"{key} = {value}")
             if type(value) is int and value:
                 lines.append(f'reasons.{key} = "exercise the configured mutation limit"')
-    text = BASE_CONFIG + (TEST_CHECK if tests_check else "") + "\n".join(lines) + "\n"
-    text = _add_check_to_class(text, "python", "mutation")
-    if tests_check:
-        text = _add_check_to_class(text, "python", "tests")
-    return text
+    return BASE_CONFIG + (TEST_CHECK if tests_check else "") + "\n".join(lines) + "\n"
 
 
 class MutationCase(FixtureCase):

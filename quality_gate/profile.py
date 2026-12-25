@@ -56,7 +56,6 @@ def _fixed_keys(check: CheckDef) -> tuple[str, ...]:
     reserved = owners.get(check.id) != (check.adapter if check.adapter in owners.values() else None)
     return (
         *_FIXED_SETTINGS.get(check.adapter, ()),
-        *(("classes",) if ADAPTERS[check.adapter].profile_rule.required else ()),
         *(("adapter",) if reserved else ()),
     )
 
@@ -166,18 +165,6 @@ def _standard_tables(
     }
 
 
-def _read_classes(
-    check: CheckDef, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> tuple[str, ...] | None:
-    """Leave out of a standard check the classes whose language its adapter has no reader for."""
-    reader = ADAPTERS[check.adapter]
-    if not reader.profile_rule.required:
-        return check.classes
-    unread = _unread_languages([reader], drivers, inventory)
-    left_out = {inventory[path] for path in inventory.code_paths if inventory.languages[path] in unread}
-    return tuple(sorted(InventoryClasses.TABLE.keys() - left_out)) if left_out else None
-
-
 def _standard_checks(
     config: Config, declared: PolicyTable, drivers: Mapping[str, languages.Language],
     inventory: InventoryClasses,
@@ -191,10 +178,7 @@ def _standard_checks(
     tables = replace(declared, fields=_standard_tables(declared, suites, applied))
     required = {_CRAP_CHECKS[language]: measuring for language, measuring in suites.items()}
     return {
-        name: replace(
-            check, required=required.get(name, check.required),
-            classes=_read_classes(check, drivers, inventory),
-        )
+        name: replace(check, required=required.get(name, check.required))
         for name, check in tables.parse_checks(config.root, ADAPTERS).items()
     }
 

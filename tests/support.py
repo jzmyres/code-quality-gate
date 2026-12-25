@@ -178,7 +178,6 @@ schema = 2
 
 [checks.smoke]
 adapter = "source_chars"
-classes = ["python"]
 
 """
 
@@ -267,33 +266,6 @@ else:
     json.dumps(statistics), encoding="utf-8"
 )
 """
-
-
-def _add_check_to_class(text: str, class_name: str, check_id: str) -> str:
-    """Narrow a check to an inventory class through its classes key; its table must already exist."""
-    marker = f"[checks.{check_id}]"
-    start = text.index(marker)
-    following = re.search(r"\n\[", text[start + len(marker):])
-    end = start + len(marker) + (following.start() if following else len(text))
-    block = text[start:end]
-    if "classes =" in block:
-        def add(match: re.Match[str]) -> str:
-            values = [
-                item.strip()
-                for item in match.group(1).split(",")
-                if item.strip()
-            ]
-            if json.dumps(class_name) not in values:
-                values.append(json.dumps(class_name))
-            return "classes = [" + ", ".join(values) + "]"
-
-        block = re.sub(r"classes = \[([^\]]*)\]", add, block, count=1)
-    else:
-        block = (
-            block.rstrip("\n")
-            + f"\nclasses = [{json.dumps(class_name)}]\n"
-        )
-    return text[:start] + block + text[end:]
 
 
 def with_clones(*, min_tokens: int = 50) -> str:
@@ -1004,6 +976,28 @@ def report_strings(record: object, *keys: str) -> list[str]:
 def report_rows(record: object, *keys: str) -> list[dict[str, object]]:
     name = ".".join(keys)
     return [fixture_mapping(row, name) for row in report_array(record, *keys)]
+
+
+def ledger_rows(record: object, check_id: str, language: str | None) -> list[dict[str, object]]:
+    """Return the ledger rows a check recorded for one language."""
+    return [
+        row for row in report_rows(record, "ledger")
+        if row["check"] == check_id and row["language"] == language
+    ]
+
+
+def assert_excluded_ledger_row(
+    case: unittest.TestCase, record: object, check_id: str, language: str, paths: list[str],
+) -> None:
+    """Require the one excluded ledger row a check records for a language."""
+    case.assertEqual(
+        ledger_rows(record, check_id, language),
+        [{
+            "check": check_id, "rule": check_id, "language": language,
+            "status": "excluded", "reason": f"the check leaves out class {language}",
+            "paths": paths,
+        }],
+    )
 
 
 def only_finding(check: object) -> dict[str, object]:

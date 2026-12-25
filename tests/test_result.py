@@ -119,7 +119,6 @@ def _chars_block(identifier: str) -> str:
     return "\n".join([
         f"[checks.{identifier}]",
         'adapter = "source_chars"',
-        'classes = ["python"]',
     ])
 
 
@@ -332,7 +331,6 @@ class GateLedgerTests(FixtureCase):
     module_policy = """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
 """
 
     def expected_ids(self) -> set[str]:
@@ -376,7 +374,6 @@ tests_pattern = 'Ran (\d+) tests?'
 
 [checks.lint]
 adapter = "source_chars"
-classes = ["python"]
 """]))
         self.add_file("tests/test_discovery.py", PYTHON_TEST_HEADER + """
 import time
@@ -640,11 +637,9 @@ adapter = "comments"
             + "\n".join([
                 "[checks.reject]",
                 'adapter = "source_chars"',
-                'classes = ["python"]',
                 "",
                 "[checks.skipped]",
                 'adapter = "path_scope"',
-                'classes = ["python"]',
             ])
             + "\n"
         )

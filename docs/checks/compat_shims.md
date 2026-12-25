@@ -6,8 +6,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## Compatibility shims
 
-Add the `compat_shims` check to the classes whose source it should measure.
-The check allows zero findings and reports the path, line, alias, and target.
+The check measures every code and test-flagged file whose language has a reader.
+It allows zero findings and reports the path, line, alias, and target.
 It uses the inventory language and the shared language registry.
 
 | Language | Finding |
@@ -21,8 +21,7 @@ types and pass. For constructs that resolve a target, resolved external symbols
 pass and unresolved targets produce an `error` outcome with a `not measured`
 diagnostic. Parse failures and missing drivers also produce an `error` outcome
 and name the file.
-For an intentional public name, give its exact repository-relative path a
-reasoned rule in a class that omits the check. Inline comments have no effect.
+Inline comments have no effect.
 See the [policy schema](#compatibility-shims-policy).
 
 ## Compatibility shims policy
@@ -49,6 +48,4 @@ shared shfmt parser and recognizes external Bash builtins and executables.
 An unresolved target yields a `not measured` diagnostic with its path, line,
 alias and target.
 
-For an intentional public name, use a reasoned rule with an exact
-repository-relative path and a class that omits the check. The adapter has
-no inline suppression syntax.
+The adapter has no inline suppression syntax.

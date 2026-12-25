@@ -6,7 +6,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value
+from support import (
+    BASE_CONFIG, FixtureCase, assert_excluded_ledger_row, output, report_object,
+    report_rows,
+    report_text, report_value,
+)
 
 from quality_gate import (
     adapters, compat_shims, elisp_lang, python_lang, python_syntax, shell_lang, shell_syntax,
@@ -158,18 +162,21 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample_src/pkg/definition.py", "class Old: pass\n")
         self.assert_shim("sample_src/pkg/__init__.py", 1, "New", "Old")
 
-    def test_read_errors_and_missing_drivers_fail(self) -> None:
+    def test_read_errors_fail_and_unknown_language_is_excluded(self) -> None:
         for path, source in (("sample.py", "def incomplete("), ("sample.el", "(incomplete"),
                              ("sample.sh", "incomplete() {"), ("sample.js", "let a = 1;")):
             self.add_file(path, source)
-        check = self.check_shims(1)
+        self.git("add", "-A")
+        with mock.patch.object(sys, "path", [str(self.external), *sys.path]):
+            result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(report, CHECK)
         self.assertEqual(check["outcome"], "error")
         reason = report_text(check, "reason")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertIn(f"cannot read {path}", reason)
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "compat_shims", "paths": ["sample.js"]},
-        ])
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        assert_excluded_ledger_row(self, report, CHECK, "javascript", ["sample.js"])
 
     def test_near_misses_pass(self) -> None:
         self.add_file("sample_target.py", "def old(): pass\n")
@@ -198,27 +205,8 @@ class CompatShimsTests(FixtureCase):
         findings = report_rows(result.to_json(), "findings")
         self.assertEqual([row["location"] for row in findings], ["sample.py:2"])
 
-    def test_policy_exception_covers_only_the_selected_public_file(self) -> None:
-        configured = (CONFIG + """
-""").replace(
-            f'[checks.{CHECK}]\nadapter = "{CHECK}"\n',
-            f'[checks.{CHECK}]\nadapter = "{CHECK}"\nclasses = ["python"]\n',
-            1,
-        )
-        self.write_config(configured)
-        alias = "def old(): pass\nnew = old\n"
-        for path in ("test_public.py", "sample.py"):
-            self.add_file(path, alias)
-        rejected = self.check_shims(1)
-        finding, = report_rows(rejected, "findings")
-        self.assertIn("sample.py", report_text(finding, "subject"))
-        self.assertFalse(rejected["satisfied"])
-        self.add_file("sample.py", alias + "unknown = missing\n")
-        unreadable = self.check_shims(1)
-        self.assertFalse(unreadable["satisfied"])
-        self.assertEqual(unreadable["outcome"], "error")
-        self.assertIn("sample.py:3: unknown aliases missing: target not measured",
-                      report_text(unreadable, "reason"))
+
+
 
 
 

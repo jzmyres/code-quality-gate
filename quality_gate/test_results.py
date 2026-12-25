@@ -528,7 +528,7 @@ def finish_ert(
         tool={ResultField.NAME: "Emacs", "version": version}, adapter_data=definitions,
         report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
         findings=[*_findings(failures, spec.suite)],
-        test_sources=_executed_sources(records), **counts.fields(),
+        test_sources=_executed_sources(records), test_records=True, **counts.fields(),
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
     _apply_leak_evidence("lisp", result, measured=False)
@@ -639,6 +639,7 @@ def _attach_unittest_report(
     if report_evidence.records is not None:
         result.report_fields["test_results"] = _native_rows(report_evidence.records, report_evidence.sampler)
         result.test_sources = _executed_sources(report_evidence.records)
+        result.test_records = True
     result.findings = report_evidence.findings
     reason = result.reason or ""
     if report is not None and child.returncode and not reason.startswith("command exited"):

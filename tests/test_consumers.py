@@ -14,11 +14,9 @@ error_root = "errors.PackageError"
 
 [checks.api-shape]
 adapter = "api_shape"
-classes = ["python", "lisp"]
 
 [checks.unused]
 adapter = "unused"
-classes = ["python", "lisp"]
 
 """
 

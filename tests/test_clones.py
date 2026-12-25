@@ -528,7 +528,7 @@ class CloneGateTests(FixtureCase):
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("checks.clones.classes", text)
-        self.assertIn("'clones'", text)
+        self.assertIn("unknown key", text)
 
 
 

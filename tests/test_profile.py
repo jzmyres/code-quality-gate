@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import unittest
+import dataclasses
 from dataclasses import replace
 from unittest import mock
 
@@ -19,7 +20,6 @@ from quality_gate.lint import LintSpec
 from quality_gate.shape import _ShapeSpec
 from quality_gate.test_cost import _TestCostSpec
 from quality_gate.untyped_interior import _Policy
-from quality_gate.verification import _VerificationSpec
 from quality_gate.adapters import load_config
 from quality_gate.files import Inventory, SourceLanguage, select_files
 from quality_gate.policy import Config, ConfigError, GateError
@@ -68,7 +68,6 @@ tests_pattern = '(\\d+)'
 
 [checks.optional]
 adapter = "mutation"
-classes = ["lisp"]
 """
 
 
@@ -86,7 +85,15 @@ class ProfileTests(FixtureCase):
         self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")
         self.write_config(PROFILE_POLICY)
 
+    def drivers_without_mutants(self) -> dict[str, languages.Language]:
+        drivers = dict(adapters.language_drivers())
+        for language in (SourceLanguage.PYTHON, SourceLanguage.BASH):
+            drivers[language] = replace(drivers[language], mutants=None)
+        return drivers
+
     def test_empty_optional_check_is_not_applicable(self) -> None:
+        for relative in ("a.py", "entry.sh"):
+            (self.repo / relative).unlink()
         result, document = self.run_json("--only", "optional")
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "optional")
@@ -102,16 +109,17 @@ class ProfileTests(FixtureCase):
         self.assertEqual(row["outcome"], "not_applicable")
 
     def test_empty_class_selection_distinguishes_populated_and_empty_classes(self) -> None:
-        config = load_config(self.repo)
-        files, classes, _ = Inventory(self.repo, config).classify()
-        for name, empty in (("lint", None), ("optional", (["lisp"], None))):
-            with self.subTest(check=name):
-                context = adapter_core.AdapterContext(
-                    self.repo, config, config.checks[name], files, classes, name, {}, self.base,
-                    language_drivers=adapters.language_drivers(),
-                    inventory_files=files,
-                )
-                self.assertEqual(adapters.empty_class_selection(context), empty)
+        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", self.drivers_without_mutants()):
+            config = load_config(self.repo)
+            files, classes, _ = Inventory(self.repo, config).classify()
+            for name, empty in (("lint", None), ("optional", (["bash", "python"], None))):
+                with self.subTest(check=name):
+                    context = adapter_core.AdapterContext(
+                        self.repo, config, config.checks[name], files, classes, name, {}, self.base,
+                        language_drivers=adapters.language_drivers(),
+                        inventory_files=files,
+                    )
+                    self.assertEqual(adapters.empty_class_selection(context), empty)
 
     def test_empty_selection_reason_counts_only_supported_languages(self) -> None:
         drivers = _drivers_without_shell_lint()
@@ -165,15 +173,16 @@ class ProfileTests(FixtureCase):
         run = adapters.ADAPTERS["surface_owner"].run
         assert run is not None
         self.assertEqual(run(context).reason, "bash: surfaces not measured")
-        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers):
-            self.assertNotIn("bash", self.load_policy().checks["surface-owner"].classes or ("bash",))
+        self.assertNotIn("classes", {field.name for field in dataclasses.fields(check)})
 
     def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
-        self.assertIsNone(self.load_policy().checks["env-surface"].classes)
         drivers = dict(adapters.language_drivers())
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], env_surface=None)
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
-        self.assertNotIn("bash", self.load_policy().checks["env-surface"].classes or ("bash",))
+        config = self.load_policy()
+        self.assertNotIn(
+            "classes", {field.name for field in dataclasses.fields(config.checks["env-surface"])},
+        )
 
     def test_the_declared_native_suite_alone_supports_the_tests_check(self) -> None:
         config = self.load_policy()
@@ -311,7 +320,9 @@ class ProfileTests(FixtureCase):
             ("path-scope", set(inventoried) - {"test_a.py"}),
         ):
             with self.subTest(check=name):
-                read, _names = select_files(config, config.checks[name], inventoried, classes)
+                read, _names = select_files(
+                    config, config.checks[name], inventoried, classes, adapters.language_drivers(),
+                )
                 self.assertEqual(set(read), expected)
 
 
@@ -425,7 +436,6 @@ tests_pattern = '(\\d+)'
                 'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
                 "checks.crap.threshold",
             ),
-            ('\n[checks.lint]\nadapter = "lint"\nclasses = ["python"]\n', "checks.lint.classes"),
             ('\n[checks.lint-extra]\nadapter = "lint"\n', "checks.lint-extra.adapter"),
             (
                 '\n[checks.shape]\nadapter = "shape"\n'
@@ -536,7 +546,6 @@ sources = ["custom.read"]
 
 [checks.verification]
 adapter = "verification"
-requires = "tests"
 
 [checks.test-cost]
 adapter = "test_cost"
@@ -562,9 +571,7 @@ adapter = "module_depth"
         self.assertEqual(test_cost.spec.changed_ceiling, 38.0)
         self.assertEqual(test_cost.threshold, 153.0)
         self.assertEqual(config.checks["module-depth"].threshold, 18)
-        verification = config.checks["verification"].spec
-        assert isinstance(verification, _VerificationSpec)
-        self.assertEqual(verification.requires, "tests")
+        self.assertIsNone(config.checks["verification"].spec)
 
     def test_crap_is_derived_for_each_language_from_its_suites(self) -> None:
         self.add_file("script.sh", "#!/bin/bash\nexit 0\n")

@@ -34,7 +34,6 @@ schema = 2
 
 [checks.lint]
 adapter = "path_scope"
-classes = ["python"]
 
 [checks.chars]
 adapter = "source_chars"
@@ -64,29 +63,26 @@ crap_check = "crap"
 GRAPH_CHECKS = """
 [checks.graph]
 adapter = "module_graph"
-classes = ["python"]
 
 """
 
 SUITE_GRAPH = """
 [checks.graph]
 adapter = "module_graph"
-classes = ["python", "python-test"]
 """
 
 
 UNITTEST_COMMAND = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
 
 RUFF_CONFIG = CONFIG.replace(
-    '[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]',
-    '[checks.lint]\nadapter = "lint"\nclasses = ["python"]',
+    '[checks.lint]\nadapter = "path_scope"',
+    '[checks.lint]\nadapter = "lint"',
 )
 
 RUNTIME_CONFIG = CONFIG.replace(
-    '[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]',
+    '[checks.lint]\nadapter = "path_scope"',
     """[checks.lint]
 adapter = "tests"
-classes = ["doc"]
 [checks.lint.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "runtime_check.py"]
 tests_pattern = '^Ran (\\d+) tests? in'
@@ -509,11 +505,12 @@ class GateDeltaFixture:
             self.policy_sha256 = before["policy_sha256"]
 
         self.test.add_file("notes.md", "/home/fixture/private/path\n")
-        self.accept_base(expect=accepted)
         self.test.write_config(CONFIG.replace(
-            '[checks.lint]\nadapter = "path_scope"\nclasses = ["python"]',
-            '[checks.lint]\nadapter = "path_scope"\nclasses = ["python", "doc"]',
+            '[checks.lint]\nadapter = "path_scope"',
+            '[checks.lint]\nadapter = "source_chars"',
         ))
+        self.accept_base(expect=accepted)
+        self.test.write_config(CONFIG)
         return self.run_gate
 
     def seed_tool_change(self) -> Callable[..., _CheckRun]:
@@ -524,6 +521,15 @@ class GateDeltaFixture:
         (self.test.repo / "pkg" / "b.py").unlink()
         self.test.add_file("pkg/__init__.py", '"""Fixture package."""\n')
         self.test.add_file("pkg/a.py", '"""Provide the fixture value."""\n\nvalue = 1\n')
+        self.test.add_file(
+            "tests/test_cases.py",
+            '"""Fixture test."""\n\nfrom __future__ import annotations\n\n'
+            'import unittest\n\n\nclass ExampleTests(unittest.TestCase):\n'
+            '    """Check the fixture."""\n\n'
+            '    def test_value(self) -> None:\n'
+            '        """Pass the fixture check."""\n'
+            '        self.assertEqual(len("fixture"), 7)\n',
+        )
         self.test.write_config(RUFF_CONFIG)
         self.accept_base()
         self.change_tool_lock()
@@ -553,7 +559,7 @@ class GateDeltaFixture:
         for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py"):
             (self.test.repo / relative).unlink()
         self.test.add_file("src/lint-sample.el", CLEAN_MODULE)
-        self.test.write_config(config('load_path = ["src"]\nclasses = ["lisp"]\n'))
+        self.test.write_config(config('load_path = ["src"]\n'))
         dependency = CLEAN_MODULE.replace("lint-sample", "dep")
         self.test.add_file(
             "src/dep.el", dependency.replace("(defun", "(defvar fixture-variable 1)\n\n(defun"),

@@ -11,7 +11,7 @@ from unittest import mock
 
 from support import report_array, report_field
 from support import report_object
-from support import report_rows, report_text
+from support import ledger_rows, report_rows, report_text
 from support import (
     PYTHON_TEST_HEADER,
     FixtureCase,
@@ -79,9 +79,8 @@ def verification_with_crap_after_config() -> str:
 
 
 def verification_with_later_tests_and_crap_config() -> str:
-    """A policy whose verification is followed by a test and a CRAP check."""
-    text = verification_config(requires=None)
-    text = text.replace("[checks.verification]", "[checks.audit]")
+    """A policy whose verification is followed by a CRAP check."""
+    text = verification_config()
     tests2 = (
         "[checks.tests2]\n"
         'adapter = "tests"\n'
@@ -90,10 +89,13 @@ def verification_with_later_tests_and_crap_config() -> str:
         f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}\n"
         f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}\n\n"
     )
+    text = text.replace(
+        "[checks.verification]", tests2 + "[checks.audit]",
+    )
     crap = crap_check_block("risk").replace(
         'requires = "tests"', 'requires = "tests2"'
     )
-    return text + tests2 + crap
+    return text + crap
 
 
 def verification_with_two_crap_config() -> str:
@@ -102,14 +104,6 @@ def verification_with_two_crap_config() -> str:
         "[checks.verification]",
         crap_check_block("crap2")
         + "[checks.verification]",
-        1,
-    )
-
-
-def with_test_only_verification(text: str) -> str:
-    return text.replace(
-        '[checks.verification]\nadapter = "verification"',
-        '[checks.verification]\nadapter = "verification"\nclasses = ["python-test"]',
         1,
     )
 
@@ -210,6 +204,93 @@ class VerificationTests(FixtureCase):
         self.assertEqual(traverse.call_count, 1)
         self.assertEqual(str(traverse.call_args.args[2]), "forward")
 
+
+    def test_verification_judges_every_suite(self) -> None:
+        self.write_config(verification_config() + 'requires = "tests"\n')
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.verification.requires: unknown key", result.stderr)
+        check = (
+            '[checks.{id}]\nadapter = "tests"\n'
+            '[checks.{id}.python]\n'
+            'run = ["{{python}}", "-m", "unittest", "discover", "-s", "tests"]\n'
+            "tests_pattern = '^Ran (\\d+) tests? in'\n\n"
+        )
+        text = (
+            "schema = 2\n\n"
+            + check.format(id="first")
+            + check.format(id="second")
+            + '[checks.verification]\nadapter = "verification"\n'
+        )
+        self.write_config(text)
+        self.add_test()
+        self.add_file("tests/support_helper.py", "VALUE = 1\n")
+        result, _document, check_row = self.failed_verification()
+        not_run = [
+            row["subject"] for row in report_rows(check_row, "findings")
+            if ":not-run:" in report_text(row, "subject")
+        ]
+        self.assertEqual(
+            not_run,
+            [
+                "tests:first:not-run:tests/support_helper.py",
+                "tests:second:not-run:tests/support_helper.py",
+            ],
+            output(result),
+        )
+
+    def test_a_tests_check_declared_after_verification_is_refused(self) -> None:
+        text = verification_config().replace("[checks.verification]", "[checks.audit]")
+        text += (
+            "\n[checks.late]\nadapter = \"tests\"\n"
+            "[checks.late.python]\n"
+            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
+            "tests_pattern = '^Ran (\\d+) tests? in'\n"
+        )
+        self.write_config(text)
+        result = self.run_qg("check")
+        message = output(result)
+        self.assertEqual(result.returncode, 2, message)
+        self.assertIn("late", message)
+        self.assertIn("audit", message)
+        self.assertIn("every tests check before every verification check", message)
+        self.assertIn("every tests check must come before it", message)
+
+    def test_no_record_runner_counts_declared_test_files_and_reports_unrun_files(self) -> None:
+        self.write_config(
+            "schema = 2\n\n"
+            "[checks.tests]\nadapter = \"tests\"\n"
+            "[checks.tests.python]\n"
+            "run = [\"{python}\", \"-m\", \"doctest\", \"-v\", \"tests/shell-tests.txt\"]\n"
+            "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
+            "[checks.verification]\nadapter = \"verification\"\n"
+        )
+        self.add_file("tests/shell-tests.txt", ">>> 1 + 1\n2\n")
+        result, _document, check_row = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check_row["outcome"], "pass")
+        self.assertEqual(
+            [
+                row["subject"] for row in report_rows(check_row, "findings")
+                if ":not-run:" in report_text(row, "subject")
+            ],
+            [],
+        )
+        self.add_file(
+            "tests/test_unrun.py",
+            "import unittest\n\nclass Unrun(unittest.TestCase):\n"
+            "    def test_unrun(self):\n        self.assertTrue(True)\n",
+        )
+        result, _document, check_row = self.failed_verification()
+        not_run = [
+            (row["subject"], row["value"]) for row in report_rows(check_row, "findings")
+            if ":not-run:" in report_text(row, "subject")
+        ]
+        self.assertEqual(
+            not_run,
+            [("tests:tests:not-run:tests/test_unrun.py", 1)],
+            output(result),
+        )
 
     def test_a_selected_test_file_missed_by_discovery_is_reported(self) -> None:
         self.add_file("tests/helper.py", "VALUE = True\n")
@@ -343,21 +424,6 @@ class VerificationTests(FixtureCase):
         else:
             self.assertEqual(result.returncode, 0, output(result))
 
-
-    def test_crap_only_files_count_no_cover_but_not_noqa(self) -> None:
-        self.enable_crap(with_test_only_verification(verification_with_crap_config()))
-        self.add_test()
-        self.add_file(
-            "lib/secret.py",
-            "def secret():\n"
-            "    marker = 1  # noqa: E501\n"
-            "    return marker  # pragma: no cover\n",
-        )
-        result, _document, check = self.failed_verification()
-        self.assertEqual(self.finding(check, "exclusions:lib/secret.py:no-cover")["value"], 1)
-        subjects = {row["subject"] for row in report_rows(check, "findings")}
-        self.assertNotIn("exclusions:lib/secret.py:noqa", subjects)
-        self.assertIn("exclusions:lib/secret.py:no-cover", result.stderr)
 
     def test_a_pyw_file_counts_its_no_cover_lines(self) -> None:
         self.enable_crap(verification_with_crap_config())
@@ -505,7 +571,7 @@ class VerificationTests(FixtureCase):
         self.assertEqual((result.returncode, check["outcome"]), (1, "error"), output(result))
         self.assertIn("cannot read one.sh: shfmt parse failed", report_text(check, "reason"))
 
-    def test_a_language_without_a_suppressions_reader_is_reported_not_measured(self) -> None:
+    def test_a_language_without_a_suppressions_reader_is_excluded(self) -> None:
         drivers = dict(language_drivers())
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], suppressions=None)
         self.enterContext(mock.patch.object(checks, "language_drivers", return_value=drivers))
@@ -513,26 +579,26 @@ class VerificationTests(FixtureCase):
         self.add_file("two.sh", "#!/bin/bash\nexit 0\n")
         self.add_test()
 
-        notice = "bash: not measured (no suppressions reader)"
-        notice_line = f"check: verification: {notice}"
-        missing = [{"language": "bash", "driver": "suppressions", "paths": ["one.sh", "two.sh"]}]
-        with self.subTest(outcome="unsupported"):
-            result, _document, check = self.run_verification()
-            self.assertEqual(result.returncode, 1, output(result))
-            self.assertEqual(check["outcome"], "unsupported")
-            self.assertEqual(check["reason"], "bash: no suppressions reader")
-            self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
-            self.assertEqual(report_array(check, "measurement", "missing_readers"), missing)
+        excluded = [{
+            "check": "verification", "rule": "verification", "language": "bash",
+            "status": "excluded", "reason": "the check leaves out class bash",
+            "paths": ["one.sh", "two.sh"],
+        }]
+        with self.subTest(outcome="pass"):
+            result, document, check = self.run_verification()
+            self.assertEqual(result.returncode, 0, output(result))
+            self.assertEqual(check["outcome"], "pass")
+            self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+            self.assertEqual(ledger_rows(document, "verification", "bash"), excluded)
 
         with self.subTest(outcome="error"):
             self.add_file("pkg/mod.py", "VALUE = (\n")
-            result, _document, check = self.run_verification()
+            result, document, check = self.run_verification()
             self.assertEqual(result.returncode, 1, output(result))
             self.assertEqual(check["outcome"], "error")
             self.assertIn("cannot tokenize pkg/mod.py", report_text(check, "reason"))
-            self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
-            self.assertEqual(report_array(check, "measurement", "missing_readers"), missing)
-            self.assertEqual(result.stderr.splitlines().count(notice_line), 1)
+            self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+            self.assertEqual(ledger_rows(document, "verification", "bash"), excluded)
 
     def test_measure_exclusions_names_file_when_tokenization_fails(self) -> None:
         from quality_gate.python_lang import measure_suppressions

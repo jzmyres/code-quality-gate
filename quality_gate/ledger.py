@@ -4,12 +4,11 @@ from __future__ import annotations
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import replace
 from itertools import filterfalse
 from pathlib import Path
 from typing import TypedDict
 
-from .adapter_core import AdapterContext, AdapterDescriptor, check_read_paths, declared_reader
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, check_read_paths, declared_reader
 from .files import (
     DynamicEvaluation, InventoryClasses, partition_languages, selection_classes, source_languages,
 )
@@ -48,9 +47,9 @@ def _partition(context: AdapterContext, paths: list[str]) -> dict[str | None, li
 
 
 def _judged_code(context: AdapterContext) -> _Paths:
-    """Return the code of the classes the adapter judges by language, before the policy narrows them."""
+    """Return the code of the classes the adapter judges by language."""
     classes = context.classes
-    names = selection_classes(replace(context.check, classes=None), classes)
+    names = selection_classes(context.check, classes)
     code = classes.code_paths if isinstance(classes, InventoryClasses) else classes.keys()
     return _partition(context, [path for path in context.files if path in code and classes[path] in names])
 
@@ -84,28 +83,30 @@ class _Gaps:
             self.causes.setdefault(language, cause)
         return [_MissingTool(language=language, tool=tool) for tool, language in missing.items()]
 
+    def _language_gap(
+        self, rule: ProfileRule, driver: str, language: str | None, paths: list[str],
+    ) -> None:
+        cause = f"no {driver} reader"
+        if language is None:
+            preview = ", ".join(paths[:10]) + f" and {len(paths) - 10} more" * (len(paths) > 10)
+            label = "unknown language"
+            reason = f"{cause} for {len(paths)} files: {preview}"
+        elif rule.supports(language, self.context.language_drivers):
+            return
+        else:
+            label, reason = language, cause
+        self._notice(label, reason)
+        self.causes.setdefault(language, reason)
+        self._reader(language, driver, paths)
+
     def languages(self, descriptor: AdapterDescriptor, read: _Paths) -> None:
         """Name each language the check reads whose record lacks the rule's driver."""
         rule = descriptor.profile_rule
-        if rule.driver is None:
+        driver = rule.driver
+        if driver is None:
             return
-        cause = f"no {rule.driver} reader"
         for language in sorted(read, key=_by_name):
-            paths = list(read[language])
-            if language is None:
-                limit = 10
-                preview = ", ".join(paths[:limit])
-                if len(paths) > limit:
-                    preview += f" and {len(paths) - limit} more"
-                reason = f"{len(paths)} files: {preview}"
-                self._notice("unknown language", reason)
-                self.causes.setdefault(None, f"{cause} for {reason}")
-            elif not rule.supports(language, self.context.language_drivers):
-                self._notice(language, cause)
-                self.causes.setdefault(language, cause)
-            else:
-                continue
-            self._reader(language, rule.driver, paths)
+            self._language_gap(rule, driver, language, list(read[language]))
 
     def evidence(self, descriptor: AdapterDescriptor, result: CheckResult) -> None:
         """Name the suite sources and language evidence the adapter could not obtain."""
@@ -156,7 +157,7 @@ def _rows(
         groups[verdict] = []
     selected = frozenset(read)
     for path in sorted(judged):
-        reason = f"the policy of checks.{context.check.id} leaves out class {context.classes[path]}"
+        reason = f"the check leaves out class {context.classes[path]}"
         groups[verdict if path in selected else ("excluded", reason)].append(path)
     return [_entry(context, language, group, paths) for group, paths in groups.items()]
 

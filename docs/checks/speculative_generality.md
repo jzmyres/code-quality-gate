@@ -6,8 +6,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
 ## Speculative generality
 
-Add `speculative_generality` to the classes whose source it should measure.
-The check allows zero findings. Each finding locates the definition at its
+The check measures every code and test-flagged file whose language has a reader.
+It allows zero findings. Each finding locates the definition at its
 source line and reports the path, line, definition, and kind in its measurement.
 A parameter finding also names the parameter.
 
@@ -32,7 +32,7 @@ exempt from `constant_argument` and `unused_default`: its parameters are fixed b
 the structural type it describes, so narrowing them would break conformance with
 the real implementation. A function nested in such a method is still measured,
 and the same method in any other class is measured as usual.
-Bash has no reader, so the standard leaves shell files out of this check.
+Bash has no reader, so shell files are outside this check.
 Use `settings_files` for additional Emacs Lisp settings. Reader failures give
 the check an `error` outcome with the reader's message. See the
 [policy schema](#speculative-generality-policy).

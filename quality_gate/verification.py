@@ -3,43 +3,28 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
 from pathlib import Path
 from . import module_graph
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule
-from .files import Repository, partition_languages, select_files
+from .files import InventoryClasses, Repository, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Languages, Suppressions
 from .lint import LintSpec, RUFF_IGNORE_SETTINGS
 from .policy import (
-    CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, PolicyTable, RawTable,
+    CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, RawTable,
 )
 from .ratchet import Finding, Location
 from .runner import Diagnostics, CheckDeadline
 from .test_results import SuiteDriver
 
 
-@dataclass(frozen=True)
-class _VerificationSpec:
-    requires: str | None
-
-
 def _parse_spec(
     raw: RawTable, root: Path, path: Path, full_key: str
 ) -> ParsedSpec:
-    """Validate the required suite evidence from policy."""
-    requires: str | None = None
-    if "requires" in raw:
-        requires = PolicyTable(raw, path, full_key).string("requires")
-    return ParsedSpec(
-        _VerificationSpec(requires),
-        "verification/1",
-        (),
-        threshold=0,
-        requires=requires,
-    )
+    """Declare verification evidence and its fixed zero threshold."""
+    return ParsedSpec(None, "verification/1", (), threshold=0)
 
 
 def _location(relative: str, lines: list[int]) -> str:
@@ -80,11 +65,16 @@ def _measure_exclusions(
 
 
 def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
-    """List the test-flagged files in the language the test check's runner runs."""
+    """List the suite's test files in its runner language and those its declaration names."""
+    spec = test_check.spec
+    declared_paths = spec.declared_paths if isinstance(spec, DeclaredSuite) else ()
+    files: list[str] = []
     language = test_check.suite_language
-    if language is None or SuiteDriver.declared(context.language_drivers, language) is None:
-        return []
-    return context.test_files(language)
+    if language is not None and SuiteDriver.declared(context.language_drivers, language) is not None:
+        files = context.test_files(language)
+    declared: set[str] = set(declared_paths).intersection(context.inventory_files)
+    named = [path for path in declared if InventoryClasses.is_test(context.classes.get(path))]
+    return sorted(set(files).union(named))
 
 
 def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[str]:
@@ -117,28 +107,23 @@ def _not_run_findings(
     ]
 
 
-def _read_suites(requires: str | None, prior: Mapping[str, CheckResult]) -> list[str]:
-    """Name the required test check, or every check already run that produced tests."""
-    if requires is not None:
-        return [requires]
+def _read_suites(prior: Mapping[str, CheckResult]) -> list[str]:
+    """Name every check that already ran and produced tests."""
     return [identifier for identifier, result in prior.items() if "tests" in result.evidence]
 
 
-def _suite_sources(context: AdapterContext) -> dict[str, frozenset[str] | None]:
-    """Map each passing test check verification reads to its executed test files, or None when unrecorded."""
-    spec = context.check.spec
-    assert isinstance(spec, _VerificationSpec)
-    sources: dict[str, frozenset[str] | None] = {}
-    for identifier in _read_suites(spec.requires, context.prior):
-        result = context.prior.get(identifier)
-        if result is not None and result.outcome == CheckOutcome.PASS:
-            sources[identifier] = result.test_sources
-    return sources
+def _passing_suites(context: AdapterContext) -> dict[str, CheckResult]:
+    """Map each passing test check to its result."""
+    return {
+        identifier: context.prior[identifier]
+        for identifier in _read_suites(context.prior)
+        if context.prior[identifier].outcome == CheckOutcome.PASS
+    }
 
 
-def _missing_suite_evidence(sources: frozenset[str] | None, files: list[str]) -> str | None:
-    """Identify the evidence missing from the unrun-test rule for this check, first match wins."""
-    if sources is None:
+def _missing_suite_evidence(result: CheckResult, files: list[str]) -> str | None:
+    """Identify the evidence missing from the unrun-test rule for this suite, first match wins."""
+    if result.test_records and result.test_sources is None:
         return "test source"
     return None if files else "suite file"
 
@@ -146,10 +131,10 @@ def _missing_suite_evidence(sources: frozenset[str] | None, files: list[str]) ->
 def _source_gaps(context: AdapterContext) -> list[SourceGap]:
     """Name each suite whose unrun-test rule cannot be measured."""
     gaps: list[SourceGap] = []
-    for identifier, sources in _suite_sources(context).items():
+    for identifier, result in _passing_suites(context).items():
         test_check = context.config.checks[identifier]
         files = _suite_files(context, test_check)
-        if driver := _missing_suite_evidence(sources, files):
+        if driver := _missing_suite_evidence(result, files):
             paths = tuple(files) if driver == "test source" else ()
             gaps.append(SourceGap(identifier, test_check.suite_language, paths, driver))
     return gaps
@@ -289,11 +274,9 @@ def _count_problem(
 
 
 def _verification_counts(
-    check: CheckDef, prior: dict[str, CheckResult]
+    prior: dict[str, CheckResult]
 ) -> tuple[list[tuple[str, int, int]] | None, str | None]:
-    spec = check.spec
-    assert isinstance(spec, _VerificationSpec)
-    identifiers = _read_suites(spec.requires, prior)
+    identifiers = _read_suites(prior)
     if not identifiers:
         return None, "no test adapter check to measure"
     counts: list[tuple[str, int, int]] = []
@@ -321,10 +304,10 @@ def _suppressions(context: AdapterContext, files: list[str]) -> Iterator[tuple[s
 def _verification_findings(
     context: AdapterContext, files: list[str], run: CheckRun,
 ) -> list[Finding] | CheckResult:
-    check, prefix, prior = context.check, context.prefix, context.prior
+    prefix, prior = context.prefix, context.prior
     no_cover = _CrapExclusions.measure(context.config, prior)
     CheckDeadline.mark("verification test counts")
-    counts, problem = _verification_counts(check, prior)
+    counts, problem = _verification_counts(prior)
     if problem is not None:
         print(f"{prefix}: {problem}", file=sys.stderr)
         return run.measured("unsupported", diagnostics=Diagnostics(error=problem), reason=problem)
@@ -333,11 +316,11 @@ def _verification_findings(
     findings = _measure_verification(_suppressions(context, files), counts, no_cover)
     findings.extend(_config_ignore_findings(context.root, context.config))
     CheckDeadline.mark("verification test sources")
-    for identifier, sources in _suite_sources(context).items():
+    for identifier, result in _passing_suites(context).items():
         test_check = context.config.checks[identifier]
         suite_files = _suite_files(context, test_check)
-        if sources is not None and _missing_suite_evidence(sources, suite_files) is None:
-            result = context.prior[identifier]
+        if _missing_suite_evidence(result, suite_files) is None:
+            sources = result.test_sources if result.test_sources is not None else frozenset()
             findings.extend(_not_run_findings(context, test_check, sources, result.test_selection))
     findings.sort(key=lambda item: item.subject)
     return findings
@@ -361,7 +344,7 @@ def _run_verification(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "verification",
-    ("requires",),
+    (),
     _parse_spec,
     _run_verification,
     location_coverage="partial",
@@ -372,10 +355,11 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
     layer=Layer.DETAIL,
-    declared_after="excluded_lines",
+    declared_after=("excluded_lines", "tests"),
     can_skip_empty_selection=lambda _context: False,
     declaration_order_reason=(
-        "verification counts the exclusions of every CRAP check, so it must come after them"
+        "verification counts the exclusions of every CRAP check, so it must come after them, "
+        "and it asks the test files of every tests check, so every tests check must come before it"
     ),
     source_gaps=_source_gaps,
     guidance=AdapterGuidance(

@@ -118,7 +118,6 @@ requires = "elisp-measure"
 
 [checks.verify]
 adapter = "verification"
-requires = "bridge"
 """
 
 
@@ -234,18 +233,20 @@ class ArchitectureTests(unittest.TestCase):
 
 
 class AdapterHelperTests(unittest.TestCase):
-    def test_survey_graph_check_narrows_module_graph_to_the_given_classes(self) -> None:
+    def test_survey_graph_check_builds_a_module_graph_check(self) -> None:
         root = Path("/fixture")
         path = root / "quality-gate.toml"
-        check = adapters.survey_graph_check(root, path, ["python", "doc"])
+        try:
+            check = adapters.survey_graph_check(root, path)
+        except TypeError as error:
+            self.fail(f"survey_graph_check rejected the two-argument call: {error}")
         self.assertEqual(check.id, "module-graph")
         self.assertEqual(check.adapter, "module_graph")
-        self.assertEqual(check.classes, ("python", "doc"))
+        self.assertNotIn("classes", {field.name for field in dataclasses.fields(check)})
         self.assertEqual(check.evidence, ("static",))
         self.assertEqual(check.metric_version, "module-graph/4")
         self.assertEqual(check.threshold, 0)
         self.assertIs(check.descriptor, adapters.ADAPTERS["module_graph"])
-        self.assertEqual(adapters.survey_graph_check(root, path, []).classes, ())
 
 
 class PolicyAdapterBoundaryTests(FixtureCase):
@@ -322,10 +323,7 @@ reasons.min_cross_module_changes = "configure the retired check on main"
 
 
     def crap_policy(self) -> policy.Config:
-        text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0].replace(
-            '[checks.python-measure]\nadapter = "crap"',
-            '[checks.python-measure]\nadapter = "crap"\nclasses = ["bash", "python"]',
-        )
+        text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0]
         self.write_config(text + r"""
 threshold = 0
 
@@ -337,13 +335,11 @@ tests_pattern = 'Ran (\d+) tests'
 
 [checks.other-measure]
 adapter = "crap"
-classes = ["lisp", "python"]
 python = {}
 requires = "other-suite"
 
 [checks.verify]
 adapter = "verification"
-requires = "python-suite"
 """)
         return load_config(self.repo)
 
@@ -367,7 +363,7 @@ requires = "python-suite"
 
             def analyse(filename: str) -> tuple[str, list[int], list[int], list[int], str]:
                 path = Path(filename).relative_to(self.repo).as_posix()
-                excluded = excluded_by_path[path]
+                excluded = excluded_by_path.get(path, [])
                 statements = sorted({1, 2, 3, 4} - set(excluded))
                 return filename, statements, excluded, [], ""
 
@@ -429,7 +425,10 @@ requires = "python-suite"
             "python-suite": {"shared.py": [6, 3, 3], "clean.py": [6]},
             "other-suite": {"shared.py": [4], "right.py": [3]},
         }
-        selections = {"python-measure": {"bash", "python"}, "other-measure": {"lisp", "python"}}
+        selections = {
+            "python-measure": {"bash", "lisp", "python"},
+            "other-measure": {"bash", "lisp", "python"},
+        }
         prior = self.crap_evidence(config, analyses)
         expected_union: dict[str, set[int]] = {}
         with self.fake_coverage(analyses):
@@ -438,7 +437,7 @@ requires = "python-suite"
                 requires, = config.checks[identifier].required
                 analysis = analyses[requires]
                 expected = {
-                    path: tuple(sorted(owned & set(analysis[path])))
+                    path: tuple(sorted(owned & set(analysis.get(path, []))))
                     for path, owned in ownership.items() if owned and classes[path] in selected
                 }
                 self.assert_exclusion_map(result.excluded_lines, expected, identifier)

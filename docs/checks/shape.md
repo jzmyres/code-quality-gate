@@ -72,7 +72,7 @@ syntax, preserving control forms and operators.
 
 PTW-SU, SCC and RFB judge all functions in the selected production files. CPF
 compares complexity with the base commit and checks helpers in new files or whose first line
-or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by policy and sources recognised by
+or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by the check and sources recognised by
 suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
 regular Git blobs at changed paths in the selected tree, using the base blob's suffix or shebang.
 Policy `scope` and `base` keys are unknown keys and are refused.

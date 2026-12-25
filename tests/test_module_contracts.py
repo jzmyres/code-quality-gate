@@ -18,7 +18,6 @@ GRAPH_BASE_CONFIG = BASE_CONFIG
 MODULE_GRAPH_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
 
 """
 
@@ -107,11 +106,9 @@ class ModuleGraphScopeTests(SharedRepoCase):
         self.write_config(self.config + """
 [checks.graph]
 adapter = "module_graph"
-classes = ["python"]
 
 [checks.tree]
 adapter = "module_graph"
-classes = ["python"]
 """)
         invalid = "qg-unknown-revision"
         for flag in ("--base",):
@@ -122,11 +119,9 @@ classes = ["python"]
         self.write_config(self.config + """
 [checks.graph]
 adapter = "module_graph"
-classes = ["python"]
 
 [checks.tree]
 adapter = "module_graph"
-classes = ["python"]
 """)
         self.add_file("unknown.txt", "#!/usr/bin/env mystery\n")
         invalid = "qg-unknown-revision"

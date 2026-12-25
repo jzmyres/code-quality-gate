@@ -7,7 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_rows, report_text
+from support import (
+    BASE_CONFIG, GATE, FixtureCase, output, report_array, report_object, report_rows,
+    report_text,
+)
 
 sys.path.insert(0, str(GATE))
 from quality_gate import python_lang
@@ -596,20 +599,35 @@ class Command:
     def test_policy_rejects_patterns_and_bare_source_names(self) -> None:
         self.assert_missing_key("sources[0]", 'sources = ["loads"]\n')
 
-    def test_emacs_lisp_and_shell_report_not_measured(self) -> None:
+    def test_emacs_lisp_and_shell_are_excluded(self) -> None:
         self.configure()
         config = self.read_file("quality-gate.toml")
         self.write_config(config + """
 """)
         self.add_file("demo.el", "(message \"hi\")\n")
         self.add_file("demo.sh", "#!/bin/sh\nexit 0\n")
-        check = self.measured(1)
-        self.assertEqual(check["outcome"], "unsupported")
+        result, document = self.run_json("--only", "untyped-interior")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "untyped-interior")
+        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
-        self.assertEqual(report_array(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "untyped_interior", "paths": ["demo.sh"]},
-            {"language": "lisp", "driver": "untyped_interior", "paths": ["demo.el"]},
-        ])
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        self.assertEqual(
+            [row for row in report_rows(document, "ledger")
+             if row["check"] == "untyped-interior" and row["language"] in ("bash", "lisp")],
+            [
+                {
+                    "check": "untyped-interior", "rule": "untyped_interior", "language": "bash",
+                    "status": "excluded", "reason": "the check leaves out class bash",
+                    "paths": ["demo.sh"],
+                },
+                {
+                    "check": "untyped-interior", "rule": "untyped_interior", "language": "lisp",
+                    "status": "excluded", "reason": "the check leaves out class lisp",
+                    "paths": ["demo.el"],
+                },
+            ],
+        )
 
     def test_invalid_python_reports_the_file(self) -> None:
         self.configure()

@@ -8,7 +8,10 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, fixture_check, output, report_rows, report_text, report_value, shape_function
+from support import (
+    BASE_CONFIG, fixture_check, output, report_object, report_rows, report_text,
+    report_value, shape_function,
+)
 from support_mutation import MutationCase, mutation_attempt, mutation_config
 
 from quality_gate import adapters, languages, output_patterns, python_lang, python_tests
@@ -182,19 +185,31 @@ class RequiredSuiteDriverTests(MutationCase):
         self.assertEqual(check["outcome"], "error", check)
         self.assertIn("exit status 1 disagrees with unittest outcome OK", report_text(check, "reason"))
 
-    def test_language_without_a_mutation_site_driver_is_reported_missing(self) -> None:
+    def test_language_without_a_mutation_site_driver_is_excluded(self) -> None:
         self.write_config(BASE_CONFIG + """
 [checks.mutation]
 adapter = "mutation"
 """)
         self.base_commit()
         self.add_file("tool.js", "export const flag = true;\n")
-        result, _document, check = self.run_mutation()
-        self.assertEqual(check["outcome"], "unsupported", output(result))
+        result, document, check = self.run_mutation()
+        self.assertEqual(check["outcome"], "pass", output(result))
         self.assertEqual(report_value(check, "measurement", "mutants"), [])
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
         self.assertEqual(
-            report_value(check, "measurement", "missing_readers"),
-            [{"language": "javascript", "driver": "mutants", "paths": ["tool.js"]}],
+            [row for row in report_rows(document, "ledger") if row["check"] == "mutation"],
+            [
+                {
+                    "check": "mutation", "rule": "mutation", "language": "javascript",
+                    "status": "excluded", "reason": "the check leaves out class javascript",
+                    "paths": ["tool.js"],
+                },
+                {
+                    "check": "mutation", "rule": "mutation", "language": "python",
+                    "status": "measured", "reason": "read by checks.mutation",
+                    "paths": ["a.py"],
+                },
+            ],
         )
 
     def test_discovery_helper_with_no_cases_cannot_cancel_a_kill(self) -> None:

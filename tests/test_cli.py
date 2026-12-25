@@ -69,8 +69,8 @@ class RemovedInputTests(FixtureCase):
 
     def test_direction_policy_key_is_refused(self) -> None:
         self.write_config(BASE_CONFIG.replace(
-            'classes = ["python"]\n',
-            'classes = ["python"]\ndirection = "max"\n',
+            'adapter = "source_chars"\n',
+            'adapter = "source_chars"\ndirection = "max"\n',
         ))
         result = self.run_qg_process("inventory")
         self.assertEqual(result.returncode, 2, output(result))
@@ -81,8 +81,8 @@ class RemovedInputTests(FixtureCase):
 class RepoMapCliTests(FixtureCase):
     def test_policy_scope_and_base_keys_are_refused(self) -> None:
         cases = (
-            ("source_chars", 'classes = ["python"]\nscope = "changed"\n', "scope"),
-            ("source_chars", 'classes = ["python"]\nbase = "HEAD"\n', "base"),
+            ("source_chars", 'scope = "changed"\n', "scope"),
+            ("source_chars", 'base = "HEAD"\n', "base"),
             ("shape", 'scope = "tree"\nbase = "HEAD"\n', "scope"),
             ("shape", 'base = "HEAD"\n', "base"),
             ("variant_dispatch", 'scope = "changed"\n', "scope"),

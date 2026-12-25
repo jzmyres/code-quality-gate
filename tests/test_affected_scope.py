@@ -22,7 +22,7 @@ from support import (
 )
 
 from quality_gate import (
-    comments, env_surface, files, python_lang, runner, source_chars,
+    adapters, comments, env_surface, files, policy, python_lang, runner, source_chars,
 )
 
 __all__ = ()
@@ -159,7 +159,14 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.delta.compare_rejected_candidate("tool-change", targeted)
 
     def test_owner_case_gate_change(self) -> None:
-        self.write_config('schema = 2\n[checks.chars]\nadapter = "source_chars"\nclasses = ["python"]\n')
+        self.write_config(
+            'schema = 2\n[checks.chars]\nadapter = "source_chars"\nclasses = ["python"]\n'
+        )
+        with self.assertRaisesRegex(
+            policy.ConfigError, r"checks\.chars\.classes: unknown key",
+        ):
+            adapters.load_config(self.repo)
+        self.write_config('schema = 2\n[checks.chars]\nadapter = "source_chars"\n')
         before = self.delta.verify_base()
         self.assertEqual(self.check_by_id(before, "chars")["outcome"], "pass")
         self.fixture_gate()
@@ -168,7 +175,10 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
         self.assertEqual(targeted[1]["changed_paths"], [])
         findings = self.check_by_id(targeted[1], "chars")["findings"]
-        self.assertEqual([row["subject"] for row in report_rows(findings)], ["pkg/a.py:U+001B"])
+        self.assertEqual(
+            [row["subject"] for row in report_rows(findings)],
+            ["pkg/a.py:U+001B", "tests/test_cases.py:U+001B"],
+        )
         self.delta.compare_rejected_candidate("gate-change", targeted)
 
     def test_owner_case_dependency_sensitive_lint(self) -> None:
@@ -357,8 +367,11 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.assertIsNone(document["resolved_base"])
 
     def test_empty_targeted_diff_reports_zero_file_command_as_not_applicable(self) -> None:
-        lint = '[checks.lint]\nadapter = "mutation"\nclasses = ["lisp"]\n\n'
+        lint = '[checks.lint]\nadapter = "mutation"\n\n'
         policy = "schema = 2\n\n" + lint + CONFIG[CONFIG.index("[checks.chars]"):]
+        for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py"):
+            (self.repo / relative).unlink()
+        self.delta.write_case("", "self.assertTrue(True)")
         self.write_config(policy)
         self.commit_all()
         result, document = self.delta.run_gate("--base", "HEAD")
@@ -383,11 +396,17 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
 
 
     def test_comments_environment_reads_and_vocabulary_measure_the_current_corpus(self) -> None:
+        self.write_config(
+            CONFIG + '\n[checks.comments]\nadapter = "comments"\nclasses = ["python"]\n'
+        )
+        with self.assertRaisesRegex(
+            policy.ConfigError, r"checks\.comments\.classes: unknown key",
+        ):
+            adapters.load_config(self.repo)
         checks_to_add = ("comments", "env_surface", "variants")
-        adapters = {"comments": "comments", "env_surface": "env_surface", "variants": "variant_dispatch"}
+        adapter_ids = {"comments": "comments", "env_surface": "env_surface", "variants": "variant_dispatch"}
         blocks = [
-            f'\n[checks.{name}]\nadapter = "{adapters[name]}"\n'
-            'classes = ["python"]\n'
+            f'\n[checks.{name}]\nadapter = "{adapter_ids[name]}"\n'
             for name in checks_to_add
         ]
         self.write_config(CONFIG + "".join(blocks))
@@ -407,9 +426,12 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
             ) as owners,
         ):
             targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
-        for reader in (comment_read, env_read, owners):
+        for reader in (comment_read, env_read):
             self.assertCountEqual([call.args[1] for call in reader.call_args_list],
-                                  ["pkg/__init__.py", "pkg/a.py", "pkg/b.py", "pkg/new.py"])
+                                  ["pkg/__init__.py", "pkg/a.py", "pkg/b.py", "pkg/new.py",
+                                   "tests/test_cases.py"])
+        self.assertCountEqual([call.args[1] for call in owners.call_args_list],
+                              ["pkg/__init__.py", "pkg/a.py", "pkg/b.py", "pkg/new.py"])
         report = self.delta.compare_rejected_candidate("file-facts-and-corpus", targeted)
         self.assertEqual(self.check_by_id(report, "comments")["outcome"], "fail")
         self.assertEqual(self.check_by_id(report, "env_surface")["outcome"], "fail")

@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import comments, ratchet, static_findings
+from . import comments, policy, ratchet, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
@@ -172,5 +172,7 @@ ADAPTER = AdapterDescriptor(
             "Using a spelling that hides private intent.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix"),
+    rules=CatalogRule.catalog(
+        ("python", "lisp"), *policy.NAMES_KEYS, "private_prefix", "file_prefix",
+    ),
 )

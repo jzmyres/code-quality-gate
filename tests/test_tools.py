@@ -1956,7 +1956,7 @@ class ToolUseVerificationTests(FixtureCase):
         expected = self.payload_digest(installation)
         self.set_tool_payload("ruff", expected)
         self.write_config(
-            "schema = 2\n\n[checks.smoke]\nadapter = \"lint\"\nclasses = [\"python\"]\n"
+            "schema = 2\n\n[checks.smoke]\nadapter = \"lint\"\n"
         )
         return tools, installation, binary, sentinel, expected
 

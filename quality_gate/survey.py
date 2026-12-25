@@ -10,7 +10,7 @@ from pathlib import Path
 
 from . import checks, gate_result, policy
 from .policy import Builtin
-from .adapters import ADAPTERS, language_drivers, measure_history, public_definition_names, survey_graph_check
+from .adapters import ADAPTERS, measure_history, public_definition_names, survey_graph_check
 from .files import (
     CheckScope,
     InventoryClasses,
@@ -27,9 +27,7 @@ _POLICY_FILE = "quality-gate.toml"
 
 def _survey_policy(root: Path, classified: dict[str, str]) -> policy.Config:
     path = root / _POLICY_FILE
-    supported = {name for name, driver in language_drivers().items() if driver.module_edges is not None}
-    classes = [name for name, item in InventoryClasses.TABLE.items() if item.language in supported]
-    check = survey_graph_check(root, path, classes)
+    check = survey_graph_check(root, path)
     return policy.Config.for_survey(path, classified, check)
 
 

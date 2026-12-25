@@ -14,7 +14,7 @@ production definition that no live production code reaches. A definition is repo
 production use of it lies inside a definition that is itself reported, or when it has no production
 use. Definitions that only call each other are therefore reported together, whether or not a test
 reaches them. The check reaches this fixed point from the shared Python, Emacs Lisp and shell shape
-readers and the policy-selected files.
+readers and the check's selected files.
 
 A definition is live when a production use lies outside reported code, including a top-level call,
 value reference or string literal, a launch that names it, a declared interface, or a protocol method.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 from collections.abc import Mapping
 from unittest import mock
@@ -347,9 +348,12 @@ class SurveyTests(FixtureCase):
         self.commit_all()
         config, inventory = survey._survey_inventory(self.repo)
         self.assertEqual({path: inventory[path] for path in classified}, classified)
+        self.assertNotIn(
+            "classes", {field.name for field in dataclasses.fields(config.checks["module-graph"])},
+        )
         self.assertEqual(
             files.selection_classes(config.checks["module-graph"], inventory),
-            ["bash", "bash-test", "lisp", "lisp-test", "python", "python-test"],
+            ["bash", "python", "rust"],
         )
         self.assertNotIn("module_contracts", vars(config))
 

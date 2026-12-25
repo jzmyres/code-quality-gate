@@ -725,7 +725,6 @@ requires = "legacy-tests"
         text += """
 [checks.lint]
 adapter = "lint"
-classes = ["lisp"]
 """
         self.write_config(text)
         return wrapper, log
@@ -738,7 +737,7 @@ classes = ["lisp"]
         expected = {
             "legacy-tests": ("unsupported", reason),
             "crap": ("unsupported", reason),
-            "lint": ("fail", f"Emacs for src/core.el: {reason}"),
+            "lint": ("fail", f"Emacs for src/core.el, tests/suite.el: {reason}"),
         }
         for name, refusal in expected.items():
             with self.subTest(check=name):
@@ -1074,40 +1073,26 @@ classes = ["lisp"]
         _result, check = self.assert_outcome("pass")
         self.assertEqual(report_rows(check, "definitions")[0]["file"], 'src/module "one".el')
 
-    def verify_ert(self, *, suite: str = "tests/suite.el", test: bool = True) -> _ErtRun:
+    def verify_ert(self, *, suite: str = "tests/suite.el") -> _ErtRun:
         text = config().replace(
             'suite = "tests/suite.el"', f'suite = "{suite}"',
         )
-        if not test:
-            text = text.replace(
-                '[checks.legacy-tests]\nadapter = "tests"\n',
-                '[checks.legacy-tests]\nadapter = "tests"\nclasses = ["lisp-test"]\n',
-                1,
-            )
-        text += ('\n[checks.verification]\nadapter = "verification"\n'
-                 'requires = "legacy-tests"\n')
+        text += '\n[checks.verification]\nadapter = "verification"\n'
         self.write_config(text)
         result, document = self.run_json()
         return result, self.check_by_id(document, "verification")
 
-    def verify_unrun(self, *names: str, test: bool = True) -> _ErtRun:
+    def verify_unrun(self, *names: str) -> _ErtRun:
         """Verify a runner that loads only the suite, with one ERT file per name beside it."""
-        directory = "tests" if test else "src"
-        if not test:
-            (self.repo / "tests/suite.el").unlink()
-            self.add_file(
-                "src/suite.el", "(require 'ert)\n(ert-deftest only () (should t))\n"
-                "(ert-run-tests-batch-and-exit t)\n",
-            )
         self.add_file(
-            f"{directory}/runner.el",
+            "tests/runner.el",
             '(load (expand-file-name "suite.el" (file-name-directory load-file-name)) nil t)\n',
         )
         for name in names:
             self.add_file(
-                f"{directory}/{name}.el", f"(require 'ert)\n(ert-deftest {name} () (should t))\n",
+                f"tests/{name}.el", f"(require 'ert)\n(ert-deftest {name} () (should t))\n",
             )
-        return self.verify_ert(suite=f"{directory}/runner.el", test=test)
+        return self.verify_ert(suite="tests/runner.el")
 
     def test_verification_consumes_ert_counts_and_test_files(self) -> None:
         result, check = self.verify_ert()
@@ -1175,16 +1160,6 @@ classes = ["lisp"]
             ("tests:legacy-tests:not-run:tests/two.el", 1),
             ("tests:legacy-tests:skipped", 0),
         ])
-
-    def test_an_ert_test_class_matching_no_suite_file_is_not_measured(self) -> None:
-        result, check = self.verify_unrun("missed", test=False)
-        self.assertEqual(check["outcome"], "pass", output(result))
-        self.assertNotIn(":not-run:", json.dumps(check["findings"]))
-        self.assertIn("check: verification: legacy-tests: not measured (no suite file)", result.stderr)
-        self.assertIn(
-            {"language": "lisp", "driver": "suite file", "paths": []},
-            report_rows(check, "measurement", "missing_readers"),
-        )
 
     def test_an_ert_test_classes_key_is_an_unknown_key(self) -> None:
         self.write_config(config('test_classes = ["suite"]'))

@@ -32,7 +32,7 @@ __all__ = ()
 COVERED = ["inventory", "hygiene", "lint", "chars", "tests"]
 NO_GRAPH = "the policy has no module graph check that a preflight runs"
 ESCAPE = chr(27)
-VERIFICATION = '\n[checks.verification]\nadapter = "verification"\nrequires = "tests"\n'
+VERIFICATION = '\n[checks.verification]\nadapter = "verification"\n'
 SHELL_CRAP = """
 [checks.shell-crap]
 adapter = "crap"
@@ -203,9 +203,10 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
         self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
 
     def test_preflight_rejects_a_crap_check_that_selects_no_file_of_the_repository(self) -> None:
-        crap = CRAP.replace('requires = "tests"', 'requires = "tests"\nclasses = ["bash"]')
+        crap = CRAP.replace("python = {}", "bash = {}")
         self.delta.seed_suite_selection(suite_policy() + crap)
         self.add_file("pkg/c.py", "value = 3\nother = 4\n")
+        self.add_file("tests/helper.sh", "#!/bin/bash\nexit 0\n")
         result, document = self._preflight()
         self.assertEqual(self._outcomes(document, "crap"), {"crap": "fail"}, output(result))
         self.assertIn("zero inputs is not a pass", report_text(self.check_by_id(document, "crap"), "reason"))
@@ -245,9 +246,7 @@ reasons.max_test_cost_medians = "allow the selected suite"
         self.assertEqual(self._outcomes(document, "test-cost"), {"test-cost": "pass"}, output(result))
 
     def _seed_shell_launch(self) -> None:
-        policy = (suite_policy() + SHELL_CRAP).replace(
-            'classes = ["python", "python-test"]', 'classes = ["python", "python-test", "bash", "bash-test"]',
-        )
+        policy = suite_policy() + SHELL_CRAP
         self.add_file("run.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
         self.add_file("tests/other.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
         self.add_file("tests/test_shell.py", (
@@ -409,14 +408,9 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         return sorted(str(row["id"]) for row in rows)
 
     def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
-        policy = suite_policy(run=UNITTEST_COMMAND).replace(
-            '[checks.tests]\nadapter = "tests"',
-            '[checks.tests]\nadapter = "tests"\nclasses = ["python-test"]',
-            1,
-        )
-        self.delta.seed_suite_selection(policy.replace('"*.py"', '"*.py", "*.sh"', 1))
+        policy = suite_policy(run=UNITTEST_COMMAND)
+        self.delta.seed_suite_selection(policy)
         self.delta.write_case("from pkg import c", "self.assertEqual(c.value, -1)")
-        self.add_file("source.sh", "#!/bin/bash\ntrue\n")
         passing = self.read_file("tests/test_through.py").replace(
             "import pkg.b", "import pkg.b\nimport sys",
         ).replace(
@@ -431,7 +425,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("pkg/a.py", "value = 1\nother = 2\n")
         result, document = self.run_json(
-            "--preflight", "--diff-base", base, tools_dir=self.base / "empty-tools",
+            "--preflight", "--diff-base", base, env=self.default_tool_env(),
         )
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(self._ran(document), [THROUGH])
@@ -538,7 +532,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             (self.repo / relative).unlink()
         policy = elisp_config().replace(
             "[checks.legacy-tests]",
-            '[checks.graph]\nadapter = "module_graph"\nclasses = ["lisp", "lisp-test"]\n\n'
+            '[checks.graph]\nadapter = "module_graph"\n\n'
             "[checks.legacy-tests]",
             1,
         )

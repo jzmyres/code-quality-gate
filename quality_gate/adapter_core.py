@@ -166,7 +166,7 @@ class AdapterDescriptor:
     provides_suite_coverage: bool = False
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
     declaration_evidence: str | None = None
-    declared_after: str | None = None
+    declared_after: tuple[str, ...] = ()
     declaration_order_reason: str = ""
     required_policy_table: str | None = None
     selects_inventory_code: bool = False
@@ -414,8 +414,10 @@ class AdapterContext:
 
 
 def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
-    """Return the paths a check reads grouped by language before driver filtering."""
-    files, _ = select_files(context.config, context.check, context.files, context.classes)
+    """Return the paths a check reads grouped by language."""
+    files, _ = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
     selected = partition_languages(
         source_languages(context.root, files, context.classes),
     )

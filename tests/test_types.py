@@ -7,7 +7,10 @@ import subprocess
 import tomllib
 import unittest
 
-from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_rows, report_text, report_value
+from support import (
+    BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_object, report_rows, report_text,
+    report_value,
+)
 
 from quality_gate import python_types
 
@@ -258,13 +261,19 @@ def computed(value: object, name: str) -> object:
         self.add_file("sample.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("sample.el", "(message \"hi\")\n")
         result, document = self.run_json("--only", "types", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "types")
-        self.assertEqual(check["reason"], "bash: no types reader; lisp: no types reader")
+        self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
-        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "types", "paths": ["sample.sh"]},
-            {"language": "lisp", "driver": "types", "paths": ["sample.el"]},
+        self.assertNotIn("missing_readers", report_object(check, "measurement"))
+        ledger = [
+            (row["language"], row["status"], row["reason"], row["paths"])
+            for row in report_rows(document, "ledger") if row["rule"] == "types"
+        ]
+        self.assertEqual(ledger, [
+            ("bash", "excluded", "the check leaves out class bash", ["sample.sh"]),
+            ("lisp", "excluded", "the check leaves out class lisp", ["sample.el"]),
+            ("python", "measured", "read by checks.types", ["a.py"]),
         ])
 
 

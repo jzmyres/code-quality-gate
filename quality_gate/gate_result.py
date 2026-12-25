@@ -268,6 +268,7 @@ class CheckResult:
     report_fields: _CheckReportFields = field(default_factory=_CheckReportFields)
     excluded_lines: dict[str, tuple[int, ...]] | None = None
     test_sources: frozenset[str] | None = None
+    test_records: bool = False
     test_selection: frozenset[str] | None = None
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
@@ -520,6 +521,7 @@ class _CheckFields(TypedDict, total=False):
     report_fields: _CheckReportFields
     excluded_lines: dict[str, tuple[int, ...]] | None
     test_sources: frozenset[str] | None
+    test_records: bool
     test_selection: frozenset[str] | None
     resolved_base: str | None
 
@@ -559,6 +561,7 @@ class _StopFields(TypedDict, total=False):
     tests_ran: int | None
     tests_skipped: int | None
     test_sources: frozenset[str] | None
+    test_records: bool
     configuration_error: bool
 
 

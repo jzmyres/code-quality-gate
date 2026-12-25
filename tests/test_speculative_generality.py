@@ -5,7 +5,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import only_finding, report_rows, report_text, report_value
+from support import (
+    assert_excluded_ledger_row, only_finding, report_object, report_rows, report_text,
+    report_value,
+)
 from support import syntax_node
 from support import GATE, FixtureCase, output
 from support_speculative_generality import CHECK, CONFIG
@@ -443,16 +446,15 @@ settings_files = ["custom.toml"]
             },
         )
 
-    def test_shell_not_measured(self) -> None:
+    def test_shell_is_excluded_without_a_reader(self) -> None:
         self.add_file("sample.sh", "sample() { printf '%s' 1; }\n")
-        check = self.measure(1)
-        self.assertEqual(
-            (check["outcome"], check["reason"]), ("unsupported", "bash: no speculative_generality reader"),
-        )
+        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(report, CHECK)
+        self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
         self.assertEqual(report_value(check, "measurement", "findings"), [])
-        self.assertEqual(report_value(check, "measurement", "missing_readers"), [
-            {"language": "bash", "driver": "speculative_generality", "paths": ["sample.sh"]},
-        ])
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        assert_excluded_ledger_row(self, report, CHECK, "bash", ["sample.sh"])
 
     def test_unreadable_input_is_a_check_failure(self) -> None:
         self.add_file("sample.py", "def incomplete(")

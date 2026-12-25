@@ -30,8 +30,9 @@ class ScratchTests(FixtureCase):
 
     def configure_command(self, *command: str) -> None:
         """Commit a fixture with the given command as its only check."""
+        (self.repo / "a.py").unlink(missing_ok=True)
         self.write_config(
-            "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\nclasses = [\"doc\"]\n"
+            "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\n"
             "[checks.smoke.python]\n"
             f"run = {json.dumps(list(command))}\n"
             "tests_pattern = '(1)'\n"

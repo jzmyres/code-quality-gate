@@ -62,7 +62,7 @@ from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, LispDeclarations
-from .files import InventoryClasses, Repository, SourceLanguage, select_files
+from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
 from .languages import EnvironmentFinding
@@ -407,8 +407,8 @@ def public_definition_names(root: Path, path: str, language: str) -> list[str] |
     return _public_definition_names(identities, f"{path}:", record.private_name)
 
 
-def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.CheckDef:
-    """Build a module graph check narrowed to the derived classes; an empty list selects no files."""
+def survey_graph_check(root: Path, path: Path) -> policy.CheckDef:
+    """Build the module graph check that a survey measures."""
     descriptor = module_graph.ADAPTER
     assert descriptor.parse is not None
     graph = descriptor.parse({}, root, path, "checks.module-graph")
@@ -417,7 +417,6 @@ def survey_graph_check(root: Path, path: Path, classes: list[str]) -> policy.Che
         metric_version=graph.metric_version, evidence=graph.evidence,
         spec=graph.spec,
         threshold=graph.threshold, descriptor=descriptor, layer=descriptor.layer,
-        classes=tuple(classes),
     )
 
 
@@ -511,13 +510,6 @@ def load_config(
     DOCUMENT is the policy the caller has already read.
     """
     config = (document or candidate_policy(root)).config(ADAPTERS)
-    for check in config.checks.values():
-        unknown = sorted(set(check.classes or ()) - InventoryClasses.TABLE.keys())
-        if unknown:
-            raise ConfigError(
-                f"{config.path}: checks.{check.id}.classes: expected inventory classes from "
-                f"[{', '.join(sorted(InventoryClasses.TABLE))}], got unknown classes {unknown}"
-            )
     return profile.validate(root, config, LANGUAGE_DRIVERS)
 
 

@@ -57,8 +57,7 @@ Rules:
   `test_cost`).
 - A value the standard fixes is refused with its key named, whether it repeats the standard value
   or is looser or stricter: `[names]` banned names and minimum length, CRAP thresholds, clone
-  lengths, `[hygiene].max_bytes`, the fixed shape bounds, the test-cost ceilings, and the `classes`
-  of a required check.
+  lengths, `[hygiene].max_bytes`, the fixed shape bounds and the test-cost ceilings.
 - Test suites are declared as `[checks.<id>]` with one `[checks.<id>.python]` or
   `[checks.<id>.lisp]` table. Python runners require `run` and `tests_pattern`; Lisp runners require
   a repository-relative `suite`. `load_path`, `budget_seconds` with a reason and
@@ -73,22 +72,22 @@ Rules:
 - `reasons` gives each explicitly configured nonzero numeric key in a check table a non-empty
   reason. Zero thresholds need none, and a reason for an absent or zero key is refused.
 - File classes and the `refactor (` prefix are gate constants. `[classes]`, `[[rule]]`, `[code]`,
-  `[modules]`, `[capabilities]`, `[protect]`, `[history]` and a `preserving_subjects` key are
-  refused by name.
+  `[modules]`, `[capabilities]`, `[protect]`, `[history]`, a check's `classes` key and a
+  `preserving_subjects` key are refused by name.
 - Each `tests` check uses its runner's language as evidence; its coverage languages are those its
   runner traces. A `tests` check with no executed test fails. See [test suites](checks/tests.md).
 - `secrets` scans the snapshot and explicit root scanner ignore files. It reports every match,
-  including tracked file digests; the removed digest-proof policy keys are refused as unknown
-  keys. See [secrets](checks/secrets.md).
+  including tracked file digests. See [secrets](checks/secrets.md).
 - A class-scoped check with zero selected files reports `not_applicable`. A required check with an
   empty selection while its language has applicable code fails and names the file inventory.
 
 ### Standard profile
 
 The gate applies the standard profile to every repository, defined in
-[`quality_gate/profile.py`](../quality_gate/profile.py). The standard leaves out of a required
-check each code class whose language the check's adapter has no reader for, and the ledger lists
-that class as `excluded`. The inventory alone decides
+[`quality_gate/profile.py`](../quality_gate/profile.py). A required check reads every file its
+adapter judges whose language it has a reader for; code in a language its adapter has no reader
+for is outside the check, and the ledger lists that class as `excluded`. No policy key narrows a
+check beyond its adapter's file kinds and readers. The inventory alone decides
 which files are code: a file is code when its language, name or shebang names a programming
 language; the fixed convention table places it in a code class and never hides code in another
 class. The adapter's descriptor states whether it judges test-flagged files and whether it judges
@@ -127,7 +126,7 @@ measurement field for these gaps. The field is absent when there are no reader g
 
 Each run records one ledger of what was measured, not measured or excluded. It has a row for
 every check with a required rule or a language driver and every language with code of the kinds
-that check judges, one more for each class the policy leaves out, and one for each dynamic
+that check judges, one more for each class the check leaves out, and one for each dynamic
 evaluation in the files the check reads. The runner prints each row as
 `{prefix}: ledger {rule}/{subject}: {status} ({reason})` on stderr, where `subject` is the
 language or `unknown`, and adds it to the top-level `ledger` array with `check`, `rule` (the
@@ -142,8 +141,8 @@ Dynamic evaluation rows also carry `kind` and `subject` (`FILE:LINE`). The statu
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
   and the rows' causes as its `reason`. A source file the gate cannot read for the rows below
   has such a row.
-* `excluded` - the standard, or the policy of a check outside it, leaves the code out of this check,
-  or the check reports `not_applicable`. The reason names the class left out.
+* `excluded` - the check leaves the code out because its adapter does not judge that class or
+  read that language, or the check reports `not_applicable`. The reason names the class left out.
 
 The gate never waives dynamic evaluation.
 
@@ -177,7 +176,7 @@ built-in checks have catalog rules only.
 The `secrets` check targets the private snapshot directory and scans
 root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
 The check reports repository-relative paths and every scanner finding, including tracked file
-digests. Its measurement is always `{}`; there is no digest-proof verification.
+digests. Its measurement is always `{}`.
 See [tracked digests and guidance](checks/secrets.md#tracked-digests-and-guidance).
 
 The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
@@ -260,8 +259,7 @@ See [test_cost policy and reporting](checks/test_cost.md).
 ### Evidence
 
 Each adapter's parser declares the evidence for the configured check.
-The same `tests` evidence identifies producers for verification and its
-`requires` validation:
+The same `tests` evidence identifies producers for verification:
 
 | Adapter | Evidence |
 |---|---|
@@ -341,8 +339,8 @@ no payload digest.
 
 The five layers are `elimination`, `architecture`, `interface`, `shape`, then `detail`.
 Each adapter declares its layer and measurement source. The `unused` adapter belongs to
-`elimination` and checks the current tree. Configure it as `[checks.unused]` and assign it to
-the production classes it should measure. It has a fixed threshold of zero. Each finding reports
+`elimination` and checks the current tree. Configure it as `[checks.unused]`; it measures every
+production code file its readers cover. It has a fixed threshold of zero. Each finding reports
 the definition's location, names a reaching test when one exists, and otherwise says that nothing
 uses it. [Unused definitions](checks/unused.md)
 
@@ -880,13 +878,15 @@ cannot be read or parsed makes the check an error and names the file.
 When a selected language lacks a suppression reader, the runner records
 its `language` and `driver: "suppressions"` in `measurement.missing_readers` and
 prints `<language>: not measured (no suppressions reader)` with the check prefix.
-When a test check's executed tests do not all name their defining file, the runner records the
-suite's `language`, `driver: "test source"` and test files in `measurement.missing_readers` and
-prints `<check>: not measured (no test source)` with the check prefix.
-A passing test check whose recorded
-sources name no suite file prints `<check>: not measured (no suite file)` and records
-`driver: "suite file"` with an empty `paths` list. The two gaps are decided in this
-order: test source, suite file.
+When a test check records per-test results whose executed tests do not all name their defining
+file, the runner records the suite's `language`, `driver: "test source"` and test files in
+`measurement.missing_readers` and prints `<check>: not measured (no test source)` with the check
+prefix. A runner that records no per-test results, such as `python -m doctest -v
+tests/shell-tests.txt`, is measured instead: the test-flagged files its declared command names
+count as run, and every other unrun suite file remains a not-run finding. A passing test check
+whose suite files name no test-flagged file in the runner's language or its declaration prints
+`<check>: not measured (no suite file)` and records `driver: "suite file"` with an empty `paths`
+list. The two gaps are decided in this order: test source, suite file.
 
 #### Module graph evidence
 
@@ -941,7 +941,7 @@ lists sorted strongly connected `component` arrays in component order. Each cycl
 `edges` includes all its internal cross-directory occurrences in file-edge order.
 An empty inventory gives an empty root and no rollups.
 
-Graph `selection` lists the measured supported paths from the classes that select the check.
+Graph `selection` lists the measured supported paths from the classes whose files the check judges.
 
 An `env_surface` check reports `measurement.findings` and
 `measurement.child_environments`, arrays sorted by repository-relative `path`

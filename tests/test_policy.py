@@ -9,8 +9,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, with_clones
-from support_json import report_object
+from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
 from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.python_tests import _PythonTestsSpec
@@ -26,7 +25,6 @@ files = importlib.import_module("quality_gate.files")
 MODULE_CHECK = """\
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
 """
 MODULE_POLICY = BASE_CONFIG + MODULE_CHECK
 THRESHOLD_POLICY = BASE_CONFIG + r"""
@@ -244,8 +242,8 @@ min_tokens = 50
     def test_unknown_check_key(self) -> None:
         self.config_error(
             BASE_CONFIG.replace(
-                'classes = ["python"]\n',
-                'classes = ["python"]\nextra = true\n',
+                'adapter = "source_chars"\n',
+                'adapter = "source_chars"\nextra = true\n',
             ),
             "checks.smoke.extra",
             "allowed keys",
@@ -379,33 +377,6 @@ min_tokens = 50
             "'tests'",
             "declared earlier",
         )
-
-    def test_verification_requires_messages_match_72eb80c(self) -> None:
-        cases = (
-            (
-                BASE_CONFIG
-                + '\n[checks.verification]\nadapter = "verification"\n'
-                'requires = "missing"\n',
-                "unknown check 'missing'",
-            ),
-            (
-                BASE_CONFIG
-                + '\n[checks.verification]\nadapter = "verification"\n'
-                'requires = "smoke"\n',
-                "'smoke' is a source_chars check that produces no tests",
-            ),
-        )
-        for config, actual in cases:
-            with self.subTest(actual=actual):
-                self.write_config(config)
-                with self.assertRaises(policy.ConfigError) as raised:
-                    load_config(self.repo)
-                self.assertEqual(
-                    str(raised.exception),
-                    f"{self.config_path}: checks.verification.requires: "
-                    "expected the id of an earlier check that produces tests, "
-                    f"got {actual}",
-                )
 
     def test_python_crap_threshold_must_be_finite(self) -> None:
         for value in ("inf", "nan"):
@@ -582,16 +553,6 @@ min_tokens = 50
         self.assertEqual(result.returncode, 0, output(result))
 
 
-    def reported_classes(self) -> list[str]:
-        """List the classes the gate's result assigns to a check."""
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 0, output(result))
-        classes = report_object(document["classes"])
-        return sorted(
-            name for name in classes
-            if "smoke" in report_array(report_object(classes[name])["checks"])
-        )
-
     def test_policy_refuses_classification_rules_and_preserving_subjects(self) -> None:
         shipped = GATE / "quality-gate.toml"
         declarations = {
@@ -607,21 +568,6 @@ min_tokens = 50
                 with self.assertRaises(policy.ConfigError) as refused:
                     load_config(GATE, document)
                 self.assertIn(f"{key}: unknown key", str(refused.exception))
-
-    def test_check_classes_key_narrows_selection(self) -> None:
-        for names, expected in (
-            (["python"], ["tool.py"]),
-            (["doc", "python"], ["README.md", "tool.py"]),
-        ):
-            with self.subTest(classes=names):
-                self.write_config(BASE_CONFIG.replace('["python"]', json.dumps(names)))
-                self.assertEqual(self.reported_classes(), names)
-                config = load_config(self.repo)
-                selected = files.select_files(
-                    config, config.checks["smoke"], ["tool.py", "README.md"],
-                    {"tool.py": "python", "README.md": "doc"},
-                )
-                self.assertEqual(selected, (expected, names))
 
     def test_each_check_selects_the_kinds_its_adapter_judges(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -673,7 +619,7 @@ error_root = "app.errors.AppError"
                 )
                 self.assertEqual(selected, judged)
 
-    def test_standard_refuses_selection_by_a_retired_policy_class(self) -> None:
+    def test_standard_refuses_a_check_classes_key_as_unknown(self) -> None:
         self.add_file("tests/elisp/qg-elisp-tests.el", "")
         (self.repo / "quality_gate/elisp").mkdir(parents=True)
         shipped = (GATE / "quality-gate.toml").read_text(encoding="utf-8")
@@ -681,31 +627,27 @@ error_root = "app.errors.AppError"
         result = self.run_qg("standard")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.extra.classes", result.stderr)
-        self.assertIn("unknown classes ['entry']", result.stderr)
+        self.assertIn("unknown key", result.stderr)
 
-    def test_check_classes_must_name_known_classes(self) -> None:
-        with self.subTest("empty list"):
-            self.config_error(
-                BASE_CONFIG.replace('classes = ["python"]', "classes = []", 1),
-                "checks.smoke.classes",
-                "expected at least one inventory class",
-                "an empty list",
-            )
-        with self.subTest("unknown class"):
-            self.write_config(BASE_CONFIG.replace('classes = ["python"]', 'classes = ["nope"]', 1))
-            with self.assertRaisesRegex(
-                policy.ConfigError, r"checks\.smoke\.classes.*got unknown classes \['nope'\]",
-            ):
-                load_config(self.repo)
+    def test_every_check_refuses_a_classes_key_as_unknown(self) -> None:
+        base = BASE_CONFIG.replace('[checks.smoke]\nadapter = "source_chars"\n', '')
+        for name in sorted(adapters.ADAPTERS):
+            with self.subTest(adapter=name):
+                settings = {'tests': (
+                    '[checks.probe.python]\nrun = ["{python}", "-c", "print(1)"]\n'
+                    'tests_pattern = "(\\\\d+)"\n'
+                ), 'crap': '[checks.probe.python]\n'}.get(name, '')
+                policy = base + (
+                    f'\n[checks.probe]\nadapter = "{name}"\nclasses = ["python"]\n' + settings
+                )
+                self.config_error(policy, "checks.probe.classes: unknown key")
 
-    def test_verification_requires_refuses_adapter_without_test_evidence(self) -> None:
+    def test_verification_requires_is_an_unknown_key(self) -> None:
         self.config_error(
             BASE_CONFIG
-            + '\n[checks.duplicates]\nadapter = "clones"\n'
-            '\n[checks.verification]\nadapter = "verification"\n'
-            'requires = "duplicates"\n',
-            "checks.verification.requires",
-            "'duplicates' is a clones check that produces no tests",
+            + '\n[checks.verification]\nadapter = "verification"\n'
+            'requires = "tests"\n',
+            "checks.verification.requires: unknown key",
         )
 
     def test_completed_check_needs_an_argument_list(self) -> None:
@@ -724,6 +666,71 @@ error_root = "app.errors.AppError"
             "checks.tests.python.run[2]",
             "NUL",
         )
+
+class PolicyKeyVocabularyTests(unittest.TestCase):
+    def test_every_policy_key_is_listed_with_the_repository_fact_it_states(self) -> None:
+        facts = {
+            "adapter": "the adapter that measures this check's repository evidence",
+            "allow": "code points the repository explicitly permits in source text",
+            "api_shape": "the repository's API exception-root table",
+            "banned": "names the repository forbids in its source",
+            "bash": "the Bash CRAP coverage table for repository shell code",
+            "budget_seconds": "the wall-clock execution budget for a repository check or suite",
+            "checks": "the repository's declared check tables",
+            "clone_min_tokens": "the minimum token length for shape clone eligibility",
+            "clone_similarity": "the similarity cutoff for shape clone findings",
+            "crap_check": "the CRAP check whose scores shape findings read",
+            "deny": "code points the repository rejects in source text",
+            "error_root": "the root exception class for API shape findings",
+            "forbidden_paths": "path patterns whose tracked repository files fail hygiene",
+            "function_mutants": "the maximum mutants generated per changed repository function",
+            "hygiene": "the repository's hygiene table",
+            "lisp": "the Emacs Lisp suite or CRAP coverage table for repository Lisp files",
+            "load_path": "the repository directories whose Emacs Lisp libraries a check loads",
+            "max_bytes": "the maximum byte size of a repository file in the declared scope",
+            "max_chain": "the maximum shape chain length the repository allows",
+            "max_changed_test_cost_medians": "the changed-test cost ceiling for repository suites",
+            "max_test_cost_medians": "the absolute test cost ceiling for repository suites",
+            "min_length": "the shortest name the repository allows",
+            "min_tokens": "the minimum token count for repository clone detection",
+            "module_dirs": "the repository directories where production modules may live",
+            "mutant_seconds": "the wall-clock budget for one repository mutant",
+            "names": "the repository's name-policy table",
+            "programs": "program files whose dependencies the module graph checks",
+            "python": "the Python suite or CRAP coverage table for repository Python files",
+            "python_import_roots": "the repository roots from which Python imports resolve",
+            "reasons": "the repository's rationale for each configured nonzero numeric bound",
+            "requires": "the earlier suite whose evidence a CRAP, mutation or test-cost check needs",
+            "ruff_config": "the repository Ruff configuration file the lint check reads",
+            "run": "the command that runs the repository Python suite",
+            "run_seconds": "the wall-clock budget for one repository mutation check",
+            "schema": "the repository policy format version (2)",
+            "settings_files": "repository Emacs Lisp settings files whose customizations are measured",
+            "skipped_pattern": "the output pattern that reads skipped counts from the repository suite",
+            "sources": "repository data sources whose untyped interiors the check measures",
+            "suite": "the repository Emacs Lisp suite file that the check runs",
+            "test_runner": "the discovery mode the repository mutation check uses for tests",
+            "tests_pattern": "the output pattern that reads executed counts from the repository suite",
+            "threshold": "the repository bound for a measured CRAP score or module depth",
+        }
+        module = vars(policy)
+        key_groups = [
+            module[name] for name in ("_HYGIENE_KEYS", "NAMES_KEYS", "_API_SHAPE_KEYS")
+            if isinstance(module.get(name), tuple)
+        ]
+        declared = {
+            *(str(key) for key in policy._TOP_LEVEL_KEYS),
+            *(key for group in key_groups for key in group),
+            *policy.CheckDef.COMMON_KEYS,
+            *(key for descriptor in adapters.ADAPTERS.values() for key in descriptor.keys),
+            *(
+                key for driver in adapters.language_drivers().values()
+                if driver.suite is not None for key in driver.suite.keys
+            ),
+        }
+        self.assertEqual(sorted(declared), sorted(facts))
+        self.assertTrue(all(fact.strip() for fact in facts.values()))
+
 
 class PolicyValueHelperTests(unittest.TestCase):
     def test_a_parser_result_outside_toml_is_refused(self) -> None:
@@ -779,24 +786,6 @@ class PolicyValueHelperTests(unittest.TestCase):
             policy._qualified_error_root(table({}))
         with self.assertRaisesRegex(policy.ConfigError, r"api_shape.*extra"):
             policy._qualified_error_root(table({"error_root": "pkg.errors.GateError", "extra": 1}))
-
-    def test_refuse_inventory_selection_rejects_classes_for_inventory_code_check(self) -> None:
-        path = Path("/policy.toml")
-        clones = policy.CheckDef(
-            id="clones", adapter="clones", metric_version="", evidence=(), spec=None,
-            threshold=None, descriptor=adapters.ADAPTERS["clones"], classes=("python",),
-        )
-        with self.assertRaisesRegex(
-            policy.ConfigError,
-            r"/policy\.toml: checks\.clones\.classes: check 'clones' selects every inventory "
-            r"code file itself and does not accept a 'classes' key",
-        ):
-            policy._refuse_inventory_selection(path, {"clones": clones})
-        orphan = policy.CheckDef(
-            id="orphan", adapter="missing", metric_version="", evidence=(), spec=None,
-            threshold=None, descriptor=None, classes=("python",),
-        )
-        policy._refuse_inventory_selection(path, {"orphan": orphan})
 
 
 if __name__ == "__main__":

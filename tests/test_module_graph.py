@@ -171,13 +171,9 @@ class _GraphFixture(FixtureCase):
     def configure_graph(
         self, options: str = "", *, elisp: bool = False, shell: bool = False, suite: bool = False,
     ) -> None:
-        classes = ["python", *(["lisp"] if elisp else []), *(["bash"] if shell else [])]
-        if suite:
-            classes += [f"{name}-test" for name in classes]
-        self.write_config(BASE_CONFIG + f"""
+        self.write_config(BASE_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = {json.dumps(classes)}
 """ + options)
 
     @contextmanager
@@ -780,36 +776,6 @@ class ModuleGraphTests(_GraphFixture):
             edge(source, "lib/dep.py", 7),
             edge(source, "lib/nested/helper.py", 5),
         ])
-
-    def configure_out_of_scope_submodule(self) -> None:
-        self.configure_graph()
-        self.add_file("lib/__init__.py", "")
-        self.add_file("lib/outside.py", "#!/bin/sh\ninvalid Python source")
-        self.add_file("caller.py", "from lib import outside\nimport lib.outside\nfrom lib import *\n")
-
-    def assert_out_of_scope_submodule_graph(self) -> _Row:
-        graph = fixture_mapping(self.graph(0)["measurement"], "measurement")
-        self.assertNotIn("lib/outside.py", array(graph["modules"], "modules"))
-        self.assertEqual(graph["edges"], [
-            edge("caller.py", "lib/__init__.py", 1),
-            edge("caller.py", "lib/__init__.py", 3),
-        ])
-        return graph
-
-    def test_module_graph_out_of_scope_submodule_falls_back_to_package(self) -> None:
-        self.configure_out_of_scope_submodule()
-        self.assert_out_of_scope_submodule_graph()
-
-    def test_module_graph_suite_edges(self) -> None:
-        self.configure_graph(suite=True)
-        self.add_file("test_alpha.py", "import helper\nimport test_beta\n\ndef test_alpha():\n    pass\n")
-        self.add_file("test_beta.py", "def test_beta():\n    pass\n")
-        self.add_file("helper.py", "import test_beta\n")
-        finding, = report_rows(self.graph(1), "findings")
-        self.assertEqual(finding["measurement"], {"edge": edge("test_alpha.py", "test_beta.py", 2)})
-        self.assertEqual(finding["location"], "test_alpha.py:2")
-        self.configure_graph()
-        self.assertEqual(self.graph(0)["findings"], [])
 
     def test_module_graph_resolves_literal_path_loads(self) -> None:
         self.configure_graph()
@@ -3057,28 +3023,11 @@ adapter = "clones"
         self.assertEqual((measurement["modules"], cycles, suite_edges), ([], [], []))
         self.assertEqual(program_edges, [])
 
-    def test_module_graph_classes_list_is_required(self) -> None:
-        self.configure_graph()
-        configured = self.read_file("quality-gate.toml")
-        head, separator, tail = configured.rpartition('classes = ["python"]')
-        self.write_config(head + "classes = []" + tail if separator else configured)
-        with self.assertRaisesRegex(policy.ConfigError, r"classes.*expected.*got"):
-            load_config(self.repo)
-
-    def test_module_graph_unknown_class(self) -> None:
-        self.configure_graph()
-        config = self.read_file("quality-gate.toml")
-        head, separator, tail = config.rpartition('classes = ["python"]')
-        self.write_config(head + 'classes = ["other"]' + tail if separator else config)
-        with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.classes.*other"):
-            load_config(self.repo)
-
     def test_repository_module_checks_reject_an_import_cycle(self) -> None:
         name = "module-graph"
         self.write_config(BASE_CONFIG)
         self.declare_check(
             name, "module_graph",
-            classes=["python"],
         )
         self.add_file("first.py", "import second\n")
         self.add_file("second.py", "import first\n")
@@ -3119,17 +3068,9 @@ adapter = "clones"
             self.assertIn((source, target, line), measured_edges)
         self.assertEqual(measurement["value"], 0)
 
-    def declare_check(
-        self, name: str, adapter: str,
-        classes: list[str] | None = None,
-    ) -> None:
+    def declare_check(self, name: str, adapter: str) -> None:
         fixture_policy = self.config_path.read_text(encoding="utf-8")
-        fields = [
-            ("adapter", json.dumps(adapter, ensure_ascii=False)),
-        ]
-        if classes is not None:
-            fields.append(("classes", json.dumps(classes, ensure_ascii=False)))
-        table = f"\n[checks.{name}]\n" + "".join(f"{key} = {value}\n" for key, value in fields)
+        table = f"\n[checks.{name}]\n" + f"adapter = {json.dumps(adapter, ensure_ascii=False)}\n"
         self.write_config(fixture_policy + table)
 
     def assert_continued_python_import(self, statement: str) -> None:
@@ -3302,17 +3243,6 @@ adapter = "clones"
         statement = shell_call(shift + 1, ".", "../lisp/core.el", script=script)
         return {shell: shell_tree(statement)}, occurrences
 
-    def run_graph_and_tree_with_distinct_inputs(
-        self,
-    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-        with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
-            result, document = self.run_json("--only", "wide-graph", "module-graph")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertCountEqual([list(call.args[1]) for call in extract.call_args_list],
-                              [["a.py", "provider.el"], ["a.py", "b_test.py", "provider.el"]])
-        return result, document
-
-
     def test_module_graph_multiline_from_import_preserves_legacy_findings(self) -> None:
         statement = "from pkg.program_test import (\n    first as one,\n    first as two,\n)\n"
         self.assert_continued_python_import(statement)
@@ -3320,21 +3250,6 @@ adapter = "clones"
     def test_module_graph_backslash_continued_import_preserves_legacy_findings(self) -> None:
         continuation = "\\\n"
         self.assert_continued_python_import(f"import {continuation}    pkg.program_test, pkg.program_test\n")
-
-    def test_module_graph_out_of_scope_submodule_falls_back_to_measured_parent(self) -> None:
-        self.configure_out_of_scope_submodule()
-        graph = self.assert_out_of_scope_submodule_graph()
-        self.assertEqual(graph["unresolved"], [])
-        self.declare_check(
-            "wide-graph", "module_graph", classes=["python", "bash"],
-        )
-        self.add_file("lib/outside.py", "")
-        _, document = self.run_json("--only", "wide-graph")
-        tree = self.check_by_id(document, "wide-graph")["measurement"]
-        targets = {1: "lib/outside.py", 2: "lib/outside.py", 3: "lib/__init__.py"}
-        self.assert_edge_rows(report_rows(tree, "edges"), [
-            edge("caller.py", target, line) for line, target in targets.items()
-        ])
 
     def test_module_graph_elisp_reports_nested_requires_and_resolves_loads(self) -> None:
         self.configure_nested_requires_and_loads()
@@ -3584,8 +3499,14 @@ adapter = "clones"
         )
 
     def test_module_graph_and_tree_share_completed_extraction(self) -> None:
+        self.write_config(
+            BASE_CONFIG + '[checks.module-graph]\nadapter = "module_graph"\n'
+            'classes = ["python"]\n'
+        )
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.module-graph\.classes: unknown key"):
+            load_config(self.repo)
         self.configure_graph(elisp=True)
-        self.declare_check("wide-graph", "module_graph", classes=["python", "lisp"])
+        self.declare_check("wide-graph", "module_graph")
         self.add_file("a.py", "runpy.run_path('missing'); runpy.run_path('missing')\n")
         self.add_file("provider.el", "(provide 'fixture)\n")
         with mock.patch.object(module_graph, '_dependencies', wraps=module_graph._dependencies) as extract:
@@ -3603,30 +3524,6 @@ adapter = "clones"
         self.assertEqual([row["operand"] for row in report_rows(tree, "unresolved")], repeated)
         original_diagnostic = "a.py:1: unresolved path load runpy.run_path"
         self.assertEqual(result.stderr.count(original_diagnostic), 2)
-
-        config = self.read_file("quality-gate.toml")
-        narrow, wide = config.split("[checks.wide-graph]", 1)
-        expanded = wide.replace('["python", "lisp"]', '["python", "lisp", "python-test"]', 1)
-        self.write_config(narrow + "[checks.wide-graph]" + expanded)
-        self.add_file("b_test.py", "importlib.util.spec_from_file_location('fixture', 'absent.py')\n")
-        _, document = self.run_graph_and_tree_with_distinct_inputs()
-        graph = self.check_by_id(document, "module-graph")["measurement"]
-        tree = self.check_by_id(document, "wide-graph")["measurement"]
-        self.assertEqual(report_value(graph, "modules"), ["a.py", "provider.el"])
-        self.assertEqual(report_value(tree, "modules"), ["a.py", "b_test.py", "provider.el"])
-        tree_only = "importlib.util.spec_from_file_location"
-        self.assertEqual([row["operand"] for row in report_rows(tree, "unresolved")], [*repeated, tree_only])
-
-        self.add_file("a.py", "run_path('replacement')\n")
-        result, document = self.run_graph_and_tree_with_distinct_inputs()
-        expected_by_check = {
-            "module-graph": ["run_path"], "wide-graph": ["run_path", tree_only],
-        }
-        for identifier, expected in expected_by_check.items():
-            rows = report_value(self.check_by_id(document, identifier), "measurement", "unresolved")
-            self.assertEqual([row["operand"] for row in report_rows(rows)], expected)
-        self.assertNotIn(original_diagnostic, result.stderr)
-        self.assertEqual(result.stderr.count("a.py:1: unresolved path load run_path"), 2)
 
     def declare_rewrite_command(self, path: str, replacement: str, status: int = 0) -> None:
         from quality_gate import gate_result, runner
@@ -3676,7 +3573,7 @@ status = {status}
                 self.configure_graph()
                 self.declare_rewrite_command("driver.py", "import after\n", status)
                 self.declare_check(
-                    "wide-graph", "module_graph", classes=["python"],
+                    "wide-graph", "module_graph",
                 )
                 self.add_file("driver.py", "import before\n")
                 for name in ("before.py", "after.py"):
@@ -3697,29 +3594,6 @@ status = {status}
                         report_value(graph, "measurement", "edges"), [edge("driver.py", target, 1)]
                     )
                 self.assertEqual(result.stderr.count("diagnostic.py:1: unresolved path load"), 2)
-
-    def configure_extensionless_python_link(self) -> None:
-        self.configure_graph()
-        self.add_file("target.py", "#!/usr/bin/env python3\n")
-        (self.repo / "tests").mkdir()
-        (self.repo / "tests/launcher").symlink_to("../target.py")
-
-    def test_tree_keeps_the_inventory_language_after_command(self) -> None:
-        self.configure_extensionless_python_link()
-        self.declare_rewrite_command("target.py", "import a\n")
-        self.declare_check(
-            "wide-graph", "module_graph", classes=["python", "python-test"],
-        )
-        result, document = self.run_json("--only", "module-graph", "rewrite", "wide-graph")
-        self.assertEqual(result.returncode, 0, output(result))
-        graph = self.check_by_id(document, "module-graph")["measurement"]
-        self.assertEqual(report_value(graph, "modules"), ["a.py", "target.py"])
-        self.assertEqual(report_value(graph, "edges"), [])
-        tree = self.check_by_id(document, "wide-graph")["measurement"]
-        self.assertEqual(report_value(tree, "modules"), ["a.py", "target.py", "tests/launcher"])
-        self.assertEqual(
-            report_value(tree, "edges"), [edge("target.py", "a.py", 1), edge("tests/launcher", "a.py", 1)]
-        )
 
     def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:
         forward = module_graph.Edge("left/a.sh", "right/b.py", 1, "source")

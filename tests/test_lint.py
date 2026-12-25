@@ -222,7 +222,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
         ], [("other.py", "D103")], output(result))
 
     def test_clean_tools_pass_for_every_language_the_policy_selects(self) -> None:
-        from support import report_rows, report_value
+        from support import report_value
 
         self.add_file("lint-sample.el", LISP_SOURCE.replace('value"', 'value."')
                       .replace("lint-sample-missing-value)", "42)"))
@@ -233,14 +233,9 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertIn("check: lint: ledger lint/bash: measured (read by checks.lint)", result.stderr)
 
         self.write_config(config('classes = ["lisp", "python"]\n'))
-        result, document = self.run_json(env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
-        excluded = {
-            "check": "lint", "rule": "lint", "language": "bash", "status": "excluded",
-            "reason": "the policy of checks.lint leaves out class bash", "paths": ["sample.sh"],
-        }
-        self.assertIn(excluded, report_rows(document, "ledger"))
-        self.assertIn(f"check: lint: ledger lint/bash: excluded ({excluded['reason']})", result.stderr)
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.lint.classes: unknown key", result.stderr)
 
 
     def test_missing_ruff_is_a_python_gap(self) -> None:
@@ -283,17 +278,6 @@ _label(enabled=_Ticket(enabled=True).enabled)
                 error = rf"checks\.lint\.adapter: expected one of .*got str '{adapter}'"
                 with self.assertRaisesRegex(ConfigError, error):
                     load_config(self.repo)
-
-    def test_missing_selection_names_detected_languages(self) -> None:
-        from support import report_text
-
-        self.write_config(config().replace('adapter = "lint"', 'adapter = "lint"\nclasses = ["doc"]'))
-        result, document = self.run_json()
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "lint")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertIn("no files selected", report_text(check, "reason"))
-
 
 class RuffConfigTests(FixtureCase):
     def setUp(self) -> None:

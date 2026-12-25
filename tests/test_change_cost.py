@@ -130,7 +130,6 @@ reason = "Licence text"
         config = BASE_CONFIG + """
 [checks.module-graph]
 adapter = "module_graph"
-classes = ["python"]
 """
         self.write_config(config)
         lock = TOOLS_LOCK.read_text(encoding="utf-8")

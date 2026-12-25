@@ -32,7 +32,7 @@ standard profile requires it for Python and Emacs Lisp.
   The root itself is permitted to derive from a Python built-in exception.
 
 Python measurements come from its AST and Emacs Lisp measurements from the isolated batch reader.
-Both collect evidence from production files and report findings in the check's selected classes.
+Both collect evidence from production files and report findings in the check's selected files.
 
 ## Policy
 

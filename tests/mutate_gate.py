@@ -1048,12 +1048,12 @@ def _run_native_mutations(root: Path) -> bool:
             check = policy.CheckDef(
                 check_id, native.name, parsed.metric_version, parsed.evidence,
                 parsed.spec, parsed.threshold, required=(suite,), descriptor=native,
-                classes=(source_class,),
             )
             selection = replace(config, checks={**config.checks, check_id: check})
             print(f"mutation: {source_class}", flush=True)
+            selected_paths = [path for path in paths if classes.get(path) == source_class]
             results.append(native.run(AdapterContext(
-                root, selection, check, paths, classes, f"mutation: {source_class}", {},
+                root, selection, check, selected_paths, classes, f"mutation: {source_class}", {},
                 Path(directory), base, language_drivers=adapters.language_drivers(),
                 inventory_files=paths,
             )).is_satisfied())

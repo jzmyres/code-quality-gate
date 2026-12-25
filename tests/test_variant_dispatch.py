@@ -41,7 +41,6 @@ def variant_config(*, extra: str = "") -> str:
     table = (
         "\n[checks.variant-dispatch]\n"
         'adapter = "variant_dispatch"\n'
-        'classes = ["python", "lisp", "bash"]\n'
     )
     return BASE_CONFIG + table + extra
 

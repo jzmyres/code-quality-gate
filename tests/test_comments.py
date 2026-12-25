@@ -56,7 +56,6 @@ class CommentsTests(FixtureCase):
         self.write_config(BASE_CONFIG + '''
 [checks.comments]
 adapter = "comments"
-classes = ["python", "lisp", "bash", "javascript", "config"]
 ''')
 
     def check_comments_none(self, expected: int) -> dict[str, object]:
@@ -98,10 +97,10 @@ classes = ["python", "lisp", "bash", "javascript", "config"]
         self.assertEqual(check.evidence, ("static",))
         self.add_file("sample.py", "# selected\n")
         context = adapters.AdapterContext(
-            self.repo, config, check, ["a.py", "sample.py", "ignored.py"],
-            {"a.py": "python", "sample.py": "python", "ignored.py": "doc"}, "check", {}, self.repo,
+            self.repo, config, check, ["a.py", "sample.py"],
+            {"a.py": "python", "sample.py": "python"}, "check", {}, self.repo,
             language_drivers=adapters.language_drivers(),
-            inventory_files=["a.py", "sample.py", "ignored.py"],
+            inventory_files=["a.py", "sample.py"],
         )
         result = comments._run_comments(context)
         self.assertEqual(result.outcome, "fail")
@@ -236,29 +235,29 @@ classes = ["python", "lisp", "bash", "javascript", "config"]
         self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read sample.el", report_text(check, "reason"))
 
-    def test_comments_none_unread_languages_report_missing_readers_with_findings(self) -> None:
+    def test_unread_code_languages_are_left_out(self) -> None:
         self.add_file("a.js", "let value = 1;\n")
         self.add_file("a.py", "# first\n# second\n")
         self.add_file("z.py", "x = 1  # c\n")
         self.add_file("z.js", "let value = 1;\n")
         check = self.check_comments_none(1)
         self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "comments", "paths": ["a.js", "z.js"]},
-        ])
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
         self.assertEqual(report_rows(check, "measurement", "findings"), [
             {"path": "a.py", "line": 1, "text": "# first"},
             {"path": "a.py", "line": 2, "text": "# second"},
             {"path": "z.py", "line": 1, "text": "# c"},
         ])
 
-    def test_comments_names_language_without_a_measurement(self) -> None:
+    def test_a_language_without_a_reader_is_not_measured(self) -> None:
+        (self.repo / "a.py").unlink()
         self.add_file("sample.js", "let value = 1;\n")
-        check = self.check_comments_none(1)
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "comments", "paths": ["sample.js"]},
-        ])
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "comments")
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(report, "comments")
+        self.assertEqual(check["outcome"], "pass")
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
 
     def shell_check(
         self,
@@ -542,7 +541,9 @@ classes = ["python", "lisp", "bash", "javascript", "config"]
             "items: [one, 'two # literal'] # flow\n"
         ))
         check = self.check_comments_none(1)
+        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
         self.assertEqual(report_rows(check, "measurement", "findings"), [
+            {"path": ".github/workflows/workflow.yaml", "line": 1, "text": "# unselected"},
             {"path": "sample.yml", "line": 1, "text": "# full line"},
             {"path": "sample.yml", "line": 2, "text": "# trailing"},
             {"path": "sample.yml", "line": 3, "text": "# plain scalar"},
