@@ -25,6 +25,7 @@ from quality_gate import variant_dispatch, verification
 from quality_gate.files import SourceLanguage
 from quality_gate.graph_evidence import (
     DependencyEvidence, Edge, Extraction, FunctionEvidence, FunctionSite, ReaderRefusal,
+    UnresolvedDiagnostic,
 )
 
 __all__ = ()
@@ -104,6 +105,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
             "changed_only": ["chars", "crap"],
             "widened": [{"id": "tests", "reason": NO_GRAPH}],
             "selected": [],
+            "graph": {"incomplete": False, "unresolved": 0},
         })
 
     def test_preflight_verification_judges_changed_files_and_selected_tests(self) -> None:
@@ -212,27 +214,21 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
         self.assertIn("zero inputs is not a pass", report_text(self.check_by_id(document, "crap"), "reason"))
 
     def test_preflight_scores_a_change_no_test_executes_as_unexecuted(self) -> None:
-        empty: list[str] = []
-        for name, policy, selected in (
-            ("no test file", suite_policy(), empty),
-            ("a file without tests", suite_policy(), ["tests/helper.py"]),
-        ):
-            with self.subTest(selection=name):
-                for relative in selected:
-                    self.add_file(relative, "import pkg.d\n")
-                self.delta.seed_suite_selection(policy + CRAP)
-                self.add_file("pkg/d.py", "value = 5\n")
-                result, document = self._preflight()
-                outcomes = self._outcomes(document, "tests", "crap")
-                self.assertEqual(outcomes, {"tests": "pass", "crap": "pass"}, output(result))
-                self.assertEqual(
-                    report_value(document, "preflight", "selected"), [{"id": "tests", "files": selected}],
-                )
-                self.add_file("pkg/d.py", "def unexecuted():\n    return 5\n")
-                result, document = self._preflight()
-                self.assertEqual(self._outcomes(document, "crap"), {"crap": "fail"}, output(result))
-                rows = report_rows(self.check_by_id(document, "crap"), "findings")
-                self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["pkg/d.py:unexecuted"])
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        self.add_file("pkg/d.py", "value = 5\n")
+        result, document = self._preflight()
+        outcomes = self._outcomes(document, "tests", "crap")
+        self.assertEqual(outcomes, {"tests": "pass", "crap": "pass"}, output(result))
+        self.assertEqual(report_value(document, "preflight", "selected"), [])
+        self.assertIn(
+            "changed code path pkg/d.py is not reached by any test file",
+            _tests_widened_reason(document),
+        )
+        self.add_file("pkg/d.py", "def unexecuted():\n    return 5\n")
+        result, document = self._preflight()
+        self.assertEqual(self._outcomes(document, "crap"), {"crap": "fail"}, output(result))
+        rows = report_rows(self.check_by_id(document, "crap"), "findings")
+        self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["pkg/d.py:unexecuted"])
 
     def test_preflight_test_cost_has_nothing_to_judge_when_no_test_runs(self) -> None:
         self.delta.seed_suite_selection(suite_policy() + """
@@ -395,8 +391,12 @@ UNSELECTABLE_SCRIPT = (
     "sys.exit(not run.result.wasSuccessful())\n"
 )
 THROUGH = "test_through.Through.test_through"
-EMPTY = "no test file imports the change: no test ran"
-UNRESOLVED = "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\nvalue = 4\n"
+UNRESOLVED = "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\nvalue = 1\n"
+
+
+def _tests_widened_reason(document: dict[str, object]) -> str:
+    rows = report_rows(document, "preflight", "widened")
+    return " ".join(report_text(row, "reason") for row in rows if row["id"] == "tests")
 
 
 class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
@@ -453,26 +453,39 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 self.assertEqual(report_value(document, "preflight", "widened"), [])
                 self.assertNotIn("not_covered", report_object(document, "preflight"))
 
-    def test_preflight_selection_is_empty_when_no_test_imports_the_change(self) -> None:
+    def test_unresolved_rows_do_not_widen_selection(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
-        self.add_file("pkg/d.py", "value = 5\n")
+        self.add_file("pkg/a.py", UNRESOLVED)
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
-        tests = self.check_by_id(document, "tests")
-        self.assertEqual(tests["outcome"], "pass")
-        self.assertIn(EMPTY, report_text(tests, "reason"))
-        self.assertIn(EMPTY, result.stderr)
-        self.assertNotIn("zero tests is not a pass", result.stderr)
-        selected = report_value(document, "preflight", "selected")
-        self.assertEqual(selected, [{"id": "tests", "files": []}])
+        self.assertEqual(self._ran(document), [THROUGH])
+        self.assertEqual(_tests_widened_reason(document), "")
 
-    def test_unresolved_launch_requires_the_whole_suite(self) -> None:
-        self.delta.seed_suite_selection(suite_policy())
-        self.add_file("pkg/d.py", "import subprocess\ndef start(command): subprocess.run(command)\n")
+    def test_coverage_finding_on_incomplete_selection_names_unselected_tests(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        self.add_file(
+            "pkg/a.py",
+            "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\n"
+            "def unexecuted():\n    return 1\n\n\nvalue = 1\n",
+        )
         result, document = self._preflight()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(report_value(self.check_by_id(document, "tests"), "measurement", "tests"), 2)
-        self.assertIn("tests", [row["id"] for row in report_rows(document, "preflight", "widened")])
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertEqual(self._ran(document), [THROUGH])
+        self.assertEqual(report_value(document, "preflight", "graph"), {
+            "incomplete": True, "unresolved": 1,
+        })
+        rows = {
+            row["subject"]: row
+            for row in report_rows(self.check_by_id(document, "crap"), "findings")
+        }
+        finding = rows["pkg/a.py:unexecuted"]
+        self.assertTrue(finding["blocking"])
+        self.assertEqual(
+            finding["message"],
+            "the module graph is incomplete with 1 unresolved row; "
+            "a test outside the selection may cover the code",
+        )
+        self.assertIn("a test outside the selection may cover the code", result.stderr)
 
     def test_preflight_suite_widens_with_reason(self) -> None:
         self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
@@ -498,8 +511,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
              "the policy orders the module graph check graph after tests"),
             ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
              "the suite command cannot select files: "),
-            ("unresolved import", lambda: self.add_file("pkg/d.py", UNRESOLVED),
-             "the module graph check graph has unresolved imports or reader refusals"),
+            ("changed code no test reaches", lambda: self.add_file("pkg/d.py", UNRESOLVED),
+             "changed code path pkg/d.py is not reached by any test file"),
             ("policy", lambda: append("quality-gate.toml"), "the policy file quality-gate.toml changed"),
         )
         for name, change, reason in cases:
@@ -524,6 +537,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 rows = report_rows(document, "preflight", "widened")
                 widened, = [row for row in rows if row["id"] == "tests"]
                 self.assertIn(reason, report_text(widened, "reason"))
+                if name == "changed code no test reaches":
+                    self.assertIn("pkg/d.py", _tests_widened_reason(document))
 
     def test_preflight_runs_a_suite_without_selection_whole(self) -> None:
         for relative in (
@@ -663,8 +678,35 @@ class GraphReachTests(unittest.TestCase):
             file="pkg/c.py", line=1, message="unreadable", kind="reader", stage="reader",
         )])
         self.assertEqual(reach(Extraction([], [], refusal)).gaps(here.parent, frozenset()), [
-            "the module graph check graph has unresolved imports or reader refusals",
+            "the module graph check graph has reader refusals",
         ])
+        unresolved = DependencyEvidence(unresolved=[UnresolvedDiagnostic(
+            file="pkg/a.py", line=1, message="unresolved", kind="launch",
+            operand=None, reason="computed", possible_targets=[],
+        )])
+        self.assertEqual(reach(Extraction(
+            ["pkg/a.py", "pkg/b.py", "tests/test_b.py"], graph.edges, unresolved,
+        )).gaps(here.parent, frozenset({"pkg/a.py"})), [])
+
+    def test_graph_reach_names_unreached_changed_code(self) -> None:
+        result = dataclasses.replace(stub_check_result(fixture_check("graph"), 1), reason=None)
+        result.graph = Extraction(
+            ["pkg/a.py", "pkg/b.py", "pkg/only.py", "tests/test_b.py", "tests/test_c.py"],
+            [Edge("pkg/b.py", "pkg/a.py", 1), Edge("tests/test_b.py", "pkg/b.py", 1)],
+            DependencyEvidence(),
+        )
+        classes = {
+            "pkg/a.py": "python", "pkg/b.py": "python", "pkg/only.py": "python",
+            "tests/test_b.py": "python-test", "tests/test_c.py": "python-test",
+        }
+        complete = checks._GraphReach("graph", {"graph": result})
+        self.assertEqual(complete.test_files.__name__, "test_files")
+        self.assertEqual(complete.unreached.__name__, "unreached")
+        self.assertEqual(complete.test_files(classes), frozenset({"tests/test_b.py", "tests/test_c.py"}))
+        self.assertEqual(
+            complete.unreached(frozenset({"pkg/a.py", "pkg/only.py", "tests/test_c.py"}), classes),
+            ["changed code path pkg/only.py is not reached by any test file"],
+        )
 
     def test_shared_traversal_agrees_forward_and_reverse_on_a_cycle(self) -> None:
         with cycle_traversal() as (paths, extraction, traverse):

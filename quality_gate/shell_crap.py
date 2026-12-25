@@ -93,8 +93,10 @@ class _UnmeasuredFile(TypedDict):
     reason: str
 
 
-def _finish(run: CheckRun, measured: _Measurements, *, changed_only: bool) -> CheckResult:
-    scores = crap.score(measured.records)
+def _finish(
+    run: CheckRun, measured: _Measurements, *, changed_only: bool, message: str = "",
+) -> CheckResult:
+    scores = crap.score(measured.records, message=message)
     report = dict(crap.report(scores.findings, None))
     unmeasured: list[_UnmeasuredFile] = []
     untraced: list[str] = []
@@ -125,4 +127,6 @@ def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> Che
         measured = _measure(context, selected, measure)
     except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
         return run.failed(error)
-    return _finish(run, measured, changed_only=context.changed_only)
+    return _finish(
+        run, measured, changed_only=context.changed_only, message=context.selection_note,
+    )

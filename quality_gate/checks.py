@@ -179,11 +179,18 @@ class _PreflightSelected(TypedDict):
     files: list[str]
 
 
+class _PreflightGraph(TypedDict):
+    """State whether the module graph is incomplete and how many unresolved rows it holds."""
+    incomplete: bool
+    unresolved: int
+
+
 class _PreflightReport(TypedDict):
     """List in policy order the checks a preflight narrowed, widened or ran on selected tests."""
     changed_only: list[str]
     widened: list[_PreflightWidened]
     selected: list[_PreflightSelected]
+    graph: _PreflightGraph
 
 
 class _RuleReport(TypedDict):
@@ -204,6 +211,7 @@ class _ChangedOnly:
     order: tuple[str, ...] = ()
     report: _PreflightReport | None = None
     runs: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
+    selected_unresolved: dict[str, int] = field(default_factory=dict)
 
     def files(self, check: CheckDef, files: list[str]) -> list[str]:
         """Return the inventory files the check measures."""
@@ -223,16 +231,47 @@ class _ChangedOnly:
         widened.append(_PreflightWidened(id=check_id, reason=reason))
         widened.sort(key=lambda row: self.order.index(row["id"]))
 
-    def select(self, check_id: str, completed: dict[str, CheckResult]) -> None:
+    def graph_status(self, completed: Mapping[str, CheckResult]) -> _PreflightGraph:
+        """Report whether the configured graph is incomplete and how many unresolved rows it holds."""
+        if not self.graph:
+            return _PreflightGraph(incomplete=False, unresolved=0)
+        result = completed[self.graph]
+        graph = result.graph
+        if graph is None:
+            return _PreflightGraph(incomplete=True, unresolved=0)
+        evidence = graph.evidence
+        return _PreflightGraph(
+            incomplete=bool(evidence.unresolved or evidence.reader_refusals),
+            unresolved=len(evidence.unresolved),
+        )
+
+    def select(self, check_id: str, completed: dict[str, CheckResult], classes: Mapping[str, str]) -> None:
         """Choose the tests a suite check runs from the graph measured before it, or widen it with reasons."""
         if check_id not in self.suites:
             return
         reach = _GraphReach(self.graph, completed)
-        reasons = self.suites[check_id] or reach.gaps(self.root, self.paths)
+        if self.graph in completed:
+            assert self.report is not None
+            self.report["graph"] = self.graph_status(completed)
+        reasons = self.suites[check_id] or [
+            *reach.gaps(self.root, self.paths), *reach.unreached(self.paths, classes),
+        ]
         if reasons:
             self.widen(check_id, "; ".join(reasons))
             return
         self.runs[check_id] = partial(self._run_selection, reached=reach.reached(self.paths))
+
+    def selection_note(self, check: CheckDef) -> str:
+        """Name the incomplete selection a coverage check judges when its graph has unresolved rows."""
+        if check.id not in self.checks:
+            return ""
+        rows = max((self.selected_unresolved.get(name, 0) for name in check.required), default=0)
+        if not rows:
+            return ""
+        return (
+            f"the module graph is incomplete with {rows} unresolved row{'' if rows == 1 else 's'}; "
+            "a test outside the selection may cover the code"
+        )
 
     def _run_selection(self, context: AdapterContext, *, reached: frozenset[str]) -> CheckResult:
         descriptor = check_descriptor(context.check)
@@ -243,6 +282,7 @@ class _ChangedOnly:
             return descriptor.run(context)
         selected = _PreflightSelected(id=context.check.id, files=outcome.files)
         self.report["selected"].append(selected)
+        self.selected_unresolved[context.check.id] = self.report["graph"]["unresolved"]
         outcome.result.test_selection = frozenset(outcome.files)
         return outcome.result
 
@@ -275,14 +315,14 @@ class _GraphReach:
     completed: dict[str, CheckResult]
 
     def gaps(self, root: Path, changed: frozenset[str]) -> list[str]:
-        """Name why the graph cannot select tests: no extraction, unresolved imports, reader refusals or a
-        changed path that is not a module."""
+        """Name why the graph cannot select tests: no extraction, reader refusals or a changed path
+        that is not a module."""
         result = self.completed[self.check_id]
         graph = result.graph
         if graph is None:
             return [f"the module graph check {self.check_id} did not extract the graph: {result.reason}"]
-        if graph.evidence.unresolved or graph.evidence.reader_refusals:
-            return [f"the module graph check {self.check_id} has unresolved imports or reader refusals"]
+        if graph.evidence.reader_refusals:
+            return [f"the module graph check {self.check_id} has reader refusals"]
         return self.missing(root, changed)
 
     def missing(self, root: Path, changed: frozenset[str]) -> list[str]:
@@ -294,6 +334,26 @@ class _GraphReach:
             f"changed path {path} no longer exists" if not os.path.lexists(root / path)
             else f"changed path {path} is not a module in the graph"
             for path in sorted(changed - modules)
+        ]
+
+    @staticmethod
+    def test_files(classes: Mapping[str, str]) -> frozenset[str]:
+        """List the inventory paths of test-flagged classes."""
+        return frozenset(path for path, name in classes.items() if InventoryClasses.is_test(name))
+
+    def unreached(self, changed: frozenset[str], classes: Mapping[str, str]) -> list[str]:
+        """Name each changed code module that no test file reaches through the graph edges."""
+        graph = self.completed[self.check_id].graph
+        if graph is None:
+            return []
+        modules = set(graph.modules)
+        graph_index = DependencyGraph(graph.edges)
+        test_files = self.test_files(classes)
+        return [
+            f"changed code path {path} is not reached by any test file"
+            for path in sorted(changed & modules)
+            if InventoryClasses.is_code(classes.get(path))
+            and graph_index.reachable((path,), Direction.REVERSE).isdisjoint(test_files)
         ]
 
     def reached(self, changed: frozenset[str]) -> frozenset[str]:
@@ -391,6 +451,7 @@ def _run_check(
             language_drivers=language_drivers(),
             graph_cache=execution.graph_cache,
             changed_only=check.id in narrowing.checks,
+            selection_note=narrowing.selection_note(check),
         )
         selected_descriptor = narrowing.descriptor(check.id, descriptor)
         with runner.missing_tools(SourceLanguage.of_interpreter) as missing:
@@ -699,7 +760,7 @@ class _ConfiguredDispatch:
         for check in unit:
             visible = (self.closures[check.id] | {Builtin.INVENTORY}).intersection(self.completed)
             prior = {identifier: self.completed[identifier] for identifier in visible}
-            self.dependencies.changed_only.select(check.id, self.completed)
+            self.dependencies.changed_only.select(check.id, self.completed, self.workspace.classes)
             outcome = _run_selected_check(
                 check,
                 self.directory,
@@ -1405,6 +1466,11 @@ def _check_command(
         results=results,
         progress=progress,
     )
+    if selection.preflight is not None:
+        assert selection.changed_only is not None
+        selection.preflight["graph"] = selection.changed_only.graph_status(
+            {result.id: result for result in results},
+        )
     return classes
 
 
@@ -1507,6 +1573,7 @@ def _run_check_engine(
             changed_only=list(narrowed.checks),
             widened=widened,
             selected=[],
+            graph=_PreflightGraph(incomplete=False, unresolved=0),
         )
         narrowed = replace(narrowed, order=tuple(config.checks), report=preflight)
         changed_only = _suite_plan(root, config, narrowed)

@@ -205,7 +205,7 @@ def _location(record: adapter_core.Measurement) -> str:
     return start if record.reporting.line_only else f"{start}-{record.end_line}"
 
 
-def score(records: list[adapter_core.Measurement]) -> Scores:
+def score(records: list[adapter_core.Measurement], *, message: str = "") -> Scores:
     """Convert measurements to findings and report subjects with zero points."""
     findings = []
     failures = []
@@ -215,11 +215,12 @@ def score(records: list[adapter_core.Measurement]) -> Scores:
             reason = record.reporting.zero_points_reason
             failures.append(f"{record.identity}: unmeasured ({reason} at {location})")
         else:
-            findings.append(_finding(record, location))
+            note = message if record.hits < record.points else ""
+            findings.append(_finding(record, location, message=note))
     return Scores(sorted(findings, key=lambda finding: finding.subject), failures)
 
 
-def _finding(record: adapter_core.Measurement, location: str) -> Finding:
+def _finding(record: adapter_core.Measurement, location: str, *, message: str = "") -> Finding:
     coverage = _scored_coverage(record.hits, record.points)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     own_hits = record.hits if record.own_hits is None else record.own_hits
@@ -232,6 +233,7 @@ def _finding(record: adapter_core.Measurement, location: str) -> Finding:
         (Location(record.path, record.start_line, record.end_line),),
         threshold=0.0 if record.requires_execution and own_hits == 0 else None,
         rule=f"{ADAPTER.name}/score",
+        message=message,
     )
 
 

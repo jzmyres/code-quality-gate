@@ -1115,6 +1115,11 @@ class InventoryClasses(dict[str, str]):
         """Return whether the class belongs to the suite, including its non-code fixtures."""
         return name is not None and cls.TABLE[name].test
 
+    @classmethod
+    def is_code(cls, name: str | None) -> bool:
+        """Return whether the class holds source code."""
+        return name is not None and cls.TABLE[name].code
+
     def __init__(
         self, classes: dict[str, str], sources: dict[str, Source], tracked: set[str],
         *, gitlinks: set[str],

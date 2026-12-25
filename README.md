@@ -530,7 +530,9 @@ run is a usage error naming `--preflight` and `--diff-base`. `--preflight` canno
 `--base`, `--full` or `--only`. Each conflict names both flags
 before any check runs. A preflight
 never decides `accepted`. Its result has `preflight.changed_only`, `preflight.widened` and
-`preflight.selected`, in policy order. A check skipped because inventory
+`preflight.selected`, in policy order, and `preflight.graph` with `incomplete` and `unresolved`:
+whether the module graph the selection used is incomplete and how many unresolved rows it holds.
+A check skipped because inventory
 failed is reported in its own check row instead. Its passing summary line starts with
 `check: preflight passed`.
 
@@ -546,6 +548,9 @@ the suite run the preflight already selects. They judge only the changed files a
 tests, and the result lists each in `preflight.changed_only`. A CRAP check whose files did not
 change is not applicable. When no test runs, changed Python code scores as unexecuted, and test-cost
 has nothing to judge. A changed script that no selected test starts is reported as not measured.
+On a selection under an incomplete module graph, a CRAP finding for uncovered code records
+`the module graph is incomplete with N unresolved rows; a test outside the selection may cover
+the code` in its `message`.
 In a preserving commit range, `fails-first` also blocks every public name added or removed since the
 base, because such a range changes the public interface and must be labelled behaviour change.
 
@@ -557,21 +562,25 @@ loads each selected file that its discovery would load, under the `-s` start dir
 the `-p` pattern, by module name with the standard unittest loader, so the file contributes exactly
 what unittest loads from that module. A pytest command collects as it does in full and keeps the
 items whose collecting file is selected. The test count is the check result's own.
-When no selected file reaches the change, or the runner reports with exit status 5 that it
+When the selection holds no test file, or the runner reports with exit status 5 that it
 discovered no test in the selected files, no test runs, the check passes, and its reason says
-`no test file imports the change: no test ran`. The suite runs whole instead, with
+`no test file imports the change: no test ran`. Unresolved rows do not widen the selection: the
+tests the graph knows reach the change run. The suite runs whole instead, with
 `{id, reason}` in `preflight.widened`, when the policy has no `module_graph` check that the preflight
-runs or orders it after the suite check, the graph was not extracted or has an unresolved import or
-a reader refusal, a changed path is not a module in the graph or no longer exists, a changed path is
+runs or orders it after the suite check, the graph was not extracted or has a reader refusal, a
+changed path is not a module in the graph or no longer exists, a changed code file is not reached
+by any test file, a changed path is
 the policy file, the tool lock, a gate source file or in the gate checkout, the command built for
 the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, a package
 `__init__.py` at or below its start directory on the way to a selected file defines `load_tests`, or
-the suite runner has no file selection: the Emacs Lisp runner.
+the suite runner has no file selection: the Emacs Lisp runner. A changed code file no test file
+reaches is named in the reason.
 A preflight never refuses to run a suite. A selected failing test rejects
 the preflight as it rejects the full run.
 
-Ownership is static: a test that reaches changed code without a static import, for example through
-a subprocess or a data file, is not selected. The full gate is the final check.
+Ownership is static: a literal launch is a measured dependency edge, so a test that launches
+changed code by a literal path is selected; a test that reaches code through a computed subprocess
+launch or a data file is not selected. The full gate is the final check.
 
 Gate-authored Git inspection suppresses optional Git writes, including index
 stat refreshes. This guarantee excludes policy checks and their

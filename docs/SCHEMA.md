@@ -481,8 +481,9 @@ Top-level keys:
   check document states its rule ids and languages on its one `Rules:` line.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
-* `preflight` - present only on a finalized `check --preflight` result. It has three keys, each in
-  policy order. `changed_only` lists the ids of the file-local and suite-evidence checks measured on
+* `preflight` - present only on a finalized `check --preflight` result. It has `changed_only`,
+  `widened` and `selected`, each in policy order, and `graph`. `changed_only` lists the ids of the
+  file-local and suite-evidence checks measured on
   the changed paths alone, with suite-evidence checks judging the selected tests, or `[]`. `widened`
   lists one `{id, reason}` object per file-local check that ran on every file, or `[]`. Its reason
   joins with `; ` one clause per cause:
@@ -494,13 +495,19 @@ Top-level keys:
   `the policy has no module graph check that a preflight runs` or
   `the policy orders the module graph check ID after CHECK`. When none of these apply, it names the
   measured graph's gap, `the module graph check ID did not extract the graph: REASON`,
-  `the module graph check ID has unresolved imports or reader refusals`, or one
-  `changed path PATH no longer exists` or `changed path PATH is not a module in the graph` clause
-  per changed path outside the graph. Otherwise it is the suite adapter's own reason, such as
+  `the module graph check ID has reader refusals`, one `changed path PATH no longer exists` or
+  `changed path PATH is not a module in the graph` clause
+  per changed path outside the graph, or `changed code path PATH is not reached by any test file`
+  for a changed code file that no test file reaches. Unresolved rows do not widen the selection.
+  Otherwise it is the suite adapter's own reason, such as
   `the suite command COMMAND (KIND) cannot select files`, or
   `the suite runner has no file selection` when its runner has no selection mechanism. `selected`
   lists one `{id, files}` object per suite check that ran on selected files, or `[]`: the sorted
-  file paths handed to its runner. The test count is the check result's own.
+  file paths handed to its runner. The test count is the check result's own. `graph` has boolean
+  `incomplete` and integer `unresolved`: whether the configured module graph is incomplete and the
+  number of its unresolved rows. A CRAP finding whose measured points are not all covered records
+  `the module graph is incomplete with N unresolved rows; a test outside the selection may cover the
+  code` in its `message` when its required suite ran on selected tests under an incomplete graph.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
   verification,
   `partial` for `--only`, and `preflight` for `--preflight`.
@@ -746,7 +753,8 @@ finding lines print that rule id. A numeric finding has `subject`, `rule`, `valu
 `blocking`, `location` and `locations`. `threshold` is the subject's own ceiling when it has one.
 An accepted finding also has `accepted: true`.
 `locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source
-locations are incomplete.
+locations are incomplete. A finding may also carry a string `message` when its evidence states a
+caveat about what was measured.
 
 #### Failing-first test evidence
 

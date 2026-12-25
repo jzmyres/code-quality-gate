@@ -1084,6 +1084,8 @@ def _measure_crap(
     selected: list[str],
     evidence: Path,
     settings: str,
+    *,
+    message: str = "",
 ) -> _CrapMeasurement:
     """Measure every function and outside-function subject in SELECTED."""
     try:
@@ -1092,7 +1094,7 @@ def _measure_crap(
         return _CrapMeasurement([], [str(error)], None)
     if failures:
         return _CrapMeasurement([], failures, None)
-    scores = crap.score(records)
+    scores = crap.score(records, message=message)
     if scores.failures:
         return _CrapMeasurement(
             [], scores.failures, None, crap.partial_report(scores.findings, is_private_component),
@@ -1169,6 +1171,7 @@ def _crap_measure(
     *,
     inputs: _CrapInputs,
     run: CheckRun,
+    message: str = "",
 ) -> tuple[_CrapMeasurement | None, CheckResult | None]:
     CheckDeadline.mark("CRAP analysis")
     assert inputs.evidence_path is not None
@@ -1179,6 +1182,7 @@ def _crap_measure(
             inputs.selected,
             inputs.evidence_path,
             inputs.settings,
+            message=message,
         )
     except UnsupportedError as error:
         print(f"{run.prefix}: {error}", file=sys.stderr)
@@ -1207,6 +1211,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
         context.root,
         inputs=_CrapInputs(selected=selected, evidence_path=evidence_path, settings=settings),
         run=run,
+        message=context.selection_note,
     )
     if failure is not None:
         return failure

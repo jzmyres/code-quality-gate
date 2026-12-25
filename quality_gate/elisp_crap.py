@@ -233,6 +233,7 @@ def _measure_records(
 
 def _analyse(
     root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+    *, message: str = "",
 ) -> crap.Scores:
     failures = _duplicates(definitions)
     if failures:
@@ -241,7 +242,7 @@ def _analyse(
         records = _measure_records(root, definitions, evidence)
     except MeasurementUnavailableError as error:
         return crap.Scores([], [str(error)])
-    return crap.score(records)
+    return crap.score(records, message=message)
 
 
 def _is_private_name(name: str) -> bool:
@@ -374,7 +375,7 @@ def _run_crap(context: AdapterContext) -> CheckResult:
         return failure
     assert definitions is not None
     CheckDeadline.mark("Elisp attribution")
-    scores = _analyse(context.root, definitions, evidence)
+    scores = _analyse(context.root, definitions, evidence, message=context.selection_note)
     report = crap.partial_report if scores.failures else crap.report
     return crap.judge_scores(
         check_run, scores, ("functions", "functions"),

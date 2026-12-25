@@ -1524,6 +1524,7 @@ class CrapRunTests(unittest.TestCase):
             classes={},
             evidence_dir=Path("."),
             language_drivers=adapters.language_drivers(),
+            selection_note="",
         )
 
     def test_run_leaves_an_empty_selection_to_dispatch(self) -> None:

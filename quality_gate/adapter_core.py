@@ -389,6 +389,7 @@ class AdapterContext:
     language_drivers: LanguageRegistry = field(kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
     changed_only: bool = field(default=False, kw_only=True)
+    selection_note: str = field(default="", kw_only=True)
 
     @property
     def test_paths(self) -> frozenset[str]:

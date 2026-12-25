@@ -10,7 +10,10 @@ suite is refused by name. The threshold is 6 with no baseline. Test-flagged and 
 skipped. If a suite fails, CRAP reports `unsupported` with `coverage unreliable: CHECK did not
 pass`. In `check --preflight`, CRAP consumes the suite run the preflight already selects and judges
 only the changed files. Changed Python code that no selected test executes scores as unexecuted, as
-it does in a full run. A changed shell script that no selected test starts is not measured.
+it does in a full run. A changed shell script that no selected test starts is not measured. When the
+selection ran under a module graph incomplete with unresolved rows, a finding with uncovered points
+carries the message `the module graph is incomplete with N unresolved rows; a test outside the
+selection may cover the code`.
 
 ## Scoring
 

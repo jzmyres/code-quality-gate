@@ -201,9 +201,11 @@ dataset fails the check, naming the worker and the data directory.
 In `check --preflight` the gate passes the adapter the changed paths and every module that
 transitively imports one through the `module_graph` edges. The adapter intersects them with the
 test-flagged Python files of its convention classes among the reached files. It hands the
-resulting paths to the runner and reports them in `preflight.selected`. A test check whose runner
-has no file selection runs whole and is recorded in `preflight.widened` with its reason. That covers
-the Emacs Lisp runner.
+resulting paths to the runner and reports them in `preflight.selected`. Unresolved graph rows do not
+widen the selection; the result reports the incomplete graph and its unresolved row count. A
+changed code file that no test file reaches makes the suite run whole with a reason naming it. A
+test check whose runner has no file selection runs whole and is recorded in `preflight.widened` with
+its reason. That covers the Emacs Lisp runner.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
 discovery would load: the file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so
@@ -229,9 +231,6 @@ preflight selection and `--only` can be carried: the shared unittest runner, `un
 commands carry them. Any other command, such as an opaque script or a sharder that is not the shared
 runner, makes the suite run whole with the reason `the suite command COMMAND (KIND) cannot select
 files` in `preflight.widened`.
-
-The proof boundary is static ownership. A test that reaches changed code without a static import,
-for example through a subprocess or a data file, is not selected. The full gate is the final check.
 
 ### Python policy
 

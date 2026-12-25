@@ -54,6 +54,7 @@ class Finding:
     kind: str = "metric"
     threshold: float | None = field(default=None, kw_only=True)
     rule: str = field(kw_only=True)
+    message: str = field(default="", kw_only=True)
 
 
 @dataclass
@@ -69,6 +70,7 @@ class FindingResult:
     locations: tuple[Location, ...] | None = None
     kind: str = "metric"
     rule: str = field(kw_only=True)
+    message: str = ""
 
     def to_json(self) -> dict[str, JsonValue]:
         """Serialize the finding's evidence and omit fields that do not apply."""
@@ -85,6 +87,8 @@ class FindingResult:
             result["accepted"] = True
         if self.measurement is not None:
             result["measurement"] = self.measurement
+        if self.message:
+            result["message"] = self.message
         result["locations"] = (
             [location.to_json() for location in self.locations]
             if self.locations is not None else None
@@ -142,7 +146,8 @@ def _format_failure(
         if value == limit:
             value = repr(float(finding.value))
         detail = f"value {value} exceeds threshold {limit}"
-    return f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
+    line = f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
+    return f"{line}: {finding.message}".removesuffix(": ")
 
 
 def _require_finite(value: float, message: str) -> None:
@@ -191,6 +196,7 @@ def _verdict(
         locations=finding.locations,
         kind=finding.kind,
         rule=finding.rule,
+        message=finding.message,
     )
     failure = None
     if outside:

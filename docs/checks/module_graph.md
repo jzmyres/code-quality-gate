@@ -53,8 +53,9 @@ first operand of a Python or shell interpreter, or each file that Emacs loads th
 and leaves no row. A computed command or a script path that does not resolve is one
 unresolved `launch` row without possible targets. An Emacs Lisp call that starts a
 process, such as `call-process`, `make-process` or `shell-command`, is always such a row.
-A launch runs its target in another process, so it uses none of the target's names, and an
-unresolved launch widens preflight selection like any other unresolved dependency.
+A launch runs its target in another process, so it uses none of the target's names. An unresolved
+launch is a located unresolved row; it does not widen preflight selection but marks the graph
+incomplete and appears in its unresolved count.
 
 Every other name or attribute reference ending in `run_path`, `run_module` or
 `spec_from_file_location` produces one unresolved diagnostic in `outside_extractor`,
@@ -310,4 +311,6 @@ prevent extraction.
 
 A preflight selects the tests of each suite check from the first `module_graph` check's
 measured `modules` and `edges` in the same run, so that check must come before the suite check in
-policy order. A failed extraction, an unresolved import or a reader refusal makes the suite run whole.
+policy order. Unresolved rows do not widen the selection; they mark the graph incomplete and report
+their count. A failed extraction, a reader refusal, a deleted or non-module changed path, or a
+changed code file no test file reaches makes the suite run whole.

@@ -130,6 +130,7 @@ class CrapTests(unittest.TestCase):
                     "measurement": {"cc": 4, "statements": 2, "executed": hits, "excluded_lines": [5]},
                     "locations": (Location("example.py", 2, 7),), "kind": "metric",
                     "threshold": 0.0 if hits == 0 else None, "rule": "crap/score",
+                    "message": "",
                 }])
 
     def test_a_subject_without_points_fails_the_check_and_keeps_its_measurement(self) -> None:
