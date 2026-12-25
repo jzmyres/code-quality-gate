@@ -158,18 +158,26 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample_src/pkg/definition.py", "class Old: pass\n")
         self.assert_shim("sample_src/pkg/__init__.py", 1, "New", "Old")
 
-    def test_read_errors_and_missing_drivers_fail(self) -> None:
+    def test_read_errors_fail_and_unread_programming_file_fails_inventory(self) -> None:
         for path, source in (("sample.py", "def incomplete("), ("sample.el", "(incomplete"),
                              ("sample.sh", "incomplete() {"), ("sample.js", "let a = 1;")):
             self.add_file(path, source)
-        check = self.check_shims(1)
+        self.git("add", "-A")
+        with mock.patch.object(sys, "path", [str(self.external), *sys.path]):
+            result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(report, CHECK)
         self.assertEqual(check["outcome"], "error")
         reason = report_text(check, "reason")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertIn(f"cannot read {path}", reason)
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "compat_shims", "paths": ["sample.js"]},
-        ])
+        inventory = self.check_by_id(report, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertIn(
+            "inventory/unclassified-file: sample.js: unclassified "
+            "(programming language suffix .js has no reader; move or rename it)",
+            result.stderr,
+        )
 
     def test_near_misses_pass(self) -> None:
         self.add_file("sample_target.py", "def old(): pass\n")

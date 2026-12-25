@@ -87,16 +87,20 @@ The gate applies the standard profile to every repository, defined in
 [`quality_gate/profile.py`](../quality_gate/profile.py). A required check reads every file its
 adapter judges whose language it has a reader for; code in a language its adapter has no reader
 for is outside the check, and the ledger lists that class as `excluded`. No policy key narrows a
-check beyond its adapter's file kinds and readers. The inventory alone decides
+check beyond its adapter's file kinds and readers. The profile asks for checks only of the languages
+the gate can read. The inventory alone decides
 which files are code: a file is code when its language, name or shebang names a programming
 language; the fixed convention table places it in a code class and never hides code in another
 class. A file that is not code, including an ordinary file of no known kind, is recorded without
 failing inventory. The decision uses the file's content, mode, interpreter line and known language
-suffixes; an unknown interpreter or malformed shebang, or an executable non-binary file, without a
-known code language fails as unclassified and names its kind. The adapter's descriptor states whether it judges test-flagged files and whether it judges
-files that are not code; code in a language that no required per-file rule measures is refused at
-load, naming the rule, the language (`unknown language` when none is detected), one file and its
-class.
+suffixes; a text file whose suffix belongs to a programming language without a gate reader fails
+inventory as unclassified and names the suffix, and an unknown interpreter or malformed shebang, or
+an executable non-binary file, without a known code language fails as unclassified and names its
+kind. The programming-language suffixes are the `programming` entries of github-linguist's
+`languages.yml`, taken 2026-12-25, in lower case under the MIT licence, kept once in
+`quality_gate/files.py`. The adapter's descriptor states whether it judges test-flagged files and whether it judges
+files that are not code. Such an unclassified file stops no other check: they judge the files whose
+class is known and the run fails.
 The [convention table](checks/inventory.md#convention-table) assigns the test flag from the
 test directory, the Python runner's discovery scope or the Emacs Lisp test filename. Path-scope,
 fails-first, shape, module_graph, surface_owner, variant_dispatch, the native test

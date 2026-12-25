@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
 from unittest import mock
 
 from support import (
@@ -14,6 +13,7 @@ from support import (
     fixture_context,
     output,
     report_field,
+    report_object,
     report_rows,
     report_text,
     shape_function,
@@ -208,30 +208,6 @@ class SharedShapeTests(FixtureCase):
         self.assertEqual([function.name for function in indexes["sample.py"].functions], ["helper"])
         self.assertIn(("consumer.py", "helper"), {(site.path, site.name) for site in indexes.references})
 
-    def test_shape_reads_a_language_registered_only_by_its_driver(self) -> None:
-        path = "src/sample.lua"
-        self.configure_shape("lua")
-        self.commit_all("fixture base")
-        self.add_file(path, "tick\n")
-        config = adapters.load_config(self.repo)
-        context = replace(
-            fixture_context(
-                root=self.repo,
-                check=config.checks["shape"],
-                config=config,
-                sources=_FixtureSources(files=[path], inventory_files=[path], classes={path: "lua"}),
-            ),
-            language_drivers={
-                **adapters.language_drivers(),
-                "lua": languages.Language(None, None, None, None, None, shape_facts=word_functions),
-            },
-        )
-
-        result = shape._run_shape(context)
-
-        self.assertEqual(report_field(result.measurement, int, "functions"), 1, result.measurement)
-        self.assertEqual(result.findings, [])
-
     def test_a_file_without_a_language_is_not_read_as_python(self) -> None:
         path = "src/tool.lua"
         code = self.read_file("quality-gate.toml")
@@ -243,12 +219,18 @@ class SharedShapeTests(FixtureCase):
 
         result, document = self.run_json("--only", "shape", env=self.default_tool_env())
 
+        self.assertEqual(result.returncode, 1, output(result))
+        inventory = self.check_by_id(document, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertIn(
+            "inventory/unclassified-file: src/tool.lua: unclassified "
+            "(programming language suffix .lua has no reader; move or rename it)",
+            result.stderr,
+        )
         check = self.check_by_id(document, "shape")
         self.assertEqual(report_field(check, int, "measurement", "functions"), 0, output(result))
         self.assertEqual(report_rows(check, "findings"), [], output(result))
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "lua", "driver": "shape_facts", "paths": [path]},
-        ], output(result))
+        self.assertNotIn("missing_readers", report_object(check["measurement"]))
 
     def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
         path = "src/local settings.py"

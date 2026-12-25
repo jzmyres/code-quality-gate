@@ -44,37 +44,6 @@ def _mocked_lint_drivers() -> tuple[dict[str, Language], mock.Mock]:
 
 
 class LanguageEvidenceTests(FixtureCase):
-    def test_module_depth_reports_a_missing_shape_reader_once(self) -> None:
-        config = BASE_CONFIG
-        self.write_config(config.replace('"*.el"]', '"*.el", "*.js"]') + """
-[checks.module-graph]
-adapter = "module_graph"
-
-[checks.module-depth]
-adapter = "module_depth"
-""")
-        self.add_file("b.js", "function example() {}\n")
-        result, document = self.run_json("--only", "module-depth")
-
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "module-depth")
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False), output(result))
-        measurement = report_object(check["measurement"])
-        self.assertEqual(measurement.get("missing_readers", []), [
-            {"language": "javascript", "driver": "shape_facts", "paths": ["b.js"]},
-        ], result.stderr)
-        notice = "check: module-depth: javascript: not measured (no shape_facts reader)"
-        self.assertEqual(result.stderr.splitlines().count(notice), 1, result.stderr)
-        self.assertNotIn("javascript: module depth not measured", result.stderr)
-        self.assertEqual(_ledger_rows(document, "module-depth"), [
-            ("javascript", "not measured", "no shape_facts reader", ["b.js"]),
-            ("python", "measured", "read by checks.module-depth", ["a.py"]),
-        ], result.stderr)
-        self.assertIn(
-            "check: module-depth: ledger module_depth/javascript: not measured (no shape_facts reader)",
-            result.stderr.splitlines(),
-        )
-
     def test_fails_first_reads_the_configured_test_runner_language(self) -> None:
         from support import fixture_context
         from support_python_tests import tests_config
@@ -187,35 +156,6 @@ adapter = "comments"
             "driver": "comments",
             "paths": [".gitignore", *extra_paths, "tests/one.example", "tests/two.example"],
         }, report_array(check, "measurement", "missing_readers"))
-
-    def test_a_missing_reader_for_a_code_language_fails_and_names_rule_and_language(self) -> None:
-        from quality_gate import checks
-
-        self.write_config(BASE_CONFIG + LINT_CONFIG + """
-""")
-        self.add_file("b.js", "function example() {}\n")
-        drivers, _reader = _mocked_lint_drivers()
-        with mock.patch.object(checks, "language_drivers", return_value=drivers):
-            result, document = self.run_json("--only", "lint", env=self.default_tool_env())
-
-        check = self.check_by_id(document, "lint")
-        self.assertEqual(
-            (result.returncode, check["outcome"], check["satisfied"]),
-            (1, "unsupported", False),
-            output(result),
-        )
-        self.assertIn(
-            "check: lint: javascript: not measured (no lint reader)", result.stderr.splitlines(),
-        )
-        self.assertEqual(_ledger_rows(document, "lint"), [
-            ("javascript", "not measured", "no lint reader", ["b.js"]),
-            ("python", "measured", "read by checks.lint", ["a.py"]),
-        ], result.stderr)
-        self.assertIn(
-            "check: lint: ledger lint/javascript: not measured (no lint reader)", result.stderr.splitlines(),
-        )
-        self.assertIn("lint: not measured: javascript: no lint reader", result.stderr.splitlines())
-
 
 class CheckProgressTests(FixtureCase):
     def test_progress_events_cover_every_planned_check(self) -> None:

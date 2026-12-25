@@ -301,23 +301,37 @@ class ProfileTests(FixtureCase):
         )
         load_config(self.repo)
 
-    def test_a_code_file_no_required_check_measures_fails(self) -> None:
+    def test_code_files_without_readers_fail_inventory_without_stopping_checks(self) -> None:
         self.add_file("main.go", "package main\n")
-        with self.assertRaisesRegex(
-            ConfigError,
-            r"api_shape check that measures go code .*main\.go in class 'go' is not measured "
-            r"\(no api_shape reader\)",
-        ):
-            load_config(self.repo)
-
-    def test_a_fish_file_with_no_shebang_fails(self) -> None:
         self.add_file("script.fish", "function greet\n  echo hi\nend\n")
-        with self.assertRaisesRegex(
-            ConfigError,
-            r"api_shape check that measures fish code .*script\.fish in class 'fish' is not measured "
-            r"\(no api_shape reader\)",
-        ):
-            load_config(self.repo)
+        self.add_file("broken.py", b"print('\x00')\n")
+        result, document = self.run_json("--only", "source-chars")
+        self.assertEqual(result.returncode, 1, output(result))
+        inventory = self.check_by_id(document, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        findings = {
+            (row["subject"], row["rule"], row["message"])
+            for row in report_rows(inventory, "findings")
+        }
+        self.assertEqual(findings, {
+            (
+                "main.go",
+                "inventory/unclassified-file",
+                "main.go: unclassified (programming language suffix .go has no reader; move or rename it)",
+            ),
+            (
+                "script.fish",
+                "inventory/unclassified-file",
+                "script.fish: unclassified (programming language suffix .fish has no reader; "
+                "move or rename it)",
+            ),
+        }, output(result))
+        check = self.check_by_id(document, "source-chars")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "findings")],
+            ["broken.py:U+0000"],
+        )
 
     def test_files_need_only_the_checks_that_judge_them(self) -> None:
         self.add_file("test_a.py", "print('a')\n")

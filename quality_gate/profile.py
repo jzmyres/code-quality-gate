@@ -88,41 +88,6 @@ def _judged_languages(
             yield language
 
 
-def _unread_languages(
-    readers: list[AdapterDescriptor], drivers: Mapping[str, languages.Language],
-    inventory: InventoryClasses,
-) -> set[str | None]:
-    """List the languages of the code that none of the adapters has a reader for."""
-    return {
-        language for path in inventory.code_paths
-        if (language := inventory.languages[path]) is None
-        or not any(item.profile_rule.supports(language, drivers) for item in readers)
-    }
-
-
-def _language_adapters() -> list[AdapterDescriptor]:
-    """List the required adapters that read files by their language."""
-    return [item for item in _required_adapters() if not item.profile_rule.repository_wide]
-
-
-def _refuse_unmeasured(
-    config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> None:
-    """Refuse code in a language that no required per-file check reads."""
-    readers = _language_adapters()
-    unread = _unread_languages(readers, drivers, inventory)
-    paths = [path for path in sorted(inventory.code_paths) if inventory.languages[path] in unread]
-    if paths:
-        language = inventory.languages[paths[0]]
-        count = list(map(inventory.languages.get, paths)).count(language)
-        raise ConfigError(
-            f"{config.path}: standard profile requires a {readers[0].name} check that "
-            f"measures {language or 'unknown language'} code ({count} "
-            f"files detected): {paths[0]} in class {inventory.get(paths[0])!r} is not measured "
-            f"(no {readers[0].profile_rule.driver} reader)"
-        )
-
-
 def _crap_suites(
     config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
 ) -> dict[str, tuple[str, ...]]:
@@ -189,7 +154,6 @@ def _apply_standard(
     """Give the policy every check of the standard for the languages of its tree."""
     _files, inventory, _ = Inventory(root, config).classify()
     profiled = languages.Languages(drivers).profiled()
-    _refuse_unmeasured(config, profiled, inventory)
     standard = _standard_checks(config, declared, profiled, inventory)
     if config.error_root is None and "api-shape" in standard:
         raise ConfigError(

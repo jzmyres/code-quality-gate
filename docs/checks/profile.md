@@ -12,11 +12,11 @@ standard cannot know, and one that sets a value the standard fixes is refused wi
 Policy loading refuses a fixed key or value: `[names]` banned names and minimum length, CRAP
 thresholds and requires, clone `min_tokens`, `[hygiene].max_bytes`, the shape bounds and
 `crap_check`, the module-depth threshold, the test-cost ceilings, source-character `allow` and
-`deny`, and untyped-data sources the gate already knows. Loading also refuses a policy when code
-in a detected language has no required per-file rule with a reader for that language, when a
+`deny`, and untyped-data sources the gate already knows. Loading also refuses a policy when a
 language with code has no suite that measures it, or when `api_shape` applies and
-`[api_shape].error_root` is missing. The error names the rule, the language (`unknown language`
-when none is detected), one file and its class, or the setting and value.
+`[api_shape].error_root` is missing. The error names the language (`unknown language` when none is
+detected), one file and its class, or the setting and value. A programming-language file the gate
+has no reader for is refused by the inventory alone, not at policy load.
 
 The standard profile owns the banned names and minimum length in
 [names](names.md#source-names).

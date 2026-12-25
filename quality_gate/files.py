@@ -1,4 +1,8 @@
-"""Repository inspection, source languages, file inventory and hygiene."""
+"""Repository inspection, source languages, file inventory and hygiene.
+
+The programming-language suffixes are the `programming` entries of github-linguist's
+`languages.yml`, taken 2026-12-25, in lower case under the MIT licence.
+"""
 from __future__ import annotations
 
 import contextlib
@@ -105,35 +109,9 @@ class SourceLanguage(StrEnum):
 
     PYTHON = "python", (".py", ".pyi", ".pyw"), "module", "module"
     BASH = "bash", (".sh", ".bash"), "function", "variable"
-    FISH = "fish", (".fish",)
     LISP = "lisp", (".el", ".lisp"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
     PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")
-    JAVASCRIPT = "javascript", (".js", ".mjs", ".cjs")
-    JSX = "jsx", (".jsx",)
-    TYPESCRIPT = "typescript", (".ts",)
-    TSX = "tsx", (".tsx",)
-    JAVA = "java", (".java",)
-    KOTLIN = "kotlin", (".kt", ".kts")
-    SCALA = "scala", (".scala",)
-    CSHARP = "csharp", (".cs",)
-    GO = "go", (".go",)
-    RUST = "rust", (".rs",)
-    C_SOURCE = "c", (".c",)
-    C_HEADER = "c-header", (".h",)
-    CPP = "cpp", (".cc", ".cpp", ".cxx", ".hpp")
-    RUBY = "ruby", (".rb",)
-    PHP = "php", (".php",)
-    SWIFT = "swift", (".swift",)
-    CLOJURE = "clojure", (".clj",)
-    ELIXIR = "elixir", (".ex", ".exs")
-    ERLANG = "erlang", (".erl",)
-    HASKELL = "haskell", (".hs",)
-    OCAML = "ocaml", (".ml",)
-    LUA = "lua", (".lua",)
-    PERL = "perl", (".pl",)
-    R_SCRIPT = "r", (".r",)
-    SQL = "sql", (".sql",)
     MARKDOWN = "markdown", (".md",)
     JSON = "json", (".json",)
     MAKE = "make", (".mk",)
@@ -164,6 +142,97 @@ _INTERPRETER_LANGUAGE = dict.fromkeys(
 _DATA_LANGUAGES = frozenset({
     SourceLanguage.MARKDOWN, SourceLanguage.JSON, SourceLanguage.TOML, SourceLanguage.YAML,
     SourceLanguage.MAKE, SourceLanguage.LISP_DATA, SourceLanguage.PLAIN_DATA,
+})
+
+
+class _ProgrammingSuffixes:
+    """Hold the programming-language file suffixes and their lookup."""
+    SUFFIXES: Final = frozenset({
+    ".4dm", ".4gl", ".4th", ".6pl", ".6pm", ".8xp", ".8xp.txt", "._coffee", "._js", "._ls", ".a51", ".abap",
+    ".ada", ".adb", ".ado", ".adp", ".ads", ".agc", ".agda", ".ah1", ".ah2", ".ahk", ".ahkl", ".aidl", ".aj",
+    ".ak", ".al", ".aleo", ".alg", ".als", ".ampl", ".angelscript", ".apex", ".apl", ".app", ".app.src",
+    ".applescript", ".arc", ".arr", ".as", ".asax", ".asc", ".ascx", ".asd", ".asddls", ".ash", ".ashx",
+    ".asl", ".asm", ".asmx", ".asp", ".aspx", ".asy", ".au3", ".aug", ".auk", ".avs", ".avsi", ".aw", ".awk",
+    ".axd", ".axi", ".axi.erb", ".axs", ".axs.erb", ".b", ".bal", ".baml", ".bas", ".bash", ".bat", ".bats",
+    ".bb", ".bbappend", ".bbclass", ".bdy", ".be", ".befunge", ".bend", ".bf", ".bi", ".bicep",
+    ".bicepparam", ".bison", ".bmx", ".bones", ".boo", ".boot", ".bpl", ".bqn", ".bro", ".brs", ".bs",
+    ".bsl", ".bst", ".bsv", ".builder", ".bzl", ".c", ".c++", ".c3", ".cairo", ".cake", ".capnp", ".carbon",
+    ".cats", ".cbl", ".cc", ".ccp", ".cdc", ".cdf", ".cds", ".cedar", ".ceylon", ".cfc", ".cfm", ".cfml",
+    ".cgi", ".cginc", ".ch", ".chpl", ".chs", ".circom", ".cirru", ".cj", ".cjs", ".cjsx", ".ck", ".cl",
+    ".cl2", ".clar", ".click", ".clj", ".cljc", ".cljs", ".cljs.hl", ".cljscm", ".cljx", ".clle", ".clp",
+    ".cls", ".clue", ".clw", ".cmake", ".cmake.in", ".cmd", ".cnc", ".cob", ".cobol", ".cocci", ".coffee",
+    ".coffee.erb", ".coffee.md", ".com", ".command", ".compact", ".containerfile", ".coq", ".cp", ".cpp",
+    ".cppm", ".cps", ".cpy", ".cql", ".cr", ".cs", ".cs.pp", ".csc", ".csd", ".csh", ".csx", ".ctl", ".ctp",
+    ".cts", ".cu", ".cue", ".cuh", ".curry", ".cw", ".cwl", ".cxx", ".cy", ".cyp", ".cypher", ".d", ".dart",
+    ".das", ".dats", ".dax", ".db2", ".dcl", ".ddl", ".decls", ".dfm", ".dfy", ".dhall", ".di", ".djs",
+    ".dlm", ".dm", ".dml", ".do", ".dockerfile", ".doh", ".dpr", ".druby", ".dsc", ".dsl", ".dsp", ".dsr",
+    ".duby", ".dwl", ".dyalog", ".dyl", ".dylan", ".e", ".ebuild", ".ec", ".ecl", ".eclass", ".eclxml",
+    ".edgeql", ".eh", ".el", ".eld", ".eliom", ".eliomi", ".elm", ".elv", ".em", ".emacs", ".emacs.desktop",
+    ".emberscript", ".eq", ".erl", ".es", ".es6", ".escript", ".esdl", ".ets", ".ex", ".exs", ".eye", ".f",
+    ".f03", ".f08", ".f77", ".f90", ".f95", ".factor", ".fan", ".fancypack", ".fcgi", ".feature", ".fir",
+    ".fish", ".flex", ".flix", ".flux", ".fnc", ".fnl", ".for", ".forth", ".fp", ".fpp", ".fppi", ".fr",
+    ".frag", ".frg", ".frm", ".frt", ".fs", ".fsh", ".fshader", ".fsi", ".fst", ".fsti", ".fsx", ".fth",
+    ".ftl", ".ftlh", ".fun", ".fut", ".fx", ".fxh", ".fy", ".g", ".g4", ".gaml", ".gap", ".gawk", ".gco",
+    ".gcode", ".gd", ".gdb", ".gdbinit", ".gdshader", ".gdshaderinc", ".gemspec", ".geo", ".geom", ".gf",
+    ".gi", ".gjs", ".gleam", ".glf", ".glsl", ".glslf", ".glslv", ".gml", ".gms", ".gno", ".gnu", ".gnuplot",
+    ".go", ".god", ".golo", ".goose", ".gp", ".grace", ".groovy", ".grt", ".gs", ".gsc", ".gsh", ".gshader",
+    ".gsp", ".gst", ".gsx", ".gtpl", ".gts", ".gvy", ".gyp", ".gypi", ".h", ".h++", ".h.in", ".ha", ".hack",
+    ".hats", ".hb", ".hc", ".hcl", ".hexpat", ".hh", ".hhi", ".hic", ".hip", ".hlean", ".hlsl", ".hlsli",
+    ".hoon", ".hpp", ".hqf", ".hql", ".hrl", ".hs", ".hs-boot", ".hsc", ".hurl", ".hx", ".hxsl", ".hxx",
+    ".hy", ".i", ".i3", ".i7x", ".ice", ".iced", ".icl", ".idc", ".idr", ".ig", ".ihlp", ".ijm", ".ijs",
+    ".ik", ".il", ".ily", ".imba", ".inc", ".ink", ".inl", ".ino", ".intr", ".io", ".iol", ".ipf", ".ipp",
+    ".isl", ".ispc", ".iss", ".ixx", ".j", ".jac", ".jai", ".jake", ".janet", ".jav", ".java", ".javascript",
+    ".jbuilder", ".jcl", ".jflex", ".jison", ".jisonlex", ".jl", ".jq", ".js", ".js.erb", ".jsb", ".jscad",
+    ".jsfl", ".jsh", ".jslib", ".jsm", ".jsonnet", ".jsp", ".jspre", ".jss", ".jsx", ".jte", ".just", ".k",
+    ".kak", ".kerml", ".kid", ".kk", ".kojo", ".krl", ".ks", ".ksh", ".ksy", ".kt", ".ktm", ".kts", ".l",
+    ".lagda", ".langium", ".las", ".lasso", ".lasso8", ".lasso9", ".ld", ".lds", ".lean", ".leo", ".lex",
+    ".lfe", ".lgt", ".lhs", ".libsonnet", ".lid", ".lidr", ".ligo", ".linq", ".liq", ".lisp", ".litcoffee",
+    ".livecodescript", ".lkml", ".ll", ".lmi", ".lobster", ".logtalk", ".lol", ".lookml", ".lp", ".lpr",
+    ".ls", ".lsf", ".lsl", ".lslp", ".lsp", ".lua", ".luau", ".lvclass", ".lvlib", ".lvproj", ".ly", ".m",
+    ".m2", ".m3", ".m4", ".ma", ".mak", ".make", ".makefile", ".mako", ".mao", ".maple", ".mata", ".matah",
+    ".mathematica", ".matlab", ".mawk", ".maxhelp", ".maxpat", ".maxproj", ".mbt", ".mc", ".mcfunction",
+    ".mch", ".mcr", ".md", ".metal", ".metta", ".mf", ".mg", ".mill", ".minid", ".mint", ".mirah", ".mjs",
+    ".mk", ".mkfile", ".ml", ".ml4", ".mli", ".mligo", ".mlir", ".mll", ".mly", ".mm", ".mmk", ".mms", ".mo",
+    ".mod", ".module.bazel", ".mojo", ".monkey", ".monkey2", ".moo", ".moon", ".move", ".mp", ".mpl", ".mps",
+    ".mq4", ".mq5", ".mqh", ".mrc", ".ms", ".msd", ".msg", ".mspec", ".mss", ".mt", ".mts", ".mu", ".mud",
+    ".muf", ".mumps", ".mxt", ".myt", ".mzn", ".n", ".nas", ".nasl", ".nasm", ".nawk", ".nb", ".nbp", ".nc",
+    ".ncl", ".ne", ".nearley", ".ned", ".nf", ".ni", ".nim", ".nim.cfg", ".nimble", ".nimrod", ".nims",
+    ".nit", ".nix", ".njs", ".nl", ".nlogo", ".nomad", ".nqp", ".nr", ".nse", ".nsh", ".nsi", ".nss", ".nu",
+    ".numpy", ".numpyw", ".numsc", ".nut", ".ny", ".ob2", ".odin", ".ol", ".omgrofl", ".ooc", ".opa",
+    ".opal", ".opencl", ".opy", ".orc", ".os", ".overpassql", ".ox", ".oxh", ".oxo", ".oxygene", ".oz", ".p",
+    ".p4", ".p6", ".p6l", ".p6m", ".p8", ".pac", ".pacscript", ".pact", ".pan", ".parrot", ".pas", ".pascal",
+    ".pasm", ".pat", ".pb", ".pbi", ".pbt", ".pc", ".pck", ".pd_lua", ".pddl", ".pde", ".peggy", ".pegjs",
+    ".pep", ".perl", ".pgsql", ".ph", ".php", ".php3", ".php4", ".php5", ".phps", ".phpt", ".pig", ".pike",
+    ".pir", ".pkb", ".pkg", ".pkl", ".pks", ".pl", ".pl1", ".pl6", ".plb", ".pli", ".plot", ".pls", ".plsql",
+    ".plt", ".pluginspec", ".plx", ".pm", ".pm6", ".pml", ".pmod", ".podsl", ".podspec", ".pogo", ".polar",
+    ".pony", ".por", ".pov", ".pp", ".pprx", ".pq", ".praat", ".prawn", ".prc", ".prg", ".pri", ".pro",
+    ".prolog", ".prw", ".ps1", ".psc", ".psd1", ".psgi", ".psm1", ".purs", ".pwn", ".pxd", ".pxi", ".py",
+    ".py3", ".pyde", ".pyi", ".pyp", ".pyt", ".pyw", ".pyx", ".q", ".qasm", ".qbs", ".qc", ".ql", ".qll",
+    ".qml", ".qnt", ".qs", ".r", ".r2", ".r3", ".rabl", ".rake", ".raku", ".rakumod", ".rascript", ".rb",
+    ".rbbas", ".rbfrm", ".rbi", ".rbmnu", ".rbres", ".rbtbar", ".rbuild", ".rbuistate", ".rbw", ".rbx",
+    ".rbxs", ".rchit", ".rd", ".re", ".reb", ".rebol", ".red", ".reds", ".rego", ".rei", ".religo", ".res",
+    ".resi", ".resource", ".rex", ".rexx", ".rg", ".rhai", ".rhistory", ".ring", ".rkt", ".rktd", ".rktl",
+    ".rl", ".rmiss", ".robot", ".roc", ".rockspec", ".rpgle", ".rpy", ".rs", ".rs.in", ".rsc", ".rsh",
+    ".rsx", ".ru", ".ruby", ".s", ".sage", ".sagews", ".sail", ".sas", ".sats", ".sbatch", ".sbt", ".sc",
+    ".scad", ".scala", ".scd", ".sce", ".scenic", ".sch", ".sci", ".scm", ".sco", ".scpt", ".scrbl", ".sdc",
+    ".sed", ".self", ".sexp", ".sh", ".sh-session", ".sh.in", ".shader", ".shen", ".sieve", ".sig", ".sip",
+    ".sj", ".sjs", ".sk", ".sl", ".slang", ".sld", ".sls", ".slurm", ".sma", ".smali", ".smithy", ".smk",
+    ".sml", ".smt", ".smt2", ".snakefile", ".sol", ".sp", ".spc", ".spec", ".spin", ".sps", ".sqf", ".sql",
+    ".sqlrpgle", ".sra", ".sru", ".srw", ".ss", ".ssjs", ".st", ".stan", ".star", ".sthlp", ".story",
+    ".surql", ".sv", ".svh", ".sw", ".swg", ".swift", ".swig", ".sysml", ".t", ".tac", ".tact", ".tag",
+    ".talon", ".tape", ".tcc", ".tcl", ".tcl.in", ".tcsh", ".td", ".tesc", ".tese", ".tf", ".tfvars",
+    ".thor", ".thrift", ".thy", ".tl", ".tla", ".tlv", ".tm", ".tmux", ".tofu", ".toit", ".tolk", ".tool",
+    ".tpb", ".tpl", ".tpp", ".tps", ".trg", ".trigger", ".ts", ".tsp", ".tsrx", ".tst", ".tsx", ".tu",
+    ".txl", ".txx", ".typ", ".ua", ".uc", ".udo", ".uno", ".upc", ".uplc", ".ur", ".urs", ".v", ".vala",
+    ".vapi", ".vark", ".vb", ".vba", ".vbhtml", ".vbs", ".vcl", ".veo", ".verse", ".vert", ".veryl", ".vh",
+    ".vhd", ".vhdl", ".vhf", ".vhi", ".vho", ".vhs", ".vht", ".vhw", ".vim", ".vim9", ".vimrc", ".vmb",
+    ".volt", ".vpy", ".vrx", ".vs", ".vsh", ".vshader", ".vw", ".vy", ".w", ".wast", ".wat", ".watchr",
+    ".wdl", ".webidl", ".wesl", ".wgsl", ".whiley", ".wisp", ".wl", ".wlk", ".wls", ".wlt", ".wlua",
+    ".workflow", ".wren", ".ws", ".wsgi", ".x", ".x10", ".x68", ".xc", ".xdc", ".xi", ".xm", ".xojo_code",
+    ".xojo_menu", ".xojo_report", ".xojo_script", ".xojo_toolbar", ".xojo_window", ".xpl", ".xproc", ".xpy",
+    ".xq", ".xql", ".xqm", ".xquery", ".xqy", ".xrl", ".xs", ".xsh", ".xsjs", ".xsjslib", ".xsl", ".xslt",
+    ".xtend", ".xzap", ".y", ".yacc", ".yap", ".yar", ".yara", ".yrl", ".yul", ".yy", ".z3", ".zap", ".zeek",
+    ".zep", ".zig", ".zig.zon", ".zil", ".zimpl", ".zmpl", ".zpl", ".zs", ".zsh", ".zsh-theme",
 })
 
 
@@ -969,6 +1038,7 @@ class Source:
     interpreter: str | None = field(default=None, kw_only=True)
     executable: bool = field(default=False, kw_only=True)
     binary: bool = field(default=False, kw_only=True)
+    programming_suffix: str | None = field(default=None, kw_only=True)
 
     @property
     def code(self) -> bool:
@@ -978,9 +1048,11 @@ class Source:
     @property
     def _refusal(self) -> str | None:
         """Name the kind of file that may be code when language signals cannot decide."""
+        if self.programming_suffix is not None:
+            return f"programming language suffix {self.programming_suffix} has no reader"
         if self.interpreter is not None:
             return f"unknown interpreter {self.interpreter!r} may run code"
-        if self.executable and not self.code and not self.binary:
+        if self.executable and not self.binary:
             return "executable file of no known code language may be code"
         return None
 
@@ -1061,11 +1133,28 @@ class Source:
     ) -> Source:
         language, unknown = cls._interpret(first_line, path)
         suffix_language = cls._of_path(path).language
+        suffix = cls._programming_suffix(path) if not binary else None
         if language is not None:
             return cls(language, executable=executable, binary=binary)
+        if suffix is not None:
+            return cls(
+                None, interpreter=unknown, executable=executable, binary=binary,
+                programming_suffix=suffix,
+            )
         if unknown is not None and not _is_code_language(suffix_language):
             return cls(None, interpreter=unknown, executable=executable, binary=binary)
         return cls(suffix_language, interpreter=unknown, executable=executable, binary=binary)
+
+    @staticmethod
+    def _programming_suffix(path: PurePosixPath | Path) -> str | None:
+        name = path.name.lower()
+        position = name.find(".")
+        while position >= 0:
+            suffix = name[position:]
+            if suffix in _ProgrammingSuffixes.SUFFIXES and suffix not in _LANGUAGE_BY_SUFFIX:
+                return suffix
+            position = name.find(".", position + 1)
+        return None
 
 
 def _read_head(path: Path) -> bytes:

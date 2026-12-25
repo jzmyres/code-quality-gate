@@ -403,8 +403,7 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
         self.assertEqual(
             report_text(result, "reason"),
-            "run.sh: public names not measured (bash); "
-            "tool.js: public names not measured (javascript)",
+            "run.sh: public names not measured (bash)",
         )
 
     def test_refactor_allows_a_missing_import_during_collection(self) -> None:

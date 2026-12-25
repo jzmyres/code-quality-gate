@@ -11,7 +11,7 @@ and the policy's `module_dirs`. See the [inventory section](../../README.md#inve
 | --- | --- |
 | `unsupported-file` | A path is neither a regular file nor a symlink. |
 | `unreadable-file` | A path cannot be inspected, or its shebang cannot be read. |
-| `unclassified-file` | The file may be code and the convention cannot tell: an unknown or malformed interpreter line without a known code language, or an executable non-binary file without a known code language. |
+| `unclassified-file` | The file may be code and the convention places it in no class: a text file whose suffix belongs to a programming language without a gate reader, an unknown or malformed interpreter line without a known code language, or an executable non-binary file without a known code language. |
 | `misplaced-code` | A code file lies outside every declared `module_dirs` entry. |
 | `unused-module-directory` | A `module_dirs` entry contains no tracked file. |
 
@@ -49,10 +49,15 @@ in `doc`, and a data file in a `test` or `tests` directory stays in `fixture`.
 
 A file with no known language suffix or name, no interpreter line, and no executable mode is an
 ordinary file of no known kind, even when its content is binary such as an image or compiled object.
-Binary content is never code. A file with an unknown interpreter line or a malformed shebang is
-unclassified unless the filename identifies a known code language; an executable non-binary file
+The programming-language suffixes are the `programming` entries of github-linguist's `languages.yml`,
+taken 2026-12-25, in lower case under the MIT licence, kept once in
+`quality_gate/files.py`; a suffix the gate already classes keeps that class. A text
+file whose lower-case suffix is one of those programming-language suffixes and has no gate reader
+is unclassified: inventory fails and its message names the file and the suffix. Binary content is
+never code, so a binary file passes. A file with an unknown interpreter line or a malformed shebang
+is unclassified unless the filename identifies a known code language; an executable non-binary file
 without a known code language is unclassified too. Inventory fails in either case and its message
-names the interpreter or the executable kind. The decision uses the file's content, mode,
+names the interpreter, the suffix or the executable kind. The decision uses the file's content, mode,
 interpreter line and known language suffixes, never a list of harmless names.
 
 A finding has `subject`, `rule`, `message` and `blocking`. The subject is the path or the module

@@ -278,6 +278,37 @@ adapter = "path_scope"
         self.assertIn("executable file of no known code language", text)
         self.refused()
 
+    def test_text_file_with_programming_suffix_and_no_reader_fails_by_name(self) -> None:
+        paths = {
+            "src/a.dart": ".dart",
+            "tool.zig": ".zig",
+            "script.ps1": ".ps1",
+            "run.awk": ".awk",
+            "solve.jl": ".jl",
+            "prompt.zsh": ".zsh",
+            "build.groovy": ".groovy",
+            "module.vb": ".vb",
+            "header.h.in": ".h.in",
+            "chip.8xp.txt": ".8xp.txt",
+            "staged.rs.in": ".rs.in",
+            "config.nim.cfg": ".nim.cfg",
+            "cache.zig.zon": ".zig.zon",
+            "pkg.module.bazel": ".module.bazel",
+            "notes.coffee.md": ".coffee.md",
+            "script.fish": ".fish",
+        }
+        for path in paths:
+            self.add_file(path, "content\n")
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), len(paths), text)
+        for path, suffix in paths.items():
+            with self.subTest(path=path):
+                self.assertIn(f"{path}: unclassified", text)
+                self.assertIn(
+                    f"programming language suffix {suffix} has no reader", text,
+                )
+
     def test_shebang_detection_needs_no_patterns(self) -> None:
         self.add_file("script", "#!/bin/sh\necho hi\n")
         _paths, classes, violations = self.classified()

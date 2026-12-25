@@ -235,31 +235,6 @@ adapter = "comments"
         self.assertEqual(check["outcome"], "error")
         self.assertIn("cannot read sample.el", report_text(check, "reason"))
 
-    def test_comments_none_unread_languages_report_missing_readers_with_findings(self) -> None:
-        self.add_file("a.js", "let value = 1;\n")
-        self.add_file("a.py", "# first\n# second\n")
-        self.add_file("z.py", "x = 1  # c\n")
-        self.add_file("z.js", "let value = 1;\n")
-        check = self.check_comments_none(1)
-        self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "comments", "paths": ["a.js", "z.js"]},
-        ])
-        self.assertEqual(report_rows(check, "measurement", "findings"), [
-            {"path": "a.py", "line": 1, "text": "# first"},
-            {"path": "a.py", "line": 2, "text": "# second"},
-            {"path": "z.py", "line": 1, "text": "# c"},
-        ])
-
-    def test_comments_names_language_without_a_measurement(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.add_file("sample.js", "let value = 1;\n")
-        check = self.check_comments_none(1)
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "comments", "paths": ["sample.js"]},
-        ])
-
     def shell_check(
         self,
         path: str,

@@ -26,7 +26,7 @@ from quality_gate import (
     adapters, elisp_lang, languages, python_lang, shell_lang, thresholds as ratchet, variant_dispatch,
 )
 from quality_gate.adapters import load_config
-from quality_gate.files import SourceLanguage
+from quality_gate.files import InventoryClasses, Source, SourceLanguage
 from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.graph_evidence import Edge, GraphSource, ImportBinding
 from quality_gate.json_input import JsonObject
@@ -829,6 +829,9 @@ class DriverLanguageTests(VariantCase):
             fixture_context(
                 root=self.repo, config=config, check=config.checks[VARIANT_CHECK],
                 sources=_FixtureSources(files=paths),
+            ),
+            classes=InventoryClasses(
+                {}, {path: Source("lua") for path in paths}, set(paths), gitlinks=set(),
             ),
             language_drivers={**adapters.language_drivers(), "lua": record},
         )

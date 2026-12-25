@@ -363,18 +363,6 @@ class SwallowedErrorsTests(FixtureCase):
         for path in ("sample.py", "sample.sh", "sample.el"):
             self.assertIn(f"cannot read {path}", reason)
 
-    def test_missing_driver_is_visible_as_not_measured(self) -> None:
-        self.add_file("sample.js", "let value = 1;\n")
-        self.git("add", "-A")
-        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, CHECK)
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "swallowed_errors", "paths": ["sample.js"]},
-        ])
-        self.assertIn("javascript: not measured (no swallowed_errors reader)", result.stderr)
-
     def test_exception_class_does_not_exempt_its_file(self) -> None:
         self.write_config(CONFIG + """
 """)

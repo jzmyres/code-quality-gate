@@ -240,12 +240,16 @@ tracked or stageable file. The gate classifies files by a fixed convention table
 tests by the test runner's discovery convention, CI by its location, documentation and licences by
 name, and configuration and submodules by their standard forms. See the
 [convention table](docs/checks/inventory.md#convention-table). A file that is not code takes no
-inventory failure whatever its name or suffix: a binary file, or a file with no known language suffix
-or name, no interpreter and no executable mode, is recorded in `other` with `code` false, and the
-result still lists it. A file whose content is code is placed in a code class and nowhere else, so a
-classification cannot hide code. A file with an unknown interpreter or malformed shebang, or an
-executable non-binary file, without a known code language is reported as unclassified, naming its
-kind, and fails inventory.
+inventory failure for its suffix: a binary file, or a file with no known language suffix or name, no
+interpreter and no executable mode, is recorded in `other` with `code` false, and the result still
+lists it. The programming-language suffixes are the `programming` entries of github-linguist's
+`languages.yml`, taken 2026-12-25, in lower case under the MIT licence, kept once in
+`quality_gate/files.py`; a suffix the gate already classes keeps that class. A text
+file whose suffix is one of those programming-language suffixes and has no gate reader is unclassified:
+inventory fails and names the file and its suffix. A file whose content is code is placed in a code
+class and nowhere else, so a classification cannot hide code. A file with an unknown interpreter or
+malformed shebang, or an executable non-binary file, without a known code language is reported as
+unclassified, naming its kind, and fails inventory.
 
 Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
@@ -291,7 +295,9 @@ The Makefile, TOML, and YAML records supply only comments, and `profile=False` k
 outside the standard profile. Emacs Lisp data (`.eld`) is `lisp-data`, and plain data files
 (`.txt`, `.patch`, `.diff`, `.env`, `.conf`) are `plain-data`: data languages with no driver, so
 checks read them only as data where they need it. A check that requests an unavailable
-measurement reports the language and measurement as unmeasured.
+measurement reports the language and measurement as unmeasured. Programming-language suffixes the
+gate has no reader for are declared once in `quality_gate/files.py`, the `programming`
+entries of github-linguist's `languages.yml`, taken 2026-12-25, in lower case under the MIT licence.
 
 To add a language, bind one record in the language registry. Put its measurement
 functions in a language-owned module and declare that module in the gate's module

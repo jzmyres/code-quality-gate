@@ -726,20 +726,29 @@ def local(argv):
         self.assertIn("sample.sh", checked.reason or "")
         self.assertIn("field Param.Value", checked.reason or "")
 
-    def test_env_surface_unknown_files_report_missing_readers(self) -> None:
+    def test_env_surface_unread_programming_file_fails_inventory_and_judges_known_file(self) -> None:
         self.configure()
-        self.add_file("a.py", 'import subprocess\nsubprocess.run([], env={"CHILD": "value"})\n')
+        self.add_file("a.py", 'import os\nos.getenv("OTHER")\n')
         self.add_file("a.js", "export const flag = true;\n")
-        check = self.inventory(1)
-        self.assertEqual(check["outcome"], "unsupported")
-        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
-            {"language": "javascript", "driver": "env_surface", "paths": ["a.js"]},
-        ])
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "env_surface", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        inventory = self.check_by_id(report, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertIn(
+            "inventory/unclassified-file: a.js: unclassified "
+            "(programming language suffix .js has no reader; move or rename it)",
+            result.stderr,
+        )
+        check = self.check_by_id(report, "env_surface")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(
+            [row["path"] for row in report_rows(check, "measurement", "findings")],
+            ["a.py"],
+        )
         self.assertEqual(
             env_surface.measure(self.repo, ["a.unknown"]), ([], ["a.unknown: no env_surface driver"]),
         )
-        self.assertEqual(report_rows(check, "measurement", "findings"), [])
-        self.assertEqual(report_rows(check, "measurement", "child_environments")[0]["name"], "CHILD")
 
     def test_env_surface_missing_emacs_fails_with_path(self) -> None:
         self.add_file("example.el", '(getenv "HOME")')

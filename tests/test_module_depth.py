@@ -350,16 +350,43 @@ adapter = "module_depth"
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def test_a_changed_file_without_a_reader_leaves_the_move_rule_measured(self) -> None:
-        check = self._judge_change({
+        (self.repo / "a.py").unlink(missing_ok=True)
+        base_files = {
             "a/defs.py": "def one(): return 1\ndef two(): return 2\n",
             "b/user.py": "from a.defs import one, two\none()\ntwo()\n",
+            "b/unread.el": "(setq value 1)\n",
             "b/unread.js": "function unread() {}\n",
-        }, {
-            "a/defs.py": "def one(): return 1\n",
-            "c/moved.py": "def two(): return 2\n",
-            "b/user.py": "from a.defs import one\nfrom c.moved import two\none()\ntwo()\n",
-            "b/unread.js": "function changed() {}\n",
-        }, _BOUND_OF_ONE)
+        }
+        for path, content in base_files.items():
+            self.add_file(path, content)
+        self.write_config(
+            BASE_CONFIG + '\n[checks.module-depth]\nadapter = "module_depth"\n' + _BOUND_OF_ONE
+        )
+        self.commit_all("base")
+        self.add_file("a/defs.py", "def one(): return 1\n")
+        self.add_file(
+            "b/user.py",
+            "from a.defs import one\nfrom c.moved import two\none()\ntwo()\n",
+        )
+        self.add_file("c/moved.py", "def two(): return 2\n")
+        self.add_file("b/unread.js", "function changed() {}\n")
+        self.commit_all("change")
+        lisp = adapters.language_drivers()[SourceLanguage.LISP]
+        drivers = {
+            **adapters.language_drivers(),
+            SourceLanguage.LISP: replace(lisp, shape_facts=None),
+        }
+        with mock.patch.object(checks, "language_drivers", return_value=drivers):
+            result, document = self.run_json("--only", "module-depth", "--diff-base", "HEAD^")
+        self.assertEqual(result.returncode, 1, output(result))
+        inventory = self.check_by_id(document, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertIn(
+            "inventory/unclassified-file: b/unread.js: unclassified "
+            "(programming language suffix .js has no reader; move or rename it)",
+            result.stderr,
+        )
+        check = self.check_by_id(document, "module-depth")
         self.assertEqual(only_finding(check)["rule"], "module_depth/move")
 
     def test_an_over_bound_fixture_file_in_the_gate_tree_fails(self) -> None:
