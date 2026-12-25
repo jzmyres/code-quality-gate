@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from collections.abc import Callable
 from dataclasses import replace
@@ -12,8 +14,8 @@ from support import GATE
 from support_rewrites import rewrites
 
 from quality_gate import adapters, checks
-from quality_gate.files import Source
-from quality_gate.json_input import array, field, mapping
+from quality_gate.files import DiffBaseOverride, Inventory, ReadRecord, Source
+from quality_gate.json_input import JsonObject, array, field, mapping
 from quality_gate.runner import Scratch
 
 __all__ = ()
@@ -79,6 +81,36 @@ def _parts() -> list[_Examples]:
     return parts
 
 
+def _measure(example: checks._CatalogFixture) -> tuple[set[str], list[JsonObject]]:
+    """Run the source check and its prerequisites on the fixture under the standard policy."""
+    with (
+        Scratch.directory(prefix="qg-catalog-") as directory,
+        contextlib.redirect_stderr(io.StringIO()),
+        contextlib.redirect_stdout(io.StringIO()),
+        ReadRecord().complete(),
+    ):
+        root = Path(directory)
+        base = checks._build_fixture(root, example)
+        config = adapters.load_config(root)
+        paths, classes, violations = Inventory(root, config).classify()
+        if violations:
+            raise ValueError(f"{example.rule}: {violations}")
+        adapter = example.rule.partition("/")[0]
+        check, = [item for item in config.checks.values() if item.adapter == adapter]
+        results = checks.run_policy_checks(
+            workspace=checks.CheckInventory(
+                root=root, config=config, files=paths, classes=classes, inventory_code=0,
+            ),
+            selection=checks.CheckSelectionPlan(
+                selected_ids=checks._selected_check_ids(config, [check.id]),
+                base_override=DiffBaseOverride.requested(root, base),
+            ),
+        )
+        result, = [item for item in results if item.id == check.id]
+        rules = checks._reported_rules(mapping(result.to_json(), check.id), check.id)
+        return rules, result.finding_documents()
+
+
 def _diagnostics(examples: _Examples) -> dict[str, set[str]]:
     """Run the delegated tools once on independent modules under the same policy."""
     inputs: dict[str, str] = {}
@@ -94,19 +126,16 @@ def _diagnostics(examples: _Examples) -> dict[str, set[str]]:
             if inputs.setdefault(path, content) != content:
                 raise ValueError(f"{name}: inconsistent batch input {path}")
     example = replace(fixture, commits=((message, inputs),))
-    with Scratch.directory(prefix="qg-diagnostics-") as directory:
-        root = Path(directory)
-        base = checks._build_fixture(root, example)
-        check, only = checks._fixture_check(root, example.rule.partition("/")[0])
-        result = checks._result_row(checks._run_this_gate(root, only, base), check)
-    rules = checks._reported_rules(result, check)
-    findings = {name: set[str]() for name in examples}
-    for entry in array(result["findings"], check):
-        finding = mapping(entry, check)
-        rule = field(finding["rule"], str, check)
-        if rule in rules:
-            for item in array(finding["locations"], rule):
-                path = field(mapping(item, rule)["path"], str, rule)
+    rules, rows = _measure(example)
+    findings: dict[str, set[str]] = {name: set() for name in examples}
+    for row in rows:
+        rule = field(row["rule"], str, "diagnostic")
+        if rule in rules and field(row["blocking"], bool, rule):
+            locations = array(row["locations"], rule)
+            if not locations:
+                raise ValueError(f"Expected a diagnostic location for {rule}")
+            for location in locations:
+                path = field(mapping(location, rule)["path"], str, rule)
                 findings[owners[path]].add(rule)
     return findings
 
@@ -123,16 +152,23 @@ class CatalogRewriteTests(unittest.TestCase):
         cls.diagnostics = {}
         for adapter, descriptor in adapters.ADAPTERS.items():
             if any(rule.delegated for rule in descriptor.rules):
-                batch = {
-                    name: fixture for part in cls.parts for name, fixture in part.items()
-                    if fixture.rule.partition("/")[0] == adapter
-                }
-                if batch:
+                batches: dict[tuple[tuple[str, str], ...], _Examples] = {}
+                for part in cls.parts:
+                    for name, fixture in part.items():
+                        if fixture.rule.partition("/")[0] != adapter or len(fixture.commits) != 1:
+                            continue
+                        files = fixture.commits[0][1]
+                        shared = tuple(
+                            (path, text) for path, text in files.items()
+                            if not Source.of_blob(path, text.encode()).code
+                        )
+                        if len(files) - len(shared) == 1:
+                            batches.setdefault(shared, {})[name] = fixture
+                for batch in batches.values():
                     cls.diagnostics.update(_diagnostics(batch))
 
     def _judge(self, part: int) -> None:
         measured: dict[tuple[str, str], set[str]] = {}
-        catalog = checks._catalog_languages()
         for name, fixture in self.parts[part].items():
             for commits in rewrites(fixture.commits):
                 with self.subTest(name=name):
@@ -141,7 +177,7 @@ class CatalogRewriteTests(unittest.TestCase):
                         measured[key] = self.diagnostics[name]
                     if key not in measured:
                         example = replace(fixture, commits=commits)
-                        measured[key] = checks._measure_fixture(example, catalog, checks._run_this_gate)
+                        measured[key], _rows = _measure(example)
                     rules = measured[key]
                     if fixture.expect == "flag":
                         self.assertIn(fixture.rule, rules)

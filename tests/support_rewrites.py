@@ -390,7 +390,8 @@ def rewrites(commits: _History) -> Iterator[_History]:
             if block is not _unchanged:
                 blocks[path] = block
                 prefix = next(
-                    (line for line in content.splitlines() if line.strip() and not line.startswith(("#", ";"))),
+                    (line for line in content.splitlines()
+                     if line.strip() and not line.startswith(("#", ";"))),
                     path,
                 )
                 groups.setdefault(path, prefixes.get(prefix, 0))
