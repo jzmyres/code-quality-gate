@@ -164,6 +164,10 @@ _DATA_LANGUAGES = frozenset({
     SourceLanguage.MARKDOWN, SourceLanguage.JSON, SourceLanguage.TOML, SourceLanguage.YAML,
     SourceLanguage.MAKE, SourceLanguage.LISP_DATA, SourceLanguage.PLAIN_DATA,
 })
+
+
+def _is_code_language(language: str | None) -> bool:
+    return language is not None and language not in _DATA_LANGUAGES
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
     stat.S_IFIFO: "FIFO",
@@ -951,14 +955,25 @@ def _matches_patterns(value: str, patterns: tuple[str, ...]) -> bool:
 
 @dataclass(frozen=True)
 class Source:
-    """Hold a file's detected language, and whether its shebang names an interpreter of no known one."""
+    """Hold a file's detected language and the signals that decide whether it is code."""
     language: str | None
-    foreign: bool = field(default=False, kw_only=True)
+    interpreter: str | None = field(default=None, kw_only=True)
+    executable: bool = field(default=False, kw_only=True)
+    binary: bool = field(default=False, kw_only=True)
 
     @property
     def code(self) -> bool:
         """Report whether the detected language is a programming language rather than data."""
-        return self.language is not None and self.language not in _DATA_LANGUAGES
+        return _is_code_language(self.language)
+
+    @property
+    def _refusal(self) -> str | None:
+        """Name the kind of file that may be code when language signals cannot decide."""
+        if self.interpreter is not None:
+            return f"unknown interpreter {self.interpreter!r} may run code"
+        if self.executable and not self.code and not self.binary:
+            return "executable file of no known code language may be code"
+        return None
 
     @staticmethod
     def first_line(content: bytes) -> str:
@@ -968,16 +983,26 @@ class Source:
     @classmethod
     def of_blob(cls, relative: str, content: bytes) -> Source:
         """Classify a regular Git blob by the decision of_file makes for a regular file."""
-        return cls._of_regular(cls.first_line(content), PurePosixPath(relative))
+        return cls._of_regular(
+            cls.first_line(content), PurePosixPath(relative),
+            binary=b"\x00" in content[:_SHEBANG_LIMIT],
+        )
 
     @classmethod
     def of_file(cls, path: Path) -> Source:
-        """Classify a file by its interpreter, basename, or suffix, reading regular link targets too."""
+        """Classify a file by its interpreter, basename, suffix and content, reading link targets."""
         fallback = cls._of_path(path)
         mode = path.lstat().st_mode
         linked_file = stat.S_ISLNK(mode) and path.is_file()
         if stat.S_ISREG(mode) or linked_file:
-            return cls._of_regular(_shebang_line(path), path)
+            target_mode = mode if stat.S_ISREG(mode) else path.stat().st_mode
+            first_line = _shebang_line(path)
+            content = _read_head(path)
+            return cls._of_regular(
+                first_line, path,
+                executable=bool(target_mode & 0o111),
+                binary=b"\x00" in content,
+            )
         return fallback
 
     @classmethod
@@ -1001,7 +1026,7 @@ class Source:
         if self.code:
             suffix = _TEST_SUFFIX if _is_test_name(name, discovery) else ""
             return f"{self.language}{suffix}"
-        if self.foreign:
+        if self._refusal is not None:
             return None
         return _non_code_class(name, self.language)
 
@@ -1009,18 +1034,38 @@ class Source:
     def _of_path(cls, path: PurePosixPath | Path) -> Source:
         return cls(_LANGUAGE_BY_NAME.get(path.name.lower(), SourceLanguage.of_suffix(path.suffix.lower())))
 
+    @staticmethod
+    def _interpret(first_line: str, path: PurePosixPath | Path) -> tuple[str | None, str | None]:
+        """Return the interpreter language or the unknown interpreter kind of a shebang line."""
+        if not first_line.startswith("#!"):
+            return None, None
+        command = _shebang_interpreter(first_line, path)
+        if command is None:
+            return None, first_line.strip()
+        language = SourceLanguage.of_interpreter(command)
+        return (language, None) if language is not None else (None, command)
+
     @classmethod
-    def _of_regular(cls, first_line: str, path: PurePosixPath | Path) -> Source:
-        interpreter = _shebang_interpreter(first_line, path)
-        if interpreter is None:
-            return cls._of_path(path)
-        language = SourceLanguage.of_interpreter(interpreter)
-        return cls(cls._of_path(path).language, foreign=True) if language is None else cls(language)
+    def _of_regular(
+        cls, first_line: str, path: PurePosixPath | Path, *,
+        executable: bool = False, binary: bool = False,
+    ) -> Source:
+        language, unknown = cls._interpret(first_line, path)
+        suffix_language = cls._of_path(path).language
+        if language is not None:
+            return cls(language, executable=executable, binary=binary)
+        if unknown is not None and not _is_code_language(suffix_language):
+            return cls(None, interpreter=unknown, executable=executable, binary=binary)
+        return cls(suffix_language, interpreter=unknown, executable=executable, binary=binary)
+
+
+def _read_head(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(_SHEBANG_LIMIT)
 
 
 def _shebang_line(path: Path) -> str:
-    with path.open("rb") as stream:
-        return Source.first_line(stream.read(_SHEBANG_LIMIT))
+    return Source.first_line(_read_head(path))
 
 
 _TEST_SUFFIX: Final = "-test"
@@ -1030,6 +1075,7 @@ _DOCUMENT_CLASS: Final = "doc"
 _CONFIG_CLASS: Final = "config"
 _CI_CLASS: Final = "ci"
 _FIXTURE_CLASS: Final = "fixture"
+_OTHER_CLASS: Final = "other"
 _SUBMODULE_CLASS: Final = "submodule"
 
 
@@ -1071,7 +1117,7 @@ def _non_code_class(path: PurePosixPath, language: str | None) -> str | None:
         return _DOCUMENT_CLASS
     if language in _DATA_LANGUAGES or path.name.startswith("."):
         return _CONFIG_CLASS
-    return None
+    return _OTHER_CLASS
 
 
 def _is_test_name(path: PurePosixPath, discovery: tuple[tuple[str, str], ...]) -> bool:
@@ -1107,6 +1153,7 @@ class InventoryClasses(dict[str, str]):
         _CONFIG_CLASS: _FileClass("Configuration, lock files and ignore rules"),
         _CI_CLASS: _FileClass("CI workflows"),
         _FIXTURE_CLASS: _FileClass("Data in a test directory", test=True),
+        _OTHER_CLASS: _FileClass("Files of no known kind", selectable=False),
         _SUBMODULE_CLASS: _FileClass("Submodules", selectable=False),
     }
 
@@ -1199,21 +1246,12 @@ class _InventoryValidator:
     sources: dict[str, Source] = field(default_factory=dict)
 
     def validate(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
-        files = []
+        files = [entry.path for entry in self.entries]
         for entry in self.entries:
-            relative = entry.path
-            files.append(relative)
-            source = Source(None) if entry.gitlink else self._record_source(relative)
-            if source is None:
-                continue
-            name = source.file_class(relative, discovery=self.config.discovery, gitlink=entry.gitlink)
-            if name is None:
-                self.violations.append(_inventory_violation(
-                    _UNCLASSIFIED_FILE, relative,
-                    f"{relative}: unclassified (the convention places it in no class; move or rename it)",
-                ))
-                continue
-            self.classes[relative] = name
+            if entry.gitlink:
+                self.classes[entry.path] = _SUBMODULE_CLASS
+            else:
+                self._record_source(entry.path)
         modules = self.config.module_dirs
         if modules is not None:
             self._check_module_placement(set(files) - self.gitlinks, modules)
@@ -1232,6 +1270,16 @@ class _InventoryValidator:
             ))
             return None
         self.sources[relative] = source
+        name = source.file_class(relative, discovery=self.config.discovery)
+        if name is not None:
+            self.classes[relative] = name
+            return source
+        reason = source._refusal
+        assert reason is not None
+        self.violations.append(_inventory_violation(
+            _UNCLASSIFIED_FILE, relative,
+            f"{relative}: unclassified ({reason}; move or rename it)",
+        ))
         return source
 
     def _check_module_placement(self, paths: set[str], modules: tuple[str, ...]) -> None:

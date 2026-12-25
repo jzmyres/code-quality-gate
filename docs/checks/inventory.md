@@ -11,7 +11,7 @@ and the policy's `module_dirs`. See the [inventory command](../../README.md#inve
 | --- | --- |
 | `unsupported-file` | A path is neither a regular file nor a symlink. |
 | `unreadable-file` | A path cannot be inspected, or its shebang cannot be read. |
-| `unclassified-file` | The convention table places a file in no class. |
+| `unclassified-file` | The file may be code and the convention cannot tell: an unknown interpreter, an executable file of no known code language, or another file that is not provably ordinary. |
 | `misplaced-code` | A code file lies outside every declared `module_dirs` entry. |
 | `unused-module-directory` | A `module_dirs` entry contains no tracked file. |
 
@@ -28,9 +28,11 @@ The first matching row places a file. No policy key changes the table.
 | `ci` | A file under `.github/workflows`. |
 | `doc` | A file with suffix `.md`, `.rst`, `.org` or `.adoc`, or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
 | `config` | A JSON, TOML, YAML, Make, Emacs Lisp data (`.eld`) or plain data (`.txt`, `.patch`, `.diff`, `.env`, `.conf`) file, or a file whose name starts with a dot. |
+| `other` | A file that is not code and matches no earlier row. |
 
 The `submodule` class is inventory-only: no check selects a submodule, and it is never opened or
-measured as a file.
+measured as a file. The `other` class is inventory-only too: no check selects it. Inventory records
+each ordinary file that is not code with `code` false and no unclassified finding.
 
 Python files outside test directories follow the start directory and filename pattern of each
 unittest discovery command or bundled sharder. When no such runner is declared, the Python
@@ -42,9 +44,16 @@ and no check compiles, lints or measures it as code. Plain data formats with suf
 `.patch`, `.diff`, `.env` and `.conf` are `plain-data`, so the convention table places them in
 `config` and no check compiles, lints or measures them as code; the checks that read every text file
 still read them. A recognized shebang takes precedence over the filename, including for links to
-regular files. An unknown interpreter leaves the file unclassified unless the filename identifies a
-programming language. A `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` name with `.txt` stays
+regular files. A `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` name with `.txt` stays
 in `doc`, and a data file in a `test` or `tests` directory stays in `fixture`.
+
+A file with no known language suffix or name, no interpreter line, and no executable mode is an
+ordinary file of no known kind, even when its content is binary such as an image or compiled object.
+Binary content is never code. A file with an unknown interpreter line, a malformed shebang, or an
+executable mode without a known code language is unclassified: the gate cannot separate code it
+cannot read from ordinary files, so inventory fails and its message names the interpreter or the
+executable kind. The decision uses the file's content, mode, interpreter line and known language
+suffixes, never a list of harmless names.
 
 A finding has `subject`, `rule`, `message` and `blocking`. The subject is the path or the module
 directory. Each printed line starts with `inventory: inventory/<rule>: `.

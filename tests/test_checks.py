@@ -234,7 +234,7 @@ adapter = "path_scope"
         for skipped in (False, True):
             with self.subTest(skipped=skipped), mock.patch.object(runner, "CHECK_POOL", 1 if skipped else 2):
                 if skipped:
-                    self.add_file("unclassified.xyz", "No matching inventory rule\n")
+                    self.add_file("unclassified.xyz", "#!/usr/bin/env mystery\n")
                     self.git("add", "unclassified.xyz")
                 result = self.run_qg("check", "--json", "--progress", "--only", *checks)
                 self.assertEqual(result.returncode, int(skipped), output(result))
@@ -262,17 +262,18 @@ adapter = "path_scope"
                     self.assertEqual([event["event"] for event in lifecycle], ["start", "done"])
                     self.assertIsInstance(lifecycle[1]["seconds"], (int, float))
                     if skipped and identifier in checks:
-                        self.assertEqual(lifecycle[1]["state"], "not measured")
+                        self.assertNotEqual(lifecycle[1]["state"], "not measured")
 
     def test_inventory_failure_keeps_python_suite_location_coverage(self) -> None:
         from support_python_tests import tests_config
 
         self.write_config(tests_config())
-        self.add_file("unclassified.xyz", "No matching inventory rule\n")
+        self.add_file("unclassified.xyz", "#!/usr/bin/env mystery\n")
         result, document = self.run_json("--only", "tests")
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
-        self.assertEqual(check["reason"], "skipped because inventory failed")
+        self.assertEqual(self.check_by_id(document, "inventory")["outcome"], "fail")
+        self.assertIn("coverage", report_text(check, "reason"))
         self.assertEqual(check["location_coverage"], "partial")
 
     def test_no_progress_lines_without_the_flag(self) -> None:

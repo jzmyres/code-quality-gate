@@ -93,7 +93,10 @@ for is outside the check, and the ledger lists that class as `excluded`. No poli
 check beyond its adapter's file kinds and readers. The inventory alone decides
 which files are code: a file is code when its language, name or shebang names a programming
 language; the fixed convention table places it in a code class and never hides code in another
-class. The adapter's descriptor states whether it judges test-flagged files and whether it judges
+class. A file that is not code, including an ordinary file of no known kind, is recorded without
+failing inventory. The decision uses the file's content, mode, interpreter line and known language
+suffixes; an unknown interpreter, a malformed shebang, or an executable file without a known code
+language fails as unclassified and names its kind. The adapter's descriptor states whether it judges test-flagged files and whether it judges
 files that are not code; code in a language that no required per-file rule measures is refused at
 load, naming the rule, the language (`unknown language` when none is detected), one file and its
 class.
@@ -164,7 +167,9 @@ The `surface-owner` check records one more kind of row: a process launch whose p
 not spell out. The row belongs to that check alone, because the other checks do not read programs.
 [Which launches it reads](checks/surface_owner.md)
 
-Checks skipped because inventory failed have no rows, since no language was detected.
+Checks skipped because an inventory error prevented file enumeration have no rows, since no language
+was detected. A file that inventory could not classify is left out of every check's selection while
+the checks still judge the files whose class is known.
 
 A source file its reader cannot read, decode or parse is an `error` in every check and
 every language: the check exits 1 and names the file and the reason in `reason` and

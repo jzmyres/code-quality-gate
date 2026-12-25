@@ -432,7 +432,7 @@ class DecisionHelperTests(unittest.TestCase):
             gate_result.CheckRun(detail, "check: fixture").result("fail"),
         ]
         self.assertEqual(checks._check_causes(config, inventory_failed), {
-            "inventory": ["inventory"], "tests": ["inventory"], "detail": ["inventory"],
+            "inventory": None, "tests": None, "detail": ["tests"],
         })
 
 

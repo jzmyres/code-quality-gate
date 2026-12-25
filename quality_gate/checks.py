@@ -480,17 +480,6 @@ def _run_check(
     return result
 
 
-def _skipped(check: CheckDef) -> CheckResult:
-    descriptor = check_descriptor(check)
-    result = CheckRun(replace(check, descriptor=descriptor), f"check: {check.id}").result(
-        "unsupported", execution=ExecutionOutcome.RUN_ERROR,
-        budget_seconds=descriptor.budget_seconds(check.spec),
-        reason="skipped because inventory failed",
-    )
-    result.duration_seconds = 0.0
-    return result
-
-
 def _builtin_result(
     identifier: str,
     *,
@@ -568,10 +557,6 @@ def _run_selected_check(
     workspace: CheckInventory,
     dependencies: _DispatchDependencies,
 ) -> CheckResult:
-    if workspace.inventory_code != 0:
-        result = _skipped(check)
-        print(f"check: {check.id}: {result.reason}", file=sys.stderr)
-        return result
     evidence_dir = directory / check.id
     evidence_dir.mkdir()
     prefix = f"check: {check.id}"
@@ -1398,7 +1383,7 @@ def _run_builtins(
     start = time.monotonic()
     failure: GateError | None = None
     files: list[str] = []
-    classes: dict[str, str] = {}
+    classes: dict[str, str] = InventoryClasses({}, {}, set(), gitlinks=set())
     violations: list[Violation] = []
     reported: Sequence[Violation | GateError] = violations
     rows = []
@@ -1498,8 +1483,6 @@ def _causes(
     """A check's root causes: ids for a consequence, null for a root."""
     if identifier not in config.checks:
         return None
-    if _unsatisfied(by_id.get("inventory")):
-        return ["inventory"]
     roots = _root_causes(config, identifier, by_id)
     return None if roots == [identifier] else roots
 

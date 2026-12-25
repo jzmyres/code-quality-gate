@@ -3936,20 +3936,21 @@ sh ./caller.sh
             for line, kind, operand, reason, targets in unresolved
         ], "NOERROR argument evidence")
 
-    def test_module_graph_inventory_failure_blocks_extraction(self) -> None:
+    def test_module_graph_judges_known_files_when_inventory_fails(self) -> None:
         self.configure_graph()
         self.commit_all()
-        self.add_file("unclassified.data", "")
-        with mock.patch.object(module_graph, '_dependencies') as extract:
+        self.add_file("unclassified.data", "#!/usr/bin/env mystery\n")
+        with mock.patch.object(
+            module_graph, "_dependencies", wraps=module_graph._dependencies,
+        ) as extract:
             result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
-        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 1)
         self.assertIn("unclassified.data", result.stderr)
         check = self.check_by_id(document, "module-graph")
-        self.assertEqual(check["outcome"], "unsupported")
+        self.assertEqual(check["outcome"], "pass")
         self.assertEqual(check["metric_version"], "module-graph/4")
-        self.assertEqual(check["reason"], "skipped because inventory failed")
-        self.assertNotIn("measurement", check)
-        extract.assert_not_called()
+        self.assertIn("measurement", check)
+        extract.assert_called()
 
     def test_tree_cycle_grouping_includes_edges_outside_legacy_witness(self) -> None:
         self.configure_graph()

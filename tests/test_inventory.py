@@ -10,7 +10,7 @@ import unittest
 from collections.abc import Callable
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_rows, report_text
+from support import BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows, report_text
 from quality_gate import adapters
 from quality_gate.adapters import load_config
 
@@ -140,19 +140,41 @@ adapter = "path_scope"
             expected,
         )
 
-    def test_plain_data_requires_a_known_final_suffix(self) -> None:
-        for path in ("versions", "versions.env", "versions.env.bak"):
-            self.add_file(path, "version=1\n")
+    def test_ordinary_files_of_no_known_kind_are_classified_other(self) -> None:
+        ordinary: dict[str, str | bytes] = {
+            "versions": "version=1\n",
+            "versions.env.bak": "version=1\n",
+            "CHANGELOG": "Changes\n",
+            "NEWS": "News\n",
+            "CHANGELOG.0": "Old changes\n",
+            ".github/PULL_REQUEST_TEMPLATE": "Describe the change.\n",
+            "docs/htmlxref.cnf": "htmlxref\n",
+            "Makefile.am": "SUBDIRS = src\n",
+            "configure.ac": "AC_INIT([demo], [1])\n",
+            "Cask": "(source gnu)\n",
+            "py.typed": "",
+            "manual.texi": "@chapter One\n",
+            "logo.png": b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR",
+            "libdemo.so": b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 8,
+        }
+        for path, content in ordinary.items():
+            self.add_file(path, content)
+        (self.repo / "libdemo.so").chmod(0o755)
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 1, output(result))
-        findings = report_rows(self.check_by_id(document, "inventory"), "findings")
-        self.assertEqual(
-            [(row["subject"], row["rule"]) for row in findings],
-            [
-                ("versions", "inventory/unclassified-file"),
-                ("versions.env.bak", "inventory/unclassified-file"),
-            ],
-        )
+        self.assertEqual(result.returncode, 0, output(result))
+        inventory = self.check_by_id(document, "inventory")
+        self.assertEqual(inventory["outcome"], "pass")
+        rows = {
+            row["path"]: row
+            for row in report_rows(inventory, "measurement", "inventory")
+        }
+        for path in ordinary:
+            with self.subTest(path=path):
+                self.assertEqual(rows[path]["class"], "other")
+                self.assertIs(rows[path]["code"], expr2=False)
+        other = report_object(document, "classes", "other")
+        self.assertIs(other["code"], expr2=False)
+        self.assertEqual(other["checks"], [])
 
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")
@@ -199,7 +221,7 @@ adapter = "path_scope"
             "config, cpp, cpp-test, csharp, csharp-test, doc, elixir, elixir-test, erlang, "
             "erlang-test, fixture, go, go-test, haskell, haskell-test, java, java-test, "
             "javascript, javascript-test, jsx, jsx-test, kotlin, kotlin-test, lisp, lisp-test, "
-            "lua, lua-test, ocaml, ocaml-test, perl, perl-test, php, php-test, python, "
+            "lua, lua-test, ocaml, ocaml-test, other, perl, perl-test, php, php-test, python, "
             "python-test, r, r-test, ruby, ruby-test, rust, rust-test, scala, scala-test, sql, "
             "sql-test, submodule, swift, swift-test, tsx, tsx-test, typescript, typescript-test\n",
         )
@@ -262,18 +284,32 @@ adapter = "path_scope"
 
     def test_unknown_shebang_document_is_unclassified(self) -> None:
         self.add_file("docs/notes.md", "#!/usr/bin/env mystery\n")
+        self.add_file("broken", "#!\n")
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("docs/notes.md: unclassified", result.stderr)
+        self.assertIn("unknown interpreter 'mystery'", result.stderr)
+        self.assertIn("broken: unclassified (unknown interpreter '#!'", result.stderr)
 
     def test_unclassified_file_fails(self) -> None:
-        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env fish\n")
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("mystery.txt", text)
         self.assertIn("unclassified", text)
+        self.assertIn("unknown interpreter 'fish'", text)
+
+    def test_executable_file_of_no_known_kind_fails_by_kind(self) -> None:
+        path = self.add_file("launch", "echo hello\n")
+        path.chmod(0o755)
+        result = self.run_qg("inventory")
+        text = output(result)
+        self.assertEqual(result.returncode, 1, text)
+        self.assertIn("launch", text)
+        self.assertIn("unclassified", text)
+        self.assertIn("executable file of no known code language", text)
 
     def test_shebang_detection_needs_no_patterns(self) -> None:
         self.add_file("script", "#!/bin/sh\necho hi\n")
@@ -514,12 +550,14 @@ adapter = "path_scope"
 
     def test_every_violation_is_printed(self) -> None:
         self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
-        self.add_file("other.zzz", "x\n")
+        executable = self.add_file("other.zzz", "x\n")
+        executable.chmod(0o755)
         result = self.run_qg("inventory")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("mystery.txt: unclassified", text)
         self.assertIn("other.zzz: unclassified", text)
+        self.assertIn("executable file of no known code language", text)
 
     def test_enumeration_failure_fails_inventory(self) -> None:
         env = self.fake_git_failing_ls_files()

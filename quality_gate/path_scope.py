@@ -109,8 +109,8 @@ def _measure(context: AdapterContext, selected: list[str]) -> list[static_findin
 
 def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:
     for relative in sorted(context.inventory_files):
-        name = context.classes[relative]
-        if name not in selected_classes:
+        name = context.classes.get(relative)
+        if name is not None and name not in selected_classes:
             print(
                 f"{context.prefix}: {relative}: not measured (class {name!r} is not selected)",
                 file=sys.stderr,

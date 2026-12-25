@@ -281,8 +281,24 @@ class CheckTests(FixtureCase):
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("inventory: inventory/unclassified-file: mystery.txt", text)
         self.assertIn("hygiene: 5 files within", text)
-        self.assertIn("skipped because inventory failed", text)
-        self.assertIn("check: consequences (smoke because inventory)", text)
+        self.assertIn("check: smoke (source_chars)", text)
+        self.assertNotIn("skipped because inventory failed", text)
+        self.assertNotIn("consequences", text)
+
+    def test_failed_inventory_still_judges_known_files(self) -> None:
+        self.add_file("a.py", b"print('\x00')\n")
+        self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
+        result, document = self.run_json("--only", "smoke")
+        text = output(result)
+        self.assertEqual(result.returncode, 1, text)
+        inventory = self.check_by_id(document, "inventory")
+        smoke = self.check_by_id(document, "smoke")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertEqual(smoke["outcome"], "fail")
+        self.assertEqual(
+            [row["subject"] for row in report_rows(smoke, "findings")],
+            ["a.py:U+0000"],
+        )
 
     def test_check_reports_hygiene_failure(self) -> None:
         self.write_config(
@@ -359,12 +375,12 @@ class CheckTests(FixtureCase):
         )
         self.assertTrue(diagnostics.output_tail.endswith("x" * 100))
 
-    def test_check_skips_clones_when_inventory_fails(self) -> None:
+    def test_check_runs_clones_when_inventory_fails(self) -> None:
         self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         self.write_config(with_clones())
         self.check_failure(
-            "check: clones: skipped because inventory failed",
-            "check: failed (inventory)",
+            "check: clones (clones)",
+            "inventory: inventory/unclassified-file: mystery.txt",
         )
 
 

@@ -302,16 +302,22 @@ Plain `inventory` and `check` refuse an unknown adapter at load.
 The gate classifies files by a fixed convention table it owns: language by extension and content,
 tests by the test runner's discovery convention, CI by its location, documentation and licences by
 name, and configuration and submodules by their standard forms. See the
-[convention table](docs/checks/inventory.md#convention-table). A file the table cannot place is
-reported as unclassified and fails inventory. A file whose content is code is placed in a code
-class and nowhere else, so a classification cannot hide code.
+[convention table](docs/checks/inventory.md#convention-table). A file that is not code takes no
+inventory failure whatever its name or suffix: a binary file, or a file with no known language suffix
+or name, no interpreter and no executable mode, is recorded in `other` with `code` false, and the
+result still lists it. A file whose content is code is placed in a code class and nowhere else, so a
+classification cannot hide code. A file with an unknown interpreter, a malformed shebang, or an
+executable mode without a known code language is reported as unclassified, naming its kind, and fails
+inventory.
 
 Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
 a path is unsupported or unreadable. The policy has no classification rules and no preserving
 subject prefixes: a policy that sets `classes`, `rule`, a check's `classes` key, or a fails-first
 `preserving_subjects` is refused at load, naming the key. Each check selects files by the kinds
-its adapter judges and the languages its readers cover; no policy key narrows that selection.
+its adapter judges and the languages its readers cover; no policy key narrows that selection. A
+failed inventory does not stop the other checks: they judge the files whose class is known, and the
+run still fails.
 
 Set the optional top-level `module_dirs` field in `quality-gate.toml` to enforce where code lives.
 For example, add this before the first TOML table.
@@ -461,9 +467,9 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --preflight --diff-base REV
 
 `check` runs `inventory` and `hygiene`, followed by the configured checks in policy order.
-It prints progress on stdout and failures on stderr. When inventory fails, hygiene still runs
-and subsequent checks report that inventory blocked them. Module structure is measured from the
-dependency graph without a declared module contract.
+It prints progress on stdout and failures on stderr. When inventory fails, hygiene and the configured
+checks still run on the files whose class is known, the inventory failure still decides the run, and
+module structure is measured from the dependency graph without a declared module contract.
 
 Bare `check` requests targeted verification against the local merge base with `main`.
 `check --base REV` selects another reference for that merge base. Git resolves and pins

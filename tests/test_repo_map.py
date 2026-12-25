@@ -783,58 +783,6 @@ class RepoMapTests(FixtureCase):
         self.assertEqual(repository.split("  ")[1:3], ["Repository", self.repo.name])
         self.assertEqual(snapshot["repository"], self.repo.name)
 
-    def test_map_skipped_checks_are_not_measured(self) -> None:
-        layer_checks = (
-            ("arch-extra", "architecture", "module_graph"),
-            ("interface", "interface", "env_surface"),
-            ("shape", "shape", "shape"),
-        )
-        self.write_config(MAP_CONFIG + "".join(f"""
-[checks.{check}]
-adapter = "{adapter}"
-""" for check, _layer, adapter in layer_checks))
-        self.add_file("unclassified.txt", "#!/usr/bin/env mystery\nNo inventory rule matches this file.\n")
-        _, snapshot = self.outline_snapshot(
-            "--only", "tree", "crap", *(check for check, _layer, _adapter in layer_checks),
-        )
-        status, modules, *_ = report_rows(snapshot, "rows")
-        rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
-        problems = report_strings(rows["Problems by layer"], "columns")
-        self.assertEqual(problems[1:], [f"{name} –" for name in Layer])
-        self.assertEqual(report_strings(rows["Limits"], "columns")[1:3], [
-            "at least 0 (6 not measured) at a limit",
-            "at least 0 (6 not measured) near a limit",
-        ])
-        self.assertIn("architecture 0 of 2 passed, 2 not measured",
-                      report_strings(rows["Checks by layer"], "columns"))
-        self.assertEqual(list(rows), ["Repository", "Result", "Next", "Not measured", "Checks by layer",
-                                      "Problems by layer", "Limits", "Meaning", "How to read this map"])
-        self.assertEqual(report_strings(rows["Result"], "columns"),
-                         ["Result", "failed", "rejected", "1 of 8 checks failed", "6 not measured"])
-        self.assertEqual(rows["Not measured"]["layout"], "nv")
-        _, summary = report_strings(rows["Not measured"], "columns")
-        self.assertEqual(summary, "6 of 8 checks, most often: skipped because inventory failed")
-
-        states = report_object(snapshot, "check_states")
-        assigned = [row for row in report_rows(modules, "children") if "cells" in row]
-        self.assertTrue(assigned)
-        for module in assigned:
-            for layer in report_rows(snapshot, "layers"):
-                name = report_text(layer, "name")
-                cell = report_object(module, "cells", name)
-                self.assertIsNone(cell["value"])
-                members = report_strings(layer, "checks")
-                if members:
-                    first = members[0]
-                    self.assertEqual(cell["text"], f"{name} –")
-                    self.assertEqual(cell["reason"], f"{first}: {report_text(states, first, 'reason')}")
-            for key, label in (("at", "at"), ("near", "near"), ("untested", "untested"),
-                               ("api", "API"), ("uses", "uses"), ("used_by", "used by")):
-                cell = report_object(module, "cells", key)
-                self.assertIsNone(cell["value"])
-                self.assertEqual(cell["text"], f"{label} –")
-                self.assertIn("inventory failed", report_text(cell, "reason"))
-
     def test_map_layer_without_checks_is_no_check(self) -> None:
         path, _ = self.layered_outline()
         _, _, _, _, checks_line, problems, *_ = self.outline_lines(path, "--section", "1")

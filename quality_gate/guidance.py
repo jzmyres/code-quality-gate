@@ -92,16 +92,16 @@ _GENERAL_GUIDANCE = _GeneralGuidance(
 _BUILTIN_GUIDANCE: dict[str, AdapterGuidance] = {
     Builtin.INVENTORY: AdapterGuidance(
         principle=(
-            "Every repository file belongs to exactly one class that reflects its purpose and "
-            "required checks."
+            "Every repository file belongs to exactly one class; code the gate cannot read fails, "
+            "while an ordinary file that is not code is recorded without stopping the run."
         ),
         fixes=(
             "Delete files the repository does not need.",
             "Place the file under an existing rule that accurately describes its role.",
-            "Add a precise rule for a genuinely new kind of file and resolve any overlap.",
+            "Add a precise rule for a genuinely new kind of code and resolve any overlap.",
         ),
         refused=(
-            "Using a catch-all rule to conceal an unclassified file.",
+            "Using the ordinary-file class to conceal code the gate cannot read.",
             "Classifying executable source as documentation or data to avoid its checks.",
         ),
     ),

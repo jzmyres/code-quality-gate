@@ -678,8 +678,10 @@ class VerificationTests(FixtureCase):
 
     def assert_not_scanned(self, *names: str) -> None:
         """Require the files to leave the check unmeasured without any finding about them."""
-        result, _document, check = self.run_verification()
-        self.assertEqual((result.returncode, check["outcome"]), (1, "unsupported"), output(result))
+        result, document, check = self.run_verification()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(self.check_by_id(document, "inventory")["outcome"], "fail")
         subjects = [item["subject"] for item in _rows(check["findings"], dict)]
         self.assertFalse(
             [subject for subject in subjects if any(name in subject for name in names)], output(result),
