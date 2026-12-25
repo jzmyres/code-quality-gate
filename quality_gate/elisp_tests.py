@@ -19,7 +19,7 @@ from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import child_temporary, selected_worker_count
 from quality_gate.files import select_files
 from quality_gate.gate_result import CheckResult, CheckRun, EdebugDefinition
-from quality_gate.json_input import JsonObject, load_json
+from quality_gate.json_input import JsonObject, field, load_json
 from quality_gate.languages import MutationRunner, MutationSuite
 from quality_gate.policy import (
     AdapterSpec,
@@ -286,19 +286,15 @@ def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
         "position", "id", "outcome", "expected", "duration_seconds", "file",
         "worker_pid", "started_at", "ended_at",
     }
-    match row:
-        case {"expected": False}:
-            keys.add("condition")
-        case {"expected": True}:
-            pass
-        case _:
-            raise ValueError(f"{label}: expected a result row with boolean expectedness")
-    if row.get("memory_exhausted") is True:
-        keys.add("memory_exhausted")
+    if not isinstance(row, dict) or type(row.get("expected")) is not bool:
+        raise ValueError(f"{label}: expected a result row with boolean expectedness")
+    if not row["expected"]:
+        keys.add("condition")
     keys.add("assertions")
-    if set(row) - {"cpu_seconds"} != keys:
+    if set(row) - {"cpu_seconds", "memory_exhausted"} != keys:
         raise ValueError(
-            f"{label}: expected result keys {sorted(keys)} with optional cpu_seconds, got {sorted(row)}"
+            f"{label}: expected result keys {sorted(keys)} with optional cpu_seconds and "
+            f"memory_exhausted, got {sorted(row)}"
         )
     return True
 
@@ -339,6 +335,8 @@ def _validate_result_outcome(row: JsonObject, label: str) -> None:
         raise ValueError(f"{label}: invalid native outcome {outcome!r}")
     _validate_result_times(row, label)
     _validate_result_file(row, label)
+    if "memory_exhausted" in row:
+        field(row["memory_exhausted"], bool, f"{label}.memory_exhausted")
     if not row["expected"]:
         _validate_unexpected_result(row, label)
 
@@ -363,7 +361,7 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
         row["position"],
         interval,
         expected=expected,
-        memory_exhausted="memory_exhausted" in row,
+        memory_exhausted=row.get("memory_exhausted") is True,
         cpu_seconds=row.get("cpu_seconds"),
         source=None if row["file"] is None else (row["file"], None),
         assertions=row["assertions"],
