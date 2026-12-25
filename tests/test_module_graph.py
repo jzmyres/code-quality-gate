@@ -223,6 +223,14 @@ adapter = "module_graph"
         return self.check_by_id(document, "module-graph")
 
 
+def _outside_row(path: str, line: int, reason: str) -> _Row:
+    return {"file": path, "line": line, "message": f"{reason} is outside the extractor"}
+
+
+def _labelled_code(path: str, line: int) -> _Row:
+    return _outside_row(path, line, "code in shared structure")
+
+
 class ModuleGraphTests(_GraphFixture):
     def test_module_graph_reports_singleton_self_import(self) -> None:
         self.configure_graph()
@@ -2236,27 +2244,32 @@ source "$(dirname "$0")/sibling.sh"
             report_object(self.graph(0), "measurement"), [edge("a.el", "b.el", 3, "require")]
         )
 
-    def test_module_graph_elisp_compile_time_shared_reader_label(self) -> None:
+    def assert_labels_read(self, source: str, line: int, outside: Sequence[_Row] = ()) -> None:
         self.configure_graph(elisp=True)
-        self.add_file("a.el", (
+        self.add_file("a.el", source)
+        self.add_file("b.el", "(provide 'b)\n")
+        measurement = report_object(self.graph(0), "measurement")
+        self.assert_elisp_outcomes(measurement, [edge("a.el", "b.el", line, "require")], list(outside))
+
+    def test_module_graph_elisp_compile_time_shared_reader_label(self) -> None:
+        self.assert_labels_read((
             "(eval-when-compile\n"
             "  '#1=(alpha beta)\n"
             "  '#1#\n"
             "  (require 'b))\n"
-        ))
-        self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
+        ), 4)
 
     def test_module_graph_elisp_shared_require_head(self) -> None:
-        self.assert_labelled_require_refused(
+        self.assert_labelled_require_located(
             "(eval-when-compile\n"
             "  '#1=require\n"
             "  (#1# 'fixture)\n"
-            "  (#1# 'fixture))\n"
+            "  (#1# 'fixture))\n",
+            [_labelled_code("a.el", 3), _labelled_code("a.el", 4)],
         )
 
     def test_module_graph_elisp_shared_require_operands(self) -> None:
-        self.assert_labelled_require_refused(
+        self.assert_labelled_require_located(
             "(eval-when-compile\n"
             "  '#1=fixture\n"
             '  \'#2="fixture"\n'
@@ -2266,41 +2279,40 @@ source "$(dirname "$0")/sibling.sh"
             "  (require #3#)\n"
             "  '#4=[(require 'fixture) #4#]\n"
             "  '#5=(require 'fixture)\n"
-            "  #5#\n"
-            '  (require \'fixture "fixture"))\n'
+            "  #5#)\n",
+            [
+                _outside_row("a.el", 5, "computed require feature"),
+                _outside_row("a.el", 6, "computed require filename"), _labelled_code("a.el", 6),
+                _outside_row("a.el", 7, "computed require feature"), _labelled_code("a.el", 7),
+                _labelled_code("a.el", 10),
+            ],
         )
 
-    def assert_labelled_require_refused(self, source: str) -> None:
+    def assert_labelled_require_located(self, source: str, outside: list[_Row]) -> None:
         self.configure_graph(elisp=True)
         self.add_file("a.el", source)
         self.add_file("fixture.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el"], ("fixture.el",))
         result = module_graph._run_module_graph(context)
-        self.assert_reader_label_refused(_measurement(result), "a.el", 2, [])
-        self.assertEqual(result.outcome, "error")
+        self.assert_elisp_outcomes(_measurement(result), [], outside)
+        self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.findings, [])
 
     def test_module_graph_elisp_compile_time_bare_list_reader_label(self) -> None:
-        self.configure_graph(elisp=True)
-        self.add_file("a.el", (
+        self.assert_labels_read((
             "(eval-when-compile\n"
             "  #1=(alpha beta)\n"
             "  #1#\n"
             "  (require 'b))\n"
-        ))
-        self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
+        ), 4, [_labelled_code("a.el", 3)])
 
     def test_module_graph_elisp_compile_time_symbol_reader_label(self) -> None:
-        self.configure_graph(elisp=True)
-        self.add_file("a.el", (
+        self.assert_labels_read((
             "(eval-when-compile\n"
             "  #1=alpha\n"
             "  #1#\n"
             "  (require 'b))\n"
-        ))
-        self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
+        ), 4, [_labelled_code("a.el", 3)])
 
     def test_module_graph_elisp_compile_time_character_literal(self) -> None:
         self.configure_graph(elisp=True)
@@ -2603,44 +2615,34 @@ source "$(dirname "$0")/sibling.sh"
                 self.assert_truncated_elisp_refused(int(emacs.stdout))
 
     def test_module_graph_elisp_reader_label(self) -> None:
-        self.configure_graph(elisp=True)
-        self.add_file("a.el", "(defconst fixture '#1=(alpha beta))\n(require 'b)\n")
-        self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 1, [])
+        self.assert_labels_read("(defconst fixture '#1=(alpha beta))\n(require 'b)\n", 2)
 
     def test_module_graph_elisp_top_level_labelled_require(self) -> None:
-        self.configure_graph(elisp=True)
-        self.add_file("a.el", "\n#1=\n(require 'b)\n")
-        self.add_file("b.el", "(provide 'b)\n")
-        self.assert_reader_label_refused(report_object(self.graph(1), "measurement"), "a.el", 2, [])
+        self.assert_labels_read("\n#1=\n(require 'b)\n", 3)
 
     def test_module_graph_elisp_reader_label_in_char_table(self) -> None:
-        self.add_file("other.el", "(provide 'other)\n")
         table = "#^[#1=alpha nil nil" + " nil" * 65 + "]"
-        self.assert_labelled_provider_refused(
-            f"(require 'other)\n(provide 'fixture)\n'{table}\n", 3, ("other.el",),
-        )
+        self.assert_labels_read(f"'{table}\n(require 'b)\n", 2)
 
     def test_module_graph_elisp_round10_shared_operand_exact(self) -> None:
-        self.assert_labelled_provider_refused("(progn\n  '#1='fixture\n  (provide #1#))\n", 2)
+        self.assert_labelled_provider_located("(progn\n  '#1='fixture\n  (provide #1#))\n")
 
     def test_module_graph_elisp_round10_char_table_exact(self) -> None:
         table = "#^[nil nil #1#" + " nil" * 65 + "]"
-        self.assert_labelled_provider_refused(f"(eval-when-compile\n  (#1=require 'fixture)\n  {table})\n", 2)
+        self.assert_labels_read(f"(eval-when-compile\n  (#1=require 'b)\n  {table})\n", 2)
 
-    def assert_labelled_provider_refused(
-        self, decoy_source: str, label_line: int, other_files: tuple[str, ...] = (),
-    ) -> None:
+    def assert_labelled_provider_located(self, decoy_source: str) -> None:
         self.configure_graph(elisp=True)
         self.add_file("a.el", "(require 'fixture)\n")
         self.add_file("fixture.el", "(provide 'fixture)\n")
         self.add_file("decoy.el", decoy_source)
-        files = ["a.el", "fixture.el", "decoy.el", *other_files]
-        context = self.graph_context(files, ("fixture.el",))
+        context = self.graph_context(["a.el", "fixture.el", "decoy.el"], ("fixture.el",))
         result = module_graph._run_module_graph(context)
         expected_edge = edge("a.el", "fixture.el", 1, "require")
-        self.assert_reader_label_refused(_measurement(result), "decoy.el", label_line, [expected_edge])
-        self.assertEqual(result.outcome, "error")
+        self.assert_elisp_outcomes(
+            _measurement(result), [expected_edge], [_labelled_code("decoy.el", 3)],
+        )
+        self.assertEqual(result.outcome, "fail")
         finding, = _ratchet_rows(result)
         self.assertIn("a.el -> fixture.el", finding.subject)
         self.assertEqual(finding.location, "a.el:1")
@@ -2737,7 +2739,7 @@ source "$(dirname "$0")/sibling.sh"
         )
 
     def test_module_graph_elisp_shared_provide_head(self) -> None:
-        self.assert_labelled_provider_refused("(progn\n  [#1=provide]\n  (#1# 'fixture))\n", 2)
+        self.assert_labelled_provider_located("(progn\n  [#1=provide]\n  (#1# 'fixture))\n")
 
     def test_module_graph_elisp_uninterned_provider_does_not_hide_edge(self) -> None:
         self.configure_graph(elisp=True)

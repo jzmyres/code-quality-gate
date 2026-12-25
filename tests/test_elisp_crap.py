@@ -308,6 +308,14 @@ class ElispCrapTests(FixtureCase):
         )
         return result.returncode, findings
 
+    def test_shared_structure_and_character_literals_are_covered(self) -> None:
+        self.add_file("src/core.el", "(progn (defun shared () (list ?\" ?) '(#1=(a) #1#))))\n")
+        self.add_file("tests/suite.el", simple_suite("(should (equal (nth 2 (shared)) '((a) (a))))"))
+        self.write_config(crap_config(threshold=100))
+        _result, _document, check = self.run_crap()
+        values = {name: row["value"] for name, row in by_subject(check).items()}
+        self.assertEqual(values, {"src/core.el:shared": 1})
+
     def test_nested_functions_begin_unexecuted(self) -> None:
         self.add_file("src/core.el", NESTED_SOURCE)
         code, findings = self.run_nested("(outer t) (outer nil)")

@@ -9,35 +9,30 @@
 
 (defun qg-elisp-swallowed--row (head construct form)
   "Describe CONSTRUCT at HEAD using the reader representation of FORM."
-  (let ((print-symbols-bare t)
-        (print-circle t)
-        (print-escape-newlines t)
-        (position (if (symbol-with-pos-p head)
-                      (symbol-with-pos-pos head)
-                    (point-min))))
-    (vector (line-number-at-pos position)
-            construct (prin1-to-string form))))
+  (let ((print-escape-newlines t))
+    (vector (line-number-at-pos (symbol-with-pos-pos head))
+            construct (qg-elisp-walk-print form))))
 
 (defun qg-elisp-swallowed--handler-kind (head)
   "Return the condition caught by the handler HEAD.
 Return nil for a `:success' clause, which handles no error."
-  (let ((conditions (if (or (consp head) (null head)) head (list head))))
+  (let ((conditions (if (listp head) head (list head))))
     (cond ((memq :success conditions) nil)
           ((memq 'error conditions) "error")
           ((memq t conditions) "t")
-          ((and (consp conditions) (symbolp (car conditions)))
-           (symbol-name (car conditions))))))
+          (conditions (symbol-name (car conditions))))))
+
+(defun qg-elisp-swallowed--references (form variable)
+  "Return t for each evaluated reference to VARIABLE in FORM."
+  (if (consp form)
+      (mapcan (lambda (child) (qg-elisp-walk-later #'qg-elisp-swallowed--references child variable))
+              (qg-elisp-list-children form (car form)))
+    (when (eq variable form) (list t))))
 
 (defun qg-elisp-swallowed--uses-condition (forms variable)
   "Return whether evaluated FORMS refer to the caught VARIABLE."
-  (let (found)
-    (qg-elisp-walk
-     (qg-elisp-walk-elements forms)
-     (lambda (form)
-       (when (eq variable form) (setq found t))
-       (when (consp form)
-         (qg-elisp-list-children form (car-safe form)))))
-    found))
+  (seq-some (lambda (form) (car (qg-elisp-walk-rows #'qg-elisp-swallowed--references form variable)))
+            forms))
 
 (defun qg-elisp-swallowed--discarded-p (kind body variable)
   "Return whether a handler of KIND discards VARIABLE in BODY."
@@ -48,18 +43,14 @@ Return nil for a `:success' clause, which handles no error."
 (defun qg-elisp-swallowed--handlers (form)
   "Find handlers that discard the condition in the `condition-case' FORM."
   (let (rows)
-    (qg-elisp-walk
-     (qg-elisp-walk-elements (cdr-safe (cdr-safe (cdr-safe form))))
-     (lambda (handler)
-       (let* ((head (car-safe handler))
-              (kind (qg-elisp-swallowed--handler-kind head)))
-         (when (and kind (qg-elisp-swallowed--discarded-p
-                          kind (cdr-safe handler) (car-safe (cdr-safe form))))
-           (push (qg-elisp-swallowed--row (if (consp head) (car head) head)
-                                          (concat "condition-case " kind) form)
-                 rows)))
-       nil))
-    rows))
+    (dolist (handler (nthcdr 3 form))
+      (let* ((head (car-safe handler))
+             (kind (qg-elisp-swallowed--handler-kind head)))
+        (when (and kind (qg-elisp-swallowed--discarded-p kind (cdr handler) (nth 1 form)))
+          (push (qg-elisp-swallowed--row (if (consp head) (car head) head)
+                                  (concat "condition-case " kind) form)
+                rows))))
+    (nreverse rows)))
 
 (defun qg-elisp-swallowed--findings (form head)
   "Find swallowed errors introduced by HEAD in FORM."
@@ -86,21 +77,21 @@ Return nil for a `:success' clause, which handles no error."
     (when (memq evaluator '(eval))
       (list (qg-elisp-swallowed--row evaluator "eval" form)))))
 
+(defun qg-elisp-swallowed--children (findings form)
+  "Return what FINDINGS reports for the evaluated parts of FORM."
+  (mapcan (lambda (child) (qg-elisp-walk-later #'qg-elisp-swallowed--visit findings child))
+          (qg-elisp-list-children form (car-safe form))))
+
+(defun qg-elisp-swallowed--visit (findings form)
+  "Return what FINDINGS reports for FORM and its evaluated parts."
+  (nconc (qg-elisp-walk-later findings form (car-safe form))
+         (qg-elisp-walk-later #'qg-elisp-swallowed--children findings form)))
+
 (defun qg-elisp-swallowed--report (findings)
   "Write what FINDINGS reports for each path in the batch manifest."
   (qg-elisp-list-report
    (lambda (forms)
-     (vconcat
-      (mapcan
-       (lambda (form)
-         (let (rows (pending (list form)))
-           (while pending
-             (let* ((current (pop pending))
-                    (head (car-safe current)))
-               (setq rows (nconc (funcall findings current head) rows)
-                     pending (nconc (qg-elisp-list-children current head) pending))))
-           (nreverse rows)))
-       forms)))))
+     (mapcan (lambda (form) (qg-elisp-walk-rows #'qg-elisp-swallowed--visit findings form)) forms))))
 
 (defun qg-elisp-swallowed--main ()
   "Write swallowed error findings for each path in the batch manifest."

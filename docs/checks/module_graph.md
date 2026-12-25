@@ -125,8 +125,10 @@ The schema documents the supported initializers. The same lookup inside a deferr
 Missing or ambiguous targets and unsupported arguments produce one located unresolved row
 per occurrence.
 
-Reader labels, malformed forms, and file preparation errors can cause Emacs to refuse a
-whole file. One located refusal replaces its outgoing evidence and provider declarations.
+Malformed forms and file preparation errors cause Emacs to refuse a whole file. One located
+refusal replaces its outgoing evidence and provider declarations. Data that shares structure
+through reader labels such as `#1=` and `#1#` is read as data. A label that stands for a form
+to evaluate, or for the function of a call, gives one located unresolved row.
 Incoming literal path loads can still resolve to that file. Launch, protocol, extraction,
 and Python syntax failures are hard errors.
 

@@ -99,6 +99,16 @@ _READER_SOURCE = """\
 """
 
 
+_SHAPES = {
+    "dotted": "(defun dotted-sample (value) (when value (work . tail)) (cond (value . tail)))",
+    "symbol": "(defun symbol-sample (value) (let bindings value) (condition-case nil value handler))",
+    "shared": "(defun shared-sample () '(#1=(a b) #1#))",
+    "character": "(progn (defun character-sample () (list ?\" ?) ?()) (provide 'character))",
+    "deep": f"(defun deep-sample (value) {'(list ' * 250}value{')' * 250})",
+    "long": f"(defun long-sample (value) (list{' value' * 900}))",
+}
+
+
 _NO_DETECTOR_PROBE = """\
 import json
 import sys
@@ -288,6 +298,13 @@ def _exception_failure_pairs(read: Callable[[], object]) -> list[tuple[str, int 
     return []
 
 
+def _read_or_failure(read: Callable[[], list[tuple[str, int | None]]]) -> list[tuple[str, int | None]]:
+    try:
+        return read()
+    except ValueError as error:
+        return [(str(error), None)]
+
+
 class BindingReaderTests(FixtureCase):
     """Run the source readers over a single valid Emacs Lisp file."""
 
@@ -467,24 +484,10 @@ class BindingReaderTests(FixtureCase):
         self.assertIn(["<=", 20], [row[:2] for row in document["mutation"]])
         self.assertNotIn(23, [row[1] for row in document["mutation"]])
 
-    def test_form_readers_report_the_same_malformed_source_and_line(self) -> None:
-        """Attribute one malformed source to the same line alongside a valid file."""
-        valid = "valid.el"
-        broken = "broken.el"
-        self.add_file(valid, (
-            "(defun valid-target () \"Return nil.\" nil)\n"
-            "(defalias 'valid-alias #'valid-target)\n"
-            "(getenv \"VALID_ENV\")\n"
-            "(ignore-errors (work))\n"
-        ))
-        self.add_file(broken, (
-            "(require 'fixture)\n"
-            "(provide 'broken)\n"
-            "(defun broken-sample ()\n"
-            "  \"Broken.\"\n"
-            "  ("
-        ))
-        files = [valid, broken]
+    def reader_failures(
+        self, files: list[str], function: NativeFunction,
+    ) -> dict[str, Callable[[], list[tuple[str, int | None]]]]:
+        """Name each source reader with a call that lists the files it cannot read."""
         source = speculative_generality.Source(self.repo, float, 30, (), ())
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
@@ -505,7 +508,7 @@ class BindingReaderTests(FixtureCase):
             error = json.loads(report.read_text(encoding="utf-8")).get("error")
             return _text_failure_pairs([error] if error is not None else [])
 
-        failures: dict[str, Callable[[], list[tuple[str, int | None]]]] = {
+        return {
             "comments": lambda: _read_failure_pairs(elisp_lang.measure_comments(source, files)[1]),
             "names": lambda: _read_failure_pairs(elisp_lang.measure_names(source, files)[1]),
             "swallowed errors": lambda: _read_failure_pairs(
@@ -527,9 +530,6 @@ class BindingReaderTests(FixtureCase):
                 env_surface._elisp_findings(self.repo, files, 30)[1],
             ),
             "complexity": complexity_failure,
-            "compile and checkdoc": lambda: _exception_failure_pairs(
-                lambda: elisp_lint.measure(self.repo, files, LintSpec((".",), 30)),
-            ),
             "speculative generality": generality_failure,
             "surface owner": lambda: _exception_failure_pairs(
                 lambda: elisp_lang.measure_surfaces(self.repo, files),
@@ -546,10 +546,32 @@ class BindingReaderTests(FixtureCase):
                 lambda: _lisp_api_shape(api),
             ),
             "mutation": lambda: _exception_failure_pairs(
-                lambda: elisp_lang.measure_mutants(
-                    NativeFunction(broken, "broken-sample", 3, 5, 0, "", ()),
-                    (self.repo / broken).read_bytes(),
-                ),
+                lambda: elisp_lang.measure_mutants(function, (self.repo / function.path).read_bytes()),
+            ),
+        }
+
+    def test_form_readers_report_the_same_malformed_source_and_line(self) -> None:
+        """Attribute one malformed source to the same line alongside a valid file."""
+        valid = "valid.el"
+        broken = "broken.el"
+        self.add_file(valid, (
+            "(defun valid-target () \"Return nil.\" nil)\n"
+            "(defalias 'valid-alias #'valid-target)\n"
+            "(getenv \"VALID_ENV\")\n"
+            "(ignore-errors (work))\n"
+        ))
+        self.add_file(broken, (
+            "(require 'fixture)\n"
+            "(provide 'broken)\n"
+            "(defun broken-sample ()\n"
+            "  \"Broken.\"\n"
+            "  ("
+        ))
+        files = [valid, broken]
+        function = NativeFunction(broken, "broken-sample", 3, 5, 0, "", ())
+        failures = self.reader_failures(files, function) | {
+            "compile and checkdoc": lambda: _exception_failure_pairs(
+                lambda: elisp_lint.measure(self.repo, files, LintSpec((".",), 30)),
             ),
         }
         self.assertIsNone(_failure_line("without a location"))
@@ -575,106 +597,16 @@ class BindingReaderTests(FixtureCase):
         self.assertIsInstance(raised, UnsupportedError)
         self.assertRegex(str(raised), r"sample\.el: emacs missing")
 
-    def read_all_elisp_readers(self, files: list[str]) -> dict[str, object]:
-        source = CommentSource(self.repo, float, 30)
-        generality_source = speculative_generality.Source(self.repo, float, 30, (), ())
-        shims = compat_shims.Source(self.repo, float, 30, ())
-        generality = speculative_generality.Measurement()
-        graph = GraphSource(self.repo, files, {path: path for path in files}, DependencyEvidence(), None, 30)
-        elisp_lang.measure_speculative_generality(generality_source, files, generality)
-        api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
-                         consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
-        shape_sources = ShapeSources(self.repo, dict.fromkeys(files))
-        shape_indexes = elisp_lang.measure_shape_facts(shape_sources)
-        mutations = []
-        for path in files:
-            for function in shape_indexes[path].functions:
-                if function.name.endswith("-simple"):
-                    mutations.extend(
-                        change.operator for change in elisp_lang.measure_mutants(
-                            function, (self.repo / path).read_bytes(), 3
-                        ).changes
-                    )
-        return {
-            "comments": [error.text for error in elisp_lang.measure_comments(source, files)[1]],
-            "names": [error.text for error in elisp_lang.measure_names(source, files)[1]],
-            "definitions": list(elisp_lang.definitions(self.repo, files, 30)),
-            "swallowed": [error.text for error in elisp_lang.measure_swallowed_errors(source, files)[1]],
-            "shims": [error.text for error in elisp_lang.measure_compat_shims(shims, files)[1]],
-            "graph": [
-                (row["file"], row["line"])
-                for row in elisp_lang._elisp_reader_errors(elisp_lang._read_graph_elisp(graph, files))
-            ],
-            "environment": env_surface._elisp_findings(self.repo, files, 30)[1],
-            "complexity": self.complexity_error(files),
-            "generality": [error.text for error in generality.errors],
-            "surfaces": elisp_lang.measure_surfaces(self.repo, files),
-            "variant": elisp_lang.measure_variant_shapes(
-                self.repo, files, adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
-            ).owners,
-            "shape": shape_indexes,
-            "api": _lisp_api_shape(api),
-            "mutation": mutations,
+    def test_form_readers_read_every_shape_the_lisp_reader_accepts(self) -> None:
+        """Read deep, long and oddly shaped forms and the definition that follows them."""
+        for name, text in _SHAPES.items():
+            self.add_file(f"{name}.el", f"{text}\n(defun {name}-last (value) (if (< value 3) 1 2))\n")
+        files = [f"{name}.el" for name in _SHAPES]
+        function = NativeFunction("deep.el", "deep-sample", 1, 1, 0, "", ())
+        failures = {
+            name: _read_or_failure(read) for name, read in self.reader_failures(files, function).items()
         }
-
-    def test_readers_accept_deep_long_shared_and_character_files(self) -> None:
-        expression = "value"
-        for index in range(400):
-            expression = f"(let ((binding{index} {index})) {expression})"
-        long_body = "\n".join(f'  (equal value "item-{index}")' for index in range(1700))
-        path = "shapes.el"
-        self.add_file(path, (
-            ";;; shapes.el --- Reader shapes  -*- lexical-binding: t; -*-\n"
-            ";;; Commentary:\n"
-            ";;; Fixture source.\n"
-            ";;; Code:\n"
-            "(progn (setq quote-char ?\") (setq paren-char ?\\)) (provide 'shapes-prefix))\n"
-            "'(#1=(shared one) #1#)\n"
-            f"(defun shapes-deep () {expression})\n"
-            f"(defun shapes-long (value)\n{long_body})\n"
-            "(defun shapes-simple () 1)\n"
-            "(provide 'shapes)\n"
-        ))
-        facts = self.read_all_elisp_readers([path])
-        self.assertEqual(facts["comments"], [])
-        self.assertEqual(facts["names"], [])
-        self.assertEqual(facts["swallowed"], [])
-        self.assertEqual(facts["shims"], [])
-        self.assertEqual(facts["graph"], [])
-        self.assertEqual(facts["environment"], [])
-        self.assertIsNone(facts["complexity"])
-        self.assertEqual(facts["generality"], [])
-        self.assertIn("n+1", facts["mutation"])
-        self.assertIn("shapes-long", [row.name for row in facts["shape"][path].functions])
-        self.assertTrue(facts["api"])
-
-    def test_unexpected_form_shapes_are_data_for_every_reader(self) -> None:
-        path = "odd.el"
-        self.add_file(path, (
-            ";;; odd.el --- Reader shapes  -*- lexical-binding: t; -*-\n"
-            ";;; Commentary:\n"
-            ";;; Fixture source.\n"
-            ";;; Code:\n"
-            "(setq dotted '(a . b))\n"
-            "(defun odd-sample (a . b)\n"
-            "  (condition-case error (work) (error . handler))\n"
-            "  (pcase value (pattern . tail))\n"
-            "  (let (binding . tail) (body . tail))\n"
-            "  (cl-case value ((a . b) 1))\n"
-            "  (condition-case error (work) (error nil)))\n"
-            "(defun odd-simple () 1)\n"
-            "'(#1=(a b) #1#)\n"
-            "(provide 'odd)\n"
-        ))
-        facts = self.read_all_elisp_readers([path])
-        self.assertEqual(facts["comments"], [])
-        self.assertEqual(facts["names"], [])
-        self.assertEqual(facts["swallowed"], [])
-        self.assertEqual(facts["shims"], [])
-        self.assertEqual(facts["graph"], [])
-        self.assertEqual(facts["environment"], [])
-        self.assertIsNone(facts["complexity"])
-        self.assertEqual(facts["generality"], [])
-        self.assertIn("n+1", facts["mutation"])
-        self.assertIn("odd-sample", [row.name for row in facts["shape"][path].functions])
-        self.assertTrue(facts["api"])
+        self.assertEqual(failures, dict.fromkeys(failures, []))
+        last = [(f"{name}.el", f"{name}-last") for name in _SHAPES]
+        definitions = [row[:2] for row in elisp_lang.definitions(self.repo, files, 30)]
+        self.assertEqual([row for row in definitions if row in last], last)

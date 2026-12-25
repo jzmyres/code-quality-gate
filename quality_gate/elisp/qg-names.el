@@ -54,17 +54,6 @@
   `(condition-case condition-case-unless-debug)
   "Handler forms that bind one error variable before their body.")
 
-(defconst qg-names--task-tag (make-symbol "qg-names-task")
-  "Uninterned tag marking a child form task in a names entry list.")
-
-(defun qg-names--task (form)
-  "Return a child form task for FORM."
-  (cons qg-names--task-tag form))
-
-(defun qg-names--tasks (forms)
-  "Return child form tasks for the elements of FORMS."
-  (mapcar #'qg-names--task (qg-elisp-walk-elements forms)))
-
 (defun qg-names--ignored-p (symbol name)
   "Return whether SYMBOL or NAME must not be reported as a binding."
   (or (memq symbol '(nil t)) (string-prefix-p "&" name) (keywordp symbol)))
@@ -78,52 +67,34 @@
                 (if global t :json-false))))))
 
 (defun qg-names--arguments (arguments)
-  "Collect naming entries from function ARGUMENTS."
-  (let ((rest arguments) entries)
-    (while (consp rest)
-      (let* ((argument (pop rest))
-             (name (if (consp argument) (car argument) argument)))
-        (setq entries
-              (append entries
-                      (list (qg-names--row name nil))
+  "Collect naming rows from function ARGUMENTS."
+  (mapcan (lambda (argument)
+            (let ((name (if (consp argument) (car argument) argument)))
+              (append (list (qg-names--row name nil))
                       (when (consp argument)
-                        (list (qg-names--row
-                               (car-safe (cdr-safe (cdr-safe argument))) nil)
-                              (qg-names--task
-                               (car-safe (cdr-safe argument)))))))))
-    entries))
+                        (cons (qg-names--row (nth 2 argument) nil)
+                              (qg-names--forms (list (cadr argument))))))))
+          arguments))
 
 (defun qg-names--bindings (bindings index)
-  "Collect naming entries from BINDINGS, skipping names when INDEX is set."
-  (let ((rest bindings) entries)
-    (while (consp rest)
-      (let* ((binding (pop rest))
-             (name (if (consp binding) (car binding) binding)))
-        (when (and (consp binding) (not index))
-          (setq entries (append entries (list (qg-names--row name nil)))))
-        (when (consp binding)
-          (setq entries (append entries
-                                (qg-names--tasks (cdr-safe binding)))))))
-    (if (and (null entries) index) nil entries)))
+  "Collect naming rows from BINDINGS, skipping initializers when INDEX is set."
+  (mapcan (lambda (binding)
+            (let ((name (if (consp binding) (car binding) binding)))
+              (cons (unless index (qg-names--row name nil))
+                    (when (consp binding) (qg-names--forms (cdr binding))))))
+          bindings))
 
 (defun qg-names--clauses (clauses)
-  "Collect naming entries from pcase or case CLAUSES."
-  (let ((rest clauses) entries)
-    (while (consp rest)
-      (setq entries (append entries (qg-names--tasks (cdr-safe (pop rest))))))
-    entries))
+  "Collect naming rows from pcase or case CLAUSES."
+  (mapcan (lambda (clause) (qg-names--forms (cdr-safe clause))) clauses))
 
 (defun qg-names--assignments (operands)
-  "Collect naming entries from the alternating assignment OPERANDS."
-  (let ((rest operands) entries)
-    (while (consp rest)
-      (let ((name (pop rest)))
-        (setq entries (append entries
-                              (list (qg-names--row name nil))
-                              (if (consp rest)
-                                  (list (qg-names--task (pop rest)))
-                                nil)))))
-    entries))
+  "Collect naming rows from the alternating assignment OPERANDS."
+  (let (rows)
+    (while operands
+      (push (qg-names--row (pop operands) nil) rows)
+      (setq rows (nconc (qg-elisp-walk-later #'qg-names--form (pop operands)) rows)))
+    rows))
 
 (defun qg-names--definition (head)
   "Classify HEAD as a function, symbol or quoted definition."
@@ -132,8 +103,7 @@
 (defun qg-names--definition-name (head operand kind)
   "Return the defined name for HEAD with OPERAND and KIND."
   (cond ((and (eq head 'cl-defstruct) (consp operand)) (car operand))
-        ((memq (car-safe operand) qg-names--quoted-name)
-         (car-safe (cdr-safe operand)))
+        ((memq (car-safe operand) qg-names--quoted-name) (cadr operand))
         ((memq head '(defsetf gv-define-setter gv-define-simple-setter)) operand)
         ((not (eq kind 'quoted)) operand)))
 
@@ -143,108 +113,69 @@
     (and entry (null (qg-elisp-list-definition head (cons head operands))))))
 
 (defun qg-names--definition-body (operands kind)
-  "Collect naming entries from definition OPERANDS of KIND."
+  "Collect naming rows from definition OPERANDS of KIND."
   (if (eq kind 'function)
-      (let ((tail (cdr-safe operands)))
-        (while (and (consp tail) (keywordp (car tail)))
-          (setq tail (cdr tail)))
-        (append (qg-names--arguments (car-safe tail))
-                (qg-names--tasks (cdr-safe tail))))
-    (qg-names--tasks (cdr-safe operands))))
+      (let ((tail (seq-drop-while #'keywordp (cdr operands))))
+        (append (qg-elisp-walk-later #'qg-names--arguments (car tail))
+                (qg-elisp-walk-later #'qg-names--forms (cdr tail))))
+    (qg-names--forms (cdr operands))))
 
 (defun qg-names--definition-rows (head operands kind)
-  "Collect naming entries for a definition HEAD with OPERANDS and KIND."
-  (let ((operand (car-safe operands)))
-    (append (list (unless (qg-names--declaration-p head operands)
-                    (qg-names--row (qg-names--definition-name head operand kind) t)))
-            (qg-names--definition-body operands kind))))
+  "Collect naming rows for a definition HEAD with OPERANDS and KIND."
+  (let ((operand (car operands)))
+    (cons (unless (qg-names--declaration-p head operands)
+            (qg-names--row (qg-names--definition-name head operand kind) t))
+          (qg-names--definition-body operands kind))))
 
 (defun qg-names--unquote-pair (form depth)
   "Collect names in unquote FORM at DEPTH."
-  (let ((operand (car-safe (cdr-safe form))))
-    (cond
-     ((not (and (consp operand) (proper-list-p operand))) nil)
-     ((= depth 1) (list (qg-names--task operand)))
-     (t (qg-names--unquote-tasks operand (1- depth))))))
-
-(defun qg-names--unquote-tasks (form depth)
-  "Collect name entries from the template FORM at DEPTH."
-  (let ((pending (list (cons form depth)))
-        (seen (make-hash-table :test 'eq))
-        entries)
-    (while pending
-      (let* ((task (pop pending))
-             (current (car task))
-             (at (cdr task)))
-        (pcase (car-safe current)
-          ('\` (push (cons (car-safe (cdr-safe current)) (1+ at)) pending))
-          ((or '\, '\,@)
-           (let ((operand (car-safe (cdr-safe current))))
-             (if (= at 1)
-                 (when (and (consp operand) (proper-list-p operand))
-                   (setq entries (append entries (list (qg-names--task operand)))))
-               (push (cons operand (1- at)) pending))))
-          (_
-           (cond
-            ((consp current)
-             (unless (gethash current seen)
-               (puthash current t seen)
-               (push (cons (cdr current) at) pending)
-               (push (cons (car current) at) pending)))
-            ((vectorp current)
-             (unless (gethash current seen)
-               (puthash current t seen)
-               (dolist (item (reverse (append current nil)))
-                 (push (cons item at) pending)))))))))
-    entries))
+  (let ((operand (car (cdr form))))
+    (if (= depth 1)
+        (qg-elisp-walk-later #'qg-names--form operand)
+      (qg-elisp-walk-later #'qg-names--unquotes operand (1- depth)))))
 
 (defun qg-names--unquote-list (form depth)
-  "Collect naming entries from list or vector FORM at DEPTH."
-  (qg-names--unquote-tasks form depth))
+  "Collect names inside list or vector FORM at DEPTH."
+  (qg-elisp-list-unquote-elements form depth #'qg-names--unquotes))
 
 (defun qg-names--unquotes (form depth)
-  "Collect naming entries from unquoted expressions in FORM at DEPTH."
-  (qg-names--unquote-tasks form depth))
+  "Collect naming rows from unquoted expressions in FORM at DEPTH."
+  (pcase (car-safe form)
+    ('\` (qg-elisp-walk-later #'qg-names--unquotes (car (cdr form)) (1+ depth)))
+    ((or '\, '\,@) (qg-names--unquote-pair form depth))
+    (_ (qg-names--unquote-list form depth))))
 
 (defun qg-names--skip-form (_head _operands)
-  "Collect no naming entries for a skipped form with HEAD and OPERANDS."
+  "Collect no naming rows for a skipped form with HEAD and OPERANDS."
   nil)
 
 (defun qg-names--quoted-form (_head operands)
   "Collect names from the quoted expression in OPERANDS."
-  (qg-names--unquote-tasks (car-safe operands) 1))
+  (qg-names--unquotes (car operands) 1))
 
 (defun qg-names--forms-form (_head operands)
   "Collect names from each form in OPERANDS."
-  (qg-names--tasks operands))
+  (qg-names--forms operands))
 
 (defun qg-names--lambda-form (_head operands)
   "Collect names from the lambda arguments and body in OPERANDS."
-  (append (qg-names--arguments (car-safe operands))
-          (qg-names--tasks (cdr-safe operands))))
+  (nconc (qg-elisp-walk-later #'qg-names--arguments (car operands))
+         (qg-names--forms (cdr operands))))
 
 (defun qg-names--set-form (_head operands)
   "Collect names assigned by the alternating OPERANDS."
   (qg-names--assignments operands))
 
 (defun qg-names--flet-row (definition)
-  "Collect naming entries from the local function DEFINITION."
-  (append
-   (list (qg-names--row (car-safe definition) nil))
-   (qg-names--arguments (car-safe (cdr-safe definition)))
-   (qg-names--tasks (cdr-safe (cdr-safe definition)))))
+  "Collect names from the local function DEFINITION."
+  (cons (qg-names--row (car definition) nil)
+        (qg-names--lambda-form (car definition) (cdr definition))))
 
 (defun qg-names--flet-form (_head operands)
   "Collect names from local function definitions and body in OPERANDS."
-  (let ((bindings (car-safe operands))
-        (entries (qg-names--tasks (cdr-safe operands)))
-        (rest nil))
-    (setq rest bindings)
-    (let (head-entries)
-      (while (consp rest)
-        (setq head-entries
-              (append head-entries (qg-names--flet-row (pop rest)))))
-      (append head-entries entries))))
+  (nconc (mapcan (lambda (definition) (qg-elisp-walk-later #'qg-names--flet-row definition))
+                 (car operands))
+         (qg-names--forms (cdr operands))))
 
 (defun qg-names--single-binding-p (head bindings)
   "Return whether HEAD binds one symbol BINDINGS list rather than a list."
@@ -253,43 +184,32 @@
 
 (defun qg-names--binding-form (head operands)
   "Collect names from the binding form HEAD with OPERANDS."
-  (let ((bindings (car-safe operands)))
-    (append (qg-names--bindings
-             (if (qg-names--single-binding-p head bindings)
-                 (list bindings)
-               (qg-elisp-walk-elements bindings))
-             nil)
-            (qg-names--tasks (cdr-safe operands)))))
+  (let ((bindings (car operands)))
+    (nconc (qg-names--bindings
+            (if (qg-names--single-binding-p head bindings) (list bindings) bindings)
+            nil)
+           (qg-names--forms (cdr operands)))))
 
 (defun qg-names--do-form (_head operands)
   "Collect names from the iteration bindings and body in OPERANDS."
-  (append (qg-names--tasks (cdr-safe (car-safe operands)))
-          (qg-names--tasks (cdr-safe operands))))
+  (nconc (qg-names--forms (cdar operands)) (qg-names--forms (cdr operands))))
 
 (defun qg-names--cl-do-form (_head operands)
   "Collect names from the command-loop bindings and body in OPERANDS."
-  (append (qg-names--bindings (qg-elisp-walk-elements (car-safe operands)) t)
-          (qg-names--tasks (cdr-safe operands))))
+  (nconc (qg-names--bindings (car operands) t) (qg-names--forms (cdr operands))))
 
 (defun qg-names--condition-form (_head operands)
   "Collect names from the error handler form with OPERANDS."
-  (append
-   (list (qg-names--row (car-safe operands) nil))
-   (list (qg-names--task (car-safe (cdr-safe operands))))
-   (qg-names--clauses (cdr-safe (cdr-safe operands)))))
+  (cons (qg-names--row (car operands) nil)
+        (nconc (qg-elisp-walk-later #'qg-names--form (cadr operands)) (qg-names--clauses (cddr operands)))))
 
 (defun qg-names--cond-form (_head operands)
   "Collect names from the clauses in OPERANDS."
-  (let ((rest operands) entries)
-    (while (consp rest)
-      (setq entries (append entries
-                            (qg-names--tasks (pop rest)))))
-    entries))
+  (mapcan #'qg-names--forms operands))
 
 (defun qg-names--case-form (_head operands)
   "Collect names from the pattern and clauses in OPERANDS."
-  (append (list (qg-names--task (car-safe operands)))
-          (qg-names--clauses (cdr-safe operands))))
+  (nconc (qg-elisp-walk-later #'qg-names--form (car operands)) (qg-names--clauses (cdr operands))))
 
 (defconst qg-names--form-handlers
   (list
@@ -312,15 +232,15 @@
   (car (cl-find-if (lambda (entry) (memq head (cdr entry))) qg-names--form-handlers)))
 
 (defun qg-names--dispatch-form (head operands)
-  "Collect naming entries from a form with HEAD and OPERANDS."
+  "Collect naming rows from a form with HEAD and OPERANDS."
   (let ((handler (qg-names--form-handler head)))
     (if handler
         (funcall handler head operands)
-      (append (when (consp head) (list (qg-names--task head)))
-              (qg-names--tasks operands)))))
+      (nconc (when (consp head) (qg-elisp-walk-later #'qg-names--form head))
+             (qg-names--forms operands)))))
 
-(defun qg-names--expand (form)
-  "Return the naming entries of one Lisp form FORM."
+(defun qg-names--form (form)
+  "Collect naming rows from one Lisp form FORM."
   (when (and (consp form) (proper-list-p form))
     (let* ((head (car form))
            (operands (cdr form))
@@ -329,25 +249,10 @@
           (qg-names--definition-rows head operands kind)
         (qg-names--dispatch-form head operands)))))
 
-(defun qg-names--collect (entries)
-  "Resolve naming entries into rows without using the Lisp stack."
-  (let ((pending entries) rows)
-    (while pending
-      (let ((item (pop pending)))
-        (if (and (consp item) (eq (car item) qg-names--task-tag))
-            (dolist (entry (reverse (qg-names--expand (cdr item))))
-              (push entry pending))
-          (push item rows))))
-    (nreverse rows)))
-
-(defun qg-names--form (form)
-  "Collect naming rows from one Lisp form FORM."
-  (qg-names--collect (list (qg-names--task form))))
-
 (defun qg-names--forms (forms)
   "Collect naming rows from each form in FORMS."
   (when (proper-list-p forms)
-    (qg-names--collect (qg-names--tasks forms))))
+    (mapcan (lambda (form) (qg-elisp-walk-later #'qg-names--form form)) forms)))
 
 (defun qg-names--main ()
   "Write one naming report for every file in the batch manifest."

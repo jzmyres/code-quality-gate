@@ -271,6 +271,20 @@
 
 (declare-function qg-variant-rows "qg-variant" (&rest arguments))
 
+(declare-function qg-graph--label-rows "qg-graph" (&rest arguments))
+(declare-function qg-elisp-walk-rows "qg-elisp-walk" (function &rest arguments))
+(declare-function qg-elisp-walk-gather "qg-elisp-walk" (groups function &rest arguments))
+(declare-function qg-elisp-walk-keep "qg-elisp-walk" (&rest variables))
+(declare-function qg-elisp-walk-later "qg-elisp-walk" (function &rest arguments))
+(declare-function qg-elisp-walk-print "qg-elisp-walk" (form))
+(defvar qg-elisp-walk--scope)
+
+(defun qg-elisp-tests--outcome (function &rest arguments)
+  "Return the value of FUNCTION called with ARGUMENTS, or its error message."
+  (condition-case failure
+      (apply function arguments)
+    (error (error-message-string failure))))
+
 (defmacro qg-elisp-tests--current (&rest body)
   "Run BODY and turn a missing implementation error into an assertion failure."
   `(condition-case failure

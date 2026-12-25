@@ -11,6 +11,15 @@
 (require 'qg-variant)
 (require 'qg-elisp-variant)
 
+(ert-deftest qg-elisp-tests-variant-reads-quoted-forms-in-templates ()
+  "Read the unquotes of a template past the quoted forms beside them."
+  (should (require 'qg-elisp-variant nil t))
+  (qg-elisp-tests--with-positioned
+   "(send `(a 'b #'c ,(send \"alpha\") . d))"
+   (qg-elisp-tests--variant-stubs
+     (should (equal (qg-elisp-tests--outcome #'qg-elisp-variant--top source)
+                    '([1 "alpha" "send"]))))))
+
 (ert-deftest qg-elisp-variant-locates-vocabulary-literals ()
   "Locate operands in positioned forms and exclude the declaring expression and docstring."
   (should (require 'qg-elisp-variant nil t))

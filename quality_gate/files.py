@@ -136,7 +136,9 @@ class SourceLanguage(StrEnum):
 
 
 _LANGUAGE_BY_SUFFIX = {suffix: language.value for language in SourceLanguage for suffix in language.suffixes}
-_LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value)
+_LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value) | dict.fromkeys(
+    (".dir-locals.el", ".dir-locals-2.el"), SourceLanguage.LISP_DATA.value,
+)
 _INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), SourceLanguage.BASH.value,
 ) | {"python": SourceLanguage.PYTHON.value, "emacs": SourceLanguage.LISP.value}
@@ -1116,8 +1118,6 @@ class Source:
 
     @classmethod
     def _of_path(cls, path: PurePosixPath | Path) -> Source:
-        if path.name == ".dir-locals.el":
-            return cls(SourceLanguage.LISP_DATA)
         return cls(_LANGUAGE_BY_NAME.get(path.name.lower(), SourceLanguage.of_suffix(path.suffix.lower())))
 
     @staticmethod

@@ -10,6 +10,21 @@
 (require 'qg-elisp-tests-support)
 (require 'qg-graph)
 
+(ert-deftest qg-elisp-tests-graph-locates-code-behind-labels ()
+  "Refuse a label that stands for a form or its function, and no other form."
+  (should (require 'qg-graph nil t))
+  (with-temp-buffer
+    (insert "(\n\\#1 a)\n\\#2 (plain \\#3) plain")
+    (goto-char (point-min))
+    (let ((symbols-with-pos-enabled t) rows)
+      (dotimes (_ 4)
+        (push (mapcar (lambda (row) (if (consp row) (list (alist-get 'line row) (alist-get 'operand row)) row))
+                      (ensure-list (qg-elisp-tests--outcome
+                                    #'qg-graph--label-rows
+                                    (read-positioning-symbols (current-buffer)))))
+              rows))
+      (should (equal (nreverse rows) '(((2 "#1")) ((3 "#2")) nil nil))))))
+
 (ert-deftest qg-elisp-tests-graph-reader ()
   "Walk graph declarations and collect kinds, launches and outside rows."
   (qg-elisp-tests--current

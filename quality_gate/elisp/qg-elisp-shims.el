@@ -4,6 +4,7 @@
 
 (require 'json)
 (require 'qg-elisp-list)
+(require 'qg-elisp-walk)
 
 (defconst qg-elisp-shims--aliases
   '((defalias . function) (define-obsolete-function-alias . function)
@@ -14,12 +15,12 @@
 (defun qg-elisp-shims--quoted-name (operand)
   "Return the literal symbol in OPERAND, if present."
   (when (memq (car-safe operand) '(quote function))
-    (let ((name (car-safe (cdr-safe operand))))
+    (let ((name (cadr operand)))
       (and (symbolp name) (bare-symbol name)))))
 
 (defun qg-elisp-shims--replacement (form head)
   "Return the replacement in FORM headed by HEAD, or nil for a non-alias."
-  (let ((operand (car-safe (cdr-safe (cdr-safe form)))))
+  (let ((operand (nth 2 form)))
     (cond ((qg-elisp-shims--quoted-name operand))
           ((memq (car-safe operand) '(lambda closure function quote)) nil)
           ((and (memq head '(make-obsolete make-obsolete-variable))
@@ -33,33 +34,36 @@
 
 (defun qg-elisp-shims--alias-row (form head kind definitions)
   "Record alias FORM headed by HEAD in namespace KIND and track its DEFINITIONS."
-  (let ((alias (qg-elisp-shims--quoted-name (car-safe (cdr-safe form))))
-        (target (qg-elisp-shims--replacement form head))
-        (position (if (symbol-with-pos-p head) (symbol-with-pos-pos head) (point-min))))
+  (let ((alias (qg-elisp-shims--quoted-name (cadr form)))
+        (target (qg-elisp-shims--replacement form head)))
     (when (and alias (not (memq head '(make-obsolete make-obsolete-variable))))
       (puthash (cons kind alias) t definitions))
     (when target
-      (list (line-number-at-pos position)
+      (list (line-number-at-pos (symbol-with-pos-pos head))
             (or alias :computed) target kind))))
+
+(defun qg-elisp-shims--row (form head definitions)
+  "Record DEFINITIONS made by FORM headed by HEAD and return its alias row."
+  (let ((definition (car (qg-elisp-list-definition head form)))
+        (kind (alist-get head qg-elisp-shims--aliases)))
+    (cond
+     (definition
+      (when (symbolp (cadr form))
+        (puthash (cons definition (bare-symbol (cadr form))) t definitions))
+      nil)
+     (kind
+      (when-let* ((row (qg-elisp-shims--alias-row form head kind definitions)))
+        (list row))))))
+
+(defun qg-elisp-shims--children (form definitions)
+  "Record DEFINITIONS in the evaluated parts of FORM and return their alias rows."
+  (mapcan (lambda (child) (qg-elisp-walk-later #'qg-elisp-shims--forms child definitions))
+          (qg-elisp-list-children form (car-safe form))))
 
 (defun qg-elisp-shims--forms (form definitions)
   "Record DEFINITIONS in FORM and return its alias rows."
-  (let (rows (pending (list form)))
-    (while pending
-      (let* ((current (pop pending))
-             (head (car-safe current))
-             (definition (car (qg-elisp-list-definition head current)))
-             (kind (alist-get head qg-elisp-shims--aliases)))
-        (cond
-         (definition
-          (let ((name (car-safe (cdr-safe current))))
-            (when (symbolp name)
-              (puthash (cons definition (bare-symbol name)) t definitions))))
-         (kind
-          (when-let* ((row (qg-elisp-shims--alias-row current head kind definitions)))
-            (push row rows))))
-        (setq pending (nconc (qg-elisp-list-children current head) pending))))
-    (nreverse rows)))
+  (nconc (qg-elisp-walk-later #'qg-elisp-shims--row form (car-safe form) definitions)
+         (qg-elisp-walk-later #'qg-elisp-shims--children form definitions)))
 
 (defun qg-elisp-shims--status (alias target kind definitions)
   "Resolve ALIAS and TARGET in namespace KIND using DEFINITIONS."
@@ -81,7 +85,7 @@
                         (let ((local (make-hash-table :test #'equal))
                               rows)
                           (dolist (form forms)
-                            (setq rows (nconc (qg-elisp-shims--forms form local) rows)))
+                            (setq rows (nconc (qg-elisp-walk-rows #'qg-elisp-shims--forms form local) rows)))
                           (maphash (lambda (key value) (puthash key value definitions)) local)
                           (nreverse rows)))))
                    (qg-elisp-list-manifest))))

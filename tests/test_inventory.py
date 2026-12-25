@@ -79,13 +79,14 @@ adapter = "source_chars"
         self.assertIn("straight/versions/default.eld", selected["source-chars"])
 
     def test_directory_locals_data_is_config(self) -> None:
-        self.add_file("src/.dir-locals.el", "((nil . ((fill-column . 80))))\n")
-        config = load_config(self.repo)
-        _, classes, violations = files.Inventory(self.repo, config).classify()
+        paths = ("src/.dir-locals.el", "src/.dir-locals-2.el")
+        for path in paths:
+            self.add_file(path, "((nil . ((fill-column . 80))))\n")
+        _, classes, violations = files.Inventory(self.repo, load_config(self.repo)).classify()
         self.assertEqual(violations, [])
-        self.assertEqual(classes["src/.dir-locals.el"], "config")
-        self.assertEqual(classes.languages["src/.dir-locals.el"], "lisp-data")
-        self.assertNotIn("src/.dir-locals.el", classes.code_paths)
+        self.assertEqual({classes[path] for path in paths}, {"config"})
+        self.assertEqual({classes.languages[path] for path in paths}, {"lisp-data"})
+        self.assertTrue(classes.code_paths.isdisjoint(paths))
 
     def test_plain_data_formats_are_config(self) -> None:
         languages = dict.fromkeys(PLAIN_DATA_PATHS, "plain-data") | {".env": None}

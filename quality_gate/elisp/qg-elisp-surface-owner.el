@@ -10,6 +10,19 @@
 (defvar qg-elisp-surface-owner--paths nil
   "Positioned literal filenames visible in local bindings.")
 
+(defun qg-elisp-surface-owner--row (role source)
+  "Return evidence for a string at SOURCE in ROLE."
+  (when (stringp (car-safe source))
+    (list (vector (line-number-at-pos (cdr source)) role (car source) nil))))
+
+(defun qg-elisp-surface-owner--strings (sources)
+  "Return the literal strings in SOURCES, or nil when any element is not one."
+  (when (seq-every-p (lambda (source) (stringp (car-safe source))) sources)
+    (mapcar #'car-safe sources)))
+
+(defconst qg-elisp-surface-owner--computed (make-symbol "computed")
+  "Stand-in for data the source does not spell out.")
+
 (defvar qg-elisp-surface-owner--variables nil
   "Entries (NAME VARIABLES FORM) for the variables visible here.")
 
@@ -19,81 +32,34 @@
 (defvar qg-elisp-surface-owner--element nil
   "Form for the sequence elements a mapping call passes to its lambda.")
 
-(defvar qg-elisp-surface-owner--output nil
-  "Rows collected while walking source forms.")
+(qg-elisp-walk-keep 'qg-elisp-surface-owner--paths 'qg-elisp-surface-owner--variables
+                    'qg-elisp-surface-owner--element)
 
-(defconst qg-elisp-surface-owner--computed (make-symbol "computed")
-  "Stand-in for data the source does not spell out.")
-
-(defun qg-elisp-surface-owner--nth (form index)
-  "Return element INDEX of FORM, or nil for a short or improper shape."
-  (nth index (qg-elisp-walk-elements form)))
-
-(defun qg-elisp-surface-owner--row (role source)
-  "Return evidence for a string at SOURCE in ROLE."
-  (when (and (consp source) (stringp (car-safe source)))
-    (list (vector (line-number-at-pos (cdr source)) role (car source) nil))))
-
-(defun qg-elisp-surface-owner--strings (sources)
-  "Return the literal strings in SOURCES, or nil when any element is not one."
-  (let ((rest sources) strings (valid t))
+(defun qg-elisp-surface-owner--nested (datum)
+  "Return DATUM and everything nested in it, in source order."
+  (let ((found (list (list datum)))
+        (rest (if (vectorp datum) (append datum nil) datum)))
     (while (consp rest)
-      (let* ((source (pop rest))
-             (form (car-safe source)))
-        (if (stringp form)
-            (push form strings)
-          (setq valid nil))))
-    (when (and valid (null rest))
-      (nreverse strings))))
+      (push (qg-elisp-walk-later #'qg-elisp-surface-owner--nested (pop rest)) found)
+      (when rest (push (list rest) found)))
+    (apply #'nconc (nreverse found))))
 
 (defun qg-elisp-surface-owner--parts (datum)
-  "Return DATUM and everything nested in it."
-  (let ((pending (list datum))
-        (seen (make-hash-table :test 'eq))
-        found)
-    (while pending
-      (let ((current (pop pending)))
-        (push current found)
-        (cond
-         ((consp current)
-          (unless (gethash current seen)
-            (puthash current t seen)
-            (dolist (item (reverse (qg-elisp-walk-elements current)))
-              (push item pending))
-            (let ((tail (qg-elisp-walk-tail current)))
-              (when tail (push tail pending)))))
-         ((vectorp current)
-          (unless (gethash current seen)
-            (puthash current t seen)
-            (dolist (item (reverse (append current nil)))
-              (push item pending)))))))
-    (nreverse found)))
+  "Return DATUM and everything nested in it, the last part first."
+  (nreverse (qg-elisp-walk-rows #'qg-elisp-surface-owner--nested datum)))
 
 (defun qg-elisp-surface-owner--template (datum)
-  "Return the form that builds the backquoted DATUM."
-  (let ((pending (list (list 'form datum)))
-        (results nil))
-    (while pending
-      (pcase (pop pending)
-        (`(form ,current)
-         (cond
-          ((atom current) (push (list 'quote current) results))
-          ((eq (car-safe current) (intern ","))
-           (push (car-safe (cdr-safe current)) results))
-          ((eq (car-safe (car-safe current)) (intern ",@"))
-           (push (list 'build-splice (car-safe (cdr-safe (car-safe current)))) pending)
-           (push (list 'form (cdr-safe current)) pending))
-          (t
-           (push (list 'build-cons) pending)
-           (push (list 'form (cdr-safe current)) pending)
-           (push (list 'form (car-safe current)) pending))))
-        (`(build-splice ,splice)
-         (let ((right (pop results)))
-           (push (list 'append splice right) results)))
-        (`(build-cons)
-         (let ((right (pop results)) (left (pop results)))
-           (push (list 'cons left right) results)))))
-    (car results)))
+  "Return the data that the backquoted DATUM may produce."
+  (cond ((atom datum) (list datum))
+        ((eq (car datum) '\,) (qg-elisp-walk-later #'qg-elisp-surface-owner--data (cadr datum)))
+        (t (let ((rest (qg-elisp-walk-later #'qg-elisp-surface-owner--template (cdr datum))))
+             (if (eq (car-safe (car datum)) '\,@)
+                 (qg-elisp-walk-gather
+                  (list (qg-elisp-walk-later #'qg-elisp-surface-owner--data (cadar datum)) rest)
+                  #'qg-elisp-surface-owner--construct #'append)
+               (qg-elisp-walk-gather
+                (list (qg-elisp-walk-later #'qg-elisp-surface-owner--template (car datum)) rest)
+                #'qg-elisp-surface-owner--construct #'cons))))))
 
 (defun qg-elisp-surface-owner--apply (function arguments)
   "Return FUNCTION of ARGUMENTS, or the computed stand-in when they do not fit."
@@ -121,48 +87,50 @@ A computed argument stands for every key the others hold."
   "Return the value under KEY in ALIST for any equality the source may name."
   (alist-get key alist nil nil #'equal))
 
-(defun qg-elisp-surface-owner--combinations (forms)
-  "Return each list of data that FORMS may produce together."
-  (let ((result (list nil))
-        (rest (reverse (qg-elisp-walk-elements forms))))
-    (while (consp rest)
-      (let ((values (qg-elisp-surface-owner--data (pop rest)))
-            (new nil))
-        (dolist (value values)
-          (dolist (tail result)
-            (push (cons value tail) new)))
-        (setq result (nreverse new))))
-    result))
+(defun qg-elisp-surface-owner--combinations (groups)
+  "Return each list that takes one item from each of GROUPS."
+  (let ((tails (list nil)))
+    (dolist (group (reverse groups))
+      (setq tails (seq-mapcat (lambda (value) (mapcar (lambda (tail) (cons value tail)) tails))
+                              group)))
+    tails))
+
+(defun qg-elisp-surface-owner--construct (groups constructor)
+  "Return what CONSTRUCTOR builds from each combination of GROUPS."
+  (mapcar (lambda (values) (qg-elisp-surface-owner--apply constructor values))
+          (qg-elisp-surface-owner--combinations groups)))
+
+(defun qg-elisp-surface-owner--read-parts (groups reader)
+  "Return each part that READER may select from each combination of GROUPS."
+  (seq-mapcat (lambda (values) (qg-elisp-surface-owner--select reader values))
+              (qg-elisp-surface-owner--combinations groups)))
+
+(defun qg-elisp-surface-owner--each-data (forms)
+  "Return the data of each of FORMS as groups."
+  (mapcar (lambda (form) (qg-elisp-walk-later #'qg-elisp-surface-owner--data form)) forms))
 
 (defun qg-elisp-surface-owner--selected (head arguments)
   "Return each part that a call of HEAD may read from its forms ARGUMENTS.
 A third argument is a default, which is not read, or a test function."
   (let ((reader (car (memq head '(car cdr car-safe cdr-safe cadr nth nthcdr elt aref
                                       assq assoc alist-get plist-get))))
-        (option (qg-elisp-surface-owner--nth arguments 2)))
+        (option (nth 2 arguments)))
     (if (and reader (or (null option) (eq (car-safe option) 'function)))
-        (seq-mapcat (lambda (values)
-                      (qg-elisp-surface-owner--select
-                       (if (eq reader 'alist-get) #'qg-elisp-surface-owner--entry reader) values))
-                    (qg-elisp-surface-owner--combinations
-                     (qg-elisp-walk-elements
-                      (let ((rest arguments) (left 2) items)
-                        (while (and (consp rest) (> left 0))
-                          (push (pop rest) items)
-                          (setq left (1- left)))
-                        (nreverse items)))))
+        (qg-elisp-walk-gather
+         (qg-elisp-surface-owner--each-data (seq-take arguments 2))
+         #'qg-elisp-surface-owner--read-parts
+         (if (eq reader 'alist-get) #'qg-elisp-surface-owner--entry reader))
       (list qg-elisp-surface-owner--computed))))
 
 (defun qg-elisp-surface-owner--list-data (head arguments)
   "Return the data the form of HEAD and ARGUMENTS may produce."
   (let ((constructor (car (memq head '(list cons vector append)))))
-    (cond ((qg-elisp-list-quoted-p head) (list (car-safe arguments)))
+    (cond ((qg-elisp-list-quoted-p head) (list (car arguments)))
           ((eq head '\`)
-           (qg-elisp-surface-owner--data
-            (qg-elisp-surface-owner--template (car-safe arguments))))
+           (qg-elisp-surface-owner--template (car arguments)))
           (constructor
-           (mapcar (lambda (values) (qg-elisp-surface-owner--apply constructor values))
-                   (qg-elisp-surface-owner--combinations arguments)))
+           (qg-elisp-walk-gather (qg-elisp-surface-owner--each-data arguments)
+                                 #'qg-elisp-surface-owner--construct constructor))
           (t (qg-elisp-surface-owner--selected head arguments)))))
 
 (defun qg-elisp-surface-owner--variable-data (name)
@@ -171,13 +139,11 @@ A third argument is a default, which is not read, or a test function."
     (if (or (null entry) (memq name qg-elisp-surface-owner--assigned))
         (list qg-elisp-surface-owner--computed)
       (let ((qg-elisp-surface-owner--variables (nth 1 entry)))
-        (qg-elisp-surface-owner--data (nth 2 entry))))))
+        (qg-elisp-walk-later #'qg-elisp-surface-owner--data (nth 2 entry))))))
 
 (defun qg-elisp-surface-owner--data (form)
   "Return the alternative data FORM may produce, without evaluating it."
-  (cond ((consp form)
-         (qg-elisp-surface-owner--list-data (car-safe form)
-                                            (qg-elisp-walk-elements (cdr-safe form))))
+  (cond ((consp form) (qg-elisp-surface-owner--list-data (car form) (cdr form)))
         ((and form (symbolp form) (not (keywordp (bare-symbol form))))
          (qg-elisp-surface-owner--variable-data form))
         (t (list form))))
@@ -189,21 +155,19 @@ arguments.  A program the source does not spell out is null."
   (let ((line (line-number-at-pos (cdr (if (stringp (car-safe program)) program source))))
         (names (mapcar (lambda (value)
                          (let ((name (funcall reader value))) (and (stringp name) name)))
-                       (qg-elisp-surface-owner--data command))))
+                       (qg-elisp-walk-rows #'qg-elisp-surface-owner--data command))))
     (mapcar (lambda (name) (vector line "command" name (and name vector)))
             (delete-dups names))))
 
 (defun qg-elisp-surface-owner--option (arguments key)
   "Return the source that follows KEY in the positioned property list ARGUMENTS."
-  (let ((rest arguments))
-    (while (and (consp rest) (consp (car-safe rest))
-                (not (eq (car-safe (car-safe rest)) key)))
-      (setq rest (cdr-safe (cdr-safe rest))))
-    (car-safe (cdr-safe rest))))
+  (while (and arguments (not (eq (caar arguments) key)))
+    (setq arguments (cddr arguments)))
+  (cadr arguments))
 
 (defun qg-elisp-surface-owner--launch-list (source command)
   "Report the first element of the positioned list COMMAND for the call at SOURCE."
-  (let ((form (car-safe command)))
+  (let ((form (car command)))
     (unless (or (null form) (stringp form))
       (let ((argv
              (when (consp form)
@@ -212,17 +176,13 @@ arguments.  A program the source does not spell out is null."
                   (car command)
                   (lambda (literal)
                     (when (proper-list-p literal)
-                      (let ((elements
-                             (qg-elisp-list-positioned-parts
-                              (car-safe (cdr-safe parts)))))
-                        (list (car-safe elements)
+                      (let ((elements (qg-elisp-list-positioned-parts (cadr parts))))
+                        (list (car elements)
                               (qg-elisp-surface-owner--strings elements)))))
                   (lambda (_)
-                    (list (car-safe (cdr-safe parts))
-                          (qg-elisp-surface-owner--strings (cdr-safe parts))))
+                    (list (cadr parts) (qg-elisp-surface-owner--strings (cdr parts))))
                   #'ignore)))))
-        (qg-elisp-surface-owner--launch
-         source (car argv) form #'car-safe (car-safe (cdr-safe argv)))))))
+        (qg-elisp-surface-owner--launch source (car argv) form #'car-safe (cadr argv))))))
 
 (defun qg-elisp-surface-owner--make-process (source arguments spread)
   "Report the program of the `make-process' call at SOURCE with ARGUMENTS.
@@ -236,24 +196,11 @@ SPREAD means that a computed list supplies further arguments."
 
 (defun qg-elisp-surface-owner--path (source)
   "Find a filename at SOURCE through path joins and local bindings."
-  (let ((current source)
-        (seen (make-hash-table :test 'eq))
-        found)
-    (while (and current (consp current) (not (gethash current seen)))
-      (puthash current t seen)
-      (let ((form (car-safe current)))
-        (cond
-         ((eq (car-safe form) 'expand-file-name)
-          (setq current (qg-elisp-list-positioned-parts current)
-                current (car-safe (cdr-safe current))))
-         ((symbolp form)
-          (setq found (alist-get form qg-elisp-surface-owner--paths)
-                current nil))
-         ((stringp form)
-          (setq found current
-                current nil))
-         (t (setq current nil)))))
-    found))
+  (while (eq (car-safe (car-safe source)) 'expand-file-name)
+    (setq source (cadr (qg-elisp-list-positioned-parts source))))
+  (let ((form (car-safe source)))
+    (cond ((symbolp form) (alist-get form qg-elisp-surface-owner--paths))
+          ((stringp form) source))))
 
 (defun qg-elisp-surface-owner--key (form)
   "Recognize a literal schema or version key in FORM."
@@ -262,76 +209,56 @@ SPREAD means that a computed list supplies further arguments."
 
 (defun qg-elisp-surface-owner--pairs (entries)
   "Report each literal format value in ENTRIES from a quoted alist."
-  (let ((rest entries) rows)
-    (while (consp rest)
-      (let* ((entry (pop rest))
-             (parts (qg-elisp-list-positioned-parts entry)))
-        (when (and (= (length parts) 2)
-                   (qg-elisp-surface-owner--key (car-safe (car-safe parts))))
-          (setq rows (append rows
-                             (qg-elisp-surface-owner--row
-                              "data format" (car-safe (cdr-safe parts))))))))
-    rows))
+  (seq-mapcat
+   (lambda (entry)
+     (let ((parts (qg-elisp-list-positioned-parts entry)))
+       (when (and (= (length parts) 2)
+                  (qg-elisp-surface-owner--key (caar parts)))
+         (qg-elisp-surface-owner--row "data format" (cadr parts)))))
+   entries))
 
 (defun qg-elisp-surface-owner--evaluated-pairs (entries)
   "Report format values in ENTRIES written with literal list constructors."
-  (let ((rest entries) rows)
-    (while (consp rest)
-      (let* ((entry (pop rest))
-             (parts (qg-elisp-list-positioned-parts entry)))
-        (when (memq (car-safe (car-safe parts)) '(cons list))
-          (let* ((key (car-safe (car-safe (cdr-safe parts))))
-                 (literal (if (qg-elisp-list-quoted-p (car-safe key))
-                              (car-safe (cdr-safe key))
-                            (when (or (stringp key) (keywordp key)) key))))
-            (when (qg-elisp-surface-owner--key literal)
-              (setq rows (append rows
-                                 (qg-elisp-surface-owner--row
-                                  "data format" (car-safe (cdr-safe (cdr-safe parts)))))))))))
-    rows))
+  (seq-mapcat
+   (lambda (entry)
+     (let ((parts (qg-elisp-list-positioned-parts entry)))
+       (when (memq (caar parts) '(cons list))
+         (let* ((key (car-safe (cadr parts)))
+                (literal (if (qg-elisp-list-quoted-p (car-safe key))
+                             (cadr key)
+                           (when (or (stringp key) (keywordp key)) key))))
+           (when (qg-elisp-surface-owner--key literal)
+             (qg-elisp-surface-owner--row "data format" (nth 2 parts)))))))
+   entries))
 
 (defun qg-elisp-surface-owner--bind (bindings)
   "Return the visible variables after BINDINGS, an alist from names to forms."
-  (let ((rest bindings) entries)
-    (while (consp rest)
-      (let ((binding (pop rest)))
-        (push (list (car-safe binding) qg-elisp-surface-owner--variables
-                    (cdr-safe binding))
-              entries)))
-    (append (nreverse entries) qg-elisp-surface-owner--variables)))
+  (append (mapcar (lambda (binding)
+                    (list (car binding) qg-elisp-surface-owner--variables (cdr binding)))
+                  bindings)
+          qg-elisp-surface-owner--variables))
 
-(defun qg-elisp-surface-owner--bindings-plan (arguments sequential variables paths element)
-  "Return tasks for binding ARGUMENTS with SEQUENTIAL, VARIABLES, PATHS and ELEMENT."
-  (let ((qg-elisp-surface-owner--variables variables)
-        (qg-elisp-surface-owner--paths paths)
-        (qg-elisp-surface-owner--element element)
-        (active-vars variables)
-        (active-paths paths)
-        new-paths new-vars tasks)
-    (dolist (binding (qg-elisp-list-positioned-parts (car-safe arguments)))
+(defun qg-elisp-surface-owner--bindings (arguments sequential)
+  "Find rows in binding ARGUMENTS with SEQUENTIAL initializer evaluation."
+  (let ((qg-elisp-surface-owner--paths qg-elisp-surface-owner--paths)
+        (qg-elisp-surface-owner--variables qg-elisp-surface-owner--variables)
+        new-paths new-variables rows)
+    (dolist (binding (qg-elisp-list-positioned-parts (car arguments)))
       (let* ((parts (qg-elisp-list-positioned-parts binding))
-             (name (if parts (car-safe (car-safe parts)) (car-safe binding)))
-             (initializer (car-safe (cdr-safe parts))))
-        (when initializer
-          (setq tasks (append tasks
-                              (list (list initializer active-vars active-paths element)))))
+             (name (if parts (caar parts) (car binding)))
+             (initializer (cadr parts)))
+        (setq rows (nconc rows (qg-elisp-walk-later #'qg-elisp-surface-owner--walk initializer)))
         (when (symbolp name)
           (push (cons name (qg-elisp-surface-owner--path initializer)) new-paths)
-          (push (cons name (car-safe initializer)) new-vars))
-        (when sequential
-          (setq active-paths (nconc new-paths active-paths))
-          (setq qg-elisp-surface-owner--paths active-paths)
-          (let ((qg-elisp-surface-owner--variables active-vars))
-            (setq active-vars (qg-elisp-surface-owner--bind new-vars)))
-          (setq new-paths nil new-vars nil))))
-    (unless sequential
-      (setq active-paths (nconc new-paths active-paths))
-      (let ((qg-elisp-surface-owner--variables active-vars))
-        (setq active-vars (qg-elisp-surface-owner--bind new-vars))))
-    (dolist (body (qg-elisp-walk-elements (cdr-safe arguments)))
-      (setq tasks (append tasks
-                          (list (list body active-vars active-paths element)))))
-    tasks))
+          (push (cons name (car initializer)) new-variables)))
+      (when sequential
+        (setq qg-elisp-surface-owner--paths (nconc new-paths qg-elisp-surface-owner--paths)
+              qg-elisp-surface-owner--variables (qg-elisp-surface-owner--bind new-variables)
+              new-paths nil
+              new-variables nil)))
+    (setq qg-elisp-surface-owner--paths (nconc new-paths qg-elisp-surface-owner--paths)
+          qg-elisp-surface-owner--variables (qg-elisp-surface-owner--bind new-variables))
+    (nconc rows (qg-elisp-surface-owner--walk-each (cdr arguments)))))
 
 (defconst qg-elisp-surface-owner--path-operands
   '((find-file-noselect . 0) (insert-file-contents . 0) (write-region . 2))
@@ -345,28 +272,18 @@ SPREAD means that a computed list supplies further arguments."
   "Report the program of the call at SOURCE with ARGUMENTS.
 POSITIONS are those of the program and of its first argument.  SPREAD
 means that the last argument is a list of further arguments."
-  (let* ((items (qg-elisp-walk-elements arguments))
-         (program (nth (car positions)
-                       (if spread
-                           (butlast items)
-                         items))))
+  (let ((program (nth (car positions) (if spread (butlast arguments) arguments))))
     (qg-elisp-surface-owner--launch
-     source program (if program (car-safe program) qg-elisp-surface-owner--computed)
-     #'identity
-     (qg-elisp-surface-owner--strings
-      (cons program (qg-elisp-walk-elements
-                     (nthcdr (cadr positions) items)))))))
+     source program (if program (car program) qg-elisp-surface-owner--computed) #'identity
+     (qg-elisp-surface-owner--strings (cons program (nthcdr (cadr positions) arguments))))))
 
 (defun qg-elisp-surface-owner--indirect (source arguments spread)
   "Report the surfaces of the function that the call at SOURCE is given.
 It is quoted first in ARGUMENTS.  SPREAD means that the last argument is
 a list of further arguments."
-  (let* ((first (car-safe arguments))
-         (function (car-safe first)))
+  (let ((function (caar arguments)))
     (when (memq (car-safe function) '(quote function))
-      (qg-elisp-surface-owner--call
-       source (car-safe (cdr-safe function))
-       (qg-elisp-walk-elements (cdr-safe arguments)) spread))))
+      (qg-elisp-surface-owner--call source (cadr function) (cdr arguments) spread))))
 
 (defun qg-elisp-surface-owner--call (source head arguments &optional spread)
   "Report the surfaces in the HEAD call at SOURCE with ARGUMENTS.
@@ -375,49 +292,19 @@ SPREAD means that the last argument is a list of further arguments."
         (path (alist-get head qg-elisp-surface-owner--path-operands)))
     (cond (path
            (qg-elisp-surface-owner--row
-            "state path"
-            (qg-elisp-surface-owner--path
-             (qg-elisp-surface-owner--nth arguments path))))
-          (positions
-           (qg-elisp-surface-owner--positional source positions arguments spread))
+            "state path" (qg-elisp-surface-owner--path (nth path arguments))))
+          (positions (qg-elisp-surface-owner--positional source positions arguments spread))
           ((eq head 'make-process)
            (qg-elisp-surface-owner--make-process source arguments spread))
           ((memq head '(funcall apply))
            (qg-elisp-surface-owner--indirect source arguments (eq head 'apply)))
-          ((eq head 'list)
-           (qg-elisp-surface-owner--evaluated-pairs arguments)))))
-
-(defun qg-elisp-surface-owner--atoms (value)
-  "Flatten VALUE into its non-nil atoms without using the Lisp stack."
-  (let ((pending (list value))
-        (seen (make-hash-table :test 'eq))
-        atoms)
-    (while pending
-      (let ((current (pop pending)))
-        (cond
-         ((null current))
-         ((consp current)
-          (unless (gethash current seen)
-            (puthash current t seen)
-            (push (cdr current) pending)
-            (push (car current) pending)))
-         ((vectorp current)
-          (unless (gethash current seen)
-            (puthash current t seen)
-            (dolist (item (reverse (append current nil)))
-              (push item pending))))
-         (t (push current atoms)))))
-    (nreverse atoms)))
+          ((eq head 'list) (qg-elisp-surface-owner--evaluated-pairs arguments)))))
 
 (defun qg-elisp-surface-owner--parameters (parameters)
   "Bind each name in PARAMETERS, the first to the element of a mapping call."
-  (let ((names (seq-filter #'symbolp (remq nil
-                                            (qg-elisp-surface-owner--atoms parameters)))))
-    (cons (cons (car-safe names)
-                (or qg-elisp-surface-owner--element
-                    qg-elisp-surface-owner--computed))
-          (mapcar (lambda (name) (cons name qg-elisp-surface-owner--computed))
-                  (cdr-safe names)))))
+  (let ((names (seq-filter #'symbolp (remq nil (flatten-tree parameters)))))
+    (cons (cons (car names) (or qg-elisp-surface-owner--element qg-elisp-surface-owner--computed))
+          (mapcar (lambda (name) (cons name qg-elisp-surface-owner--computed)) (cdr names)))))
 
 (defun qg-elisp-surface-owner--any-element (sequence)
   "Return a form for any element of what the form SEQUENCE produces."
@@ -425,133 +312,80 @@ SPREAD means that the last argument is a list of further arguments."
 
 (defun qg-elisp-surface-owner--scope (head arguments)
   "Return the variables that the HEAD form binds in its positioned ARGUMENTS."
-  (cond ((eq (car-safe (qg-elisp-list-definition head)) 'function)
-         (let ((part (seq-find (lambda (candidate)
-                                 (not (keywordp (car-safe candidate))))
-                               (cdr-safe arguments))))
-           (qg-elisp-surface-owner--parameters (car-safe part))))
+  (cond ((eq (car (qg-elisp-list-definition head)) 'function)
+         (qg-elisp-surface-owner--parameters
+          (car (seq-find (lambda (part) (not (keywordp (car part)))) (cdr arguments)))))
         ((eq (nth 3 (assq head qg-elisp-list-body-readers)) 'parameters)
-         (qg-elisp-surface-owner--parameters (car-safe (car-safe arguments))))
+         (qg-elisp-surface-owner--parameters (caar arguments)))
         ((memq head '(dolist seq-doseq))
-         (let ((binding (car-safe (car-safe arguments))))
-           (list (cons (car-safe binding)
-                       (qg-elisp-surface-owner--any-element
-                        (car-safe (cdr-safe binding)))))))))
+         (list (cons (car-safe (caar arguments))
+                     (qg-elisp-surface-owner--any-element (car-safe (cdr-safe (caar arguments)))))))))
 
-(defun qg-elisp-surface-owner--walk-sources (tasks)
-  "Walk source TASKS and return their surface rows."
-  (let ((pending (reverse tasks))
-        (qg-elisp-surface-owner--output nil))
-    (while pending
-      (pcase-let* ((`(,source ,variables ,paths ,element) (pop pending)))
-        (let ((qg-elisp-surface-owner--variables variables)
-              (qg-elisp-surface-owner--paths paths)
-              (qg-elisp-surface-owner--element element))
-          (let* ((parts (qg-elisp-list-positioned-parts source))
-               (head (car-safe (car-safe source)))
-               (binding-order (qg-elisp-list-binding-order head))
-               (arguments (cdr-safe parts)))
-          (cond
-           (binding-order
-            (dolist (task (reverse
-                           (qg-elisp-surface-owner--bindings-plan
-                            arguments (eq binding-order 'sequential)
-                            variables paths element)))
-              (push task pending)))
-           ((or (qg-elisp-list-quoted-p head) (eq head '\`))
-            (dolist (row (qg-elisp-surface-owner--pairs
-                          (qg-elisp-list-positioned-parts (car-safe arguments))))
-              (push row qg-elisp-surface-owner--output)))
-           (t
-            (dolist (row (qg-elisp-surface-owner--call source head arguments))
-              (push row qg-elisp-surface-owner--output))
-            (let* ((scope (qg-elisp-surface-owner--scope head (cdr-safe parts)))
-                   (child-vars (qg-elisp-surface-owner--bind scope))
-                   (child-element
-                    (when (memq head '(mapc mapcar mapcan seq-do seq-map))
-                      (qg-elisp-surface-owner--any-element
-                       (car-safe (nth 2 parts)))))
-                   (children (if (consp head) parts (cdr-safe parts))))
-              (dolist (child (reverse children))
-                (when child
-                  (push (list child child-vars paths child-element) pending))))))))))
-    (nreverse qg-elisp-surface-owner--output)))
+(defun qg-elisp-surface-owner--walk-each (sources)
+  "Find surface rows at each of SOURCES."
+  (seq-mapcat (lambda (source) (qg-elisp-walk-later #'qg-elisp-surface-owner--walk source)) sources))
 
 (defun qg-elisp-surface-owner--walk (source)
   "Find surface rows at SOURCE and in its executable forms."
-  (let ((symbols-with-pos-enabled t))
-    (qg-elisp-surface-owner--walk-sources
-     (list (list source qg-elisp-surface-owner--variables
-                 qg-elisp-surface-owner--paths qg-elisp-surface-owner--element)))))
+  (let* ((parts (qg-elisp-list-positioned-parts source))
+         (head (car-safe (car-safe source)))
+         (binding-order (qg-elisp-list-binding-order head))
+         (arguments (cdr parts)))
+    (cond
+      (binding-order
+       (qg-elisp-surface-owner--bindings arguments (eq binding-order 'sequential)))
+      ((or (qg-elisp-list-quoted-p head) (eq head '\`))
+       (qg-elisp-surface-owner--pairs (qg-elisp-list-positioned-parts (car arguments))))
+      (t (nconc
+          (qg-elisp-surface-owner--call source head arguments)
+          (let ((qg-elisp-surface-owner--variables
+                 (qg-elisp-surface-owner--bind
+                  (qg-elisp-surface-owner--scope head (cdr parts))))
+                (qg-elisp-surface-owner--element
+                 (when (memq head '(mapc mapcar mapcan seq-do seq-map))
+                   (qg-elisp-surface-owner--any-element (car (nth 2 parts))))))
+            (qg-elisp-surface-owner--walk-each (if (consp head) parts (cdr parts)))))))))
 
 (defun qg-elisp-surface-owner--places (form)
   "Return the symbols in each place FORM may assign or change."
-  (let ((head (car-safe form)))
+  (let ((head (car form)))
     (seq-filter
      #'symbolp
-     (qg-elisp-surface-owner--atoms
+     (flatten-tree
       (cond ((not (proper-list-p form)) nil)
             ((memq head '(setq setq-local setq-default setopt setf))
-             (let ((rest (qg-elisp-walk-elements (cdr-safe form)))
-                   names)
-               (while (consp rest)
-                 (push (pop rest) names)
-                 (when (consp rest) (pop rest)))
-               (nreverse names)))
-            ((memq head '(push cl-pushnew))
-             (list (qg-elisp-surface-owner--nth form 2)))
-            ((memq head '(set add-to-list setcar setcdr nconc pop))
-             (list (qg-elisp-surface-owner--nth form 1))))))))
+             (mapcar #'car (seq-partition (cdr form) 2)))
+            ((memq head '(push cl-pushnew)) (list (nth 2 form)))
+            ((memq head '(set add-to-list setcar setcdr nconc pop)) (list (nth 1 form))))))))
 
 (defun qg-elisp-surface-owner--definition (form)
   "Return the name and initializer of the variable definition FORM, if any."
-  (when (and (proper-list-p form)
-             (eq (car (qg-elisp-list-definition (car-safe form))) 'variable)
-             (consp (cdr-safe (cdr-safe form))))
-    (list (cons (car-safe (cdr-safe form))
-                (car-safe (cdr-safe (cdr-safe form)))))))
+  (when (and (eq (car (qg-elisp-list-definition (car form))) 'variable)
+             (proper-list-p form) (cddr form))
+    (list (cons (nth 1 form) (nth 2 form)))))
 
 (defun qg-elisp-surface-owner--lists (form)
   "Return FORM and every list nested in it, in source order."
-  (let ((pending (list form))
-        (seen (make-hash-table :test 'eq))
-        lists)
-    (while pending
-      (let ((current (pop pending)))
-        (when (and (consp current) (not (gethash current seen)))
-          (puthash current t seen)
-          (push current lists)
-          (dolist (child (reverse (qg-elisp-walk-elements current)))
-            (when (consp child) (push child pending)))
-          (let ((tail (qg-elisp-walk-tail current)))
-            (when (consp tail) (push tail pending))))))
-    (nreverse lists)))
+  (when (consp form)
+    (cons form (mapcan (lambda (item) (qg-elisp-walk-later #'qg-elisp-surface-owner--lists item))
+                       (qg-elisp-walk-elements form)))))
 
 (defun qg-elisp-surface-owner--rows (forms)
   "Return positioned surface rows for the reader's top-level FORMS."
-  (delay-mode-hooks (emacs-lisp-mode))
   (goto-char (point-min))
   (let* ((lists (qg-elisp-surface-owner--lists forms))
          (definitions (seq-mapcat #'qg-elisp-surface-owner--definition lists))
-         (names (mapcar #'car-safe definitions))
-         (repeated (seq-filter (lambda (name)
-                                 (memq name (cdr-safe (memq name names))))
-                               names))
+         (names (mapcar #'car definitions))
+         (repeated (seq-filter (lambda (name) (memq name (cdr (memq name names)))) names))
          (qg-elisp-surface-owner--assigned
           (append repeated (seq-mapcat #'qg-elisp-surface-owner--places lists)))
-         (qg-elisp-surface-owner--paths nil)
-         (qg-elisp-surface-owner--variables nil)
-         (qg-elisp-surface-owner--element nil))
+         qg-elisp-surface-owner--paths qg-elisp-surface-owner--variables)
     (dolist (definition definitions)
-      (setq qg-elisp-surface-owner--variables
-            (qg-elisp-surface-owner--bind (list definition))))
-    (let (rows)
-      (dolist (form forms)
-        (setq rows
-              (nconc rows
-                     (qg-elisp-surface-owner--walk
-                      (qg-elisp-list-positioned-form form)))))
-      (vconcat rows))))
+      (setq qg-elisp-surface-owner--variables (qg-elisp-surface-owner--bind (list definition))))
+    (vconcat (seq-mapcat (lambda (form)
+                          (qg-elisp-walk-rows #'qg-elisp-surface-owner--walk
+                                         (qg-elisp-list-positioned-form form)))
+                        forms))))
 
 (defun qg-elisp-surface-owner--main ()
   "Report surfaces for the files in the batch reader manifest."
