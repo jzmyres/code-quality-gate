@@ -726,25 +726,15 @@ def local(argv):
         self.assertIn("sample.sh", checked.reason or "")
         self.assertIn("field Param.Value", checked.reason or "")
 
-    def test_env_surface_unknown_files_are_excluded_by_class(self) -> None:
+    def test_env_surface_unknown_files_report_missing_readers(self) -> None:
         self.configure()
         self.add_file("a.py", 'import subprocess\nsubprocess.run([], env={"CHILD": "value"})\n')
         self.add_file("a.js", "export const flag = true;\n")
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "env_surface", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
-        check = self.check_by_id(report, "env_surface")
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True), output(result))
-        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
-        self.assertEqual(
-            [row for row in report_rows(report, "ledger")
-             if row["check"] == "env_surface" and row["language"] == "javascript"],
-            [{
-                "check": "env_surface", "rule": "env_surface", "language": "javascript",
-                "status": "excluded", "reason": "the check leaves out class javascript",
-                "paths": ["a.js"],
-            }],
-        )
+        check = self.inventory(1)
+        self.assertEqual(check["outcome"], "unsupported")
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "env_surface", "paths": ["a.js"]},
+        ])
         self.assertEqual(
             env_surface.measure(self.repo, ["a.unknown"]), ([], ["a.unknown: no env_surface driver"]),
         )

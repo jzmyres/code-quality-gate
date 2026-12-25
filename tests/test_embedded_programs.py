@@ -120,21 +120,22 @@ class EmbeddedProgramsTests(FixtureCase):
             [(1, 1), (2, 1), (3, 1), (4, 1)],
         )
 
-    def test_unread_language_is_left_out_of_ledger(self) -> None:
+    def test_unmeasured_language_is_reported_in_ledger(self) -> None:
         self.add_file("sample.js", 'const source = "function hidden() {}";\n')
-        _, report = self.run_report(0)
+        _, report = self.run_report(1)
         check = self.check_by_id(report, CHECK)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
+        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
         measurement = report_object(check["measurement"])
-        self.assertNotIn("missing_readers", measurement)
-        self.assertEqual(measurement.get("findings"), [])
+        self.assertEqual(measurement.get("missing_readers"), [
+            {"language": "javascript", "driver": "embedded_programs", "paths": ["sample.js"]},
+        ])
         ledger = [
             (row["language"], row["status"], row["reason"], row["paths"])
             for row in report_rows(report, "ledger")
             if row["rule"] == "embedded_programs"
         ]
         self.assertEqual(ledger, [
-            ("javascript", "excluded", "the check leaves out class javascript", ["sample.js"]),
+            ("javascript", "not measured", "no embedded_programs reader", ["sample.js"]),
             ("python", "measured", "read by checks.embedded-programs", ["a.py"]),
         ])
 

@@ -256,6 +256,19 @@ class VerificationTests(FixtureCase):
         self.assertIn("every tests check before every verification check", message)
         self.assertIn("every tests check must come before it", message)
 
+    def _not_run_subjects(self, check_row: dict[str, object]) -> list[str]:
+        return [
+            report_text(row, "subject") for row in report_rows(check_row, "findings")
+            if ":not-run:" in report_text(row, "subject")
+        ]
+
+    def _assert_doctest_passes(self) -> None:
+        self.add_file("tests/shell-tests.txt", ">>> 1 + 1\n2\n")
+        result, _document, check_row = self.run_verification()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check_row["outcome"], "pass")
+        self.assertEqual(self._not_run_subjects(check_row), [], output(result))
+
     def test_no_record_runner_counts_declared_test_files_and_reports_unrun_files(self) -> None:
         self.write_config(
             "schema = 2\n\n"
@@ -265,17 +278,7 @@ class VerificationTests(FixtureCase):
             "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
             "[checks.verification]\nadapter = \"verification\"\n"
         )
-        self.add_file("tests/shell-tests.txt", ">>> 1 + 1\n2\n")
-        result, _document, check_row = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check_row["outcome"], "pass")
-        self.assertEqual(
-            [
-                row["subject"] for row in report_rows(check_row, "findings")
-                if ":not-run:" in report_text(row, "subject")
-            ],
-            [],
-        )
+        self._assert_doctest_passes()
         self.add_file(
             "tests/test_unrun.py",
             "import unittest\n\nclass Unrun(unittest.TestCase):\n"
@@ -289,6 +292,32 @@ class VerificationTests(FixtureCase):
         self.assertEqual(
             not_run,
             [("tests:tests:not-run:tests/test_unrun.py", 1)],
+            output(result),
+        )
+
+    def test_no_record_runner_shares_coverage_with_other_python_suite(self) -> None:
+        self.write_config(
+            "schema = 2\n\n"
+            "[checks.shell-tests]\nadapter = \"tests\"\n"
+            "[checks.shell-tests.python]\n"
+            "run = [\"{python}\", \"-m\", \"doctest\", \"-v\", \"tests/shell-tests.txt\"]\n"
+            "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
+            "[checks.python-tests]\nadapter = \"tests\"\n"
+            "[checks.python-tests.python]\n"
+            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
+            "tests_pattern = '^Ran (\\d+) tests? in'\n\n"
+            "[checks.verification]\nadapter = \"verification\"\n"
+        )
+        self.add_test()
+        self._assert_doctest_passes()
+        self.add_file("tests/helper_unrun.py", "VALUE = 1\n")
+        result, _document, check_row = self.failed_verification()
+        self.assertEqual(
+            self._not_run_subjects(check_row),
+            [
+                "tests:python-tests:not-run:tests/helper_unrun.py",
+                "tests:shell-tests:not-run:tests/helper_unrun.py",
+            ],
             output(result),
         )
 

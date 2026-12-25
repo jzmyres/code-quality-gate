@@ -414,10 +414,8 @@ class AdapterContext:
 
 
 def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
-    """Return the paths a check reads grouped by language."""
-    files, _ = select_files(
-        context.config, context.check, context.files, context.classes, context.language_drivers,
-    )
+    """Return the paths a check reads grouped by language before driver filtering."""
+    files, _ = select_files(context.config, context.check, context.files, context.classes)
     selected = partition_languages(
         source_languages(context.root, files, context.classes),
     )

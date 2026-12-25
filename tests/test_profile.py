@@ -173,6 +173,9 @@ class ProfileTests(FixtureCase):
         run = adapters.ADAPTERS["surface_owner"].run
         assert run is not None
         self.assertEqual(run(context).reason, "bash: surfaces not measured")
+        files, classes, _ = Inventory(self.repo, config).classify()
+        selected, _ = select_files(config, check, files, classes, drivers)
+        self.assertNotIn("entry.sh", selected)
         self.assertNotIn("classes", {field.name for field in dataclasses.fields(check)})
 
     def test_a_change_cost_reader_does_not_stand_in_for_the_environment_check(self) -> None:
@@ -180,6 +183,9 @@ class ProfileTests(FixtureCase):
         drivers[SourceLanguage.BASH] = replace(drivers[SourceLanguage.BASH], env_surface=None)
         self.enterContext(mock.patch.object(adapters, "LANGUAGE_DRIVERS", drivers))
         config = self.load_policy()
+        files, classes, _ = Inventory(self.repo, config).classify()
+        selected, _ = select_files(config, config.checks["env-surface"], files, classes, drivers)
+        self.assertNotIn("entry.sh", selected)
         self.assertNotIn(
             "classes", {field.name for field in dataclasses.fields(config.checks["env-surface"])},
         )

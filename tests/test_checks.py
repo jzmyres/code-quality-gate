@@ -106,7 +106,7 @@ adapter = "fails_first"
         context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
         self.assertEqual(read_languages(context), {"python": ()})
 
-    def test_a_selected_language_without_the_driver_is_excluded(self) -> None:
+    def test_a_selected_language_without_the_driver_is_not_measured(self) -> None:
         from support_python_tests import tests_config
 
         from quality_gate import checks
@@ -134,6 +134,7 @@ adapter = "comments"
                 "--only", "lint", "tests", "source-chars", "comments", env=self.default_tool_env(),
             )
 
+        lines = result.stderr.splitlines()
         self.assertEqual(result.returncode, 0, output(result))
         reader.assert_called_once()
         check = self.check_by_id(document, "lint")
@@ -146,16 +147,27 @@ adapter = "comments"
             ("bash", "measured", "read by checks.source-chars", ["tests/one.sh", "tests/two.sh"]),
             ("python", "measured", "read by checks.source-chars", ["tests/test_example.py"]),
         ], result.stderr)
+        unknown_notice = "check: comments: unknown language: not measured"
+        expected = (
+            f"{unknown_notice} (no comments reader for 3 files: "
+            ".gitignore, tests/one.example, tests/two.example)"
+        )
+        self.assertEqual(lines.count(expected), 1, result.stderr)
         self.assertNotIn("bash: not measured (no lint reader)", result.stderr)
-        self.assertNotIn("check: comments: unknown language: not measured", result.stderr)
         self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
         self.assertNotIn("lint not measured", result.stderr)
         self.assertNotIn("not measured (no suite_translation reader)", result.stderr)
-        for check_id in ("tests", "source-chars", "comments"):
+        for check_id in ("tests", "source-chars"):
             self.assertNotIn(f"check: {check_id}: unknown language: not measured", result.stderr)
             other = self.check_by_id(document, check_id)
             self.assertNotIn("missing_readers", report_object(other.get("measurement", {})))
+        comments = self.check_by_id(document, "comments")
+        self.assertIn({
+            "language": None,
+            "driver": "comments",
+            "paths": [".gitignore", "tests/one.example", "tests/two.example"],
+        }, report_array(comments, "measurement", "missing_readers"))
 
         extra_paths = [f"tests/{index:02}.example" for index in range(10)]
         for path in reversed(extra_paths):
@@ -164,11 +176,19 @@ adapter = "comments"
             result, document = self.run_json("--only", "comments", env=self.default_tool_env())
 
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertNotIn("check: comments: unknown language: not measured", result.stderr)
+        self.assertIn(
+            f"{unknown_notice} (no comments reader for 13 files: "
+            f".gitignore, {', '.join(extra_paths[:9])} and 3 more)",
+            result.stderr.splitlines(),
+        )
         check = self.check_by_id(document, "comments")
-        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
+        self.assertIn({
+            "language": None,
+            "driver": "comments",
+            "paths": [".gitignore", *extra_paths, "tests/one.example", "tests/two.example"],
+        }, report_array(check, "measurement", "missing_readers"))
 
-    def test_a_code_language_without_the_driver_is_excluded(self) -> None:
+    def test_a_missing_reader_for_a_code_language_fails_and_names_rule_and_language(self) -> None:
         from quality_gate import checks
 
         self.write_config(BASE_CONFIG + LINT_CONFIG + """
@@ -181,32 +201,20 @@ adapter = "comments"
         check = self.check_by_id(document, "lint")
         self.assertEqual(
             (result.returncode, check["outcome"], check["satisfied"]),
-            (0, "pass", True),
+            (1, "unsupported", False),
             output(result),
         )
-        self.assertNotIn(
+        self.assertIn(
             "check: lint: javascript: not measured (no lint reader)", result.stderr.splitlines(),
         )
         self.assertEqual(_ledger_rows(document, "lint"), [
-            ("javascript", "excluded", "the check leaves out class javascript", ["b.js"]),
+            ("javascript", "not measured", "no lint reader", ["b.js"]),
             ("python", "measured", "read by checks.lint", ["a.py"]),
         ], result.stderr)
         self.assertIn(
-            "check: lint: ledger lint/javascript: excluded (the check leaves out class javascript)",
-            result.stderr.splitlines(),
+            "check: lint: ledger lint/javascript: not measured (no lint reader)", result.stderr.splitlines(),
         )
-        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
-        from support import fixture_check, fixture_context
-        from quality_gate import adapters, ledger as ledger_module
-
-        gaps = ledger_module._Gaps(fixture_context(check=fixture_check("lint", "lint")))
-        unknown = [f"tests/{index:02}.example" for index in range(11)]
-        gaps.languages(adapters.ADAPTERS["lint"], {None: unknown})
-        self.assertEqual(gaps.readers, [{"language": None, "driver": "lint", "paths": unknown}])
-        self.assertEqual(
-            gaps.causes[None],
-            "no lint reader for 11 files: " + ", ".join(unknown[:10]) + " and 1 more",
-        )
+        self.assertIn("lint: not measured: javascript: no lint reader", result.stderr.splitlines())
 
 
 class CheckProgressTests(FixtureCase):

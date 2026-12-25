@@ -28,12 +28,12 @@ Every test file the suite defines must have run. For each native suite check,
 verification takes the suite's test files: the files of convention test classes
 in the runner's language, plus test-flagged files named by the suite's own
 declaration: the Python `run` command or the ERT `suite` file. A file is
-satisfied when:
+satisfied when any passing measured suite accounts for it:
 
 * an executed test, neither skipped nor not run, was defined in it;
-* a file defining an executed test reaches it through module graph dependency edges, as
-  support and helper files are; or
-* the suite's own declaration names it: the runner in a Python `run` command or
+* a file defining an executed test or a suite declaration reaches it through module
+  graph dependency edges, as support and helper files are; or
+* a suite's own declaration names it: the runner in a Python `run` command or
   the ERT `suite` file.
 
 Every other test file is a finding `tests:CHECK:not-run:FILE` with value 1.

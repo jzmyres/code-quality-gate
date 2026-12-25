@@ -38,6 +38,11 @@ type RawTable = dict[str, RawValue]
 class _LanguageRecord(Protocol):
     """Answer which measurements one registered language declares."""
 
+    @property
+    def profile(self) -> bool:
+        """Report whether the standard profile judges this language."""
+        ...
+
     def measurement[Reader](self, kind: str) -> Reader | None:
         """Return the reader declared for KIND, or None when the language declares none."""
         ...

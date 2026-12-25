@@ -87,23 +87,52 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
 
 
 def _not_run_findings(
-    context: AdapterContext, test_check: CheckDef, sources: frozenset[str],
-    selection: frozenset[str] | None,
+    test_check: CheckDef, files: list[str], selection: frozenset[str] | None, reached: set[str],
 ) -> list[Finding]:
     """Name each suite file that no executed test, dependency edge or suite declaration accounts for."""
-    spec = test_check.spec
-    assert isinstance(spec, DeclaredSuite)
-    files = _suite_files(context, test_check)
     candidates = files if selection is None else [path for path in files if path in selection]
-    seeds = sources.intersection(context.inventory_files)
-    declared = set(spec.declared_paths).intersection(context.inventory_files)
-    reached = _reached(context, sorted(seeds.union(files).union(declared)), seeds.union(declared))
     return [
         Finding(
             f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run",
             rule=f"{ADAPTER.name}/not-run",
         )
         for path in candidates if path not in reached
+    ]
+
+
+def _measured_suites(context: AdapterContext) -> list[tuple[CheckDef, list[str], CheckResult]]:
+    """Collect each passing suite that has enough evidence for the unrun-test rule."""
+    measured: list[tuple[CheckDef, list[str], CheckResult]] = []
+    for identifier, result in _passing_suites(context).items():
+        test_check = context.config.checks[identifier]
+        suite_files = _suite_files(context, test_check)
+        if _missing_suite_evidence(result, suite_files) is None:
+            measured.append((test_check, suite_files, result))
+    return measured
+
+
+def _suite_not_run_findings(context: AdapterContext) -> list[Finding]:
+    """Report every suite file that no passing suite executes, reaches or declares."""
+    measured = _measured_suites(context)
+    if not measured:
+        return []
+    inventory = context.inventory_files
+    seeds: set[str] = set()
+    declared: set[str] = set()
+    files: set[str] = set()
+    for test_check, suite_files, result in measured:
+        sources = result.test_sources if result.test_sources is not None else frozenset()
+        seeds.update(sources.intersection(inventory))
+        spec = test_check.spec
+        assert isinstance(spec, DeclaredSuite)
+        declared.update(set(spec.declared_paths).intersection(inventory))
+        files.update(suite_files)
+    accounted = seeds | declared
+    reached = _reached(context, sorted(accounted | files), accounted)
+    return [
+        finding
+        for test_check, suite_files, result in measured
+        for finding in _not_run_findings(test_check, suite_files, result.test_selection, reached)
     ]
 
 
@@ -316,12 +345,7 @@ def _verification_findings(
     findings = _measure_verification(_suppressions(context, files), counts, no_cover)
     findings.extend(_config_ignore_findings(context.root, context.config))
     CheckDeadline.mark("verification test sources")
-    for identifier, result in _passing_suites(context).items():
-        test_check = context.config.checks[identifier]
-        suite_files = _suite_files(context, test_check)
-        if _missing_suite_evidence(result, suite_files) is None:
-            sources = result.test_sources if result.test_sources is not None else frozenset()
-            findings.extend(_not_run_findings(context, test_check, sources, result.test_selection))
+    findings.extend(_suite_not_run_findings(context))
     findings.sort(key=lambda item: item.subject)
     return findings
 

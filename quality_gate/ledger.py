@@ -249,13 +249,38 @@ def _withhold_pass(result: CheckResult, causes: Iterable[str]) -> None:
     result.satisfied = False
 
 
+def _profile_excluded(
+    context: AdapterContext, descriptor: AdapterDescriptor, language: str, paths: Sequence[str],
+) -> bool:
+    """Report whether a required check leaves out an unsupported profiled or non-code language."""
+    rule, drivers, classes = descriptor.profile_rule, context.language_drivers, context.classes
+    if not isinstance(classes, InventoryClasses) or rule.supports(language, drivers):
+        return False
+    code_paths = classes.code_paths.intersection(paths)
+    record = drivers.get(language)
+    if record is None:
+        return not code_paths
+    return record.profile and len(code_paths) == len(paths)
+
+
+def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
+    """Return the paths a check reads, excluding unsupported profiled or non-code languages."""
+    read = check_read_paths(context, descriptor)
+    if not descriptor.profile_rule.required:
+        return read
+    return {
+        language: paths for language, paths in read.items()
+        if not (language is not None and paths and _profile_excluded(context, descriptor, language, paths))
+    }
+
+
 def record(
     context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult, missing: Mapping[str, str],
 ) -> None:
     """Attach and print a check's ledger rows; a check with an unmeasured language does not pass."""
     gaps = _Gaps(context)
     _add_measurement(result, "missing_tools", gaps.tools(missing))
-    read = check_read_paths(context, descriptor)
+    read = _read_paths(context, descriptor)
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)

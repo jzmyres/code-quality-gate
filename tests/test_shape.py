@@ -14,7 +14,6 @@ from support import (
     fixture_context,
     output,
     report_field,
-    report_object,
     report_rows,
     report_text,
     shape_function,
@@ -247,17 +246,9 @@ class SharedShapeTests(FixtureCase):
         check = self.check_by_id(document, "shape")
         self.assertEqual(report_field(check, int, "measurement", "functions"), 0, output(result))
         self.assertEqual(report_rows(check, "findings"), [], output(result))
-        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})), output(result))
-        self.assertEqual(
-            [row for row in report_rows(document, "ledger")
-             if row["check"] == "shape" and row["language"] == "lua"],
-            [{
-                "check": "shape", "rule": "shape", "language": "lua",
-                "status": "excluded", "reason": "the check leaves out class lua",
-                "paths": [path],
-            }],
-            output(result),
-        )
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "lua", "driver": "shape_facts", "paths": [path]},
+        ], output(result))
 
     def test_diff_lines_handles_unquoted_path_with_spaces(self) -> None:
         path = "src/local settings.py"

@@ -6,11 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import (
-    BASE_CONFIG, FixtureCase, assert_excluded_ledger_row, output, report_object,
-    report_rows,
-    report_text, report_value,
-)
+from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value
 
 from quality_gate import (
     adapters, compat_shims, elisp_lang, python_lang, python_syntax, shell_lang, shell_syntax,
@@ -162,21 +158,18 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample_src/pkg/definition.py", "class Old: pass\n")
         self.assert_shim("sample_src/pkg/__init__.py", 1, "New", "Old")
 
-    def test_read_errors_fail_and_unknown_language_is_excluded(self) -> None:
+    def test_read_errors_and_missing_drivers_fail(self) -> None:
         for path, source in (("sample.py", "def incomplete("), ("sample.el", "(incomplete"),
                              ("sample.sh", "incomplete() {"), ("sample.js", "let a = 1;")):
             self.add_file(path, source)
-        self.git("add", "-A")
-        with mock.patch.object(sys, "path", [str(self.external), *sys.path]):
-            result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(report, CHECK)
+        check = self.check_shims(1)
         self.assertEqual(check["outcome"], "error")
         reason = report_text(check, "reason")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertIn(f"cannot read {path}", reason)
-        self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
-        assert_excluded_ledger_row(self, report, CHECK, "javascript", ["sample.js"])
+        self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
+            {"language": "javascript", "driver": "compat_shims", "paths": ["sample.js"]},
+        ])
 
     def test_near_misses_pass(self) -> None:
         self.add_file("sample_target.py", "def old(): pass\n")
@@ -204,13 +197,6 @@ class CompatShimsTests(FixtureCase):
         self.assertEqual(result.outcome, "fail")
         findings = report_rows(result.to_json(), "findings")
         self.assertEqual([row["location"] for row in findings], ["sample.py:2"])
-
-
-
-
-
-
-
 class CompatShimReadersTests(unittest.TestCase):
     def test_python_bindings_respect_reassignment_and_exports(self) -> None:
         tree = ast.parse(

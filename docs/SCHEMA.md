@@ -141,8 +141,9 @@ Dynamic evaluation rows also carry `kind` and `subject` (`FILE:LINE`). The statu
   passes: a `pass` or `not_applicable` outcome becomes `unsupported` with `satisfied = false`
   and the rows' causes as its `reason`. A source file the gate cannot read for the rows below
   has such a row.
-* `excluded` - the check leaves the code out because its adapter does not judge that class or
-  read that language, or the check reports `not_applicable`. The reason names the class left out.
+* `excluded` - the check leaves the file out because its adapter does not judge that class or,
+  for a required check, does not read that profiled code or known non-code language, or the check
+  reports `not_applicable`. The reason names the class left out.
 
 The gate never waives dynamic evaluation.
 
@@ -883,7 +884,8 @@ file, the runner records the suite's `language`, `driver: "test source"` and tes
 `measurement.missing_readers` and prints `<check>: not measured (no test source)` with the check
 prefix. A runner that records no per-test results, such as `python -m doctest -v
 tests/shell-tests.txt`, is measured instead: the test-flagged files its declared command names
-count as run, and every other unrun suite file remains a not-run finding. A passing test check
+count as run, files executed or declared by other passing suites also count as run, and every
+other unrun suite file remains a not-run finding. A passing test check
 whose suite files name no test-flagged file in the runner's language or its declaration prints
 `<check>: not measured (no suite file)` and records `driver: "suite file"` with an empty `paths`
 list. The two gaps are decided in this order: test source, suite file.
