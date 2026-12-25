@@ -1339,24 +1339,25 @@ def _policy_inputs(config: Config) -> list[tuple[str, Path]]:
     ]
 
 
-def _preflight_graph(root: Path, config: Config) -> tuple[str, CheckDef | None]:
-    """Name the configured graph check, or build the implicit one when the policy lists none."""
+def _preflight_graph(root: Path, config: Config, *, needed: bool) -> tuple[str, CheckDef | None]:
+    """Name the configured graph check, or build the implicit one when a suite needs selection."""
     for check in config.checks.values():
         if check_descriptor(check).read_only_graph:
             return check.id, None
+    if not needed:
+        return "", None
     check = _survey_graph_check(root, config.path)
     identifier = check.id
     suffix = 0
     while identifier in config.checks:
         suffix += 1
         identifier = f"{check.id}-{suffix}"
-    return identifier, check if identifier == check.id else replace(check, id=identifier)
+    return identifier, replace(check, id=identifier)
 
 
 def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedOnly:
     """Name the suite checks with the static reasons each runs whole, and the graph check that
     selects their tests."""
-    graph, graph_check = _preflight_graph(root, config)
     inputs = _changed_input_reasons(root, _policy_inputs(config), narrowed.paths)
     if not narrowed.paths:
         inputs.append("the diff base has no changed paths")
@@ -1368,6 +1369,9 @@ def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedO
         if check_descriptor(check).run_selection is None:
             reasons.append("the suite runner has no file selection")
         suites[check_id] = tuple(reasons)
+    graph, graph_check = _preflight_graph(
+        root, config, needed=any(not reasons for reasons in suites.values()),
+    )
     return replace(narrowed, root=root, suites=suites, graph=graph, graph_check=graph_check)
 
 
@@ -1605,7 +1609,10 @@ def _run_check_engine(
         )
         narrowed = replace(narrowed, order=tuple(config.checks), report=preflight)
         changed_only = _suite_plan(root, config, narrowed)
-        selected = list(dict.fromkeys([changed_only.graph, *config.checks]))
+        selected = (
+            list(dict.fromkeys([changed_only.graph, *config.checks]))
+            if changed_only.graph else list(config.checks)
+        )
     else:
         selected = _selected_check_ids(config, selection.only_ids)
     with _check_output(json_output=selection.json_output):

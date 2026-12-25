@@ -101,6 +101,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.delta.verify_base()
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
+        self.assertNotIn("check: module-graph", result.stderr)
         self.assertEqual([row["id"] for row in report_rows(document, "checks")], [*COVERED, "crap"])
         self.assertEqual(document["preflight"], {
             "changed_only": ["chars", "crap"],
@@ -425,11 +426,6 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         ])
         self.assertEqual((result.returncode, self._ran(document)), (0, [THROUGH]), output(result))
 
-    def _preflight_module_change(self, policy: str) -> _CheckRun:
-        self.delta.seed_suite_selection(policy)
-        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
-        return self._preflight()
-
     def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
         policy = suite_policy(run=UNITTEST_COMMAND)
         self.delta.seed_suite_selection(policy)
@@ -476,15 +472,10 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 self.assertEqual(report_value(document, "preflight", "widened"), [])
                 self.assertNotIn("not_covered", report_object(document, "preflight"))
 
-    def test_preflight_measures_graph_before_suite_whatever_policy_order(self) -> None:
-        result, document = self._preflight_module_change(
-            suite_policy(run=UNITTEST_COMMAND, graph_last=True),
-        )
-        self._assert_selected_through(result, document)
-        self.assertEqual(report_value(document, "preflight", "widened"), [])
-
     def test_preflight_selects_when_policy_declares_only_its_suite(self) -> None:
-        result, document = self._preflight_module_change(SUITE_ONLY)
+        self.delta.seed_suite_selection(SUITE_ONLY)
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        result, document = self._preflight()
         self._assert_selected_through(result, document)
         self.assertEqual(report_value(document, "preflight", "widened"), [])
         self.assertEqual(
@@ -595,10 +586,13 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 append("pkg/a.py")
             return change
 
+        repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True))()
+        result, document = self._preflight()
+        self._assert_selected_through(result, document)
+        self.assertEqual(report_value(document, "preflight", "widened"), [])
+
         unselectable = suite_policy(run='["{python}", "tests/run_suite.py"]')
         cases: tuple[tuple[str, Callable[[], object], str], ...] = (
-            ("graph ordered after the suite", repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True)),
-             "the policy orders the module graph check graph after tests"),
             ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
              "the suite command cannot select files: "),
             ("changed code no test reaches", lambda: self.add_file("pkg/d.py", UNRESOLVED),
@@ -614,13 +608,6 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 result, document = self._preflight()
                 self.assertIn("preflight", document, output(result))
                 tests = self.check_by_id(document, "tests")
-                if name == "graph ordered after the suite":
-                    self.assertEqual(tests.get("measurement"), {"tests": 1}, output(result))
-                    self.assertEqual(report_value(document, "preflight", "selected"), [
-                        {"id": "tests", "files": ["tests/test_through.py"]},
-                    ])
-                    self.assertEqual(report_value(document, "preflight", "widened"), [])
-                    continue
                 measurement: dict[str, object] = {"tests": 2}
                 if name == "runner cannot select":
                     measurement["missing_readers"] = [
