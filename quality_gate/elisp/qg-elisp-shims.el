@@ -14,12 +14,12 @@
 (defun qg-elisp-shims--quoted-name (operand)
   "Return the literal symbol in OPERAND, if present."
   (when (memq (car-safe operand) '(quote function))
-    (let ((name (cadr operand)))
+    (let ((name (car-safe (cdr-safe operand))))
       (and (symbolp name) (bare-symbol name)))))
 
 (defun qg-elisp-shims--replacement (form head)
   "Return the replacement in FORM headed by HEAD, or nil for a non-alias."
-  (let ((operand (nth 2 form)))
+  (let ((operand (car-safe (cdr-safe (cdr-safe form)))))
     (cond ((qg-elisp-shims--quoted-name operand))
           ((memq (car-safe operand) '(lambda closure function quote)) nil)
           ((and (memq head '(make-obsolete make-obsolete-variable))
@@ -33,12 +33,13 @@
 
 (defun qg-elisp-shims--alias-row (form head kind definitions)
   "Record alias FORM headed by HEAD in namespace KIND and track its DEFINITIONS."
-  (let ((alias (qg-elisp-shims--quoted-name (cadr form)))
-        (target (qg-elisp-shims--replacement form head)))
+  (let ((alias (qg-elisp-shims--quoted-name (car-safe (cdr-safe form))))
+        (target (qg-elisp-shims--replacement form head))
+        (position (if (symbol-with-pos-p head) (symbol-with-pos-pos head) (point-min))))
     (when (and alias (not (memq head '(make-obsolete make-obsolete-variable))))
       (puthash (cons kind alias) t definitions))
     (when target
-      (list (line-number-at-pos (symbol-with-pos-pos head))
+      (list (line-number-at-pos position)
             (or alias :computed) target kind))))
 
 (defun qg-elisp-shims--forms (form definitions)
@@ -51,8 +52,9 @@
              (kind (alist-get head qg-elisp-shims--aliases)))
         (cond
          (definition
-          (when (symbolp (cadr current))
-            (puthash (cons definition (bare-symbol (cadr current))) t definitions)))
+          (let ((name (car-safe (cdr-safe current))))
+            (when (symbolp name)
+              (puthash (cons definition (bare-symbol name)) t definitions))))
          (kind
           (when-let* ((row (qg-elisp-shims--alias-row current head kind definitions)))
             (push row rows))))

@@ -1116,6 +1116,8 @@ class Source:
 
     @classmethod
     def _of_path(cls, path: PurePosixPath | Path) -> Source:
+        if path.name == ".dir-locals.el":
+            return cls(SourceLanguage.LISP_DATA)
         return cls(_LANGUAGE_BY_NAME.get(path.name.lower(), SourceLanguage.of_suffix(path.suffix.lower())))
 
     @staticmethod

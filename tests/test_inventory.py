@@ -78,6 +78,15 @@ adapter = "source_chars"
         self.assertNotIn("straight/versions/default.eld", selected["comments"])
         self.assertIn("straight/versions/default.eld", selected["source-chars"])
 
+    def test_directory_locals_data_is_config(self) -> None:
+        self.add_file("src/.dir-locals.el", "((nil . ((fill-column . 80))))\n")
+        config = load_config(self.repo)
+        _, classes, violations = files.Inventory(self.repo, config).classify()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["src/.dir-locals.el"], "config")
+        self.assertEqual(classes.languages["src/.dir-locals.el"], "lisp-data")
+        self.assertNotIn("src/.dir-locals.el", classes.code_paths)
+
     def test_plain_data_formats_are_config(self) -> None:
         languages = dict.fromkeys(PLAIN_DATA_PATHS, "plain-data") | {".env": None}
         for path in languages:

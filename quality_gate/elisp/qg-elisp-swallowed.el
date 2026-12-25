@@ -4,32 +4,40 @@
 
 (require 'json)
 (require 'qg-elisp-list)
+(require 'qg-elisp-walk)
 (require 'seq)
 
 (defun qg-elisp-swallowed--row (head construct form)
   "Describe CONSTRUCT at HEAD using the reader representation of FORM."
   (let ((print-symbols-bare t)
-        (print-escape-newlines t))
-    (vector (line-number-at-pos (symbol-with-pos-pos head))
+        (print-circle t)
+        (print-escape-newlines t)
+        (position (if (symbol-with-pos-p head)
+                      (symbol-with-pos-pos head)
+                    (point-min))))
+    (vector (line-number-at-pos position)
             construct (prin1-to-string form))))
 
 (defun qg-elisp-swallowed--handler-kind (head)
   "Return the condition caught by the handler HEAD.
 Return nil for a `:success' clause, which handles no error."
-  (let ((conditions (if (listp head) head (list head))))
+  (let ((conditions (if (or (consp head) (null head)) head (list head))))
     (cond ((memq :success conditions) nil)
           ((memq 'error conditions) "error")
           ((memq t conditions) "t")
-          (conditions (symbol-name (car conditions))))))
+          ((and (consp conditions) (symbolp (car conditions)))
+           (symbol-name (car conditions))))))
 
 (defun qg-elisp-swallowed--uses-condition (forms variable)
   "Return whether evaluated FORMS refer to the caught VARIABLE."
-  (seq-some (lambda (form)
-              (or (eq variable form)
-                  (when (consp form)
-                    (qg-elisp-swallowed--uses-condition
-                     (qg-elisp-list-children form (car-safe form)) variable))))
-            forms))
+  (let (found)
+    (qg-elisp-walk
+     (qg-elisp-walk-elements forms)
+     (lambda (form)
+       (when (eq variable form) (setq found t))
+       (when (consp form)
+         (qg-elisp-list-children form (car-safe form)))))
+    found))
 
 (defun qg-elisp-swallowed--discarded-p (kind body variable)
   "Return whether a handler of KIND discards VARIABLE in BODY."
@@ -40,13 +48,17 @@ Return nil for a `:success' clause, which handles no error."
 (defun qg-elisp-swallowed--handlers (form)
   "Find handlers that discard the condition in the `condition-case' FORM."
   (let (rows)
-    (dolist (handler (nthcdr 3 form))
-      (let* ((head (car-safe handler))
-             (kind (qg-elisp-swallowed--handler-kind head)))
-        (when (and kind (qg-elisp-swallowed--discarded-p kind (cdr handler) (nth 1 form)))
-          (push (qg-elisp-swallowed--row (if (consp head) (car head) head)
-                                  (concat "condition-case " kind) form)
-                rows))))
+    (qg-elisp-walk
+     (qg-elisp-walk-elements (cdr-safe (cdr-safe (cdr-safe form))))
+     (lambda (handler)
+       (let* ((head (car-safe handler))
+              (kind (qg-elisp-swallowed--handler-kind head)))
+         (when (and kind (qg-elisp-swallowed--discarded-p
+                          kind (cdr-safe handler) (car-safe (cdr-safe form))))
+           (push (qg-elisp-swallowed--row (if (consp head) (car head) head)
+                                          (concat "condition-case " kind) form)
+                 rows)))
+       nil))
     rows))
 
 (defun qg-elisp-swallowed--findings (form head)

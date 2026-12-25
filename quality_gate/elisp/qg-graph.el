@@ -6,6 +6,7 @@
 (require 'json)
 (require 'seq)
 (require 'qg-elisp-list)
+(require 'qg-elisp-walk)
 (require 'qg-launchers)
 (require 'qg-vocabulary)
 
@@ -23,6 +24,15 @@
 
 (defvar qg-graph--rows nil
   "Dependency rows collected for the source path being walked.")
+
+(defvar qg-graph--engine-active nil
+  "Non-nil while the graph task engine processes a form.")
+
+(defvar qg-graph--engine-pending nil
+  "Tasks waiting for the graph engine.")
+
+(defvar qg-graph--children nil
+  "Tasks queued by the form the engine is processing.")
 
 (defconst qg-graph--base-definition-heads
   `(defconst defvar defcustom)
@@ -88,6 +98,7 @@ LOOKUP supplies any extra evidence fields for the row."
 (defun qg-graph--operand (operand)
   "Render OPERAND as the text written in the source."
   (let ((print-symbols-bare t)
+        (print-circle t)
         (print-escape-newlines t))
     (cond ((stringp operand) operand)
           ((qg-graph--quoted-symbol-p operand) (symbol-name (cadr operand)))
@@ -291,11 +302,11 @@ FEATURE-PROBLEM and FILENAME-PROBLEM explain unusable values."
 
 (defun qg-graph--load-base-assignment (form bases)
   "Mark variables assigned by setq-like FORM in BASES as computed."
-  (let ((pairs (cdr form)))
-    (while pairs
+  (let ((pairs (cdr-safe form)))
+    (while (consp pairs)
       (when (symbolp (car pairs))
         (puthash (bare-symbol (car pairs)) 'computed bases))
-      (setq pairs (cddr pairs)))))
+      (setq pairs (cdr-safe (cdr-safe pairs))))))
 
 (defun qg-graph--load-bases (forms directory)
   "Map each variable declared in FORMS to its load base at DIRECTORY."
@@ -519,15 +530,30 @@ ARITY supplies the proper list length of the declaration form."
 
 (defun qg-graph--walk-template (form depth visit role)
   "Visit unquoted parts of template FORM at DEPTH for ROLE with VISIT."
-  (cond ((eq (car-safe form) (intern "`"))
-         (qg-graph--walk-template (car-safe (cdr form)) (1+ depth) visit role))
-        ((qg-graph--template-unquote-p form)
-         (qg-graph--template-unquote form depth visit role))
-        ((consp form)
-         (qg-graph--walk-template (car form) depth visit role)
-         (qg-graph--walk-template (cdr form) depth visit role))
-        ((vectorp form)
-         (seq-doseq (part form) (qg-graph--walk-template part depth visit role)))))
+  (let ((pending (list (cons form depth)))
+        (seen (make-hash-table :test 'eq)))
+    (while pending
+      (let* ((task (pop pending))
+             (current (car task))
+             (at (cdr task)))
+        (cond
+         ((eq (car-safe current) (intern "`"))
+          (push (cons (car-safe (cdr-safe current)) (1+ at)) pending))
+         ((qg-graph--template-unquote-p current)
+          (let ((operand (car-safe (cdr-safe current))))
+            (if (= at 1)
+                (funcall visit operand role)
+              (push (cons operand (1- at)) pending))))
+         ((consp current)
+          (unless (gethash current seen)
+            (puthash current t seen)
+            (push (cons (cdr current) at) pending)
+            (push (cons (car current) at) pending)))
+         ((vectorp current)
+          (unless (gethash current seen)
+            (puthash current t seen)
+            (dolist (part (reverse (append current nil)))
+              (push (cons part at) pending)))))))))
 
 (defun qg-graph--tail (form count)
   "Return FORM without its first COUNT elements."
@@ -572,8 +598,8 @@ ARITY supplies the proper list length of the declaration form."
 
 (defun qg-graph--visit-body (forms role)
   "Visit each form in FORMS with evaluation ROLE."
-  (while (consp forms)
-    (qg-graph--visit (pop forms) role)))
+  (dolist (form (qg-elisp-walk-elements forms))
+    (qg-graph--visit form role)))
 
 (defun qg-graph--call-record (form name)
   "Record launch and call site rows for NAME in call FORM."
@@ -622,8 +648,8 @@ Return the bound variable name from ENTRY, and visit it with DEFERRED role."
         (sequential (eq (qg-elisp-list-binding-order head) 'sequential))
         (deferred (qg-graph--deferred-role role))
         names)
-    (while (consp entries)
-      (push (qg-graph--visit-let-entry (pop entries) sequential deferred) names))
+    (dolist (entry (qg-elisp-walk-elements entries))
+      (push (qg-graph--visit-let-entry entry sequential deferred) names))
     (setq qg-graph--bound-variables (append names qg-graph--bound-variables))
     (qg-graph--visit-body (qg-graph--tail form 2) deferred)))
 
@@ -655,15 +681,15 @@ Return the bound variable name from ENTRY, and visit it with DEFERRED role."
 
 (defun qg-graph--record-local-functions (bindings)
   "Record each positioned function name from BINDINGS."
-  (while (consp bindings)
-    (let ((name (car-safe (pop bindings))))
+  (dolist (binding (qg-elisp-walk-elements bindings))
+    (let ((name (car-safe binding)))
       (when (symbol-with-pos-p name)
         (push (bare-symbol name) qg-graph--local-functions)))))
 
 (defun qg-graph--visit-local-bodies (bindings)
   "Visit each local function body in BINDINGS."
-  (while (consp bindings)
-    (qg-graph--visit-body (qg-graph--tail (pop bindings) 2) 'calls)))
+  (dolist (binding (qg-elisp-walk-elements bindings))
+    (qg-graph--visit-body (qg-graph--tail binding 2) 'calls)))
 
 (defun qg-graph--visit-flet (form _head _role)
   "Visit local function form FORM headed by HEAD with ROLE."
@@ -681,8 +707,8 @@ Return the bound variable name from ENTRY, and visit it with DEFERRED role."
 
 (defun qg-graph--visit-handlers (handlers role)
   "Visit each condition handler body in HANDLERS with ROLE."
-  (while (consp handlers)
-    (qg-graph--visit-body (cdr-safe (pop handlers)) role)))
+  (dolist (handler (qg-elisp-walk-elements handlers))
+    (qg-graph--visit-body (cdr-safe handler) role)))
 
 (defun qg-graph--visit-condition (form _head role)
   "Visit `condition-case' FORM headed by HEAD with ROLE."
@@ -697,13 +723,13 @@ Return the bound variable name from ENTRY, and visit it with DEFERRED role."
   "Visit cond FORM headed by HEAD with ROLE."
   (let ((clauses (cdr form))
         (deferred (qg-graph--deferred-role role)))
-    (while (consp clauses)
-      (qg-graph--visit-body (pop clauses) deferred))))
+    (dolist (clause (qg-elisp-walk-elements clauses))
+      (qg-graph--visit-body clause deferred))))
 
 (defun qg-graph--visit-case-clauses (clauses role)
   "Visit each path CLAUSE body in CLAUSES with ROLE."
-  (while (consp clauses)
-    (qg-graph--visit-body (cdr-safe (pop clauses)) role)))
+  (dolist (clause (qg-elisp-walk-elements clauses))
+    (qg-graph--visit-body (cdr-safe clause) role)))
 
 (defun qg-graph--visit-case (form _head _role)
   "Visit pattern case FORM headed by HEAD with ROLE."
@@ -730,13 +756,37 @@ Return the bound variable name from ENTRY, and visit it with DEFERRED role."
   "Return the walker handler for form HEAD, or nil."
   (car (cl-find-if (lambda (entry) (memq head (cdr entry))) qg-graph--visitors)))
 
-(defun qg-graph--visit (form role)
-  "Visit one Lisp FORM with evaluation ROLE."
+(defun qg-graph--process-task (form role)
+  "Dispatch one graph task for FORM with evaluation ROLE."
   (let* ((head (qg-graph--head-name form))
          (handler (qg-graph--visit-handler head)))
     (if handler
         (funcall handler form head role)
       (qg-graph--visit-fallback form role))))
+
+(defun qg-graph--run-tasks (tasks)
+  "Run graph TASKS in order without using the Lisp stack."
+  (let ((qg-graph--engine-active t)
+        (qg-graph--engine-pending nil)
+        (qg-graph--children nil))
+    (dolist (task (reverse tasks))
+      (push task qg-graph--engine-pending))
+    (while qg-graph--engine-pending
+      (pcase-let* ((`(,form ,role ,bound ,local)
+                    (pop qg-graph--engine-pending)))
+        (let ((qg-graph--bound-variables bound)
+              (qg-graph--local-functions local)
+              (qg-graph--children nil))
+          (qg-graph--process-task form role)
+          (dolist (child qg-graph--children)
+            (push child qg-graph--engine-pending)))))))
+
+(defun qg-graph--visit (form role)
+  "Visit one Lisp FORM with evaluation ROLE."
+  (let ((task (list form role qg-graph--bound-variables qg-graph--local-functions)))
+    (if qg-graph--engine-active
+        (push task qg-graph--children)
+      (qg-graph--run-tasks (list task)))))
 
 (defun qg-graph--walk (forms path)
   "Walk top-level FORMS to collect dependency rows for PATH."

@@ -5,6 +5,7 @@
 (require 'cl-lib)
 (require 'json)
 (require 'qg-elisp-mask)
+(require 'qg-elisp-walk)
 (require 'seq)
 (require 'subr-x)
 
@@ -18,42 +19,43 @@ Pass the quoted datum or the evaluated list constructor's operands to
 the respective reader.  Pass other forms to FALLBACK as written."
   (let ((head (car-safe form)))
     (cond ((qg-elisp-list-quoted-p head)
-           (funcall quoted (cadr form)))
-          ((eq head 'list) (funcall evaluated (cdr form)))
+           (funcall quoted (car-safe (cdr-safe form))))
+          ((eq head 'list) (funcall evaluated (cdr-safe form)))
           (t (funcall fallback form)))))
 
 (defun qg-elisp-list-positioned-form (form)
   "Return FORM with its starting position and advance over its text."
-  (forward-comment (point-max))
-  (prog1 (cons form (point))
-    (read (current-buffer))))
+  (let ((node (qg-elisp-mask-node-at-point)))
+    (cons form (and node (nth 1 node)))))
 
-(defun qg-elisp-list--parts (form)
-  "Read the elements of FORM from the text after its opening parenthesis."
-  (let (parts)
-    (while form
-      (forward-comment (point-max))
-      (if (looking-at-p "\\.[[:space:];(]")
-          (progn
-            (forward-char)
-            (push (qg-elisp-list-positioned-form form) parts)
-            (setq form nil))
-        (push (qg-elisp-list-positioned-form (pop form)) parts)))
+(defun qg-elisp-list--source (node)
+  "Return the positioned source pair for reader NODE."
+  (cons (nth 0 node) (nth 1 node)))
+
+(defun qg-elisp-list--list-sources (form children dotted)
+  "Pair FORM elements with CHILDREN, keeping a dotted tail as one source."
+  (let ((rest form) (nodes children) (keep-tail dotted) parts)
+    (while (consp nodes)
+      (let ((node (pop nodes)))
+        (if (and keep-tail (null nodes))
+            (push (cons rest (nth 1 node)) parts)
+          (push (cons (car-safe rest) (nth 1 node)) parts)
+          (setq rest (cdr-safe rest)))))
     (nreverse parts)))
 
 (defun qg-elisp-list-positioned-parts (source)
   "Return the list elements and positions of SOURCE."
   (when (consp (car source))
-    (save-excursion
-      (goto-char (cdr source))
-      (cond
-       ((save-match-data
-          (when (looking-at "#?'\\|\`\\|,@?")
-            (goto-char (match-end 0))
-            (list source (qg-elisp-list-positioned-form (cadr (car source)))))))
-       ((eq (char-after) ?\()
-        (forward-char)
-        (qg-elisp-list--parts (car source)))))))
+    (let ((node (qg-elisp-mask-node (cdr source))))
+      (when node
+        (pcase (nth 3 node)
+          ((or 'list 'dotted)
+           (qg-elisp-list--list-sources
+            (car source) (nth 4 node) (eq (nth 3 node) 'dotted)))
+          ('prefix
+           (let ((child (car (nth 4 node))))
+             (list source
+                   (cons (car-safe (cdr-safe (car source))) (nth 1 child))))))))))
 
 (defconst qg-elisp-list--definition-forms
   '((defun function qg-elisp-generality-function nil cdddr)
@@ -77,8 +79,10 @@ A final non-nil element says that a form without a value declares only its name.
 
 (defun qg-elisp-list-definition (head &optional form)
   "Return the entry of definition head HEAD, or nil when FORM is a declaration."
-  (let ((entry (assq head qg-elisp-list--definition-forms)))
-    (unless (and form (nth 5 entry) (null (cddr form)))
+  (let ((entry (assq head qg-elisp-list--definition-forms))
+        (rest (and (consp form) (cdr-safe form))))
+    (unless (and form (nth 5 entry) (consp form)
+                 (or (null rest) (null (cdr-safe rest))))
       (cdr entry))))
 
 (defconst qg-elisp-list-body-readers
@@ -109,40 +113,91 @@ A final non-nil element says that a form without a value declares only its name.
 (defun qg-elisp-list-unquote-elements (form depth recurse)
   "Traverse FORM's elements at nesting DEPTH, collecting RECURSE results.
 RECURSE receives one form and its nesting depth and returns a list."
-  (cond ((consp form)
-         (nconc (funcall recurse (car form) depth)
-                (funcall recurse (cdr form) depth)))
-        ((vectorp form)
-         (mapcan (lambda (item) (funcall recurse item depth)) (append form nil)))))
+  (let ((pending (list (list :expand form depth)))
+        (seen (make-hash-table :test 'eq))
+        (rows nil))
+    (while pending
+      (pcase (pop pending)
+        (`(:expand ,current ,at)
+         (cond
+          ((consp current)
+           (unless (gethash current seen)
+             (puthash current t seen)
+             (push (list :visit (cdr current) at) pending)
+             (push (list :visit (car current) at) pending)))
+          ((vectorp current)
+           (unless (gethash current seen)
+             (puthash current t seen)
+             (dolist (item (reverse (append current nil)))
+               (push (list :visit item at) pending))))))
+        (`(:visit ,current ,at)
+         (setq rows (nconc rows (funcall recurse current at))))))
+    rows))
 
 (defun qg-elisp-list--unquotes (form depth)
   "Return the evaluated subforms of the template FORM at nesting DEPTH."
-  (pcase (car-safe form)
-    ('\` (qg-elisp-list--unquotes (cadr form) (1+ depth)))
-    ((or '\, '\,@)
-     (if (= depth 1)
-         (list (cadr form))
-       (qg-elisp-list--unquotes (cadr form) (1- depth))))
-    (_ (qg-elisp-list-unquote-elements form depth #'qg-elisp-list--unquotes))))
+  (let ((pending (list (cons form depth)))
+        (seen (make-hash-table :test 'eq))
+        rows)
+    (while pending
+      (let* ((task (pop pending))
+             (current (car task))
+             (at (cdr task)))
+        (pcase (car-safe current)
+          ('\` (push (cons (car-safe (cdr-safe current)) (1+ at)) pending))
+          ((or '\, '\,@)
+           (let ((operand (car-safe (cdr-safe current))))
+             (if (= at 1)
+                 (push operand rows)
+               (push (cons operand (1- at)) pending))))
+          (_
+           (cond
+            ((consp current)
+             (unless (gethash current seen)
+               (puthash current t seen)
+               (push (cons (cdr current) at) pending)
+               (push (cons (car current) at) pending)))
+            ((vectorp current)
+             (unless (gethash current seen)
+               (puthash current t seen)
+               (dolist (item (reverse (append current nil)))
+                 (push (cons item at) pending)))))))))
+    (nreverse rows)))
 
 (defun qg-elisp-list-binding-body (form)
   "Return the body and binding initializers evaluated by FORM."
-  (append (mapcar (lambda (binding) (car-safe (cdr-safe binding))) (cadr form))
-          (nthcdr 2 form)))
+  (let ((bindings (car-safe (cdr-safe form)))
+        (inits nil))
+    (while (consp bindings)
+      (push (car-safe (cdr-safe (pop bindings))) inits))
+    (append (nreverse inits)
+            (qg-elisp-walk-elements (cdr-safe (cdr-safe form))))))
 
 (defun qg-elisp-list-case-body (form)
   "Return the protected expression and the handler bodies evaluated by FORM."
-  (cons (nth 2 form) (apply #'append (mapcar #'cdr-safe (nthcdr 3 form)))))
+  (let ((handlers nil)
+        (rest (cdr-safe (cdr-safe (cdr-safe form)))))
+    (while (consp rest)
+      (let ((body (cdr-safe (pop rest))))
+        (setq handlers (append handlers (qg-elisp-walk-elements body)))))
+    (cons (car-safe (cdr-safe (cdr-safe form))) handlers)))
+
+(defun qg-elisp-list--safe-tail (form count)
+  "Return FORM without its first COUNT elements, stopping at a non-list tail."
+  (let ((rest form) (left count))
+    (while (and (consp rest) (> left 0))
+      (setq rest (cdr rest) left (1- left)))
+    rest))
 
 (defun qg-elisp-list-children (form head)
   "Read the parts of FORM evaluated by HEAD."
   (let ((reader (qg-elisp-list-body-reader head)))
-    (cond ((eq head '\`) (qg-elisp-list--unquotes (cadr form) 1))
-          (reader (copy-sequence (funcall reader form)))
-          (t (let (items)
-               (while (consp form)
-                 (push (pop form) items))
-               items)))))
+    (cond ((eq head '\`) (qg-elisp-list--unquotes (car-safe (cdr-safe form)) 1))
+          ((memq reader '(cddr cdddr))
+           (qg-elisp-walk-elements
+            (qg-elisp-list--safe-tail form (if (eq reader 'cdddr) 3 2))))
+          (reader (qg-elisp-walk-elements (funcall reader form)))
+          (t (qg-elisp-walk-elements form)))))
 
 (defun qg-elisp-list-manifest (&rest options)
   "Read the batch manifest named on the command line with OPTIONS."
@@ -152,14 +207,24 @@ RECURSE receives one form and its nesting depth and returns a list."
 
 (defun qg-elisp-list--definition-count (form)
   "Count function and class definitions inside FORM."
-  (cond
-   ((not (consp form)) 0)
-   ((memq (car form) '(quote function)) 0)
-   ((or (memq (car form) '(cl-defstruct define-global-minor-mode))
-        (eq (car (qg-elisp-list-definition (car form))) 'function))
-    (1+ (qg-elisp-list--definition-count (cdr form))))
-   (t (+ (qg-elisp-list--definition-count (car form))
-         (qg-elisp-list--definition-count (cdr form))))))
+  (let ((pending (list form))
+        (seen (make-hash-table :test 'eq))
+        (count 0))
+    (while pending
+      (let ((current (pop pending)))
+        (when (and (consp current) (not (gethash current seen)))
+          (puthash current t seen)
+          (let ((head (car current)))
+            (cond
+             ((memq head '(quote function)))
+             ((or (memq head '(cl-defstruct define-global-minor-mode))
+                  (eq (car (qg-elisp-list-definition head)) 'function))
+              (setq count (1+ count))
+              (push (cdr current) pending))
+             (t
+              (push (cdr current) pending)
+              (push (car current) pending)))))))
+    count))
 
 (defun qg-elisp-list--program-definitions (text)
   "Return the definition count when TEXT is Emacs Lisp, else nil."
@@ -167,7 +232,7 @@ RECURSE receives one form and its nesting depth and returns a list."
       (with-temp-buffer
         (insert text)
         (goto-char (point-min))
-        (let ((read-circle nil)
+        (let ((read-circle t)
               (count 0))
           (while (progn (forward-comment (point-max)) (not (eobp)))
             (setq count (+ count (qg-elisp-list--definition-count (read (current-buffer))))))
@@ -177,16 +242,10 @@ RECURSE receives one form and its nesting depth and returns a list."
 (defun qg-elisp-list--string-values ()
   "Return rows of line and text for string literals in the current buffer."
   (delay-mode-hooks (emacs-lisp-mode))
-  (goto-char (point-min))
-  (let (rows)
-    (while (search-forward "\"" nil t)
-      (let* ((start (1- (point)))
-             (state (syntax-ppss)))
-        (when (and (nth 3 state) (eq (nth 8 state) start))
-          (goto-char start)
-          (let ((value (read (current-buffer))))
-            (when (stringp value)
-              (push (vector (line-number-at-pos start) value) rows))))))
+  (let ((literals (qg-elisp-mask-string-literals))
+        rows)
+    (dolist (literal literals)
+      (push (vector (line-number-at-pos (cdr literal)) (car literal)) rows))
     (vconcat (nreverse rows))))
 
 (defun qg-elisp-list--string-values-main ()
@@ -203,8 +262,7 @@ RECURSE receives one form and its nesting depth and returns a list."
 
 (defun qg-elisp-list-read-file (path)
   "Read PATH without evaluating it and return its decoded text and forms."
-  (let ((read-circle nil)
-        (caller-buffer (current-buffer))
+  (let ((caller-buffer (current-buffer))
         (error-line 1)
         (error-stage "preparation")
         (read-shorthands hack-read-symbol-shorthands-function)
@@ -249,7 +307,8 @@ RECURSE receives one form and its nesting depth and returns a list."
   "Use decoded CONTENT for source positions while calling FUNCTION."
   (with-temp-buffer
     (insert content)
-    (let ((symbols-with-pos-enabled t))
+    (let ((read-circle t)
+          (symbols-with-pos-enabled t))
       (funcall function))))
 
 (defun qg-elisp-list-error (path input)
