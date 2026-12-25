@@ -15,7 +15,7 @@ from unittest import mock
 from support import BASE_CONFIG, GATE, DrivenClock, FixtureCase, output, search_path, shape_function
 from support_pytest import create_pytest_venv, pytest_config
 
-from quality_gate import adapters, python_lang, runner
+from quality_gate import adapters, mutation, python_lang, runner
 
 __all__ = ()
 
@@ -170,7 +170,7 @@ class WholeTreeTests(MutationCommandCase):
         parsed_function = parsed.body[0]
         self.assertIsInstance(parsed_function, ast.FunctionDef)
         assert isinstance(parsed_function, ast.FunctionDef)
-        records = python_lang._mutations(parsed_function, source, 20)
+        records = python_lang._mutations(parsed_function, source)
         returns = [record for record in records if record.operator == "return None"]
         self.assertEqual([record.rule for record in returns], ["return None", "return None"])
         session = python_lang._PytestSession(
@@ -302,6 +302,148 @@ class WholeTreeTests(MutationCommandCase):
         self.assertIn("survivor pkg/app.py:", result.stdout)
         self.assertIn("tests run: tests/test_app.py", result.stdout)
         self.assertIn("elapsed ", result.stdout)
+
+
+class CoverageAndFairnessTests(MutationCommandCase):
+    def test_a_function_error_is_reported_and_the_run_judges_other_functions(self) -> None:
+        self.use_policy(TEST_CHECK)
+        self.add_file("pkg/first.py", "def broken(value):\n    return value >= 1\n")
+        self.add_file("pkg/second.py", "def good(value):\n    return value >= 1\n")
+        self.add_file(
+            "tests/test_first.py",
+            "import sys, unittest\nsys.path.insert(0, '.')\n"
+            "from pkg.first import broken\n\n"
+            "class FirstTests(unittest.TestCase):\n"
+            "    def test_broken(self):\n"
+            "        self.fail('fixture baseline cause')\n",
+        )
+        self.add_file(
+            "tests/test_second.py",
+            "import sys, unittest\nsys.path.insert(0, '.')\n"
+            "from pkg.second import good\n\n"
+            "class SecondTests(unittest.TestCase):\n"
+            "    def test_good(self):\n"
+            "        self.assertTrue(good(1))\n"
+            "        self.assertFalse(good(0))\n",
+        )
+        self.commit_all()
+        result, document = self.mutate()
+        self.assertEqual(result.returncode, 2, output(result))
+        errors = json.dumps(document.get("errors"))
+        self.assertIn("pkg/first.py:broken", errors)
+        self.assertIn("fixture baseline cause", errors)
+        mutants = document.get("mutants")
+        self.assertIsInstance(mutants, list)
+        assert isinstance(mutants, list)
+        outcomes = {
+            (row.get("function"), row.get("outcome"))
+            for row in mutants if isinstance(row, dict)
+        }
+        self.assertIn(("good", "killed"), outcomes)
+        self.assertIn(("broken", "not reached"), outcomes)
+        self.assertGreater(self.counts(document)["not_reached"], 0)
+
+    def test_all_mutants_are_counted_and_unrun_ones_are_not_reached(self) -> None:
+        self.use_policy(TEST_CHECK)
+        calls = self.base / "mutant-calls"
+        body = ["def many(value):", "    total = 0"]
+        for number in range(25):
+            body.extend((f"    if value == {number}:", "        total += 1"))
+        body.append("    return total")
+        self.add_file("pkg/app.py", "\n".join(body) + "\n")
+        self.add_file(
+            "tests/test_many.py",
+            "import pathlib, sys, unittest\nsys.path.insert(0, '.')\n"
+            "from pkg.app import many\n\n"
+            "class ManyTests(unittest.TestCase):\n"
+            "    def test_many(self):\n"
+            f"        with pathlib.Path({str(calls)!r}).open('a') as stream:\n"
+            "            stream.write('run\\n')\n"
+            "        self.assertEqual(many(0), 1)\n",
+        )
+        self.commit_all()
+
+        def twice() -> bool:
+            return calls.is_file() and len(calls.read_text(encoding="utf-8").splitlines()) >= 2
+
+        clock = DrivenClock((twice, 5.0))
+        with DrivenClock().driving(mutation_clock=clock):
+            result, document = self.mutate("pkg/app.py", budget="1")
+        self.assertEqual(result.returncode, 1, output(result))
+        mutants = document.get("mutants")
+        self.assertIsInstance(mutants, list)
+        assert isinstance(mutants, list)
+        counted = [row for row in mutants if isinstance(row, dict) and row.get("function") == "many"]
+        self.assertGreater(len(counted), 20)
+        self.assertGreater(self.counts(document)["not_reached"], 20)
+        self.assertEqual(self.counts(document)["killed"] + self.counts(document)["survived"], 0)
+
+    def test_many_mutants_do_not_starve_another_function_and_a_later_run_resumes(self) -> None:
+        self.use_policy(TEST_CHECK)
+        source = (
+            "def alpha(value):\n"
+            "    if value >= 1:\n        return 1\n"
+            "    if value >= 2:\n        return 2\n"
+            "    return 0\n\n\n"
+            "def beta(value):\n"
+            "    if value >= 1:\n        return 1\n"
+            "    if value >= 2:\n        return 2\n"
+            "    return 0\n"
+        )
+        self.add_file("pkg/app.py", source)
+        self.add_file(
+            "tests/test_app.py",
+            "import sys, unittest\nsys.path.insert(0, '.')\n"
+            "from pkg.app import alpha, beta\n\n"
+            "class AppTests(unittest.TestCase):\n"
+            "    def test_alpha(self):\n"
+            "        self.assertEqual(alpha(1), 1)\n"
+            "        self.assertEqual(alpha(0), 0)\n"
+            "    def test_beta(self):\n"
+            "        self.assertEqual(beta(1), 1)\n"
+            "        self.assertEqual(beta(0), 0)\n",
+        )
+        self.commit_all()
+        completed: list[str] = []
+
+        def complete_job(job: mutation._Job, *args: object) -> mutation._JobResult:
+            del args
+            completed.append(job.function.name)
+            return mutation._JobResult(
+                outcome=mutation.KILLED, tests=job.tests, error=None,
+            )
+
+        clock = DrivenClock((lambda: len(completed) >= 2, 5.0))
+        with mock.patch.object(mutation, "_job_outcome", side_effect=complete_job):
+            with DrivenClock().driving(mutation_clock=clock):
+                first_result, first = self.mutate(budget="1")
+            self.assertEqual(first_result.returncode, 1, output(first_result))
+            first_mutants = first.get("mutants")
+            self.assertIsInstance(first_mutants, list)
+            assert isinstance(first_mutants, list)
+            self.assertTrue(any(
+                isinstance(row, dict) and row.get("function") == "beta"
+                and row.get("outcome") == "killed"
+                for row in first_mutants
+            ))
+            self.assertTrue(any(
+                isinstance(row, dict) and row.get("function") == "alpha"
+                and row.get("outcome") == "not reached"
+                for row in first_mutants
+            ))
+            total = len(first_mutants)
+            self.assertGreater(self.counts(first)["not_reached"], 0)
+            self.assertEqual(len(completed), 2)
+            completed.clear()
+            second_result, second = self.mutate(budget="30")
+        self.assertEqual(second_result.returncode, 0, output(second_result))
+        second_mutants = second.get("mutants")
+        self.assertIsInstance(second_mutants, list)
+        assert isinstance(second_mutants, list)
+        self.assertEqual(len(second_mutants), total)
+        self.assertEqual(self.counts(second)["killed"], total)
+        self.assertEqual(self.counts(second)["not_reached"], 0)
+        self.assertEqual(len(completed), total - 2)
 
 
 class FairnessTests(MutationCommandCase):

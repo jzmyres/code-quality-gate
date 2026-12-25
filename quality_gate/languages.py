@@ -510,7 +510,7 @@ class Mutants:
     reach: Callable[[Path], Mutation] | None = None
 
 
-type MutantDriver = Callable[[FunctionShape, bytes, int], Mutants]
+type MutantDriver = Callable[[FunctionShape, bytes], Mutants]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -544,6 +544,7 @@ class CohortResult:
     completed: bool
     failed: bool = False
     over_budget: bool = False
+    unavailable: bool = False
     reason: str | None = None
     error: str | None = None
     evidence: _CohortEvidence | None = None

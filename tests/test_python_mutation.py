@@ -586,10 +586,10 @@ class SlowTests(unittest.TestCase):
 
 class GeneratorTests(unittest.TestCase):
     def generated(
-        self, source: str, limit: int = 100,
+        self, source: str,
     ) -> tuple[ast.FunctionDef, list[Mutation]]:
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        records = python_lang._mutations(function, source, limit)
+        records = python_lang._mutations(function, source)
         return function, records
 
     def test_every_comparison_flips_to_its_complement(self) -> None:
@@ -663,36 +663,6 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(len(constants), 1, records)
         self.assertEqual(constants[0].mutated_line, "return 0")
 
-    def test_the_cap_takes_constants_in_source_order(self) -> None:
-        pairs = ", ".join(
-            f"{number}: {number + 1}" for number in range(1, 24, 2)
-        )
-        source = (
-            "def mapping():\n"
-            f"    value = {{{pairs}}}\n"
-            "    return value\n"
-        )
-        _function, records = self.generated(source, 20)
-        generated = [record for record in records if record.rule is None]
-        self.assertEqual(len(generated), 20, records)
-        constants = [
-            int(record.replacement) - 1
-            for record in generated if record.operator == "n+1"
-        ]
-        self.assertEqual(constants, list(range(1, 21)), constants)
-        removed = next(record for record in records if record.operator == "delete")
-        self.assertEqual(removed.rule, "deletion removes a retained local binding")
-
-    def test_deleting_the_only_referenced_import_does_not_fill_the_sample(self) -> None:
-        source = "def select():\n    from os import fspath\n    return fspath('a')\n"
-        _function, records = self.generated(source, 1)
-        removed, *_ = records
-        self.assertEqual(removed.mutated_line, "deleted: from os import fspath")
-        self.assertEqual(removed.rule, "deletion removes a retained local binding")
-        generated = [record for record in records if record.rule is None]
-        self.assertEqual(len(generated), 1, records)
-        self.assertIn("return fspath", generated[0].mutated_line)
-
     def test_deleting_the_last_binding_requires_a_fallback(self) -> None:
         cases = {
             "unbound": ("label", ""),
@@ -722,7 +692,7 @@ class GeneratorTests(unittest.TestCase):
                 source = body + suffix
                 owner = syntax_node(ast.parse(source).body[0], ast.ClassDef)
                 method = syntax_node(owner.body[0], ast.FunctionDef)
-                removed, *_ = python_lang._mutations(method, source, 1)
+                removed, *_ = python_lang._mutations(method, source)
                 self.assertEqual(removed.mutated_line, "deleted: __label = 'blue'")
                 self.assertEqual(removed.rule, expected)
 
@@ -749,7 +719,7 @@ class GeneratorTests(unittest.TestCase):
                     node for node in ast.walk(ast.parse(source))
                     if isinstance(node, ast.FunctionDef) and node.name == "select"
                 )
-                records = python_lang._mutations(function, source, 100)
+                records = python_lang._mutations(function, source)
                 deletions = {
                     record.mutated_line: record.rule for record in records
                     if record.mutated_line.startswith("deleted: label =")
@@ -780,7 +750,7 @@ class GeneratorTests(unittest.TestCase):
     ) -> None:
         function = syntax_node(ast.parse(PARENTHESIZED_DECORATOR).body[0], ast.FunctionDef)
         records = python_lang._mutations(
-            function, PARENTHESIZED_DECORATOR, 100
+            function, PARENTHESIZED_DECORATOR
         )
         removed = [
             record for record in records
@@ -792,27 +762,13 @@ class GeneratorTests(unittest.TestCase):
         self.assertNotIn("marker", removed[0].apply(PARENTHESIZED_DECORATOR.encode()).decode())
         compile(removed[0].apply(PARENTHESIZED_DECORATOR.encode()).decode(), "pkg/app.py", "exec")
 
-    def test_a_mutant_that_does_not_compile_is_not_generated(self) -> None:
-        function = syntax_node(ast.parse(NONLOCAL).body[0], ast.FunctionDef)
-        records = python_lang._mutations(function, NONLOCAL, 1)
-        deletion = next(
-            record for record in records if record.operator == "delete"
-        )
-        self.assertEqual(deletion.rule, "does not compile")
-        generated = [record for record in records if record.rule is None]
-        self.assertEqual(
-            [record.operator for record in generated], ["n+1"], records
-        )
-
-
-
 class OperatorTests(unittest.TestCase):
     def test_each_operator_generates_its_mutant(self) -> None:
         functions = [syntax_node(node, ast.FunctionDef) for node in ast.parse(SAMPLE).body]
         generated = {
             record.operator
             for function in functions
-            for record in python_lang._mutations(function, SAMPLE, 100)
+            for record in python_lang._mutations(function, SAMPLE)
             if record.rule is None
         }
         self.assertTrue(
@@ -830,7 +786,7 @@ class OperatorTests(unittest.TestCase):
 class EquivalenceAndSelectionTests(unittest.TestCase):
     def records_for(self, source: str) -> list[Mutation]:
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        return python_lang._mutations(function, source, 100)
+        return python_lang._mutations(function, source)
 
     def test_only_the_first_string_statement_is_a_docstring(self) -> None:
         records = self.records_for(FIRST_STRING)
@@ -905,7 +861,7 @@ class ContractTests(unittest.TestCase):
         function = self.function(source)
         mutation = next(
             item for item in python_lang._mutations(
-                function.node, source, 10
+                function.node, source
             ) if item.operator == "n+1"
         )
         return source, function, mutation
@@ -1096,10 +1052,10 @@ class ContractTests(unittest.TestCase):
             "    return 1\n"
         )
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        mutants = python_lang._mutations(function, source, 20, "pkg/app.py")
+        mutants = python_lang._mutations(function, source, "pkg/app.py")
         self.assertIn("unparsed source unchanged", [mutant.rule for mutant in mutants])
         nonlocal_function = syntax_node(ast.parse(NONLOCAL).body[0], ast.FunctionDef)
-        mutants = python_lang._mutations(nonlocal_function, NONLOCAL, 20, "pkg/app.py")
+        mutants = python_lang._mutations(nonlocal_function, NONLOCAL, "pkg/app.py")
         self.assertIn("does not compile", [mutant.rule for mutant in mutants])
 
     def test_mutation_records_the_line_and_the_rule(self) -> None:

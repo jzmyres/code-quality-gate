@@ -38,7 +38,7 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import CheckDef, Config, GateError, UsageError
+from .policy import CheckDef, Config, GateError, UnsupportedError, UsageError
 from .runner import (
     ExecutionOutcome,
     RunLimits,
@@ -52,14 +52,12 @@ from .runner import (
 from .tools import tool_cache_dir
 
 DEFAULT_SECONDS = 600.0
-DEFAULT_FUNCTION_MUTANTS = 20
 MUTANT_TIME_FACTOR = 4.0
 MINIMUM_MUTANT_SECONDS = 1.0
 KILLED = "killed"
 SURVIVED = "survived"
 UNTESTED = "untested"
 NOT_REACHED = "not reached"
-_OUTCOMES = (KILLED, SURVIVED, UNTESTED, NOT_REACHED)
 
 
 @runtime_checkable
@@ -83,6 +81,7 @@ class _Record:
 @dataclass(frozen=True, kw_only=True)
 class _Job:
     number: int
+    harness: _Harness
     function: FunctionShape
     mutation: Mutation
     tests: tuple[str, ...]
@@ -96,6 +95,7 @@ class _JobResult:
     tests: tuple[str, ...]
     error: str | None
     leftovers: tuple[Scratch.RunLeftover, ...] = ()
+    systemic: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -124,14 +124,6 @@ class _Inputs:
     drivers: dict[str, MutantDriver]
     files: list[str]
     classes: InventoryClasses
-
-
-@dataclass(frozen=True, kw_only=True)
-class _FunctionResult:
-    records: list[_Record]
-    done: bool
-    cutoff: bool = False
-    error: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -199,19 +191,6 @@ class _Attempt:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _PendingRun:
-    function: FunctionShape
-    pending: list[tuple[str, Mutation]]
-    cached: _CachedFunction
-    harness: _Harness
-    session: _Session
-    baseline: _Baseline
-    preferred: tuple[str, ...]
-    tests: tuple[str, ...]
-    store: _Store
-
-
-@dataclass(frozen=True, kw_only=True)
 class _FunctionWork:
     function: FunctionShape
     inputs: _Inputs
@@ -220,36 +199,57 @@ class _FunctionWork:
     preferred: tuple[str, ...]
     cached: _CachedFunction
     session: _Session
-    store: _Store
-    baseline: _Baseline | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _PendingOutcome:
-    outcomes: dict[str, _Record]
-    complete: bool
-    cutoff: bool
-    failure: str | None
-
-
-@dataclass(frozen=True, kw_only=True)
-class _PendingParts:
-    entries: list[tuple[str, Mutation]]
-    pending: _PendingRun | None
-    cached_records: list[_Record]
 
 
 @dataclass
-class _PendingState:
-    run: _PendingRun
-    fallback: tuple[str, ...]
-    initial: tuple[str, ...]
-    pending_map: dict[str, Mutation]
-    scheduled: list[str] = field(default_factory=list)
-    delivered: int = 0
-    aborted: list[bool] = field(default_factory=lambda: [False])
-    outcomes: dict[str, _Record] = field(default_factory=dict)
-    errors: list[str] = field(default_factory=list)
+class _FunctionState:
+    work: _FunctionWork
+    baseline: _Baseline | None = None
+    entries: list[tuple[str, Mutation]] = field(default_factory=list)
+    pending: dict[str, Mutation] = field(default_factory=dict)
+    records: dict[str, _Record] = field(default_factory=dict)
+    output: list[_Record] = field(default_factory=list)
+    prepared: bool = False
+    done: bool = False
+    error: str | None = None
+    systemic: bool = False
+    cutoff: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BaselineOutcome:
+    value: _Baseline | None = None
+    failure: str | None = None
+    systemic: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReachOutcome:
+    reached: bool | None = None
+    error: str | None = None
+    systemic: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Generated:
+    mutations: tuple[Mutation, ...] = ()
+    probe: Callable[[Path], Mutation] | None = None
+    error: str | None = None
+    systemic: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _StageFailure:
+    message: str
+    systemic: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Dispatch:
+    record: _Record | None = None
+    error: str | None = None
+    systemic: bool = False
+    cutoff: bool = False
 
 
 @dataclass
@@ -262,7 +262,7 @@ class _Session:
     seconds: float
     number: int = 0
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
-    baselines: dict[tuple[str, str, tuple[str, ...]], _Baseline | None] = field(default_factory=dict)
+    baselines: dict[tuple[str, str, tuple[str, ...]], _Baseline] = field(default_factory=dict)
     tools_dir: Path = field(init=False)
 
     def __post_init__(self) -> None:
@@ -797,16 +797,21 @@ def _budget_cut(result: RunResult) -> bool:
     return ExecutionOutcome.from_execution(result.execution).budget
 
 
-def _stage_failure(function: FunctionShape, stage: str, result: RunResult) -> str | None:
+def _stage_failure(function: FunctionShape, stage: str, result: RunResult) -> _StageFailure | None:
     execution = ExecutionOutcome.from_execution(result.execution)
     if execution.signal:
-        return (
-            f"mutate: {stage} for {function.identity} terminated by signal "
-            f"{_signal_number(result)}"
+        return _StageFailure(
+            message=(
+                f"mutate: {stage} for {function.identity} terminated by signal "
+                f"{_signal_number(result)}"
+            )
         )
     if not execution.completed:
         detail = result.error or result.execution
-        return f"mutate: {stage} for {function.identity} failed: {detail}"
+        return _StageFailure(
+            message=f"mutate: {stage} for {function.identity} failed: {detail}",
+            systemic=execution.error,
+        )
     return None
 
 
@@ -853,10 +858,13 @@ def _run_cohort(attempt: _Attempt) -> CohortResult:
         )
         return runner.run_cohort(invocation)
     except GateError as error:
-        return CohortResult(completed=False, failed=False, error=str(error))
+        return CohortResult(
+            completed=False, failed=False, unavailable=isinstance(error, UnsupportedError),
+            error=str(error),
+        )
 
 
-def _suite_baseline(attempt: _Attempt) -> tuple[_Baseline | None, str | None]:
+def _suite_baseline(attempt: _Attempt) -> _BaselineOutcome:
     harness = attempt.harness
     session = attempt.session
     assert harness.suite is not None
@@ -868,44 +876,55 @@ def _suite_baseline(attempt: _Attempt) -> tuple[_Baseline | None, str | None]:
     session.leftovers.extend(leftovers)
     seconds = max(0.0, time.monotonic() - started)
     if _budget_cut(result):
-        return None, None
+        return _BaselineOutcome()
     failure = _stage_failure(attempt.function, "baseline tests", result)
     if failure is not None:
-        return None, _not_passed(attempt.function, failure)
+        return _BaselineOutcome(
+            failure=_not_passed(attempt.function, failure.message),
+            systemic=failure.systemic,
+        )
     reason = _suite_reason(harness.suite, result, max(0.0, session.remaining()))
     if reason is not None:
-        return None, _not_passed(attempt.function, reason)
+        return _BaselineOutcome(failure=_not_passed(attempt.function, reason))
     if result.returncode != 0:
-        return None, _not_passed(attempt.function, _detail(result))
-    return _Baseline(seconds=seconds, cohort=None), None
+        return _BaselineOutcome(
+            failure=_not_passed(attempt.function, _detail(result)),
+        )
+    return _BaselineOutcome(value=_Baseline(seconds=seconds, cohort=None))
 
 
-def _discovery_baseline(attempt: _Attempt) -> tuple[_Baseline | None, str | None]:
+def _discovery_baseline(attempt: _Attempt) -> _BaselineOutcome:
     started = time.monotonic()
     result = _run_cohort(attempt)
     seconds = max(0.0, time.monotonic() - started)
     if result.over_budget:
-        return None, None
+        return _BaselineOutcome()
     if not result.completed:
-        return None, _not_passed(
-            attempt.function, _cohort_detail(result, "original tests did not complete"),
+        return _BaselineOutcome(
+            failure=_not_passed(
+                attempt.function, _cohort_detail(result, "original tests did not complete"),
+            ),
+            systemic=result.unavailable,
         )
     if result.failed:
-        return None, _not_passed(
-            attempt.function, _cohort_detail(result, "original tests failed"),
+        return _BaselineOutcome(
+            failure=_not_passed(
+                attempt.function, _cohort_detail(result, "original tests failed"),
+            ),
+            systemic=result.unavailable,
         )
-    return _Baseline(seconds=seconds, cohort=result), None
+    return _BaselineOutcome(value=_Baseline(seconds=seconds, cohort=result))
 
 
 def _run_baseline(
     function: FunctionShape, tests: tuple[str, ...], harness: _Harness, session: _Session,
-) -> tuple[_Baseline | None, str | None]:
+) -> _BaselineOutcome:
     if session.remaining() <= 0:
-        return None, None
+        return _BaselineOutcome()
     key = (function.path, harness.kind, tests)
     cached = session.baselines.get(key)
     if cached is not None:
-        return cached, None
+        return _BaselineOutcome(value=cached)
     copy_root = _fresh_copy(session, session.allocate())
     try:
         attempt = _Attempt(
@@ -913,22 +932,22 @@ def _run_baseline(
             harness=harness, session=session, seconds=max(0.0, session.remaining()),
         )
         if harness.kind == "suite":
-            baseline, error = _suite_baseline(attempt)
+            outcome = _suite_baseline(attempt)
         else:
-            baseline, error = _discovery_baseline(attempt)
+            outcome = _discovery_baseline(attempt)
     finally:
         _discard_copy(copy_root, session.leftovers, function.identity)
-    if baseline is not None:
-        session.baselines[key] = baseline
-    return baseline, error
+    if outcome.value is not None:
+        session.baselines[key] = outcome.value
+    return outcome
 
 
 def _reach(
     function: FunctionShape, probe: Callable[[Path], Mutation], harness: _Harness,
     session: _Session, baseline_seconds: float,
-) -> tuple[bool | None, str | None]:
+) -> _ReachOutcome:
     if session.remaining() <= 0:
-        return None, None
+        return _ReachOutcome()
     copy_root = _fresh_copy(session, session.allocate())
     marker_dir = copy_root / ".qg-reach"
     marker_dir.mkdir()
@@ -941,7 +960,7 @@ def _reach(
                 _session_source(session, function.path),
             )
         except GateError as error:
-            return None, str(error)
+            return _ReachOutcome(error=str(error))
         seconds = min(_mutant_limit(baseline_seconds), max(0.0, session.remaining()))
         assert harness.suite is not None
         result, leftovers = _run_suite(
@@ -950,11 +969,11 @@ def _reach(
         )
         session.leftovers.extend(leftovers)
         if _budget_cut(result):
-            return None, None
+            return _ReachOutcome()
         failure = _stage_failure(function, "reference probe", result)
         if failure is not None:
-            return None, failure
-        return marker.is_file(), None
+            return _ReachOutcome(error=failure.message, systemic=failure.systemic)
+        return _ReachOutcome(reached=marker.is_file())
     finally:
         _discard_copy(copy_root, session.leftovers, function.identity)
 
@@ -966,20 +985,22 @@ def _session_source(session: _Session, relative: str) -> bytes:
 
 def _job_result(
     job: _Job, outcome: str, error: str | None,
-    leftovers: list[Scratch.RunLeftover],
+    leftovers: list[Scratch.RunLeftover], *, systemic: bool = False,
 ) -> _JobResult:
     return _JobResult(
         outcome=outcome, tests=job.tests, error=error, leftovers=tuple(leftovers),
+        systemic=systemic,
     )
 
 
 def _suite_job_outcome(
-    job: _Job, harness: _Harness, session: _Session, copy_root: Path,
+    job: _Job, session: _Session, copy_root: Path,
     leftovers: list[Scratch.RunLeftover],
 ) -> _JobResult:
-    assert harness.suite is not None
+    suite = job.harness.suite
+    assert suite is not None
     suite_result, found = _run_suite(
-        session, harness.suite, copy_root, job.seconds,
+        session, suite, copy_root, job.seconds,
         f"mutant run for {job.function.identity}",
     )
     leftovers.extend(found)
@@ -987,8 +1008,10 @@ def _suite_job_outcome(
         return _job_result(job, NOT_REACHED, None, leftovers)
     failure = _stage_failure(job.function, "mutant run", suite_result)
     if failure is not None:
-        return _job_result(job, NOT_REACHED, failure, leftovers)
-    reason = _suite_reason(harness.suite, suite_result, max(0.0, session.remaining()))
+        return _job_result(
+            job, NOT_REACHED, failure.message, leftovers, systemic=failure.systemic,
+        )
+    reason = _suite_reason(suite, suite_result, max(0.0, session.remaining()))
     if reason is not None:
         detail = suite_result.combined_text.strip()[-2000:]
         error = (
@@ -1000,12 +1023,12 @@ def _suite_job_outcome(
 
 
 def _discovery_job_outcome(
-    job: _Job, harness: _Harness, session: _Session, copy_root: Path,
+    job: _Job, session: _Session, copy_root: Path,
     leftovers: list[Scratch.RunLeftover],
 ) -> _JobResult:
     cohort = _run_cohort(_Attempt(
         function=job.function, tests=job.tests, stage="mutant run",
-        copy_root=copy_root, harness=harness, session=session,
+        copy_root=copy_root, harness=job.harness, session=session,
         seconds=job.seconds, baseline=job.baseline,
     ))
     if cohort.over_budget:
@@ -1013,12 +1036,14 @@ def _discovery_job_outcome(
     if not cohort.completed:
         detail = _cohort_detail(cohort, "mutant run did not complete")
         error = f"mutate: mutant run for {job.function.identity}: {detail}"
-        return _job_result(job, NOT_REACHED, error, leftovers)
+        return _job_result(
+            job, NOT_REACHED, error, leftovers, systemic=cohort.unavailable,
+        )
     outcome = KILLED if cohort.failed else SURVIVED
     return _job_result(job, outcome, None, leftovers)
 
 
-def _job_outcome(job: _Job, harness: _Harness, session: _Session) -> _JobResult:
+def _job_outcome(job: _Job, session: _Session) -> _JobResult:
     copy_root = _fresh_copy(session, job.number)
     leftovers: list[Scratch.RunLeftover] = []
     try:
@@ -1029,11 +1054,11 @@ def _job_outcome(job: _Job, harness: _Harness, session: _Session) -> _JobResult:
             )
         except GateError as error:
             return _job_result(job, NOT_REACHED, str(error), leftovers)
-        if harness.kind == "suite":
-            return _suite_job_outcome(job, harness, session, copy_root, leftovers)
-        if harness.kind == "discovery":
-            return _discovery_job_outcome(job, harness, session, copy_root, leftovers)
-        raise GateError(f"mutate: {job.function.identity}: unknown harness {harness.kind!r}")
+        if job.harness.kind == "suite":
+            return _suite_job_outcome(job, session, copy_root, leftovers)
+        if job.harness.kind == "discovery":
+            return _discovery_job_outcome(job, session, copy_root, leftovers)
+        raise GateError(f"mutate: {job.function.identity}: unknown harness {job.harness.kind!r}")
     finally:
         _discard_copy(copy_root, leftovers, job.function.identity)
 
@@ -1042,338 +1067,386 @@ def _mutant_seconds(session: _Session, baseline_seconds: float) -> float:
     return min(_mutant_limit(baseline_seconds), max(0.0, session.remaining()))
 
 
-def _pending_jobs(state: _PendingState) -> Iterator[tuple[str, _Job]]:
-    run = state.run
-    session = run.session
-    baseline = run.baseline
-    for key, mutation in run.pending:
-        if state.aborted[0] or session.remaining() <= 0:
-            return
-        seconds = _mutant_seconds(session, baseline.seconds)
-        if seconds <= 0:
-            return
-        state.scheduled.append(key)
-        yield key, _Job(
-            number=session.allocate(), function=run.function, mutation=mutation,
-            tests=state.initial, baseline=baseline.cohort, seconds=seconds,
-        )
-
-
-def _normal_record(
-    state: _PendingState, key: str, result: _JobResult,
-) -> _Record:
-    mutation = state.pending_map[key]
-    return _record(state.run.function, mutation, result.tests, result.outcome)
-
-
-def _settle_error(state: _PendingState, error: str | None) -> None:
-    if error is not None:
-        state.errors.append(error)
-        state.aborted[0] = True
-
-
-def _fallback_record(
-    state: _PendingState, key: str, _result: _JobResult,
-) -> _Record:
-    run = state.run
-    function = run.function
-    mutation = state.pending_map[key]
-    baseline, failure = _run_baseline(
-        function, state.fallback, run.harness, run.session,
-    )
-    if failure is not None:
-        _settle_error(state, failure)
-        return _record(function, mutation, state.initial, NOT_REACHED)
-    if baseline is None:
-        return _record(function, mutation, state.initial, NOT_REACHED)
-    seconds = _mutant_seconds(run.session, baseline.seconds)
-    if seconds <= 0:
-        return _record(function, mutation, state.initial, NOT_REACHED)
-    job = _Job(
-        number=run.session.allocate(), function=function, mutation=mutation,
-        tests=state.fallback, baseline=baseline.cohort, seconds=seconds,
-    )
-    result = _job_outcome(job, run.harness, run.session)
-    run.session.leftovers.extend(result.leftovers)
-    _settle_error(state, result.error)
-    return _record(function, mutation, result.tests, result.outcome)
-
-
-_DELIVERY_RECORDERS: Mapping[bool, Callable[[_PendingState, str, _JobResult], _Record]] = {
-    False: _normal_record,
-    True: _fallback_record,
-}
-
-
-def _accept_delivery(state: _PendingState, result: _JobResult) -> None:
-    key = state.scheduled[state.delivered]
-    state.delivered += 1
-    state.run.session.leftovers.extend(result.leftovers)
-    if result.error is not None:
-        state.errors.append(result.error)
-        state.aborted[0] = True
-        return
-    recorder = _DELIVERY_RECORDERS[result.outcome == SURVIVED and bool(state.fallback)]
-    record = recorder(state, key, result)
-    state.outcomes[key] = record
-    if record.outcome != NOT_REACHED:
-        state.run.cached.outcomes[key] = record
-    state.run.cached.records = list(state.run.cached.outcomes.values())
-    state.run.store.save()
-
-
-def _pending_complete(state: _PendingState) -> bool:
-    return (
-        not state.errors and not state.aborted[0]
-        and len(state.outcomes) == len(state.run.pending)
-        and all(record.outcome != NOT_REACHED for record in state.outcomes.values())
-    )
-
-
-def _pending_cutoff(state: _PendingState) -> bool:
-    unfinished = len(state.outcomes) != len(state.run.pending)
-    not_reached = any(
-        record.outcome == NOT_REACHED for record in state.outcomes.values()
-    )
-    return unfinished or (
-        state.run.session.remaining() <= 0 and not_reached
-    )
-
-
-def _deliver_sequential(state: _PendingState, run: _PendingRun) -> None:
-    for _key, job in _pending_jobs(state):
-        _accept_delivery(state, _job_outcome(job, run.harness, run.session))
-        if state.aborted[0]:
-            break
-
-
-def _deliver_concurrent(state: _PendingState, run: _PendingRun) -> None:
-    execute = partial(_job_outcome, harness=run.harness, session=run.session)
-    with Workers.concurrent(
-        _pending_jobs(state), execute, limit=Workers.default(),
-    ) as deliveries:
-        for result in deliveries:
-            _accept_delivery(state, result)
-            if state.aborted[0]:
-                break
-
-
-_DELIVERY_RUNNERS: Mapping[bool, Callable[[_PendingState, _PendingRun], None]] = {
-    True: _deliver_sequential,
-    False: _deliver_concurrent,
-}
-
-
-def _measure_pending(run: _PendingRun) -> tuple[dict[str, _Record], bool, bool, str | None]:
-    initial = run.preferred or run.tests
-    fallback = run.tests if run.preferred and run.preferred != run.tests else ()
-    state = _PendingState(
-        run=run, fallback=fallback, initial=initial,
-        pending_map=dict(run.pending),
-    )
-    _DELIVERY_RUNNERS[Workers.default() <= 1](state, run)
-    complete = _pending_complete(state)
-    cutoff = _pending_cutoff(state)
-    failure = state.errors[0] if state.errors else None
-    return state.outcomes, complete, cutoff, failure
-
-
-def _untested_function(
-    function: FunctionShape, cached: _CachedFunction, store: _Store,
-) -> _FunctionResult:
+def _untested_function(function: FunctionShape, cached: _CachedFunction) -> list[_Record]:
     record = _function_record(function, UNTESTED)
-    return _complete_function(cached, [record], store)
+    cached.records = [record]
+    cached.complete = True
+    return [record]
 
 
-def _complete_function(
-    cached: _CachedFunction, records: list[_Record], store: _Store,
-) -> _FunctionResult:
+def _finish_complete(state: _FunctionState) -> None:
+    records = [state.records[key] for key, _ in state.entries]
+    cached = state.work.cached
     cached.records = records
     cached.complete = True
-    store.save()
-    return _FunctionResult(records=records, done=True)
+    state.output = records
+    state.pending.clear()
+    state.done = True
 
 
-def _function_error(cached: _CachedFunction, error: str) -> _FunctionResult:
-    return _FunctionResult(
-        records=list(cached.outcomes.values()), done=False, error=error,
-    )
+def _finish_unfinished(state: _FunctionState) -> None:
+    work = state.work
+    cached = work.cached
+    if state.entries:
+        records: list[_Record] = []
+        positive: list[_Record] = []
+        for key, mutation in state.entries:
+            record = state.records.get(key)
+            if record is None:
+                record = _record(work.function, mutation, work.tests, NOT_REACHED)
+            elif record.outcome != NOT_REACHED:
+                positive.append(record)
+            records.append(record)
+        state.output = records
+        cached.records = positive
+    else:
+        state.output = [
+            *cached.outcomes.values(), _function_record(work.function, NOT_REACHED),
+        ]
+        cached.records = list(cached.outcomes.values())
+    state.pending.clear()
+    state.done = True
 
 
-def _function_cutoff(cached: _CachedFunction) -> _FunctionResult:
-    return _FunctionResult(
-        records=list(cached.outcomes.values()), done=False, cutoff=True,
-    )
+def _all_outcomes_cached(state: _FunctionState) -> bool:
+    outcomes = state.work.cached.outcomes
+    for key, _ in state.entries:
+        if key not in outcomes:
+            return False
+    return True
 
 
-def _baseline_stage(
-    work: _FunctionWork,
-) -> tuple[_FunctionResult | None, _Baseline | None]:
-    baseline, failure = _run_baseline(
-        work.function, work.preferred or work.tests, work.harness, work.session,
-    )
-    if failure is not None:
-        return _function_error(work.cached, failure), None
-    if baseline is None:
-        return _function_cutoff(work.cached), None
-    if work.session.remaining() <= 0:
-        return _function_cutoff(work.cached), None
-    return None, baseline
+def _check_state_done(state: _FunctionState) -> None:
+    if state.done or state.error is not None or not state.prepared or state.pending:
+        return
+    if _all_outcomes_cached(state):
+        _finish_complete(state)
+    else:
+        _finish_unfinished(state)
 
 
-def _generate_mutations(
-    work: _FunctionWork,
-) -> tuple[list[Mutation], Callable[[Path], Mutation] | None, str | None]:
+def _generate_mutations(work: _FunctionWork) -> _Generated:
     language = work.inputs.languages[work.function.path]
     try:
         batch = work.inputs.drivers[language](
             work.function, _session_source(work.session, work.function.path),
-            DEFAULT_FUNCTION_MUTANTS,
         )
     except (GateError, ValueError, OSError, SyntaxError) as failure:
         error = f"mutate: cannot generate mutants for {work.function.identity}: {failure}"
-        return [], None, error
-    mutations = [mutation for mutation in batch.changes if mutation.rule is None]
-    return mutations, batch.reach, None
+        return _Generated(
+            error=error,
+            systemic=isinstance(failure, (OSError, UnsupportedError)),
+        )
+    mutations = tuple(mutation for mutation in batch.changes if mutation.rule is None)
+    return _Generated(mutations=mutations, probe=batch.reach)
 
 
-def _probe_stage(
-    work: _FunctionWork, probe: Callable[[Path], Mutation] | None, baseline: _Baseline,
-) -> _FunctionResult | None:
-    if probe is None:
-        return None
-    reached, probe_error = _reach(
-        work.function, probe, work.harness, work.session, baseline.seconds,
-    )
-    if probe_error is not None:
-        return _function_error(work.cached, probe_error)
-    if reached is None:
-        return _function_cutoff(work.cached)
-    if not reached:
-        return _untested_function(work.function, work.cached, work.store)
-    return None
-
-
-def _ordered_records(
-    entries: list[tuple[str, Mutation]], cached: _CachedFunction,
-    outcomes: Mapping[str, _Record],
-) -> list[_Record]:
-    records: list[_Record] = []
-    for key, _mutation in entries:
-        record = outcomes.get(key) or cached.outcomes.get(key)
-        if record is not None:
-            records.append(record)
-    return records
-
-
-def _finish_mutations(
-    work: _FunctionWork, entries: list[tuple[str, Mutation]], outcome: _PendingOutcome,
-) -> _FunctionResult:
-    ordered = _ordered_records(entries, work.cached, outcome.outcomes)
-    if outcome.complete and outcome.failure is None:
-        return _complete_function(work.cached, ordered, work.store)
-    work.cached.records = ordered
-    work.store.save()
-    if outcome.failure is not None:
-        return _FunctionResult(records=ordered, done=False, error=outcome.failure)
-    return _FunctionResult(records=ordered, done=False, cutoff=outcome.cutoff)
-
-
-def _mutation_parts(
-    work: _FunctionWork, mutations: list[Mutation], baseline: _Baseline,
-) -> _PendingParts:
-    entries: list[tuple[str, Mutation]] = []
+def _load_mutations(state: _FunctionState, mutations: tuple[Mutation, ...]) -> None:
+    cached = state.work.cached
     for mutation in mutations:
         key = json.dumps(
             [mutation.operator, mutation.line, mutation.start, mutation.end,
              mutation.replacement, mutation.rule],
             ensure_ascii=False,
         )
-        entries.append((key, mutation))
-    pending: list[tuple[str, Mutation]] = []
-    cached_records: list[_Record] = []
-    for key, mutation in entries:
-        record = work.cached.outcomes.get(key)
+        state.entries.append((key, mutation))
+        record = cached.outcomes.get(key)
         if record is None:
-            pending.append((key, mutation))
+            state.pending[key] = mutation
         else:
-            cached_records.append(record)
-    if not pending:
-        return _PendingParts(entries=entries, pending=None, cached_records=cached_records)
-    run = _PendingRun(
-        function=work.function, pending=pending, cached=work.cached, harness=work.harness,
-        session=work.session, baseline=baseline, preferred=work.preferred,
-        tests=work.tests, store=work.store,
+            state.records[key] = record
+
+
+def _initial_tests(work: _FunctionWork) -> tuple[str, ...]:
+    return work.preferred or work.tests
+
+
+def _baseline_ready(state: _FunctionState) -> bool:
+    work = state.work
+    outcome = _run_baseline(
+        work.function, _initial_tests(work), work.harness, work.session,
     )
-    return _PendingParts(entries=entries, pending=run, cached_records=cached_records)
+    if outcome.failure is not None:
+        state.error = outcome.failure
+        state.systemic = outcome.systemic
+        return False
+    if outcome.value is None:
+        state.cutoff = True
+        return False
+    state.baseline = outcome.value
+    if work.session.remaining() <= 0:
+        state.cutoff = True
+        return False
+    return True
 
 
-def _mutation_stage(work: _FunctionWork, baseline: _Baseline) -> _FunctionResult:
-    mutations, probe, failure = _generate_mutations(work)
-    if failure is not None:
-        return _function_error(work.cached, failure)
-    suite_probe = probe if work.harness.kind == "suite" else None
-    early = _probe_stage(work, suite_probe, baseline)
-    if early is not None:
-        return early
-    parts = _mutation_parts(work, mutations, baseline)
-    if parts.pending is None:
-        return _complete_function(work.cached, parts.cached_records, work.store)
-    outcomes, complete, cutoff, failure = _measure_pending(parts.pending)
-    return _finish_mutations(
-        work, parts.entries, _PendingOutcome(
-            outcomes=outcomes, complete=complete, cutoff=cutoff, failure=failure,
-        ),
+def _probe_ready(state: _FunctionState, outcome: _ReachOutcome) -> bool:
+    if outcome.error is not None:
+        state.error = outcome.error
+        state.systemic = outcome.systemic
+        return False
+    if outcome.reached is None:
+        state.cutoff = True
+        return False
+    if not outcome.reached:
+        state.output = _untested_function(state.work.function, state.work.cached)
+        state.pending.clear()
+        state.done = True
+        return False
+    return True
+
+
+def _mutation_ready(state: _FunctionState) -> bool:
+    work = state.work
+    generated = _generate_mutations(work)
+    if generated.error is not None:
+        state.error = generated.error
+        state.systemic = generated.systemic
+        return False
+    _load_mutations(state, generated.mutations)
+    if work.session.remaining() <= 0:
+        state.cutoff = True
+        return False
+    if work.harness.kind != "suite" or generated.probe is None:
+        return True
+    assert state.baseline is not None
+    outcome = _reach(
+        work.function, generated.probe, work.harness, work.session,
+        state.baseline.seconds,
     )
+    return _probe_ready(state, outcome)
 
 
-def _measure_function(
-    function: FunctionShape, inputs: _Inputs, session: _Session, store: _Store,
-) -> _FunctionResult:
-    identity = function.identity
-    cached = store.function(identity)
-    if cached.complete:
-        return _FunctionResult(records=list(cached.records), done=True)
-    language = inputs.languages[function.path]
-    harness = inputs.harnesses[language]
-    tests = inputs.tests.get(identity, ())
-    preferred = inputs.preferred.get(identity, ())
-    if not tests:
-        return _untested_function(function, cached, store)
-    work = _FunctionWork(
-        function=function, inputs=inputs, harness=harness, tests=tests,
-        preferred=preferred, cached=cached, session=session, store=store,
+_PREPARE_STEPS = (_baseline_ready, _mutation_ready)
+
+
+def _prepare_state(state: _FunctionState) -> None:
+    for step in _PREPARE_STEPS:
+        if not step(state):
+            return
+    state.prepared = True
+
+
+def _fallback_tests(work: _FunctionWork) -> tuple[str, ...]:
+    if work.preferred and work.preferred != work.tests:
+        return work.tests
+    return ()
+
+
+def _fallback_dispatch(
+    state: _FunctionState, job: _Job, result: _JobResult,
+) -> _Dispatch:
+    work = state.work
+    session = work.session
+    fallback = _fallback_tests(work)
+    if not fallback:
+        return _Dispatch(
+            record=_record(job.function, job.mutation, result.tests, result.outcome),
+        )
+    outcome = _run_baseline(work.function, fallback, work.harness, session)
+    if outcome.failure is not None:
+        return _Dispatch(error=outcome.failure, systemic=outcome.systemic)
+    if outcome.value is None:
+        return _Dispatch(cutoff=True)
+    seconds = _mutant_seconds(session, outcome.value.seconds)
+    if seconds <= 0:
+        return _Dispatch(cutoff=True)
+    fallback_job = _Job(
+        number=session.allocate(), harness=work.harness, function=job.function,
+        mutation=job.mutation, tests=fallback, baseline=outcome.value.cohort,
+        seconds=seconds,
     )
-    early, baseline = _baseline_stage(work)
-    if early is not None:
-        return early
-    assert baseline is not None
-    return _mutation_stage(work, baseline)
+    fallback_result = _job_outcome(fallback_job, session)
+    session.leftovers.extend(fallback_result.leftovers)
+    return _settle_job(state, fallback_job, fallback_result, fallback=False)
 
 
-def _not_reached(functions: list[FunctionShape]) -> list[_Record]:
-    return [_function_record(function, NOT_REACHED) for function in functions]
+def _settle_job(
+    state: _FunctionState, job: _Job, result: _JobResult, *, fallback: bool,
+) -> _Dispatch:
+    session = state.work.session
+    if result.error is not None:
+        return _Dispatch(error=result.error, systemic=result.systemic)
+    if result.outcome == NOT_REACHED:
+        return _Dispatch(
+            record=_record(job.function, job.mutation, result.tests, NOT_REACHED),
+            cutoff=session.remaining() <= 0,
+        )
+    if fallback and result.outcome == SURVIVED:
+        return _fallback_dispatch(state, job, result)
+    return _Dispatch(record=_record(job.function, job.mutation, result.tests, result.outcome))
+
+
+def _settle_state_failure(state: _FunctionState, errors: list[str]) -> bool:
+    if state.error is None:
+        return False
+    errors.append(state.error)
+    if state.systemic:
+        return True
+    _finish_unfinished(state)
+    return False
+
+
+def _state_for_job(
+    state: _FunctionState, errors: list[str],
+) -> tuple[bool, bool]:
+    if state.done:
+        return False, False
+    if not state.prepared:
+        _prepare_state(state)
+        if state.cutoff:
+            return True, False
+        if _settle_state_failure(state, errors):
+            return True, False
+        _check_state_done(state)
+    return False, bool(state.pending)
+
+
+def _next_job(
+    states: list[_FunctionState], cursor: int, session: _Session, errors: list[str],
+) -> tuple[_FunctionState | None, str, _Job | None, int, bool]:
+    for offset in range(len(states)):
+        index = (cursor + offset) % len(states)
+        state = states[index]
+        stop, ready = _state_for_job(state, errors)
+        if stop:
+            return None, "", None, cursor, True
+        if not ready:
+            continue
+        if session.remaining() <= 0:
+            return None, "", None, cursor, True
+        assert state.baseline is not None
+        seconds = _mutant_seconds(session, state.baseline.seconds)
+        key = next(iter(state.pending))
+        mutation = state.pending.pop(key)
+        job = _Job(
+            number=session.allocate(), harness=state.work.harness,
+            function=state.work.function, mutation=mutation,
+            tests=_initial_tests(state.work), baseline=state.baseline.cohort, seconds=seconds,
+        )
+        return state, key, job, (index + 1) % len(states), False
+    return None, "", None, cursor, False
+
+
+def _select_batch(
+    states: list[_FunctionState], cursor: int, session: _Session,
+    errors: list[str], limit: int,
+) -> tuple[list[tuple[_FunctionState, str, _Job]], int, bool]:
+    jobs: list[tuple[_FunctionState, str, _Job]] = []
+    while len(jobs) < limit:
+        state, key, job, cursor, stop = _next_job(states, cursor, session, errors)
+        if stop:
+            return jobs, cursor, True
+        if state is None:
+            break
+        assert job is not None
+        jobs.append((state, key, job))
+    return jobs, cursor, False
+
+
+def _batch_results(
+    jobs: list[tuple[_FunctionState, str, _Job]], session: _Session,
+) -> Iterator[tuple[_FunctionState, str, _Job, _JobResult]]:
+    workers = Workers.default()
+    if workers <= 1:
+        for state, key, job in jobs:
+            yield state, key, job, _job_outcome(job, session)
+        return
+    execute = partial(_job_outcome, session=session)
+    with Workers.concurrent(
+        ((key, job) for state, key, job in jobs), execute, limit=workers,
+    ) as deliveries:
+        for (state, key, job), result in zip(jobs, deliveries, strict=True):
+            yield state, key, job, result
+
+
+def _accept_result(
+    state: _FunctionState, key: str, job: _Job, result: _JobResult,
+    errors: list[str],
+) -> bool:
+    session = state.work.session
+    session.leftovers.extend(result.leftovers)
+    if state.error is not None:
+        return False
+    dispatch = _settle_job(state, job, result, fallback=True)
+    if dispatch.error is not None:
+        state.error = dispatch.error
+        state.systemic = dispatch.systemic
+        errors.append(dispatch.error)
+        return dispatch.systemic
+    if dispatch.cutoff:
+        return True
+    assert dispatch.record is not None
+    state.records[key] = dispatch.record
+    if dispatch.record.outcome != NOT_REACHED:
+        state.work.cached.outcomes[key] = dispatch.record
+    return session.remaining() <= 0
+
+
+def _apply_batch(
+    states: list[_FunctionState], jobs: list[tuple[_FunctionState, str, _Job]],
+    session: _Session, errors: list[str],
+) -> bool:
+    stopped = False
+    for state, key, job, result in _batch_results(jobs, session):
+        if _accept_result(state, key, job, result, errors):
+            stopped = True
+            break
+    for state in states:
+        if state.error is not None and not state.done:
+            _finish_unfinished(state)
+        else:
+            _check_state_done(state)
+    return stopped
+
+
+def _finish_states(states: list[_FunctionState]) -> list[_Record]:
+    records: list[_Record] = []
+    for state in states:
+        if not state.done:
+            _finish_unfinished(state)
+        records.extend(state.output)
+    return records
+
+
+def _initial_states(
+    inputs: _Inputs, session: _Session, store: _Store,
+) -> list[_FunctionState]:
+    states: list[_FunctionState] = []
+    for function in inputs.functions:
+        language = inputs.languages[function.path]
+        cached = store.function(function.identity)
+        work = _FunctionWork(
+            function=function, inputs=inputs, harness=inputs.harnesses[language],
+            tests=inputs.tests.get(function.identity, ()),
+            preferred=inputs.preferred.get(function.identity, ()),
+            cached=cached, session=session,
+        )
+        state = _FunctionState(work=work)
+        if cached.complete:
+            state.output = list(cached.records)
+            state.done = True
+        elif not work.tests:
+            state.output = _untested_function(function, cached)
+            state.done = True
+        states.append(state)
+    return states
 
 
 def _run_functions(
     inputs: _Inputs, session: _Session, store: _Store,
 ) -> tuple[list[_Record], list[str]]:
-    records: list[_Record] = []
     errors: list[str] = []
-    functions = list(inputs.functions)
-    for index, function in enumerate(functions):
-        if session.remaining() <= 0:
-            records.extend(_not_reached(functions[index:]))
+    states = _initial_states(inputs, session, store)
+    cursor = 0
+    workers = max(1, Workers.default())
+    while True:
+        jobs, cursor, stop = _select_batch(states, cursor, session, errors, workers)
+        if stop or not jobs:
             break
-        outcome = _measure_function(function, inputs, session, store)
-        records.extend(outcome.records)
-        if outcome.error is not None:
-            errors.append(outcome.error)
-            records.extend(_not_reached(functions[index + 1:]))
+        if _apply_batch(states, jobs, session, errors):
             break
-        if outcome.cutoff:
-            records.extend(_not_reached(functions[index:]))
-            break
+    records = _finish_states(states)
     return records, errors
 
 
@@ -1420,7 +1493,9 @@ def _execute(
     if options.seconds - (time.monotonic() - started) <= 0:
         return _MutationResult(
             revision=revision, elapsed_seconds=time.monotonic() - started,
-            records=tuple(_not_reached(list(inputs.functions))), errors=(),
+            records=tuple(
+                _function_record(function, NOT_REACHED) for function in inputs.functions
+            ), errors=(),
         )
     snapshot = work / "source"
     _snapshot(root, snapshot, inputs.sources)

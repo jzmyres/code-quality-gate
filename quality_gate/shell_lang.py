@@ -2192,7 +2192,7 @@ def _shell_entry_probe(marker: Path, *, start: int, end: int, source: bytes) -> 
 
 
 def measure_mutants(
-    function: FunctionShape, source: bytes, limit: int, *, parse_shell: ShellParser,
+    function: FunctionShape, source: bytes, *, parse_shell: ShellParser,
 ) -> Mutants:
     """Locate Bash mutation targets with the pinned parser's UTF-8 offsets."""
     fields = _ShellFields(function.path, source)
@@ -2206,7 +2206,7 @@ def measure_mutants(
         ):
             body = fields.node(node, "Body")
             changes = sorted(_shell_body_mutants(body, "Stmt", fields), key=lambda edit: edit.start)
-            return Mutants(changes[:limit], reach=partial(
+            return Mutants(changes, reach=partial(
                 _shell_entry_probe, start=fields.read(body, "Pos.Offset", int),
                 end=fields.read(body, "End.Offset", int), source=source,
             ))

@@ -83,7 +83,7 @@ from .module_graph import (
     measured_path,
     unresolved,
 )
-from .policy import CheckDef, GateError, PolicyTable, RawTable
+from .policy import CheckDef, GateError, PolicyTable, RawTable, UnsupportedError
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -5805,7 +5805,7 @@ def _mutation(
 
 
 def _mutations(
-    function: ast.FunctionDef | ast.AsyncFunctionDef, source: str, limit: int,
+    function: ast.FunctionDef | ast.AsyncFunctionDef, source: str,
     path: str = "<mutation>",
 ) -> list[Mutation]:
     module = read_python(path, source).tree
@@ -5814,10 +5814,8 @@ def _mutations(
     assert isinstance(module_function, (ast.FunctionDef, ast.AsyncFunctionDef))
     parents = _parents(module_function)
     original = ast.dump(module)
-    found: list[Mutation] = []
-    generated = 0
-    for change in _raw_changes(module_function):
-        mutation = _mutation(
+    return [
+        _mutation(
             module_function,
             change,
             parents,
@@ -5825,19 +5823,14 @@ def _mutations(
                 module=module, function_index=function_index, path=path, original=original, source=source
             ),
         )
-        found.append(mutation)
-        if mutation.rule is None:
-            generated += 1
-            if generated >= limit:
-                break
-    return found
+        for change in _raw_changes(module_function)
+    ]
 
 
-
-def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
+def measure_mutants(function: FunctionShape, source: bytes) -> Mutants:
     """Generate the Python operators for the selected AST definition."""
     assert isinstance(function, _PythonFunction)
-    return Mutants(_mutations(function.node, source.decode("utf-8"), limit, function.path))
+    return Mutants(_mutations(function.node, source.decode("utf-8"), function.path))
 
 
 def _imported_from(node: ast.ImportFrom) -> set[str]:
@@ -6280,7 +6273,8 @@ def _unittest_file(
         return (
             CohortResult(
                 completed=False, failed=failure is not None,
-                over_budget=execution.budget, error=result.error or result.execution,
+                over_budget=execution.budget, unavailable=execution.error,
+                error=result.error or result.execution,
             ),
             failure, None,
         )
@@ -6426,7 +6420,7 @@ def _pytest_execution_refusal(
             return CohortResult(completed=False, over_budget=True)
         raise GateError(f"{subject} timed out after {session.seconds:g} s")
     if not execution.completed:
-        raise GateError(f"{subject} could not complete: {result.error or result.execution}")
+        raise UnsupportedError(f"{subject} could not complete: {result.error or result.execution}")
     return None
 
 

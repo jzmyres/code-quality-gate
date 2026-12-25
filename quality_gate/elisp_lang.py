@@ -1373,7 +1373,7 @@ def _elisp_mutant(source: bytes, line_starts: list[int], row: JsonValue) -> Muta
     raise ValueError("invalid Emacs mutation span")
 
 
-def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutants:
+def measure_mutants(function: FunctionShape, source: bytes) -> Mutants:
     """Exchange UTF-8 source locations and replacement text with the batch Emacs reader."""
     with Scratch.directory(prefix="qg-elisp-mutation-") as temporary:
         directory = Path(temporary)
@@ -1392,14 +1392,14 @@ def measure_mutants(function: FunctionShape, source: bytes, limit: int) -> Mutan
         raise _source_read_error(function.path, str(error)) from error
     if report is None:
         raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
-    return _elisp_mutants(array(report, "Emacs mutation spans"), source, limit)
+    return _elisp_mutants(array(report, "Emacs mutation spans"), source)
 
 
-def _elisp_mutants(rows: Sequence[JsonValue], source: bytes, limit: int) -> Mutants:
+def _elisp_mutants(rows: Sequence[JsonValue], source: bytes) -> Mutants:
     """Separate the edit that marks the function entry from the mutants that follow it."""
     line_starts = [3 if source.startswith(b"\xef\xbb\xbf") else 0]
     line_starts.extend(offset + 1 for offset, byte in enumerate(source) if byte == 10)
-    entry, *changes = [_elisp_mutant(source, line_starts, row) for row in rows[:limit + 1]]
+    entry, *changes = [_elisp_mutant(source, line_starts, row) for row in rows]
     return Mutants(changes, reach=partial(_elisp_entry_probe, entry=entry, source=source))
 
 

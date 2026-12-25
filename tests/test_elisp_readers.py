@@ -244,7 +244,7 @@ capture("api", lambda: [
 
 def mutation_reader():
     function = next(row for row in index.functions if row.name == "source-other")
-    mutants = elisp_lang.measure_mutants(function, (root / path).read_bytes(), 10)
+    mutants = elisp_lang.measure_mutants(function, (root / path).read_bytes())
     return [[change.operator, change.line, change.start, change.end, change.replacement]
             for change in mutants.changes]
 
@@ -329,7 +329,7 @@ class BindingReaderTests(FixtureCase):
             ),
             "shape": partial(elisp_lang.measure_shape_facts, ShapeSources(self.repo, {path: None})),
             "API shape": partial(_lisp_api_shape, api),
-            "mutation": partial(elisp_lang.measure_mutants, function, BINDINGS.encode(), 5),
+            "mutation": partial(elisp_lang.measure_mutants, function, BINDINGS.encode()),
         }
         for name, read_facts in readers.items():
             with self.subTest(reader=name):
@@ -547,7 +547,7 @@ class BindingReaderTests(FixtureCase):
             "mutation": lambda: _exception_failure_pairs(
                 lambda: elisp_lang.measure_mutants(
                     NativeFunction(broken, "broken-sample", 3, 5, 0, "", ()),
-                    (self.repo / broken).read_bytes(), 5,
+                    (self.repo / broken).read_bytes(),
                 ),
             ),
         }

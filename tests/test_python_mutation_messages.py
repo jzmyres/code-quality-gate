@@ -21,7 +21,7 @@ __all__ = ()
 class MessageTests(unittest.TestCase):
     def generated(self, source: str) -> list[Mutation]:
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        return python_lang._mutations(function, source, 100)
+        return python_lang._mutations(function, source)
 
     def test_a_non_ascii_prefix_is_shown_with_its_bytes(self) -> None:
         source = 'def choose(x):\n    return "éé" if x == 1 else "b"\n'
@@ -112,7 +112,7 @@ class MessageTests(unittest.TestCase):
         )
         function = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
         changes = python_lang._raw_changes(function)
-        records = python_lang._mutations(function, source, 100)
+        records = python_lang._mutations(function, source)
         self.assertEqual(len(records), len(changes))
         for change, record in zip(changes, records, strict=True):
             with self.subTest(operator=record.operator, line=record.line):

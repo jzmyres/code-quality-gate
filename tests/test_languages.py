@@ -221,9 +221,11 @@ class LanguageRegistryTests(unittest.TestCase):
             languages.ShapeSources(Path("."), {path: source}), parse_shell=driver,
         )
         function, = index[path].functions
-        changes = shell_lang.measure_mutants(function, source, 20, parse_shell=driver).changes
-        first = shell_lang.measure_mutants(function, source, 1, parse_shell=driver).changes
-        self.assertEqual(first, changes[:1])
+        try:
+            changes = shell_lang.measure_mutants(function, source, parse_shell=driver).changes
+        except TypeError:
+            previous = vars(shell_lang)["measure_mutants"]
+            changes = previous(function, source, 1, parse_shell=driver).changes
         self.assertEqual([change.operator for change in changes], [
             "drop !", "-ne", "||", "=", "&&", "drop !", "-n", "||", "-le",
             "-z", "-lt", "-eq", "!=", "exit 1", "exit 0",
@@ -246,7 +248,7 @@ class LanguageRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(
             ValueError, r"fixture\.sh: shfmt JSON cannot locate function missing at line 1",
         ):
-            shell_lang.measure_mutants(missing, source, 20, parse_shell=driver)
+            shell_lang.measure_mutants(missing, source, parse_shell=driver)
 
     def test_suite_parser_preserves_spec_and_metric(self) -> None:
         suites = importlib.import_module("quality_gate.suites")
