@@ -9,7 +9,7 @@ from support_elisp_tests import MODULE
 
 from quality_gate import crap
 from quality_gate.gate_result import CheckRun
-from quality_gate.ratchet import Location
+from quality_gate.thresholds import Location
 
 from quality_gate.adapter_core import Measurement, Reporting
 

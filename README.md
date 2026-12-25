@@ -30,21 +30,10 @@ uses `adapter = "crap"` and names one language sub-table.
 | Emacs Lisp | `[checks.<id>.lisp]` | Measured with Edebug during the ERT suite |
 | Shell | `[checks.<id>.bash]` | Measured with Bash xtrace during the required test suite |
 
-The archived implementation can be inspected with
-`git show archive/result-reuse-2026-10-30:PATH`, or by checking out that tag.
-The archived owners adapter can be inspected with
-`git show archive/owners-2026-10-31:PATH`.
-The baseline ratchet archive tag is `archive/baseline-ratchet-2026-12-12`.
-Restore its tree with `git checkout archive/baseline-ratchet-2026-12-12` or check out
-commit `654d8e7e64a49ee09ff7436ad16680b6a87c2cd8` directly. See the
-[removal audit](docs/RATCHET-REMOVAL.md) for the deleted definitions.
-The agent learned memory can be restored with
-`git checkout archive/learned-memory-2026-11-11 -- .agents`.
-
 ## Adopting the gate
 
 Any repository adopts the gate by meeting the same six-part protocol; this repository's own
-configuration is one instance of it, and the three examples below are the others.
+configuration is one instance of it.
 
 **Pin.** The gate is a submodule at a commit, so the revision a consumer uses is recorded in that
 consumer's own tree. The [quick start](#quick-start-in-a-consuming-repository) adds it; the gate's
@@ -52,8 +41,8 @@ convention table classifies the submodule as `submodule`.
 
 **Policy.** `quality-gate.toml` supplies only what the gate cannot know: test suites and
 their commands, time limits with a reason, import and load paths, the package error root,
-untyped-data sources beyond the gate's own, and checks outside the standard. The standard profile
-supplies every required check and its settings. The gate owns the file convention table, the
+untyped-data sources beyond the gate's own, and checks outside the standard. The
+[standard profile](docs/checks/profile.md) supplies every required check and its settings. The gate owns the file convention table, the
 standard settings and the refactor label. The shape is in
 [Configuration](#configuration) and [`docs/SCHEMA.md`](docs/SCHEMA.md).
 
@@ -69,63 +58,6 @@ with `--json` for one result document and `--only` for a partial run. See [check
 document. See [Exit codes](#exit-codes) and [the result contract](docs/SCHEMA.md).
 
 **Languages.** A language plugs in through an adapter. See [Configuration](#configuration).
-
-The three consumers differ in language, in the checks they configure, and in how each one invokes
-the gate.
-
-| Consumer | Language | Checks | How it runs the gate |
-| --- | --- | --- | --- |
-| This repository | Python, Emacs Lisp and shell | `secrets`, `module-graph`, `module-depth`, `surface-owner`, `api-shape`, `lint`, `names`, `types`, `untyped-interior`, `clones`, `source-chars`, `embedded-programs`, `path-scope`, `comments`, `swallowed-errors`, `compat-shims`, `speculative-generality`, `env-surface`, `tests`, `crap`, `shell-crap`, `unused`, `shape`, `variant-dispatch`, `verification`, `elisp-tests`, `elisp-crap`, `test-cost`, and `fails-first`. | `make check` runs `python3 -I qg.py check --full`. CI runs `make check` on the whole checked-out tree without a diff base on pushes to `main` and on manual dispatch. |
-| A shell and Python agent harness | Shell and Python | checks for Ruff, ShellCheck and JSON, `clones`, `tests` (`tests` with a Python runner), `crap` (Python `crap`), `verification` | A runner gates each candidate with `check --full` on the candidate tree |
-| An Emacs Lisp editor configuration | Emacs Lisp, with shell helpers | `emacs-tests`, `tooling-tests` (`tests` with a Lisp runner), `emacs-crap`, `tooling-crap` (Lisp `crap`), byte compilation, Checkdoc, `shellcheck` | Ran beside its own older gate, recording parity first |
-
-### Standard profile and consumer migration
-
-Every consuming repository runs the gate's standard profile for the languages detected in its
-inventory. Each [check document](docs/checks) states its standard profile rule and its catalog rules.
-Each rule is repository-wide or names a language evidence driver, and the runner records and
-prints `{prefix}: {language}: not measured (no {driver} reader)` once per selected language
-without that driver.
-
-Policy loading fails if a policy sets a value the standard fixes, if no required per-file rule has a
-driver for a language with code, or if no suite measures a language with code. An unmeasured
-language's error names the rule, the language (`unknown language` when none is detected) and one
-file with its class.
-The gate owns the Ruff floor: a Ruff configuration that sets `select` must include `E`, `F`, `W`,
-`B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
-configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
-`lint.pylint.max-args` to at most 5. A consumer may add rules (including with `extend-select`) and
-tighten any limit; a narrowed selection or loosened limit is refused while the policy loads and
-names the rule or limit. A Ruff configuration also may not exempt a name or a floor rule:
-`ignore-names`/`extend-ignore-names` entries and ignores of floor rules are refused while the
-policy loads, naming the setting and entry. Names a framework imposes are accepted only under
-a verified `@override`.
-The gate also owns the [banned names and the least name length](docs/checks/names.md#source-names).
-Bash requires the available shell checks. `lint`, `tests` and `verification` are required for Python,
-Emacs Lisp and Bash. When upgrading the gate pin, each consumer with shell files
-installs ShellCheck and removes any separate ShellCheck check from its policy.
-
-When upgrading the gate pin, install the pinned Betterleaks scanner and declare the package error
-root under `[api_shape]`.
-The editor repository's next pin bump must satisfy these requirements and the rest of the profile.
-When upgrading the gate pin, each consumer's pin job also meets the suite temporary-directory rule:
-every check that runs repository tests gives each run an empty private `TMPDIR`, a leftover after a
-passing run is a finding, and no configuration key can disable the rule.
-
-The `secrets` check scans a private snapshot directory offline and
-scans any root scanner ignore files separately so their contents are checked and their rules
-cannot suppress findings.
-
-A class-scoped check selecting zero files reports `not_applicable` and `0 files`. The JSON
-result records the outcome and the summary counts it separately, as in
-`check: passed with 1 not applicable`. If a required check selects zero files while its inventory
-contains a language it covers, the check fails and names the classes and the detected file count.
-
-### Upgrading consumer pins for measured module structure
-
-At the next gate pin bump, delete every `[modules]` and `[capabilities]` table and every
-`[checks.module-contracts]` table. Module structure is measured from the dependency graph; a policy
-that still sets module tables or entry-point lists is refused as an unknown key.
 
 ## Requirements
 
@@ -157,7 +89,7 @@ in `runner.py` and depends on `policy`. Each check module defines its adapter de
 its parser and runner, `adapter_core.py` supplies their shared types and registration validation,
 `adapters.py` assembles the descriptors in the supported-adapter registry, `files.py` resolves the repository and runs inventory
 and hygiene,
-`tools.py` owns the pinned tool lock and extraction, `ratchet.py` evaluates measured findings against thresholds,
+`tools.py` owns the pinned tool lock and extraction, `thresholds.py` evaluates measured findings against thresholds,
 `clones.py` measures jscpd clones, `suites.py` dispatches test runners, and `python_tests.py` and
 `covrun.py` run tests under coverage,
 `python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
@@ -410,7 +342,7 @@ installed as `bin/shfmt` from conda-forge's `linux-64/go-shfmt-3.14.1-hfc2019e_0
 The archive SHA-256 and size match conda-forge's published package record. On 2026-11-24,
 `tools fetch` on main measured the payload SHA-256 from that verified archive, and
 `tools fetch --check` passed on the resulting install. The archive digest establishes the version
-because this build prints `(devel)` for `--version`. Debian package support has been removed.
+because this build prints `(devel)` for `--version`.
 
 - The Python types check pins mypy 1.18.2, the newest release whose runtime dependencies all
   have pure-Python wheels. The driver runs `python3 -I` with the verified directories for mypy,
@@ -622,8 +554,7 @@ never passes.
 
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.
-Later bounded and proof adapters add `proved`, `no_counterexample` and `unknown`. `satisfied` is true when the
-policy requirement is met. A failed check keeps `outcome = "fail"` and
+`satisfied` is true when the policy requirement is met. A failed check keeps `outcome = "fail"` and
 blocks the whole-tree judgement. Missing evidence is `unsupported`. The policy checks have one wall-clock
 run limit: the sum of every check's configured budget (command, Python test and Emacs Lisp checks use
 their configured budgets; clone, CRAP and verification checks each have 600 seconds) plus a
@@ -766,9 +697,7 @@ The gate uses the same order for every repository.
    [Module depth](docs/checks/module_depth.md) allows a production file at most 18 names that other
    files use: only module-level definitions count, and a use counts only when it resolves to the
    defining file through an import or sibling path load (existing feature and source resolution for
-   Emacs Lisp and shell). The bound is the 90th percentile over the gate's and the harness's
-   production files, rounded down; it was re-derived from the resolved counts, superseding the
-   name-matching bound of 31. A policy may lower the bound and may not raise it. Names that a change
+   Emacs Lisp and shell). A policy may lower the bound and may not raise it. Names that a change
    moves out of a file still count toward that file. The rule judges one change, so it does not catch
    a split followed by growth in a later change. A file over the bound fails the check.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
@@ -861,9 +790,6 @@ limit are excluded from both parts of the coupling calculation. The report recor
 in `skipped_large_changesets` and includes those changesets in churn. Each `coupling` row gives the
 `left` and `right` paths, `shared_revisions` and `degree`. See the
 [history measurement fields](docs/SCHEMA.md#history-measurement).
-
-The `shared-files` check was removed because it measured which files were committed together
-and could block fixes to module boundaries.
 
 ### Repository map
 
@@ -1071,7 +997,7 @@ The check matrix and mutation job use the following runtimes.
 | Job | Container | Emacs | Python | Mirrors |
 | --- | --- | --- | --- | --- |
 | `debian13` | `debian:13` | Debian's 30.1 | Debian's 3.13 | The local Debian 13 machine |
-| `ubuntu2604` | `ubuntu:26.04` | GNU release 30.1 | Standalone 3.12.13 | The planned Docker image, using the local default Python version |
+| `ubuntu2604` | `ubuntu:26.04` | GNU release 30.1 | Standalone 3.12.13 | The Ubuntu image, using the local default Python version |
 | `mutation` | `debian:13` | Debian's 30.1 | Debian's 3.13 | The local environment for mutation testing |
 
 Ubuntu 26.04 ships Emacs 30.2 and Python 3.14, so its job installs both runtimes from pins.
@@ -1140,9 +1066,3 @@ Reproduce the manual self-check locally with the same tools cache. The workflow 
     python3 -I qg.py tools fetch
     make -k check
 
-## Planned later layers
-
-The core gate is deliberately language-agnostic; adapters measure and the core decides. The test and
-CRAP adapters described above are the first ones. The policy contract is fixed
-at policy schema 2 (result schema 3) so later evidence, such as property,
-fuzzing, bounded or proof evidence, arrives as adapters without reworking the core.

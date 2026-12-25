@@ -24,7 +24,7 @@ from quality_gate import adapters, checks, files, gate_result, policy
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult, CheckRun, LayerLedger
-from quality_gate.ratchet import Finding, Location, RatchetCriteria, evaluate
+from quality_gate.thresholds import Finding, Location, ThresholdCriteria, evaluate
 
 __all__ = ()
 
@@ -184,7 +184,7 @@ class DebtAgreementTests(FixtureCase):
         measured = evaluate(
             [Finding(name, value, "a.py:1", threshold=10, rule="crap/score")
              for name, value in values.items()],
-            criteria=RatchetCriteria(
+            criteria=ThresholdCriteria(
                 threshold=2, prefix="check: ceiling", adapter="ceiling-stub", report=False,
             ),
         )

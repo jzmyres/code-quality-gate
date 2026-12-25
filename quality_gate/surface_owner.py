@@ -5,7 +5,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
-from . import languages, ratchet
+from . import languages, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
 from .files import DynamicEvaluation, partition_languages, source_languages
@@ -17,7 +17,7 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     return ParsedSpec(None, "surface-owner/1", ("static",), threshold=0)
 
 
-def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
+def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[thresholds.Finding]:
     grouped: dict[tuple[str, str], dict[str, set[int]]] = defaultdict(
         lambda: defaultdict(set),
     )
@@ -29,11 +29,11 @@ def _shared_surfaces(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Find
             yield _shared_finding(role, literal, owners)
 
 
-def _duplicate_launches(rows: Iterable[languages.Surface]) -> Iterable[ratchet.Finding]:
-    grouped: dict[tuple[str, tuple[str, ...]], list[ratchet.Location]] = defaultdict(list)
+def _duplicate_launches(rows: Iterable[languages.Surface]) -> Iterable[thresholds.Finding]:
+    grouped: dict[tuple[str, tuple[str, ...]], list[thresholds.Location]] = defaultdict(list)
     for row in rows:
         if row.literal is not None and row.vector is not None:
-            grouped[row.literal, row.vector].append(ratchet.Location(row.path, row.line, row.line))
+            grouped[row.literal, row.vector].append(thresholds.Location(row.path, row.line, row.line))
     for (program, vector), sites in sorted(grouped.items()):
         if len(sites) > 1:
             locations = tuple(sorted(sites, key=lambda site: (site.path, site.start_line)))
@@ -41,35 +41,35 @@ def _duplicate_launches(rows: Iterable[languages.Surface]) -> Iterable[ratchet.F
 
 
 def _duplicate_finding(
-    program: str, vector: tuple[str, ...], locations: tuple[ratchet.Location, ...],
-) -> ratchet.Finding:
+    program: str, vector: tuple[str, ...], locations: tuple[thresholds.Location, ...],
+) -> thresholds.Finding:
     command = vector if program == vector[0] else (program, vector)
     spelling = repr(command).replace(":", r"\x3a")
     recommendation = (
         f"use one launcher for {program!r} from each site, "
         "taking what differs between the sites as its inputs"
     )
-    return ratchet.Finding(
-        f"{ratchet.DUPLICATE_LAUNCH} {spelling}", len(locations) - 1,
+    return thresholds.Finding(
+        f"{thresholds.DUPLICATE_LAUNCH} {spelling}", len(locations) - 1,
         f"{', '.join(map(str, locations))}; {recommendation}",
         {
             "role": languages.Surface.COMMAND, "literal": program, "vector": list(vector),
             "recommendation": recommendation,
         },
         locations,
-        rule=f"{ADAPTER.name}/{ratchet.DUPLICATE_LAUNCH}",
+        rule=f"{ADAPTER.name}/{thresholds.DUPLICATE_LAUNCH}",
     )
 
 
 def _shared_finding(
     role: str, literal: str, owners: dict[str, set[int]],
-) -> ratchet.Finding:
+) -> thresholds.Finding:
     locations = tuple(
-        ratchet.Location(path, line, line)
+        thresholds.Location(path, line, line)
         for path, lines in sorted(owners.items()) for line in sorted(lines)
     )
     spelling = repr(literal).replace(":", r"\x3a")
-    return ratchet.Finding(
+    return thresholds.Finding(
         f"{role} {spelling}", len(owners) - 1, ", ".join(map(str, locations)),
         {"role": role, "literal": literal}, locations,
         rule=f"{ADAPTER.name}/{role}",
@@ -125,6 +125,6 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=CatalogRule.catalog(
-        ("python", "lisp", "bash"), *languages.Surface.ROLES, ratchet.DUPLICATE_LAUNCH,
+        ("python", "lisp", "bash"), *languages.Surface.ROLES, thresholds.DUPLICATE_LAUNCH,
     ),
 )

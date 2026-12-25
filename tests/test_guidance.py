@@ -204,13 +204,13 @@ class GuidanceTests(FixtureCase):
         )
 
     def test_finding_lines_and_json_name_kind_and_subject(self) -> None:
-        from quality_gate.ratchet import RatchetCriteria, evaluate
+        from quality_gate.thresholds import ThresholdCriteria, evaluate
         from quality_gate.source_chars import _not_scanned_finding
 
         finding = _not_scanned_finding("pkg/mod.py")
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
-            result = evaluate([finding], criteria=RatchetCriteria(
+            result = evaluate([finding], criteria=ThresholdCriteria(
                 threshold=0, prefix="check", adapter="source_chars",
             ))
         self.assertEqual(

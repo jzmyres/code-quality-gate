@@ -45,7 +45,7 @@ from .policy import (
     Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
 )
 from .consumers import measure_consumers
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 from .runner import CheckDeadline, Scratch
 
 METRIC_VERSION = "python-shape/1"
@@ -1145,7 +1145,7 @@ def _shape_driver(registry: LanguageRegistry) -> Callable[[str | None], ShapeDri
     return Languages(registry).reader("shape_facts")
 
 
-_SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
+_SHAPE_REASON = "gate-owned standard bound"
 
 
 ADAPTER = AdapterDescriptor(

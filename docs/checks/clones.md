@@ -16,7 +16,7 @@ including test files, whatever class the convention gives them; no policy settin
 excludes a code file from a clone check, and giving
 a `classes` key is refused as an unknown key. Each clone check runs jscpd with its JSON and SARIF reporters
 in a temporary directory, groups the SARIF clone fingerprints into subjects, and sends every fingerprint
-occurrence count through the generic ratchet. The adapter owns the detection configuration with
+occurrence count through threshold evaluation. The adapter owns the detection configuration with
 filename format mappings from inventory, the configured `--min-tokens`, `--min-lines 5`, `--max-size` at the hygiene limit, an ignore
 pattern that matches nothing, `--no-gitignore` and a format list based on the languages recorded by
 inventory when they are all known. A selected file whose inventory language has no jscpd format is

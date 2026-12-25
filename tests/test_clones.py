@@ -1,4 +1,4 @@
-"""Tests for the duplicate-code ratchet, including the real jscpd binary."""
+"""Tests for the duplicate-code threshold check, including the real jscpd binary."""
 from __future__ import annotations
 
 import importlib

@@ -6,7 +6,7 @@ at least two literals belong to one finding, whose remedy is one declared
 table read through one path.  A second rule reports a function
 that guesses a format by trying two same-annotation readers in a fallback
 chain.  A missing or invalid input is a configuration error, never a skipped
-rule. Tree scans can ratchet reviewed findings against stable source identities.
+rule. Tree scans identify findings against stable source identities.
 """
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import edge_driver, read_graph
 from .policy import GateError, Layer, ParsedSpec, RawTable
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 from .runner import CheckDeadline
 from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD
 
@@ -322,17 +322,19 @@ def _finish(
             findings.append(finding)
     findings.extend(literals.values())
     findings.sort(key=lambda finding: finding.subject)
-    ratchet, failure = run.evaluate(findings)
+    evaluation, failure = run.evaluate(findings)
     measurement: dict[str, int] = {ResultField.OWNERS: count}
-    if ratchet is None:
+    if evaluation is None:
         assert failure is not None
         return run.measured(failure, measurement=measurement_payload(measurement), reason=failure)
-    if ratchet.satisfied:
+    if evaluation.satisfied:
         print(
             f"{run.prefix}: {count} owners measured",
             flush=True,
         )
-    return run.measured(ratchet.outcome, ratchet=ratchet, measurement=measurement_payload(measurement))
+    return run.measured(
+        evaluation.outcome, evaluation=evaluation, measurement=measurement_payload(measurement),
+    )
 
 
 def _run_variant_dispatch(
@@ -361,7 +363,7 @@ def _variant_edges(
 ) -> tuple[list[Edge], list[ImportBinding]]:
     sources = context.registered_languages(context.files)
     extraction = read_graph(context, sources, module_graph.GraphExecution(
-        evidence_dir=context.evidence_dir, budget=policy.RATCHET_BUDGET_SECONDS,
+        evidence_dir=context.evidence_dir, budget=policy.CHECK_BUDGET_SECONDS,
         driver_for=edge_driver(context.language_drivers),
     ))
     kinds = {"import", "require", "deferred-require", "source"}

@@ -9,8 +9,8 @@ Each finding carries its catalog rule id in the `rule` field.
     [checks.shape]
     adapter = "shape"
 
-The `shape` adapter replaces `python_shape`. It refuses a change that meets a CRAP threshold by
-fragmenting a function or shattering a duplicate. The registered Python, Emacs Lisp and shell
+The `shape` adapter refuses a change that meets a CRAP threshold by fragmenting a function or
+shattering a duplicate. The registered Python, Emacs Lisp and shell
 readers supply facts to four shared structural rules. Every finding has value `1` against a
 threshold of `0`.
 
@@ -86,8 +86,8 @@ PTW-SU; a helper with two call sites passes them too. A same-file helper whose i
 its caller over the CRAP limit also passes CPF. A refactor that moves decisions into a data
 table adds no single-use helper, so CPF does not fire, but each table entry still needs a direct test
 or the unused check refuses it. A tested decision function plus a thin effect adapter is accepted when the
-adapter has a direct test or a second caller. That is the QF12 shape: its helpers are directly
-tested, so CPF reports nothing.
+adapter has a direct test or a second caller. Its helpers are directly tested, so CPF reports
+nothing.
 
 Each finding's `subject` names the rule, the functions and the measured values, and the expected
 limit. The human report adds the check id and the location:
@@ -120,7 +120,7 @@ tree or blob is a configuration error that names the flag and its value.
 
 ## Policy
 
-* `shape` replaces the `python_shape` adapter identifier. A policy that names `scope` or `base`
+* `shape` is the adapter identifier. A policy that names `scope` or `base`
   is refused as an unknown key, and the bounds are the gate's own.
   The registry provides Python facts through `ast`, Emacs Lisp facts through the batch Emacs
   reader and shell facts through pinned shfmt. Python test functions and Emacs Lisp

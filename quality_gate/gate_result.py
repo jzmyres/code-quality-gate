@@ -50,18 +50,18 @@ from .policy import (
     GateError,
     Layer,
     PolicyAdapter,
-    RATCHET_BUDGET_SECONDS,
+    CHECK_BUDGET_SECONDS,
     RULE_FIELD,
     UnsupportedError,
     UsageError,
 )
-from .ratchet import (
+from .thresholds import (
     Finding,
     FindingResult,
-    RatchetCriteria,
-    RatchetResult,
+    ThresholdCriteria,
+    ThresholdResult,
 )
-from .ratchet import (
+from .thresholds import (
     evaluate as evaluate,
 )
 from .runner import (
@@ -253,7 +253,7 @@ class CheckResult:
     budget_seconds: int | None
     findings: Sequence[ResultFinding] = field(default_factory=list)
     threshold: float | None = None
-    ratchet: RatchetResult | None = None
+    evaluation: ThresholdResult | None = None
     measurement: Measurement | None = None
     tests_ran: int | None = None
     tests_skipped: int | None = None
@@ -390,8 +390,8 @@ class CheckResult:
 
     def _location_coverage(self) -> str:
         coverage = self.declared_location_coverage
-        if coverage == "complete" and self.ratchet is not None and any(
-            item.locations is None for item in self.ratchet.findings
+        if coverage == "complete" and self.evaluation is not None and any(
+            item.locations is None for item in self.evaluation.findings
         ):
             return "partial"
         return coverage
@@ -506,7 +506,7 @@ class LayerLedger:
 
 class _CheckFields(TypedDict, total=False):
     findings: Sequence[ResultFinding]
-    ratchet: RatchetResult | None
+    evaluation: ThresholdResult | None
     measurement: Measurement | None
     tests_ran: int | None
     tests_skipped: int | None
@@ -546,9 +546,9 @@ def tail_diagnostics(
     )
 
 
-class _RatchetFields(TypedDict, total=False):
+class _EvaluationFields(TypedDict, total=False):
     execution: str
-    ratchet: RatchetResult | None
+    evaluation: ThresholdResult | None
     measurement: Measurement | None
     diagnostics: Diagnostics | None
     reason: str | None
@@ -616,12 +616,12 @@ class CheckRun:
             **fields,
         )
 
-    def evaluate(self, findings: list[Finding]) -> tuple[RatchetResult | None, str | None]:
+    def evaluate(self, findings: list[Finding]) -> tuple[ThresholdResult | None, str | None]:
         """Compare findings with the check's threshold, or name the outcome that prevented it."""
         check = self.check
         assert check.threshold is not None
-        CheckDeadline.mark("ratchet evaluation")
-        criteria = RatchetCriteria(
+        CheckDeadline.mark("threshold evaluation")
+        criteria = ThresholdCriteria(
             threshold=check.threshold, prefix=self.prefix, adapter=check.adapter, descriptor=check.descriptor,
         )
         try:
@@ -633,33 +633,35 @@ class CheckRun:
             self._print(error)
             return None, CheckOutcome.ERROR
 
-    def measured(self, outcome: str, **evidence: Unpack[_RatchetFields]) -> CheckResult:
+    def measured(self, outcome: str, **evidence: Unpack[_EvaluationFields]) -> CheckResult:
         """Record a threshold decision, or why in-process measurement reached none."""
         execution = evidence.get("execution", ExecutionOutcome.COMPLETED)
         reason = evidence.get("reason")
         if reason is not None and ExecutionOutcome.from_execution(execution).budget:
-            reason = self.overran(reason, RATCHET_BUDGET_SECONDS)
+            reason = self.overran(reason, CHECK_BUDGET_SECONDS)
         result = self.result(
-            outcome, execution=execution, budget_seconds=RATCHET_BUDGET_SECONDS,
+            outcome, execution=execution, budget_seconds=CHECK_BUDGET_SECONDS,
             measurement=evidence.get("measurement"),
             diagnostics=evidence.get("diagnostics") or Diagnostics(), reason=reason,
         )
-        ratchet = evidence.get("ratchet")
-        if ratchet is not None:
-            result.ratchet, result.findings, result.satisfied = ratchet, ratchet.findings, ratchet.satisfied
-            if ratchet.outcome != CheckOutcome.PASS:
-                result.reason = "ratchet findings did not satisfy the threshold"
+        evaluation = evidence.get("evaluation")
+        if evaluation is not None:
+            result.evaluation, result.findings, result.satisfied = (
+                evaluation, evaluation.findings, evaluation.satisfied
+            )
+            if evaluation.outcome != CheckOutcome.PASS:
+                result.reason = "findings did not satisfy the threshold"
         return result
 
     def judge(
         self, findings: list[Finding], summary: str | None, measurement: Measurement | None = None,
     ) -> CheckResult:
         """Decide complete findings against the threshold and print the summary when they satisfy it."""
-        ratchet, failure = self.evaluate(findings)
-        if ratchet is None:
+        evaluation, failure = self.evaluate(findings)
+        if evaluation is None:
             return self.measured(failure or CheckOutcome.ERROR, reason=failure)
-        result = self.measured(ratchet.outcome, ratchet=ratchet, measurement=measurement)
-        if summary is not None and ratchet.satisfied:
+        result = self.measured(evaluation.outcome, evaluation=evaluation, measurement=measurement)
+        if summary is not None and evaluation.satisfied:
             print(f"{self.prefix}: {summary}", flush=True)
         return result
 

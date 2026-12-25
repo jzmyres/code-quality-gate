@@ -52,7 +52,7 @@ from quality_gate.adapters import load_config
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import JsonObject, array
 from quality_gate.json_input import field as json_field
-from quality_gate.ratchet import FindingResult
+from quality_gate.thresholds import FindingResult
 
 __all__ = ()
 

@@ -13,7 +13,7 @@ from .policy import JsonValue, PolicyAdapter, UnsupportedError
 
 DUPLICATE_LAUNCH = "duplicate launch"
 
-class _RatchetDescriptor(Protocol):
+class _ThresholdDescriptor(Protocol):
     @property
     def subject_noun(self) -> str:
         ...
@@ -97,7 +97,7 @@ class FindingResult:
 
 
 @dataclass
-class RatchetResult:
+class ThresholdResult:
     """Keep numeric findings and the final outcome for a check."""
     findings: list[FindingResult]
     measured: dict[str, float]
@@ -114,7 +114,7 @@ def baseline_number(value: float | int) -> str:
     return repr(value)
 
 
-def _display_number(value: float, descriptor: _RatchetDescriptor | None) -> str:
+def _display_number(value: float, descriptor: _ThresholdDescriptor | None) -> str:
     if descriptor is not None:
         return descriptor.display(value)
     return baseline_number(value)
@@ -132,7 +132,7 @@ def _format_failure(
     prefix: str,
     finding: Finding,
     threshold: float,
-    descriptor: _RatchetDescriptor | None,
+    descriptor: _ThresholdDescriptor | None,
 ) -> str:
     if descriptor is None or not descriptor.subject_noun:
         label = finding.subject
@@ -170,18 +170,18 @@ class _Evaluation:
 
 
 @dataclass(frozen=True, kw_only=True)
-class RatchetCriteria:
+class ThresholdCriteria:
     """Supply the configured threshold and metric-specific comparison behavior."""
     threshold: float
     prefix: str
     adapter: str | PolicyAdapter
-    descriptor: _RatchetDescriptor | None = None
+    descriptor: _ThresholdDescriptor | None = None
     report: bool = True
 
 
 def _verdict(
     finding: Finding, policy_threshold: float, prefix: str,
-    descriptor: _RatchetDescriptor | None,
+    descriptor: _ThresholdDescriptor | None,
 ) -> _Verdict:
     threshold = finding.threshold if finding.threshold is not None else policy_threshold
     outside = finding.value > threshold
@@ -206,7 +206,7 @@ def _verdict(
 
 def _evaluate_all(
     findings: list[Finding], threshold: float, prefix: str,
-    descriptor: _RatchetDescriptor | None,
+    descriptor: _ThresholdDescriptor | None,
 ) -> _Evaluation:
     failures: list[str] = []
     failed = False
@@ -226,7 +226,7 @@ def _evaluate_all(
     return _Evaluation(measured=measured, results=results, failures=failures, failed=failed)
 
 
-def _report(criteria: RatchetCriteria, failures: list[str]) -> None:
+def _report(criteria: ThresholdCriteria, failures: list[str]) -> None:
     if not criteria.report:
         return
     for message in failures:
@@ -236,8 +236,8 @@ def _report(criteria: RatchetCriteria, failures: list[str]) -> None:
 def evaluate(
     findings: list[Finding],
     *,
-    criteria: RatchetCriteria,
-) -> RatchetResult:
+    criteria: ThresholdCriteria,
+) -> ThresholdResult:
     """Compare measured subjects with their thresholds."""
     threshold = criteria.threshold
     prefix = criteria.prefix
@@ -256,7 +256,7 @@ def evaluate(
         findings, threshold, prefix, criteria.descriptor,
     )
     _report(criteria, evaluation.failures)
-    return RatchetResult(
+    return ThresholdResult(
         findings=evaluation.results,
         measured=evaluation.measured,
         outcome="fail" if evaluation.failed else "pass",

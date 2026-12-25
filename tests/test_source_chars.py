@@ -1,4 +1,4 @@
-"""Tests for the source-character lint adapter and its ratcheted findings."""
+"""Tests for the source-character lint adapter and its threshold findings."""
 from __future__ import annotations
 
 import subprocess
@@ -13,7 +13,7 @@ from support import (
 )
 
 from quality_gate.policy import GateError
-from quality_gate.ratchet import Finding, Location
+from quality_gate.thresholds import Finding, Location
 from quality_gate.source_chars import _measure_source_chars
 
 __all__ = ()

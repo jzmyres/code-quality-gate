@@ -21,7 +21,7 @@ from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
 from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec
-from .ratchet import FindingResult, Location
+from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
 from .runner import ExecutionOutcome, RunLimits, RunResult, Scratch

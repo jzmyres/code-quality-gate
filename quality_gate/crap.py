@@ -16,8 +16,8 @@ from .files import selection_classes
 from .json_input import mapping
 from .gate_result import CheckResult, CheckRun, Measurement, ResultField
 from .policy import Layer, ParsedSpec, PolicyTable, RawTable
-from .ratchet import Finding as Finding
-from .ratchet import Location
+from .thresholds import Finding as Finding
+from .thresholds import Location
 from .runner import ExecutionOutcome
 
 DEFAULT_CRAP_THRESHOLD = 6.0
@@ -257,7 +257,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(
         6, "crap", required=True, coverage_priority=6,
-        threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
+        threshold_reason="CRAP at most 6, with no baselines",
     ),
     read_languages=_read_languages,
     layer=Layer.DETAIL,

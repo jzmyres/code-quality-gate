@@ -65,7 +65,7 @@ from .languages import (
 )
 from .files import DynamicEvaluation, SourceLanguage
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
-from .policy import GateError, RATCHET_BUDGET_SECONDS, UnsupportedError
+from .policy import GateError, CHECK_BUDGET_SECONDS, UnsupportedError
 from .run_state import RunState, read_result
 from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_child, run, Scratch
 
@@ -367,7 +367,7 @@ def measure_swallowed_errors(
 def _form_lines(root: Path, files: list[str], form: str) -> dict[str, list[int]]:
     """Return the lines of the forms that one report of the shared form walker names per file."""
     command = swallowed_command(form)
-    reports = _form_reports(_run_reader(root, files, command, RATCHET_BUDGET_SECONDS), files)
+    reports = _form_reports(_run_reader(root, files, command, CHECK_BUDGET_SECONDS), files)
     return {path: [row.line for row in _swallowed_file(reports, root, path)] for path in files}
 
 
@@ -387,7 +387,7 @@ def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Su
     """Read the compiler and Checkdoc suppressions in forms, comments and file-local variables."""
     CheckDeadline.mark("Emacs Lisp lint suppressions")
     forms = _form_lines(root, files, "(qg-elisp-swallowed--warnings-main)")
-    for report in _elisp_reports(root, files, RATCHET_BUDGET_SECONDS):
+    for report in _elisp_reports(root, files, CHECK_BUDGET_SECONDS):
         if isinstance(report, ReadError):
             raise GateError(report.text)
         lines: list[int] = []
@@ -581,7 +581,7 @@ def measure_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
         child = run(
             [*command, str(manifest), str(report)],
             cwd=root,
-            limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS),
+            limits=RunLimits(budget_seconds=CHECK_BUDGET_SECONDS),
         )
         if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
             raise GateError(child.error or child.stderr_text.strip() or f"Emacs reader: {child.execution}")

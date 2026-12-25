@@ -21,7 +21,7 @@ from .json_input import load_json as load_json
 from .policy import (
     GateError,
     ParsedSpec,
-    RATCHET_BUDGET_SECONDS,
+    CHECK_BUDGET_SECONDS,
     RULE_FIELD,
     RawTable,
     UnsupportedError,
@@ -184,7 +184,7 @@ def _scan_findings(
     for targets in passes:
         child = run(
             [*argv, *targets], cwd=directory, env={},
-            limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS, capture_limit=None),
+            limits=RunLimits(budget_seconds=CHECK_BUDGET_SECONDS, capture_limit=None),
         )
         safe_child = replace(child, stdout=b"", stderr=b"", output_tail=b"", output_bytes=0)
         if child.execution != ExecutionOutcome.COMPLETED:
@@ -254,7 +254,7 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
                 context.language_drivers,
             )
             scan = _scan(binary, context.root.resolve(), Path(directory), selected)
-            return _secrets_result(check_run, scan, RATCHET_BUDGET_SECONDS)
+            return _secrets_result(check_run, scan, CHECK_BUDGET_SECONDS)
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_run.result(

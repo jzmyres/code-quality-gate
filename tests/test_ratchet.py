@@ -1,16 +1,16 @@
-"""Unit tests for the generic ratchet's numeric and baseline decisions."""
+"""Unit tests for threshold evaluation and numeric decisions."""
 from __future__ import annotations
 
 import contextlib
 import io
 import unittest
 
-from quality_gate import adapters, policy, ratchet
+from quality_gate import adapters, policy, thresholds as ratchet
 
 __all__ = ()
 
 
-class RatchetTests(unittest.TestCase):
+class ThresholdTests(unittest.TestCase):
     def test_location_string_formats_points_and_ranges(self) -> None:
         point = ratchet.Location("pkg/main.py", 2, 2)
         span = ratchet.Location("pkg/main.py", 2, 4)
@@ -21,13 +21,13 @@ class RatchetTests(unittest.TestCase):
         self,
         findings: list[tuple[str, float]], *,
         threshold: float = 0, adapter: str | adapters.AdapterDescriptor = "metric",
-    ) -> tuple[ratchet.RatchetResult, str, str]:
+    ) -> tuple[ratchet.ThresholdResult, str, str]:
         output = io.StringIO()
         errors = io.StringIO()
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
             result = ratchet.evaluate(
                 [ratchet.Finding(*item, "file:1", rule="crap/score") for item in findings],
-                criteria=ratchet.RatchetCriteria(
+                criteria=ratchet.ThresholdCriteria(
                     threshold=threshold, prefix="check: metric", adapter=adapter,
                     descriptor=None if isinstance(adapter, str) else adapter,
                 ),
@@ -79,7 +79,7 @@ class RatchetTests(unittest.TestCase):
         object.__setattr__(finding, "value", value)
         ratchet.evaluate(
             [finding],
-            criteria=ratchet.RatchetCriteria(
+            criteria=ratchet.ThresholdCriteria(
                 threshold=0, prefix="check: metric", adapter="metric",
             ),
         )

@@ -51,7 +51,7 @@ class _Parser(argparse.ArgumentParser):
 def _build_parser() -> argparse.ArgumentParser:
     parser = _Parser(
         prog="qg.py",
-        description="Tiered policy checks, inventory, hygiene and pinned tools.",
+        description="Policy checks, inventory, hygiene and pinned tools.",
     )
     parser.add_argument(
         "--repo",

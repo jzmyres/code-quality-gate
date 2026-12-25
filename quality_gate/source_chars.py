@@ -21,7 +21,7 @@ from .files import Repository, select_files
 from .gate_result import CheckResult, CheckRun, ResultField
 from .json_input import mapping
 from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 from .runner import CheckDeadline
 
 METRIC_VERSION = "source-chars/1"

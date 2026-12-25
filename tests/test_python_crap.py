@@ -1,4 +1,4 @@
-"""Tests for Python CRAP measurement, its complexity table and its ratchet."""
+"""Tests for Python CRAP measurement, its complexity table and its threshold evaluation."""
 from __future__ import annotations
 
 import ast

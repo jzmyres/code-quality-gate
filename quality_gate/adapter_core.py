@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_checkable
 
-from . import ratchet
+from . import thresholds
 from .files import (
     DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages,
     select_files, source_languages,
@@ -24,7 +24,7 @@ from .policy import (
     ParsedSpec,
     PolicyParser,
     PolicyTable,
-    RATCHET_BUDGET_SECONDS,
+    CHECK_BUDGET_SECONDS,
     RawTable,
     SuiteSpec,
 )
@@ -135,7 +135,7 @@ class AdapterDescriptor:
     parse: PolicyParser | None
     run: Callable[[AdapterContext], CheckResult] | None
     location_coverage: str = "none"
-    display: Callable[[float], str] = ratchet.baseline_number
+    display: Callable[[float], str] = thresholds.baseline_number
     subject_noun: str = ""
     failure_wording: str = "metric"
     requires_adapter: str | None = None
@@ -180,7 +180,7 @@ class AdapterDescriptor:
 
     @staticmethod
     def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | None:
-        """Resolve a descriptor or registered adapter name for a ratchet consumer."""
+        """Resolve a descriptor or registered adapter name for a threshold check."""
         if isinstance(name, AdapterDescriptor):
             return name
         return ADAPTERS.get(name) if name is not None else None
@@ -232,7 +232,7 @@ class AdapterDescriptor:
 
     def budget_seconds(self, spec: AdapterSpec) -> int:
         """Return the configured execution limit or the standard budget."""
-        return RATCHET_BUDGET_SECONDS if self.budget is None else self.budget(spec)
+        return CHECK_BUDGET_SECONDS if self.budget is None else self.budget(spec)
 
     def required_checks(
         self, requires: str | None, earlier: list[CheckDef]

@@ -70,7 +70,7 @@ from .mutation import MutationOptions as MutationOptions
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
-from .policy import RATCHET_BUDGET_SECONDS, GateError
+from .policy import CHECK_BUDGET_SECONDS, GateError
 from .runner import Scratch
 from .shell_syntax import GRAPH_SHELL_PARSER
 
@@ -112,7 +112,7 @@ def _python_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str,
 
 
 def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
-    result = env_surface.measure(root, [path], budget=RATCHET_BUDGET_SECONDS)
+    result = env_surface.measure(root, [path], budget=CHECK_BUDGET_SECONDS)
     return _environment_occurrences(result)
 
 

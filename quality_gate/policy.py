@@ -14,7 +14,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Callable, ClassVar, Final, Literal, Protocol, TypeGuard, runtime_checkable
 
-RATCHET_BUDGET_SECONDS = 600
+CHECK_BUDGET_SECONDS = 600
 RULE_FIELD: Final = "rule"
 _SUITE_BUDGET_SECONDS = 900
 _SUPPORTED_SCHEMA = 2

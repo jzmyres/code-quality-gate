@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
 
-from . import comments, ratchet, static_findings
+from . import comments, static_findings, thresholds
 from .json_input import JsonObject
 from .policy import Layer
 from .adapter_core import (
@@ -72,7 +72,7 @@ def _measure(
 
 
 def _shim_occurrence(row: Finding) -> static_findings.Occurrence:
-    location = ratchet.Location(row.path, row.line, row.line)
+    location = thresholds.Location(row.path, row.line, row.line)
     return static_findings.Occurrence(
         row.path, (row.alias, row.target), (location,), dict(row.report()),
         rule=f"{ADAPTER.name}/compat-shim",

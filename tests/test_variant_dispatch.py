@@ -22,7 +22,9 @@ from support import (
 )
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, elisp_lang, languages, python_lang, ratchet, shell_lang, variant_dispatch
+from quality_gate import (
+    adapters, elisp_lang, languages, python_lang, shell_lang, thresholds as ratchet, variant_dispatch,
+)
 from quality_gate.adapters import load_config
 from quality_gate.files import SourceLanguage
 from quality_gate.gate_result import CheckResult, CheckRun
@@ -1236,7 +1238,7 @@ class FinishTests(unittest.TestCase):
         return candidates, 3
 
     def run_finish(
-        self, evaluated: tuple[ratchet.RatchetResult | None, str | None],
+        self, evaluated: tuple[ratchet.ThresholdResult | None, str | None],
     ) -> tuple[CheckResult, CheckResult, mock.MagicMock, mock.MagicMock]:
         candidates, count = self.measured()
         result = stub_check_result(fixture_check(), 60)
@@ -1250,7 +1252,7 @@ class FinishTests(unittest.TestCase):
         return returned, result, evaluate, finish
 
     def test_finish_sorts_findings_and_reports_the_owner_count(self) -> None:
-        result_row = ratchet.RatchetResult([], {}, "pass", satisfied=True)
+        result_row = ratchet.ThresholdResult([], {}, "pass", satisfied=True)
         returned, result, evaluate, finish = self.run_finish(
             (result_row, None)
         )

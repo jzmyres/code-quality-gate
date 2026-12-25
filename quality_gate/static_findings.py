@@ -1,4 +1,4 @@
-"""Stable source-finding identities for tree-wide, occurrence-based ratchets."""
+"""Stable source-finding identities for tree-wide, occurrence-based checks."""
 from __future__ import annotations
 
 import hashlib
@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, JsonValue, mapping
 from .policy import GateError
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 
 
 DIAGNOSTIC_CODE_FIELD = "code"

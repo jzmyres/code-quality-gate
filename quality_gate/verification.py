@@ -15,7 +15,7 @@ from .lint import LintSpec, RUFF_IGNORE_SETTINGS
 from .policy import (
     CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, RawTable,
 )
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 from .runner import Diagnostics, CheckDeadline
 from .test_results import SuiteDriver
 

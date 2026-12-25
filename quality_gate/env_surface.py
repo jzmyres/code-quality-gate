@@ -12,7 +12,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import ClassVar, Final, TypeGuard, override
 
-from . import ratchet, static_findings
+from . import static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -577,7 +577,7 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
         process_reports.append(report)
         occurrences.append(static_findings.Occurrence(
             row.path, (row.access, row.name, row.signature),
-            (ratchet.Location(row.path, row.line, row.line),), dict(report),
+            (thresholds.Location(row.path, row.line, row.line),), dict(report),
             rule=f"{ADAPTER.name}/{row.access}",
         ))
     measurement: JsonObject = {

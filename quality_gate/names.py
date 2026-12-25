@@ -7,7 +7,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import comments, policy, ratchet, static_findings
+from . import comments, policy, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
@@ -117,7 +117,7 @@ def _report(run: CheckRun, findings: list[_Finding]) -> CheckResult:
     }
     occurrences = (
         static_findings.Occurrence(
-            row.path, (row.name, row.rule), (ratchet.Location(row.path, row.line, row.line),), asdict(row),
+            row.path, (row.name, row.rule), (thresholds.Location(row.path, row.line, row.line),), asdict(row),
             rule=f"{ADAPTER.name}/{row.rule}",
         )
         for row in findings

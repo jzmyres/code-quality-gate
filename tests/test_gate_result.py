@@ -28,7 +28,7 @@ crap = importlib.import_module("quality_gate.crap")
 runner = importlib.import_module("quality_gate.runner")
 files = importlib.import_module("quality_gate.files")
 policy = importlib.import_module("quality_gate.policy")
-ratchet = importlib.import_module("quality_gate.ratchet")
+ratchet = importlib.import_module("quality_gate.thresholds")
 
 
 def _result_file(test: unittest.TestCase, document: dict[str, object]) -> Path:
@@ -382,20 +382,20 @@ class DecisionHelperTests(unittest.TestCase):
             "subject", 2.0, 1.0, blocking=True, location="pkg/a.py:1", locations=None,
             rule="shape/CPF",
         )
-        verdict = ratchet.RatchetResult([found], {"subject": 2.0}, "fail", satisfied=False)
+        verdict = ratchet.ThresholdResult([found], {"subject": 2.0}, "fail", satisfied=False)
         result = CheckResult(
             "shape", "check", "shape", (), "shape/1", "fail", "completed", 0.0, None,
-            ratchet=verdict, declared_location_coverage="complete",
+            evaluation=verdict, declared_location_coverage="complete",
         )
         self.assertEqual(result.to_json()["location_coverage"], "partial")
         located = ratchet.FindingResult(
             "subject", 2.0, 1.0, blocking=True, location="pkg/a.py:1",
             locations=(ratchet.Location("pkg/a.py", 1, 1),), rule="shape/CPF",
         )
-        complete = ratchet.RatchetResult([located], {"subject": 2.0}, "fail", satisfied=False)
+        complete = ratchet.ThresholdResult([located], {"subject": 2.0}, "fail", satisfied=False)
         result = CheckResult(
             "shape", "check", "shape", (), "shape/1", "fail", "completed", 0.0, None,
-            ratchet=complete, declared_location_coverage="complete",
+            evaluation=complete, declared_location_coverage="complete",
         )
         self.assertEqual(result.to_json()["location_coverage"], "complete")
 

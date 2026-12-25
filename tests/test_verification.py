@@ -1,4 +1,4 @@
-"""Tests for the verification-loss adapter and its ratcheted metrics."""
+"""Tests for the verification-loss adapter and its threshold metrics."""
 from __future__ import annotations
 
 import json

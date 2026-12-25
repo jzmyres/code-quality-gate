@@ -43,7 +43,6 @@ from quality_gate import (
     python_crap,
     python_lang,
     python_tests,
-    ratchet,
     swallowed_errors,
 )
 from quality_gate.adapter_core import occurrence_spec
@@ -214,7 +213,8 @@ class ArchitectureTests(unittest.TestCase):
             "graph_evidence", "guidance", "json_input", "ledger", "map_derived", "map_rows",
             "output_patterns",
             "payload", "policy",
-            "ratchet", "regexrun", "runner", "shell_syntax", "static_findings", "survey", "tools", "identity",
+            "thresholds", "regexrun", "runner", "shell_syntax", "static_findings", "survey",
+            "tools", "identity",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"
@@ -391,6 +391,7 @@ adapter = "verification"
     def assert_no_cover_findings(
         self, result: gate_result.CheckResult, expected: Mapping[str, tuple[int, ...]],
     ) -> None:
+        from quality_gate import thresholds as ratchet
         findings = [row for row in result.findings
                     if isinstance(row, ratchet.FindingResult) and row.subject.endswith(":no-cover")]
         subjects = {f"exclusions:{path}:no-cover": path for path in expected}
@@ -406,6 +407,7 @@ adapter = "verification"
             )
 
     def test_crap_and_verification_use_coverage_owned_exclusions(self) -> None:
+        from quality_gate import thresholds as ratchet
         config = self.crap_policy()
         source = (
             "def example(flag):\n    if flag:\n        return 1\n    return 0\n"
@@ -491,7 +493,8 @@ adapter = "verification"
                 self.assert_exclusion_map(result.excluded_lines, {}, identifier)
                 prior[identifier] = result
         measured = self.run_adapter(config, "verify", classes, prior)
-        self.assertIsNotNone(measured.ratchet, measured.reason)
+        self.assertIn("evaluation", vars(measured), measured.reason)
+        self.assertIsNotNone(measured.evaluation, measured.reason)
         self.assert_no_cover_findings(measured, {})
         without_crap = dataclasses.replace(config, checks={
             name: check for name, check in config.checks.items() if check.crap_language != "python"
@@ -500,7 +503,8 @@ adapter = "verification"
             prior["python-measure"], excluded_lines={"outside.py": (2,)},
         )
         measured = self.run_adapter(without_crap, "verify", classes, prior)
-        self.assertIsNotNone(measured.ratchet, measured.reason)
+        self.assertIn("evaluation", vars(measured), measured.reason)
+        self.assertIsNotNone(measured.evaluation, measured.reason)
         self.assert_no_cover_findings(measured, {})
 
     def test_lint_uses_the_registered_driver(self) -> None:
@@ -577,6 +581,7 @@ class AdapterRegistrationTests(unittest.TestCase):
 
 
     def test_shim_occurrence_uses_names_and_preserves_location(self) -> None:
+        from quality_gate import thresholds as ratchet
         row = compat_shims.Finding("source.py", 3, "new", "old")
         occurrence = compat_shims._shim_occurrence(row)
         moved = compat_shims._shim_occurrence(dataclasses.replace(row, line=8))
@@ -586,6 +591,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         self.assertEqual(row.diagnostic(), "source.py:3: new aliases old")
 
     def test_swallowed_occurrence_carries_location_and_stable_identity(self) -> None:
+        from quality_gate import thresholds as ratchet
         row = swallowed_errors.Finding("a.py", 3, "python", "bare except: pass", "handler")
         occurrence = swallowed_errors._swallowed_occurrence(row)
         moved = swallowed_errors._swallowed_occurrence(dataclasses.replace(row, line=8))
@@ -945,6 +951,7 @@ class StubAdapterTests(unittest.TestCase):
         self.assertEqual(seen, {policy.Builtin.INVENTORY, "a", "b"})
 
     def test_stub_is_parsed_run_and_displayed_through_the_registry(self) -> None:
+        from quality_gate import thresholds as ratchet
         config = self.config(STUB_CONFIG)
         check = config.checks["stub"]
         self.assertEqual(check.spec, StubSpec(4))

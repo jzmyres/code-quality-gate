@@ -357,7 +357,7 @@ class SecretsTests(SharedRepoCase):
         with (
             DrivenClock((copied.exists, 1.0)).driving(),
             mock.patch.object(secrets, "tool_binary", return_value=binary),
-            mock.patch.object(secrets, "RATCHET_BUDGET_SECONDS", 1),
+            mock.patch.object(secrets, "CHECK_BUDGET_SECONDS", 1),
         ):
             result, _, stderr = self._check()
         self.assertEqual(result.execution, "budget", stderr)

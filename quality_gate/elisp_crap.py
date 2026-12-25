@@ -23,7 +23,7 @@ from .elisp_tests import ert_temporary_directory, lisp_string, probe_version, su
 from .files import MeasurementUnavailableError, SourceLanguage
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .json_input import JsonObject, load_json
-from .policy import RATCHET_BUDGET_SECONDS, GateError
+from .policy import CHECK_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 
@@ -266,7 +266,7 @@ def _complexity(
         result = RunState(Path(temporary)).result
         CheckDeadline.mark("Emacs complexity command")
         child = run(_command(root, selected, result, DEFAULT_RULES),
-                    cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
+                    cwd=root, limits=RunLimits(budget_seconds=CHECK_BUDGET_SECONDS))
         if child.execution != ExecutionOutcome.COMPLETED:
             return None, _child_failure(check_run, child)
         try:
@@ -288,7 +288,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
         child = run(_command(root, selected, result, {}),
-                    cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS))
+                    cwd=root, limits=RunLimits(budget_seconds=CHECK_BUDGET_SECONDS))
         if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
             reason = f"{child.execution} (exit {child.returncode}) {child.stderr_text.strip()}".rstrip()
             raise GateError(f"Emacs definitions for {', '.join(selected)}: {reason}")

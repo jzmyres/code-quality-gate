@@ -9,7 +9,7 @@ from .files import MeasurementUnavailableError
 from .gate_result import CheckResult, CheckRun, ResultField
 from .guidance import AdapterGuidance
 from .policy import Layer
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 from .runner import CheckDeadline
 
 

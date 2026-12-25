@@ -30,7 +30,7 @@ from .policy import (
     RawTable,
     UnsupportedError,
 )
-from .ratchet import Finding, Location
+from .thresholds import Finding, Location
 from .runner import ExecutionOutcome, Diagnostics, RunLimits, RunResult, CheckDeadline, run, Scratch
 from .tools import tool_binary
 
@@ -747,13 +747,13 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         )
         print(f"{prefix}: {result.reason}", file=sys.stderr)
         return result
-    ratchet, failure = run.evaluate(measurement.findings)
-    if ratchet is None:
+    evaluation, failure = run.evaluate(measurement.findings)
+    if evaluation is None:
         return run.measured(
             failure or ExecutionOutcome.RUN_ERROR, diagnostics=measurement.diagnostics, reason=failure,
         )
-    result = run.measured(ratchet.outcome, ratchet=ratchet, diagnostics=measurement.diagnostics)
-    if ratchet.satisfied:
+    result = run.measured(evaluation.outcome, evaluation=evaluation, diagnostics=measurement.diagnostics)
+    if evaluation.satisfied:
         _print_clone_summary(prefix, measurement.findings)
     return result
 

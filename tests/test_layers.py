@@ -106,7 +106,7 @@ class LayerRegistryTests(FixtureCase):
                 self.assert_complete()
 
 
-class RatchetArchitectureTests(unittest.TestCase):
+class ArchitectureTests(unittest.TestCase):
     def test_static_findings_has_one_result_path(self) -> None:
         self.assertFalse("source_diagnostics" in vars(static_findings), "source_diagnostics still exists")
 
@@ -129,7 +129,7 @@ class RatchetArchitectureTests(unittest.TestCase):
             )
 
         modules = (
-            "policy", "ratchet", "gate_result", "checks", "adapter_core", "profile", "files",
+            "policy", "thresholds", "gate_result", "checks", "adapter_core", "profile", "files",
             "test_results", "static_findings", "map_derived", "map_rows", "survey",
             "identity", "languages", "crap",
         )

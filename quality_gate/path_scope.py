@@ -16,7 +16,7 @@ from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapte
 from .files import Repository
 from .gate_result import CheckResult, ResultField
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
-from .ratchet import FindingResult
+from .thresholds import FindingResult
 
 _HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
 _TOKEN = re.compile(

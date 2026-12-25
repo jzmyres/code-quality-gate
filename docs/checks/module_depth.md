@@ -52,34 +52,6 @@ over the bound is one `module_depth/bound` finding, which names the file, its co
 each name with the files that use it, the most used name first.
 
 The bound is a gate-owned standard. A policy may lower it with `threshold` and may not raise it.
-It is the 90th percentile of the per-file counts over the production files of the gate at
-`93aabf7` and the harness at `b3058fe`, interpolated linearly and rounded down:
-
-| Production files | Files | p50 | p75 | p90 | Max | Files over 18 |
-|---|---|---|---|---|---|---|
-| Gate and harness | 116 | 2 | 9.25 | 18.5 | 90 (`quality_gate/policy.py`) | 12 |
-| Gate | 97 | 2 | 11 | 19 | 90 (`quality_gate/policy.py`) | 12 |
-| Harness | 19 | 2 | 5.5 | 8.8 | 14 (`sah/records.py`) | 0 |
-
-The new over-bound list that GDEPTHFIX takes as input is:
-
-- Gate at `93aabf7`: `quality_gate/policy.py` (90), `quality_gate/gate_result.py` (82),
-  `quality_gate/files.py` (72), `quality_gate/languages.py` (49), `quality_gate/runner.py` (40),
-  `quality_gate/adapter_core.py` (29), `quality_gate/python_lang.py` (23),
-  `quality_gate/test_results.py` (21), `quality_gate/graph_evidence.py` (20),
-  `quality_gate/tools.py` (19), `quality_gate/map_derived.py` (19) and
-  `quality_gate/elisp/qg-elisp-list.el` (19).
-- Harness at `b3058fe`: no file is over the bound.
-- Editor at `6e353c2`: no file is over the bound (26 files, max 16 in `emacs/lisp/my-tabs.el`).
-- `scratch/measure-pipeline` at `3f97a8d`: `sah/objects.py` (19) of 33 files.
-
-The 12-18 17:3x measurement at gate main `484e8a9` with the name-matching count is superseded. It
-gave the bound 31 and reported seven files over it: `quality_gate/languages.py` (130),
-`quality_gate/gate_result.py` (124), `quality_gate/files.py` (103),
-`quality_gate/adapter_core.py` (82), `quality_gate/graph_evidence.py` (44),
-`quality_gate/module_graph.py` (33) and `quality_gate/checks.py` (32). That count matched bare
-names across scopes, so names such as `partial`, `__init__`, `path`, `error` and `root` counted
-against files that did not define them at module level.
 
 ## The move rule
 

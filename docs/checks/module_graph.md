@@ -202,9 +202,6 @@ into an ancestor folder must likewise target that folder's interface. Test files
 internals. All edges, including edges from tests and edges through public interfaces, participate
 in folder cycle detection at every depth.
 
-If the consumer still configures the removed `module_tree` adapter, delete
-`[checks.module-tree]` at the next gate pin bump.
-
 ### Measured module structure
 
 There is no declared module contract in policy. File cycles, folder cycles, the folder
@@ -253,8 +250,7 @@ shows that pair as its cycle witness, with both coordinates in the finding's
 
 ### Folder rules
 
-At their next gate pin bump, consumers delete the `[checks.module-tree]` table. A policy using
-`adapter = "module_tree"` is refused with the check's ID in the error.
+A policy using `adapter = "module_tree"` is refused with the check's ID in the error.
 
 The same extraction supplies the file and folder rules. The check's `measurement.rules`
 lists the evaluated rule IDs in sorted order, including rules that produced no findings.

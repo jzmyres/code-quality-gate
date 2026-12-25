@@ -1220,7 +1220,7 @@ def _run_python_crap(context: AdapterContext) -> CheckResult:
         run, crap.Scores(measurement.findings, []), ("functions", "function"),
         measurement_payload(crap.report(measurement.findings, is_private_component)),
     )
-    if result.ratchet is not None:
+    if result.evaluation is not None:
         result.excluded_lines = measurement.excluded_lines
     return result
 

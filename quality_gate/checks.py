@@ -68,7 +68,7 @@ from .policy import (
     ConfigError,
     GateError as GateError,
     PolicyTable,
-    RATCHET_BUDGET_SECONDS,
+    CHECK_BUDGET_SECONDS,
     RULE_FIELD,
     UsageError,
 )
@@ -1834,7 +1834,7 @@ def _run_gate_at(root: Path, only: list[str] | None, base: str | None, *, gate: 
     result = runner.run(
         [sys.executable, "-I", str(gate / "qg.py"), "--repo", str(root),
          "--tools-dir", str(tool_cache_dir()), "check", "--json", *diff, *selection],
-        cwd=root, limits=RunLimits(budget_seconds=RATCHET_BUDGET_SECONDS, capture_limit=None),
+        cwd=root, limits=RunLimits(budget_seconds=CHECK_BUDGET_SECONDS, capture_limit=None),
     )
     if result.execution != ExecutionOutcome.COMPLETED:
         raise GateError(f"{gate}: {result.error or result.execution}")

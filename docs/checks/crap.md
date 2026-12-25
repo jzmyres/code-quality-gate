@@ -21,7 +21,7 @@ Python, Emacs Lisp and shell supply per-subject identities, source spans, comple
 points, points hit and reporting data. `quality_gate/crap.py` defines the score and builds findings.
 Coverage is points hit divided by measurable points (line coverage). CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
-reason. Findings go through the generic ratchet with the identity as `subject` and the unrounded
+reason. Findings go through threshold evaluation with the identity as `subject` and the unrounded
 CRAP as `value` for comparisons. The human report rounds to one decimal, except that a value that
 rounds to its threshold is printed exactly. An untested CC-3 function has value `3^2 * 1^3 + 3 = 12`.
 
@@ -45,7 +45,7 @@ the check, naming both lines.
 
 Executable code outside every function - module and class bodies - is one subject per file,
 `PATH:<module>`. Its CC is the complexity of those statements and its coverage is their combined
-coverage, so top-level control flow goes through the same ratchet as a function.
+coverage, so top-level control flow goes through the same threshold evaluation as a function.
 
 Cyclomatic complexity is 1 plus the decisions in the table below. An irrefutable pattern is a
 capture name, `_`, or an or-pattern with an irrefutable alternative, so `case remaining` and

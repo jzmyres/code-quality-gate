@@ -1,9 +1,8 @@
 # Schema reference (policy version 2, result version 3)
 
 This is the authoritative contract for the gate's policy and result
-formats. The files in `plans/` are historical records; where they disagree with
-this document, this document wins. The gate judges the tree it checks using
-that tree's own policy and tool configuration files.
+formats. The gate judges the tree it checks using that tree's own policy and tool
+configuration files.
 
 Policy version 2 is a breaking change from version 1: policy files declare
 `schema = 2`, and the result
@@ -52,15 +51,13 @@ tests_pattern = "^Ran (\\d+) tests? in"
 
 Rules:
 
-- Every standard check is already in the standard profile at the standard settings over every
-  detected language. A check the gate adds to its standard later joins the repository from its next
-  pin with no policy edit.
+- Every standard check is in the standard profile at the standard settings over every detected
+  language, with no policy edit.
 - A policy declares only what the gate cannot know: test suites and their commands, time limits
   with a reason, import and load paths, the package error root, untyped-data sources beyond the
   gate's own for a language, and checks outside the standard (`module_depth`, `test_cost`).
 - A value the standard fixes is refused with its key named, whether it repeats the standard value
-  or is looser or stricter: `[names]` banned names and minimum length, CRAP thresholds, clone
-  lengths, `[hygiene].max_bytes`, the fixed shape bounds and the test-cost ceilings.
+  or is looser or stricter. [profile](checks/profile.md) lists the fixed values and required checks.
 - Test suites are declared as `[checks.<id>]` with one `[checks.<id>.python]` or
   `[checks.<id>.lisp]` table. Python runners require `run` and `tests_pattern`; Lisp runners require
   a repository-relative `suite`. `load_path`, `budget_seconds` with a reason and
@@ -182,21 +179,8 @@ reports each match; its measurement is always `{}`.
 Each [check document](checks/) states its adapter's standard profile rule and its catalog rules. The
 built-in checks have catalog rules only.
 
-The `secrets` check targets the private snapshot directory and scans
-root `.betterleaksignore` and `.gitleaksignore` separately as explicit file targets when present.
-The check reports repository-relative paths and every scanner finding, including tracked file
-digests. Its measurement is always `{}`.
-See [tracked digests and guidance](checks/secrets.md#tracked-digests-and-guidance).
-
-The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
-`F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
-configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
-`lint.pylint.max-args` to at most 5. A consumer may add rules (including with `extend-select`) and
-tighten any limit; a missing selected rule or a limit above
-the standard is refused while the policy loads, naming the rule or limit.
-The comments adapter also reads selected Make, TOML, and YAML files.
-
-When upgrading the gate pin, every consumer installs the pinned Betterleaks scanner.
+The fixed settings, required checks and Ruff floor the standard profile owns are listed in
+[profile](checks/profile.md). The comments adapter also reads selected Make, TOML, and YAML files.
 
 ### Hygiene path policy
 
@@ -631,8 +615,7 @@ Check keys:
   decision error instead of a check result. The module graph shares its 600-second budget
   across extraction and all its rules.
 * `outcome` - the adapter's raw verdict: `pass`, `fail`, `not_applicable`,
-  `unsupported` or `error`. Bounded and proof adapters later add `proved`, `no_counterexample`
-  and `unknown`.
+  `unsupported` or `error`.
 * `satisfied` - whether the policy requirement is met. A failed check has
   `satisfied = false`. A `not_applicable` check has
   `satisfied = true` and contributes no evidence.
@@ -1381,7 +1364,7 @@ with ties away from zero. Coverage is displayed as a percentage.
 Absent and null values print `not measured`. Unavailable overlays also give
 their reason as `not measured: REASON` or `not applicable: REASON`.
 
-## Versions and superseded proposals
+## Versions
 
 * Policy: `schema = 2`.
 * Result: `schema = 3`.
@@ -1390,13 +1373,3 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
   `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-graph/4`.
-
-The following proposals in the historical plans are superseded and are not part
-of the version-2 contract:
-
-* a mandatory bounded-evidence check for every module;
-* a separate `[[waiver]]` table;
-* MCP and SARIF result surfaces before a consumer exists.
-
-The plans remain as design history. Use this document when implementing or
-consuming the gate.

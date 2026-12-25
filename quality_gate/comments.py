@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 from typing import Final
 
-from . import ratchet, static_findings
+from . import static_findings, thresholds
 from .json_input import JsonObject
 from .launches import COMPUTED
 from .policy import Layer
@@ -566,7 +566,7 @@ def _run_comments(context: AdapterContext) -> CheckResult:
         evidence=static_findings.SourceEvidence(
             rows=(
                 static_findings.Occurrence(
-                    row.path, row.signature, (ratchet.Location(row.path, row.line, row.line),),
+                    row.path, row.signature, (thresholds.Location(row.path, row.line, row.line),),
                     dict(row.report()), rule=f"{ADAPTER.name}/comment",
                 )
                 for row in findings

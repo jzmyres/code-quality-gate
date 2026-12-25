@@ -53,9 +53,6 @@ A zero median leaves the
 check `not measured` with a reason naming the check. A suite with no measured tests reports
 `not measured` with a reason naming the suite.
 
-To migrate from `test-cost/3`, rename `max_new_test_cost_medians` and its reason to
-`max_changed_test_cost_medians`. See the [test cost schema](#test-cost).
-
 Each check writes `test-resources.json` in its temporary evidence directory. Check JSON includes
 the run peaks, live process counts at the peaks, worker RSS peaks, and the ten slowest and ten
 highest-memory tests. Both passing and failing console summaries show peak total PSS and its
@@ -67,12 +64,10 @@ M the run's total output size, then each tail line as `check: | LINE`. An empty 
 `check: output tail: empty`.
 See the [result schema](../SCHEMA.md#result-check---json).
 
-Each test run receives an empty, private `TMPDIR` under the gate's scratch root. This includes
-Python and Lisp suites, fails-first replays and
-test-cost confirmations. Each entry left directly in that directory after a passing run produces
-a blocking finding naming the entry and the run. Native suites report `tests/leak`. The other
-checks report `tests/leak`, `fails_first/leftover` or `test_cost/leftover`.
-The bound is zero and no policy key can disable the rule.
+The [temporary-directory rule](profile.md#standard-profile) covers Python and Lisp suites,
+fails-first replays and test-cost confirmations. Each entry left directly in the run's `TMPDIR`
+after a passing run produces a blocking finding naming the entry and the run. Native suites report
+`tests/leak`; the other checks report `tests/leak`, `fails_first/leftover` or `test_cost/leftover`.
 
 The summary counts each top-level entry and all the files and directories below it. For example,
 `87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...` lists up to ten

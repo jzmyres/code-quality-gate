@@ -33,7 +33,7 @@
       "execution": "completed",
       "outcome": "fail",
       "satisfied": false,
-      "reason": "ratchet findings did not satisfy the threshold",
+      "reason": "findings did not satisfy the threshold",
       "findings": [
         {
           "subject": "quality-gate-speculative-generality.toml:comment/1c31195e7e4f96b27b57977750df30cbbfa434fd7839fc47873a23b2a6dbaa67",

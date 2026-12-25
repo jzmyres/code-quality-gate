@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from . import ratchet, static_findings
+from . import static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
     optional_driver,
@@ -108,7 +108,7 @@ def _run(context: AdapterContext) -> CheckResult:
         return run.failed(error)
     result = _finish(run, rows)
     for finding in result.findings:
-        if isinstance(finding, ratchet.FindingResult) and finding.blocking and finding.measurement:
+        if isinstance(finding, thresholds.FindingResult) and finding.blocking and finding.measurement:
             print(f"{context.prefix}: {finding.measurement['message']}", file=sys.stderr)
     return result
 

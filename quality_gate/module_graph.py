@@ -14,7 +14,7 @@ from operator import itemgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, TypedDict
 
-from . import languages, ratchet, static_findings
+from . import languages, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, CatalogRule,
@@ -65,7 +65,7 @@ from .policy import (
     Layer,
     ParsedSpec,
     PolicyTable,
-    RATCHET_BUDGET_SECONDS,
+    CHECK_BUDGET_SECONDS,
     RawTable,
     UsageError,
 )
@@ -172,7 +172,7 @@ class GraphExecution:
     """Supply the graph reader registry and the time and output space for extraction."""
     partial: DependencyEvidence | None = None
     evidence_dir: Path | None = None
-    budget: int = RATCHET_BUDGET_SECONDS
+    budget: int = CHECK_BUDGET_SECONDS
     driver_for: Callable[[str | None], EdgeDriver]
 
 
@@ -538,25 +538,25 @@ def _entry_points(folder: str, interfaces: Mapping[str, set[str]]) -> str:
     return ", ".join(sorted(interfaces.get(folder, ()))) or "no entry points"
 
 
-def _located_edges(edges: list[Edge]) -> tuple[ratchet.Location, ...]:
-    return tuple(dict.fromkeys(ratchet.Location(edge.source, edge.line, edge.line) for edge in edges))
+def _located_edges(edges: list[Edge]) -> tuple[thresholds.Location, ...]:
+    return tuple(dict.fromkeys(thresholds.Location(edge.source, edge.line, edge.line) for edge in edges))
 
 
 def _subject(parts: tuple[str, ...]) -> str:
-    """Keep a relationship subject distinct from the ratchet's path-qualified file subjects."""
+    """Keep a relationship subject distinct from path-qualified file subjects."""
     return json.dumps(parts, separators=(",", ":")).replace(":", r"\u003a")
 
 
 def _interface_finding(
     identity: tuple[str, str, str, str, str], edges: list[Edge], interfaces: Mapping[str, set[str]],
-) -> ratchet.Finding:
+) -> thresholds.Finding:
     rule, folder, source, target, _ = identity
     locations = _located_edges(edges)
     entry_points = sorted(interfaces.get(folder, ()))
     relation = "ancestor" if rule == _ANCESTOR_INTERNAL else "subtree"
     message = (f"{', '.join(map(str, locations))} -> {target} bypasses {relation} {folder} "
                f"interface ({_entry_points(folder, interfaces)})")
-    return ratchet.Finding(
+    return thresholds.Finding(
         _subject(identity), 1, message,
         dict(rule=rule, folder=folder, source=source, target=target, interface=entry_points,
              occurrences=[edge.to_json() for edge in edges]), locations, rule=_rule(rule),
@@ -565,7 +565,7 @@ def _interface_finding(
 
 def _interface_findings(
     edges: list[Edge], interfaces: Mapping[str, set[str]], test_suites: frozenset[str],
-) -> list[ratchet.Finding]:
+) -> list[thresholds.Finding]:
     groups: dict[tuple[str, str, str, str, str], list[Edge]] = defaultdict(list)
     for edge in sorted(edges):
         if edge.source in test_suites:
@@ -577,7 +577,7 @@ def _interface_findings(
 
 def _folder_cycle_finding(
     component: tuple[str, ...], pairs: list[tuple[str, str, Edge]], interfaces: Mapping[str, set[str]],
-) -> ratchet.Finding:
+) -> thresholds.Finding:
     entry_points = {folder: sorted(interfaces.get(folder, ())) for folder in component}
     edges = [edge for _, _, edge in pairs]
     details = dict.fromkeys(
@@ -586,7 +586,7 @@ def _folder_cycle_finding(
         for _, target, edge in pairs
     )
     message = f"Folder cycle [{', '.join(component)}] via {', '.join(details)}"
-    return ratchet.Finding(
+    return thresholds.Finding(
         _subject((_FOLDER_CYCLE, *component)), 1, message,
         dict(rule=_FOLDER_CYCLE, component=list(component), interfaces=entry_points,
              occurrences=[edge.to_json() for edge in edges]), _located_edges(edges),
@@ -596,7 +596,7 @@ def _folder_cycle_finding(
 
 def _folder_cycle_findings(
     layers: list[_DirectoryLayer], interfaces: Mapping[str, set[str]],
-) -> list[ratchet.Finding]:
+) -> list[thresholds.Finding]:
     cycles: dict[tuple[str, ...], list[tuple[str, str, Edge]]] = {}
     for layer in layers:
         for component, pairs in layer.cyclic_pairs().items():
@@ -610,7 +610,7 @@ def _folder_cycle_findings(
 def _folder_findings(
     context: AdapterContext, graph: Extraction, source_kinds: dict[str, str],
     layers: list[_DirectoryLayer], test_suites: frozenset[str],
-) -> list[ratchet.Finding]:
+) -> list[thresholds.Finding]:
     records = languages.Languages(context.language_drivers)
     initializers = {
         path: records[language].module_initializer for path, language in source_kinds.items()
@@ -787,25 +787,25 @@ def _graph_finding(
     edges: tuple[Edge, ...],
     rule: str,
     **measurement: str | list[str] | list[EdgeRow] | EdgeRow | None,
-) -> ratchet.Finding:
+) -> thresholds.Finding:
     """Report measured edges under a stable graph subject."""
     locations = []
     descriptions = []
     for edge in edges:
-        source = ratchet.Location(edge.source, edge.line, edge.line)
+        source = thresholds.Location(edge.source, edge.line, edge.line)
         locations.append(source)
         if edge.target_line is None:
             descriptions.append(str(source))
         else:
-            target = ratchet.Location(edge.target, edge.target_line, edge.target_line)
+            target = thresholds.Location(edge.target, edge.target_line, edge.target_line)
             locations.append(target)
             descriptions.append(f"{source} -> {target}")
-    return ratchet.Finding(
+    return thresholds.Finding(
         subject, 1, ", ".join(descriptions), dict(measurement), tuple(locations), rule=rule,
     )
 
 
-def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratchet.Finding:
+def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> thresholds.Finding:
     route = " -> ".join([*(edge.source for edge in cycle), cycle[0].source])
     kinds = {edge.kind for edge in cycle}
     kind = cycle[0].kind if len(kinds) == 1 else "dependency"
@@ -818,7 +818,7 @@ def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> ratch
 def _graph_findings(
     cycles: list[Cycle], suite_edges: list[Edge],
     program_edges: list[Edge],
-) -> list[ratchet.Finding]:
+) -> list[thresholds.Finding]:
     findings = [_graph_cycle_finding(component, cycle) for component, cycle in cycles]
     findings.extend(
         _graph_finding(
@@ -838,7 +838,7 @@ def _graph_findings(
 
 
 def _require_graph_budget() -> None:
-    if CheckDeadline.remaining(RATCHET_BUDGET_SECONDS) <= 0:
+    if CheckDeadline.remaining(CHECK_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
 
 
@@ -872,7 +872,7 @@ def _extract_graph(
         return cache.completed[key]
     extraction = read_graph(context, sources, GraphExecution(
         partial=partial, evidence_dir=context.evidence_dir,
-        budget=RATCHET_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
+        budget=CHECK_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
     ))
     if cache is not None and not _extraction_rows(extraction.evidence):
         cache.completed[key] = extraction
@@ -923,7 +923,7 @@ class _GraphRun:
         return _extract_graph(self.context, source_kinds, self.partial), source_kinds
 
     def _finish(
-        self, graph: Extraction, source_kinds: dict[str, str], findings: list[ratchet.Finding],
+        self, graph: Extraction, source_kinds: dict[str, str], findings: list[thresholds.Finding],
         measurement: Measurement,
     ) -> CheckResult:
         context = self.context

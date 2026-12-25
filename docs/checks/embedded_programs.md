@@ -34,10 +34,6 @@ check. The pinned shfmt parser counts the function definitions in each text Bash
 parser refuses counts as zero. There is no separate rule about a function's body. A language without a
 string-literal reader is reported as not measured in the ledger.
 
-The check's measured time on this repository is about 2.7 seconds after this change and was about 13.6
-seconds before it, because the Bash reader now checks only the texts that can define a function, one text at
-a time, instead of joining all literals into batches.
-
 ## Policy
 
 The adapter supplies static evidence in the detail layer with metric version `embedded-programs/1` and a

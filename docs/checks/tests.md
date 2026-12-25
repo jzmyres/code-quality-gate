@@ -247,10 +247,10 @@ files` in `preflight.widened`.
 
 ## Emacs Lisp tests
 
-    [checks.legacy-tests]
+    [checks.lisp-suite]
     adapter = "tests"
 
-    [checks.legacy-tests.lisp]
+    [checks.lisp-suite.lisp]
     suite = "tests/config-tests.el"       # required repository-relative file
     load_path = ["lisp", "emacs/lisp"]    # optional repository-relative directories, in order
     budget_seconds = 900                  # optional; the default
@@ -304,7 +304,7 @@ the ERT symbol name. In JSON, the finding's `measurement` contains `failure` (th
 null) and `outcome` (the native ERT outcome) from the first failing record for that subject in
 run order. An expected failure and an unexpected pass have distinct native outcomes.
 
-The Lisp runner applies the [temporary-directory rule](test_cost.md#per-test-cpu-budgets) to each child. The gate creates a
+The Lisp runner applies the [temporary-directory rule](profile.md) to each child. The gate creates a
 check directory in the run's scratch root with the same short prefix. Each child gets its
 own empty `TMPDIR` inside it and a separate staged result path. After a passing check, every entry
 left under a child's `TMPDIR` is a `tests/leak` finding naming the entry and the child test run,

@@ -42,7 +42,7 @@ check whose driver reads their language, test-flagged files only by adapters tha
 non-code files only by adapters that judge non-code. No policy key narrows that selection; a clones
 check selects every inventory code file itself. Adapters declare evidence (`tests`, `crap`,
 `duplication`, `static`) and the result reports each inventoried class with its checks.
-Adapters measure subjects; the core in `ratchet.py` decides raw outcome and policy satisfaction
+Adapters measure subjects; the core in `thresholds.py` decides raw outcome and policy satisfaction
 against the configured threshold. Every subprocess goes through `runner.py`. Python
 coverage uses one gate-owned
 configuration, never repository coverage files or `COVERAGE_*` overrides; Python subjects include

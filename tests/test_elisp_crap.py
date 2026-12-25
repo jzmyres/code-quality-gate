@@ -1,4 +1,4 @@
-"""End-to-end Emacs Lisp complexity, Edebug scoring and ratchet tests."""
+"""End-to-end Emacs Lisp complexity, Edebug scoring and threshold tests."""
 from __future__ import annotations
 
 import json
