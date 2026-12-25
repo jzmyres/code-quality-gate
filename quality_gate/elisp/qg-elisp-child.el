@@ -90,14 +90,7 @@ CROSS evaluates the files on the measured side."
         (condition-case failure
             (let ((absolute (expand-file-name file root)))
               (with-current-buffer (find-file-noselect absolute)
-                (save-excursion
-                  (goto-char (point-min))
-                  (let ((symbols-with-pos-enabled t)
-                        (read-circle nil)
-                        forms)
-                    (while (progn (forward-comment (point-max)) (not (eobp)))
-                      (push (read-positioning-symbols (current-buffer)) forms))
-                    (qg-elisp-mask-progns (nreverse forms))))
+                (save-excursion (qg-elisp-mask-read))
                 (let ((load-file-name absolute)
                       (load-true-file-name (file-truename absolute)))
                   (funcall cross (lambda () (eval-buffer nil nil absolute))))))

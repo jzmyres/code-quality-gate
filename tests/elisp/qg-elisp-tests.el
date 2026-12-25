@@ -1171,14 +1171,14 @@ gate's instrumentation."
         (progn
           (with-temp-file sample
             (insert "(\n  progn (provide 'a))\n"
-                    "(; note\n  progn (provide 'b))\n"
+                    "(; note (\n  progn ; )\n (provide 'b))\n"
                     "(\\progn (provide 'c))\n"))
           (let* ((input (qg-elisp-list-read-file sample))
                  (content (car input))
                  (forms (cadr input)))
             (should (equal content
                            (concat " \n        (provide 'a) \n"
-                                   " ; note\n        (provide 'b) \n"
+                                   " ; note (\n        ; )\n (provide 'b) \n"
                                    "        (provide 'c) \n")))
             (should (equal (mapcar (lambda (form) (bare-symbol (car form))) forms)
                            '(provide provide provide)))))

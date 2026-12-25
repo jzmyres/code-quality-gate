@@ -236,15 +236,7 @@ RECURSE receives one form and its nesting depth and returns a list."
              (lambda (buffer _filename)
                (setq error-stage "reader")
                (with-current-buffer buffer
-                 (goto-char (point-min))
-                 (let ((load-read-function
-                        (lambda (stream)
-                          (let ((load-read-function nil)
-                                (symbols-with-pos-enabled t))
-                            (push (read-positioning-symbols stream) forms))
-                          nil)))
-                   (eval-buffer buffer))
-                 (setq forms (qg-elisp-mask-progns (nreverse forms)))
+                 (setq forms (qg-elisp-mask-read))
                  (setq content (buffer-string)))))
             (list content forms)))
       (error
