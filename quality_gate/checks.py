@@ -412,6 +412,8 @@ def _run_check(
                     reason=reason, measurement={_FILES_MEASURED: 0},
                 )
                 result.duration_seconds = 0.0
+        if deadline.failed_process_bound and not result.is_satisfied():
+            print(f"{context.prefix}: process memory bound {deadline.failed_process_bound}", file=sys.stderr)
         ledger.record(context, descriptor, result, missing)
         result.reports_function_measurements = descriptor.reports_function_measurements
         result.coverage_scored_functions = descriptor.coverage_scored_functions
@@ -672,6 +674,8 @@ def _measure_unit_in_worker(
     try:
         with contextlib.redirect_stdout(streams[stdout_name]), contextlib.redirect_stderr(streams["stderr"]):
             results = list(dispatch.measure(unit))
+    except MemoryError:
+        raise
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
         return _UnitDelivery(None, [], None, ReadRecord.current().failures, _failure_chain(error), failing)

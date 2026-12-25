@@ -383,6 +383,17 @@ class ElispTests(FixtureCase):
         self.assertIn("process memory bound 64 MiB exceeded", result.stderr)
         self.assertIn("memory-hungry", result.stderr)
 
+    def test_an_accepted_ert_outcome_cannot_hide_memory_exhaustion(self) -> None:
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(ert-deftest hungry () :expected-result '(or :passed :failed) "
+            "(should t) (should (make-string (* 128 1024 1024) ?x)))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
+        with mock.patch.object(gate_runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True):
+            self.assert_outcome("fail", "process memory bound 64 MiB exceeded while running hungry")
+
     def test_failure_in_one_shard_names_the_test(self) -> None:
         self.use_workers(2)
         self.add_shard_suite(["case-passing", "case-broken"],

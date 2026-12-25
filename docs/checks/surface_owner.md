@@ -37,8 +37,8 @@ module. For example, "Opus never builds from scratch" stays a guarantee tested i
 suite under the one-entry-point rule.
 
 It reads the program that a launch names, not what that program starts in turn. The gate's own runner is
-an example: policies and the tools lock name its commands, so it starts each one through `/usr/bin/nice`,
-and the check sees `/usr/bin/nice`.
+an example: policies and the tools lock name its commands, so it starts each one through `/usr/bin/prlimit`,
+and the check sees `/usr/bin/prlimit`.
 [Policy and finding format](#external-surface-ownership-policy)
 
 The gate's run-state module owns the layout and JSON exchange for

@@ -107,8 +107,6 @@ def _memory_bound_text() -> str | None:
     return None if soft == resource.RLIM_INFINITY else RunLimits.memory_text(soft)
 
 
-
-
 def _decode_journal_frame(line: str) -> tuple[str, JsonValue]:
     if not line.endswith("\n"):
         raise ValueError("incomplete journal frame")
@@ -472,7 +470,7 @@ class _ShardResult(_TextTestResult):
                    else describe_failure(err[1]))
         self.failures_by_id.setdefault(name, []).append(failure)
         if isinstance(err[1], MemoryError) and (bound := _memory_bound_text()) is not None:
-            return f"process memory bound {bound} exceeded while running {name}\n{rendered}"
+            return f"{RunLimits.memory_failure(bound, name)}\n{rendered}"
         return rendered
 
     def fixture_event(self, test: unittest.TestCase, outcome: str, detail: str) -> None:
@@ -1249,10 +1247,10 @@ def _append_worker_frame(events: _WorkerFrames, event: str, value: JsonValue) ->
 
 
 def _worker_context(
-    ids: list[str], records: list[ReportRecord], started: Sequence[int], error: ValueError | None = None,
+    ids: list[str], records: list[ReportRecord], started: Sequence[int], error: ValueError,
 ) -> str:
     finished = set(map(record_position, records))
-    details = [] if error is None else [str(error)]
+    details = [str(error)]
     for position in reversed(started):
         if position not in finished:
             details.append(f"running test: {_position_label(ids, position)}")

@@ -192,6 +192,17 @@ class PythonTestsTests(FixtureCase):
         self.assertIn("process memory bound 64 MiB exceeded", result.stderr)
         self.assertIn(name, result.stderr)
 
+    def test_program_exhausting_memory_before_discovery_reports_its_bound(self) -> None:
+        self.add_file("tests/suite.py", "bytearray(128 << 20)\nprint('Ran 1 test in 0.1s')\n")
+        self.write_config(tests_config(run='["{python}", "tests/suite.py"]'))
+        with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True):
+            result, document = self.run_tests()
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "fail", check)
+        self.assertIn("MemoryError", result.stderr)
+        self.assertIn("check: tests: process memory bound 64 MiB", result.stderr)
+
     def test_tests_pass_and_report_the_count(self) -> None:
         self.add_test(
             "test_sample",

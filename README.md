@@ -272,11 +272,15 @@ physical cores represented in the affinity mask under the same quota. Physical m
 readable, consistent CPU sibling masks from Linux sysfs.
 
 The gate bounds every program it starts at 4 GiB of private writable address space. The kernel
-enforces the bound with the data limit, set on the child before its program runs and inherited by
-its descendants. The bound is one gate constant; no policy key, flag or environment variable
-changes it. It limits one process, not the sum: the caller's control group bounds the sum, whether
-that is the agent sandbox, a jail scope's `MemoryMax`, or a CI container. A program that meets the
-bound fails its check.
+enforces the data limit on each process. The gate uses `/usr/bin/prlimit` from util-linux for
+external commands and sets the same limit on forked check workers. Both the soft and hard limits
+respect any smaller inherited soft limit. Descendants inherit the limit. No policy key, flag or
+environment variable changes the gate constant. The caller's control group bounds the sum across
+processes, whether that is the agent sandbox, a jail scope's `MemoryMax`, or a CI container.
+
+An allocation failure reported by a program fails its check. The gate reports the effective
+bound and the running test when known. Linux returns allocation errors to the program. A program
+that handles the error internally and reports success gives the gate no failure to observe.
 
 The CLI reports the worker count and the check pool once on stderr at startup:
 `workers: <W> <unit> workers; checks run up to <P> at once`.

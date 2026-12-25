@@ -193,6 +193,10 @@ a test that runs ERT itself reaches the original `ert-run-test'."
         (id . ,id)
         (outcome . ,(symbol-name (type-of result)))
         (expected . ,(if expected t :json-false))
+        ,@(when (and (ert-test-result-with-condition-p result)
+                     (eq (ert-test-result-with-condition-condition result)
+                         memory-signal-data))
+            '((memory_exhausted . t)))
         (assertions . ,(length (ert-test-result-should-forms result)))
         (duration_seconds . ,(ert-test-result-duration result))
         ,@(when-let* ((cpu (and qg-elisp-child--cpu-times

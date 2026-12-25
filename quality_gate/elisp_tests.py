@@ -185,6 +185,7 @@ class _ErtResult(TypedDict):
     started_at: int | float
     ended_at: int | float
     condition: NotRequired[str]
+    memory_exhausted: NotRequired[bool]
     assertions: int
 
 
@@ -289,6 +290,8 @@ def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
         raise ValueError(f"{label}: expected a result row with boolean expectedness")
     if not row["expected"]:
         keys.add("condition")
+    if row.get("memory_exhausted") is True:
+        keys.add("memory_exhausted")
     keys.add("assertions")
     if set(row) - {"cpu_seconds"} != keys:
         raise ValueError(
@@ -357,6 +360,7 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
         row["position"],
         interval,
         expected=expected,
+        memory_exhausted="memory_exhausted" in row,
         cpu_seconds=row.get("cpu_seconds"),
         source=None if row["file"] is None else (row["file"], None),
         assertions=row["assertions"],

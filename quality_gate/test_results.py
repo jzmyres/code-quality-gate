@@ -24,7 +24,7 @@ from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec
 from .ratchet import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
-from .runner import ExecutionOutcome, RunResult, Scratch
+from .runner import ExecutionOutcome, RunLimits, RunResult, Scratch
 
 
 class Outcome(StrEnum):
@@ -140,6 +140,7 @@ class TestRecord:
     native_outcome: str
     position: int | None = None
     expected: bool | None = field(default=None, kw_only=True)
+    memory_exhausted: bool = field(default=False, kw_only=True)
     boundary: Boundary | None = None
     peak_rss_mib: float | None = None
     samples: int = 0
@@ -446,19 +447,12 @@ def _apply_leftovers(
     result.findings = findings
 
 
-def _record_memory_failures(
-    result: CheckResult, records: Sequence[TestRecord] | None, bound_text: str,
-) -> None:
-    """Add each test's memory-bound failure message to its check result."""
-    for record in records or ():
-        text = record.failure_text or ""
-        first = text.partition("\n")[0]
-        if first.startswith("process memory bound "):
-            result.add_failure(first)
-        elif "Memory exhausted" in text:
-            result.add_failure(
-                f"process memory bound {bound_text} exceeded while running {record.name}"
-            )
+def _record_memory_failures(result: CheckResult, records: Sequence[TestRecord], bound: str) -> None:
+    """Enforce allocation failures independently of native test expectations."""
+    for record in records:
+        message = RunLimits.memory_failure(bound, record.name)
+        if record.memory_exhausted or message in (record.failure_text or "").splitlines():
+            result.add_failure(message)
 
 
 def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
@@ -547,7 +541,7 @@ def finish_ert(
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
     _apply_leak_evidence("lisp", result, measured=False)
-    _record_memory_failures(result, failures, child.memory_bound_text)
+    _record_memory_failures(result, records, child.memory_bound_text)
     if result.outcome == "pass":
         for label, directory in evidence.children:
             _apply_leftovers(result, directory, reference=f"{run.check.id}: {spec.suite}", label=label)
@@ -724,7 +718,7 @@ def finish_python(
             error=error, sampler=report_tools.sampler
         ),
     )
-    _record_memory_failures(result, records, child.memory_bound_text)
+    _record_memory_failures(result, records or (), child.memory_bound_text)
     _apply_assertion_evidence("python", records, report_files.driver, result)
     _apply_leak_evidence(
         "python", result, measured=records is not None and report_files.driver == "unittest",

@@ -682,7 +682,7 @@ class ChildProcessTests(unittest.TestCase):
 
     def test_every_launch_names_its_program(self) -> None:
         rows = python_lang.measure_surfaces(GATE / "quality_gate", ["runner.py"])
-        self.assertEqual({row.literal for row in rows if row.role == "command"}, {"/usr/bin/nice"})
+        self.assertEqual({row.literal for row in rows if row.role == "command"}, {"/usr/bin/prlimit"})
 
     def test_a_command_that_cannot_start_is_an_error(self) -> None:
         result = runner.run(["/no/such/command"], limits=runner.RunLimits(budget_seconds=1))
@@ -1137,7 +1137,11 @@ class WorkerEntryTests(unittest.TestCase):
             exits.append(status)
             raise _WorkerExitError
 
-        with mock.patch.object(os, "_exit", side_effect=record_exit), self.assertRaises(_WorkerExitError):
+        with (
+            mock.patch.object(os, "_exit", side_effect=record_exit),
+            mock.patch("resource.setrlimit"),
+            self.assertRaises(_WorkerExitError),
+        ):
             runner._worker_entry("work", execute, sender, receiver, mask)
         return exits, parent_copy
 

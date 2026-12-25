@@ -76,7 +76,7 @@ DESCENDANT_ERROR = (
 )
 _PR_SET_CHILD_SUBREAPER = 36
 _PIPE_READ = 65536
-_LAUNCHER = ("/usr/bin/nice", "-n", "0")
+_LAUNCHER = "/usr/bin/prlimit"
 _ENV_LAUNCHER = "/usr/bin/env"
 _ENVIRONMENT_TOKEN = "{environment}"
 _MUTATION_LANG = "C"
@@ -94,7 +94,6 @@ class _Scratch:
 
 
 _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
-_memory_request: contextvars.ContextVar[int | None] = contextvars.ContextVar("memory_request", default=None)
 
 
 class Scratch:
@@ -600,6 +599,7 @@ class CheckDeadline:
     started: float
     seconds: float
     step: str = "check setup"
+    failed_process_bound: str | None = None
 
     class TimeoutError(UsageError):
         """The run exceeded the wall-clock limit of its checks' budgets."""
@@ -767,6 +767,17 @@ _EXECUTION_OUTCOMES = {
 }
 
 
+def _memory_limit() -> int:
+    """Respect any tighter inherited soft limit, which cannot exceed the hard limit."""
+    soft, _hard = resource.getrlimit(resource.RLIMIT_DATA)
+    return PROCESS_MEMORY_BOUND if soft == resource.RLIM_INFINITY else min(soft, PROCESS_MEMORY_BOUND)
+
+
+def _launch_options() -> tuple[str, str]:
+    """Set both limits before executing the command, even when its name starts with a dash."""
+    return f"--data={_memory_limit()}", "--"
+
+
 @dataclass
 class RunResult:
     """The outcome of one bounded run."""
@@ -782,7 +793,7 @@ class RunResult:
     duration_seconds: float = 0.0
     error: str | None = None
     timed_out: bool = False
-    memory_bytes: int = PROCESS_MEMORY_BOUND
+    memory_bytes: int = field(default_factory=_memory_limit)
 
     @property
     def memory_bound_text(self) -> str:
@@ -1077,6 +1088,8 @@ def _worker_entry(
 ) -> None:
     status = 1
     try:
+        limit = _memory_limit()
+        resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
         receiver.close()
         signal.signal(signal.SIGTERM, _terminate_run)
         signal.pthread_sigmask(signal.SIG_SETMASK, mask)
@@ -1110,7 +1123,8 @@ def _blocked_worker_signals() -> Iterator[set[int | signal.Signals]]:
 def _missing_delivery(worker: _Worker[_Delivery]) -> UsageError:
     worker.process.join()
     return UsageError(
-        f"check: {worker.name}: worker ended without a delivery (exit status {worker.process.exitcode})"
+        f"check: {worker.name}: worker ended without a delivery (exit status {worker.process.exitcode}, "
+        f"process memory bound {RunLimits.memory_text(_memory_limit())})"
     )
 
 
@@ -1228,21 +1242,6 @@ def _interpreter(path: str) -> str:
     return os.fsdecode(words[0]) if words else path
 
 
-def _memory_limit(requested: int | None) -> int:
-    """Return the child data limit bounded by the gate constant and any smaller inherited limit."""
-    bound = PROCESS_MEMORY_BOUND if requested is None else requested
-    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
-    inherited = [value for value in (soft, hard) if value != resource.RLIM_INFINITY]
-    return min([bound, *inherited])
-
-
-def _child_setup(limit: int, caller_mask: set[int | signal.Signals] | None) -> None:
-    """Apply the child's data limit and signal mask before it executes its program."""
-    resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
-    if caller_mask is not None:
-        signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
-
-
 def _require_executable(
     command: Sequence[str], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
 ) -> None:
@@ -1275,7 +1274,6 @@ class ProcessSupervisor:
         stdin: int | IO[bytes] | None = None
         stdout: int | IO[bytes] | None = None
         stderr: int | IO[bytes] | None = None
-        memory_bytes: int | None = None
 
     def __init__(self, mode: "ProcessSupervisor.Mode") -> None:
         self.mode = mode
@@ -1291,17 +1289,16 @@ class ProcessSupervisor:
         """
         routing = ProcessSupervisor.Options() if options is None else options
         _require_executable(argv, routing.cwd, routing.env)
-        limit = _memory_limit(routing.memory_bytes)
         with _blocked_worker_signals() as caller_mask:
             child = subprocess.Popen(
-                [*_LAUNCHER, *argv],
+                [_LAUNCHER, *_launch_options(), *argv],
                 cwd=routing.cwd,
                 env=routing.env,
                 stdin=routing.stdin,
                 stdout=routing.stdout,
                 stderr=routing.stderr,
                 start_new_session=self.mode is ProcessSupervisor.Mode.INDEPENDENT,
-                preexec_fn=partial(_child_setup, limit, caller_mask),
+                preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
             )
             self.children.append(child)
         return child
@@ -1619,9 +1616,8 @@ def _popen(
         else:
             launched = _scratch_command(command, active)
             inherited = (active.fd,)
-        limit = _memory_limit(_memory_request.get())
         return subprocess.Popen(
-            [*_LAUNCHER, *prefix, *launched],
+            [_LAUNCHER, *_launch_options(), *prefix, *launched],
             cwd=cwd,
             env=environment,
             stdin=stdin,
@@ -1629,7 +1625,6 @@ def _popen(
             stderr=subprocess.PIPE,
             start_new_session=True,
             pass_fds=inherited,
-            preexec_fn=partial(_child_setup, limit, None),
         )
     except FileNotFoundError as error:
         if error.filename == command[0]:
@@ -1689,12 +1684,16 @@ def _capture_process(
 
 @dataclass(frozen=True, kw_only=True)
 class RunLimits:
-    """Set a child's time budget, captured output size, termination grace period and memory bound."""
+    """Set a child's time budget, captured output size and termination grace period."""
 
     budget_seconds: float
     capture_limit: int | None = CAPTURE_LIMIT
     grace_seconds: float = GRACE_SECONDS
-    memory_bytes: int | None = None
+
+    @staticmethod
+    def memory_failure(bound: str, name: str) -> str:
+        """Identify the test whose allocation failed under the process limit."""
+        return f"process memory bound {bound} exceeded while running {name}"
 
     @staticmethod
     def memory_text(limit: int) -> str:
@@ -1739,12 +1738,7 @@ def run(
         )
     budget_seconds, grace_seconds = _run_budget(limits.budget_seconds, limits.grace_seconds)
     deadline = started + max(0.0, budget_seconds)
-    memory_bytes = _memory_limit(limits.memory_bytes)
-    token = _memory_request.set(memory_bytes)
-    try:
-        process, failure = _spawn(argv_tuple, cwd, env, stdin, (started, started + budget_seconds))
-    finally:
-        _memory_request.reset(token)
+    process, failure = _spawn(argv_tuple, cwd, env, stdin, (started, started + budget_seconds))
     if failure is not None:
         return failure
     assert process is not None
@@ -1756,7 +1750,7 @@ def run(
         returncode = process.poll()
         cleanup = _combine_cleanup(group_error, adopted_error, capture.close_error)
         execution, cleanup_detail, timed_out = _execution_fields(execution, returncode, cleanup)
-        return RunResult(
+        result = RunResult(
             argv=argv_tuple,
             execution=execution,
             returncode=returncode,
@@ -1768,8 +1762,10 @@ def run(
             duration_seconds=time.monotonic() - started,
             error=cleanup_detail,
             timed_out=timed_out,
-            memory_bytes=memory_bytes,
         )
+        if returncode and (scope := _check_deadline.get()) is not None:
+            scope.failed_process_bound = result.memory_bound_text
+        return result
     except BaseException as error:
         diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
         _finish_interrupted(error, process, known, diagnostics)
