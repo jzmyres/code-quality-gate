@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue, array, load_json, mapping
-from .policy import GateError
+from .policy import GateError, UnsupportedError
 from .runner import (
     CheckDeadline,
     ExecutionOutcome,
@@ -125,6 +125,10 @@ def _parse_failure(result: RunResult, filename: str, failure: str) -> ValueError
     return ValueError(message)
 
 
+class _ToolUnavailableError(UnsupportedError, ValueError):
+    pass
+
+
 def _output(
     result: RunResult, filename: str, execution_outcome: Callable[[str], ExecutionOutcome], failure: str,
 ) -> bytes:
@@ -132,7 +136,7 @@ def _output(
     if outcome.budget:
         _require_time(filename, 0)
     if outcome.error:
-        raise ValueError(f"{filename}: cannot run shfmt: {result.error}")
+        raise _ToolUnavailableError(f"{filename}: cannot run shfmt: {result.error}")
     if not outcome.completed or result.returncode != 0:
         raise _parse_failure(result, filename, failure)
     return result.stdout
@@ -222,9 +226,11 @@ def parse_shell(
                 verify_reproduction=verify_reproduction,
             ),
         )
-    except (CheckDeadline.TimeoutError, SourceReadError):
+    except (CheckDeadline.TimeoutError, SourceReadError, _ToolUnavailableError):
         raise
-    except (GateError, OSError) as error:
+    except (UnsupportedError, OSError) as error:
+        raise _ToolUnavailableError(f"{filename}: cannot run shfmt: {error}") from error
+    except GateError as error:
         raise ValueError(f"{filename}: cannot run shfmt: {error}") from error
 
 

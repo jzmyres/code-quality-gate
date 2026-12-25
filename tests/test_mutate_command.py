@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+import venv
 from pathlib import Path
 from unittest import mock
 
@@ -405,9 +406,21 @@ class CoverageAndFairnessTests(MutationCommandCase):
         )
         self.commit_all()
         completed: list[str] = []
+        alpha_saved_before_second: list[bool] = []
 
         def complete_job(job: mutation._Job, *args: object) -> mutation._JobResult:
             del args
+            if len(completed) == 1:
+                cache_files = list((self.repo / ".git" / "qg-mutation").glob("*.json"))
+                saved = False
+                if cache_files:
+                    saved_document = json.loads(cache_files[0].read_text(encoding="utf-8"))
+                    saved_alpha = saved_document.get("functions", {}).get("pkg/app.py:alpha", {})
+                    saved = any(
+                        row.get("outcome") == mutation.KILLED
+                        for row in saved_alpha.get("outcomes", {}).values()
+                    )
+                alpha_saved_before_second.append(saved)
             completed.append(job.function.name)
             return mutation._JobResult(
                 outcome=mutation.KILLED, tests=job.tests, error=None,
@@ -418,6 +431,7 @@ class CoverageAndFairnessTests(MutationCommandCase):
             with DrivenClock().driving(mutation_clock=clock):
                 first_result, first = self.mutate(budget="1")
             self.assertEqual(first_result.returncode, 1, output(first_result))
+            self.assertEqual(alpha_saved_before_second, [True])
             first_mutants = first.get("mutants")
             self.assertIsInstance(first_mutants, list)
             assert isinstance(first_mutants, list)
@@ -444,6 +458,42 @@ class CoverageAndFairnessTests(MutationCommandCase):
         self.assertEqual(self.counts(second)["killed"], total)
         self.assertEqual(self.counts(second)["not_reached"], 0)
         self.assertEqual(len(completed), total - 2)
+
+    def test_missing_pytest_ends_the_run_at_once(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qg-mutate-no-pytest-") as temporary:
+            destination = Path(temporary) / "venv"
+            builder = venv.EnvBuilder(with_pip=False, symlinks=True)
+            context = builder.ensure_directories(destination)
+            builder.create(destination)
+            self.write_config(pytest_config(
+                run='["{python}", "-m", "pytest", "-q", "-p", "no:xdist", "tests"]',
+            ))
+            self.add_file("pkg/first.py", "def alpha(value):\n    return value >= 1\n")
+            self.add_file("pkg/second.py", "def beta(value):\n    return value >= 1\n")
+            self.add_file(
+                "tests/test_first.py",
+                "import sys\nsys.path.insert(0, '.')\n"
+                "from pkg.first import alpha\n\n"
+                "def test_alpha():\n    assert alpha(1)\n",
+            )
+            self.add_file(
+                "tests/test_second.py",
+                "import sys\nsys.path.insert(0, '.')\n"
+                "from pkg.second import beta\n\n"
+                "def test_beta():\n    assert beta(1)\n",
+            )
+            self.commit_all()
+            with mock.patch.object(sys, "executable", str(context.env_exe)):
+                result, document = self.mutate()
+        self.assertEqual(result.returncode, 2, output(result))
+        errors = document.get("errors")
+        self.assertIsInstance(errors, list)
+        assert isinstance(errors, list)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn("pkg/first.py:alpha", str(errors[0]))
+        self.assertIn("pytest is unavailable", str(errors[0]))
+        self.assertEqual(self.counts(document)["killed"] + self.counts(document)["survived"], 0)
+        self.assertEqual(self.counts(document)["not_reached"], 2)
 
 
 class FairnessTests(MutationCommandCase):

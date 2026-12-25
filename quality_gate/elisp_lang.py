@@ -65,7 +65,7 @@ from .languages import (
 )
 from .files import DynamicEvaluation, SourceLanguage
 from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
-from .policy import GateError, RATCHET_BUDGET_SECONDS
+from .policy import GateError, RATCHET_BUDGET_SECONDS, UnsupportedError
 from .run_state import RunState, read_result
 from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_child, run, Scratch
 
@@ -1386,6 +1386,8 @@ def measure_mutants(function: FunctionShape, source: bytes) -> Mutants:
             [*command, function.name, str(function.start_line), str(manifest)], cwd=directory,
             limits=RunLimits(budget_seconds=_ELISP_MUTATION_READER_BUDGET_SECONDS, capture_limit=None),
         )
+    if ExecutionOutcome.from_execution(child.execution).error:
+        raise UnsupportedError(f"{function.path}: {child.error or child.execution}")
     try:
         report = load_json(_reader_output(child).decode("utf-8"))
     except ValueError as error:

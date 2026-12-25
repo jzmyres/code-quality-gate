@@ -199,6 +199,7 @@ class _FunctionWork:
     preferred: tuple[str, ...]
     cached: _CachedFunction
     session: _Session
+    store: _Store
 
 
 @dataclass
@@ -283,6 +284,7 @@ class _Store:
         self.revision = revision
         self.digest = digest
         self.functions: dict[str, _CachedFunction] = {}
+        self.dirty = False
 
     def function(self, identity: str) -> _CachedFunction:
         if identity not in self.functions:
@@ -307,6 +309,10 @@ class _Store:
         for identity, raw in rows.items():
             self.functions[identity] = _read_cached(raw, identity)
 
+    def flush(self) -> None:
+        if self.dirty:
+            self.save()
+
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         document = {
@@ -326,6 +332,7 @@ class _Store:
         staged = self.path.with_name(f"{self.path.name}.tmp")
         staged.write_text(json.dumps(document, allow_nan=False), encoding="utf-8")
         os.replace(staged, self.path)
+        self.dirty = False
 
 
 def _record_document(record: _Record) -> JsonObject:
@@ -1379,24 +1386,30 @@ def _accept_result(
     assert dispatch.record is not None
     state.records[key] = dispatch.record
     if dispatch.record.outcome != NOT_REACHED:
-        state.work.cached.outcomes[key] = dispatch.record
+        cached = state.work.cached
+        cached.outcomes[key] = dispatch.record
+        cached.records = list(cached.outcomes.values())
+        state.work.store.dirty = True
     return session.remaining() <= 0
 
 
 def _apply_batch(
     states: list[_FunctionState], jobs: list[tuple[_FunctionState, str, _Job]],
-    session: _Session, errors: list[str],
+    session: _Session, errors: list[str], store: _Store,
 ) -> bool:
     stopped = False
-    for state, key, job, result in _batch_results(jobs, session):
-        if _accept_result(state, key, job, result, errors):
-            stopped = True
-            break
-    for state in states:
-        if state.error is not None and not state.done:
-            _finish_unfinished(state)
-        else:
-            _check_state_done(state)
+    try:
+        for state, key, job, result in _batch_results(jobs, session):
+            if _accept_result(state, key, job, result, errors):
+                stopped = True
+                break
+        for state in states:
+            if state.error is not None and not state.done:
+                _finish_unfinished(state)
+            else:
+                _check_state_done(state)
+    finally:
+        store.flush()
     return stopped
 
 
@@ -1420,7 +1433,7 @@ def _initial_states(
             function=function, inputs=inputs, harness=inputs.harnesses[language],
             tests=inputs.tests.get(function.identity, ()),
             preferred=inputs.preferred.get(function.identity, ()),
-            cached=cached, session=session,
+            cached=cached, session=session, store=store,
         )
         state = _FunctionState(work=work)
         if cached.complete:
@@ -1444,7 +1457,7 @@ def _run_functions(
         jobs, cursor, stop = _select_batch(states, cursor, session, errors, workers)
         if stop or not jobs:
             break
-        if _apply_batch(states, jobs, session, errors):
+        if _apply_batch(states, jobs, session, errors, store):
             break
     records = _finish_states(states)
     return records, errors

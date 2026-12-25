@@ -233,15 +233,23 @@ def _parse_invocation(argv: list[str]) -> _Invocation:
 
 
 def _main(argv: list[str]) -> int:
+    invocation = _parse_invocation(argv)
     loaded: ModuleType | None = None
     if not TYPE_CHECKING:
-        import pytest
+        try:
+            import pytest
+        except ImportError as error:
+            invocation.report.write_text(json.dumps({
+                "collected": [], "executed": [], "assertions": [],
+                "errors": [f"pytest is unavailable: {error}"],
+                "unavailable": True,
+            }), encoding="utf-8")
+            return 1
         loaded = pytest
     else:
         raise AssertionError("pytest runs in the mutation child")
     assert loaded is not None
     pytest_module = loaded
-    invocation = _parse_invocation(argv)
     sys.path[:] = invocation.import_path
     files, functions = _selected_tests(invocation.copy, invocation.tests)
     evidence = _Evidence(

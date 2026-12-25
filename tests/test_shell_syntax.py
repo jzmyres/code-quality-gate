@@ -73,8 +73,11 @@ class ShellSyntaxTests(TestCase):
 
     def test_runner_error_names_file(self) -> None:
         self.shfmt_run.return_value = runner.RunResult((), "error", None, error="cannot start fixture")
-        with self.assertRaisesRegex(ValueError, r"broken\.sh: cannot run shfmt: cannot start fixture"):
+        with self.assertRaisesRegex(
+            ValueError, r"broken\.sh: cannot run shfmt: cannot start fixture",
+        ) as raised:
             self.parse(b"true\n", "broken.sh", lambda node: {})
+        self.assertIsInstance(raised.exception, UnsupportedError)
 
     def test_runner_feeds_bytes_to_child_stdin(self) -> None:
         with TemporaryDirectory() as directory:
@@ -123,8 +126,11 @@ class ShellSyntaxTests(TestCase):
 
     def test_missing_pinned_tool_fails_before_invocation(self) -> None:
         self.lookup.side_effect = UnsupportedError("pinned shfmt is missing")
-        with self.assertRaisesRegex(ValueError, r"script\.sh: cannot run shfmt: pinned shfmt is missing"):
+        with self.assertRaisesRegex(
+            ValueError, r"script\.sh: cannot run shfmt: pinned shfmt is missing",
+        ) as raised:
             self.parse(b"true\n", "script.sh", lambda node: {})
+        self.assertIsInstance(raised.exception, UnsupportedError)
         self.shfmt_run.assert_not_called()
 
     def test_invalid_json_names_file(self) -> None:

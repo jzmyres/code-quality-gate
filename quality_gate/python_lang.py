@@ -43,7 +43,7 @@ from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
-from .json_input import JsonObject, JsonValue, array_of, load_json
+from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
 from .languages import (
     CallSite,
     CohortResult,
@@ -6353,10 +6353,10 @@ def _pytest_names(receipt: Mapping[str, JsonValue], key: str) -> tuple[str, ...]
 
 
 def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEvidence:
-    receipt = load_json(report.read_text(encoding="utf-8"))
-    if not isinstance(receipt, dict):
-        raise ValueError("invalid pytest evidence")
+    receipt = mapping(load_json(report.read_text(encoding="utf-8")), "invalid pytest evidence")
     errors = _pytest_names(receipt, "errors")
+    if receipt.get("unavailable") is True:
+        raise UnsupportedError("; ".join(errors[:3]))
     if errors:
         raise ValueError("; ".join(errors[:3]))
     cohorts = {key: _pytest_names(receipt, key) for key in _PytestEvidence.__annotations__}

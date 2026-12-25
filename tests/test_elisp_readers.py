@@ -1,6 +1,7 @@
 """Exercise the Emacs Lisp readers on the same set of binding forms."""
 from __future__ import annotations
 
+import inspect
 import json
 import re
 import subprocess
@@ -20,8 +21,8 @@ from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceR
 from quality_gate.files import SourceLanguage
 from quality_gate.languages import NativeFunction, ShapeSources, VariantShapes
 from quality_gate.lint import LintSpec
-from quality_gate.policy import GateError
-from quality_gate.runner import RunLimits, read_child, run
+from quality_gate.policy import GateError, UnsupportedError
+from quality_gate.runner import RunLimits, RunResult, read_child, run
 
 __all__ = ()
 
@@ -555,3 +556,21 @@ class BindingReaderTests(FixtureCase):
         for name, read_failures in failures.items():
             with self.subTest(reader=name):
                 self.assertEqual(read_failures(), [(broken, 5)])
+
+    def test_mutation_reader_execution_error_is_unsupported(self) -> None:
+        path = "sample.el"
+        self.add_file(path, "(defun sample (x) x)\n")
+        function = NativeFunction(path, "sample", 1, 1, 0, "", ())
+        missing = RunResult((), "error", None, error="emacs missing")
+        content = (self.repo / path).read_bytes()
+        raised: BaseException | None = None
+        with mock.patch.object(elisp_lang, "run", return_value=missing):
+            try:
+                if "limit" in inspect.signature(elisp_lang.measure_mutants).parameters:
+                    vars(elisp_lang)["measure_mutants"](function, content, 20)
+                else:
+                    elisp_lang.measure_mutants(function, content)
+            except GateError as error:
+                raised = error
+        self.assertIsInstance(raised, UnsupportedError)
+        self.assertRegex(str(raised), r"sample\.el: emacs missing")
