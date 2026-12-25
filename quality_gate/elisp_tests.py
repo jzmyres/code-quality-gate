@@ -214,6 +214,7 @@ class _Shards:
     temporary: Path
     only: str | None = None
     limit: int = 1
+    test_files: tuple[str, ...] = ()
 
     @property
     def ready(self) -> Path:
@@ -224,12 +225,14 @@ class _Shards:
 
     def command(self, index: int) -> list[str]:
         paths = " ".join(lisp_string(name) for name in self.selected)
-        shard = f"'({index} {self.limit} {lisp_string(str(self.ready))})" if self.limit > 1 else "nil"
-        only = "nil" if self.only is None else lisp_string(self.only)
+        sharded = self.limit > 1 or bool(self.test_files)
+        shard = f"'({index} {self.limit} {lisp_string(str(self.ready))})" if sharded else "nil"
+        only = lisp_string(self.only)
+        chosen = lisp_string(self.test_files)
         return suite_command(
             f"(qg-elisp-child--run {lisp_string(str(self.root) + os.sep)} '({paths}) "
             f"{lisp_string(self.spec.suite)} {lisp_string(str(RunState(self.workdir(index)).result))} "
-            f"{shard} {only})",
+            f"{shard} {only} {chosen})",
             self.spec.load_path,
         )
 
@@ -760,6 +763,7 @@ def _finish_shards(
         )
         return check_run.finish(result, None)
     document = _merge_documents(documents)
+    selection_empty = bool(shards.test_files) and document["selected"] == 0
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
@@ -777,17 +781,25 @@ def _finish_shards(
                 for index in range(len(documents))
             ),
             sampler=completion.sampler,
+            selection_empty=selection_empty,
         ),
     )
 
 
-def run_tests(context: AdapterContext, *, only: str | None = None) -> CheckResult:
+def run_tests(
+    context: AdapterContext, *, only: str | None = None, selection: tuple[str, ...] = (),
+) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
-    result = _run_suite(context, sampler, only=only)
+    result = _run_suite(context, sampler, only=only, selection=selection)
     return test_results.report_resources(
         context, result, sampler, sharded=True,
     )
+
+
+def run_selected(context: AdapterContext, chosen: tuple[str, ...]) -> CheckResult:
+    """Run the ERT tests defined in the chosen test files through the configured suite."""
+    return run_tests(context, selection=chosen)
 
 
 def run_alone(context: AdapterContext, name: str) -> CheckResult:
@@ -797,6 +809,7 @@ def run_alone(context: AdapterContext, name: str) -> CheckResult:
 
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, only: str | None = None,
+    selection: tuple[str, ...] = (),
 ) -> CheckResult:
     check_run = CheckRun(context.check, context.prefix)
     spec = context.check.spec
@@ -821,7 +834,10 @@ def _run_suite(
             outcome=_EXECUTION_ERROR, execution=_EXECUTION_ERROR, diagnostics=Diagnostics(error=reason),
         )
     with Scratch.suite_directory() as temporary:
-        shards = _Shards(spec, context.root, selected, context.evidence_dir, temporary, only, limit)
+        shards = _Shards(
+            spec, context.root, selected, context.evidence_dir, temporary,
+            only=only, limit=limit, test_files=selection,
+        )
         CheckDeadline.mark("Emacs test command")
         with sampler:
             argv = ProcessSupervisor.script_command(

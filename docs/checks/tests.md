@@ -199,13 +199,13 @@ dataset fails the check, naming the worker and the data directory.
 ### Preflight selection
 
 In `check --preflight` the gate passes the adapter the changed paths and every module that
-transitively imports one through the `module_graph` edges. The adapter intersects them with the
-test-flagged Python files of its convention classes among the reached files. It hands the
-resulting paths to the runner and reports them in `preflight.selected`. Unresolved graph rows do not
-widen the selection; the result reports the incomplete graph and its unresolved row count. A
-changed code file that no test file reaches makes the suite run whole with a reason naming it. A
-test check whose runner has no file selection runs whole and is recorded in `preflight.widened` with
-its reason. That covers the Emacs Lisp runner.
+transitively imports one through the `module_graph` edges. The shared selection rule intersects
+them with the test-flagged files of the suite's runner language among the reached files. It hands
+the resulting paths to the runner and reports them in `preflight.selected`. Unresolved graph rows
+do not widen the selection; the result reports the incomplete graph and its unresolved row count. A
+changed code file that no test file reaches, or a changed suite entry point, makes the suite run
+whole with a reason naming it. A test check whose runner has no file selection runs whole and is
+recorded in `preflight.widened` with its reason.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
 discovery would load: the file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so
@@ -231,6 +231,14 @@ preflight selection and `--only` can be carried: the shared unittest runner, `un
 commands carry them. Any other command, such as an opaque script or a sharder that is not the shared
 runner, makes the suite run whole with the reason `the suite command COMMAND (KIND) cannot select
 files` in `preflight.widened`.
+
+For Emacs Lisp the selection is by file. The configured suite entry point loads the whole suite
+in its own order, and only then are tests chosen: the ERT tests defined in a reached test file run,
+and no others. A changed suite entry point makes the suite run whole. When the reached test files
+defining tests are none, no test runs and the check passes with the same
+`no test file imports the change: no test ran` reason as Python. The suite result carries the
+same test-selection, source, coverage and outcome evidence as a Python selected run, so the
+suite-evidence checks judge the selected run for both languages.
 
 ### Python policy
 
@@ -283,6 +291,13 @@ full ordered selection and runs the tests whose zero-based positions modulo the 
 its index. The children run concurrently within one wall-clock budget.
 Tests assigned to different children must be independent. A cgroup read error makes the check
 report an error naming the file.
+
+In a preflight the suite entry point loads the whole suite in its own order before the tests defined
+in the reached test files are chosen. Each child filters the suite's ordered ERT selection to the
+tests whose defining file is in `preflight.selected`, and runs only those. Instrumented production
+files and Edebug visit counts cover that selected run. Selection by test file is the only choice;
+individual tests cannot be chosen. A suite whose entry point loads every test file still selects only
+the test files that reach the changed path, and the entry point contributes no tests of its own.
 
 For test-cost confirmation, the adapter runs the requested test alone in one fresh Emacs process
 using the suite's command, environment, Edebug instrumentation, and per-test CPU timing. The adapter

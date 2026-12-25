@@ -19,6 +19,9 @@
 (defvar qg-elisp-child--only nil
   "Name of the test to run alone.")
 
+(defvar qg-elisp-child--selected-files nil
+  "Repository-relative test files selecting the active run's ERT cases, or nil.")
+
 (defvar qg-elisp-child--assignment nil
   "Test positions, worker index and worker count for the active shard.")
 
@@ -268,6 +271,16 @@ The worker with INDEX zero publishes it to READY."
       `(member ,@selection)
     (list 'and selector '(satisfies qg-elisp-child--assigned-p))))
 
+(defun qg-elisp-child--selected-tests (selection)
+  "Return SELECTION's ERT cases defined in `qg-elisp-child--selected-files'."
+  (if qg-elisp-child--selected-files
+      (cl-remove-if-not
+       (lambda (test)
+         (when-let* ((file (qg-elisp-child--test-file test)))
+           (member file qg-elisp-child--selected-files)))
+       selection)
+    selection))
+
 (defun qg-elisp-child--run-alone (selector)
   "Run the test `qg-elisp-child--only' names if it belongs to SELECTOR."
   (let ((test (cl-find qg-elisp-child--only (ert-select-tests selector t)
@@ -284,7 +297,8 @@ CROSS calls the measured code."
                     (qg-elisp-child--shard
                      (lambda (selector)
                        (pcase-let* ((`(,index ,limit ,ready) qg-elisp-child--shard)
-                                    (selection (ert-select-tests selector t))
+                                    (selection (qg-elisp-child--selected-tests
+                                                (ert-select-tests selector t)))
                                     (positions (qg-elisp-child--positions selection))
                                     (workers (qg-elisp-child--worker-count
                                               index limit selection ready))
@@ -308,16 +322,19 @@ CROSS calls the measured code."
            cross)
           (append report nil))))
 
-(defun qg-elisp-child--run (root files suite result-file shard only)
+(defun qg-elisp-child--run
+    (root files suite result-file shard only selected-files)
   "Instrument FILES under ROOT, run SUITE and write JSON to RESULT-FILE.
 ROOT is a staged copy.  Run one batch suite and report its results and
 Edebug stop-point counts.  SHARD lists the worker index, the worker limit
 and the path that receives the worker count, or is nil for a single worker.
-ONLY names the one test to run, or is nil for the whole selection."
+ONLY names the one test to run, or is nil for the whole selection.
+SELECTED-FILES lists the repository-relative test files to choose, or is nil."
   (let ((default-directory root)
         (cross (qg-elisp-child--crossing))
         (qg-elisp-child--shard shard)
         (qg-elisp-child--only only)
+        (qg-elisp-child--selected-files (and selected-files (append selected-files nil)))
         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files cross)))

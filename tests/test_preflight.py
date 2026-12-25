@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -18,7 +19,7 @@ from support import (
 from support_gate_delta import (
     CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
 )
-from support_elisp_tests import MODULE as ELISP_MODULE, SUITE as ELISP_SUITE, config as elisp_config
+from support_elisp_tests import config as elisp_config
 
 from quality_gate import adapter_core, adapters, checks, graph_evidence, module_graph
 from quality_gate import variant_dispatch, verification
@@ -602,34 +603,170 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 if name == "changed code no test reaches":
                     self.assertIn("pkg/d.py", _tests_widened_reason(document))
 
-    def test_preflight_runs_a_suite_without_selection_whole(self) -> None:
+    def _seed_elisp_selection(self, *, extra: str = "") -> str:
         for relative in (
             "pkg/__init__.py", "pkg/a.py", "pkg/b.py", "tests/test_cases.py",
         ):
             (self.repo / relative).unlink()
-        policy = elisp_config().replace(
+        policy = elisp_config('load_path = ["src"]\n' + extra).replace(
             "[checks.legacy-tests]",
             '[checks.graph]\nadapter = "module_graph"\n\n'
             "[checks.legacy-tests]",
             1,
         )
         self.write_config(policy)
-        self.add_file("src/core.el", ELISP_MODULE)
-        self.add_file("tests/suite.el", ELISP_SUITE)
+        self.add_file("src/a.el", '(defun subject () "Subject." 1)\n(provide \'a)\n')
+        self.add_file("src/b.el", '(defun other () "Other." 2)\n(provide \'b)\n')
+        self.add_file(
+            "tests/a-tests.el",
+            "(require 'ert)\n(require 'a)\n"
+            "(defvar qg-fixture-order nil)\n"
+            "(setq qg-fixture-order (append qg-fixture-order '(a)))\n"
+            "(ert-deftest fixture-a () (should (and (= (subject) 1) "
+            "(equal qg-fixture-order '(a b)) (bound-and-true-p fixture-b-loaded))))\n",
+        )
+        self.add_file(
+            "tests/b-tests.el",
+            "(require 'ert)\n(require 'b)\n"
+            "(setq qg-fixture-order (append qg-fixture-order '(b)))\n"
+            "(setq fixture-b-loaded t)\n"
+            "(ert-deftest fixture-b () (should (= (other) 2)))\n",
+        )
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(defconst fixture-root (file-name-directory (or load-file-name buffer-file-name)))\n"
+            '(load (expand-file-name "a-tests.el" fixture-root) nil t)\n'
+            '(load (expand-file-name "b-tests.el" fixture-root) nil t)\n'
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
+        self.commit_all()
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def _elisp_preflight(
+        self, base: str,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        result, document = self.run_json("--preflight", "--diff-base", base)
+        return result, document
+
+    def _ert_ids(self, check: dict[str, object]) -> list[str]:
+        return sorted(str(row["id"]) for row in report_rows(check, "test_results"))
+
+    def _elisp_widened(self, document: dict[str, object]) -> str:
+        rows = report_rows(document, "preflight", "widened")
+        return " ".join(
+            report_text(row, "reason") for row in rows if row["id"] == "legacy-tests"
+        )
+
+    def _legacy_check(
+        self, result: subprocess.CompletedProcess[str], document: dict[str, object],
+    ) -> dict[str, object]:
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        return self.check_by_id(document, "legacy-tests")
+
+    def _assert_legacy_run(
+        self, result: subprocess.CompletedProcess[str], document: dict[str, object],
+        ids: list[str], *, widened: str = "",
+    ) -> dict[str, object]:
+        check = self._legacy_check(result, document)
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(self._ert_ids(check), ids)
+        self.assertEqual(self._elisp_widened(document), widened)
+        return check
+
+    def _elisp_a_selection(
+        self, base: str,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
+        self.add_file("src/a.el", '(defun subject () "Subject." 1)\n(provide \'a)\n\n')
+        result, document = self._elisp_preflight(base)
+        check = self._assert_legacy_run(result, document, ["fixture-a"])
+        return result, document, check
+
+    def test_preflight_elisp_suite_evidence_judges_the_selected_run(self) -> None:
+        base = self._seed_elisp_selection(extra=(
+            '\n[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
+            'threshold = 6\nreasons.threshold = "exercise the configured cutoff"\n'
+            '[checks.crap.lisp]\n'
+            '\n[checks.verification]\nadapter = "verification"\n'
+        ))
+        result, document, _check = self._elisp_a_selection(base)
+        crap = self.check_by_id(document, "crap")
+        self.assertEqual(crap["outcome"], "pass", output(result))
+        functions = report_rows(crap, "measurement", "function_measurements")
+        self.assertEqual([row["subject"] for row in functions], ["src/a.el:subject"])
+        verification = self.check_by_id(document, "verification")
+        self.assertEqual(verification["outcome"], "pass", output(result))
+        self.assertNotIn(
+            "tests:legacy-tests:not-run:tests/b-tests.el",
+            str(report_rows(verification, "findings")),
+        )
+
+    def test_preflight_selects_ert_tests_defined_in_reached_test_files(self) -> None:
+        base = self._seed_elisp_selection()
+        _result, document, _check = self._elisp_a_selection(base)
+        self.assertEqual(self._elisp_widened(document), "")
+        self.assertEqual(
+            report_value(document, "preflight", "selected"),
+            [{"id": "legacy-tests", "files": ["tests/a-tests.el", "tests/suite.el"]}],
+        )
+
+    def test_preflight_elisp_entry_point_change_runs_the_suite_whole(self) -> None:
+        base = self._seed_elisp_selection()
+        with (self.repo / "tests/suite.el").open("a", encoding="utf-8") as stream:
+            stream.write("\n")
+        result, document = self._elisp_preflight(base)
+        self._assert_legacy_run(
+            result, document, ["fixture-a", "fixture-b"],
+            widened="the suite's entry point tests/suite.el changed",
+        )
+        self.assertEqual(report_value(document, "preflight", "selected"), [])
+
+    def test_preflight_elisp_unresolved_rows_do_not_widen_the_selection(self) -> None:
+        base = self._seed_elisp_selection()
+        self.add_file(
+            "src/a.el",
+            '(defun subject () "Subject." 1)\n(provide \'a)\n'
+            '(defun unresolved-loader () "Load a computed name." (load computed))\n',
+        )
+        result, document = self._elisp_preflight(base)
+        self._assert_legacy_run(result, document, ["fixture-a"])
+        self.assertEqual(report_value(document, "preflight", "graph", "incomplete"), True)
+
+    def test_preflight_elisp_change_no_test_file_reaches_runs_the_suite_whole(self) -> None:
+        base = self._seed_elisp_selection()
+        self.add_file("src/c.el", '(defun orphan () "Orphan." 3)\n(provide \'c)\n')
+        result, document = self._elisp_preflight(base)
+        self._assert_legacy_run(
+            result, document, ["fixture-a", "fixture-b"],
+            widened="changed code path src/c.el is not reached by any test file",
+        )
+        self.assertEqual(report_value(document, "preflight", "selected"), [])
+
+    def test_preflight_elisp_selected_files_without_tests_run_nothing(self) -> None:
+        base = self._seed_elisp_selection()
+        self.add_file("src/helper.el", '(defun helper () "Helper." 4)\n(provide \'helper)\n')
+        self.add_file("tests/helper.el", "(require 'helper)\n(provide 'fixture-helper)\n")
+        suite = self.read_file("tests/suite.el")
+        helper_load = (
+            '(load (expand-file-name "helper.el" fixture-root) nil t)\n'
+            "(require 'fixture-helper)\n"
+        )
+        self.add_file("tests/suite.el", suite.replace(
+            "(ert-run-tests-batch-and-exit t)\n", helper_load + "(ert-run-tests-batch-and-exit t)\n",
+        ))
         self.commit_all()
         base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file("src/core.el", ELISP_MODULE + "\n")
-        result, document = self.run_json("--preflight", "--diff-base", base)
-        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
-        tests = self.check_by_id(document, "legacy-tests")
-        self.assertEqual(tests["outcome"], "pass", output(result))
-        self.assertEqual(report_value(tests, "measurement", "tests"), 2)
-        self.assertEqual(report_value(document, "preflight", "selected"), [])
-        widened = {
-            row["id"]: report_text(row, "reason")
-            for row in report_rows(document, "preflight", "widened")
-        }
-        self.assertIn("the suite runner has no file selection", widened["legacy-tests"])
+        self.add_file("src/helper.el", '(defun helper () "Helper." 5)\n(provide \'helper)\n')
+        result, document = self._elisp_preflight(base)
+        check = self._legacy_check(result, document)
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(check.get("reason"), "no test file imports the change: no test ran")
+        self.assertEqual(report_value(check, "measurement", "tests"), 0)
+        self.assertNotIn("test_results", check)
+        self.assertEqual(
+            report_value(document, "preflight", "selected"),
+            [{"id": "legacy-tests", "files": ["tests/helper.el", "tests/suite.el"]}],
+        )
 
     def test_preflight_selected_failure_is_rejected(self) -> None:
         self.delta.seed_suite_selection(suite_policy())

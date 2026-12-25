@@ -488,6 +488,7 @@ class ErtEvidence:
     version: str
     children: tuple[tuple[str, Path], ...] = ()
     sampler: Sampler | None = None
+    selection_empty: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -523,6 +524,8 @@ def finish_ert(
     evidence: ErtEvidence,
 ) -> CheckResult:
     """Convert validated ERT evidence into the suite result and attach resource observations."""
+    if evidence.selection_empty:
+        return run.no_selected_test()
     records = evidence.records
     evidence_path = evidence.evidence
     definitions = evidence.definitions
@@ -591,12 +594,38 @@ class SuiteDriver:
     definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[Definition]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None
+    run_selected: Callable[[AdapterContext, tuple[str, ...]], CheckResult] | None = None
+    selection_refusal: Callable[[AdapterContext, tuple[str, ...]], str | None] = (
+        lambda _context, _chosen: None
+    )
+    empty_selection: Callable[[AdapterContext, frozenset[str]], CheckResult] | None = None
 
     @staticmethod
     def declared(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
         """Look up the native suite runner declared for a configured suite language."""
         driver: SuiteDriver | None = declared_reader(registry, "suite", language)
         return driver
+
+
+def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedRun | str:
+    """Run a suite on the reached test files of its language, or name why its command cannot select."""
+    language = context.check.suite_language
+    assert language is not None
+    driver = SuiteDriver.declared(context.language_drivers, language)
+    assert driver is not None
+    assert driver.run_selected is not None
+    chosen = [] if not reached else sorted(reached.intersection(context.test_files(language)))
+    reason = driver.selection_refusal(context, tuple(chosen))
+    if reason is not None:
+        return reason
+    if not chosen:
+        result = (
+            driver.empty_selection(context, reached)
+            if driver.empty_selection is not None
+            else CheckRun(context.check, context.prefix).no_selected_test()
+        )
+        return SelectedRun(result, chosen)
+    return SelectedRun(driver.run_selected(context, tuple(chosen)), chosen)
 
 
 def _python_summary_reason(

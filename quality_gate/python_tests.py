@@ -16,10 +16,7 @@ from typing import ClassVar, TypedDict, TypeGuard
 
 from . import output_patterns, resources, shell_syntax, suite_probe, test_results
 from . import test_shards as test_shards
-from .adapter_core import (
-    AdapterContext,
-    SelectedRun,
-)
+from .adapter_core import AdapterContext
 from .coverage_tool import (
     combine_coverage,
     coverage_config_path,
@@ -47,6 +44,9 @@ from .runner import CheckDeadline
 from .runner import bind_environment, environment_option, explicit_environment
 from .runner import run as run
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
+
+
+run_selection = test_results.run_selection
 
 
 @dataclass(frozen=True)
@@ -633,7 +633,7 @@ def run_alone(context: AdapterContext, name: str) -> CheckResult:
     )
 
 
-def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResult:
+def run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResult:
     """Pass a selection without test files, recording evidence that no line of REACHED was executed."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
@@ -658,8 +658,8 @@ def _run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResul
     return result
 
 
-def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedRun | str:
-    """Run the suite on the check's files among REACHED, or name why its command cannot select files."""
+def selection_refusal(context: AdapterContext, chosen: tuple[str, ...]) -> str | None:
+    """Name why the suite command cannot select CHOSEN files, or None when it can."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     try:
@@ -669,16 +669,16 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     if isinstance(runner, str):
         return f"the suite command {runner} cannot select files"
     kind, arguments = runner
-    chosen = sorted(reached.intersection(context.test_files(SourceLanguage.PYTHON)))
     reason = (
         None if kind == suite_probe.PYTEST
         else test_shards.selection_widening(context.root, kind, arguments, chosen)
     )
-    if reason is not None:
-        return f"the suite command {' '.join(spec.run)!r} {reason}"
-    if not chosen:
-        return SelectedRun(result=_run_no_test(context, reached), files=chosen)
-    return SelectedRun(result=run_python_tests(context, selection=("--files", *chosen)), files=chosen)
+    return None if reason is None else f"the suite command {' '.join(spec.run)!r} {reason}"
+
+
+def run_selected(context: AdapterContext, chosen: tuple[str, ...]) -> CheckResult:
+    """Run the chosen Python test files through the configured suite command."""
+    return run_python_tests(context, selection=("--files", *chosen))
 
 
 def _run_suite(

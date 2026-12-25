@@ -486,8 +486,9 @@ Top-level keys:
   failure skipped reports that in its own check row. `widened` also lists each suite check that a
   preflight could run on selected files but ran whole. Its reason joins the changed policy
   and tool lock clauses above with
-  `the policy has no module graph check that a preflight runs`. When none of these apply, it names the
-  measured graph's gap, `the module graph check ID did not extract the graph: REASON`,
+  `the policy has no module graph check that a preflight runs` and
+  `the suite's entry point PATH changed` when a changed path is the suite entry point. When none of
+  these apply, it names the measured graph's gap, `the module graph check ID did not extract the graph: REASON`,
   `the module graph check ID has reader refusals`, `no path changed since the diff base`, one `changed path PATH no longer exists` or
   `changed path PATH is not a module in the graph` clause
   per changed path outside the graph, or `changed code path PATH is not reached by any test file`
@@ -496,7 +497,9 @@ Top-level keys:
   `the suite command COMMAND (KIND) cannot select files`, or
   `the suite runner has no file selection` when its runner has no selection mechanism. `selected`
   lists one `{id, files}` object per suite check that ran on selected files, or `[]`: the sorted
-  file paths handed to its runner. The test count is the check result's own. `graph` has boolean
+  file paths handed to its runner. Python and Emacs Lisp share that rule; the Emacs Lisp runner
+  loads its suite whole and runs only ERT tests defined in the selected files. The test count is the
+  check result's own. `graph` has boolean
   `incomplete` and integer `unresolved`: whether the configured module graph is incomplete and the
   number of its unresolved rows. A CRAP finding whose measured points are not all covered records
   `the module graph is incomplete with N unresolved rows; a test outside the selection may cover the
