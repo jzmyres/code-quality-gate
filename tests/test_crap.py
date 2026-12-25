@@ -2,14 +2,21 @@
 import contextlib
 import io
 import unittest
+from collections.abc import Mapping
 from dataclasses import replace
+from pathlib import Path
+from unittest import mock
 
-from support import BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, fixture_check, output, report_rows
+from support import (
+    BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, fixture_check, fixture_config, output, report_rows,
+)
+from support_crap import crap_descriptor
 from support_elisp_tests import MODULE
 
-from quality_gate import crap
-from quality_gate.gate_result import CheckRun
-from quality_gate.thresholds import Location
+from quality_gate import adapter_core, adapters, crap, policy
+from quality_gate.gate_result import CheckResult, CheckRun
+from quality_gate.languages import Language
+from quality_gate.thresholds import FindingResult, Location
 
 from quality_gate.adapter_core import Measurement, Reporting
 
@@ -112,6 +119,137 @@ requires = "lisp-tests"
                     message,
                     rf"checks\.crap\.adapter: expected one of .*\bcrap\b.*, got str {adapter!r}$",
                 )
+
+
+class CrapLanguageStepTests(unittest.TestCase):
+    def _check(self, language: str, threshold: int = 6) -> object:
+        return replace(
+            fixture_check("crap", "crap"), id=f"crap-{language}", threshold=threshold,
+            required=("tests",), descriptor=crap_descriptor(language),
+        )
+
+    def _context(
+        self, language: str, prior: dict[str, CheckResult],
+        drivers: Mapping[str, Language], *, threshold: int = 6,
+    ) -> adapter_core.AdapterContext:
+        path, class_name = {
+            "python": ("sample.py", "python"),
+            "lisp": ("sample.el", "lisp"),
+            "bash": ("sample.sh", "bash"),
+        }[language]
+        tests = fixture_check("tests", "tests")
+        check = self._check(language, threshold)
+        assert isinstance(check, policy.CheckDef)
+        config = fixture_config(Path("."), checks={"tests": tests, check.id: check})
+        return adapters.AdapterContext(
+            Path("."), config, check, [path], {path: class_name}, "check: crap",
+            prior, Path("."), language_drivers=drivers, inventory_files=[path],
+        )
+
+    def _passing_prior(self) -> dict[str, CheckResult]:
+        tests = fixture_check("tests", "tests")
+        return {"tests": CheckRun(tests, "check: tests").result("pass")}
+
+    def test_each_registered_language_runs_each_crap_step(self) -> None:
+        drivers = dict(adapters.language_drivers())
+        registered = {
+            name: record.crap for name, record in drivers.items() if record.crap is not None
+        }
+        self.assertCountEqual(registered, ["bash", "lisp", "python"])
+        samples = {
+            "python": ("sample.py", "python"),
+            "lisp": ("sample.el", "lisp"),
+            "bash": ("sample.sh", "bash"),
+        }
+        for language in registered:
+            with self.subTest(step="suites", language=language):
+                result = crap._run(self._context(language, {}, drivers))
+                self.assertEqual(result.outcome, "unsupported")
+                self.assertEqual(result.reason, "coverage unreliable: tests did not pass")
+            with self.subTest(step="instrumented", language=language):
+                with mock.patch.object(crap, "selection_classes", return_value=[]):
+                    result = crap._run(
+                        self._context(language, self._passing_prior(), drivers),
+                    )
+                path = samples[language][0]
+                self.assertEqual(result.outcome, "error")
+                self.assertIn(
+                    f"{path} must also be instrumented by required check tests", result.reason or "",
+                )
+        driver_type = vars(crap).get("CrapDriver")
+        facts_type = vars(crap).get("CrapFacts")
+        for step in ("duplicates", "unmeasured", "score", "verdict"):
+            with self.subTest(step=step):
+                self.assertIsNotNone(driver_type)
+                self.assertIsNotNone(facts_type)
+                assert driver_type is not None and facts_type is not None
+                for language in registered:
+                    path = samples[language][0]
+                    facts: dict[str, object] = {}
+                    if step == "duplicates":
+                        records = [
+                            Measurement(
+                                f"{path}:same", path, line, line + 1, 1, 1, 1,
+                                Reporting("statements", "executed", "no coverage"),
+                            )
+                            for line in (1, 3)
+                        ]
+                    elif step == "unmeasured":
+                        records = [
+                            Measurement(
+                                f"{path}:empty", path, 2, 4, 1, 0, 0,
+                                Reporting("points", "hits", "no points"),
+                            ),
+                        ]
+                    else:
+                        records = [
+                            Measurement(
+                                f"{path}:scored", path, 2, 4, 3, 2, 1,
+                                Reporting("statements", "executed", "no coverage"),
+                            ),
+                        ]
+                        facts["excluded_lines"] = {path: (3,)}
+                    fake_record = replace(
+                        drivers[language],
+                        crap=driver_type(
+                            measure=lambda _context, _selected, _facts=facts,
+                            _records=records, _type=facts_type: _type(_records, **_facts),
+                            metric_version="fixture/1",
+                        ),
+                    )
+                    effective = dict(drivers)
+                    effective[language] = fake_record
+                    result = crap._run(self._context(
+                        language, self._passing_prior(), effective,
+                        threshold=4 if step == "verdict" else 6,
+                    ))
+                    with self.subTest(language=language):
+                        if step == "duplicates":
+                            self.assertEqual(result.outcome, "fail")
+                            self.assertIn(
+                                f"duplicate function identity {path}:same: "
+                                f"{path}:1 and {path}:3",
+                                result.reason or "",
+                            )
+                        elif step == "unmeasured":
+                            self.assertEqual(result.outcome, "fail")
+                            self.assertEqual(
+                                result.reason,
+                                f"{path}:empty: unmeasured (no points at {path}:2-4)",
+                            )
+                            self.assertEqual(result.findings, [])
+                        elif step == "score":
+                            self.assertEqual(result.outcome, "pass")
+                            finding, = result.findings
+                            assert isinstance(finding, FindingResult)
+                            self.assertAlmostEqual(finding.value, 4.125)
+                            self.assertEqual(result.excluded_lines, {path: (3,)})
+                        else:
+                            self.assertEqual(result.outcome, "fail")
+                            finding, = result.findings
+                            assert isinstance(finding, FindingResult)
+                            self.assertTrue(finding.blocking)
+                            self.assertAlmostEqual(finding.value, 4.125)
 
 
 class CrapTests(unittest.TestCase):

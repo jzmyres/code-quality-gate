@@ -1,6 +1,7 @@
 """Exercise the shared source language registry and measurement dispatch."""
 from __future__ import annotations
 
+import ast
 import importlib
 import unittest
 from dataclasses import replace
@@ -26,6 +27,7 @@ from quality_gate import (
     python_syntax,
     runner,
     shape,
+    shell_crap,
     shell_lang,
     shell_syntax,
     variant_dispatch,
@@ -52,10 +54,27 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_language_private_name_is_a_driver_fact(self) -> None:
         self.assertIs(self.drivers[SourceLanguage.PYTHON].private_name, python_syntax.is_private_name)
         self.assertIs(self.drivers[SourceLanguage.LISP].private_name, elisp_lang.is_private_name)
+        self.assertTrue(python_syntax.is_private_name("<module>"))
         self.assertTrue(elisp_lang.is_private_name("sample--secret"))
         self.assertFalse(elisp_lang.is_private_name("sample-fetch"))
         self.assertIsNone(self.drivers[SourceLanguage.BASH].private_name)
         self.assertIsNone(self.drivers[SourceLanguage.MAKE].private_name)
+
+    def test_crap_language_evidence_imports_no_check_result_type(self) -> None:
+        for module in (python_crap, elisp_crap, shell_crap):
+            with self.subTest(module=module.__name__):
+                filename = module.__file__
+                self.assertIsNotNone(filename)
+                assert filename is not None
+                tree = ast.parse(Path(filename).read_text(encoding="utf-8"))
+                imported = {
+                    alias.name
+                    for node in ast.walk(tree)
+                    if isinstance(node, (ast.Import, ast.ImportFrom))
+                    for alias in node.names
+                }
+                self.assertNotIn("CheckResult", imported)
+                self.assertNotIn("CheckRun", imported)
 
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]
@@ -191,8 +210,11 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIs(self.drivers["python"].crap, python_crap.DRIVER)
         self.assertIs(self.drivers["lisp"].crap, elisp_crap.DRIVER)
         shell_driver = self.drivers["bash"].crap
-        assert shell_driver is not None and isinstance(shell_driver.run, partial)
-        measure = shell_driver.run.keywords["measure"]
+        shell_measure = vars(shell_driver).get("measure")
+        self.assertIsNotNone(shell_measure)
+        assert shell_measure is not None
+        self.assertIs(shell_measure.func, shell_crap.measure_crap)
+        measure = shell_measure.keywords["measure"]
         self.assertIs(measure.func, shell_lang.measure_coverage)
         self.assertIs(measure.keywords["parse_shell"], shell_syntax.GRAPH_SHELL_PARSER)
         with self.assertRaisesRegex(ValueError, "'suite_translation' is not a measurement"):

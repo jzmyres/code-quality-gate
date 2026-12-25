@@ -36,6 +36,7 @@ from quality_gate import (
     adapters,
     runner,
     checks,
+    crap,
     compat_shims,
     gate_result,
     lint,
@@ -474,12 +475,49 @@ adapter = "verification"
         for path in files:
             self.add_file(path, source)
         evidence = self.add_file("fixture.coverage", "")
+        facts_type = vars(crap).get("CrapFacts")
+        self.assertIsNotNone(facts_type)
+        assert facts_type is not None
         with self.fake_coverage({"python-suite": analysis}):
-            measurement = python_crap._measure_crap(self.repo, files, evidence, "python-suite")
-        self.assertEqual(len(measurement.failures), 1, measurement.failures)
-        self.assertIn("second.py:example: unmeasured", measurement.failures[0])
-        self.assertEqual(measurement.findings, [])
-        self.assertIsNone(measurement.excluded_lines)
+            facts = python_crap._measure_crap(self.repo, files, evidence, "python-suite")
+        self.assertIsInstance(facts, facts_type)
+        assert isinstance(facts, facts_type)
+        self.assertEqual(
+            {record.identity: record.points for record in facts.records},
+            {
+                "first.py:<module>": 1, "first.py:example": 2,
+                "second.py:<module>": 1, "second.py:example": 0,
+            },
+        )
+        self.assertEqual(facts.excluded_lines, {"first.py": (3,), "second.py": (2, 3, 4)})
+        self.assertEqual(facts.failures, ())
+        measure = vars(python_crap).get("_measure_facts")
+        self.assertIsNotNone(measure)
+        assert measure is not None
+        suite_check = fixture_check("tests", "tests")
+        check = dataclasses.replace(
+            fixture_check("crap", "crap"), id="crap", required=("tests",),
+        )
+        config = fixture_config(self.repo, checks={"tests": suite_check, "crap": check})
+        passed = gate_result.CheckRun(suite_check, "check: tests").result("pass")
+        context = adapter_core.AdapterContext(
+            self.repo, config, check, ["first.py"], {"first.py": "python"}, "check: crap",
+            {"tests": passed}, self.base,
+            language_drivers=adapters.language_drivers(), inventory_files=["first.py"],
+        )
+        with self.assertRaisesRegex(
+            policy.GateError, r"coverage unreliable: tests produced no combined coverage data",
+        ):
+            measure(context, [])
+        evidence = self.add_file("gate.coverage", "")
+        with_evidence = gate_result.CheckRun(suite_check, "check: tests").result(
+            "pass", evidence_path=evidence, adapter_data=None,
+        )
+        context = dataclasses.replace(context, prior={"tests": with_evidence})
+        with self.assertRaisesRegex(
+            policy.GateError, r"coverage unreliable: tests produced no gate coverage configuration",
+        ):
+            measure(context, [])
 
     def test_verification_accepts_an_empty_map_or_no_crap_checks(self) -> None:
         config = self.crap_policy()

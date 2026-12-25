@@ -145,13 +145,10 @@ def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
 
 
 def is_private_name(name: str) -> bool:
-    """Recognize underscore-prefixed identifiers while preserving Python's special method names."""
-    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
-
-
-def is_private_component(name: str) -> bool:
-    """Name a component that keeps a subject non-public: not an identifier, or underscore-private."""
-    return not name.isidentifier() or is_private_name(name)
+    """Name a component outside the public surface: not an identifier, or underscore-private."""
+    return not name.isidentifier() or (
+        name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+    )
 
 
 def assignment_names(target: ast.AST) -> Iterator[str]:

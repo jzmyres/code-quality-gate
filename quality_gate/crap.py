@@ -3,30 +3,28 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
-from itertools import chain
 from pathlib import Path
-from typing import Final, NotRequired, TypedDict, TypeGuard
 
 from . import adapter_core, languages
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, CatalogRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule, adapter_selection,
+)
+from .crap_evidence import (
+    CrapDriver, CrapFacts, CrapUnavailableError, CrapUnmeasured,
+)
+from .crap_score import judge_scores as judge_scores
+from .crap_score import report as report
+from .crap_score import score as score
 from .files import selection_classes
-from .json_input import mapping
-from .gate_result import CheckResult, CheckRun, Measurement, ResultField
-from .policy import Layer, ParsedSpec, PolicyTable, RawTable
-from .thresholds import Finding as Finding
-from .thresholds import Location
-from .runner import ExecutionOutcome
+from .gate_result import CheckResult, CheckRun, Measurement, ResultField, measurement_payload
+from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
+from .thresholds import Finding
+from .runner import Diagnostics, ExecutionOutcome
 
 DEFAULT_CRAP_THRESHOLD = 6.0
-STATEMENTS = "statements"
-EXECUTED = "executed"
-_CC_FIELD = "cc"
-EXCLUDED_LINES: Final = "excluded_lines"
-POINTS = "points"
-HITS = "hits"
 
 
 def _parse(
@@ -53,22 +51,169 @@ def _with_language(
     return drivers[language]
 
 
+def _unavailable_result(run: CheckRun, error: CrapUnavailableError) -> CheckResult:
+    reason = str(error)
+    print(f"{run.prefix}: {reason}", file=sys.stderr)
+    diagnostics = error.diagnostics or Diagnostics(error=reason)
+    if ExecutionOutcome.from_execution(error.execution).budget:
+        return run.measured(
+            "fail", execution=error.execution, diagnostics=diagnostics, reason=reason,
+        )
+    return run.measured(
+        "unsupported", execution=error.execution, diagnostics=diagnostics, reason=reason,
+    )
+
+
+def _guarded[Value](
+    run: CheckRun, action: Callable[[], Value],
+) -> Value | CheckResult:
+    try:
+        return action()
+    except CrapUnavailableError as error:
+        return _unavailable_result(run, error)
+    except UnsupportedError as error:
+        return _unavailable_result(run, CrapUnavailableError(str(error)))
+    except (GateError, OSError, ValueError, KeyError, RecursionError) as error:
+        return run.failed(error)
+
+
+def _duplicate_failures(records: list[adapter_core.Measurement]) -> list[str]:
+    first: dict[str, tuple[str, int]] = {}
+    failures: list[str] = []
+    for record in records:
+        earlier = first.get(record.identity)
+        if earlier is None:
+            first[record.identity] = (record.path, record.start_line)
+        else:
+            path, line = earlier
+            failures.append(
+                f"duplicate function identity {record.identity}: {path}:{line} and "
+                f"{record.path}:{record.start_line}",
+            )
+    return failures
+
+
+def _private_name(context: AdapterContext) -> Callable[[str], bool] | None:
+    language = context.check.crap_language
+    record = (
+        languages.Languages(context.language_drivers).get(language)
+        if language is not None else None
+    )
+    return None if record is None else record.private_name
+
+
+def _unmeasured_rows(
+    run: CheckRun, files: tuple[CrapUnmeasured, ...] | None,
+) -> tuple[list[dict[str, str]] | None, list[str]]:
+    if files is None:
+        return None, []
+    rows: list[dict[str, str]] = []
+    details: list[str] = []
+    for item in files:
+        print(f"{run.prefix}: {item.path}: not measured ({item.reason})", file=sys.stderr)
+        rows.append({"path": item.path, "reason": item.reason})
+        details.append(f"{item.path}: {item.reason}")
+    return rows, details
+
+
+def _result_measurement(
+    findings: list[Finding], private_name: Callable[[str], bool] | None,
+    unmeasured: list[dict[str, str]] | None, *, partial: bool,
+) -> Measurement | None:
+    if partial and not findings:
+        if unmeasured is None:
+            return None
+        return measurement_payload({
+            "functions": 0, "function_measurements": [], "unmeasured": unmeasured,
+        })
+    document = report(findings, private_name)
+    if unmeasured is not None:
+        document["unmeasured"] = unmeasured
+    return measurement_payload(document)
+
+
+def _record_unmeasured(
+    result: CheckResult, context: AdapterContext, details: list[str],
+) -> None:
+    if details:
+        result.partial_evidence = {
+            str(context.check.crap_language): "; ".join(details),
+        }
+
+
+def _empty_reason(context: AdapterContext, facts: CrapFacts) -> str | None:
+    if facts.unmeasured_files is None or facts.records or context.changed_only:
+        return None
+    return "no subjects measured by the required suite"
+
+
+def _prepare(
+    context: AdapterContext, run: CheckRun, driver: CrapDriver,
+) -> CheckResult | None:
+    if driver.probe is not None:
+        probe = _guarded(run, partial(driver.probe, context))
+        if isinstance(probe, CheckResult):
+            return probe
+    if reason := _unreliable_suite(context.prior, context.check.required):
+        print(f"{run.prefix}: {reason}", file=sys.stderr)
+        return run.measured(
+            "unsupported", diagnostics=Diagnostics(error=reason), reason=reason,
+        )
+    return None
+
+
+def _finish(context: AdapterContext, run: CheckRun, facts: CrapFacts) -> CheckResult:
+    if duplicates := _duplicate_failures(facts.records):
+        return run.rejected(duplicates, None)
+    rows, details = _unmeasured_rows(run, facts.unmeasured_files)
+    scores = score(facts.records, message=context.selection_note)
+    failures = [*facts.failures, *scores.failures]
+    private_name = _private_name(context)
+    if failures:
+        result = run.rejected(
+            failures, _result_measurement(scores.findings, private_name, rows, partial=True),
+        )
+        _record_unmeasured(result, context, details)
+        return result
+    measurement = _result_measurement(scores.findings, private_name, rows, partial=False)
+    reason = _empty_reason(context, facts)
+    if reason is not None:
+        print(f"{run.prefix}: {reason}", file=sys.stderr)
+        result = run.measured("unsupported", reason=reason)
+        result.measurement = measurement
+    else:
+        result = judge_scores(run, scores, ("functions", "function"), measurement)
+    if result.evaluation is not None:
+        result.excluded_lines = facts.excluded_lines
+    _record_unmeasured(result, context, details)
+    return result
+
+
 def _run(context: AdapterContext) -> CheckResult:
-    driver: AdapterDescriptor | None = adapter_core.declared_reader(
+    driver: CrapDriver | None = adapter_core.declared_reader(
         context.language_drivers, "crap", context.check.crap_language,
     )
-    if driver is None or driver.run is None:
+    if driver is None:
         return CheckRun(context.check, context.prefix).result(
             "unsupported", execution="not_run", satisfied=False,
         )
-    return driver.run(context)
+    _, run, selected, _names = adapter_selection(context)
+    if failure := _prepare(context, run, driver):
+        return failure
+    if failure := _instrumentation_failure(context, run, selected):
+        return failure
+    facts = _guarded(run, partial(driver.measure, context, selected))
+    if isinstance(facts, CheckResult):
+        return facts
+    assert isinstance(facts, CrapFacts)
+    return _finish(context, run, facts)
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
     return {context.check.crap_language: ()}
 
 
-def unreliable_suite(prior: Mapping[str, CheckResult], requires: tuple[str, ...]) -> str | None:
+def _unreliable_suite(prior: Mapping[str, CheckResult], requires: tuple[str, ...]) -> str | None:
     """Return the failure message for the first prerequisite suite that did not pass."""
     for name in requires:
         required = prior.get(name)
@@ -77,7 +222,7 @@ def unreliable_suite(prior: Mapping[str, CheckResult], requires: tuple[str, ...]
     return None
 
 
-def instrumentation_failure(
+def _instrumentation_failure(
     context: AdapterContext, run: CheckRun, selected: list[str],
 ) -> CheckResult | None:
     """Reject the first selected file whose class a prerequisite suite does not select."""
@@ -87,7 +232,8 @@ def instrumentation_failure(
         for path in selected:
             if context.classes[path] not in selected_classes:
                 message = (
-                    f"check {context.check.id}: {path} must also be instrumented by required check {requires}"
+                    f"check {context.check.id}: {path} must also be instrumented "
+                    f"by required check {requires}"
                 )
                 print(f"{context.prefix}: {message}", file=sys.stderr)
                 return run.result(
@@ -95,146 +241,6 @@ def instrumentation_failure(
                     configuration_error=True,
                 )
     return None
-
-
-@dataclass
-class Scores:
-    """Separate valid score findings from evidence failures that prevented scoring."""
-    findings: list[Finding]
-    failures: list[str]
-
-
-def judge_scores(
-    run: CheckRun, scores: Scores, nouns: tuple[str, str], measurement: Measurement | None,
-) -> CheckResult:
-    """Decide the scores against the threshold, or fail the check on the subjects it could not score.
-
-    NOUNS name several subjects and a single one.
-    """
-    if scores.failures:
-        return run.rejected(scores.failures, measurement)
-    noun = nouns[1] if len(scores.findings) == 1 else nouns[0]
-    result = run.judge(scores.findings, f"{len(scores.findings)} {noun} within threshold")
-    result.measurement = measurement
-    return result
-
-
-class _FunctionCoverage(TypedDict, total=False):
-    excluded_lines: list[int] | tuple[int, ...]
-    cc: int
-    statements: int
-    executed: int
-    points: int
-    hits: int
-    coverage: float
-
-
-class _FunctionReport(TypedDict):
-    subject: str
-    value: float
-    path: str
-    start_line: int
-    end_line: int
-    measurement: _FunctionCoverage
-    public: NotRequired[bool]
-
-
-class CoverageReport(TypedDict):
-    """The function scores and their coverage evidence in a check result."""
-
-    functions: int
-    function_measurements: list[_FunctionReport]
-
-
-def report(
-    findings: list[Finding], private_name: Callable[[str], bool] | None,
-) -> CoverageReport:
-    """Build the complete result payload from the findings with valid measurement details."""
-    rows = [_function_row(item) for item in findings]
-    if private_name is not None:
-        for row in rows:
-            name = row["subject"].removeprefix(f"{row['path']}:")
-            row["public"] = not any(map(private_name, name.split(".")))
-    return {"functions": len(findings), "function_measurements": rows}
-
-
-def partial_report(
-    findings: list[Finding], private_name: Callable[[str], bool] | None,
-) -> CoverageReport | None:
-    """Retain scores already measured when another part of the adapter cannot complete."""
-    return report(findings, private_name) if findings else None
-
-
-def _is_function_coverage[Value](counts: Mapping[str, Value]) -> TypeGuard[_FunctionCoverage]:
-    excluded = counts.get(EXCLUDED_LINES, ())
-    numbers = (
-        counts.get(key, 0)
-        for key in (_CC_FIELD, STATEMENTS, EXECUTED, POINTS, HITS)
-    )
-    return (
-        isinstance(excluded, (list, tuple))
-        and all(isinstance(value, int) for value in chain(excluded, numbers))
-    )
-
-
-def _function_row(finding: Finding) -> _FunctionReport:
-    assert finding.locations is not None and finding.measurement is not None
-    counts = finding.measurement
-    hits, points = (counts[EXECUTED], counts[STATEMENTS]) if EXECUTED in counts else (
-        counts[HITS], counts[POINTS]
-    )
-    assert isinstance(hits, int) and isinstance(points, int)
-    assert _is_function_coverage(counts)
-    location = finding.locations[0]
-    coverage = counts.copy()
-    coverage["coverage"] = _scored_coverage(hits, points)
-    return _FunctionReport(
-        subject=finding.subject, value=finding.value,
-        path=location.path, start_line=location.start_line, end_line=location.end_line,
-        measurement=coverage,
-    )
-
-
-def _scored_coverage(hits: int, points: int) -> float:
-    """The fraction of measurable points executed."""
-    return hits / points
-
-
-def _location(record: adapter_core.Measurement) -> str:
-    start = f"{record.path}:{record.start_line}"
-    return start if record.reporting.line_only else f"{start}-{record.end_line}"
-
-
-def score(records: list[adapter_core.Measurement], *, message: str = "") -> Scores:
-    """Convert measurements to findings and report subjects with zero points."""
-    findings = []
-    failures = []
-    for record in records:
-        location = _location(record)
-        if record.points == 0:
-            reason = record.reporting.zero_points_reason
-            failures.append(f"{record.identity}: unmeasured ({reason} at {location})")
-        else:
-            note = message if record.hits < record.points else ""
-            findings.append(_finding(record, location, message=note))
-    return Scores(sorted(findings, key=lambda finding: finding.subject), failures)
-
-
-def _finding(record: adapter_core.Measurement, location: str, *, message: str = "") -> Finding:
-    coverage = _scored_coverage(record.hits, record.points)
-    value = record.cc**2 * (1 - coverage)**3 + record.cc
-    own_hits = record.hits if record.own_hits is None else record.own_hits
-    measurement = mapping({
-        _CC_FIELD: record.cc, record.reporting.points_key: record.points,
-        record.reporting.hits_key: record.hits, **record.extra_fields,
-    }, "crap measurement")
-    return Finding(
-        record.identity, value, location, measurement,
-        (Location(record.path, record.start_line, record.end_line),),
-        threshold=0.0 if record.requires_execution and own_hits == 0 else None,
-        rule=f"{ADAPTER.name}/score",
-        message=message,
-    )
 
 
 def _display(value: float) -> str:
@@ -283,15 +289,24 @@ ADAPTER = AdapterDescriptor(
 
 
 def bind(registry: LanguageRegistry) -> AdapterDescriptor:
-    """Bind policy parsing to the CRAP driver of each language: this adapter with the language's own run."""
+    """Bind policy parsing to the CRAP facts provider of each language."""
     drivers = {
         name: record.crap for name, record in languages.Languages(registry).items()
         if record.crap is not None
     }
-    for language, driver in drivers.items():
-        if driver.requires_suite_coverage != language:
-            raise ValueError(f"{language}: CRAP coverage must use the language named by the driver")
+    descriptors = {
+        language: replace(
+            ADAPTER,
+            run=_run,
+            requires_suite_coverage=language,
+            metric_version=driver.metric_version,
+            can_skip_empty_selection=driver.can_skip_empty_selection,
+            provides_suite_coverage=driver.provides_suite_coverage,
+            declaration_evidence=driver.declaration_evidence,
+        )
+        for language, driver in drivers.items()
+    }
     return replace(
-        ADAPTER, keys=(*ADAPTER.keys, *drivers), parse=partial(_parse, drivers=drivers),
-        with_language=partial(_with_language, drivers=drivers),
+        ADAPTER, keys=(*ADAPTER.keys, *drivers), parse=partial(_parse, drivers=descriptors),
+        with_language=partial(_with_language, drivers=descriptors),
     )

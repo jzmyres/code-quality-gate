@@ -1,23 +1,15 @@
-"""Score shell subjects against the Bash trace from the required test check."""
+"""Read shell functions and the Bash trace evidence of the required test check."""
 from __future__ import annotations
 
 import os
 import re
-import sys
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypedDict
 
-from . import crap, shell_syntax
-from .adapter_core import (
-    Measurement as Subject,
-    AdapterContext,
-    adapter_selection,
-)
-from .files import Source, SourceLanguage
-from .gate_result import CheckResult, CheckRun, measurement_payload
-from .policy import GateError
+from . import shell_syntax
+from .adapter_core import AdapterContext, Measurement as Subject
+from .crap_evidence import CrapFacts, CrapUnmeasured
+from .files import Source
 from .runner import CheckDeadline
 
 _TRACE_LINE = re.compile(rb"^\++qg\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]+)\t([1-9][0-9]*)\t([^\t]*)\t")
@@ -54,79 +46,26 @@ def _executed_lines(
     return selected
 
 
-@dataclass
-class _Measurements:
-    records: list[Subject] = field(default_factory=list)
-    unmeasured: dict[str, str] = field(default_factory=dict)
-
-
 def _unmeasured(content: bytes) -> str:
     first_line = Source.first_line(content).strip()
     interpreter = first_line if first_line.startswith("#!") else "no shebang"
     return f"no Bash trace ({interpreter})"
 
 
-def _measure(
-    context: AdapterContext, selected: list[str], driver: ShellMeasurement,
-) -> _Measurements:
+def measure_crap(
+    context: AdapterContext, selected: list[str], *, measure: ShellMeasurement,
+) -> CrapFacts:
+    """Report the shell functions and files against the Bash traces from the required suites."""
     CheckDeadline.mark("Bash trace attribution")
     traces = [
         context.evidence_dir.parent / name / shell_syntax.TRACE_LOG for name in context.check.required
     ]
-    result = _Measurements()
+    records: list[Subject] = []
+    unmeasured: list[CrapUnmeasured] = []
     for path, lines in _executed_lines(context.root, selected, traces).items():
         content = (context.root / path).read_bytes()
         if lines:
-            result.records.extend(driver(path, content, lines))
+            records.extend(measure(path, content, lines))
         else:
-            result.unmeasured[path] = _unmeasured(content)
-    return result
-
-
-def _unsupported(run: CheckRun, reason: str) -> CheckResult:
-    print(f"{run.prefix}: {reason}", file=sys.stderr)
-    return run.measured("unsupported", reason=reason)
-
-
-class _UnmeasuredFile(TypedDict):
-    path: str
-    reason: str
-
-
-def _finish(
-    run: CheckRun, measured: _Measurements, *, changed_only: bool, message: str = "",
-) -> CheckResult:
-    scores = crap.score(measured.records, message=message)
-    report = dict(crap.report(scores.findings, None))
-    unmeasured: list[_UnmeasuredFile] = []
-    untraced: list[str] = []
-    for path, reason in measured.unmeasured.items():
-        print(f"{run.prefix}: {path}: not measured ({reason})", file=sys.stderr)
-        unmeasured.append(_UnmeasuredFile(path=path, reason=reason))
-        untraced.append(f"{path}: {reason}")
-    report["unmeasured"] = unmeasured
-    measurement = measurement_payload(report)
-    if measured.records or changed_only:
-        result = crap.judge_scores(run, scores, ("shell subjects", "shell subject"), measurement)
-    else:
-        result = _unsupported(run, "no shell subjects measured by Bash tracing")
-        result.measurement = measurement
-    if untraced:
-        result.partial_evidence = {SourceLanguage.BASH: "; ".join(untraced)}
-    return result
-
-
-def run_shell_crap(context: AdapterContext, *, measure: ShellMeasurement) -> CheckResult:
-    """Validate the test evidence and score only selected files with Bash traces."""
-    _, run, selected, _names = adapter_selection(context)
-    if failure := crap.instrumentation_failure(context, run, selected):
-        return failure
-    if message := crap.unreliable_suite(context.prior, context.check.required):
-        return _unsupported(run, message)
-    try:
-        measured = _measure(context, selected, measure)
-    except (GateError, OSError, KeyError, ValueError, RecursionError) as error:
-        return run.failed(error)
-    return _finish(
-        run, measured, changed_only=context.changed_only, message=context.selection_note,
-    )
+            unmeasured.append(CrapUnmeasured(path, _unmeasured(content)))
+    return CrapFacts(records, unmeasured_files=tuple(unmeasured))

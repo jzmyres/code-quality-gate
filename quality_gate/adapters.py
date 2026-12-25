@@ -61,6 +61,7 @@ from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, LispDeclarations
+from .crap_evidence import CrapDriver
 from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
@@ -266,13 +267,11 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
     SourceLanguage.BASH: languages.Language(
         shell_lang.measure_comments,
         shell_lang.measure_edges,
-        replace(
-            crap.ADAPTER,
-            run=partial(
-                shell_crap.run_shell_crap,
+        CrapDriver(
+            measure=partial(
+                shell_crap.measure_crap,
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
             ),
-            requires_suite_coverage=SourceLanguage.BASH,
             metric_version="shell-xtrace/1",
         ),
         shell_lang.measure_swallowed_errors,

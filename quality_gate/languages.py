@@ -9,7 +9,8 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
 
 from . import comments
-from .adapter_core import AdapterContext, AdapterDescriptor, LanguageRegistry, language_measurement
+from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
+from .crap_evidence import CrapDriver
 from .files import DynamicEvaluation, SourceLanguage
 from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
@@ -79,7 +80,7 @@ class Language:
     """
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
-    crap: AdapterDescriptor | None
+    crap: CrapDriver | None
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None

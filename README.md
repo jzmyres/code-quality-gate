@@ -92,12 +92,15 @@ and hygiene,
 `tools.py` owns the pinned tool lock and extraction, `thresholds.py` evaluates measured findings against thresholds,
 `clones.py` measures jscpd clones, `suites.py` dispatches test runners, and `python_tests.py` and
 `covrun.py` run tests under coverage,
-`python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
-with complexity from shfmt, `crap.py` defines the score for all three languages,
+`python_crap.py`, `elisp_crap.py` and `shell_crap.py` report only their language's CRAP facts:
+functions with complexity and suite evidence, and why a file or function could not be measured.
+`crap.py` runs the shared CRAP steps and decides the check, and `crap_evidence.py` holds the facts
+and driver types they exchange. `python_crap.py` joins coverage with `ast` complexity,
+`shell_crap.py` reads Bash trace evidence with complexity from shfmt, and `elisp_crap.py` with
+`elisp/qg-elisp-complexity.el` joins Edebug coverage with the Emacs Lisp decision rules.
 `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
-`elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
-`elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp decision rules,
+`elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage,
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc.
 The gate's own Emacs Lisp readers live as `.el` source files under `quality_gate/elisp/`
 and are judged by the same Emacs Lisp checks as consumer code; Python only launches them.

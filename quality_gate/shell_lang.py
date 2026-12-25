@@ -14,9 +14,10 @@ from itertools import dropwhile, takewhile
 from pathlib import Path
 from types import NoneType
 
-from . import comments, compat_shims, crap, embedded_programs
+from . import comments, compat_shims, embedded_programs
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
+from .crap_evidence import EXECUTED, STATEMENTS
 from .comments import Finding, make_recipes, shebang_words
 from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import (
@@ -2041,7 +2042,7 @@ _SHELL_TRACE_COMMANDS = frozenset({
     _SHELL_FOR_CLAUSE, _SHELL_LET_CLAUSE, _SHELL_TEST,
 })
 _SHELL_LOGIC_NODES = frozenset({_SHELL_BINARY_COMMAND, _SHELL_BINARY_TEST, _SHELL_BINARY_ARITHMETIC})
-_SHELL_REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no Bash traceable statements")
+_SHELL_REPORTING = Reporting(STATEMENTS, EXECUTED, "no Bash traceable statements")
 
 
 def _shell_coverage_decisions(node: JsonObject, kind: str, fields: _ShellFields) -> int:
@@ -2071,7 +2072,7 @@ class _ShellCoverage:
 @dataclass
 class _ShellCoverageTree:
     fields: _ShellFields
-    owners: dict[str, _ShellCoverage] = field(default_factory=dict)
+    owners: list[_ShellCoverage] = field(default_factory=list)
 
     def walk(self, node: JsonObject, kind: str, owner: _ShellCoverage) -> None:
         kind = kind or self.fields.read(node, "Type", str)
@@ -2088,11 +2089,8 @@ class _ShellCoverageTree:
     def function(self, node: JsonObject) -> None:
         name = self.fields.read(node, "Name.Value", str)
         start = self.fields.read(node, "Pos.Line", int)
-        if name in self.owners:
-            first = self.owners[name].start
-            raise self.fields.error(f"duplicate function {name!r} at lines {first} and {start}")
         owner = _ShellCoverage(name, start, self.fields.read(node, "End.Line", int))
-        self.owners[name] = owner
+        self.owners.append(owner)
         self.walk(self.fields.node(node, "Body"), "Stmt", owner)
 
 
@@ -2106,7 +2104,7 @@ def measure_coverage(
     coverage.walk(tree, _SHELL_FILE, module)
     records = [
         owner.measurement(path, executed.get(owner.name, set()))
-        for owner in coverage.owners.values()
+        for owner in coverage.owners
     ]
     if module.lines:
         records.append(module.measurement(path, set().union(*executed.values())))

@@ -20,8 +20,8 @@ from support import (
 )
 from support_elisp_tests import MODULE, SUITE, config
 
-from quality_gate import adapters, elisp_crap
-from quality_gate.gate_result import CheckRun
+from quality_gate import adapters, crap, elisp_crap
+from quality_gate.gate_result import CheckRun, EdebugDefinition
 
 __all__ = ()
 
@@ -169,7 +169,7 @@ class ElispCrapTests(FixtureCase):
     def test_edebug_evidence_rejects_non_lists_and_invalid_rows(self) -> None:
         self.assertFalse(elisp_crap._edebug_evidence(None))
         self.assertFalse(elisp_crap._edebug_evidence([{"file": "src/core.el"}]))
-        valid = elisp_crap._EdebugDefinition(
+        valid = EdebugDefinition(
             file="src/core.el", symbol="sample", position=1,
             stop_points=1, reached=1, visits=[1], entered=True,
         )
@@ -212,14 +212,14 @@ class ElispCrapTests(FixtureCase):
         file_keys: dict[str, elisp_crap._FileKey] = {
             "src/core.el": (1, 1), "src/other.el": (2, 2),
         }
-        entry = elisp_crap._EdebugDefinition(
+        entry = EdebugDefinition(
             file="src/core.el", symbol="sample", position=10,
             stop_points=1, reached=1, visits=[1], entered=True,
         )
         self.assertTrue(elisp_crap._within_span(definition, entry, file_keys))
         for file, position in (("src/core.el", 9), ("src/core.el", 20), ("src/other.el", 10)):
             with self.subTest(file=file, position=position):
-                other = elisp_crap._EdebugDefinition(
+                other = EdebugDefinition(
                     file=file, symbol="sample", position=position,
                     stop_points=1, reached=1, visits=[1], entered=True,
                 )
@@ -461,7 +461,7 @@ class ElispCrapTests(FixtureCase):
             {"legacy-tests": suite}, self.base,
             language_drivers=adapters.language_drivers(), inventory_files=[],
         )
-        result = elisp_crap._run_crap(context)
+        result = crap._run(context)
         self.assertEqual(result.outcome, "pass", result.reason)
 
     def test_no_selected_files_fails(self) -> None:

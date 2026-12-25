@@ -82,6 +82,17 @@ class ShellCrapTests(FixtureCase):
             "status": "not measured", "reason": "no public-name rule for shell-crap",
         })
 
+    def test_duplicate_identity_names_both_lines(self) -> None:
+        self.add_file("example.sh", SIMPLE_SCRIPT + "hello() {\n    :\n}\n").chmod(0o755)
+        result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "shell-crap")
+        self.assertEqual(check["outcome"], "fail")
+        for text in (
+            "duplicate function identity example.sh:hello", "example.sh:2", "example.sh:6",
+        ):
+            self.assertIn(text, result.stderr)
+
     def add_branchy_file(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT + """
 branchy:uncovered() {

@@ -9,25 +9,29 @@ tables.
 from __future__ import annotations
 
 import ast
-import sys
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
-from . import crap
 from .adapter_core import (
+    AdapterContext,
     Measurement,
     Reporting,
-    AdapterContext,
-    adapter_selection,
+)
+from .crap_evidence import (
+    EXCLUDED_LINES,
+    EXECUTED,
+    STATEMENTS,
+    CrapDriver,
+    CrapFacts,
+    CrapUnavailableError,
 )
 from .coverage_tool import coverage_config_data, import_coverage
-from .files import MeasurementUnavailableError, SourceLanguage
-from .gate_result import CheckResult, CheckRun, CoverageEvidence, measurement_payload
-from .policy import GateError, UnsupportedError
-from .python_syntax import is_private_component, read_python
-from .runner import Diagnostics, CheckDeadline
+from .gate_result import CoverageEvidence, EdebugDefinition
+from .policy import GateError
+from .python_syntax import read_python
+from .runner import CheckDeadline
 
 
 @dataclass(frozen=True)
@@ -61,15 +65,7 @@ class _MeasuredFunction:
         )
 
 
-@dataclass
-class _CrapMeasurement:
-    findings: list[crap.Finding]
-    failures: list[str]
-    excluded_lines: dict[str, tuple[int, ...]] | None
-    partial_report: crap.CoverageReport | None = None
-
-
-_REPORTING = Reporting(crap.STATEMENTS, crap.EXECUTED, "no coverage statements in the measured span")
+_REPORTING = Reporting(STATEMENTS, EXECUTED, "no coverage statements in the measured span")
 
 
 def _bool_operands(node: ast.BoolOp) -> int:
@@ -654,13 +650,6 @@ class _TypingBindings:
     path: str
 
 
-@dataclass(frozen=True, kw_only=True)
-class _CrapInputs:
-    selected: list[str]
-    evidence_path: Path | None
-    settings: str | None
-
-
 def _measured_definition(
     node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str, bindings: _TypingBindings, *,
     protocol: bool,
@@ -899,7 +888,7 @@ def _coverage_measurement(
 ) -> Measurement:
     return Measurement(
         function.identity, function.path, function.start_line, function.end_line,
-        function.cc, points, hits, reporting, {crap.EXCLUDED_LINES: sorted(excluded_lines)},
+        function.cc, points, hits, reporting, {EXCLUDED_LINES: sorted(excluded_lines)},
     )
 
 
@@ -990,32 +979,17 @@ def _executed_lines(cover: _Coverage, filename: str) -> list[int]:
 
 def _parse_selected(
     root: Path, selected: list[str]
-) -> tuple[dict[str, tuple[str, list[_MeasuredFunction]]], list[str]]:
-    failures: list[str] = []
+) -> dict[str, tuple[str, list[_MeasuredFunction]]]:
     parsed: dict[str, tuple[str, list[_MeasuredFunction]]] = {}
     for relative in selected:
         tree, source, _ = read_python(relative, root / relative)
-        functions = _collect_all_functions(relative, tree)
-        parsed[relative] = (source, functions)
-        first_seen: dict[str, _MeasuredFunction] = {}
-        for function in functions:
-            first = first_seen.get(function.identity)
-            if first is None:
-                first_seen[function.identity] = function
-                continue
-            failures.append(
-                f"duplicate function identity {function.identity!r} at "
-                f"{function.path}:{first.start_line} and "
-                f"{function.path}:{function.start_line}"
-            )
-    return parsed, failures
+        parsed[relative] = (source, _collect_all_functions(relative, tree))
+    return parsed
 
 
 def definition_identities(root: Path, selected: list[str]) -> list[str]:
     """Return measured callable identities for each selected Python source file."""
-    parsed, failures = _parse_selected(root, selected)
-    if failures:
-        raise GateError("\n".join(failures))
+    parsed = _parse_selected(root, selected)
     return [
         function.identity for _, functions in parsed.values() for function in functions
         if isinstance(function.node, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -1046,11 +1020,9 @@ def _load_usable_evidence(cover: _Coverage, evidence: Path) -> None:
 
 def _measure_records(
     root: Path, selected: list[str], evidence: Path, settings: str,
-) -> tuple[list[Measurement], list[str]]:
+) -> list[Measurement]:
     """Match Python statements with hits from the gate-owned coverage settings."""
-    parsed, failures = _parse_selected(root, selected)
-    if failures:
-        return [], failures
+    parsed = _parse_selected(root, selected)
     coverage = import_coverage()
     cover: _Coverage = coverage.Coverage(
         config_file=coverage_config_data(settings, evidence)
@@ -1065,13 +1037,13 @@ def _measure_records(
         raise GateError(
             f"cannot analyse coverage data at {evidence}: {error}"
         ) from error
-    return records, []
+    return records
 
 
 def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
     excluded_by_file: dict[str, set[int]] = {}
     for record in records:
-        lines = record.extra_fields[crap.EXCLUDED_LINES]
+        lines = record.extra_fields[EXCLUDED_LINES]
         assert isinstance(lines, (tuple, list))
         excluded_by_file.setdefault(record.path, set()).update(
             line for line in lines if isinstance(line, int)
@@ -1084,31 +1056,10 @@ def _measure_crap(
     selected: list[str],
     evidence: Path,
     settings: str,
-    *,
-    message: str = "",
-) -> _CrapMeasurement:
+) -> CrapFacts:
     """Measure every function and outside-function subject in SELECTED."""
-    try:
-        records, failures = _measure_records(root, selected, evidence, settings)
-    except MeasurementUnavailableError as error:
-        return _CrapMeasurement([], [str(error)], None)
-    if failures:
-        return _CrapMeasurement([], failures, None)
-    scores = crap.score(records, message=message)
-    if scores.failures:
-        return _CrapMeasurement(
-            [], scores.failures, None, crap.partial_report(scores.findings, is_private_component),
-        )
-    return _CrapMeasurement(scores.findings, [], _excluded_lines_by_file(records))
-
-
-def _crap_missing_evidence(required: CheckResult) -> str | None:
-    if required.evidence_path is None or not required.evidence_path.is_file():
-        return "combined coverage data"
-    evidence = required.adapter_data
-    if not isinstance(evidence, CoverageEvidence) or not evidence.configuration.is_file():
-        return "gate coverage configuration"
-    return None
+    records = _measure_records(root, selected, evidence, settings)
+    return CrapFacts(records, excluded_lines=_excluded_lines_by_file(records))
 
 
 def _combine_coverage(paths: list[Path], destination: Path) -> None:
@@ -1129,107 +1080,52 @@ def _combine_coverage(paths: list[Path], destination: Path) -> None:
 
 
 def _combine_suites(
-    evidence: list[tuple[Path, str]], prefix: str, evidence_dir: Path,
-) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
+    evidence: list[tuple[Path, str]], evidence_dir: Path,
+) -> tuple[Path, str]:
     first, settings = evidence[0]
     if len(evidence) == 1:
-        return first, settings, None, None
+        return first, settings
     destination = evidence_dir / "combined-suites.coverage"
     try:
         _combine_coverage([path for path, _settings in evidence], destination)
-        return destination, settings, None, None
     except (GateError, OSError) as error:
-        message = f"coverage unreliable: {error}"
-    print(f"{prefix}: {message}", file=sys.stderr)
-    return None, None, Diagnostics(error=message), message
+        raise CrapUnavailableError(f"coverage unreliable: {error}") from error
+    return destination, settings
 
 
-def _crap_required(
-    prior: dict[str, CheckResult],
-    requires: tuple[str, ...],
-    prefix: str,
-    evidence_dir: Path,
-) -> tuple[Path | None, str | None, Diagnostics | None, str | None]:
-    if message := crap.unreliable_suite(prior, requires):
-        print(f"{prefix}: {message}", file=sys.stderr)
-        return None, None, Diagnostics(error=message), message
+def _missing_evidence(
+    evidence_path: Path | None,
+    suite_data: CoverageEvidence | Sequence[EdebugDefinition] | None,
+) -> str | None:
+    if evidence_path is None or not evidence_path.is_file():
+        return "combined coverage data"
+    if not isinstance(suite_data, CoverageEvidence) or not suite_data.configuration.is_file():
+        return "gate coverage configuration"
+    return None
+
+
+def _measure_facts(context: AdapterContext, selected: list[str]) -> CrapFacts:
+    """Read the required Python suite evidence and report the coverage-adjusted facts."""
+    CheckDeadline.mark("coverage evidence validation")
     evidence: list[tuple[Path, str]] = []
-    for name in requires:
-        required = prior[name]
-        if (missing := _crap_missing_evidence(required)) is not None:
-            message = f"coverage unreliable: {name} produced no {missing}"
-            print(f"{prefix}: {message}", file=sys.stderr)
-            return None, None, Diagnostics(error=message), message
+    for name in context.check.required:
+        required = context.prior[name]
+        missing = _missing_evidence(required.evidence_path, required.adapter_data)
+        if missing is not None:
+            raise CrapUnavailableError(
+                f"coverage unreliable: {name} produced no {missing}",
+            )
         assert required.evidence_path is not None
         assert isinstance(required.adapter_data, CoverageEvidence)
         evidence.append((required.evidence_path, required.adapter_data.settings))
-    return _combine_suites(evidence, prefix, evidence_dir)
-
-
-def _crap_measure(
-    root: Path,
-    *,
-    inputs: _CrapInputs,
-    run: CheckRun,
-    message: str = "",
-) -> tuple[_CrapMeasurement | None, CheckResult | None]:
+    evidence_path, settings = _combine_suites(evidence, context.evidence_dir)
     CheckDeadline.mark("CRAP analysis")
-    assert inputs.evidence_path is not None
-    assert inputs.settings is not None
-    try:
-        measurement = _measure_crap(
-            root,
-            inputs.selected,
-            inputs.evidence_path,
-            inputs.settings,
-            message=message,
-        )
-    except UnsupportedError as error:
-        print(f"{run.prefix}: {error}", file=sys.stderr)
-        return None, run.measured("unsupported", diagnostics=Diagnostics(error=str(error)), reason=str(error))
-    except GateError as error:
-        return None, run.failed(error)
-    if not measurement.failures:
-        return measurement, None
-    return None, run.rejected(
-        measurement.failures, measurement_payload(measurement.partial_report),
-    )
+    return _measure_crap(context.root, selected, evidence_path, settings)
 
 
-def _run_python_crap(context: AdapterContext) -> CheckResult:
-    """Read the required Python suite evidence and evaluate the resulting coverage-adjusted scores."""
-    _, run, selected, _names = adapter_selection(context)
-    requires = context.check.required
-    CheckDeadline.mark("coverage evidence validation")
-    evidence_path, settings, failure_diagnostics, message = _crap_required(
-        context.prior, requires, context.prefix, context.evidence_dir,
-    )
-    if message is not None:
-        return run.measured("unsupported", diagnostics=failure_diagnostics, reason=message)
-
-    measurement, failure = _crap_measure(
-        context.root,
-        inputs=_CrapInputs(selected=selected, evidence_path=evidence_path, settings=settings),
-        run=run,
-        message=context.selection_note,
-    )
-    if failure is not None:
-        return failure
-    assert measurement is not None
-    result = crap.judge_scores(
-        run, crap.Scores(measurement.findings, []), ("functions", "function"),
-        measurement_payload(crap.report(measurement.findings, is_private_component)),
-    )
-    if result.evaluation is not None:
-        result.excluded_lines = measurement.excluded_lines
-    return result
-
-
-DRIVER = replace(
-    crap.ADAPTER,
-    run=_run_python_crap,
-    requires_suite_coverage=SourceLanguage.PYTHON,
+DRIVER = CrapDriver(
+    measure=_measure_facts,
     metric_version="python-lines/1",
     provides_suite_coverage=True,
-    declaration_evidence="excluded_lines",
+    declaration_evidence=EXCLUDED_LINES,
 )

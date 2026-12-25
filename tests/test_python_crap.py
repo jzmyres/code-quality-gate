@@ -4,7 +4,6 @@ from __future__ import annotations
 import ast
 import configparser
 import importlib
-import io
 import subprocess
 import sys
 import tempfile
@@ -24,14 +23,11 @@ from support import (
     output,
 )
 from support_crap import crap_config
-from quality_gate import adapters
-from quality_gate.policy import CheckDef
 
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
 python_crap = importlib.import_module("quality_gate.python_crap")
-gate_result = importlib.import_module("quality_gate.gate_result")
 
 
 class _CrapMeasurement(TypedDict):
@@ -189,10 +185,11 @@ class PythonCrapTests(FixtureCase):
         evidence = self.base / "line" / ".coverage"
         coverage_tool.write_unexecuted_coverage(evidence, [str(source)])
         self.assertTrue(evidence.is_file())
-        records, failures = python_crap._measure_records(
+        records = python_crap._measure_records(
             self.repo, ["pkg/one.py"], evidence, settings,
         )
-        self.assertEqual(failures, [])
+        self.assertIsInstance(records, list)
+        assert isinstance(records, list)
         measured = {record.identity: (record.points, record.hits) for record in records}
         self.assertEqual(measured["pkg/one.py:one"], (1, 0))
 
@@ -1501,99 +1498,6 @@ class SuiteUnionTests(FixtureCase):
         )
 
 
-class CrapRunTests(unittest.TestCase):
-    def check(self) -> CheckDef:
-        return CheckDef(
-            id="crap",
-            adapter="crap",
-            metric_version="python-lines/1",
-            evidence=("tests", "crap"),
-            spec=None,
-            threshold=6,
-            required=("tests",),
-        )
-
-    def context(self) -> types.SimpleNamespace:
-        return types.SimpleNamespace(
-            root=Path("."),
-            check=self.check(),
-            prefix="crap",
-            prior={},
-            config=types.SimpleNamespace(classes={}),
-            files=[],
-            classes={},
-            evidence_dir=Path("."),
-            language_drivers=adapters.language_drivers(),
-            selection_note="",
-        )
-
-    def test_run_leaves_an_empty_selection_to_dispatch(self) -> None:
-        with mock.patch("sys.stderr", new=io.StringIO()):
-            result = python_crap._run_python_crap(self.context())
-        self.assertEqual(result.reason, "coverage unreliable: tests did not pass")
-
-    def test_run_reports_unreliable_coverage(self) -> None:
-        context = self.context()
-        run = gate_result.CheckRun(context.check, "crap")
-        selection = (
-            context.check.spec,
-            run,
-            ["pkg/example.py"],
-            ["python"],
-        )
-        stderr = io.StringIO()
-        with mock.patch.object(
-            python_crap,
-            "adapter_selection",
-            return_value=selection,
-        ), mock.patch("sys.stderr", new=stderr):
-            result = python_crap._run_python_crap(context)
-        message = "coverage unreliable: tests did not pass"
-        self.assertEqual(result.outcome, "unsupported")
-        self.assertEqual(result.reason, message)
-        self.assertEqual(stderr.getvalue(), f"crap: {message}\n")
-
-    def test_run_returns_a_measurement_failure(self) -> None:
-        context = self.context()
-        run = gate_result.CheckRun(context.check, "crap")
-        failure = run.measured("fail", reason="first")
-        selection = (context.check.spec, run, ["pkg/example.py"], ["python"])
-        with mock.patch.object(
-            python_crap, "adapter_selection", return_value=selection
-        ), mock.patch.object(
-            python_crap,
-            "_crap_required",
-            return_value=(Path("evidence"), "settings", None, None),
-        ), mock.patch.object(
-            python_crap,
-            "_crap_measure",
-            return_value=(None, failure),
-        ):
-            result = python_crap._run_python_crap(context)
-        self.assertIs(result, failure)
-
-    def test_measure_reports_every_measurement_failure(self) -> None:
-        context = self.context()
-        stderr = io.StringIO()
-        measurement = python_crap._CrapMeasurement(
-            [], ["first", "second"], None
-        )
-        with mock.patch.object(
-            python_crap, "_measure_crap", return_value=measurement
-        ), mock.patch("sys.stderr", new=stderr):
-            result, failure = python_crap._crap_measure(
-                context.root,
-                inputs=python_crap._CrapInputs(
-                    selected=["pkg/example.py"], evidence_path=Path("evidence"), settings="settings"
-                ),
-                run=gate_result.CheckRun(context.check, "crap"),
-            )
-        self.assertIsNone(result)
-        self.assertEqual(failure.outcome, "fail")
-        self.assertEqual(stderr.getvalue(), "crap: first\ncrap: second\n")
-        self.assertEqual(failure.reason, "first\nsecond")
-
-
 class CyclomaticComplexityTests(unittest.TestCase):
     def complexity(self, source: str) -> int:
         complexity: int = python_crap.cyclomatic_complexity(ast.parse(source))
@@ -2245,10 +2149,11 @@ class FunctionCollectionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "huge.py").write_text(source, encoding="utf-8")
-            parsed, failures = python_crap._parse_selected(
+            parsed = python_crap._parse_selected(
                 root, ["huge.py"]
             )
-            self.assertEqual(failures, [])
+            self.assertIsInstance(parsed, dict)
+            assert isinstance(parsed, dict)
             self.assertEqual(
                 [(item.name, item.cc) for item in parsed["huge.py"][1]],
                 [("<module>", 1)],

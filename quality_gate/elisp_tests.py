@@ -15,6 +15,7 @@ from typing import NotRequired, TypedDict, TypeGuard
 from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
+from quality_gate.crap_evidence import CrapUnavailableError
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import child_temporary, selected_worker_count
 from quality_gate.files import select_files
@@ -95,9 +96,10 @@ def version_reason(child: RunResult, minimum: str) -> str | None:
     return None
 
 
-def probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | None]:
-    """Return the accepted Emacs version or a preflight failure before loading measured code."""
-    check_run = CheckRun(context.check, context.prefix)
+def probe_version_details(
+    context: AdapterContext,
+) -> tuple[str | None, CrapUnavailableError | None]:
+    """Return the accepted Emacs version or why probing could not measure it."""
     descriptor = context.check.descriptor
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
@@ -107,10 +109,27 @@ def probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | No
     reason = version_reason(child, ELISP_MINIMUM_VERSION)
     if reason is None:
         return child.combined_text.strip(), None
-    print(f"{context.prefix}: {reason}", file=sys.stderr)
-    outcome = "fail" if ExecutionOutcome.from_execution(child.execution).budget else "unsupported"
-    return None, check_run.result(outcome, execution=child.execution, budget_seconds=budget, reason=reason,
-                                  diagnostics=child.diagnostics())
+    return None, CrapUnavailableError(
+        reason, execution=child.execution, diagnostics=child.diagnostics(),
+    )
+
+
+def _probe_version(context: AdapterContext) -> tuple[str | None, CheckResult | None]:
+    """Return the accepted Emacs version or a preflight failure before loading measured code."""
+    version, failure = probe_version_details(context)
+    if failure is None:
+        return version, None
+    check_run = CheckRun(context.check, context.prefix)
+    descriptor = context.check.descriptor
+    assert descriptor is not None
+    budget = descriptor.budget_seconds(context.check.spec)
+    print(f"{context.prefix}: {failure}", file=sys.stderr)
+    outcome = "fail" if ExecutionOutcome.from_execution(failure.execution).budget else "unsupported"
+    diagnostics = failure.diagnostics or Diagnostics(error=str(failure))
+    return None, check_run.result(
+        outcome, execution=failure.execution, budget_seconds=budget, reason=str(failure),
+        diagnostics=diagnostics,
+    )
 
 
 def validate_report_version[Value](document: Value, version: str) -> None:
@@ -801,7 +820,7 @@ def _run_suite(
     check_run = CheckRun(context.check, context.prefix)
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
-    version, failure = probe_version(context)
+    version, failure = _probe_version(context)
     if failure is not None:
         return failure
     assert version is not None

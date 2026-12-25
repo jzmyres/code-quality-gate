@@ -3,25 +3,28 @@ from __future__ import annotations
 
 import json
 import os
-import sys
-from collections.abc import Mapping
 from copy import deepcopy
-from dataclasses import replace
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from . import crap, gate_result
-from .adapter_core import (
-    Measurement,
-    Reporting,
-    AdapterContext,
-    adapter_selection,
+from .adapter_core import Measurement, Reporting, AdapterContext
+from .crap_evidence import (
+    HITS,
+    POINTS,
+    CrapDriver,
+    CrapFacts,
+    CrapUnavailableError,
 )
 from .elisp_rules import DEFAULT_RULES
 from .elisp import complexity_command
-from .elisp_tests import ert_temporary_directory, lisp_string, probe_version, sum_edebug_definitions
-from .files import MeasurementUnavailableError, SourceLanguage
-from .gate_result import CheckResult, CheckRun, measurement_payload
+from .elisp_tests import (
+    ert_temporary_directory,
+    lisp_string,
+    probe_version_details,
+    sum_edebug_definitions,
+)
+from .gate_result import EdebugDefinition
+from .gate_result import ResultField
 from .json_input import JsonObject, load_json
 from .policy import CHECK_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
@@ -55,9 +58,6 @@ class _Definition(TypedDict):
     cc: int
 
 
-_EdebugDefinition = gate_result.EdebugDefinition
-
-
 class _DefinitionReport(TypedDict):
     definitions: list[_Definition]
 
@@ -72,7 +72,7 @@ def _positive_integer[Value](value: Value) -> TypeGuard[int]:
 
 def _definition_numbers(item: JsonObject) -> bool:
     match item:
-        case {gate_result.ResultField.LINE: int(line), "end_line": int(end_line),
+        case {ResultField.LINE: int(line), "end_line": int(end_line),
               "start": int(start), "end": int(end)}:
             numbers = (line, end_line, start, end, item["cc"])
             return all(map(_positive_integer, numbers)) and line <= end_line and start < end
@@ -137,20 +137,6 @@ def _identity(definition: _Definition) -> str:
     return f"{definition['file']}:{name}"
 
 
-def _duplicates(definitions: list[_Definition]) -> list[str]:
-    lines: dict[str, int] = {}
-    failures = []
-    for definition in definitions:
-        identity = _identity(definition)
-        line = definition["line"]
-        if identity in lines:
-            failures.append(f"duplicate function identity {identity}: {definition['file']}:{lines[identity]} "
-                            f"and {definition['file']}:{line}")
-        else:
-            lines[identity] = line
-    return failures
-
-
 def _file_key(root: Path, name: str) -> _FileKey:
     try:
         stat = (root / name).stat()
@@ -160,28 +146,28 @@ def _file_key(root: Path, name: str) -> _FileKey:
 
 
 def _file_keys(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[EdebugDefinition],
 ) -> dict[str, _FileKey]:
     names = {item["file"] for rows in (definitions, evidence) for item in rows}
     return {name: _file_key(root, name) for name in names}
 
 
 def _within_span(
-    definition: _Definition, entry: _EdebugDefinition, file_keys: dict[str, _FileKey],
+    definition: _Definition, entry: EdebugDefinition, file_keys: dict[str, _FileKey],
 ) -> bool:
     position = entry["position"]
     return (file_keys[definition["file"]] == file_keys[entry["file"]]
             and definition["start"] <= position and position < definition["end"])
 
 
-def _point_counts(entry: _EdebugDefinition, owner: _Definition) -> tuple[int, int]:
+def _point_counts(entry: EdebugDefinition, owner: _Definition) -> tuple[int, int]:
     if entry["stop_points"] or not owner["has_body"]:
         return entry["stop_points"], entry["reached"]
     return 1, int(entry["entered"])
 
 
 def _trace_owners(
-    entry: _EdebugDefinition, definitions: list[_Definition], file_keys: dict[str, _FileKey],
+    entry: EdebugDefinition, definitions: list[_Definition], file_keys: dict[str, _FileKey],
 ) -> list[int]:
     return [
         index for index, definition in enumerate(definitions)
@@ -190,7 +176,7 @@ def _trace_owners(
 
 
 def _counts(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[EdebugDefinition],
 ) -> tuple[list[list[int]], dict[int, int]]:
     file_keys = _file_keys(root, definitions, evidence)
     counts = [[0, 0] for _ in definitions]
@@ -209,15 +195,15 @@ def _counts(
 
 
 _REPORTING = Reporting(
-    crap.POINTS,
-    crap.HITS,
+    POINTS,
+    HITS,
     "no Edebug stop point in this definition",
     line_only=True,
 )
 
 
 def _measure_records(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
+    root: Path, definitions: list[_Definition], evidence: list[EdebugDefinition],
 ) -> list[Measurement]:
     """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
     counts, own_hits = _counts(root, definitions, evidence)
@@ -231,55 +217,38 @@ def _measure_records(
     ]
 
 
-def _analyse(
-    root: Path, definitions: list[_Definition], evidence: list[_EdebugDefinition],
-    *, message: str = "",
-) -> crap.Scores:
-    failures = _duplicates(definitions)
-    if failures:
-        return crap.Scores([], failures)
-    try:
-        records = _measure_records(root, definitions, evidence)
-    except MeasurementUnavailableError as error:
-        return crap.Scores([], [str(error)])
-    return crap.score(records, message=message)
-
-
-def _is_private_name(name: str) -> bool:
-    return "--" in name
-
-
-def _child_failure(run: CheckRun, child: RunResult) -> CheckResult:
+def _child_failure(child: RunResult) -> CrapUnavailableError:
     if ExecutionOutcome.from_execution(child.execution).budget:
-        reason, outcome = "Emacs complexity command exceeded its budget", "fail"
+        reason = "Emacs complexity command exceeded its budget"
     else:
         detail = child.error or child.output_tail.decode("utf-8", "replace") or f"exit {child.returncode}"
-        reason, outcome = f"Emacs complexity command failed: {detail}", "unsupported"
-    print(f"{run.prefix}: {reason}", file=sys.stderr)
-    return run.measured(outcome, execution=child.execution, diagnostics=child.diagnostics(), reason=reason)
+        reason = f"Emacs complexity command failed: {detail}"
+    return CrapUnavailableError(
+        reason, execution=child.execution, diagnostics=child.diagnostics(),
+    )
 
 
 def _complexity(
-    check_run: CheckRun, root: Path, selected: list[str],
-) -> tuple[list[_Definition] | None, CheckResult | None]:
+    root: Path, selected: list[str],
+) -> tuple[list[_Definition], str | None]:
     with ert_temporary_directory() as temporary:
         result = RunState(Path(temporary)).result
         CheckDeadline.mark("Emacs complexity command")
         child = run(_command(root, selected, result, DEFAULT_RULES),
                     cwd=root, limits=RunLimits(budget_seconds=CHECK_BUDGET_SECONDS))
         if child.execution != ExecutionOutcome.COMPLETED:
-            return None, _child_failure(check_run, child)
+            raise _child_failure(child)
         try:
             CheckDeadline.mark("Emacs complexity result")
             definitions, reason = _read_result(result, selected)
-        except GateError as error:
+        except GateError:
             if child.returncode != 0:
-                return None, _child_failure(check_run, child)
-            return None, check_run.failed(error)
+                raise _child_failure(child) from None
+            raise
         if reason is not None:
-            return None, check_run.rejected([reason])
+            return [], reason
         if child.returncode != 0:
-            return None, _child_failure(check_run, child)
+            raise _child_failure(child)
         return definitions, None
 
 
@@ -295,12 +264,10 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
         definitions, decode_error = _read_result(result, selected)
     if decode_error is not None:
         raise GateError(decode_error)
-    if failures := _duplicates(definitions):
-        raise GateError("\n".join(failures))
     return [_identity(definition) for definition in definitions]
 
 
-def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
+def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[EdebugDefinition]]:
     if not isinstance(rows, list):
         return False
     for row in rows:
@@ -317,19 +284,16 @@ def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[_EdebugDefinition]]:
 def _has_edebug_evidence(context: AdapterContext) -> bool:
     suites = [context.prior.get(name) for name in context.check.required]
     return all(
-        suite is not None and suite.outcome == gate_result.CheckOutcome.PASS
-        and suite.adapter_data is not None
+        suite is not None and suite.outcome == "pass" and suite.adapter_data is not None
         for suite in suites
     )
 
 
-def _summed_evidence(
-    prior: Mapping[str, CheckResult], requires: tuple[str, ...],
-) -> list[_EdebugDefinition]:
+def _summed_evidence(context: AdapterContext) -> list[EdebugDefinition]:
     """Sum the stop-point visits that every required suite recorded for each definition."""
     collected = []
-    for name in requires:
-        definitions = prior[name].adapter_data
+    for name in context.check.required:
+        definitions = context.prior[name].adapter_data
         if not _edebug_evidence(definitions):
             kind = "no" if definitions is None else "invalid"
             raise ValueError(f"{name} produced {kind} Edebug evidence")
@@ -339,54 +303,29 @@ def _summed_evidence(
     return collected[0]
 
 
-def _required(
-    context: AdapterContext, check_run: CheckRun,
-) -> tuple[list[_EdebugDefinition] | None, CheckResult | None]:
-    reason = crap.unreliable_suite(context.prior, context.check.required)
-    if reason is None:
-        try:
-            return _summed_evidence(context.prior, context.check.required), None
-        except ValueError as error:
-            reason = f"coverage unreliable: {error}"
-    print(f"{context.prefix}: {reason}", file=sys.stderr)
-    return None, check_run.measured("unsupported", reason=reason)
-
-
-def _run_elisp_crap(context: AdapterContext) -> CheckResult:
-    """Read complexity once and score it against an earlier Edebug run."""
-    _version, failure = probe_version(context)
+def _probe(context: AdapterContext) -> None:
+    _version, failure = probe_version_details(context)
     if failure is not None:
-        return failure
-    return _run_crap(context)
+        raise failure
 
 
-def _run_crap(context: AdapterContext) -> CheckResult:
-    _, check_run, selected, _names = adapter_selection(context)
+def _measure_crap(context: AdapterContext, selected: list[str]) -> CrapFacts:
+    """Read complexity once and report the measured functions against an earlier Edebug run."""
     CheckDeadline.mark("Elisp coverage selection")
-    if failure := crap.instrumentation_failure(context, check_run, selected):
-        return failure
-    CheckDeadline.mark("Edebug evidence validation")
-    evidence, failure = _required(context, check_run)
-    if failure is not None:
-        return failure
-    assert evidence is not None
-    definitions, failure = _complexity(check_run, context.root, selected)
-    if failure is not None:
-        return failure
-    assert definitions is not None
+    try:
+        evidence = _summed_evidence(context)
+    except ValueError as error:
+        raise CrapUnavailableError(f"coverage unreliable: {error}") from error
+    definitions, reason = _complexity(context.root, selected)
+    if reason is not None:
+        return CrapFacts([], failures=(reason,))
     CheckDeadline.mark("Elisp attribution")
-    scores = _analyse(context.root, definitions, evidence, message=context.selection_note)
-    report = crap.partial_report if scores.failures else crap.report
-    return crap.judge_scores(
-        check_run, scores, ("functions", "functions"),
-        measurement_payload(report(scores.findings, _is_private_name)),
-    )
+    return CrapFacts(_measure_records(context.root, definitions, evidence))
 
 
-DRIVER = replace(
-    crap.ADAPTER,
-    run=_run_elisp_crap,
-    requires_suite_coverage=SourceLanguage.LISP,
+DRIVER = CrapDriver(
+    measure=_measure_crap,
     metric_version="elisp-edebug/1",
+    probe=_probe,
     can_skip_empty_selection=_has_edebug_evidence,
 )

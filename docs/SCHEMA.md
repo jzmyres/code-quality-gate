@@ -1009,8 +1009,11 @@ definition name, kind, and subject under the `speculative-generality` family.
 Finding locations point to definition lines, and each finding's `measurement`
 contains its first occurrence's row.
 
-The CRAP adapters supply measurements to `quality_gate/crap.py`, which defines the score and
-builds findings from the subject identity, source span, cyclomatic complexity and coverage counts.
+The language CRAP drivers report only function measurements and the reasons files or functions
+could not be measured to `quality_gate/crap.py`. The shared check enforces the same steps in order
+for every language: required suites passed, every selected file instrumented, duplicate identities,
+unmeasured subjects, score and verdict. The score builds findings from the subject identity, source
+span, cyclomatic complexity and coverage counts.
 When a subject has zero measurable points, the shared scorer emits no finding and uses the
 measurement's reason in the diagnostic. Python supplies `no coverage statements in the measured span`,
 Emacs Lisp supplies `no Edebug stop point in this definition`, and Bash supplies
