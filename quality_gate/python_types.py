@@ -14,14 +14,7 @@ from .gate_result import ResultField
 from .json_input import JsonValue, field, load_json, mapping
 from .lint import Diagnostic, LintToolError
 from .policy import GateError
-from .python_syntax import (
-    AstWalker,
-    NodeHandlers,
-    PythonImports,
-    read_python,
-    syntax_handlers,
-    top_level_statements,
-)
+from .python_syntax import AstWalker, NodeHandlers, PythonImports, read_python, syntax_handlers
 from .python_crap import TYPING_MODULES
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 from .static_findings import DIAGNOSTIC_CODE_FIELD
@@ -58,7 +51,7 @@ def _escape_imports(body: list[ast.stmt]) -> dict[str, str]:
 class _TypeEscapes(AstWalker):
     def __init__(self, path: str, tree: ast.Module) -> None:
         self.path = path
-        self.names = _BUILTIN_NAMES | _escape_imports(top_level_statements(tree.body))
+        self.names = _BUILTIN_NAMES | _escape_imports(tree.body)
         self.rows: list[Diagnostic] = []
         self.walk(tree)
 

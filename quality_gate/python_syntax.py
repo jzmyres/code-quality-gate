@@ -118,26 +118,20 @@ def _source_text(path: str, source: bytes | Path | str) -> tuple[str, str]:
         raise SourceReadError(f"{path}: {error}") from error
 
 
-def _transparent_block(statement: ast.stmt) -> bool:
-    return (
-        isinstance(statement, ast.If) and not statement.orelse
-        and isinstance(statement.test, ast.Constant) and statement.test.value is True
-    )
-
-
-def top_level_statements(statements: list[ast.stmt]) -> list[ast.stmt]:
-    """Return STATEMENTS with top-level transparent blocks replaced by their bodies."""
-    result: list[ast.stmt] = []
+def _unwrapped(statements: list[ast.stmt]) -> Iterator[ast.stmt]:
+    """Follow the test of each block that always runs, kept as a decision, with the block's own statements."""
     for statement in statements:
-        if isinstance(statement, ast.If) and _transparent_block(statement):
-            result.extend(top_level_statements(statement.body))
-        else:
-            result.append(statement)
-    return result
+        match statement:
+            case ast.If(test=ast.Constant(value=True) as test, body=body, orelse=[]):
+                empty = ast.copy_location(ast.Pass(), test)
+                yield ast.copy_location(ast.If(test=test, body=[empty], orelse=[]), test)
+                yield from _unwrapped(body)
+            case _:
+                yield statement
 
 
 def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
-    """Parse Python from disk, revision bytes, or previously decoded text."""
+    """Parse Python from disk, revision bytes, or decoded text, and lift top-level blocks that always run."""
     text, encoding = _source_text(path, source)
     try:
         tree = ast.parse(text, filename=path)
@@ -146,6 +140,7 @@ def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
     except (ValueError, RecursionError, MemoryError) as error:
         reason = str(error) or type(error).__name__
         raise SourceReadError(f"{path}: {reason}") from error
+    tree.body = list(_unwrapped(tree.body))
     return _PythonSource(tree, text, encoding)
 
 
@@ -221,7 +216,7 @@ EXPORT_LIST: Final = "__all__"
 def declared_exports(tree: ast.Module, export_list: str = EXPORT_LIST) -> set[str]:
     """Read the names a module declares in its export list."""
     names: set[str] = set()
-    for statement in top_level_statements(tree.body):
+    for statement in tree.body:
         match statement:
             case (
                 ast.Assign(targets=[ast.Name(id=target)], value=value)

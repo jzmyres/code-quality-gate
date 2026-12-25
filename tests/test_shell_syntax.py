@@ -134,46 +134,22 @@ class ShellSyntaxTests(TestCase):
                 with self.assertRaisesRegex(ValueError, rf"script\.sh: .*{detail}"):
                     self.parse(b"true\n", "script.sh", lambda node: {})
 
-    def test_unwraps_top_level_blocks_and_preserves_leading_comments(self) -> None:
-        inner = {"Pos": {"Line": 3}, "End": {"Line": 3}, "Cmd": {"Type": "CallExpr"}}
-        inner_comment = {"Text": " inner"}
-        block_comment = {"Text": "!/bin/bash"}
-        cases = (
-            (
-                [{"Pos": {"Line": 1}, "End": {"Line": 3}, "Position": {"Line": 1},
-                  "Cmd": {"Type": "Block", "Stmts": [inner]}}],
-                [inner],
-            ),
-            (
-                [{"Pos": {"Line": 2}, "End": {"Line": 4}, "Comments": [block_comment],
-                  "Cmd": {"Type": "Block", "Stmts": [inner]}}],
-                [{**inner, "Comments": [block_comment]}],
-            ),
-            (
-                [{"Pos": {"Line": 2}, "End": {"Line": 5}, "Comments": [block_comment],
-                  "Cmd": {"Type": "Block", "Stmts": [{**inner, "Comments": [inner_comment]}]}}],
-                [{**inner, "Comments": [block_comment, inner_comment]}],
-            ),
-            (
-                [{"Pos": {"Line": 2}, "End": {"Line": 3}, "Comments": [block_comment],
-                  "Cmd": {"Type": "Block", "Stmts": []}}],
-                [{"Pos": {"Line": 2}, "End": {"Line": 3}, "Comments": [block_comment],
-                  "Cmd": {"Type": "Block", "Stmts": []}}],
-            ),
-            (
-                [{"Pos": {"Line": 1}, "End": {"Line": 2}, "Comments": [block_comment],
-                  "Cmd": {"Type": "Block", "Stmts": [1]}}],
-                [1],
-            ),
-        )
-        for statements, expected in cases:
-            with self.subTest(statements=statements):
-                payload = json.dumps({"Stmts": statements}).encode("utf-8")
-                self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
-                self.assertEqual(
-                    self.parse(b"{\necho a\n}\n", "script.sh", lambda node: {}),
-                    {"Stmts": expected},
-                )
+    def test_unwraps_top_level_blocks_and_keeps_their_comments(self) -> None:
+        def held(name: str) -> dict[str, str]:
+            return {"Text": name}
+
+        call = {"Cmd": {"Type": "CallExpr"}, "Comments": [held("call")]}
+        ending = {"Type": "Block", "Stmts": [call], "Last": [held("inner end")]}
+        inner = {"Cmd": ending, "Semicolon": {"Line": 3}}
+        outer = {"Cmd": {"Type": "Block", "Stmts": [inner, call]}, "Comments": [held("outer")]}
+        plain = {"Type": "Block", "Stmts": [call]}
+        kept = [{"Cmd": plain, "Redirs": [{"Op": 54}]}, {"Cmd": plain, "Negated": True}]
+        payload = json.dumps({"Stmts": [outer, *kept], "Last": [held("file end")]}).encode("utf-8")
+        self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
+        self.assertEqual(self.parse(b"", "script.sh", lambda node: {}), {
+            "Stmts": [call, call, *kept],
+            "Last": [held("file end"), held("outer"), held("inner end")],
+        })
 
 
 class ShellCommentSchemaTests(TestCase):

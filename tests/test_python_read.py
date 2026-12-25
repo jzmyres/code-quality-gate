@@ -10,7 +10,7 @@ from typing import ClassVar
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_array, report_text
 
-from quality_gate.python_syntax import AstWalker
+from quality_gate.python_syntax import AstWalker, read_python
 
 __all__ = ()
 
@@ -151,6 +151,18 @@ class ParseBoundaryTests(unittest.TestCase):
             visitor.walk(tree)
             sites.extend((path.name, function) for function in visitor.calls)
         self.assertCountEqual(sites, [("python_syntax.py", "read_python"), *_FRAGMENTS])
+
+
+    def test_reader_lifts_blocks_that_always_run_and_keeps_their_tests(self) -> None:
+        source = (
+            "if True:\n    import first\n    if True:\n        second = 2\n"
+            "if True:\n    third = 3\nelse:\n    fourth = 4\nif 0:\n    fifth = 5\n"
+        )
+        body = read_python("source.py", source).tree.body
+        self.assertEqual(
+            [(type(statement).__name__, statement.lineno) for statement in body],
+            [("If", 1), ("Import", 2), ("If", 3), ("Assign", 4), ("If", 5), ("If", 9)],
+        )
 
 
 class PythonReadTests(FixtureCase):

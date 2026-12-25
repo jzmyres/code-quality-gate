@@ -700,6 +700,10 @@ rule and names the reason, and the gate's suite fails when any other rule or lan
 A passing run proves that each listed rule flags its fixtures and holds its bound. It does not prove that
 the rule flags every instance of its defect kind.
 
+The gate reads code in a top-level block that only groups it (`if True:`, `(progn ...)`, `{ ...; }`) as
+top-level code. The gate's suite judges each fixture of a source rule again after three rewrites that
+change nothing: a block around the code, blank lines, and new names for local variables.
+
 ### standard
 
     python3 -I qg.py standard

@@ -69,7 +69,7 @@ from .policy import (
     RawTable,
     UsageError,
 )
-from .python_syntax import read_python, top_level_statements
+from .python_syntax import read_python
 from .runner import CheckDeadline
 
 
@@ -284,7 +284,7 @@ def _matched_paths(modules: Iterable[str], patterns: tuple[str, ...]) -> set[str
 
 def _defines_python_tests(tree: ast.Module) -> bool:
     """Find a test method under unittest's name prefix, or a module-level test function."""
-    scopes = [("test_", top_level_statements(tree.body))]
+    scopes = [("test_", tree.body)]
     scopes.extend(("test", node.body) for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
     return any(
         isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(prefix)

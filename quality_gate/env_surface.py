@@ -38,7 +38,6 @@ from .python_syntax import (
     NodeHandlers,
     PythonImports,
     read_python,
-    top_level_statements,
     syntax_handlers,
 )
 from .json_input import JsonObject, JsonValue, array, load_json, mapping, optional_field
@@ -274,7 +273,7 @@ class _ChildEnvironments:
         if any(reach.module_wide(node) for node in self.nodes):
             return
         names: dict[str, str] = {}
-        for statement in top_level_statements(tree.body):
+        for statement in tree.body:
             _direct_imports(statement, self.bindings, names)
             for node in ast.walk(statement):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -310,11 +309,10 @@ class _PythonReader(AstWalker):
     """Resolve imported names and inventory environment operations in the AST."""
 
     def __init__(self, tree: ast.Module, path: str) -> None:
-        top = top_level_statements(tree.body)
-        self.names = PythonImports(top).names
+        self.names = PythonImports(tree.body).names
         bindings = _binding_counts(ast.walk(tree))
         constants: dict[str, str] = {}
-        for statement in top:
+        for statement in tree.body:
             match statement:
                 case (ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant(value=str() as value))
                       | ast.AnnAssign(target=ast.Name(id=name), value=ast.Constant(value=str() as value))):
