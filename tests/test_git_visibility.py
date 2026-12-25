@@ -155,7 +155,7 @@ class GitVisibilityTests(FixtureCase):
         self.assertEqual(set(all_paths), diff.added.keys() | {"old.el"})
         self.assertEqual(gate_result._file_churn(repository, "new.el", "HEAD"), 2)
 
-        result, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")
+        result, document = self.run_json("--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["changed_paths"], sorted(diff.paths | {"old.el"}))
         cost = report_object(document, "change_cost")

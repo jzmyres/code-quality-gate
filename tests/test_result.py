@@ -387,7 +387,7 @@ class Discovery(unittest.TestCase):
         with mock.patch.object(
             python_tests, "_coverage_prefix", return_value=[sys.executable, "-I", "-B"],
         ):
-            result, document = self.run_json("--base", "HEAD", env={"QG_AGENT": "1"})
+            result, document = self.run_json("--diff-base", "HEAD", env={"QG_AGENT": "1"})
         self.assertEqual(document["changed_paths"], [])
         self.assertEqual(document["scope"], "targeted")
         self.assertEqual(result.returncode, 1, output(result))
@@ -415,10 +415,13 @@ class Discovery(unittest.TestCase):
                 self.add_file(path, "print('changed')\n")
                 if state == "staged":
                     self.git("add", path)
-                document = self.assert_identity_run("--base", "HEAD")
+                document = self.assert_identity_run("--diff-base", "HEAD")
                 self.assertIn(path, array(document["changed_paths"], "changed paths"))
                 if state != "untracked":
                     self.git("restore", "--source=HEAD", "--staged", "--worktree", path)
+        removed = self.run_qg_process("check", "--base", "HEAD")
+        self.assertEqual(removed.returncode, 2, output(removed))
+        self.assertIn("unrecognized arguments: --base", removed.stderr)
 
     def test_submodule_dirt_is_ineligible_with_ignore_all(self) -> None:
         source = self.base / "submodule-source"
@@ -649,7 +652,7 @@ adapter = "comments"
         self.commit_all()
         for args in ((), ("--json",)):
             with self.subTest(args=args):
-                log = self.merged_check("--base", "HEAD", *args, status=1)
+                log = self.merged_check("--diff-base", "HEAD", *args, status=1)
                 self.assertIn("check: skipped: path_scope/path-scope:", log)
                 self.assertEqual(log.splitlines()[-1], "check: failed (reject, skipped)")
 
@@ -716,7 +719,7 @@ tests_pattern = '(NOMATCH)'
         self.commit_all()
         self.add_file("a.py", "print('a')\n# private fixture marker\n")
         with mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}):
-            result, _ = self.run_json("--base", "HEAD", "--only", "last", "comments", "module-graph")
+            result, _ = self.run_json("--diff-base", "HEAD", "--only", "last", "comments", "module-graph")
         self.assertEqual(result.returncode, 1, output(result))
 
     def test_shared_override_is_taken_from_the_scheduler(self) -> None:

@@ -497,13 +497,15 @@ Top-level keys:
   number of its unresolved rows. A CRAP finding whose measured points are not all covered records
   `the module graph is incomplete with N unresolved rows; a test outside the selection may cover the
   code` in its `message` when its required suite ran on selected tests under an incomplete graph.
-* `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full
+* `scope` - `targeted` for bare `check`, `full` for explicit full
   verification,
   `partial` for `--only`, and `preflight` for `--preflight`.
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
-  its resolved merge base with HEAD, and the sorted path union against that merge base.
-  The default reference for targeted runs is `main`. The union includes committed, staged,
+  its resolved base, and the sorted path union against that base.
+  The default reference for targeted runs is `main`, resolved to its merge base with HEAD.
+  With `--diff-base REV`, a targeted or partial run uses that commit as its resolved base and
+  leaves `base` null. The union includes committed, staged,
   and unstaged changes, both names of a rename, and inventory-visible untracked paths.
   Only a repository `.gitignore` hides untracked paths; `.git/info/exclude` and
   `core.excludesFile` do not. The gate inspects live files whose index flags hide unstaged
@@ -595,14 +597,13 @@ file, or that lies under a symlinked directory, is refused (exit 2) without
 waiting on it or following it. A file that the gate's regular-file guard opened
 and then could not read, an input, the lock or a file the inventory or a check
 reads, makes the run an error (exit 2): `check --json` prints only the error
-result, `inventory` prints no report, and `survey` writes no map.
+result and `survey` writes no map.
 A file that is missing when the gate looks it up or opens it is absent, not
 unreadable. No check runs when the policy file no
 longer holds the bytes the run decoded.
 A difference in any captured input, the tools lock, a tool payload or a gate file between the two
 captures makes the decision `error` (exit 2) naming what changed.
-`inventory` applies the same refusal and comparison, and then prints nothing to
-stdout. The result does not publish the captures.
+The result does not publish the captures.
 
 Check keys:
 
@@ -679,7 +680,7 @@ Check keys:
   ERT rows also have boolean `expected` and include a string `condition` for unexpected results.
   Native ERT totals exclude quits and non-local exits from the completed and skipped counts.
   Positions distinguish repeated unittest IDs. The built-in unittest shard runner
-  accounts for every occurrence and uses the configured worker count with `--only --base`.
+  accounts for every occurrence and uses the configured worker count with `--only` and the judged base.
   An empty array represents a validated report with zero terminal occurrences. The field is
   absent if evidence is unavailable or the adapter cannot supply native per-test evidence.
 

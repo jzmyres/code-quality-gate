@@ -21,7 +21,6 @@ from support import (
     output,
     report_rows,
     report_text,
-    search_path,
 )
 from support_lint import LINT_CONFIG
 
@@ -52,33 +51,40 @@ tests_pattern = '([0-9]+)'
 
 
 class RemovedOptionTests(FixtureCase):
+    def assert_inventory_refused(self) -> None:
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("invalid choice: 'inventory'", result.stderr)
+
     def policy_copy(self) -> str:
         """A separate directory holding the repository's own files."""
         directory = self.base / "policy-copy"
         shutil.copytree(self.repo, directory, ignore=shutil.ignore_patterns(".git"))
         return str(directory)
 
-    def test_removed_options_are_usage_errors_on_check_and_inventory(self) -> None:
+    def test_removed_options_are_usage_errors_on_check_and_standard(self) -> None:
         directory = self.policy_copy()
         for options in (
             ("--policy-from", directory),
             ("--policy-from", directory, "--allow-protected", "ruff.toml"),
         ):
-            for command in ("check", "inventory"):
+            for command in ("check", "standard"):
                 with self.subTest(command=command, options=options):
                     result = self.run_qg(command, *options)
                     self.assertEqual(result.returncode, 2, output(result))
                     self.assertEqual(result.stdout, "")
                     self.assertIn(f"unrecognized arguments: {' '.join(options)}", result.stderr)
+        self.assert_inventory_refused()
 
     def test_allow_protected_alone_is_an_unrecognized_option(self) -> None:
         self.add_file("ruff.toml", "line-length = 100\n")
-        for command in ("check", "inventory"):
+        for command in ("check", "standard"):
             with self.subTest(command=command):
                 result = self.run_qg(command, "--allow-protected", "ruff.toml")
                 self.assertIn("unrecognized arguments: --allow-protected ruff.toml", result.stderr)
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertEqual(result.stdout, "")
+        self.assert_inventory_refused()
 
     def test_a_removed_option_writes_one_error_document(self) -> None:
         result = self.run_qg("check", "--json", "--policy-from", self.policy_copy())
@@ -276,33 +282,6 @@ class IdentityTests(FixtureCase):
             "effective input tool lock tools.lock.toml changed during the run",
         )
 
-    def test_an_input_changed_during_the_inventory_is_an_error_without_output(self) -> None:
-        ruff_config = self.add_file("ruff.toml", "line-length = 100\n")
-        self.write_config(LINT_POLICY)
-        bin_dir = self.base / "fake-bin"
-        bin_dir.mkdir()
-        script = bin_dir / "git"
-        script.write_text(
-            '#!/bin/sh\ncase "$*" in\n'
-            '  *" ls-files -s -z") printf "line-length = 120\\n" > "$QG_TEST_INPUT" ;;\n'
-            'esac\nexec "$QG_REAL_GIT" "$@"\n',
-            encoding="utf-8",
-        )
-        script.chmod(0o755)
-        env = {
-            "PATH": search_path(bin_dir),
-            "QG_REAL_GIT": str(shutil.which("git")),
-            "QG_TEST_INPUT": str(ruff_config),
-        }
-        for selection in ((), ("--list", "python")):
-            with self.subTest(selection=selection):
-                ruff_config.write_text("line-length = 100\n", encoding="utf-8")
-                result = self.run_qg("inventory", *selection, env=env)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(result.stdout, "")
-                self.assertIn("input ruff.toml changed during the run", result.stderr)
-
-
 class WriteFreeRunTests(FixtureCase):
     def tree_state(self) -> dict[str, tuple[int, int, int, int, bytes | None]]:
         """Identify every path of the candidate tree outside its Git directory."""
@@ -318,7 +297,7 @@ class WriteFreeRunTests(FixtureCase):
             )
         return state
 
-    def test_check_and_inventory_leave_the_candidate_tree_untouched(self) -> None:
+    def test_check_leaves_the_candidate_tree_untouched(self) -> None:
         edited = ("runner.py", "generated/candidate.txt")
         self.write_config(LINT_POLICY)
         self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
@@ -346,12 +325,15 @@ class WriteFreeRunTests(FixtureCase):
         tool_env = self.default_tool_env()
         before = self.tree_state()
         self.assertTrue({"nested", "ruff.toml"}.isdisjoint(before))
-        for arguments in (("check", "--full"), ("inventory",), ("inventory", "--list", "python")):
+        for arguments in (("check", "--full"), ("check", "--only", "smoke")):
             with self.subTest(arguments=arguments):
                 result = self.run_qg(*arguments, env={**tool_env, "TMPDIR": str(scratch)})
                 self.assertEqual(result.returncode, 0, output(result))
                 self.assertEqual(self.tree_state(), before)
                 self.assertEqual(list(scratch.iterdir()), [])
+        refused = self.run_qg("inventory")
+        self.assertEqual(refused.returncode, 2, output(refused))
+        self.assertIn("invalid choice: 'inventory'", refused.stderr)
 
 
 class UnreadableStream(io.FileIO):
@@ -366,15 +348,15 @@ class UnreadableStream(io.FileIO):
 
 
 def reads_failing(
-    path: Path, *, after: int = 0, times: int = 1, code: int = errno.EIO,
+    path: Path, *, after: int = 0,
 ) -> contextlib.AbstractContextManager[object]:
-    """Let PATH open and fail TIMES reads of it, those that follow AFTER good ones in a process."""
+    """Let PATH open and fail its reads after the first AFTER good ones in a process."""
     open_stream = os.fdopen
     opened = itertools.count()
 
     def fdopen(handle: int, mode: str = "r") -> IO[bytes] | IO[str]:
-        if os.path.samestat(os.fstat(handle), path.stat()) and after <= next(opened) < after + times:
-            return UnreadableStream(handle, code)
+        if os.path.samestat(os.fstat(handle), path.stat()) and next(opened) >= after:
+            return UnreadableStream(handle, errno.EIO)
         return open_stream(handle, mode)
 
     return mock.patch.object(os, "fdopen", fdopen)
@@ -382,17 +364,15 @@ def reads_failing(
 
 class RefusedInputTests(FixtureCase):
     def assert_refused(self, *details: str) -> None:
-        """Require check and inventory to refuse the tree alike and without output."""
-        messages = []
-        for command in ("check", "inventory"):
-            with self.subTest(command=command):
-                result = self.run_qg_process(command)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(result.stdout, "")
-                for detail in details:
-                    self.assertIn(detail, result.stderr)
-                messages.append(result.stderr.splitlines()[-1])
-        self.assertEqual(len(set(messages)), 1, messages)
+        """Require check to refuse the tree without output and the removed inventory door to fail."""
+        result = self.run_qg_process("check")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(result.stdout, "")
+        for detail in details:
+            self.assertIn(detail, result.stderr)
+        refused = self.run_qg("inventory")
+        self.assertEqual(refused.returncode, 2, output(refused))
+        self.assertIn("invalid choice: 'inventory'", refused.stderr)
 
     def replace_with_fifo(self, path: Path) -> None:
         path.unlink(missing_ok=True)
@@ -480,7 +460,7 @@ class RefusedInputTests(FixtureCase):
         self.git("update-index", "--assume-unchanged", "a.py")
         source = self.repo / "a.py"
         with reads_failing(source):
-            result, document = self.run_json("--base", "HEAD")
+            result, document = self.run_json("--diff-base", "HEAD")
         self.assert_failed_read(source, result, document)
 
     def test_a_read_error_stops_a_survey_without_a_report(self) -> None:
@@ -492,18 +472,6 @@ class RefusedInputTests(FixtureCase):
             self.assertEqual(result.returncode, 2, output(result))
             self.assertIn("a.py: input: expected a readable file", result.stderr.splitlines()[-1])
             self.assertFalse(report.exists())
-
-    def test_only_a_file_that_never_opened_counts_as_absent(self) -> None:
-        self.write_config(LINT_POLICY)
-        absent = self.run_qg("inventory")
-        self.assertEqual(absent.returncode, 0, output(absent))
-        self.assertNotEqual(absent.stdout, "")
-        ruff_config = self.add_file("ruff.toml", "line-length = 100\n")
-        with reads_failing(ruff_config, times=9, code=errno.ENOENT):
-            result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(result.stdout, "")
-        self.assertIn("ruff.toml: input: expected a readable file", result.stderr)
 
     def test_a_refused_policy_reports_the_digest_of_the_bytes_read(self) -> None:
         invalid = b"[invalid\n"

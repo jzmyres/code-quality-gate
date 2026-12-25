@@ -101,7 +101,7 @@ min_tokens = 50
 
     def config_error(self, text: str, *needles: str) -> str:
         self.write_config(text)
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         message = output(result)
         self.assertEqual(result.returncode, 2, message)
         for needle in needles:
@@ -132,7 +132,7 @@ min_tokens = 50
 
     def inventory_failure(self, text: str, *needles: str) -> str:
         self.write_config(text)
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         message = output(result)
         self.assertEqual(result.returncode, 1, message)
         for needle in needles:
@@ -510,7 +510,7 @@ min_tokens = 50
 
     def test_baseline_key_naming_an_existing_file_loads(self) -> None:
         self.write_config(with_clones())
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
 
 
@@ -546,10 +546,10 @@ min_tokens = 50
 
     def test_check_direction_defaults_to_max_and_accepts_min(self) -> None:
         self.write_config(BASE_CONFIG)
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
         self.write_config(BASE_CONFIG)
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
 
 
@@ -666,67 +666,6 @@ error_root = "app.errors.AppError"
             "checks.tests.python.run[2]",
             "NUL",
         )
-
-class PolicyKeyVocabularyTests(unittest.TestCase):
-    def test_every_policy_key_is_listed_with_the_repository_fact_it_states(self) -> None:
-        facts = {
-            "adapter": "the adapter that measures this check's repository evidence",
-            "allow": "code points the repository explicitly permits in source text",
-            "api_shape": "the repository's API exception-root table",
-            "banned": "names the repository forbids in its source",
-            "bash": "the Bash CRAP coverage table for repository shell code",
-            "budget_seconds": "the wall-clock execution budget for a repository check or suite",
-            "checks": "the repository's declared check tables",
-            "clone_min_tokens": "the minimum token length for shape clone eligibility",
-            "clone_similarity": "the similarity cutoff for shape clone findings",
-            "crap_check": "the CRAP check whose scores shape findings read",
-            "deny": "code points the repository rejects in source text",
-            "error_root": "the root exception class for API shape findings",
-            "forbidden_paths": "path patterns whose tracked repository files fail hygiene",
-            "hygiene": "the repository's hygiene table",
-            "lisp": "the Emacs Lisp suite or CRAP coverage table for repository Lisp files",
-            "load_path": "the repository directories whose Emacs Lisp libraries a check loads",
-            "max_bytes": "the maximum byte size of a repository file in the declared scope",
-            "max_chain": "the maximum shape chain length the repository allows",
-            "max_changed_test_cost_medians": "the changed-test cost ceiling for repository suites",
-            "max_test_cost_medians": "the absolute test cost ceiling for repository suites",
-            "min_length": "the shortest name the repository allows",
-            "min_tokens": "the minimum token count for repository clone detection",
-            "module_dirs": "the repository directories where production modules may live",
-            "names": "the repository's name-policy table",
-            "programs": "program files whose dependencies the module graph checks",
-            "python": "the Python suite or CRAP coverage table for repository Python files",
-            "python_import_roots": "the repository roots from which Python imports resolve",
-            "reasons": "the repository's rationale for each configured nonzero numeric bound",
-            "requires": "the earlier suite whose evidence a CRAP or test-cost check needs",
-            "ruff_config": "the repository Ruff configuration file the lint check reads",
-            "run": "the command that runs the repository Python suite",
-            "schema": "the repository policy format version (2)",
-            "settings_files": "repository Emacs Lisp settings files whose customizations are measured",
-            "skipped_pattern": "the output pattern that reads skipped counts from the repository suite",
-            "sources": "repository data sources whose untyped interiors the check measures",
-            "suite": "the repository Emacs Lisp suite file that the check runs",
-            "tests_pattern": "the output pattern that reads executed counts from the repository suite",
-            "threshold": "the repository bound for a measured CRAP score or module depth",
-        }
-        module = vars(policy)
-        key_groups = [
-            module[name] for name in ("_HYGIENE_KEYS", "NAMES_KEYS", "_API_SHAPE_KEYS")
-            if isinstance(module.get(name), tuple)
-        ]
-        declared = {
-            *(str(key) for key in policy._TOP_LEVEL_KEYS),
-            *(key for group in key_groups for key in group),
-            *policy.CheckDef.COMMON_KEYS,
-            *(key for descriptor in adapters.ADAPTERS.values() for key in descriptor.keys),
-            *(
-                key for driver in adapters.language_drivers().values()
-                if driver.suite is not None for key in driver.suite.keys
-            ),
-        }
-        self.assertEqual(sorted(declared), sorted(facts))
-        self.assertTrue(all(fact.strip() for fact in facts.values()))
-
 
 class PolicyValueHelperTests(unittest.TestCase):
     def test_a_parser_result_outside_toml_is_refused(self) -> None:

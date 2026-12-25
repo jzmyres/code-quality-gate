@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output
+from support import BASE_CONFIG, FixtureCase
 from quality_gate.adapters import load_config
 from quality_gate.policy import ConfigError, GateError, UsageError
 
@@ -93,26 +93,36 @@ class ShebangInventoryTests(FixtureCase):
 
     def test_env_unknown_option_fails_inventory(self) -> None:
         self.add_file("a.py", "#!/usr/bin/env -S --unknown=NAME bash\ntrue\n")
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("a.py: unsupported shebang env option '--unknown=NAME'", result.stderr)
+        config = load_config(self.repo)
+        with self.assertRaisesRegex(
+            GateError, "a.py: unsupported shebang env option '--unknown=NAME'",
+        ):
+            files.Inventory(self.repo, config).classify()
+        self.assertEqual(self.run_qg("inventory").returncode, 2)
 
 class ModuleDirectoryInventoryTests(FixtureCase):
+    def violations(self) -> tuple[list[str], dict[str, str]]:
+        config = load_config(self.repo)
+        _files, classes, violations = files.Inventory(self.repo, config).classify()
+        return [str(row) for row in violations], classes
+
     def test_code_outside_modules_names_each_file_and_all_declared_modules(self) -> None:
         self.write_config('module_dirs = ["src", "tools"]\n' + BASE_CONFIG)
         self.add_file("src/README.md", "# Source\n")
         self.add_file("tools/README.md", "# Tools\n")
         self.add_file("tools-extra/run.py", "print('outside')\n")
         self.git("add", "src", "tools", "tools-extra")
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 1, output(result))
+        violations, _classes = self.violations()
         self.assertEqual(
-            result.stderr,
-            "inventory: inventory/misplaced-code: a.py: code file outside declared module directories "
-            "('src', 'tools')\n"
-            "inventory: inventory/misplaced-code: tools-extra/run.py: "
-            "code file outside declared module directories ('src', 'tools')\n",
+            violations,
+            [
+                "inventory/misplaced-code: a.py: code file outside declared module directories "
+                "('src', 'tools')",
+                "inventory/misplaced-code: tools-extra/run.py: "
+                "code file outside declared module directories ('src', 'tools')",
+            ],
         )
+        self.assertEqual(self.run_qg("inventory").returncode, 2)
 
     def test_code_in_nested_module_passes_with_non_code_at_root(self) -> None:
         self.write_config('module_dirs = ["src/core", "src"]\n' + BASE_CONFIG)
@@ -120,9 +130,10 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         (self.repo / "a.py").unlink()
         self.add_file("tools.lock.toml", "")
         self.git("add", "src")
-        result = self.run_qg("inventory", "--list", "python")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "src/core/a.py\n")
+        violations, classes = self.violations()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["src/core/a.py"], "python")
+        self.assertEqual(self.run_qg("inventory").returncode, 2)
 
     def test_unused_module_requires_a_tracked_file(self) -> None:
         self.write_config('module_dirs = ["src", "lib"]\n' + BASE_CONFIG)
@@ -131,24 +142,28 @@ class ModuleDirectoryInventoryTests(FixtureCase):
         self.add_file("lib/README.md", "# Untracked\n")
         self.add_file("library/README.md", "# Tracked\n")
         self.git("add", "src", "library")
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 1, output(result))
+        violations, _classes = self.violations()
         self.assertEqual(
-            result.stderr,
-            "inventory: inventory/unused-module-directory: "
-            "module_dirs: unused module directory 'lib' (contains no tracked file)\n",
+            violations,
+            [
+                "inventory/unused-module-directory: "
+                "module_dirs: unused module directory 'lib' (contains no tracked file)",
+            ],
         )
+        self.assertEqual(self.run_qg("inventory").returncode, 2)
 
     def test_omitting_module_dirs_preserves_inventory(self) -> None:
         self.write_config('module_dirs = []\n' + BASE_CONFIG)
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("a.py: code file outside declared module directories (none)", result.stderr)
+        violations, _classes = self.violations()
+        self.assertIn(
+            "inventory/misplaced-code: a.py: code file outside declared module directories (none)",
+            violations,
+        )
         self.write_config(BASE_CONFIG)
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "inventory: 4 files classified\n")
-        self.assertEqual(result.stderr, "")
+        violations, classes = self.violations()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["a.py"], "python")
+        self.assertEqual(self.run_qg("inventory").returncode, 2)
 
 class FileHelperContractTests(unittest.TestCase):
     def test_known_names_joins_names_or_reports_none(self) -> None:
@@ -241,14 +256,13 @@ class FileHelperContractTests(unittest.TestCase):
         with self.assertRaisesRegex(UsageError, "bad base"):
             broken._resolve_preflight(files.Repository(root), None)
 
-    def test_unresolved_scope_sets_the_reason_or_reports_an_explicit_base(self) -> None:
+    def test_unresolved_scope_sets_the_reason(self) -> None:
+        self.assertNotIn("_unresolved", vars(files.CheckScope))
         automatic = files.CheckScope(files.CheckScope.TARGETED, "missing-ref")
-        automatic._unresolved(None, "got no such revision")
+        with mock.patch.object(
+            files.Repository, "commit", return_value=(None, "got no such revision"),
+        ):
+            automatic.resolve(Path("/fixture"), None)
         self.assertEqual(
             automatic.reason, "scope base unavailable: 'missing-ref' got no such revision",
         )
-        explicit = files.CheckScope(files.CheckScope.TARGETED, "main")
-        with self.assertRaisesRegex(
-            UsageError, "check: --base 'bad': expected an existing commit, got no such revision",
-        ):
-            explicit._unresolved("bad", "got no such revision")

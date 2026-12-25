@@ -1628,7 +1628,7 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     scope = options.scope
     if scope is None:
         scope = CheckScope.requested(only=options.only_ids)
-        scope.resolve(root, None, None)
+        scope.resolve(root, None)
     return _RunSelection(
         only_ids=options.only_ids, scope=scope,
         json_output=options.json_output, map_requested=options.map_path is not None,

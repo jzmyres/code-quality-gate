@@ -178,7 +178,20 @@ All commands accept the repository selector before the command:
     python3 -I qg.py [--repo DIR] COMMAND
 
 `DIR` defaults to the current directory and must be the top level of a git work tree. Configuration is
-`DIR/quality-gate.toml`. Staged entries come from `git ls-files -s -z` and untracked names from
+`DIR/quality-gate.toml`. The gate's commands are:
+
+| Command | Question it answers | Used by | For |
+| --- | --- | --- | --- |
+| `check` | what does the gate find in a tree, or in the named change from its base? | worker | run inventory, hygiene and the configured checks against a work tree or judged change |
+| `tools` | which pinned tool operation does the caller want? | person | reach fetch or path through one command group |
+| `tools fetch` | are the pinned tools installed and verified, or must they be fetched? | harness | install or verify the pinned tool cache offline |
+| `tools path` | where is a pinned tool's binary installed? | person | locate a pinned tool binary for a script or inspection |
+| `survey` | what is the structural map of a work tree without reading its policy? | editor | map tracked files and module structure for an editor |
+| `mutate` | which production functions survive mutation tests? | person | judge production functions by running their reaching tests against mutants |
+| `catalog` | does every catalog rule and language pass its fixture? | maintainer | prove catalog rules against fixture repositories |
+| `standard` | what code standard does the gate judge by? | worker | print the general principles and each enabled check's standard before a change |
+
+Staged entries come from `git ls-files -s -z` and untracked names from
 `git ls-files --others --exclude-per-directory=.gitignore -z`; the two record types are parsed
 separately. The gate checks tracked files and untracked files outside the repository's `.gitignore`
 rules. An untracked name shaped like a staged record cannot become a gitlink. A path named only by
@@ -222,19 +235,8 @@ The CLI reports the worker count and the check pool once on stderr at startup:
 
 ### inventory
 
-    python3 -I qg.py inventory
-    python3 -I qg.py --repo /path/to/repo inventory
-    python3 -I qg.py inventory --list python
-
-The first form prints a summary such as `inventory: 42 files classified`. `--list CLASS` prints the
-files of one class, one per line, and prints nothing for a known but empty class. It exits 2 for an
-unknown class, so a Makefile can use it as the single source of file lists:
-
-    python_files=$(python3 -I qg.py inventory --list python)
-
-Plain `inventory` and `check` refuse an unknown adapter at load.
-
-The gate classifies files by a fixed convention table it owns: language by extension and content,
+Inventory is a built-in check of `check`. `check --json` reports the class and language of every
+tracked or stageable file. The gate classifies files by a fixed convention table it owns: language by extension and content,
 tests by the test runner's discovery convention, CI by its location, documentation and licences by
 name, and configuration and submodules by their standard forms. See the
 [convention table](docs/checks/inventory.md#convention-table). A file that is not code takes no
@@ -270,9 +272,7 @@ list disallows all code files.
 
 ### hygiene
 
-    python3 -I qg.py hygiene
-
-Hygiene fails (exit 1) for tracked ignored files, paths matching a configured forbidden pattern,
+Hygiene is a built-in check of `check` that fails (exit 1) for tracked ignored files, paths matching a configured forbidden pattern,
 files larger than 10485760 bytes, and FIFO, socket or device paths.
 Enumeration and size measurement errors also fail. Git supplies the tracked ignored paths. Sizes use
 `lstat`, including each symlink's own metadata.
@@ -397,19 +397,19 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --json
     python3 -I qg.py check --map repo-map.json
     python3 -I qg.py check --progress
-    python3 -I qg.py check --base main --json
+    python3 -I qg.py check --diff-base REV --json
     python3 -I qg.py check --only lint clones
     python3 -I qg.py check --preflight --diff-base REV
 
-`check` runs `inventory` and `hygiene`, followed by the configured checks in policy order.
+`check` runs the inventory and hygiene built-in checks, followed by the configured checks in policy order.
 It prints progress on stdout and failures on stderr. When inventory fails, hygiene and the configured
 checks still run on the files whose class is known, the inventory failure still decides the run, and
 module structure is measured from the dependency graph without a declared module contract.
 
 Bare `check` requests targeted verification against the local merge base with `main`.
-`check --base REV` selects another reference for that merge base. Git resolves and pins
+`check --diff-base REV` judges the change from that commit and selects the changed-file scope from it. Git resolves and pins
 the reference before checks run. The resulting path union includes changes committed since
-the merge base, staged and unstaged changes, both names of a move, and inventory-visible
+that base, staged and unstaged changes, both names of a move, and inventory-visible
 untracked files. A valid reference with no available merge base widens verification.
 An invalid explicit reference is a usage error.
 
@@ -427,7 +427,8 @@ and their Preflight answer column says what `check --preflight` answers for each
 
 A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
-fails-first reports `not_applicable` and shape compares with `HEAD`. `--base` sets the scope reference independently.
+fails-first reports `not_applicable` and shape compares with `HEAD`. The same `--diff-base REV`
+sets the changed-file scope of a targeted or partial run.
 When findings fail in multiple layers, the check summary identifies the first failing layer
 and names the later layers whose findings wait for it. A targeted pass has the same decision as
 full verification with the same current inputs and judged change. Full verification
@@ -455,10 +456,10 @@ The final line `check: failed (...)` names the roots in the usual order. When co
 summary spells it and `CAUSE` is a root check id. A consequence still rejects and still exits 1.
 
 `check --only CHECK [CHECK ...]` runs inventory and hygiene, then the selected checks and their
-requirements in policy order. It remains partial when combined with `--base`, which records the
-scope reference for diagnostics. The
+requirements in policy order. It remains partial when combined with `--diff-base`, which selects
+the judged base and changed-file scope for diagnostics. The
 suite runner uses the policy's configured arguments in both cases. An unknown or repeated check id
-is a usage error. `--full` excludes `--only` and `--base`.
+is a usage error. `--full` excludes `--only`.
 
 `make preflight DIFF_BASE=<sha>` runs the gate on changed files and never passes a change by
 itself.
@@ -470,7 +471,7 @@ policy lists its checks does not change this, and neither does leaving the graph
 standard profile.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
-`--base`, `--full` or `--only`. Each conflict names both flags
+`--full` or `--only`. Each conflict names both flags
 before any check runs. A preflight
 never decides `accepted`. Its result has `preflight.changed_only`, `preflight.widened` and
 `preflight.selected`, in policy order, and `preflight.graph` with `incomplete` and `unresolved`:
@@ -751,7 +752,7 @@ lock it reads, the resolved tools, and the gate program's own files. An input or
 regular file, lies under a symlinked directory or cannot be read is refused before the run, and so is
 a policy file that no longer holds the bytes the run decoded. A file the gate opened through its
 regular-file guard and then could not read, in the inventory or in any check, or an input or gate file
-that is added, removed or changed during the run, makes the decision `error` (exit 2). `inventory` refuses the same inputs and changes with exit 2 and an empty stdout.
+that is added, removed or changed during the run, makes the decision `error` (exit 2).
 The result fields are in [`docs/SCHEMA.md`](docs/SCHEMA.md). Test-process measurements are trusted,
 and a consumer's pinned gate commit travels with the candidate tree it judges.
 
@@ -895,7 +896,7 @@ and the recommended and refused fixes for each failing check.
 * `0` - the command passed;
 * `1` - a check failed or a missing tool made a check unsupported;
 * `2` - missing or invalid configuration, invalid command line, a repository that is not the top
-  level of a git work tree, an unknown inventory class, a malformed tool lock, an
+  level of a git work tree, a malformed tool lock, an
   input, tool payload or gate file that changed during the run, a run or
   test temporary directory that cannot be removed.
 

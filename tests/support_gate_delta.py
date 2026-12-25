@@ -347,7 +347,7 @@ class GateDeltaFixture:
     ) -> tuple[_CheckRun, dict[str, object]]:
         diff = ("--diff-base", self.revision)
         if targeted_result is None:
-            targeted_result = self.run_gate("--base", self.revision, *diff)
+            targeted_result = self.run_gate(*diff)
         target, targeted = targeted_result
         full, complete = self.run_gate("--full", *diff)
         self.test.assertEqual(full.returncode, target.returncode, f"{case}: {output(full)}")
@@ -375,7 +375,7 @@ class GateDeltaFixture:
 
     def assert_graph_rebind(self, name: str, changed_path: str) -> list[str]:
         with mock.patch.object(module_graph, "parse_source", wraps=module_graph.parse_source) as parse:
-            targeted = self.run_gate("--base", self.revision, "--diff-base", self.revision)
+            targeted = self.run_gate("--diff-base", self.revision)
         self.test.assertTrue(
             {changed_path, "pkg/b.py"}.issubset(call.args[1] for call in parse.call_args_list),
         )

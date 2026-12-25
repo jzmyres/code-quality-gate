@@ -460,6 +460,15 @@ class FixtureCase(unittest.TestCase):
         result = self.run_qg(*cache, "check", "--json", *args, env=env)
         return result, self.parse_json(result)
 
+    def assert_enumeration_failure(
+        self, environment: dict[str, str], *details: str,
+    ) -> None:
+        result = self.run_qg("check", "--only", "smoke", env=environment)
+        text = output(result)
+        self.assertEqual(result.returncode, 1, text)
+        for detail in details:
+            self.assertIn(detail, text)
+
     def assert_missing_tool(
         self, result: subprocess.CompletedProcess[str], check: dict[str, object], *, language: str, tool: str,
     ) -> None:

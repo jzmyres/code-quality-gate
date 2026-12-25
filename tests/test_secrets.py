@@ -97,7 +97,7 @@ class SecretsTests(SharedRepoCase):
 
     def test_sha256_provenance_is_an_unknown_key(self) -> None:
         self.write_config(BASE_CONFIG + DECLARATION + "sha256_provenance = []\n")
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertIn("checks.secrets.sha256_provenance: unknown key", result.stderr)
 

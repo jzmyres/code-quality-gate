@@ -1,24 +1,19 @@
 """Tests for inventory classification and configuration errors."""
 from __future__ import annotations
 
-import importlib
 import os
 import stat
 import subprocess
-import sys
 import unittest
 from collections.abc import Callable
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows, report_text
-from quality_gate import adapters
+from quality_gate import adapters, files, policy
 from quality_gate.adapters import load_config
+from quality_gate.files import InventoryClasses, Violation
 
 __all__ = ()
-
-sys.path.insert(0, str(GATE))
-files = importlib.import_module("quality_gate.files")
-policy = importlib.import_module("quality_gate.policy")
 
 LOCKFILE = (GATE / "tests" / "fixtures" / "inventory" / "straight-lockfile.eld").read_text(
     encoding="utf-8",
@@ -27,6 +22,14 @@ PLAIN_DATA_PATHS = ("requirements.txt", "upstream.patch", "changes.diff", "versi
 
 
 class InventoryTests(FixtureCase):
+    def refused(self) -> None:
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("invalid choice: 'inventory'", result.stderr)
+
+    def classified(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
+        return files.Inventory(self.repo, load_config(self.repo)).classify()
+
     def test_inventory_classifies_make_toml_and_yaml(self) -> None:
         expected = {
             "Makefile": "make",
@@ -178,59 +181,20 @@ adapter = "path_scope"
 
     def test_valid_inventory_passes(self) -> None:
         self.add_file("b.py", "print('b')\n")
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 0, text)
-        self.assertIn("inventory: 5 files classified", result.stdout)
+        paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(len(paths), 5)
+        self.assertEqual(classes["b.py"], "python")
+        self.refused()
 
-    def test_list_class_prints_one_file_per_line(self) -> None:
-        self.add_file("b.py", "print('b')\n")
-        result = self.run_qg("inventory", "--list", "python")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "a.py\nb.py\n")
-
-    def test_inventory_prints_only_the_summary_with_ruff_ignores(self) -> None:
+    def test_inventory_ignores_ruff_configuration(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.lint]\nadapter = "lint"\n')
         self.add_file("ruff.toml", '[lint]\nper-file-ignores = { "a.py" = ["I001"] }\n')
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "inventory: 5 files classified\n")
-
-    def test_inventory_refuses_the_removed_listing_option(self) -> None:
-        result = self.run_qg("inventory", "--listing")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(result.stdout, "")
-        self.assertIn("unrecognized arguments: --listing", result.stderr)
-
-    def test_list_unknown_class_exits_2(self) -> None:
-        result = self.run_qg("inventory", "--list", "mystery")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("unknown class 'mystery'", text)
-
-    def test_unknown_class_is_reported_before_file_enumeration(self) -> None:
-        (self.repo / ".git" / "index").write_bytes(b"corrupt index\n")
-        result = self.run_qg("inventory", "--list", "missing")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertEqual(
-            result.stderr,
-            "inventory: unknown class 'missing'; "
-            "known classes: "
-            "bash, bash-test, c, c-header, c-header-test, c-test, ci, clojure, clojure-test, "
-            "config, cpp, cpp-test, csharp, csharp-test, doc, elixir, elixir-test, erlang, "
-            "erlang-test, fish, fish-test, fixture, go, go-test, haskell, haskell-test, java, java-test, "
-            "javascript, javascript-test, jsx, jsx-test, kotlin, kotlin-test, lisp, lisp-test, "
-            "lua, lua-test, ocaml, ocaml-test, other, perl, perl-test, php, php-test, python, "
-            "python-test, r, r-test, ruby, ruby-test, rust, rust-test, scala, scala-test, sql, "
-            "sql-test, submodule, swift, swift-test, tsx, tsx-test, typescript, typescript-test\n",
-        )
-        self.assertEqual(result.stdout, "")
-
-    def test_list_known_but_empty_class_prints_nothing(self) -> None:
-        result = self.run_qg("inventory", "--list", "lisp")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "")
+        paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(len(paths), 5)
+        self.assertEqual(classes["ruff.toml"], "config")
+        self.refused()
 
     def test_convention_table_classifies_files_by_location_name_and_language(self) -> None:
         expected = {
@@ -285,37 +249,41 @@ adapter = "path_scope"
     def test_unknown_shebang_document_is_unclassified(self) -> None:
         self.add_file("docs/notes.md", "#!/usr/bin/env mystery\n")
         self.add_file("broken", "#!\n")
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("docs/notes.md: unclassified", result.stderr)
-        self.assertIn("unknown interpreter 'mystery'", result.stderr)
-        self.assertIn("broken: unclassified (unknown interpreter '#!'", result.stderr)
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), 2)
+        self.assertIn("docs/notes.md: unclassified", text)
+        self.assertIn("unknown interpreter 'mystery'", text)
+        self.assertIn("broken: unclassified", text)
+        self.refused()
 
     def test_unclassified_file_fails(self) -> None:
         self.add_file("mystery.txt", "#!/usr/bin/env fish\n")
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), 1)
         self.assertIn("mystery.txt", text)
         self.assertIn("unclassified", text)
         self.assertIn("unknown interpreter 'fish'", text)
+        self.refused()
 
     def test_executable_file_of_no_known_kind_fails_by_kind(self) -> None:
         path = self.add_file("launch", "echo hello\n")
         path.chmod(0o755)
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), 1)
         self.assertIn("launch", text)
         self.assertIn("unclassified", text)
         self.assertIn("executable file of no known code language", text)
+        self.refused()
 
     def test_shebang_detection_needs_no_patterns(self) -> None:
         self.add_file("script", "#!/bin/sh\necho hi\n")
-        result = self.run_qg("inventory", "--list", "bash")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "script\n")
+        _paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["script"], "bash")
+        self.refused()
 
     def test_a_blob_is_classified_like_its_file(self) -> None:
         content = "#!/usr/bin/env --debug python3\nprint(1)\n"
@@ -377,28 +345,31 @@ adapter = "path_scope"
 
     def test_code_file_by_shebang_in_code_class_passes(self) -> None:
         self.add_file("script", "#!/usr/bin/env python3\nprint('x')\n")
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("inventory: 5 files classified", result.stdout)
+        _paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["script"], "python")
+        self.refused()
 
     def test_a_fifo_is_rejected(self) -> None:
         self.track_fifo()
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), 1)
         self.assertIn("pipe", text)
         self.assertIn("unsupported file type FIFO", text)
+        self.refused()
 
     def test_a_socket_is_rejected(self) -> None:
         self.add_file("sock", "regular\n")
         self.git("add", "sock")
         (self.repo / "sock").unlink()
         os.mknod(self.repo / "sock", stat.S_IFSOCK | 0o600)
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), 1)
         self.assertIn("sock", text)
         self.assertIn("unsupported file type socket", text)
+        self.refused()
 
     def test_an_untracked_metadata_shaped_name_is_its_own_file(self) -> None:
         name = "160000 " + "1" * 40 + " 0\tREADME.md"
@@ -411,34 +382,33 @@ adapter = "path_scope"
             if entry.path == name:
                 self.assertFalse(entry.gitlink)
 
-    def _inventory_after_deletion(
-        self, *, staged: bool
-    ) -> subprocess.CompletedProcess[str]:
+    def _inventory_after_deletion(self, *, staged: bool) -> tuple[list[str], list[object]]:
         self.add_file("gone.md", "# gone\n")
         self.git("add", "gone.md")
         (self.repo / "gone.md").unlink()
         if staged:
             self.git("add", "-u", "gone.md")
-        return self.run_qg("inventory")
+        paths, _classes, violations = self.classified()
+        return paths, list(violations)
 
     def test_a_deletion_is_not_enumerated(self) -> None:
         for staged in (False, True):
             with self.subTest(staged=staged):
-                result = self._inventory_after_deletion(staged=staged)
-                text = output(result)
-                self.assertEqual(result.returncode, 0, text)
-                self.assertNotIn("gone.md", text)
-                self.assertIn("inventory: 4 files classified", result.stdout)
+                paths, violations = self._inventory_after_deletion(staged=staged)
+                self.assertEqual(violations, [])
+                self.assertNotIn("gone.md", paths)
+                self.assertEqual(len(paths), 4)
+                self.refused()
 
     def test_a_replaced_worktree_entry_is_not_a_deletion(self) -> None:
         self.add_file("gone.md", "# gone\n")
         self.git("add", "gone.md")
         (self.repo / "gone.md").unlink()
         (self.repo / "gone.md").mkdir()
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 0, text)
-        self.assertIn("gone.md", [entry.path for entry in files.Repository(self.repo).entries()])
+        paths, _classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertIn("gone.md", paths)
+        self.refused()
 
     def test_shebang_reads_are_bounded(self) -> None:
         path = self.repo / "long-shebang"
@@ -488,9 +458,10 @@ adapter = "path_scope"
             "160000,1111111111111111111111111111111111111111,"
             "code-quality-gate",
         )
-        result = self.run_qg("inventory", "--list", "submodule")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stdout, "code-quality-gate\n")
+        _paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["code-quality-gate"], "submodule")
+        self.refused()
 
     def test_a_gitlink_stage_excludes_the_path_from_shebang_reads(self) -> None:
         self.add_file("script", "#!/bin/sh\necho hi\n")
@@ -510,9 +481,10 @@ adapter = "path_scope"
             capture_output=True,
             check=True,
         )
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stderr, "")
+        _paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["script"], "submodule")
+        self.refused()
 
     def test_gate_submodule_passes_the_quick_start_inventory(self) -> None:
         source = self.base / "gate-source"
@@ -543,34 +515,36 @@ adapter = "path_scope"
             str(source),
             "code-quality-gate",
         )
-        result = self.run_qg("inventory")
-        self.assertEqual(result.returncode, 0, output(result))
-        hygiene = self.run_qg("hygiene")
-        self.assertEqual(hygiene.returncode, 0, output(hygiene))
+        _paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual(classes["code-quality-gate"], "submodule")
+        hygiene = files.Inventory(self.repo, load_config(self.repo)).hygiene()
+        self.assertEqual(hygiene.messages, [])
+        self.refused()
 
     def test_every_violation_is_printed(self) -> None:
         self.add_file("mystery.txt", "#!/usr/bin/env mystery\n")
         executable = self.add_file("other.zzz", "x\n")
         executable.chmod(0o755)
-        result = self.run_qg("inventory")
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
+        _paths, _classes, violations = self.classified()
+        text = "\n".join(str(row) for row in violations)
+        self.assertEqual(len(violations), 2)
         self.assertIn("mystery.txt: unclassified", text)
         self.assertIn("other.zzz: unclassified", text)
         self.assertIn("executable file of no known code language", text)
+        self.refused()
 
     def test_enumeration_failure_fails_inventory(self) -> None:
         env = self.fake_git_failing_ls_files()
-        result = self.run_qg("inventory", env=env)
-        text = output(result)
-        self.assertEqual(result.returncode, 1, text)
-        self.assertIn("file enumeration failed", text)
-        self.assertIn("simulated enumeration failure", text)
+        self.assert_enumeration_failure(
+            env, "file enumeration failed", "simulated enumeration failure",
+        )
+        self.refused()
 
     def test_repo_must_be_top_level_of_work_tree(self) -> None:
         subdirectory = self.repo / "sub"
         subdirectory.mkdir()
-        result = self.run_qg("inventory", repo=subdirectory)
+        result = self.run_qg("standard", repo=subdirectory)
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("expected the top level of a git work tree", text)
@@ -578,14 +552,14 @@ adapter = "path_scope"
     def test_repo_must_be_a_git_work_tree(self) -> None:
         plain = self.base / "plain"
         plain.mkdir()
-        result = self.run_qg("inventory", repo=plain)
+        result = self.run_qg("standard", repo=plain)
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("expected the top level of a git work tree", text)
 
     def test_a_repo_path_that_cannot_be_resolved_exits_two_and_names_it(self) -> None:
         missing = self.base / "missing"
-        result = self.run_qg("inventory", repo=missing)
+        result = self.run_qg("standard", repo=missing)
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertEqual(result.stdout, "")
@@ -594,7 +568,7 @@ adapter = "path_scope"
 
     def test_a_repo_path_that_is_not_a_directory_exits_two(self) -> None:
         ordinary = self.add_file("ordinary.txt", "x\n")
-        result = self.run_qg("inventory", repo=ordinary)
+        result = self.run_qg("standard", repo=ordinary)
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertEqual(result.stdout, "")
@@ -605,22 +579,24 @@ adapter = "path_scope"
         subdirectory.mkdir()
         unresolved = self.base / "gone"
         with mock.patch.object(files.Repository, "_toplevel", return_value=str(unresolved)):
-            with self.assertRaises(files.UsageError) as raised:
+            with self.assertRaises(policy.UsageError) as raised:
                 files.Repository.resolve(str(subdirectory))
         self.assertEqual(
             str(raised.exception),
             f"{subdirectory.resolve()}: expected the top level of a git work "
             f"tree, got {unresolved}",
         )
+        self.refused()
 
     def test_default_repo_is_the_current_directory(self) -> None:
-        result = self.run_qg("inventory", include_repo=False, cwd=self.repo)
+        result = self.run_qg("standard", include_repo=False, cwd=self.repo)
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("inventory: 4 files classified", result.stdout)
+        self.assertIn("Fix order:", result.stdout)
+        self.refused()
 
     def test_missing_config_exits_2(self) -> None:
         self.config_path.unlink()
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("quality-gate.toml", text)
@@ -629,7 +605,7 @@ adapter = "path_scope"
 
     def test_invalid_toml_exits_2(self) -> None:
         self.write_config("[code\n")
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("quality-gate.toml", text)
@@ -637,10 +613,11 @@ adapter = "path_scope"
 
     def test_missing_code_section_is_accepted(self) -> None:
         self.write_config(BASE_CONFIG)
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("files classified", text)
+        self.assertIn("Fix order:", text)
+        self.refused()
 
     def test_code_table_is_refused(self) -> None:
         for name, table in (
@@ -653,7 +630,7 @@ adapter = "path_scope"
         ):
             with self.subTest(name=name):
                 self.write_config(f"{BASE_CONFIG}\n[code]\n{table}")
-                result = self.run_qg("inventory")
+                result = self.run_qg("standard")
                 text = output(result)
                 self.assertEqual(result.returncode, 2, text)
                 self.assertIn("top-level key 'code'", text)
@@ -661,7 +638,7 @@ adapter = "path_scope"
 
     def test_hygiene_max_bytes_wrong_type_exits_2(self) -> None:
         self.write_config(BASE_CONFIG + '\n[hygiene]\nmax_bytes = "big"\n')
-        result = self.run_qg("hygiene")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("hygiene.max_bytes", text)
@@ -669,7 +646,7 @@ adapter = "path_scope"
 
     def test_hygiene_max_bytes_negative_exits_2(self) -> None:
         self.write_config(BASE_CONFIG + "\n[hygiene]\nmax_bytes = -1\n")
-        result = self.run_qg("hygiene")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("hygiene.max_bytes", text)
@@ -691,7 +668,7 @@ adapter = "path_scope"
         for name, config, key in cases:
             with self.subTest(name=name):
                 self.write_config(config)
-                result = self.run_qg("inventory")
+                result = self.run_qg("standard")
                 text = output(result)
                 self.assertEqual(result.returncode, 2, text)
                 self.assertIn(key, text)
@@ -703,7 +680,7 @@ adapter = "path_scope"
             + '\n[checks.bad]\nadapter = "clones"\n'
             'min_tokens = 0\n'
         )
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("checks.bad.min_tokens", text)
@@ -716,7 +693,7 @@ adapter = "path_scope"
             'min_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
         )
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
         self.assertNotIn("checks.bad.baseline", text)
@@ -727,7 +704,7 @@ adapter = "path_scope"
             + '\n[checks.bad]\nadapter = "source_chars"\n'
             'extra = 1\n'
         )
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         text = output(result)
         self.assertEqual(result.returncode, 2, text)
         self.assertIn("checks.bad.extra", text)

@@ -1355,7 +1355,7 @@ class KeyTests(ShapeCase):
         self.assertIn("allowed keys", output(result))
 
     def test_the_policy_keys_are_parsed_with_their_defaults(self) -> None:
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
         spec = load_config(self.repo).checks["shape"].spec
         self.assertEqual(spec, shape_spec())

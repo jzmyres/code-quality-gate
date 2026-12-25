@@ -62,7 +62,7 @@ class RemovedInputTests(FixtureCase):
 
     def test_baseline_policy_key_is_refused(self) -> None:
         self.write_smoke_baseline_policy()
-        result = self.run_qg_process("inventory")
+        result = self.run_qg_process("standard")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("baseline", result.stderr)
         self.assertIn("unknown key", result.stderr)
@@ -72,10 +72,20 @@ class RemovedInputTests(FixtureCase):
             'adapter = "source_chars"\n',
             'adapter = "source_chars"\ndirection = "max"\n',
         ))
-        result = self.run_qg_process("inventory")
+        result = self.run_qg_process("standard")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("direction", result.stderr)
         self.assertIn("unknown key", result.stderr)
+
+    def test_separate_inventory_hygiene_and_base_are_refused(self) -> None:
+        for command in ("inventory", "hygiene"):
+            with self.subTest(command=command):
+                result = self.run_qg_process(command)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn(f"invalid choice: {command!r}", result.stderr)
+        check = self.run_qg_process("check", "--base", "HEAD")
+        self.assertEqual(check.returncode, 2, output(check))
+        self.assertIn("unrecognized arguments: --base HEAD", check.stderr)
 
 
 class RepoMapCliTests(FixtureCase):
@@ -94,13 +104,13 @@ class RepoMapCliTests(FixtureCase):
                     BASE_CONFIG
                     + f'\n[checks.probe]\nadapter = "{adapter}"\n{settings}'
                 )
-                result = self.run_qg("inventory")
+                result = self.run_qg("standard")
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(f"checks.probe.{key}: unknown key", result.stderr)
 
     def test_the_removed_mutation_adapter_is_refused(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.probe]\nadapter = "mutation"\n')
-        result = self.run_qg("inventory")
+        result = self.run_qg("standard")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.probe.adapter: expected one of", result.stderr)
         self.assertIn("got str 'mutation'", result.stderr)
@@ -110,7 +120,7 @@ class RepoMapCliTests(FixtureCase):
             'adapter = "source_chars"',
             'adapter = "command"\nrun = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
         ))
-        result = self.run_qg_process("inventory")
+        result = self.run_qg_process("standard")
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn("checks.smoke.adapter: expected one of", result.stderr)
         self.assertIn("got str 'command'", result.stderr)
@@ -136,14 +146,14 @@ class RepoMapCliTests(FixtureCase):
 class CliHelperContractTests(unittest.TestCase):
     def test_resolve_check_scope_resolves_only_a_selected_scope(self) -> None:
         root = Path("/fixture")
-        args = cli._Options(command="check", base="main", diff_base="origin/main")
+        args = cli._Options(command="check", diff_base="origin/main")
         invocation = cli._Invocation()
         with mock.patch.object(CheckScope, "resolve", autospec=True) as resolve:
             cli._resolve_check_scope(root, args, invocation)
             resolve.assert_not_called()
-            invocation.scope = CheckScope("partial", "main")
+            invocation.scope = CheckScope("partial")
             cli._resolve_check_scope(root, args, invocation)
-            resolve.assert_called_once_with(invocation.scope, root, "main", "origin/main")
+            resolve.assert_called_once_with(invocation.scope, root, "origin/main")
 
     def test_run_recorded_command_dispatches_standard_only(self) -> None:
         """Dispatch the standard command and leave gate commands to the caller."""

@@ -1315,7 +1315,7 @@ class RepoMapTests(FixtureCase):
 
     def test_targeted_run_keeps_scope_and_lists_omissions(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()
-        document, snapshot = self.snapshot("--only", "tests", "--base", "main", "--diff-base", head)
+        document, snapshot = self.snapshot("--only", "tests", "--diff-base", head)
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["result_scope"], document["scope"])
         self.assertEqual(snapshot["diff_base"], document["diff_base"])
@@ -1698,7 +1698,7 @@ class RepoMapTests(FixtureCase):
     def test_failed_measurement_remains_unknown(self) -> None:
         self.add_file("tests/test_sample.py", "raise RuntimeError('coverage failed')\n")
         self.add_file("pkg/a:literal.py", "def choose():\n    return 2\n")
-        _, snapshot = self.snapshot("--base", "main")
+        _, snapshot = self.snapshot()
         self.assertEqual(snapshot["scope"], "targeted")
         self.assertEqual(snapshot["result_scope"], "targeted")
         unknown = next(row for row in report_rows(snapshot, "not_measured") if row["check"] == "crap")

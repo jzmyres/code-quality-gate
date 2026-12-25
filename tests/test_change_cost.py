@@ -106,7 +106,7 @@ reason = "Licence text"
         self.assertIsNotNone(config)
         assert config is not None
         scope = files.CheckScope.requested(full=True)
-        scope.resolve(self.repo, None, "HEAD^")
+        scope.resolve(self.repo, "HEAD^")
         with (
             mock.patch.object(module_graph, '_extract_graph') as extract,
             mock.patch.object(module_graph, '_dependencies') as dependencies,

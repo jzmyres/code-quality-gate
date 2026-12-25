@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import sys
 from dataclasses import dataclass
@@ -12,17 +10,16 @@ from typing import Never
 
 from . import checks, runner
 from .adapters import (
-    MutationOptions, candidate_policy, judging_files, language_drivers, load_config,
+    MutationOptions, candidate_policy, language_drivers, load_config,
 )
 from .files import (
     CheckScope,
-    Inventory,
     ReadRecord,
     Repository,
 )
 from .gate_result import RESULT_SCHEMA, RunDocument
-from .identity import RunIdentity
-from .policy import Builtin, Config, ConfigDocument, GateError, UsageError
+from .interface import TABLE as INTERFACE
+from .policy import Config, ConfigDocument, GateError, UsageError
 from .survey import command_survey
 from .tools import (
     RunTools,
@@ -56,85 +53,81 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--repo",
         metavar="DIR",
-        help="top level of the git work tree (default: current directory)",
+        help=INTERFACE["--repo"].question,
     )
-    parser.add_argument("--tools-dir", metavar="DIR", help="cache directory for pinned tools")
+    parser.add_argument("--tools-dir", metavar="DIR", help=INTERFACE["--tools-dir"].question)
     commands = parser.add_subparsers(
         dest="command", required=True, parser_class=_Parser
     )
 
-    inventory = commands.add_parser(Builtin.INVENTORY.value, help="classify every file")
-    inventory.add_argument(
-        "--list", dest="list_class", metavar="CLASS", help="print one class's files"
-    )
-    commands.add_parser(Builtin.HYGIENE.value, help="check ignored and oversized files")
-    tools = commands.add_parser(_TOOLS_COMMAND, help="manage pinned external tools")
+    tools = commands.add_parser(_TOOLS_COMMAND, help=INTERFACE["tools"].question)
     tool_commands = tools.add_subparsers(
         dest="tools_command", required=True, parser_class=_Parser
     )
-    fetch = tool_commands.add_parser("fetch", help="install or verify pinned tools")
-    fetch.add_argument("--lock", metavar="FILE", help="tool lock file")
+    fetch = tool_commands.add_parser("fetch", help=INTERFACE["tools fetch"].question)
+    fetch.add_argument("--lock", metavar="FILE", help=INTERFACE["--lock"].question)
     fetch.add_argument(
         "--check",
         action="store_true",
-        help="verify cached installs offline (use python3 -BI for no bytecode writes)",
+        help=INTERFACE["--check"].question,
     )
-    path = tool_commands.add_parser("path", help="print a pinned tool's binary")
-    path.add_argument("name", metavar="NAME")
-    check = commands.add_parser(_CHECK_COMMAND, help="run every configured check")
+    path = tool_commands.add_parser("path", help=INTERFACE["tools path"].question)
+    path.add_argument("name", metavar="NAME", help=INTERFACE["tools path NAME"].question)
+    check = commands.add_parser(_CHECK_COMMAND, help=INTERFACE["check"].question)
     check.add_argument(
         "--cpu-unit", choices=runner.Workers.UNITS, default=runner.Workers.LOGICAL,
-        help="size the worker count by logical CPUs or physical cores (default: logical)",
+        help=INTERFACE["--cpu-unit"].question,
     )
-    check.add_argument("--base", metavar="REV", help="target the merge base with REV (default: main)")
-    check.add_argument("--full", action="store_true", help="run full verification")
+    check.add_argument("--full", action="store_true", help=INTERFACE["--full"].question)
     check.add_argument(
         "--preflight", action="store_true",
-        help="run every configured check on the changed scope against --diff-base",
+        help=INTERFACE["--preflight"].question,
     )
-    check.add_argument("--diff-base", metavar="REV", help="judge diff-sensitive checks from REV")
+    check.add_argument("--diff-base", metavar="REV", help=INTERFACE["--diff-base"].question)
     check.add_argument(
-        "--map", dest="map_path", metavar="PATH", help="write this run's repository map to PATH",
+        "--map", dest="map_path", metavar="PATH", help=INTERFACE["--map"].question,
     )
-    check.add_argument("--progress", action="store_true", help="write progress events to stderr")
+    check.add_argument("--progress", action="store_true", help=INTERFACE["--progress"].question)
     check.add_argument(
         "--json",
         action="store_true",
-        help="write one JSON result document to stdout",
+        help=INTERFACE["--json"].question,
     )
     check.add_argument(
         "--only",
         metavar="CHECK",
         nargs="+",
-        help="run only these checks and their prerequisites as a partial run",
+        help=INTERFACE["--only"].question,
     )
-    mutate = commands.add_parser(_MUTATE_COMMAND, help="judge production functions with mutation tests")
-    mutate.add_argument("paths", nargs="*", metavar="PATH", help="production files or directories to judge")
+    mutate = commands.add_parser(_MUTATE_COMMAND, help=INTERFACE["mutate"].question)
+    mutate.add_argument("paths", nargs="*", metavar="PATH", help=INTERFACE["mutate PATH"].question)
     mutate.add_argument(
         "--budget-seconds",
         dest="budget_seconds", type=float, default=MutationOptions.DEFAULT_SECONDS, metavar="SECONDS",
-        help="wall-clock limit for the whole mutation run (default: 600)",
+        help=INTERFACE["--budget-seconds"].question,
     )
-    mutate.add_argument("--json", action="store_true", help="write one JSON result to stdout")
+    mutate.add_argument("--json", action="store_true", help=INTERFACE["--json"].question)
     mutate.add_argument(
         "--cpu-unit", choices=runner.Workers.UNITS, default=runner.Workers.LOGICAL,
-        help="size the worker count by logical CPUs or physical cores (default: logical)",
+        help=INTERFACE["--cpu-unit"].question,
     )
-    survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
-    survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
-    survey.add_argument("--progress", action="store_true", help="write progress events to stderr")
+    survey = commands.add_parser(_SURVEY_COMMAND, help=INTERFACE["survey"].question)
+    survey.add_argument(
+        "--map", dest="map_path", metavar="PATH", required=True, help=INTERFACE["--map"].question,
+    )
+    survey.add_argument("--progress", action="store_true", help=INTERFACE["--progress"].question)
     catalog = commands.add_parser(
-        _CATALOG_COMMAND, help="prove every catalog rule against its fixtures"
+        _CATALOG_COMMAND, help=INTERFACE["catalog"].question
     )
     catalog.add_argument(
-        "--fixtures", metavar="DIR", help="fixture directory (default: tests/fixtures/catalog)"
+        "--fixtures", metavar="DIR", help=INTERFACE["--fixtures"].question,
     )
     catalog.add_argument(
-        "--complete", action="store_true", help="require every rule and language to have fixtures"
+        "--complete", action="store_true", help=INTERFACE["--complete"].question,
     )
-    catalog.add_argument("--gate", metavar="DIR", help="run the gate checked out at DIR")
+    catalog.add_argument("--gate", metavar="DIR", help=INTERFACE["--gate"].question)
     commands.add_parser(
-        _STANDARD_COMMAND, help="print the general principles and each enabled check's standard"
+        _STANDARD_COMMAND, help=INTERFACE["standard"].question
     )
     return parser
 
@@ -144,14 +137,12 @@ class _Options:
     repo: str | None = None
     tools_dir: str | None = None
     command: str = ""
-    list_class: str | None = None
     tools_command: str = ""
     lock: str | None = None
     check: bool = False
     name: str = ""
     paths: list[str] | None = None
     budget_seconds: float | None = None
-    base: str | None = None
     full: bool = False
     preflight: bool = False
     cpu_unit: str = runner.Workers.LOGICAL
@@ -168,7 +159,7 @@ class _Options:
         if self.command != _CHECK_COMMAND:
             return None
         return CheckScope.requested(
-            full=self.full, only=self.only, base=self.base, preflight=self.preflight,
+            full=self.full, only=self.only, preflight=self.preflight,
         )
 
 
@@ -248,20 +239,6 @@ def _run_check(
     )
 
 
-def _run_inventory(
-    root: Path, config: Config, tools: RunTools, args: _Options, _invocation: _Invocation,
-) -> int:
-    """Print the inventory only when the inputs that decided it are valid and stayed unchanged."""
-    identity = RunIdentity.start(root, config, tools, judging_files(config))
-    listing = io.StringIO()
-    with contextlib.redirect_stdout(listing):
-        code = Inventory(root, config).command(args.list_class)
-    if changes := identity.changes():
-        raise UsageError(f"inventory: error: {changes}")
-    print(listing.getvalue(), end="")
-    return code
-
-
 def _run_mutate(
     root: Path, config: Config, _tools: RunTools, args: _Options, _invocation: _Invocation,
 ) -> int:
@@ -274,7 +251,6 @@ def _run_mutate(
 _IDENTIFIED_COMMANDS = {
     _CHECK_COMMAND: _run_check,
     _MUTATE_COMMAND: _run_mutate,
-    Builtin.INVENTORY: _run_inventory,
 }
 
 
@@ -300,7 +276,6 @@ def _reject_preflight_options(args: _Options) -> None:
     if not args.preflight:
         return
     conflicts = {
-        "--base": args.base is not None,
         "--full": args.full,
         "--only": args.only is not None,
     }
@@ -316,18 +291,15 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
     if invocation.scope is None:
         return
     _reject_preflight_options(args)
-    if args.full and (args.only is not None or args.base is not None):
-        raise UsageError("qg.py: --full: cannot be combined with --only or --base")
+    if args.full and args.only is not None:
+        raise UsageError("qg.py: --full: cannot be combined with --only")
 
 
 def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
     invocation.policy = candidate_policy(root)
     config = load_config(root, invocation.policy)
     with RunTools.pinned(default_lock_path()) as tools:
-        identified = _IDENTIFIED_COMMANDS.get(args.command)
-        if identified is not None:
-            return identified(root, config, tools, args, invocation)
-        return int(not Inventory(root, config).hygiene().show())
+        return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
 
 
 def _report_cli_error(
@@ -346,7 +318,7 @@ def _report_cli_error(
 
 def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) -> None:
     if invocation.scope is not None:
-        invocation.scope.resolve(root, args.base, args.diff_base)
+        invocation.scope.resolve(root, args.diff_base)
 
 
 def _run_recorded_command(args: _Options) -> int | None:

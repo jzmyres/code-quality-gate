@@ -21,7 +21,7 @@ adapter = "api_shape"
 
 class _PackageEntryTests(FixtureCase):
     def test_package_entry_runs_the_gate_command(self) -> None:
-        argv = ["--repo", str(self.repo), "inventory"]
+        argv = ["--repo", str(self.repo), "standard"]
         try:
             with (
                 contextlib.redirect_stdout(io.StringIO()),

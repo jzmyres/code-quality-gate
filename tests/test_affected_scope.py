@@ -140,7 +140,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
 
     def test_owner_case_policy_change(self) -> None:
         self.delta.seed_policy_change()
-        targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+        targeted = self.delta.run_gate("--diff-base", self.delta.revision)
         lint = self.check_by_id(targeted[1], "lint")
         self.assertNotEqual(targeted[1]["policy_sha256"], self.delta.policy_sha256)
         self.assertEqual(lint["outcome"], "fail")
@@ -152,7 +152,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
             self.delta.seed_tool_change()
         commands = [call.args[0][:2] for call in launches.call_args_list]
         self.assertIn([str(self.ruff_binary()), "check"], commands)
-        targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+        targeted = self.delta.run_gate("--diff-base", self.delta.revision)
         lint = self.check_by_id(targeted[1], "lint")
         self.assertFalse(lint["satisfied"])
         self.assertIn("ruff missing-fixture-version is not installed", report_text(lint, "reason"))
@@ -172,7 +172,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.fixture_gate()
         self.delta.change_gate_source()
         self.delta.process_runner = True
-        targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+        targeted = self.delta.run_gate("--diff-base", self.delta.revision)
         self.assertEqual(targeted[1]["changed_paths"], [])
         findings = self.check_by_id(targeted[1], "chars")["findings"]
         self.assertEqual(
@@ -352,19 +352,9 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         document = self.assert_widened("scope base unavailable")
         self.assertIsNone(document["resolved_base"])
         self.assertIsNone(document["changed_paths"])
-        result, error = self.delta.run_gate("--base", "main")
-        self.assertEqual(result.returncode, 2, output(result))
-        self.assertEqual(error["scope"], "targeted")
-        self.assertIn("no such revision", _text(error["error"]))
-
-    def test_valid_ref_with_no_merge_base_widens(self) -> None:
-        self.delta.source_policy()
-        self.commit_all()
-        tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()
-        unrelated = self.git("commit-tree", tree, "-m", "unrelated").stdout.strip()
-        document = self.assert_widened("scope merge base unavailable", "--base", unrelated)
-        self.assertEqual(document["base"], unrelated)
-        self.assertIsNone(document["resolved_base"])
+        removed = self.run_qg("check", "--base", "main")
+        self.assertEqual(removed.returncode, 2, output(removed))
+        self.assertIn("unrecognized arguments: --base main", removed.stderr)
 
     def test_inventory_recounts_after_rename_and_unstaged_revert(self) -> None:
         self.delta.source_policy()
@@ -409,7 +399,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
                 python_lang, "_read_source", wraps=python_lang._read_source,
             ) as owners,
         ):
-            targeted = self.delta.run_gate("--base", self.delta.revision, "--diff-base", self.delta.revision)
+            targeted = self.delta.run_gate("--diff-base", self.delta.revision)
         for reader in (comment_read, env_read):
             self.assertCountEqual([call.args[1] for call in reader.call_args_list],
                                   ["pkg/__init__.py", "pkg/a.py", "pkg/b.py", "pkg/new.py",

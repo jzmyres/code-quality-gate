@@ -203,7 +203,7 @@ class TestEvidenceTests(FixtureCase):
                 self.assert_occurrences(expected, [row[:3] for row in report["records"]])
                 self.assertEqual(report["ids"], [row[1] for row in expected])
                 self.assert_work(expected, discoveries=1 if workers == "1" else 3)
-        for scope in ((), ("--base", "HEAD")):
+        for scope in ((), ("--diff-base", "HEAD")):
             with self.subTest(scope=scope):
                 check = self.gate_rows("tests", *scope)
                 rows = report_rows(check, "test_results")
@@ -219,7 +219,7 @@ class TestEvidenceTests(FixtureCase):
         native = self.base / "native.jsonl"
         self.add_file("tests/suite.el", ERT_SUITE.replace("NATIVE-LOG", json.dumps(str(native))))
         self.commit_all()
-        for scope in ((), ("--base", "HEAD")):
+        for scope in ((), ("--diff-base", "HEAD")):
             with self.subTest(scope=scope):
                 if scope:
                     self.add_file("src/core.el", ERT_MODULE + "\n")
@@ -387,7 +387,7 @@ class TestEvidenceTests(FixtureCase):
             mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch,
             mock.patch.object(shell_syntax, "run", wraps=shell_syntax.run) as adapter_launch,
         ):
-            check = self.gate_rows("tests", "--base", "HEAD")
+            check = self.gate_rows("tests", "--diff-base", "HEAD")
         commands = (*launch.call_args_list, *adapter_launch.call_args_list)
         command, = [call.args[0] for call in commands if str(SHARDS) in call.args[0]]
         self.assertNotIn("--affected", command)

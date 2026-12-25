@@ -285,10 +285,9 @@ reasons.max_test_cost_medians = "allow the selected suite"
         self.assertIn("--diff-base", str(document["error"]))
         self.assertNotIn("preflight", document)
 
-    def test_preflight_excludes_base_full_only_prune_and_record(self) -> None:
+    def test_preflight_excludes_base_full_and_only(self) -> None:
         self.delta.verify_base()
         cases = (
-            ("--base", ("--base", self.delta.revision)),
             ("--full", ("--full",)),
             ("--only", ("--only", "chars")),
         )
@@ -299,6 +298,11 @@ reasons.max_test_cost_medians = "allow the selected suite"
                 self.assertEqual(result.returncode, 2, text)
                 self.assertIn(f"--preflight: cannot be combined with {flag}", text)
                 self.assertNotIn("check: inventory", text)
+        removed = self.run_qg(
+            "check", "--preflight", "--diff-base", self.delta.revision, "--base", self.delta.revision,
+        )
+        self.assertEqual(removed.returncode, 2, output(removed))
+        self.assertIn("unrecognized arguments: --base", removed.stderr)
 
     def _file_local_policy(self, names: list[str]) -> str:
         policy = CONFIG

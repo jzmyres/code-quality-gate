@@ -10,7 +10,7 @@ import shlex
 import stat
 import sys
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -675,8 +675,7 @@ class CheckScope:
 
     @classmethod
     def requested(
-        cls, *, full: bool = False, only: list[str] | None = None, base: str | None = None,
-        preflight: bool = False,
+        cls, *, full: bool = False, only: list[str] | None = None, preflight: bool = False,
     ) -> CheckScope:
         """Derive the initial evaluation scope from CLI selectors."""
         if preflight:
@@ -684,28 +683,42 @@ class CheckScope:
         if full:
             return cls(cls.FULL)
         if only is not None:
-            return cls(cls.PARTIAL, base)
-        return cls(cls.TARGETED, base if base is not None else "main")
+            return cls(cls.PARTIAL)
+        return cls(cls.TARGETED, "main")
 
-    def resolve(self, root: Path, explicit_base: str | None, judged: str | None) -> None:
+    def resolve(self, root: Path, judged: str | None) -> None:
         """Resolve the judged commit and changed files, widening when Git evidence is incomplete."""
         self.judged = DiffBaseOverride.requested(root, judged)
         repository = Repository(root)
         if self.name == self.PREFLIGHT:
             self._resolve_preflight(repository, judged)
             return
-        if self.reference is None:
+        if self.name == self.FULL:
             return
-        commit, problem = repository.commit(self.reference)
-        if commit is None:
-            self._unresolved(explicit_base, problem)
-            return
-        operation = f"check: --base {self.reference!r}: changed-file selection"
-        self.commit = _merge_base(repository, commit, operation)
-        if self.commit is None:
-            self.reason = f"scope merge base unavailable for {self.reference!r}"
-            return
-        self.changed = _scope_paths(repository, self.commit, operation)
+        self._resolve_reference(repository, judged)
+
+    def _resolve_reference(self, repository: Repository, judged: str | None) -> None:
+        base = self.judged.base
+        if base is not None:
+            self.reference = None
+            target = base.commit
+            operation = f"check: --diff-base {judged!r}: changed-file selection"
+        else:
+            reference = self.reference
+            if reference is None:
+                return
+            resolved, problem = repository.commit(reference)
+            if resolved is None:
+                self.reason = f"scope base unavailable: {reference!r} {problem}"
+                return
+            operation = f"check: {reference!r}: changed-file selection"
+            merged = _merge_base(repository, resolved, operation)
+            if merged is None:
+                self.reason = f"scope merge base unavailable for {reference!r}"
+                return
+            target = merged
+        self.commit = target
+        self.changed = _scope_paths(repository, target, operation)
 
     def _resolve_preflight(self, repository: Repository, judged: str | None) -> None:
         base = self.judged.base
@@ -714,11 +727,6 @@ class CheckScope:
         self.commit = base.commit
         operation = f"check: --preflight --diff-base {judged!r}: changed-file selection"
         self.changed = _scope_paths(repository, base.commit, operation)
-
-    def _unresolved(self, explicit_base: str | None, problem: str) -> None:
-        if explicit_base is not None:
-            raise UsageError(f"check: --base {explicit_base!r}: expected an existing commit, {problem}")
-        self.reason = f"scope base unavailable: {self.reference!r} {problem}"
 
     def report(self) -> Report:
         """Emit the requested base and effective changed-file scope for the run document."""
@@ -1317,91 +1325,6 @@ def _unused_module_violations(
     ]
 
 
-@dataclass(frozen=True)
-class _InventoryOutcome:
-    status: int
-    stream: str
-    templates: tuple[str, ...]
-    lines_key: str = ""
-
-
-_INVENTORY_OUTCOMES = {
-    "unknown_class": _InventoryOutcome(
-        2,
-        "stderr",
-        (
-            "inventory: unknown class {value}; "
-            "known classes: {known}",
-        ),
-    ),
-    "error": _InventoryOutcome(
-        1, "stderr", ("inventory: {value}",)
-    ),
-    "violations": _InventoryOutcome(
-        1, "stderr", (), "violations_lines"
-    ),
-    "listing": _InventoryOutcome(0, "stdout", (), "listing_lines"),
-    "summary": _InventoryOutcome(
-        0,
-        "stdout",
-        ("inventory: {files} files classified",),
-    ),
-}
-
-
-def _inventory_lines(
-    kind: str, values: dict[str, str | int | list[str] | GateError],
-) -> tuple[int, str, tuple[str, ...]]:
-    outcome = _INVENTORY_OUTCOMES[kind]
-    lines = values.get(outcome.lines_key)
-    rendered = tuple(lines) if isinstance(lines, list) and lines else tuple(
-        template.format(**values) for template in outcome.templates
-    )
-    return outcome.status, outcome.stream, rendered
-
-
-def _inventory_kind(
-    *, unknown: bool, violations: Sequence[Violation], listing: bool
-) -> str:
-    if unknown:
-        return "unknown_class"
-    if violations:
-        return "violations"
-    if listing:
-        return "listing"
-    return "summary"
-
-
-def _inventory_outcome(
-    files: list[str],
-    classes: dict[str, str],
-    violations: Sequence[Violation],
-    list_class: str | None,
-) -> tuple[int, str, tuple[str, ...]]:
-    unknown = list_class not in (None, *InventoryClasses.TABLE)
-    violations_lines = [
-        f"inventory: {violation}" for violation in violations
-    ]
-    listing_lines = [
-        relative
-        for relative in sorted(classes)
-        if classes[relative] == list_class
-    ]
-    kind = _inventory_kind(
-        unknown=unknown, violations=violations, listing=list_class is not None
-    )
-    return _inventory_lines(
-        kind,
-        {
-            "files": len(files),
-            "value": repr(list_class),
-            "known": _known_names(sorted(InventoryClasses.TABLE)),
-            "violations_lines": violations_lines,
-            "listing_lines": listing_lines,
-        },
-    )
-
-
 def _size_violation(root: Path, relative: str, max_bytes: int) -> Violation | None:
     try:
         info = (root / relative).lstat()
@@ -1457,22 +1380,6 @@ class Inventory:
             {},
             {entry.path for entry in entries if entry.gitlink},
         ).validate()
-
-    def _report(self, list_class: str | None) -> tuple[int, str, tuple[str, ...]]:
-        if list_class is not None and list_class not in InventoryClasses.TABLE:
-            return _inventory_outcome([], {}, [], list_class)
-        files, classes, violations = self.classify()
-        return _inventory_outcome(files, classes, violations, list_class)
-
-    def command(self, list_class: str | None = None) -> int:
-        """Print inventory results or the selected class's paths and return the CLI status."""
-        try:
-            status, stream, lines = self._report(list_class)
-        except GateError as error:
-            status, stream, lines = _inventory_lines("error", {"value": error})
-        for line in lines:
-            print(line, file=getattr(sys, stream))
-        return status
 
     def hygiene(self) -> _HygieneResult:
         """Check path types, forbidden paths and file sizes against repository policy."""

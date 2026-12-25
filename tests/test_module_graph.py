@@ -2131,7 +2131,7 @@ source "$(dirname "$0")/sibling.sh"
                 path = self.repo / target
                 original = path.read_text(encoding="utf-8")
                 path.write_text(original + "(defconst fixture-answer 2)\n", encoding="utf-8")
-                result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
+                result, document = self.run_json("--only", "module-graph", "--diff-base", "HEAD")
                 self.git("restore", "--source=HEAD", "--staged", "--worktree", target)
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertEqual(report_strings(document, "changed_paths"), [target])
@@ -3479,7 +3479,7 @@ adapter = "clones"
             expected.extend(edge(source, target, line) for line, (_, target) in enumerate(declarations, 1))
         self.commit_all()
         self.add_file("a.py", "print('changed')\n")
-        check = self.tree(1, "--base", "HEAD")
+        check = self.tree(1, "--diff-base", "HEAD")
         report = check["measurement"]
         leaves = self.assert_tree_leaves(report_object(report, "tree"))
         self.assertEqual(report_value(report, "modules"), leaves)
@@ -3625,7 +3625,7 @@ status = {status}
         self.commit_all()
         self.add_file("broken.el", "(provide 'broken)\n(")
         self.add_file("broken.py", "import (\n")
-        result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
+        result, document = self.run_json("--only", "module-graph", "--diff-base", "HEAD")
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(check["outcome"], "error")
@@ -3818,7 +3818,7 @@ sh ./caller.sh
         trees, occurrences = self.cycle_fixture(4, extra=True)
         with self.mock_shell_parser(trees):
             check = self.tree(1)
-            completed, document = self.run_json("--base", "HEAD",
+            completed, document = self.run_json("--diff-base", "HEAD",
                                                 env=self.default_tool_env())
         self.assertEqual(completed.returncode, 1, output(completed))
         full = report_object(check, "measurement")
@@ -3943,7 +3943,7 @@ sh ./caller.sh
         with mock.patch.object(
             module_graph, "_dependencies", wraps=module_graph._dependencies,
         ) as extract:
-            result, document = self.run_json("--only", "module-graph", "--base", "HEAD")
+            result, document = self.run_json("--only", "module-graph", "--diff-base", "HEAD")
         self.assertEqual(result.returncode, 1)
         self.assertIn("unclassified.data", result.stderr)
         check = self.check_by_id(document, "module-graph")

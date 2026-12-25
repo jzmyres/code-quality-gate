@@ -11,6 +11,7 @@ from support import (
     BASE_CONFIG,
     FixtureCase,
     output,
+    report_array,
     report_text,
 )
 
@@ -104,20 +105,19 @@ class OneResolutionTests(FixtureCase):
         self.assertEqual(document["diff_base"], expected)
         self.assertEqual(self.measurements(document), [expected])
 
-    def test_partial_keeps_a_separate_targeted_reference(self) -> None:
+    def test_partial_uses_the_judged_base_for_its_scope(self) -> None:
         result, document = self.run_json(
-            "--only", "source-chars", "--base", "HEAD", "--diff-base", self.base_commit,
+            "--only", "source-chars", "--diff-base", self.base_commit,
         )
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["scope"], "partial")
-        self.assertEqual(document["resolved_base"], self.git("rev-parse", "HEAD").stdout.strip())
+        self.assertEqual(document["resolved_base"], self.base_commit)
+        self.assertEqual(report_array(document, "changed_paths"), ["pkg/mod.py"])
         self.assertEqual(report_value(document, "diff_base", "commit"), self.base_commit)
-        for options in (("--only", "shape"), ("--base", "HEAD")):
-            with self.subTest(options=options):
-                result, document = self.run_json("--full", *options)
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(document["scope"], "full")
-                self.assertIn("cannot be combined", report_text(document, "error"))
+        result, document = self.run_json("--full", "--only", "shape")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["scope"], "full")
+        self.assertIn("cannot be combined", report_text(document, "error"))
 
     def test_policy_diff_base_is_pinned_before_dispatch(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()

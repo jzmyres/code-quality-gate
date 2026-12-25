@@ -73,25 +73,25 @@ class ModuleGraphScopeTests(SharedRepoCase):
     def test_changed_paths_include_committed_staged_renamed_and_untracked_files(self) -> None:
         self.add_file("library/z.py", "import library.api\n")
         self.commit_all("add an internal caller")
-        _, document = self.run_json("--base", "HEAD")
+        _, document = self.run_json("--diff-base", "HEAD")
         self.assertEqual(document["changed_paths"], [])
 
         self.git("mv", "README.md", "MOVED.md")
         self.change_feature()
-        _, document = self.run_json("--base", "HEAD")
+        _, document = self.run_json("--diff-base", "HEAD")
         self.assertEqual(document["changed_paths"], ["MOVED.md", "README.md", "app/main.py"])
 
         self.git("mv", "MOVED.md", "README.md")
         self.commit_all("feature")
         self.add_file("README.md", "# changed\n")
         self.git("add", "README.md")
-        _, document = self.run_json("--base", "HEAD^", "--diff-base", "HEAD^")
+        _, document = self.run_json("--diff-base", "HEAD^")
         self.assertEqual(document["changed_paths"], ["README.md", "app/main.py"])
 
         self.git("restore", "--source=HEAD", "--staged", "--worktree", "README.md")
         self.add_file("README.md", "# changed\n")
         self.add_file("app/new.py", "value = 2\n")
-        _, document = self.run_json("--base", "HEAD")
+        _, document = self.run_json("--diff-base", "HEAD")
         self.assertCountEqual(report_array(document, "changed_paths"), ["README.md", "app/new.py"])
 
         (self.repo / "app/new.py").unlink()
@@ -99,35 +99,8 @@ class ModuleGraphScopeTests(SharedRepoCase):
         self.git("commit", "-q", "--allow-empty", "-m", "restore the tracked files")
         self.add_file("README.md", "# changed\n")
         self.add_file("orphan.py", "value = 2\n")
-        _, document = self.run_json("--base", "HEAD")
+        _, document = self.run_json("--diff-base", "HEAD")
         self.assertEqual(document["changed_paths"], ["README.md", "orphan.py"])
-
-    def test_invalid_base_is_a_command_error(self) -> None:
-        self.write_config(self.config + """
-[checks.graph]
-adapter = "module_graph"
-
-[checks.tree]
-adapter = "module_graph"
-""")
-        invalid = "qg-unknown-revision"
-        for flag in ("--base",):
-            with self.subTest(flag=flag):
-                self.assert_command_error(invalid, flag, invalid)
-
-    def test_invalid_base_is_a_command_error_with_an_unclassified_file(self) -> None:
-        self.write_config(self.config + """
-[checks.graph]
-adapter = "module_graph"
-
-[checks.tree]
-adapter = "module_graph"
-""")
-        self.add_file("unknown.txt", "#!/usr/bin/env mystery\n")
-        invalid = "qg-unknown-revision"
-        for flag in ("--base",):
-            with self.subTest(flag=flag):
-                self.assert_command_error(invalid, flag, invalid)
 
     def test_unreadable_diff_is_a_command_error_with_an_unclassified_file(self) -> None:
         self.add_file("unknown.txt", "#!/usr/bin/env mystery\n")
@@ -142,6 +115,6 @@ adapter = "module_graph"
             return original(repository, args, operation, expected=expected)
 
         with mock.patch.object(files.Repository, "run", unreadable_diff):
-            for args in ((), ("--base", "HEAD")):
+            for args in ((), ("--diff-base", "HEAD")):
                 with self.subTest(args=args):
                     self.assert_command_error("unreadable diff", *args)
