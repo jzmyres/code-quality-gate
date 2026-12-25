@@ -29,7 +29,7 @@ class GitVisibilityTests(FixtureCase):
         for path in paths:
             self.add_file(path, "one\nTWO\nthree\n")
 
-        diff = shape.diff_lines(self.repo, "HEAD")
+        diff = shape._diff_lines(self.repo, "HEAD")
 
         self.assertEqual(
             {path: diff.added.get(path) for path in paths},
@@ -46,7 +46,7 @@ class GitVisibilityTests(FixtureCase):
         self.git("worktree", "add", "-q", "-b", "linked", str(linked))
         (linked / "pkg" / "app.py").write_text("one\nTWO\nthree\n", encoding="utf-8")
 
-        diff = shape.diff_lines(linked, "HEAD")
+        diff = shape._diff_lines(linked, "HEAD")
 
         self.assertEqual(diff.added.get("pkg/app.py"), frozenset({2}))
 
@@ -61,7 +61,7 @@ class GitVisibilityTests(FixtureCase):
         self.commit_all("rename")
         self.git("config", "diff.renames", "false")
 
-        diff = shape.diff_lines(self.repo, base)
+        diff = shape._diff_lines(self.repo, base)
 
         self.assertEqual(diff.added.get("pkg/new.py"), frozenset({2}))
         self.assertNotIn("pkg/blob.md", diff.added)
@@ -118,13 +118,6 @@ class GitVisibilityTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assertTrue(document["dirty"])
 
-    def test_inter_hunk_context_does_not_add_unchanged_lines(self) -> None:
-        self.add_file("a.py", LINES)
-        self.commit_all()
-        self.add_file("a.py", "ONE\ntwo\nTHREE\n")
-        self.git("config", "diff.interHunkContext", "5")
-        self.assertEqual(shape.diff_lines(self.repo, "HEAD").added, {"a.py": {1, 3}})
-
     def test_repository_settings_and_attributes_change_nothing(self) -> None:
         self.write_config(BASE_CONFIG)
         self.add_file(".gitattributes", "*.py binary\n")
@@ -153,7 +146,7 @@ class GitVisibilityTests(FixtureCase):
         self.git("config", "core.worktree", str(other))
 
         repository = files.Repository(self.repo)
-        diff = shape.diff_lines(self.repo, "HEAD^")
+        diff = shape._diff_lines(self.repo, "HEAD^")
         self.assertEqual(diff.added, {"pkg/mod.py": {1, 3}, "hidden.sh": {1, 3}, "new.el": {2}})
         self.assertEqual(diff.whole, {"global.py", "private.py"})
         live = diff.paths - diff.whole

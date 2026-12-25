@@ -11,7 +11,6 @@ from support import (
 )
 from support_adapters import CATALOG, STUB_ADAPTER
 from support_gate_delta import SHARD_COMMAND
-from support_mutation import TEST_CHECK, mutation_config
 
 from quality_gate import files
 from quality_gate.adapter_core import AdapterContext
@@ -20,13 +19,22 @@ from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
-_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "mutation", "fails_first")
+_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first")
 _SOURCE_ADAPTERS = (
     "api_shape", "clones", "comments", "compat_shims", "embedded_programs", "env_surface",
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
 _SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "unused", "tests", "verification")
+TEST_CHECK = (
+    "\n[checks.tests]\n"
+    'adapter = "tests"\n'
+    "[checks.tests.python]\n"
+    'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
+    'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
+)
+
+
 _UNCHECKED_CONFIG = BASE_CONFIG.replace("""[checks.smoke]
 adapter = "source_chars"
 """, "")
@@ -466,23 +474,6 @@ class RuleCatalogTests(FixtureCase):
             reported["hygiene"] |= self.reported_rules()["hygiene"]
         self.assert_every_rule(("hygiene",), reported)
 
-    def test_mutation_names_every_rule(self) -> None:
-        late = mutation_config(run_seconds=1).partition("[checks.mutation]")[2]
-        self.write_config(mutation_config() + "\n[checks.late]" + late)
-        self.commit_all("base")
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file("pkg/app.py", "def survivor():\n    return True\n")
-        self.add_file("pkg/untested.py", "def untested():\n    return True\n")
-        self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
-            "from pkg.app import survivor\n\n\nclass Sample(unittest.TestCase):\n"
-            "    def test_survivor(self):\n"
-            "        import tempfile\n"
-            "        tempfile.mkdtemp()\n"
-            "        self.assertIsNot(survivor, None)\n"
-        ))
-        self.commit_all("change")
-        self.assert_every_rule(("mutation",), self.reported_rules("--diff-base", base))
-
     def test_module_graph_names_every_rule(self) -> None:
         (self.repo / "a.py").unlink()
         for path, content in _GRAPH_FILES.items():
@@ -592,7 +583,7 @@ class RuleCatalogTests(FixtureCase):
         rules = document.get("rules", {})
         assert isinstance(rules, dict)
         ran, not_run = set(rules.get("ran", ())), set(rules.get("not_run", ()))
-        self.assertLessEqual({"mutation/SURVIVED", "mutation/NO-TEST", "mutation/OVER-BUDGET"}, not_run)
+        self.assertFalse(any(rule.startswith("mutation/") for rule in ran | not_run))
         self.assertLessEqual({"lint/shellcheck", "lint/byte-compile", "lint/checkdoc"}, not_run)
         self.assertLessEqual(
             {"lint/ruff", "inventory/unused-module-directory", "hygiene/oversized-file"}, ran,

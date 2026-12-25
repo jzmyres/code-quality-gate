@@ -28,7 +28,6 @@ from . import (
     lint,
     module_depth,
     module_graph,
-    mutation,
     names,
     path_scope,
     policy,
@@ -67,6 +66,7 @@ from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
 from .languages import EnvironmentFinding
 from .launches import Launch
+from .mutation import MutationOptions as MutationOptions
 from .policy import Config
 from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
@@ -441,7 +441,6 @@ for _descriptor in (
     crap.bind(LANGUAGE_DRIVERS),
     shape.ADAPTER,
     unused.ADAPTER,
-    mutation.bind(LANGUAGE_DRIVERS),
     variant_dispatch.ADAPTER,
     verification.ADAPTER,
     module_graph.ADAPTER,

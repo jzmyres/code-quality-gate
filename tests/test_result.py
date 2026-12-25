@@ -628,8 +628,9 @@ adapter = "comments"
         self.assertRegex(
             result.stderr.splitlines()[-1],
             r"^check: passed \(3 checks\); \d+ rules ran: inventory/.*, hygiene/.*, "
-            r"source_chars/character, .*; \d+ rules not run: .*mutation/SURVIVED",
+            r"source_chars/character, .*; \d+ rules not run: ",
         )
+        self.assertNotIn("mutation/", result.stderr.splitlines()[-1])
 
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         self.write_config(

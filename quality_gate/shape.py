@@ -12,7 +12,7 @@ from __future__ import annotations
 import itertools
 import re
 from collections import defaultdict
-from collections.abc import Callable, Container, Iterable, Iterator, Mapping
+from collections.abc import Callable, Container, Iterable, Iterator, Mapping, Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Final
@@ -110,7 +110,7 @@ class _Diff:
     """What the diff adds: its paths, its added lines and its new files."""
 
     paths: frozenset[str]
-    added: dict[str, frozenset[int]]
+    added: Mapping[str, AbstractSet[int]]
     whole: frozenset[str]
 
 
@@ -205,7 +205,7 @@ def _live_added_lines(repository: Repository, base: str, path: str, source_bytes
     }
 
 
-def diff_lines(root: Path, base: str) -> _Diff:
+def _diff_lines(root: Path, base: str) -> _Diff:
     """The added line numbers of every changed path, and new whole files."""
     repository = Repository(root)
     patch = repository.run(
@@ -228,11 +228,7 @@ def diff_lines(root: Path, base: str) -> _Diff:
                 added[path] = _live_added_lines(repository, base, path, live.content)
     untracked = frozenset(repository.untracked_files("shape untracked-file selection"))
     changed_paths = frozenset(paths) | untracked
-    return _Diff(
-        changed_paths,
-        {name: frozenset(lines) for name, lines in added.items()},
-        untracked | new_live_paths,
-    )
+    return _Diff(changed_paths, added, untracked | new_live_paths)
 
 
 class BaseSources:
@@ -264,7 +260,7 @@ def _base_inputs(sources: BaseSources, paths: set[str]) -> dict[str, dict[str, b
     return groups
 
 
-def index_definitions(
+def _index_definitions(
     indexes: Mapping[str, FileIndex[FunctionShape]], paths: list[str],
 ) -> dict[str, dict[str, FunctionShape]]:
     """Index loaded callable definitions by path and stable identity for a revision comparison."""
@@ -284,30 +280,6 @@ def _base_complexities(
         }
         for relative, functions in before.items()
     }
-
-
-def changed_functions[Function: FunctionShape](
-    indexes: Mapping[str, FileIndex[Function]],
-    before: dict[str, dict[str, FunctionShape]],
-) -> tuple[Function, ...]:
-    """The definitions that are new or differ from the base tree's.
-
-    A definition is compared with the base revision's definition of the same
-    qualified name by its reader's structural representation, so a moved function is unchanged while a
-    decorator, a removed line or a renamed definition changes it.
-    """
-    changed: list[Function] = []
-    for relative, index in indexes.items():
-        previous = before.get(relative, {})
-        try:
-            changed.extend(
-                function for function in index.functions
-                if function.identity not in previous
-                or previous[function.identity].definition != function.definition
-            )
-        except RecursionError as error:
-            raise GateError(f"cannot compare definitions in {relative}: {error}") from error
-    return tuple(changed)
 
 
 def _sites_by_name(
@@ -351,7 +323,7 @@ def _tree_selection(
         indexes,
         lambda function: function.path in diff.whole or bool(
             {function.start_line, function.signature_line}
-            & diff.added.get(function.path, frozenset())
+            & diff.added.get(function.path, set())
         ),
     )
     return functions, added
@@ -392,7 +364,7 @@ def _shape_input(
     previous = corpus.historical
     indexes = corpus.current
     selected = {path: indexes[path] for path in scoped if not indexes[path].is_test}
-    base_functions = index_definitions(previous, sorted(diff.paths.intersection(scoped)))
+    base_functions = _index_definitions(previous, sorted(diff.paths.intersection(scoped)))
     functions, added = _tree_selection(selected, diff)
     names = {function.final_name for function in functions}
     current = _uses(indexes, names)
@@ -537,7 +509,7 @@ def _shape_inputs(
 ) -> list[_ShapeInput]:
     spec = context.check.spec
     assert isinstance(spec, _ShapeSpec)
-    diff = diff_lines(context.root, base.commit)
+    diff = _diff_lines(context.root, base.commit)
     selected, _ = select_files(
         context.config, context.check, context.inventory_files, context.classes,
         context.language_drivers,

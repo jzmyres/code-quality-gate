@@ -79,7 +79,8 @@ class CheckDocsTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "extra"):
                 self._assert_check_docs(directory, _EXPECTED_DOCS)
 
+            self.assertNotIn("mutation.md", _EXPECTED_DOCS)
             extra.unlink()
-            (directory / "mutation.md").unlink()
-            with self.assertRaisesRegex(AssertionError, "mutation"):
+            (directory / "shape.md").unlink()
+            with self.assertRaisesRegex(AssertionError, "shape"):
                 self._assert_check_docs(directory, _EXPECTED_DOCS)

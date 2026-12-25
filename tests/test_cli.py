@@ -87,8 +87,6 @@ class RepoMapCliTests(FixtureCase):
             ("shape", 'base = "HEAD"\n', "base"),
             ("variant_dispatch", 'scope = "changed"\n', "scope"),
             ("variant_dispatch", 'base = "HEAD"\n', "base"),
-            ("mutation", 'scope = "changed"\nbase = "HEAD"\n', "scope"),
-            ("mutation", 'base = "HEAD"\n', "base"),
         )
         for adapter, settings, key in cases:
             with self.subTest(adapter=adapter, key=key):
@@ -99,6 +97,13 @@ class RepoMapCliTests(FixtureCase):
                 result = self.run_qg("inventory")
                 self.assertEqual(result.returncode, 2, output(result))
                 self.assertIn(f"checks.probe.{key}: unknown key", result.stderr)
+
+    def test_the_removed_mutation_adapter_is_refused(self) -> None:
+        self.write_config(BASE_CONFIG + '\n[checks.probe]\nadapter = "mutation"\n')
+        result = self.run_qg("inventory")
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("checks.probe.adapter: expected one of", result.stderr)
+        self.assertIn("got str 'mutation'", result.stderr)
 
     def test_command_adapter_is_refused(self) -> None:
         self.write_config(BASE_CONFIG.replace(

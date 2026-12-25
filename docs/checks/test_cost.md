@@ -68,10 +68,10 @@ M the run's total output size, then each tail line as `check: | LINE`. An empty 
 See the [result schema](../SCHEMA.md#result-check---json).
 
 Each test run receives an empty, private `TMPDIR` under the gate's scratch root. This includes
-Python and Lisp suites, mutation runs, fails-first replays and
+Python and Lisp suites, fails-first replays and
 test-cost confirmations. Each entry left directly in that directory after a passing run produces
 a blocking finding naming the entry and the run. Native suites report `tests/leak`. The other
-checks report `tests/leak`, `mutation/leftover`, `fails_first/leftover` or `test_cost/leftover`.
+checks report `tests/leak`, `fails_first/leftover` or `test_cost/leftover`.
 The bound is zero and no policy key can disable the rule.
 
 The summary counts each top-level entry and all the files and directories below it. For example,

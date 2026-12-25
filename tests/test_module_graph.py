@@ -3045,11 +3045,12 @@ adapter = "clones"
         assert isinstance(spec, module_graph._GraphSpec)
         self.assertNotIn("suites", spec.__dataclass_fields__)
         self.assertEqual(spec.programs, ())
+        self.assertFalse((GATE / "docs" / "checks" / "mutation.md").exists())
         pairs = (
             ("tests/test_adapters.py", "tests/support_python_tests.py"),
             ("tests/test_cli.py", "tests/support.py"),
             ("tests/test_speculative_generality.py", "tests/support_speculative_generality.py"),
-            ("tests/test_pytest_mutation.py", "tests/support_mutation.py"),
+            ("tests/test_python_mutation.py", "tests/support.py"),
             ("tests/test_shell_crap.py", "tests/support_python_tests.py"),
         )
         modules = list(dict.fromkeys(path for pair in pairs for path in pair))

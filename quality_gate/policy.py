@@ -186,10 +186,8 @@ class PolicyTable:
             raise self.mismatch(field, "a string")
         return value
 
-    def string(self, field: str, default: str | None = None) -> str:
+    def string(self, field: str) -> str:
         """Read a string and reject a blank one."""
-        if default is not None and field not in self.fields:
-            return default
         value = self.text(field)
         if not value.strip():
             raise self.mismatch(field, "a non-empty string")

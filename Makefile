@@ -17,7 +17,7 @@ preflight:
 	$(PYTHON) -I qg.py check --preflight $(DIFF_BASE_OPTION)
 
 mutation:
-	$(PYTHON) -I tests/mutate_gate.py
+	$(PYTHON) -I qg.py mutate --budget-seconds 3600
 
 install-hooks:
 	git config --local core.hooksPath scripts

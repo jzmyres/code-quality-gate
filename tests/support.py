@@ -33,7 +33,7 @@ if TYPE_CHECKING:
     from quality_gate.adapter_core import AdapterContext
     from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.graph_evidence import Extraction
-    from quality_gate.languages import Language
+    from quality_gate.languages import FunctionShape, Language, MutationAttempt
     from quality_gate.policy import AdapterSpec, CheckDef, Config
     from quality_gate.python_lang import _PythonFunction
     from quality_gate.runner import RunLimits
@@ -889,6 +889,21 @@ class SharedRepoCase(FixtureCase):
         shutil.copytree(self._fixture_repo, self.repo, symlinks=True)
         if (self.repo / ".git" / "index").is_file():
             self.git("update-index", "--refresh")
+
+
+def mutation_attempt(
+    function: "FunctionShape", tests: tuple[str, ...], *, stage: str = "mutant run",
+    root: Path = Path("."), remaining: Callable[[], float] = lambda: 10.0,
+) -> "MutationAttempt":
+    """Build a mutation attempt fixture for one Python function and test cohort."""
+    from quality_gate.languages import MutationAttempt
+
+    return MutationAttempt(
+        function=function, tests=tests, stage=stage, mode="unittest",
+        copy_root=root, source_root=root, seconds=10, budget_cut=False,
+        tools_dir=Path("/tools"), import_roots=(".",), environment={"TMPDIR": tempfile.gettempdir()},
+        remaining=remaining,
+    )
 
 
 def shape_function(

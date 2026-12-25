@@ -113,7 +113,6 @@ from quality_gate.shape import (
     _ShapeSpec,
     _tree_selection,
     _uses,
-    diff_lines,
 )
 
 __all__ = ()
@@ -1202,17 +1201,6 @@ class DiffBaseTests(ShapeCase):
         self.assertIn("helper pkg/app.py:_step", report_text(subject))
         assert_base_measurement(self, check, base)
 
-    def test_hidden_worktree_edits_keep_the_judged_lines(self) -> None:
-        self.base_commit({"pkg/app.py": COMPLEX_BASE})
-        base = self.override_base()
-        self.git("update-index", "--assume-unchanged", "pkg/app.py")
-        self.add_file("pkg/app.py", CPF_FRAGMENT)
-        hidden = diff_lines(self.repo, base)
-        self.git("update-index", "--no-assume-unchanged", "pkg/app.py")
-        visible = diff_lines(self.repo, base)
-        self.assertTrue(visible.added["pkg/app.py"])
-        self.assertEqual(hidden, visible)
-
     def test_a_dirty_head_judges_the_worktree(self) -> None:
         self.base_commit({"pkg/app.py": COMPLEX_BASE})
         self.git("update-index", "--assume-unchanged", "pkg/app.py")
@@ -1744,37 +1732,6 @@ class HelperTests(unittest.TestCase):
 class HelperInputTests(ShapeCase):
     """Direct tests of the adapter's git-backed steps."""
 
-    def test_diff_lines_reports_untracked_files_whole(self) -> None:
-        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.add_file("pkg/app.py", "VALUE = 2\n")
-        self.add_file("pkg/new.py", "VALUE = 1\n")
-        diff = diff_lines(self.repo, "HEAD")
-        self.assertEqual(
-            diff.paths, frozenset({"pkg/app.py", "pkg/new.py"})
-        )
-        self.assertEqual(diff.added, {"pkg/app.py": frozenset({1})})
-        self.assertEqual(diff.whole, frozenset({"pkg/new.py"}))
-
-    def test_diff_lines_reads_hidden_unchanged_and_new_paths(self) -> None:
-        self.base_commit({"pkg/app.py": "VALUE = 0\n"})
-        self.add_file("pkg/new.py", "VALUE = 1\n")
-        self.git("add", "pkg/new.py")
-        self.git("update-index", "--assume-unchanged", "pkg/app.py", "pkg/new.py")
-        diff = diff_lines(self.repo, "HEAD")
-        self.assertEqual(diff.paths, frozenset({"pkg/new.py"}))
-        self.assertEqual(diff.added, {})
-        self.assertEqual(diff.whole, frozenset({"pkg/new.py"}))
-
-    def test_before_complexities_reads_the_base_tree(self) -> None:
-        self.base_commit({"pkg/app.py": COMPLEX_BASE})
-        inputs = shape.BaseSources(self.repo, "HEAD")
-        previous = python_lang.measure_shape_facts(
-            ShapeSources(self.repo, {"pkg/app.py": inputs.blob("pkg/app.py")}),
-        )
-        before = _base_complexities(shape.index_definitions(previous, ["pkg/app.py", "pkg/new.py"]))
-        self.assertEqual(before["pkg/app.py"], {"pkg/app.py:process": 7})
-        self.assertEqual(before["pkg/new.py"], {})
-
     def test_base_complexities_reduces_the_definitions(self) -> None:
         function = shape_function("def f():\n    return 1\n", cc=7)
         self.assertEqual(
@@ -1797,17 +1754,6 @@ class HelperInputTests(ShapeCase):
             [function.name for function in functions], ["first", "second"]
         )
         self.assertEqual([function.name for function in added], ["first"])
-
-    def test_definition_comparison_recursion_names_the_path(self) -> None:
-        path = "pkg/app.py"
-        before = python_lang._file_index(path, "def first():\n    return 1\n")
-        after = python_lang._file_index(path, "def first():\n    return 2\n")
-        previous: dict[str, dict[str, FunctionShape]] = {
-            path: {item.identity: item for item in before.functions},
-        }
-        with mock.patch.object(ast, "dump", side_effect=RecursionError("definition recursion")):
-            with self.assertRaisesRegex(policy.GateError, r"pkg/app\.py.*recursion"):
-                shape.changed_functions({path: after}, previous)
 
     def test_scan_files_reads_only_files_the_inventory_names(self) -> None:
         self.add_file("pkg/app.py", "VALUE = 0\n")

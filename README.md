@@ -162,7 +162,6 @@ and hygiene,
 `covrun.py` run tests under coverage,
 `python_crap.py` joins coverage with `ast` complexity, `shell_crap.py` scores Bash trace evidence
 with complexity from shfmt, `crap.py` defines the score for all three languages,
-`mutation.py` mutates changed functions and refuses a change whose tests survive,
 `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
 `elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
@@ -195,7 +194,7 @@ drivers read. Every distinct kind of finding is its own rule, and the built-in `
 `hygiene` checks are catalog entries in the same form. A rule id is `<adapter>/<rule>`. For a
 delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
 ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
-`mutation`, `module_depth` and `test_cost` run only when a consumer's policy enables them.
+`module_depth` and `test_cost` run only when a consumer's policy enables them.
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and finding
 lines print it. Registration refuses a rule that lists a language its adapter's drivers do not read or
 omits one they do. A test adapter reports how many tests ran and
@@ -479,8 +478,7 @@ and their Preflight answer column says what `check --preflight` answers for each
 
 A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
-fails-first reports `not_applicable` and shape compares with `HEAD`. If enabled,
-mutation requires `--diff-base`. `--base` sets the scope reference independently.
+fails-first reports `not_applicable` and shape compares with `HEAD`. `--base` sets the scope reference independently.
 When findings fail in multiple layers, the check summary identifies the first failing layer
 and names the later layers whose findings wait for it. A targeted pass has the same decision as
 full verification with the same current inputs and judged change. Full verification
@@ -690,7 +688,7 @@ This repository has fixtures for every rule and language of `shape`, `speculativ
 `api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
 `embedded_programs`, `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`,
 `module_depth`, `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`,
-`fails_first`, `mutation` and `verification` that a fixture tree can prove, and for the
+`fails_first` and `verification` that a fixture tree can prove, and for the
 `profile/ruff-floor` refusal. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
 allows, so a raised bound fails the `flag` fixture. Fixtures are data only. A rule is not proven for a
@@ -754,9 +752,9 @@ and secrets are correctness checks. [Layer ledger](docs/SCHEMA.md#fixed-debt-bur
 
 ### Locations
 
-The `crap`, `mutation`, `variant_dispatch` and `clones` adapters provide
-complete locations: respectively the entire function range (including Python decorators), the mutated
-function's range, every owner range of a vocabulary and a trial reader's caller, and both ranges of
+The `crap`, `variant_dispatch` and `clones` adapters provide
+complete locations: respectively the entire function range (including Python decorators), every
+owner range of a vocabulary and a trial reader's caller, and both ranges of
 every clone in a fingerprint group.
 CRAP's module subject uses the span from its first to last outside-function node; that conservative
 span can include intervening functions. Verification supplies every inline and file-wide suppression
@@ -1007,68 +1005,33 @@ and that a full run leaves the coverage install unchanged. Contract tests cover 
 diagnostics, the bounded runner’s group kill and output cap, JSON usage errors, removed-input
 refusals, and run identity.
 
-## Mutation-testing the gate
+## Mutation testing the tree
 
-This repository runs mutation testing through `make mutation` locally or through the manually
-dispatched CI mutation job. Its shipped policy contains no mutation checks, so `make check`
-runs no mutants. Record surviving mutants as backlog items.
+Run `python3 -I qg.py mutate` to judge every production function of the repository, or only the
+production files and directories named as PATH arguments. It uses the repository policy's test
+suites and installed language drivers for Python, Emacs Lisp and shell functions; it requires no
+mutation check entry in the policy and does not run as part of `qg.py check`.
 
-`make mutation` runs Python decision mutations and uses the `mutation` adapter for the Emacs Lisp
-and shell hook files. For the native classes it compares against the empty Git tree and tries
-up to three mutants per function. Emacs Lisp runs the configured ERT suite. The shell hooks run
-`tests/test_pre_push.py`. Any surviving mutant or execution error fails the command.
+    python3 -I qg.py mutate
+    python3 -I qg.py mutate pkg/app.py pkg/other.py --budget-seconds 600
+    python3 -I qg.py mutate --json --budget-seconds 60
 
-For Python, the harness runs the gate's own complete unittest suite against isolated copies of its code.
-It freezes the source and tests once. The probe is the only unmutated run of the complete suite: it
-is instrumented so each declared target records a "reached" event naming its decision and the current
-test; the marker file records only reached events. The probe must pass with no errors, skipped tests,
-expected failures or unexpected successes, and it must run at least one test; otherwise the command
-fails before any mutant runs. Its test IDs give suite order and its reached events give each target's
-reaching tests. The runner exposes the current test ID through the environment, so hits from child
-processes are attributed to the test that started them; a hit that cannot be attributed is recorded
-as unattributed. The declared decisions in `tests/mutate_gate.py` cover threshold
-comparisons, gate decisions, input reading and run identity, the rule that an ERT run must
-execute a test, and the rule that a test suite
-may not leave temporary paths. They use comparison flips, boolean negation, an opposite boolean return,
-and removal of a raise. This is a selected set of faults,
-not an exhaustive measurement of every possible change.
+`--budget-seconds` bounds the whole run (default 600 seconds), `--json` writes one result document,
+and `--cpu-unit` selects the existing logical or physical worker limit. Mutants run side by side
+through the gate worker pool; only the tests that reach a function run against each mutant. Before
+mutants run, the function's tests must pass unchanged in a fresh copy of the repository. When they
+do not, the command names the function and the cause. Each mutant's time limit is derived from the
+measured time of those unchanged tests. A function no test reaches is `untested`.
 
-Each mutant's copy is first imported with `python3 -I`, with the copy's root first on `sys.path`; a
-module that fails to import makes the mutant `invalid`, which fails the run. A valid mutant then runs
-only the tests the probe recorded as reaching its target, in suite order and with failfast. Any of
-those tests that fails, errors or unexpectedly succeeds kills the mutant, wherever its assertion
-sits: in the test body, a fixture, a cleanup, a subtest or a child process. A run that times out,
-writes no valid report, exits inconsistently with its report, skips a test or does not execute the
-selected tests in order is an error or timed out, never a kill. All selected tests passing means the
-mutant survived. A mutant that no test reached survives with "no test reached its target" and runs no
-suite; one with unattributed hits runs the complete suite with the same kill, survival and error
-rules.
+The result reports the counts of killed, survived, untested and not reached mutants, every survivor
+with its file, line, function, operator and changed line, the elapsed time, and what the budget did
+not reach. A mutant that times out or never starts is `not reached` and is never counted as killed;
+survivors, untested functions and not reached work fail the command.
 
-For every kill, the runner reruns exactly the non-passing test IDs on a fresh pristine copy. If any
-of them fails there too, the outcome is `unstable` rather than `killed`: the test is order-dependent
-or flaky and must be fixed, and the run fails.
-
-Each mutant's line names the path that decided it: the number of selected tests, "no test reached its
-target" or "full suite (unattributed hits)", and the final summary reports the probe time and the
-total time. Each suite has a 900-second limit and the process group is killed on timeout. Independent
-mutant copies run concurrently with two workers by default, because four on this four-CPU host shared
-with agents coincided with swap exhaustion. Results are printed in declaration order. The mutation
-run uses the same pinned tools cache as the ordinary tests.
-The command passes only when every outcome is `killed` and there are no errors.
-
-This design changes these guarantees:
-
-- Dropped: a kill is only a failing assertion, never an error; fixture failures are never kills; each
-  selection is checked once unmutated.
-- Kept: survivors fail the run; skipped tests fail the run; exact AST target matching; selected tests
-  run in suite order.
-
-To protect another decision, add a named `Decision` to the list with its module, function, operator,
-exact source expression or statement, and a reason. The target must identify exactly one applicable
-node in that function; missing functions, ambiguous targets and decisions that yield no mutation fail
-closed. The ordinary suite checks that every declared decision resolves, so a change that moves a
-target fails `make check` too. Add a test that would fail for that fault, then run `make mutation` to
-confirm the mutant is killed.
+Finished answers are cached per commit under the repository's Git directory. A later run on the
+same commit takes up the finished killed, survived and untested answers, while answers from another
+commit are not used. `make mutation` and the manually dispatched CI mutation job run the command
+over the whole tree.
 
 ## Continuous integration
 
@@ -1093,8 +1056,8 @@ The workflow itself is proven only by the CI run after landing, which the design
 
 The container jobs set up packages, pinned runtimes, and caches as root. They then create an
 unprivileged `gate` user, ask that user for its home directory instead of naming a path, and give it
-ownership of the checkout and the cache in its home. Tool fetching, gate checks, and mutation tests
-run as that user through `runuser`. A restored tools cache keeps its modes and changes only
+ownership of the checkout and the cache in its home. Tool fetching, gate checks, and mutation runs
+use that user through `runuser`. A restored tools cache keeps its modes and changes only
 ownership, so read-only payloads stay read-only.
 
 For every push to `main`, both check matrix entries wait for the owner's approval
@@ -1128,7 +1091,7 @@ run judges the whole pushed tree after it lands on `main`, without a diff base.
 
 On manual dispatch the matrix runs `make -k check` on the checked-out tree without
 a diff base. The separate Debian 13 mutation job runs only on manual dispatch and
-restores the same Debian tools cache before running `make mutation`.
+restores the same Debian tools cache before running `qg.py mutate`.
 
 A change to `.github/workflows/check.yml` runs its edited workflow on the approved push to `main`.
 CI alone cannot stop a change that removes the check. The maintainer owns the branch protection settings

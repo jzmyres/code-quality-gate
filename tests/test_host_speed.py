@@ -18,7 +18,6 @@ from quality_gate.tools import python_tool_args, tool_cache_dir
 __all__ = ()
 
 _CASES = (
-    "test_catalog.CatalogFixtureTests.test_an_over_budget_bash_mutation_run_is_flagged",
     "test_pytest_real.PytestRealTests.test_xdist_worker_refuses_an_already_active_coverage_session",
 )
 _RUN_CASES = """

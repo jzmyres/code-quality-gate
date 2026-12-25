@@ -37,11 +37,8 @@ from quality_gate import (
     runner,
     checks,
     compat_shims,
-    files,
     gate_result,
-    languages,
     lint,
-    mutation,
     policy,
     python_crap,
     python_lang,
@@ -49,7 +46,7 @@ from quality_gate import (
     ratchet,
     swallowed_errors,
 )
-from quality_gate.adapter_core import AdapterContext, occurrence_spec
+from quality_gate.adapter_core import occurrence_spec
 from quality_gate.adapters import load_config
 from quality_gate.runner import RunResult
 
@@ -165,7 +162,7 @@ class ArchitectureTests(unittest.TestCase):
             dataclasses.replace(coverage, keys=crap.ADAPTER.keys, parse=None, with_language=None),
             crap.ADAPTER,
         )
-        bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER, "mutation": mutation.ADAPTER}
+        bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
         occurrence_adapters = {
             "comments", "compat_shims", "embedded_programs", "swallowed_errors", "fails_first",
         }
@@ -253,16 +250,13 @@ class PolicyAdapterBoundaryTests(FixtureCase):
     def run_adapter(
         self, config: policy.Config, identifier: str, classes: dict[str, str],
         prior: dict[str, gate_result.CheckResult] | None = None,
-        base_override: files.DiffBaseOverride | None = None,
     ) -> gate_result.CheckResult:
         return checks._run_check(
             config.checks[identifier],
             workspace=checks._CheckWorkspace(
                 root=self.repo, config=config, files=list(classes), classes=classes
             ),
-            execution=checks._CheckExecution(
-                prior=prior or {}, base_override=base_override or files.DiffBaseOverride(),
-            ),
+            execution=checks._CheckExecution(prior=prior or {}),
             destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
         )
 
@@ -526,48 +520,6 @@ adapter = "verification"
             {"path": "a.py", "line": 3, "rule": "fixture", "message": "a diagnostic"},
         ])
 
-    def test_bash_mutants_run_the_registered_driver_command(self) -> None:
-        self.write_config("""\
-schema = 2
-
-[checks.smoke]
-adapter = "tests"
-[checks.smoke.python]
-run = ["{python}", "-m", "unittest"]
-tests_pattern = 'Ran (\\d+) tests'
-
-[checks.mutation]
-adapter = "mutation"
-requires = "smoke"
-function_mutants = 1
-reasons.function_mutants = "exercise one mutant per function"
-""")
-        self.commit_all("base")
-        self.add_file("value.sh", 'flag() { test "$1" -eq 1; }\nready() { test "$1" -eq 2; }\n')
-
-        def required_suite(_context: AdapterContext, _check: policy.CheckDef) -> languages.MutationSuite:
-            return languages.MutationSuite(
-                ("bash", "-c", 'source value.sh; echo 1; flag 1 && ready 2'),
-                ("value.sh",),
-            )
-
-        config = load_config(self.repo)
-        registry = dict(adapters.language_drivers())
-        bash = dataclasses.replace(registry["bash"])
-        object.__setattr__(
-            bash, "mutation_runner",
-            SimpleNamespace(modes=(), required_suite=required_suite),
-        )
-        registry["bash"] = bash
-        with mock.patch.object(checks, "language_drivers", return_value=registry):
-            result = self.run_adapter(
-                config, "mutation", {"value.sh": "bash"},
-                base_override=files.DiffBaseOverride(base=files.DiffBase("HEAD", "--diff-base")),
-            )
-        self.assertEqual(result.outcome, "pass", result.reason)
-        rows = report_rows(result.measurement, "mutants")
-        self.assertEqual([report_value(row, "outcome") for row in rows], ["killed", "killed"])
-
     def test_lint_refuses_invalid_ruff_json(self) -> None:
         spec = lint.LintSpec((), 20)
         for payload, reason in (
@@ -816,15 +768,6 @@ class CheckDependencyTests(unittest.TestCase):
         )
         self.assertEqual(descriptor.required_checks(None, self.earlier()), ())
 
-    def test_mutation_dependencies_keep_only_the_explicit_suite(self) -> None:
-        descriptor = adapters.AdapterDescriptor.adapter_for("mutation")
-        assert descriptor is not None
-        required = adapters.AdapterDescriptor.required_checks(descriptor, "unit", self.earlier())
-        self.assertEqual(required, ("unit",))
-        self.assertEqual(adapters.AdapterDescriptor.required_checks(descriptor, None, self.earlier()), ())
-
-
-class MutationAdapterTests(unittest.TestCase):
     def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
         context = fixture_context()
         unit = python_tests.parse_spec(

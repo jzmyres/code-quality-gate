@@ -1286,8 +1286,9 @@ class SupervisedProcessTests(FixtureCase):
             "os": ("system", "popen", "fork", "spawn", "posix_spawn"),
             "pty": ("",), "multiprocessing": ("",),
         }
+        self.assertFalse((GATE / "docs" / "checks" / "mutation.md").exists())
         offenders: list[str] = []
-        sources = {*(GATE / "quality_gate").glob("*.py"), GATE / "qg.py", GATE / "tests" / "mutate_gate.py"}
+        sources = {*(GATE / "quality_gate").glob("*.py"), GATE / "qg.py"}
         for path in sorted(sources - {GATE / "quality_gate" / "runner.py"}):
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 match node:

@@ -366,22 +366,6 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(document["base"], unrelated)
         self.assertIsNone(document["resolved_base"])
 
-    def test_empty_targeted_diff_reports_zero_file_command_as_not_applicable(self) -> None:
-        lint = '[checks.lint]\nadapter = "mutation"\n\n'
-        policy = "schema = 2\n\n" + lint + CONFIG[CONFIG.index("[checks.chars]"):]
-        for relative in ("pkg/__init__.py", "pkg/a.py", "pkg/b.py"):
-            (self.repo / relative).unlink()
-        self.delta.write_case("", "self.assertTrue(True)")
-        self.write_config(policy)
-        self.commit_all()
-        result, document = self.delta.run_gate("--base", "HEAD")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(document["scope"], "targeted")
-        self.assertEqual(document["changed_paths"], [])
-        check = self.check_by_id(document, "lint")
-        self.assertEqual(check["outcome"], "not_applicable")
-        self.assertEqual(check["measurement"], {"files": 0})
-
     def test_inventory_recounts_after_rename_and_unstaged_revert(self) -> None:
         self.delta.source_policy()
         self.delta.verify_base()

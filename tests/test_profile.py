@@ -67,7 +67,7 @@ run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
 
 [checks.optional]
-adapter = "mutation"
+adapter = "test_cost"
 """
 
 
@@ -85,13 +85,8 @@ class ProfileTests(FixtureCase):
         self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")
         self.write_config(PROFILE_POLICY)
 
-    def drivers_without_mutants(self) -> dict[str, languages.Language]:
-        drivers = dict(adapters.language_drivers())
-        for language in (SourceLanguage.PYTHON, SourceLanguage.BASH):
-            drivers[language] = replace(drivers[language], mutants=None)
-        return drivers
-
     def test_empty_optional_check_is_not_applicable(self) -> None:
+        self.assertNotIn("mutation", adapters.ADAPTERS)
         for relative in ("a.py", "entry.sh"):
             (self.repo / relative).unlink()
         result, document = self.run_json("--only", "optional")
@@ -109,17 +104,18 @@ class ProfileTests(FixtureCase):
         self.assertEqual(row["outcome"], "not_applicable")
 
     def test_empty_class_selection_distinguishes_populated_and_empty_classes(self) -> None:
-        with mock.patch.object(adapters, "LANGUAGE_DRIVERS", self.drivers_without_mutants()):
-            config = load_config(self.repo)
-            files, classes, _ = Inventory(self.repo, config).classify()
-            for name, empty in (("lint", None), ("optional", (["bash", "python"], None))):
-                with self.subTest(check=name):
-                    context = adapter_core.AdapterContext(
-                        self.repo, config, config.checks[name], files, classes, name, {}, self.base,
-                        language_drivers=adapters.language_drivers(),
-                        inventory_files=files,
-                    )
-                    self.assertEqual(adapters.empty_class_selection(context), empty)
+        config = load_config(self.repo)
+        files, classes, _ = Inventory(self.repo, config).classify()
+        for name, target_files, empty in (
+            ("lint", files, None), ("optional", [], (["bash", "python"], None)),
+        ):
+            with self.subTest(check=name):
+                context = adapter_core.AdapterContext(
+                    self.repo, config, config.checks[name], target_files, classes, name, {}, self.base,
+                    language_drivers=adapters.language_drivers(),
+                    inventory_files=files,
+                )
+                self.assertEqual(adapters.empty_class_selection(context), empty)
 
     def test_empty_selection_reason_counts_only_supported_languages(self) -> None:
         drivers = _drivers_without_shell_lint()

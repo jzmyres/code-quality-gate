@@ -256,7 +256,7 @@ class SharedShapeTests(FixtureCase):
         self.commit_all()
         self.add_file(path, "keep\nnew\n")
 
-        diff = shape.diff_lines(self.repo, "HEAD")
+        diff = shape._diff_lines(self.repo, "HEAD")
 
         self.assertEqual(diff.added, {path: frozenset({2})})
 

@@ -6041,10 +6041,8 @@ def _preferred_test_cohort(
 ) -> tuple[str, ...]:
     ranks = {test: _reference_rank(references[test], modules, names, function.name) for test in tests}
     best = max(ranks.values(), default=(False, 0, 0))
-    if best == (False, 0, 0):
-        return ()
     preferred = tuple(test for test in tests if ranks[test] == best)
-    return () if preferred == tests else preferred
+    return preferred if best != (False, 0, 0) and preferred != tests else ()
 
 
 def _preferred_pytest_tests(

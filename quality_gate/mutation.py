@@ -1,29 +1,29 @@
-"""Schedule changed-function mutation tests and report the results."""
+"""Judge production functions with mutation tests on demand."""
 from __future__ import annotations
 
+import hashlib
+import json
+import math
+import os
 import shutil
+import sys
 import time
-from collections.abc import Callable, Mapping
+from collections import Counter
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import TypedDict
+from typing import ClassVar, Literal, Protocol, runtime_checkable
 
-from . import policy, shape
-from .guidance import AdapterGuidance
-from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
-    CatalogRule,
-)
+from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
 from .files import (
-    DiffBase,
+    Inventory,
+    InventoryClasses,
     MeasurementUnavailableError,
-    partition_languages,
-    select_files,
-    source_languages,
+    Repository,
+    SourceLanguage,
 )
-from .json_input import mapping
-from .gate_result import CheckResult, CheckRun, measurement_payload
+from .json_input import JsonObject, JsonValue, array, array_of, field as json_field, load_json, mapping
 from .languages import (
     CohortResult,
     FileIndex,
@@ -38,329 +38,733 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import (
-    CheckDef,
-    Config,
-    ConfigError,
-    GateError as GateError,
-    Layer,
-    ParsedSpec,
-    PolicyTable,
-    RawTable,
+from .policy import CheckDef, Config, GateError, UsageError
+from .runner import (
+    ExecutionOutcome,
+    RunLimits,
+    RunResult,
+    Scratch,
+    Workers,
+    bind_environment,
+    copy_environment,
+    run,
 )
-from .ratchet import Finding, Location
-from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, Scratch
-from .runner import bind_environment, copy_environment
-from .runner import run as run
 from .tools import tool_cache_dir
 
-METRIC_VERSION = "mutation/1"
-DEFAULT_MUTANT_SECONDS = 10
+DEFAULT_SECONDS = 600.0
 DEFAULT_FUNCTION_MUTANTS = 20
-DEFAULT_RUN_SECONDS = 300
+MUTANT_TIME_FACTOR = 4.0
+MINIMUM_MUTANT_SECONDS = 1.0
+KILLED = "killed"
+SURVIVED = "survived"
+UNTESTED = "untested"
+NOT_REACHED = "not reached"
+_OUTCOMES = (KILLED, SURVIVED, UNTESTED, NOT_REACHED)
 
 
-@dataclass(frozen=True)
-class _MutationSpec:
-    """Set the budgets for generating and exercising mutants."""
-    mutant_seconds: int
-    function_mutants: int
-    run_seconds: int
-    test_runner: str = ""
-    import_roots: tuple[str, ...] = Config.python_import_roots
-
-
-def _budget(spec: _MutationSpec) -> int:
-    """Bound the adapter's total execution allowance from its configured mutation budget."""
-    return spec.run_seconds
-
-
-def _runner_refusal(value: str, modes: tuple[str, ...]) -> str | None:
-    """Explain an unknown discovery mode using the registered choices."""
-    if value in modes:
-        return None
-    return f"test_runner: expected one of {', '.join(modes)}; got {value!r}"
-
-
-def _parse_runner(table: PolicyTable, modes: tuple[str, ...]) -> tuple[str, str | None]:
-    runner_key, suite_key = "test_runner", "requires"
-    raw = table.fields
-    if {runner_key, suite_key} <= raw.keys():
-        raise ConfigError(
-            f"{table.path}: {table.where(suite_key)} and {table.where(runner_key)} must not both be set; "
-            f"got {suite_key}={raw[suite_key]!r}, {runner_key}={raw[runner_key]!r}"
-        )
-    runner = table.string(runner_key, modes[0] if modes else "")
-    if runner_key in raw and (reason := _runner_refusal(runner, modes)) is not None:
-        raise ConfigError(f"{table.path}: {table.key}.{reason}")
-    suite = table.string(suite_key) if suite_key in raw else None
-    return runner, suite
-
-
-def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str, *,
-    modes: tuple[str, ...] = (),
-) -> ParsedSpec:
-    """Parse the test runner and the three mutation budgets."""
-    table = PolicyTable(raw, path, full_key)
-    test_runner, requires = _parse_runner(table, modes)
-    spec = _MutationSpec(
-        table.integer("mutant_seconds", DEFAULT_MUTANT_SECONDS, minimum=1),
-        table.integer("function_mutants", DEFAULT_FUNCTION_MUTANTS, minimum=1),
-        table.integer("run_seconds", DEFAULT_RUN_SECONDS, minimum=1),
-        test_runner,
-    )
-    return ParsedSpec(spec, METRIC_VERSION, ("static",), threshold=0, requires=requires)
+@runtime_checkable
+class _SuiteRun(Protocol):
+    @property
+    def run(self) -> tuple[str, ...]: ...
 
 
 @dataclass(frozen=True, kw_only=True)
-class _MutationSelection:
-    tests: dict[str, tuple[str, ...]]
-    selected: dict[str, bytes]
-    freeze: bool
+class _Record:
+    subject: str
+    file: str
+    function: str
+    line: int
+    operator: str
+    mutated: str
+    outcome: str
+    tests: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
-class _BaselineSession:
-    root: Path
-    spec: _MutationSpec
-    start: float
-    tools_dir: Path
-    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
-    suite: MutationSuite | None = None
-    runner: MutationRunner | None = None
+class _Job:
+    number: int
+    function: FunctionShape
+    mutation: Mutation
+    tests: tuple[str, ...]
+    baseline: CohortResult | None
+    seconds: float
 
 
 @dataclass(frozen=True, kw_only=True)
-class _MutationSession:
-    spec: _MutationSpec
-    start: float
-    root: Path
-    copies: _Copies
-    numbers: list[int]
-    tools_dir: Path
-    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
-    suite: MutationSuite | None = None
-    runner: MutationRunner | None = None
-    source: bytes | None = None
+class _JobResult:
+    outcome: str
+    tests: tuple[str, ...]
+    error: str | None
+    leftovers: tuple[Scratch.RunLeftover, ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class _MutationInputs:
-    functions: list[FunctionShape]
+class _Baseline:
+    seconds: float
+    cohort: CohortResult | None
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Harness:
+    kind: Literal["discovery", "suite"]
+    mode: str
+    runner: MutationRunner
+    suite: MutationSuite | None
+    context: AdapterContext
+
+
+@dataclass(frozen=True, kw_only=True)
+class _Inputs:
+    functions: tuple[FunctionShape, ...]
+    languages: dict[str, str]
+    harnesses: dict[str, _Harness]
     tests: dict[str, tuple[str, ...]]
     preferred: dict[str, tuple[str, ...]]
-    selected: dict[str, bytes]
-    drivers: Mapping[str, MutantDriver]
-    suites: Mapping[str, MutationSuite] = field(default_factory=dict)
-    runners: Mapping[str, MutationRunner] = field(default_factory=dict)
-    languages: Mapping[str, str] = field(default_factory=dict)
-    mode: str = ""
-    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
-    referenced: frozenset[str] = frozenset()
+    sources: dict[str, bytes]
+    drivers: dict[str, MutantDriver]
+    files: list[str]
+    classes: InventoryClasses
 
 
 @dataclass(frozen=True, kw_only=True)
-class _MutationSummary:
-    functions: list[FunctionShape]
-    records: list[_MutationRecord]
-    test_files: list[str]
-    base: DiffBase
-    findings: list[Finding]
+class _FunctionResult:
+    records: list[_Record]
+    done: bool
+    cutoff: bool = False
+    error: str | None = None
 
 
-def _changed_functions(
-    context: AdapterContext, base: DiffBase, *,
-    drivers: Mapping[str, Language], selected: _SelectedSources,
-) -> _ChangedFunctions:
-    diff = shape.diff_lines(context.root, base.commit)
-    historical = shape.BaseSources(context.root, base.commit)
-    changed = _ChangedFunctions([], {}, {}, set())
-    selected_paths, _classes = select_files(
-        context.config, context.check, context.files, context.classes, context.language_drivers,
-    )
-    scoped = sorted(diff.paths.intersection(selected_paths))
-    groups = partition_languages(source_languages(context.root, scoped, context.classes))
-    for language, paths in groups.items():
-        if language is not None:
-            sources = _LanguageSources(context, language, frozenset(context.test_files(language)))
-            generate: MutantDriver = language_measurement(drivers, "mutants", language)
-            read: ShapeDriver = language_measurement(drivers, "shape_facts", language)
-            definitions = _read_changed(sources, paths, historical, read=read, selected=selected)
-            changed.functions.extend(definitions)
-            changed.drivers.update(dict.fromkeys(paths, generate))
-            changed.languages.update(dict.fromkeys(paths, language))
-            test_names = _read_test_names(sources, read, selected)
-            changed.referenced.update(
-                function.identity for function in definitions if function.final_name in test_names
+@dataclass(frozen=True, kw_only=True)
+class _MutationResult:
+    revision: str
+    elapsed_seconds: float
+    records: tuple[_Record, ...]
+    errors: tuple[str, ...]
+
+
+@dataclass
+class _CachedFunction:
+    complete: bool = False
+    records: list[_Record] = field(default_factory=list)
+    outcomes: dict[str, _Record] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MutationOptions:
+    """Select the mutation command's time limit, paths and output format."""
+
+    DEFAULT_SECONDS: ClassVar[float] = DEFAULT_SECONDS
+
+    seconds: float
+    paths: Sequence[str]
+    json_output: bool
+
+    def execute(self, root: Path, config: Config, drivers: LanguageRegistry) -> int:
+        """Run the mutation command and return its process status."""
+        if not math.isfinite(self.seconds) or self.seconds <= 0:
+            raise UsageError(
+                "mutate: --budget-seconds: expected a positive finite number, "
+                f"got {self.seconds!r}"
             )
-    changed.functions.sort(key=lambda function: (function.path, function.start_line))
-    return changed
+        started = time.monotonic()
+        with Scratch.directory(prefix="qg-mutate-") as temporary:
+            result = _execute(root, config, drivers, Path(temporary), self)
+        result = replace(result, elapsed_seconds=time.monotonic() - started)
+        _publish(result, json_output=self.json_output)
+        if result.errors:
+            return 2
+        return int(any(record.outcome != KILLED for record in result.records))
 
 
-@dataclass(frozen=True)
-class _LanguageSources:
-    context: AdapterContext
-    language: str
-    suites: frozenset[str]
+@dataclass(frozen=True, kw_only=True)
+class _PlanState:
+    root: Path
+    config: Config
+    drivers: LanguageRegistry
+    work: Path
+    files: list[str]
+    classes: InventoryClasses
 
 
-def _read_changed(
-    sources: _LanguageSources, paths: list[str], historical: shape.BaseSources,
-    *, read: ShapeDriver, selected: _SelectedSources,
-) -> tuple[FunctionShape, ...]:
-    root = sources.context.root
-    live = {path: selected.read_bytes(root, path) for path in paths}
-    before = {path: historical.blob(path) for path in paths if path in historical.paths}
-    indexes = read(ShapeSources(root, live, suites=sources.suites))
-    previous = read(ShapeSources(root, before)) if before else {}
-    return shape.changed_functions(_production_indexes(indexes), shape.index_definitions(previous, paths))
+@dataclass(frozen=True, kw_only=True)
+class _Attempt:
+    function: FunctionShape
+    tests: tuple[str, ...]
+    stage: str
+    copy_root: Path
+    harness: _Harness
+    session: _Session
+    seconds: float
+    baseline: CohortResult | None = None
 
 
-def _production_indexes(
-    indexes: Mapping[str, FileIndex[FunctionShape]],
-) -> dict[str, FileIndex[FunctionShape]]:
-    return {path: index for path, index in indexes.items() if not index.is_test}
+@dataclass(frozen=True, kw_only=True)
+class _PendingRun:
+    function: FunctionShape
+    pending: list[tuple[str, Mutation]]
+    cached: _CachedFunction
+    harness: _Harness
+    session: _Session
+    baseline: _Baseline
+    preferred: tuple[str, ...]
+    tests: tuple[str, ...]
+    store: _Store
 
 
-def _read_test_names(
-    sources: _LanguageSources, read: ShapeDriver, selected: _SelectedSources,
-) -> frozenset[str]:
-    if not sources.suites:
-        return frozenset()
-    root = sources.context.root
-    test_sources = {path: selected.read_bytes(root, path) for path in sorted(sources.suites)}
-    files = read(ShapeSources(root, test_sources, suites=sources.suites))
-    return frozenset(name for index in files.values() for name in index.tests)
+@dataclass(frozen=True, kw_only=True)
+class _FunctionWork:
+    function: FunctionShape
+    inputs: _Inputs
+    harness: _Harness
+    tests: tuple[str, ...]
+    preferred: tuple[str, ...]
+    cached: _CachedFunction
+    session: _Session
+    store: _Store
+    baseline: _Baseline | None = None
 
 
-@dataclass(frozen=True)
-class _ChangedFunctions:
-    functions: list[FunctionShape]
-    drivers: dict[str, MutantDriver]
-    languages: dict[str, str]
-    referenced: set[str]
+@dataclass(frozen=True, kw_only=True)
+class _PendingOutcome:
+    outcomes: dict[str, _Record]
+    complete: bool
+    cutoff: bool
+    failure: str | None
 
 
-class _SelectedSources:
-    """Retain the exact bytes used to plan the measured functions and pytest cohorts."""
+@dataclass(frozen=True, kw_only=True)
+class _PendingParts:
+    entries: list[tuple[str, Mutation]]
+    pending: _PendingRun | None
+    cached_records: list[_Record]
 
-    def __init__(self) -> None:
-        self.contents: dict[str, bytes] = {}
 
-    def read_bytes(self, root: Path, relative: str) -> bytes:
-        if relative not in self.contents:
-            self.contents[relative] = (root / relative).read_bytes()
-        return self.contents[relative]
+@dataclass
+class _PendingState:
+    run: _PendingRun
+    fallback: tuple[str, ...]
+    initial: tuple[str, ...]
+    pending_map: dict[str, Mutation]
+    scheduled: list[str] = field(default_factory=list)
+    delivered: int = 0
+    aborted: list[bool] = field(default_factory=lambda: [False])
+    outcomes: dict[str, _Record] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
 
-    def read(self, root: Path, relative: str) -> str:
+
+@dataclass
+class _Session:
+    root: Path
+    snapshot: Path
+    work: Path
+    config: Config
+    start: float
+    seconds: float
+    number: int = 0
+    leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
+    baselines: dict[tuple[str, str, tuple[str, ...]], _Baseline | None] = field(default_factory=dict)
+    tools_dir: Path = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.tools_dir = tool_cache_dir().resolve()
+
+    def allocate(self) -> int:
+        number = self.number
+        self.number += 1
+        return number
+
+    def remaining(self) -> float:
+        return max(0.0, self.seconds - (time.monotonic() - self.start))
+
+
+class _Store:
+    def __init__(self, path: Path, revision: str, digest: str) -> None:
+        self.path = path
+        self.revision = revision
+        self.digest = digest
+        self.functions: dict[str, _CachedFunction] = {}
+
+    def function(self, identity: str) -> _CachedFunction:
+        if identity not in self.functions:
+            self.functions[identity] = _CachedFunction()
+        return self.functions[identity]
+
+    def load(self) -> None:
+        if not self.path.is_file():
+            return
         try:
-            return self.read_bytes(root, relative).decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        except (OSError, UnicodeDecodeError) as error:
-            raise GateError(f"cannot read {relative}: {error}") from error
+            document = mapping(load_json(self.path.read_text(encoding="utf-8")), "mutation cache")
+            revision = json_field(document.get("revision"), str, "mutation cache revision")
+            digest = json_field(document.get("digest"), str, "mutation cache digest")
+            rows = mapping(document.get("functions"), "mutation cache functions")
+        except (OSError, ValueError) as error:
+            raise GateError(f"mutate: cached result {self.path}: {error}") from error
+        if (revision, digest) != (self.revision, self.digest):
+            raise GateError(
+                f"mutate: cached result {self.path}: expected revision {self.revision} and "
+                f"digest {self.digest}, got {revision} and {digest}"
+            )
+        for identity, raw in rows.items():
+            self.functions[identity] = _read_cached(raw, identity)
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        document = {
+            "revision": self.revision,
+            "digest": self.digest,
+            "functions": {
+                identity: {
+                    "complete": entry.complete,
+                    "records": [_record_document(item) for item in entry.records],
+                    "outcomes": {
+                        key: _record_document(item) for key, item in entry.outcomes.items()
+                    },
+                }
+                for identity, entry in self.functions.items()
+            },
+        }
+        staged = self.path.with_name(f"{self.path.name}.tmp")
+        staged.write_text(json.dumps(document, allow_nan=False), encoding="utf-8")
+        os.replace(staged, self.path)
 
 
-@dataclass(frozen=True)
-class _Copies:
-    directory: Path
-    source: Path
-    originals: dict[tuple[str, tuple[str, ...]], CohortResult] = field(
-        default_factory=dict
+def _record_document(record: _Record) -> JsonObject:
+    return {
+        "subject": record.subject,
+        "file": record.file,
+        "function": record.function,
+        "line": record.line,
+        "operator": record.operator,
+        "mutated": record.mutated,
+        "outcome": record.outcome,
+        "tests": list(record.tests),
+    }
+
+
+def _read_record(value: JsonValue, label: str) -> _Record:
+    row = mapping(value, label)
+    return _Record(
+        subject=json_field(row.get("subject"), str, f"{label} subject"),
+        file=json_field(row.get("file"), str, f"{label} file"),
+        function=json_field(row.get("function"), str, f"{label} function"),
+        line=json_field(row.get("line"), int, f"{label} line"),
+        operator=json_field(row.get("operator"), str, f"{label} operator"),
+        mutated=json_field(row.get("mutated"), str, f"{label} mutated"),
+        outcome=json_field(row.get("outcome"), str, f"{label} outcome"),
+        tests=tuple(array_of(row.get("tests"), str, f"{label} tests")),
     )
+
+
+def _read_cached[Value](value: Value, identity: str) -> _CachedFunction:
+    row = mapping(value, f"mutation cache function {identity}")
+    label = f"mutation cache function {identity}"
+    return _CachedFunction(
+        complete=json_field(row.get("complete"), bool, f"{label} complete"),
+        records=[
+            _read_record(item, f"{label} record")
+            for item in array(row.get("records"), f"{label} records")
+        ],
+        outcomes={
+            key: _read_record(item, f"{label} outcome {key}")
+            for key, item in mapping(row.get("outcomes"), f"{label} outcomes").items()
+        },
+    )
+
+
+def _record(
+    function: FunctionShape, mutation: Mutation, tests: tuple[str, ...], outcome: str,
+) -> _Record:
+    return _Record(
+        subject=function.identity,
+        file=function.path,
+        function=function.name,
+        line=mutation.line,
+        operator=mutation.operator,
+        mutated=mutation.mutated_line,
+        outcome=outcome,
+        tests=tests,
+    )
+
+
+def _function_record(function: FunctionShape, outcome: str) -> _Record:
+    return _Record(
+        subject=function.identity,
+        file=function.path,
+        function=function.name,
+        line=function.start_line,
+        operator="",
+        mutated="",
+        outcome=outcome,
+        tests=(),
+    )
+
+
+def _mutant_limit(baseline_seconds: float) -> float:
+    return max(MINIMUM_MUTANT_SECONDS, baseline_seconds * MUTANT_TIME_FACTOR)
 
 
 def _copy_tree(source: Path, destination: Path) -> Path:
     shutil.copytree(
         source, destination,
         ignore=shutil.ignore_patterns(
-            ".git", "__pycache__", "*.pyc", ".ruff_cache", ".pytest_cache"
+            ".git", "__pycache__", "*.pyc", ".ruff_cache", ".pytest_cache", ".qg-mutate",
         ),
     )
     return destination
 
 
-def _fresh_copy(source: Path, work: Path, number: int) -> Path:
-    return _copy_tree(source, work / f"copy-{number:04d}")
+def _remove_tree(path: Path) -> None:
+    if not os.path.lexists(path):
+        return
+    Scratch.make_writable(path)
+    shutil.rmtree(path)
 
 
-def _measurement_copies(
-    root: Path,
-    work: Path,
-    spec: _MutationSpec,
-    start: float,
-    *,
-    selection: _MutationSelection,
-) -> _Copies:
-    if not selection.freeze or not any(selection.tests.values()) or _remaining(start, spec) <= 0:
-        return _Copies(work, root)
-    source = _copy_tree(root, work / "original-source")
-    _verify_snapshot(source, selection.selected)
-    return _Copies(work, source)
+def _fresh_copy(session: _Session, number: int) -> Path:
+    return _copy_tree(session.snapshot, session.work / f"copy-{number:04d}")
 
 
-def _verify_snapshot(source: Path, selected: dict[str, bytes]) -> None:
-    for relative, original in selected.items():
-        if (source / relative).read_bytes() != original:
-            raise GateError(f"mutation: selected source differs from snapshot: {relative}")
+def _apply_edit(copy_root: Path, relative: str, mutation: Mutation, expected: bytes) -> None:
+    path = copy_root / relative
+    source = path.read_bytes()
+    if source != expected:
+        raise GateError(f"mutate: selected source changed while copying {relative}")
+    path.write_bytes(mutation.apply(source))
 
 
-def _passed(result: RunResult) -> bool:
-    return (
-        ExecutionOutcome.from_execution(result.execution).completed
-        and result.returncode == 0
+def _read_source(root: Path, relative: str) -> str:
+    return Repository(root).read_text(relative).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _select_paths(
+    root: Path, production: list[str], requested: Sequence[str],
+) -> list[str]:
+    if not requested:
+        return production
+    selected: set[str] = set()
+    for raw in requested:
+        relative = _relative_path(root, raw)
+        matches = _matching_paths(production, relative)
+        if not matches and not (root / relative).exists():
+            raise UsageError(
+                f"mutate: {raw!r}: expected an existing path in the repository, got missing"
+            )
+        selected.update(matches)
+    return sorted(selected)
+
+
+def _matching_paths(production: list[str], relative: str) -> list[str]:
+    suffix = f"{relative.rstrip('/')}/"
+    return [
+        path for path in production
+        if relative == "." or path == relative or path.startswith(suffix)
+    ]
+
+
+def _relative_path(root: Path, raw: str) -> str:
+    candidate = Path(raw)
+    if candidate.is_absolute():
+        try:
+            candidate = candidate.resolve().relative_to(root.resolve())
+        except ValueError as error:
+            raise UsageError(
+                f"mutate: {raw!r}: expected a path inside {root}, got outside"
+            ) from error
+    normalized = Path(os.path.normpath(candidate.as_posix()))
+    if normalized.is_absolute() or ".." in normalized.parts:
+        raise UsageError(
+            f"mutate: {raw!r}: expected a repository-relative path, got escaping path"
+        )
+    return normalized.as_posix().removeprefix("./")
+
+
+def _context(state: _PlanState, check: CheckDef) -> AdapterContext:
+    return AdapterContext(
+        state.root, state.config, check, state.files, state.classes, "mutate", {}, state.work,
+        inventory_files=state.files, language_drivers=state.drivers,
     )
 
 
-def _signal_number(result: RunResult) -> int | str:
-    return -result.returncode if result.returncode is not None and result.returncode < 0 else result.execution
+def _tests_checks(config: Config) -> list[CheckDef]:
+    return [check for check in config.checks.values() if check.adapter == "tests"]
 
 
-def _baseline_refusal(function: FunctionShape, result: RunResult) -> None:
-    """Refuse a baseline run that was terminated or could not execute."""
-    execution = ExecutionOutcome.from_execution(result.execution)
-    if execution.signal:
-        raise GateError(
-            f"mutation: the original tests for {function.identity} "
-            f"terminated by signal {_signal_number(result)}"
-        )
-    if execution.error:
-        raise GateError(
-            f"mutation: the original tests for {function.identity} "
-            f"could not run in the allowlisted mutation environment: "
-            f"{result.error}"
-        )
+def _python_mode(checks: list[CheckDef]) -> str:
+    for check in checks:
+        spec = check.spec
+        words: tuple[str, ...] = tuple(spec.run) if isinstance(spec, _SuiteRun) else ()
+        if any("pytest" in word for word in words):
+            return "pytest"
+    return "unittest"
 
 
-def _baseline_passed(
-    function: FunctionShape, result: RunResult,
-    allowance: float, mutant_seconds: int,
-) -> bool:
-    """Whether the baseline passed, was cut by the budget, or was an error."""
-    if _passed(result):
-        return True
-    _baseline_refusal(function, result)
-    execution = ExecutionOutcome.from_execution(result.execution)
-    if execution.budget and allowance < mutant_seconds:
-        return False
-    detail = result.stderr_text.strip() or result.stdout_text.strip()
-    raise GateError(
-        f"mutation: the original tests do not pass for "
-        f"{function.identity} in the allowlisted mutation environment "
-        f"within {allowance:g} s: {detail[-2000:]}"
+def _suite_check(language: str, checks: list[CheckDef]) -> CheckDef | None:
+    preferences = (
+        (SourceLanguage.PYTHON, SourceLanguage.LISP)
+        if language == SourceLanguage.BASH else (language,)
+    )
+    for preferred in preferences:
+        for check in checks:
+            if check.suite_language == preferred:
+                return check
+    return None
+
+
+def _mutation_runner(record: Language | None) -> MutationRunner | None:
+    if record is None:
+        return None
+    return record.mutation_runner
+
+
+def _discovery_harness(
+    state: _PlanState, runner: MutationRunner | None, checks: list[CheckDef], fallback: CheckDef,
+) -> _Harness | None:
+    if runner is None:
+        return None
+    matching = [check for check in checks if check.suite_language == SourceLanguage.PYTHON]
+    check = matching[0] if matching else fallback
+    return _Harness(
+        kind="discovery", mode=_python_mode(matching), runner=runner, suite=None,
+        context=_context(state, check),
     )
 
 
-def _run_required(
-    suite: MutationSuite, copy_root: Path, allowance: float, *, label: str,
-    session: _BaselineSession | _MutationSession,
-) -> RunResult:
-    with Scratch.suite_environment(copy_environment(session.root, copy_root)) as environment:
+def _suite_harness(
+    state: _PlanState, runner: MutationRunner | None, check: CheckDef | None,
+) -> _Harness | None:
+    if runner is None or check is None:
+        return None
+    builder = runner.required_suite
+    if builder is None:
+        return None
+    context = _context(state, check)
+    suite = builder(context, check)
+    if suite is None:
+        return None
+    return _Harness(kind="suite", mode="", runner=runner, suite=suite, context=context)
+
+
+def _harness_contexts(
+    state: _PlanState, checks: list[CheckDef],
+) -> dict[str, _Harness]:
+    fallback = checks[0] if checks else CheckDef(
+        id="mutate", adapter="tests", metric_version="test-count/1",
+        evidence=("tests",), spec=None, threshold=None,
+    )
+    records = Languages(state.drivers)
+    candidates = (
+        (
+            SourceLanguage.PYTHON,
+            _discovery_harness(
+                state, _mutation_runner(records.get(SourceLanguage.PYTHON)), checks, fallback,
+            ),
+        ),
+        (
+            SourceLanguage.BASH,
+            _suite_harness(
+                state, _mutation_runner(records.get(SourceLanguage.BASH)),
+                _suite_check(SourceLanguage.BASH, checks),
+            ),
+        ),
+        (
+            SourceLanguage.LISP,
+            _suite_harness(
+                state, _mutation_runner(records.get(SourceLanguage.LISP)),
+                _suite_check(SourceLanguage.LISP, checks),
+            ),
+        ),
+    )
+    return {
+        language: harness for language, harness in candidates if harness is not None
+    }
+
+
+def _shape_record(drivers: LanguageRegistry, language: str) -> Language:
+    record = Languages(drivers).get(language)
+    if record is None:
+        raise MeasurementUnavailableError(f"mutate: {language}: language is not registered")
+    if record.shape_facts is None or record.mutants is None:
+        raise MeasurementUnavailableError(
+            f"mutate: {language}: mutants or shape facts not measured"
+        )
+    return record
+
+
+def _language_tests(
+    files: list[str], classes: InventoryClasses, language: str,
+) -> list[str]:
+    return sorted(
+        path for path in files
+        if InventoryClasses.is_test(classes.get(path))
+        and classes.languages.get(path) == language
+    )
+
+
+def _index_functions(
+    indexes: Mapping[str, FileIndex[FunctionShape]], paths: list[str],
+) -> list[FunctionShape]:
+    found: list[FunctionShape] = []
+    for path in paths:
+        index = indexes.get(path)
+        if index is None:
+            raise GateError(f"mutate: {path}: shape reader returned no index")
+        if not index.is_test:
+            found.extend(index.functions)
+    return found
+
+
+def _shape_language(
+    state: _PlanState, language: str, languages: Mapping[str, str],
+    selected: list[str], sources: dict[str, bytes],
+) -> list[FunctionShape]:
+    record = _shape_record(state.drivers, language)
+    language_paths = [path for path in selected if languages[path] == language]
+    test_paths = _language_tests(state.files, state.classes, language)
+    contents: dict[str, bytes] = {}
+    for path in sorted(set(language_paths).union(test_paths)):
+        content = Repository(state.root).read(path)
+        if content is None:
+            raise GateError(f"mutate: cannot read {path}: expected a regular file")
+        sources[path] = content
+        contents[path] = content
+    assert record.shape_facts is not None
+    shape: ShapeDriver = record.shape_facts
+    indexes = shape(ShapeSources(
+        state.root, contents, suites=frozenset(test_paths),
+        python_import_roots=state.config.python_import_roots,
+    ))
+    return _index_functions(indexes, language_paths)
+
+
+def _shape_functions(
+    state: _PlanState, selected: list[str], sources: dict[str, bytes],
+) -> tuple[list[FunctionShape], dict[str, str]]:
+    languages: dict[str, str] = {}
+    for path in selected:
+        language = state.classes.languages.get(path)
+        if language is not None:
+            languages[path] = language
+    found: list[FunctionShape] = []
+    for language in sorted(set(languages.values())):
+        found.extend(_shape_language(state, language, languages, selected, sources))
+    found.sort(key=lambda function: (function.path, function.start_line))
+    return found, languages
+
+
+def _production_paths(files: list[str], classes: InventoryClasses) -> list[str]:
+    return sorted(
+        path for path in files
+        if path in classes.code_paths
+        and not InventoryClasses.is_test(classes.get(path))
+        and classes.languages.get(path) is not None
+    )
+
+
+def _validate_discovery(language: str, harness: _Harness) -> None:
+    runner = harness.runner
+    capabilities = (runner.test_files, runner.cohorts, runner.run_cohort)
+    for capability in capabilities:
+        if capability is None:
+            raise MeasurementUnavailableError(
+                f"mutate: {language}: no test discovery for mutation"
+            )
+    if harness.mode not in runner.modes:
+        raise MeasurementUnavailableError(
+            f"mutate: {language}: test runner {harness.mode!r} is not one of "
+            f"{', '.join(runner.modes)}"
+        )
+
+
+def _validate_languages(
+    languages: Mapping[str, str], harnesses: Mapping[str, _Harness],
+) -> None:
+    for language in sorted(set(languages.values())):
+        harness = harnesses.get(language)
+        if harness is None:
+            raise MeasurementUnavailableError(
+                f"mutate: {language}: no supported test runner for mutation"
+            )
+        if harness.kind == "discovery":
+            _validate_discovery(language, harness)
+
+
+def _language_cohort(
+    language_functions: list[FunctionShape], harness: _Harness,
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    if harness.kind == "suite":
+        assert harness.suite is not None
+        return dict.fromkeys(
+            (function.identity for function in language_functions), harness.suite.files,
+        ), {}
+    assert harness.runner.test_files is not None
+    assert harness.runner.cohorts is not None
+    test_files = harness.runner.test_files(harness.context, harness.mode)
+    return harness.runner.cohorts(
+        harness.context, language_functions, test_files, harness.mode, _read_source,
+    )
+
+
+def _language_cohorts(
+    functions: list[FunctionShape], languages: Mapping[str, str],
+    harnesses: Mapping[str, _Harness],
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    tests: dict[str, tuple[str, ...]] = {}
+    preferred: dict[str, tuple[str, ...]] = {}
+    for language in sorted(harnesses):
+        language_functions = [
+            function for function in functions if languages[function.path] == language
+        ]
+        found, ranked = _language_cohort(language_functions, harnesses[language])
+        tests.update(found)
+        preferred.update(ranked)
+    for function in functions:
+        tests.setdefault(function.identity, ())
+        preferred.setdefault(function.identity, ())
+    return tests, preferred
+
+
+def _plan(
+    root: Path, config: Config, drivers: LanguageRegistry, work: Path,
+    requested: Sequence[str],
+) -> tuple[str, _Inputs]:
+    revision_result = Repository(root).run(["rev-parse", "HEAD"], "mutation revision")
+    revision = revision_result.stdout_text.strip()
+    if not revision:
+        raise GateError("mutate: expected a commit at HEAD, got none")
+    files, classes, violations = Inventory(root, config).classify()
+    if violations:
+        raise GateError("mutate: inventory: " + "; ".join(str(row) for row in violations))
+    production = _production_paths(files, classes)
+    selected = _select_paths(root, production, requested)
+    state = _PlanState(
+        root=root, config=config, drivers=drivers, work=work, files=files, classes=classes,
+    )
+    sources: dict[str, bytes] = {}
+    functions, languages = _shape_functions(state, selected, sources)
+    harnesses = _harness_contexts(state, _tests_checks(config))
+    _validate_languages(languages, harnesses)
+    tests, preferred = _language_cohorts(functions, languages, harnesses)
+    mutant_drivers: dict[str, MutantDriver] = {
+        language: language_measurement(drivers, "mutants", language)
+        for language in sorted(set(languages.values()))
+    }
+    return revision, _Inputs(
+        functions=tuple(functions), languages=languages, harnesses=harnesses, tests=tests,
+        preferred=preferred, sources=sources, drivers=mutant_drivers, files=files, classes=classes,
+    )
+
+
+def _run_suite(
+    session: _Session, suite: MutationSuite, copy_root: Path, allowance: float, label: str,
+) -> tuple[RunResult, tuple[Scratch.RunLeftover, ...]]:
+    environment = copy_environment(session.root, copy_root)
+    with Scratch.suite_environment(environment) as child_environment:
         result = run(
-            bind_environment(suite.command, environment), cwd=copy_root, env=environment,
-            limits=RunLimits(budget_seconds=allowance),
+            bind_environment(suite.command, child_environment), cwd=copy_root, env=child_environment,
+            limits=RunLimits(budget_seconds=max(0.0, allowance)),
         )
-        session.leftovers.extend(result.leftovers(environment, f"{label} ({copy_root.name})"))
-        return result
+        leftovers = result.leftovers(child_environment, f"{label} ({copy_root.name})")
+    return result, leftovers
 
 
 def _suite_reason(suite: MutationSuite, result: RunResult, remaining: float) -> str | None:
@@ -374,940 +778,737 @@ def _suite_reason(suite: MutationSuite, result: RunResult, remaining: float) -> 
     return None
 
 
-def _required_outcome(
-    suite: MutationSuite, function: FunctionShape, result: RunResult, time_left: Callable[[], float],
-) -> str:
-    outcome = _outcome(result, function)
-    if outcome == "timed out":
-        return outcome
-    remaining = time_left()
-    if remaining <= 0:
-        return "timed out"
-    reason = _suite_reason(suite, result, remaining)
-    if time_left() <= 0:
-        return "timed out"
-    if reason is not None:
-        refusal = MeasurementUnavailableError if outcome == "survived" else GateError
-        detail = result.combined_text.strip()[-2000:]
-        raise refusal(f"mutation: mutant run for {function.identity}: {reason}: {detail}")
-    return outcome
+def _signal_number(result: RunResult) -> int | str:
+    if result.returncode is not None and result.returncode < 0:
+        return -result.returncode
+    return result.execution
 
 
-def _attempt(
-    function: FunctionShape, tests: tuple[str, ...], copy_root: Path,
-    *, stage: str, session: _BaselineSession | _MutationSession,
-) -> MutationAttempt:
-    spec = session.spec
-    seconds = min(spec.mutant_seconds, _remaining(session.start, spec))
-    return MutationAttempt(
-        function=function, tests=tests, stage=stage, mode=spec.test_runner,
-        copy_root=copy_root, source_root=session.root, seconds=seconds,
-        budget_cut=seconds < spec.mutant_seconds, tools_dir=session.tools_dir,
-        import_roots=spec.import_roots,
-        environment=copy_environment(session.root, copy_root), leftovers=session.leftovers,
-        remaining=lambda: _remaining(session.start, spec),
+def _detail(result: RunResult) -> str:
+    text = (
+        result.stderr_text.strip() or result.stdout_text.strip() or result.error
     )
+    if text:
+        return text[-2000:]
+    return f"exit status {result.returncode}"
 
 
-def _over_budget_baseline(
-    function: FunctionShape, result: CohortResult, allowance: float, mutant_seconds: int,
-) -> None:
-    """Refuse an original cohort that outran a whole mutant allowance, not the aggregate budget."""
-    if allowance < mutant_seconds:
-        return
-    raise GateError(
-        f"mutation: the original tests do not pass for {function.identity} "
-        f"in the allowlisted mutation environment within {allowance:g} s: "
-        f"{result.error or 'over budget'}"
-    )
+def _budget_cut(result: RunResult) -> bool:
+    return ExecutionOutcome.from_execution(result.execution).budget
 
 
-def _unrun_error(
-    function: FunctionShape, result: CohortResult, subject: str, refusal: str,
-) -> None:
-    """Refuse a run that could not execute at all, naming what was attempted."""
-    if result.error is not None and not result.completed and not result.failed:
-        raise GateError(
-            f"mutation: {subject} for {function.identity} {refusal}: {result.error}"
-        )
-
-
-def _baseline_failure(
-    function: FunctionShape, result: CohortResult, allowance: float,
-) -> None:
-    """Refuse an original cohort that errored or failed instead of completing."""
-    _unrun_error(
-        function, result, "the original tests",
-        "could not run in the allowlisted mutation environment",
-    )
-    if result.failed:
-        detail = "\n".join(item for item in (result.reason, (result.error or "")[-2000:]) if item)
-        raise GateError(
-            f"mutation: the original tests do not pass for {function.identity} "
-            f"in the allowlisted mutation environment within {allowance:g} s: "
-            f"{detail}"
-        )
-
-
-def _baseline_cohort(
-    function: FunctionShape, result: CohortResult, allowance: float, mutant_seconds: int,
-) -> CohortResult | None:
-    if result.over_budget:
-        _over_budget_baseline(function, result, allowance, mutant_seconds)
-        return None
-    _baseline_failure(function, result, allowance)
-    if not result.completed:
-        raise MeasurementUnavailableError(
-            f"mutation: no completed tests in the original suite for "
-            f"{function.identity}: {result.reason}"
-        )
-    return result
-
-
-def _baseline(
-    function: FunctionShape,
-    tests: tuple[str, ...],
-    copies: _Copies,
-    number: int,
-    *,
-    session: _BaselineSession | _MutationSession,
-) -> CohortResult | None:
-    """Run the original tests, or return None when the run's budget cut them."""
-    spec = session.spec
-    if _remaining(session.start, spec) <= 0:
-        return None
-    copy_root = _fresh_copy(copies.source, copies.directory, number)
-    remaining = _remaining(session.start, spec)
-    if remaining <= 0:
-        return None
-    allowance = min(spec.mutant_seconds, remaining)
-    if session.suite is not None:
-        return _baseline_required(function, copy_root, allowance, session=session)
-    assert session.runner is not None and session.runner.run_cohort is not None
-    attempt = _attempt(function, tests, copy_root, stage="original tests", session=session)
-    result = session.runner.run_cohort(attempt)
-    if _remaining(session.start, spec) <= 0:
-        return None
-    return _baseline_cohort(function, result, allowance, spec.mutant_seconds)
-
-
-def _baseline_required(
-    function: FunctionShape,
-    copy_root: Path,
-    allowance: float,
-    *,
-    session: _BaselineSession | _MutationSession,
-) -> CohortResult | None:
-    assert session.suite is not None
-    result = _run_required(
-        session.suite, copy_root, allowance, label=f"original tests for {function.identity}", session=session,
-    )
-    _baseline_refusal(function, result)
-    remaining = _remaining(session.start, session.spec)
-    if remaining <= 0:
-        return None
-    if not _baseline_passed(function, result, allowance, session.spec.mutant_seconds):
-        return None
-    reason = _suite_reason(session.suite, result, remaining)
-    if _remaining(session.start, session.spec) <= 0:
-        return None
-    if reason is not None:
-        raise MeasurementUnavailableError(
-            f"mutation: no completed tests in the original suite for "
-            f"{function.identity}: {reason}"
-        )
-    return CohortResult(completed=True)
-
-
-def _original_baseline(
-    function: FunctionShape,
-    tests: tuple[str, ...],
-    copies: _Copies,
-    numbers: list[int],
-    *,
-    session: _BaselineSession | _MutationSession,
-) -> CohortResult | None:
-    if _remaining(session.start, session.spec) <= 0:
-        return None
-    key = (function.path, tests)
-    if key in copies.originals:
-        return copies.originals[key]
-    baseline = _baseline(
-                   function,
-                   tests,
-                   copies,
-                   numbers[0],
-                   session=session)
-    numbers[0] += 1
-    if baseline is not None and (session.suite is not None or baseline.evidence is not None):
-        copies.originals[key] = baseline
-    return baseline
-
-
-def _outcome(result: RunResult, function: FunctionShape) -> str:
+def _stage_failure(function: FunctionShape, stage: str, result: RunResult) -> str | None:
     execution = ExecutionOutcome.from_execution(result.execution)
-    if execution.budget:
-        return "timed out"
     if execution.signal:
-        raise GateError(
-            f"mutation: mutant run for {function.identity} "
-            f"terminated by signal {_signal_number(result)}"
+        return (
+            f"mutate: {stage} for {function.identity} terminated by signal "
+            f"{_signal_number(result)}"
         )
-    if execution.error:
-        raise GateError(
-            f"mutation: the mutant run for {function.identity} failed: "
-            f"{result.error}"
-        )
-    return "survived" if result.returncode == 0 else "killed"
-
-
-def _cohort_outcome(function: FunctionShape, result: CohortResult) -> str:
-    if result.over_budget:
-        return "timed out"
-    _unrun_error(function, result, "the mutant run", "failed")
-    if not result.completed:
-        refusal = GateError if result.failed else MeasurementUnavailableError
-        raise refusal(f"mutation: mutant run for {function.identity}: {result.reason or result.error}")
-    return "killed" if result.failed else "survived"
-
-
-class _MutationRecord(TypedDict):
-    subject: str
-    file: str
-    function: str
-    operator: str
-    line: int
-    mutated: str
-    outcome: str
-    rule: str | None
-    tests: list[str]
-
-
-def _record(
-    function: FunctionShape, mutation: Mutation,
-    tests: tuple[str, ...], outcome: str, *, rule: str | None = None,
-) -> _MutationRecord:
-    return _MutationRecord(
-        subject=function.identity,
-        file=function.path,
-        function=function.name,
-        operator=mutation.operator,
-        line=mutation.line,
-        mutated=mutation.mutated_line,
-        outcome=outcome,
-        rule=rule or mutation.rule,
-        tests=list(tests),
-    )
-
-
-def _survived_finding(
-    function: FunctionShape, mutation: Mutation,
-    tests: tuple[str, ...],
-) -> Finding:
-    subject = (
-        f"mutation: {function.path}:{mutation.line} {function.name} "
-        f"survives {mutation.operator} ({mutation.mutated_line}); tests run: "
-        f"{', '.join(tests)}. Add a test that fails on this change, or fix the "
-        "generation rule if the mutant cannot change behaviour."
-    )
-    measurement = _record(function, mutation, tests, "survived", rule="SURVIVED")
-    return Finding(
-        subject, 1, function.identity, mapping(measurement, "mutation measurement"),
-        (Location(function.path, function.start_line, function.end_line),),
-        rule=f"{ADAPTER.name}/SURVIVED",
-    )
-
-
-def _no_test_finding(function: FunctionShape, tests: tuple[str, ...] = ()) -> Finding:
-    subject = (
-        f"mutation: {function.path}:{function.start_line} "
-        f"{function.name}: no test names it; tests run: none. Add a test that "
-        "names the function or imports its module."
-    )
-    if tests:
-        subject = (
-            f"mutation: {function.path}:{function.start_line} {function.name}: no test reaches it; "
-            f"tests run: {', '.join(tests)}. Add a test that calls the function."
-        )
-    measurement = dict(
-        rule="NO-TEST", file=function.path, function=function.name,
-        line=function.start_line, outcome="not generated", tests=list(tests),
-    )
-    return Finding(
-        subject, 1, function.identity, mapping(measurement, "mutation measurement"),
-        (Location(function.path, function.start_line, function.end_line),),
-        rule=f"{ADAPTER.name}/NO-TEST",
-    )
-
-
-def _over_budget_finding(
-    function: FunctionShape, spec: _MutationSpec,
-) -> Finding:
-    subject = (
-        f"mutation: {function.path}:{function.start_line} "
-        f"{function.name} over budget (run_seconds {spec.run_seconds:g}); the "
-        "check stopped before its mutants finished"
-    )
-    measurement = dict(
-        rule="OVER-BUDGET", file=function.path, function=function.name,
-        line=function.start_line, outcome="not finished", tests=[],
-    )
-    return Finding(
-        subject, 1, function.identity, mapping(measurement, "mutation measurement"),
-        (Location(function.path, function.start_line, function.end_line),),
-        rule=f"{ADAPTER.name}/OVER-BUDGET",
-    )
-
-
-def _remaining(start: float, spec: _MutationSpec) -> float:
-    return spec.run_seconds - (time.monotonic() - start)
-
-
-def _suppressed_records(
-    function: FunctionShape, mutations: list[Mutation],
-    tests: tuple[str, ...],
-) -> list[_MutationRecord]:
-    return [
-        _record(function, mutation, tests, "not generated")
-        for mutation in mutations if mutation.rule is not None
-    ]
-
-
-def _generated_mutations(mutations: list[Mutation]) -> list[Mutation]:
-    return [mutation for mutation in mutations if mutation.rule is None]
-
-
-def _not_run_records(
-    function: FunctionShape, mutations: list[Mutation],
-    tests: tuple[str, ...],
-) -> list[_MutationRecord]:
-    return [
-        _record(function, mutation, tests, "not run (over budget)")
-        for mutation in mutations
-    ]
-
-
-def _apply_edit(copy_root: Path, relative: str, mutation: Mutation, expected: bytes | None) -> None:
-    path = copy_root / relative
-    source = path.read_bytes()
-    if expected is not None and source != expected:
-        raise GateError(f"mutation: selected source changed while copying {relative}")
-    path.write_bytes(mutation.apply(source))
-
-
-def _reached(
-    function: FunctionShape, probe: Callable[[Path], Mutation], *, session: _MutationSession,
-) -> bool | None:
-    assert session.suite is not None
-    copy_root = _fresh_copy(session.copies.source, session.copies.directory, session.numbers[0])
-    session.numbers[0] += 1
-    with Scratch.directory(prefix="qg-reach-", dir=copy_root) as directory:
-        marker = Path(directory) / "reached"
-        _apply_edit(copy_root, function.path, probe(marker), session.source)
-        remaining = _remaining(session.start, session.spec)
-        if remaining <= 0:
-            return None
-        allowance = min(session.spec.mutant_seconds, remaining)
-        result = _run_required(
-            session.suite, copy_root, allowance,
-            label=f"reference probe for {function.identity}", session=session,
-        )
-        if ExecutionOutcome.from_execution(result.execution).signal:
-            raise GateError(
-                f"mutation: reference probe for {function.identity} "
-                f"terminated by signal {_signal_number(result)}"
-            )
-        if _remaining(session.start, session.spec) <= 0:
-            return None
-        return _reach_evidence(function, result, marker)
-
-
-def _reach_evidence(function: FunctionShape, result: RunResult, marker: Path) -> bool:
-    if not ExecutionOutcome.from_execution(result.execution).completed:
+    if not execution.completed:
         detail = result.error or result.execution
-        raise GateError(f"mutation: could not check test references for {function.identity}: {detail}")
-    return marker.is_file()
+        return f"mutate: {stage} for {function.identity} failed: {detail}"
+    return None
 
 
-def _run_mutant(
-    function: FunctionShape,
-    mutation: Mutation,
-    tests: tuple[str, ...],
-    *,
-    baseline: CohortResult | None = None,
-    session: _MutationSession,
-) -> tuple[str, bool]:
-    spec = session.spec
-    start = session.start
-    if _remaining(start, spec) <= 0:
-        return "not run (over budget)", True
-    copy_root = _fresh_copy(session.copies.source, session.copies.directory, session.numbers[0])
-    session.numbers[0] += 1
-    _apply_edit(copy_root, function.path, mutation, session.source)
-    remaining = _remaining(start, spec)
-    if remaining <= 0:
-        return "not run (over budget)", True
-    allowance = min(spec.mutant_seconds, remaining)
-    outcome = _mutant_outcome(function, tests, copy_root, baseline=baseline, session=session)
-    if _remaining(start, spec) <= 0:
-        return "timed out", True
-    return outcome, outcome == "timed out" and allowance < spec.mutant_seconds
-
-
-def _mutant_outcome(
-    function: FunctionShape,
-    tests: tuple[str, ...],
-    copy_root: Path,
-    *,
-    baseline: CohortResult | None,
-    session: _MutationSession,
-) -> str:
-    if session.suite is not None:
-        allowance = min(
-            session.spec.mutant_seconds, _remaining(session.start, session.spec),
-        )
-        if allowance <= 0:
-            return "timed out"
-        result = _run_required(
-            session.suite, copy_root, allowance, label=f"mutant run for {function.identity}", session=session,
-        )
-        return _required_outcome(
-            session.suite, function, result, lambda: _remaining(session.start, session.spec),
-        )
-    assert session.runner is not None and session.runner.run_cohort is not None
-    attempt = _attempt(
-        function, tests, copy_root, stage="mutant run", session=session,
-    )
-    if attempt.seconds <= 0:
-        return "timed out"
-    return _cohort_outcome(
-        function, session.runner.run_cohort(replace(attempt, baseline=baseline)),
+def _not_passed(function: FunctionShape, detail: str) -> str:
+    return (
+        f"mutate: baseline tests for {function.identity} "
+        f"did not pass unchanged: {detail}"
     )
 
 
-@dataclass(frozen=True, kw_only=True)
-class _FallbackCohorts:
-    baseline: CohortResult | None
-    fallback: tuple[str, ...]
+def _cohort_detail(result: CohortResult, fallback: str) -> str:
+    return result.error or result.reason or fallback
 
 
-@dataclass(frozen=True, kw_only=True)
-class _GeneratedMutations:
-    mutations: list[Mutation]
-    records: list[_MutationRecord]
-
-
-def _run_with_fallback(
-    function: FunctionShape,
-    mutation: Mutation,
-    tests: tuple[str, ...],
-    *,
-    session: _MutationSession,
-    cohorts: _FallbackCohorts,
-) -> tuple[tuple[str, ...], str, bool]:
-    fallback = cohorts.fallback
-    outcome, over_budget = _run_mutant(
-        function,
-        mutation,
-        tests,
-        baseline=cohorts.baseline,
-        session=session,
-    )
-    if over_budget or outcome != "survived" or not fallback:
-        return tests, outcome, over_budget
-    original = _original_baseline(
-        function,
-        fallback,
-        session.copies,
-        session.numbers,
-        session=session,
-    )
-    if original is None:
-        return tests, outcome, True
-    outcome, over_budget = _run_mutant(
-        function,
-        mutation,
-        fallback,
-        baseline=original,
-        session=session,
-    )
-    return fallback, outcome, over_budget
-
-
-@dataclass(frozen=True, kw_only=True)
-class _MutantCohorts:
-    baseline: CohortResult | None = None
-    fallback: tuple[str, ...] = ()
-
-
-_DEFAULT_MUTANT_COHORTS = _MutantCohorts()
-
-
-@dataclass(frozen=True, kw_only=True)
-class _SelectionCohort:
-    tests: tuple[str, ...]
-    preferred: tuple[str, ...] = ()
-    referenced: bool = False
-
-
-    @property
-    def fallback(self) -> tuple[str, ...]:
-        return self.tests if self.preferred else ()
-
-
-def _run_generated(
-    function: FunctionShape,
-    tests: tuple[str, ...],
-    *,
-    session: _MutationSession,
-    cohorts: _MutantCohorts = _DEFAULT_MUTANT_COHORTS,
-    output: _GeneratedMutations,
-) -> tuple[list[_MutationRecord], list[Finding], bool]:
-    mutations = output.mutations
-    records = output.records
-    findings: list[Finding] = []
-    for position, mutation in enumerate(mutations):
-        if _remaining(session.start, session.spec) <= 0:
-            records.extend(
-                _not_run_records(function, mutations[position:], tests)
-            )
-            return records, findings, False
-        tested, outcome, over_budget = _run_with_fallback(
-            function,
-            mutation,
-            tests,
-            session=session,
-            cohorts=_FallbackCohorts(baseline=cohorts.baseline, fallback=cohorts.fallback),
-        )
-        records.append(_record(function, mutation, tested, outcome))
-        if over_budget:
-            records.extend(
-                _not_run_records(function, mutations[position + 1:], tests)
-            )
-            return records, findings, False
-        if outcome == "survived":
-            findings.append(_survived_finding(function, mutation, tested))
-    return records, findings, True
-
-
-def _run_function(
-    function: FunctionShape,
-    source: bytes,
-    *,
-    generate: MutantDriver,
-    session: _MutationSession,
-    cohort: _SelectionCohort,
-) -> tuple[list[_MutationRecord], list[Finding], bool]:
-    spec = session.spec
-    start = session.start
-    if _remaining(start, spec) <= 0:
-        return [], [], False
-    batch = generate(function, source, spec.function_mutants)
-    mutations = batch.changes
-    initial = cohort.preferred or cohort.tests
-    records = _suppressed_records(function, mutations, initial)
-    generated = _generated_mutations(mutations)
-    if _remaining(start, spec) <= 0:
-        return records + _not_run_records(function, generated, initial), [], False
-    return _test_generated(
-        function, batch.reach, session=session, cohort=cohort,
-        output=_GeneratedMutations(mutations=generated, records=records),
-    )
-
-
-def _test_generated(
-    function: FunctionShape,
-    probe: Callable[[Path], Mutation] | None,
-    *,
-    session: _MutationSession,
-    cohort: _SelectionCohort,
-    output: _GeneratedMutations,
-) -> tuple[list[_MutationRecord], list[Finding], bool]:
-    initial = cohort.preferred or cohort.tests
-    baseline = _original_baseline(
-        function,
-        initial,
-        session.copies,
-        session.numbers,
-        session=session,
-    )
-    if baseline is None:
-        return output.records + _not_run_records(function, output.mutations, initial), [], False
-    reached = _reference_reached(function, probe, session=session, cohort=cohort)
-    if reached is None:
-        return output.records + _not_run_records(function, output.mutations, initial), [], False
-    if not reached:
-        return output.records, [_no_test_finding(function, initial)], True
-    return _run_generated(
-        function,
-        initial,
-        session=session,
-        cohorts=_MutantCohorts(baseline=baseline, fallback=cohort.fallback),
-        output=output,
-    )
-
-
-def _reference_reached(
-    function: FunctionShape, probe: Callable[[Path], Mutation] | None, *,
-    session: _MutationSession, cohort: _SelectionCohort,
-) -> bool | None:
-    if probe is None or cohort.referenced:
-        return True
-    return _reached(function, probe, session=session)
-
-
-def _source_for(
-    root: Path, relative: str, sources: dict[str, bytes], *, snapshot: Path,
-) -> bytes:
-    source = sources.get(relative)
-    if source is None:
-        if snapshot != root and (snapshot / relative).read_bytes() != (root / relative).read_bytes():
-            raise GateError(f"mutation: measured source changed while copying {relative}")
-        source = (snapshot / relative).read_bytes()
-        sources[relative] = source
-    return source
-
-
-def _unfinished_after_cleanup(
-    functions: list[FunctionShape],
-    unfinished: list[FunctionShape],
-    start: float, spec: _MutationSpec,
-) -> list[FunctionShape]:
-    """The unfinished functions, adding the last when the final cleanup overran."""
-    if unfinished:
-        return unfinished
-    if not functions:
-        return unfinished
-    if _remaining(start, spec) > 0:
-        return unfinished
-    return [*unfinished, functions[-1]]
-
-
-def _measure(
-    context: AdapterContext,
-    spec: _MutationSpec,
-    start: float,
-    *,
-    selection: _MutationInputs,
-) -> tuple[list[_MutationRecord], list[Finding], list[FunctionShape]]:
-    tools_dir = tool_cache_dir().resolve()
-    with Scratch.directory(prefix="qg-mutation-") as temporary:
-        copies = _measurement_copies(
-            context.root,
-            Path(temporary),
-            spec,
-            start,
-            selection=_MutationSelection(
-                tests=selection.tests, selected=selection.selected,
-                freeze=bool(selection.suites) or any(
-                    runner.freeze is not None and runner.freeze(selection.mode)
-                    for runner in selection.runners.values()
-                ),
-            ),
-        )
-        records, findings, unfinished = _measure_functions(
-            selection, session=_MutationSession(
-                spec=spec, start=start, root=context.root, copies=copies, numbers=[0], tools_dir=tools_dir,
-                leftovers=selection.leftovers,
-            ),
-        )
-    return records, findings, _unfinished_after_cleanup(selection.functions, unfinished, start, spec)
-
-
-def _measure_functions(
-    selection: _MutationInputs, *, session: _MutationSession,
-) -> tuple[list[_MutationRecord], list[Finding], list[FunctionShape]]:
-    records: list[_MutationRecord] = []
-    findings: list[Finding] = []
-    sources: dict[str, bytes] = {}
-    for index, function in enumerate(selection.functions):
-        if _remaining(session.start, session.spec) <= 0:
-            return records, findings, selection.functions[index:]
-        related, survived, finished = _measure_one(function, selection, sources, session=session)
-        records.extend(related)
-        findings.extend(survived)
-        if not finished:
-            return records, findings, selection.functions[index:]
-    return records, findings, []
-
-
-def _measure_one(
-    function: FunctionShape,
-    selection: _MutationInputs,
-    sources: dict[str, bytes],
-    *,
-    session: _MutationSession,
-) -> tuple[list[_MutationRecord], list[Finding], bool]:
-    function_tests = selection.tests[function.identity]
-    if not function_tests:
-        return [], [_no_test_finding(function)], True
-    source = _source_for(session.root, function.path, sources, snapshot=session.copies.source)
-    if selection.selected.get(function.path, source) != source:
-        raise GateError(f"mutation: selected source changed: {function.path}")
-    language = selection.languages[function.path]
-    return _run_function(
-        function,
-        source,
-        generate=selection.drivers[function.path],
-        session=replace(
-            session, source=source,
-            suite=selection.suites.get(language),
-            runner=selection.runners.get(language),
-        ),
-        cohort=_SelectionCohort(
-            tests=function_tests, preferred=selection.preferred.get(function.identity, ()),
-            referenced=function.identity in selection.referenced,
-        ),
-    )
-
-
-def _mutation_result(run: CheckRun, *, measurement: _MutationSummary) -> CheckResult:
-    ratchet, failure = run.evaluate(measurement.findings)
-    if ratchet is None:
-        assert failure is not None
-        result = run.measured(failure, reason=failure)
-    else:
-        if ratchet.satisfied:
-            print(
-                f"{run.prefix}: {len(measurement.functions)} functions measured, "
-                f"{len(measurement.records)} mutants",
-                flush=True,
-            )
-        result = run.measured(ratchet.outcome, ratchet=ratchet, measurement=measurement_payload({
-            "functions": len(measurement.functions),
-            "mutants": measurement.records,
-            "test_files": measurement.test_files,
-            "base": measurement.base.measurement(),
-        }))
-    spec = run.check.spec
-    assert isinstance(spec, _MutationSpec)
-    result.budget_seconds = spec.run_seconds
-    return result
-
-
-def _mutation_modes(registry: Languages) -> tuple[str, ...]:
-    """List every discovery mode declared by the registered mutation runners."""
-    return tuple(dict.fromkeys(
-        mode for record in registry.values() if record.mutation_runner is not None
-        for mode in record.mutation_runner.modes
-    ))
-
-
-def _validate_mode(
-    context: AdapterContext, spec: _MutationSpec, required: tuple[CheckDef, ...],
-    *, drivers: Languages,
+def _discard_copy(
+    copy_root: Path, leftovers: list[Scratch.RunLeftover], label: str,
 ) -> None:
-    modes = _mutation_modes(drivers)
-    if required or (not modes and not spec.test_runner):
+    try:
+        _remove_tree(copy_root)
+        _remove_tree(copy_root.with_name(f"{copy_root.name}-environment"))
+    except OSError as error:
+        leftovers.append(Scratch.RunLeftover(
+            f"mutant cleanup for {label}", (("copy", 1),),
+        ))
+        print(f"mutate: cannot remove {copy_root}: {error}", file=sys.stderr)
+
+
+def _run_cohort(attempt: _Attempt) -> CohortResult:
+    runner = attempt.harness.runner
+    session = attempt.session
+    assert runner.run_cohort is not None
+    try:
+        deadline = time.monotonic() + max(0.0, attempt.seconds)
+        invocation = MutationAttempt(
+            function=attempt.function, tests=attempt.tests, stage=attempt.stage,
+            mode=attempt.harness.mode, copy_root=attempt.copy_root, source_root=session.root,
+            seconds=max(0.0, attempt.seconds), budget_cut=True, tools_dir=session.tools_dir,
+            import_roots=session.config.python_import_roots,
+            environment=copy_environment(session.root, attempt.copy_root),
+            remaining=lambda: max(
+                0.0, min(deadline - time.monotonic(), session.remaining()),
+            ),
+            baseline=attempt.baseline,
+        )
+        return runner.run_cohort(invocation)
+    except GateError as error:
+        return CohortResult(completed=False, failed=False, error=str(error))
+
+
+def _suite_baseline(attempt: _Attempt) -> tuple[_Baseline | None, str | None]:
+    harness = attempt.harness
+    session = attempt.session
+    assert harness.suite is not None
+    started = time.monotonic()
+    result, leftovers = _run_suite(
+        session, harness.suite, attempt.copy_root, attempt.seconds,
+        f"original tests for {attempt.function.identity}",
+    )
+    session.leftovers.extend(leftovers)
+    seconds = max(0.0, time.monotonic() - started)
+    if _budget_cut(result):
+        return None, None
+    failure = _stage_failure(attempt.function, "baseline tests", result)
+    if failure is not None:
+        return None, _not_passed(attempt.function, failure)
+    reason = _suite_reason(harness.suite, result, max(0.0, session.remaining()))
+    if reason is not None:
+        return None, _not_passed(attempt.function, reason)
+    if result.returncode != 0:
+        return None, _not_passed(attempt.function, _detail(result))
+    return _Baseline(seconds=seconds, cohort=None), None
+
+
+def _discovery_baseline(attempt: _Attempt) -> tuple[_Baseline | None, str | None]:
+    started = time.monotonic()
+    result = _run_cohort(attempt)
+    seconds = max(0.0, time.monotonic() - started)
+    if result.over_budget:
+        return None, None
+    if not result.completed:
+        return None, _not_passed(
+            attempt.function, _cohort_detail(result, "original tests did not complete"),
+        )
+    if result.failed:
+        return None, _not_passed(
+            attempt.function, _cohort_detail(result, "original tests failed"),
+        )
+    return _Baseline(seconds=seconds, cohort=result), None
+
+
+def _run_baseline(
+    function: FunctionShape, tests: tuple[str, ...], harness: _Harness, session: _Session,
+) -> tuple[_Baseline | None, str | None]:
+    if session.remaining() <= 0:
+        return None, None
+    key = (function.path, harness.kind, tests)
+    cached = session.baselines.get(key)
+    if cached is not None:
+        return cached, None
+    copy_root = _fresh_copy(session, session.allocate())
+    try:
+        attempt = _Attempt(
+            function=function, tests=tests, stage="original tests", copy_root=copy_root,
+            harness=harness, session=session, seconds=max(0.0, session.remaining()),
+        )
+        if harness.kind == "suite":
+            baseline, error = _suite_baseline(attempt)
+        else:
+            baseline, error = _discovery_baseline(attempt)
+    finally:
+        _discard_copy(copy_root, session.leftovers, function.identity)
+    if baseline is not None:
+        session.baselines[key] = baseline
+    return baseline, error
+
+
+def _reach(
+    function: FunctionShape, probe: Callable[[Path], Mutation], harness: _Harness,
+    session: _Session, baseline_seconds: float,
+) -> tuple[bool | None, str | None]:
+    if session.remaining() <= 0:
+        return None, None
+    copy_root = _fresh_copy(session, session.allocate())
+    marker_dir = copy_root / ".qg-reach"
+    marker_dir.mkdir()
+    marker = marker_dir / "reached"
+    try:
+        try:
+            probe_mutation = probe(marker)
+            _apply_edit(
+                copy_root, function.path, probe_mutation,
+                _session_source(session, function.path),
+            )
+        except GateError as error:
+            return None, str(error)
+        seconds = min(_mutant_limit(baseline_seconds), max(0.0, session.remaining()))
+        assert harness.suite is not None
+        result, leftovers = _run_suite(
+            session, harness.suite, copy_root, seconds,
+            f"reference probe for {function.identity}",
+        )
+        session.leftovers.extend(leftovers)
+        if _budget_cut(result):
+            return None, None
+        failure = _stage_failure(function, "reference probe", result)
+        if failure is not None:
+            return None, failure
+        return marker.is_file(), None
+    finally:
+        _discard_copy(copy_root, session.leftovers, function.identity)
+
+
+def _session_source(session: _Session, relative: str) -> bytes:
+    path = session.snapshot / relative
+    return path.read_bytes()
+
+
+def _job_result(
+    job: _Job, outcome: str, error: str | None,
+    leftovers: list[Scratch.RunLeftover],
+) -> _JobResult:
+    return _JobResult(
+        outcome=outcome, tests=job.tests, error=error, leftovers=tuple(leftovers),
+    )
+
+
+def _suite_job_outcome(
+    job: _Job, harness: _Harness, session: _Session, copy_root: Path,
+    leftovers: list[Scratch.RunLeftover],
+) -> _JobResult:
+    assert harness.suite is not None
+    suite_result, found = _run_suite(
+        session, harness.suite, copy_root, job.seconds,
+        f"mutant run for {job.function.identity}",
+    )
+    leftovers.extend(found)
+    if _budget_cut(suite_result):
+        return _job_result(job, NOT_REACHED, None, leftovers)
+    failure = _stage_failure(job.function, "mutant run", suite_result)
+    if failure is not None:
+        return _job_result(job, NOT_REACHED, failure, leftovers)
+    reason = _suite_reason(harness.suite, suite_result, max(0.0, session.remaining()))
+    if reason is not None:
+        detail = suite_result.combined_text.strip()[-2000:]
+        error = (
+            f"mutate: mutant run for {job.function.identity}: {reason}: {detail}"
+        )
+        return _job_result(job, NOT_REACHED, error, leftovers)
+    outcome = KILLED if suite_result.returncode != 0 else SURVIVED
+    return _job_result(job, outcome, None, leftovers)
+
+
+def _discovery_job_outcome(
+    job: _Job, harness: _Harness, session: _Session, copy_root: Path,
+    leftovers: list[Scratch.RunLeftover],
+) -> _JobResult:
+    cohort = _run_cohort(_Attempt(
+        function=job.function, tests=job.tests, stage="mutant run",
+        copy_root=copy_root, harness=harness, session=session,
+        seconds=job.seconds, baseline=job.baseline,
+    ))
+    if cohort.over_budget:
+        return _job_result(job, NOT_REACHED, None, leftovers)
+    if not cohort.completed:
+        detail = _cohort_detail(cohort, "mutant run did not complete")
+        error = f"mutate: mutant run for {job.function.identity}: {detail}"
+        return _job_result(job, NOT_REACHED, error, leftovers)
+    outcome = KILLED if cohort.failed else SURVIVED
+    return _job_result(job, outcome, None, leftovers)
+
+
+def _job_outcome(job: _Job, harness: _Harness, session: _Session) -> _JobResult:
+    copy_root = _fresh_copy(session, job.number)
+    leftovers: list[Scratch.RunLeftover] = []
+    try:
+        try:
+            _apply_edit(
+                copy_root, job.function.path, job.mutation,
+                _session_source(session, job.function.path),
+            )
+        except GateError as error:
+            return _job_result(job, NOT_REACHED, str(error), leftovers)
+        if harness.kind == "suite":
+            return _suite_job_outcome(job, harness, session, copy_root, leftovers)
+        if harness.kind == "discovery":
+            return _discovery_job_outcome(job, harness, session, copy_root, leftovers)
+        raise GateError(f"mutate: {job.function.identity}: unknown harness {harness.kind!r}")
+    finally:
+        _discard_copy(copy_root, leftovers, job.function.identity)
+
+
+def _mutant_seconds(session: _Session, baseline_seconds: float) -> float:
+    return min(_mutant_limit(baseline_seconds), max(0.0, session.remaining()))
+
+
+def _pending_jobs(state: _PendingState) -> Iterator[tuple[str, _Job]]:
+    run = state.run
+    session = run.session
+    baseline = run.baseline
+    for key, mutation in run.pending:
+        if state.aborted[0] or session.remaining() <= 0:
+            return
+        seconds = _mutant_seconds(session, baseline.seconds)
+        if seconds <= 0:
+            return
+        state.scheduled.append(key)
+        yield key, _Job(
+            number=session.allocate(), function=run.function, mutation=mutation,
+            tests=state.initial, baseline=baseline.cohort, seconds=seconds,
+        )
+
+
+def _normal_record(
+    state: _PendingState, key: str, result: _JobResult,
+) -> _Record:
+    mutation = state.pending_map[key]
+    return _record(state.run.function, mutation, result.tests, result.outcome)
+
+
+def _settle_error(state: _PendingState, error: str | None) -> None:
+    if error is not None:
+        state.errors.append(error)
+        state.aborted[0] = True
+
+
+def _fallback_record(
+    state: _PendingState, key: str, _result: _JobResult,
+) -> _Record:
+    run = state.run
+    function = run.function
+    mutation = state.pending_map[key]
+    baseline, failure = _run_baseline(
+        function, state.fallback, run.harness, run.session,
+    )
+    if failure is not None:
+        _settle_error(state, failure)
+        return _record(function, mutation, state.initial, NOT_REACHED)
+    if baseline is None:
+        return _record(function, mutation, state.initial, NOT_REACHED)
+    seconds = _mutant_seconds(run.session, baseline.seconds)
+    if seconds <= 0:
+        return _record(function, mutation, state.initial, NOT_REACHED)
+    job = _Job(
+        number=run.session.allocate(), function=function, mutation=mutation,
+        tests=state.fallback, baseline=baseline.cohort, seconds=seconds,
+    )
+    result = _job_outcome(job, run.harness, run.session)
+    run.session.leftovers.extend(result.leftovers)
+    _settle_error(state, result.error)
+    return _record(function, mutation, result.tests, result.outcome)
+
+
+_DELIVERY_RECORDERS: Mapping[bool, Callable[[_PendingState, str, _JobResult], _Record]] = {
+    False: _normal_record,
+    True: _fallback_record,
+}
+
+
+def _accept_delivery(state: _PendingState, result: _JobResult) -> None:
+    key = state.scheduled[state.delivered]
+    state.delivered += 1
+    state.run.session.leftovers.extend(result.leftovers)
+    if result.error is not None:
+        state.errors.append(result.error)
+        state.aborted[0] = True
         return
-    if (reason := _runner_refusal(spec.test_runner, modes)) is not None:
-        raise GateError(f"check {context.check.id}: {reason}")
+    recorder = _DELIVERY_RECORDERS[result.outcome == SURVIVED and bool(state.fallback)]
+    record = recorder(state, key, result)
+    state.outcomes[key] = record
+    if record.outcome != NOT_REACHED:
+        state.run.cached.outcomes[key] = record
+    state.run.cached.records = list(state.run.cached.outcomes.values())
+    state.run.store.save()
 
 
-@dataclass(frozen=True, kw_only=True)
-class _SuiteDrivers:
-    suites: dict[str, MutationSuite]
-    runners: Mapping[str, MutationRunner]
+def _pending_complete(state: _PendingState) -> bool:
+    return (
+        not state.errors and not state.aborted[0]
+        and len(state.outcomes) == len(state.run.pending)
+        and all(record.outcome != NOT_REACHED for record in state.outcomes.values())
+    )
 
 
-def _suite_for_language(
-    context: AdapterContext, language: str, required: tuple[CheckDef, ...],
-    drivers: _SuiteDrivers,
-) -> MutationSuite | None:
-    runner = drivers.runners.get(language, MutationRunner())
-    suite = None
-    if required:
-        build = runner.required_suite
-        suite = build(context, required[0]) if build is not None else None
-    elif runner.run_cohort is not None:
+def _pending_cutoff(state: _PendingState) -> bool:
+    unfinished = len(state.outcomes) != len(state.run.pending)
+    not_reached = any(
+        record.outcome == NOT_REACHED for record in state.outcomes.values()
+    )
+    return unfinished or (
+        state.run.session.remaining() <= 0 and not_reached
+    )
+
+
+def _deliver_sequential(state: _PendingState, run: _PendingRun) -> None:
+    for _key, job in _pending_jobs(state):
+        _accept_delivery(state, _job_outcome(job, run.harness, run.session))
+        if state.aborted[0]:
+            break
+
+
+def _deliver_concurrent(state: _PendingState, run: _PendingRun) -> None:
+    execute = partial(_job_outcome, harness=run.harness, session=run.session)
+    with Workers.concurrent(
+        _pending_jobs(state), execute, limit=Workers.default(),
+    ) as deliveries:
+        for result in deliveries:
+            _accept_delivery(state, result)
+            if state.aborted[0]:
+                break
+
+
+_DELIVERY_RUNNERS: Mapping[bool, Callable[[_PendingState, _PendingRun], None]] = {
+    True: _deliver_sequential,
+    False: _deliver_concurrent,
+}
+
+
+def _measure_pending(run: _PendingRun) -> tuple[dict[str, _Record], bool, bool, str | None]:
+    initial = run.preferred or run.tests
+    fallback = run.tests if run.preferred and run.preferred != run.tests else ()
+    state = _PendingState(
+        run=run, fallback=fallback, initial=initial,
+        pending_map=dict(run.pending),
+    )
+    _DELIVERY_RUNNERS[Workers.default() <= 1](state, run)
+    complete = _pending_complete(state)
+    cutoff = _pending_cutoff(state)
+    failure = state.errors[0] if state.errors else None
+    return state.outcomes, complete, cutoff, failure
+
+
+def _untested_function(
+    function: FunctionShape, cached: _CachedFunction, store: _Store,
+) -> _FunctionResult:
+    record = _function_record(function, UNTESTED)
+    return _complete_function(cached, [record], store)
+
+
+def _complete_function(
+    cached: _CachedFunction, records: list[_Record], store: _Store,
+) -> _FunctionResult:
+    cached.records = records
+    cached.complete = True
+    store.save()
+    return _FunctionResult(records=records, done=True)
+
+
+def _function_error(cached: _CachedFunction, error: str) -> _FunctionResult:
+    return _FunctionResult(
+        records=list(cached.outcomes.values()), done=False, error=error,
+    )
+
+
+def _function_cutoff(cached: _CachedFunction) -> _FunctionResult:
+    return _FunctionResult(
+        records=list(cached.outcomes.values()), done=False, cutoff=True,
+    )
+
+
+def _baseline_stage(
+    work: _FunctionWork,
+) -> tuple[_FunctionResult | None, _Baseline | None]:
+    baseline, failure = _run_baseline(
+        work.function, work.preferred or work.tests, work.harness, work.session,
+    )
+    if failure is not None:
+        return _function_error(work.cached, failure), None
+    if baseline is None:
+        return _function_cutoff(work.cached), None
+    if work.session.remaining() <= 0:
+        return _function_cutoff(work.cached), None
+    return None, baseline
+
+
+def _generate_mutations(
+    work: _FunctionWork,
+) -> tuple[list[Mutation], Callable[[Path], Mutation] | None, str | None]:
+    language = work.inputs.languages[work.function.path]
+    try:
+        batch = work.inputs.drivers[language](
+            work.function, _session_source(work.session, work.function.path),
+            DEFAULT_FUNCTION_MUTANTS,
+        )
+    except (GateError, ValueError, OSError, SyntaxError) as failure:
+        error = f"mutate: cannot generate mutants for {work.function.identity}: {failure}"
+        return [], None, error
+    mutations = [mutation for mutation in batch.changes if mutation.rule is None]
+    return mutations, batch.reach, None
+
+
+def _probe_stage(
+    work: _FunctionWork, probe: Callable[[Path], Mutation] | None, baseline: _Baseline,
+) -> _FunctionResult | None:
+    if probe is None:
         return None
-    if suite is not None:
-        return suite
-    if runner.required_message:
-        raise GateError(f"check {context.check.id}: {runner.required_message}")
-    raise MeasurementUnavailableError(f"{language}: no supported test runner for mutation")
+    reached, probe_error = _reach(
+        work.function, probe, work.harness, work.session, baseline.seconds,
+    )
+    if probe_error is not None:
+        return _function_error(work.cached, probe_error)
+    if reached is None:
+        return _function_cutoff(work.cached)
+    if not reached:
+        return _untested_function(work.function, work.cached, work.store)
+    return None
 
 
-def _discovery_runners(drivers: _SuiteDrivers) -> dict[str, MutationRunner]:
-    """List the language runners that discover cohorts for languages without a suite."""
+def _ordered_records(
+    entries: list[tuple[str, Mutation]], cached: _CachedFunction,
+    outcomes: Mapping[str, _Record],
+) -> list[_Record]:
+    records: list[_Record] = []
+    for key, _mutation in entries:
+        record = outcomes.get(key) or cached.outcomes.get(key)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def _finish_mutations(
+    work: _FunctionWork, entries: list[tuple[str, Mutation]], outcome: _PendingOutcome,
+) -> _FunctionResult:
+    ordered = _ordered_records(entries, work.cached, outcome.outcomes)
+    if outcome.complete and outcome.failure is None:
+        return _complete_function(work.cached, ordered, work.store)
+    work.cached.records = ordered
+    work.store.save()
+    if outcome.failure is not None:
+        return _FunctionResult(records=ordered, done=False, error=outcome.failure)
+    return _FunctionResult(records=ordered, done=False, cutoff=outcome.cutoff)
+
+
+def _mutation_parts(
+    work: _FunctionWork, mutations: list[Mutation], baseline: _Baseline,
+) -> _PendingParts:
+    entries: list[tuple[str, Mutation]] = []
+    for mutation in mutations:
+        key = json.dumps(
+            [mutation.operator, mutation.line, mutation.start, mutation.end,
+             mutation.replacement, mutation.rule],
+            ensure_ascii=False,
+        )
+        entries.append((key, mutation))
+    pending: list[tuple[str, Mutation]] = []
+    cached_records: list[_Record] = []
+    for key, mutation in entries:
+        record = work.cached.outcomes.get(key)
+        if record is None:
+            pending.append((key, mutation))
+        else:
+            cached_records.append(record)
+    if not pending:
+        return _PendingParts(entries=entries, pending=None, cached_records=cached_records)
+    run = _PendingRun(
+        function=work.function, pending=pending, cached=work.cached, harness=work.harness,
+        session=work.session, baseline=baseline, preferred=work.preferred,
+        tests=work.tests, store=work.store,
+    )
+    return _PendingParts(entries=entries, pending=run, cached_records=cached_records)
+
+
+def _mutation_stage(work: _FunctionWork, baseline: _Baseline) -> _FunctionResult:
+    mutations, probe, failure = _generate_mutations(work)
+    if failure is not None:
+        return _function_error(work.cached, failure)
+    suite_probe = probe if work.harness.kind == "suite" else None
+    early = _probe_stage(work, suite_probe, baseline)
+    if early is not None:
+        return early
+    parts = _mutation_parts(work, mutations, baseline)
+    if parts.pending is None:
+        return _complete_function(work.cached, parts.cached_records, work.store)
+    outcomes, complete, cutoff, failure = _measure_pending(parts.pending)
+    return _finish_mutations(
+        work, parts.entries, _PendingOutcome(
+            outcomes=outcomes, complete=complete, cutoff=cutoff, failure=failure,
+        ),
+    )
+
+
+def _measure_function(
+    function: FunctionShape, inputs: _Inputs, session: _Session, store: _Store,
+) -> _FunctionResult:
+    identity = function.identity
+    cached = store.function(identity)
+    if cached.complete:
+        return _FunctionResult(records=list(cached.records), done=True)
+    language = inputs.languages[function.path]
+    harness = inputs.harnesses[language]
+    tests = inputs.tests.get(identity, ())
+    preferred = inputs.preferred.get(identity, ())
+    if not tests:
+        return _untested_function(function, cached, store)
+    work = _FunctionWork(
+        function=function, inputs=inputs, harness=harness, tests=tests,
+        preferred=preferred, cached=cached, session=session, store=store,
+    )
+    early, baseline = _baseline_stage(work)
+    if early is not None:
+        return early
+    assert baseline is not None
+    return _mutation_stage(work, baseline)
+
+
+def _not_reached(functions: list[FunctionShape]) -> list[_Record]:
+    return [_function_record(function, NOT_REACHED) for function in functions]
+
+
+def _run_functions(
+    inputs: _Inputs, session: _Session, store: _Store,
+) -> tuple[list[_Record], list[str]]:
+    records: list[_Record] = []
+    errors: list[str] = []
+    functions = list(inputs.functions)
+    for index, function in enumerate(functions):
+        if session.remaining() <= 0:
+            records.extend(_not_reached(functions[index:]))
+            break
+        outcome = _measure_function(function, inputs, session, store)
+        records.extend(outcome.records)
+        if outcome.error is not None:
+            errors.append(outcome.error)
+            records.extend(_not_reached(functions[index + 1:]))
+            break
+        if outcome.cutoff:
+            records.extend(_not_reached(functions[index:]))
+            break
+    return records, errors
+
+
+def _snapshot(root: Path, destination: Path, sources: Mapping[str, bytes]) -> None:
+    _copy_tree(root, destination)
+    for relative, expected in sources.items():
+        path = destination / relative
+        try:
+            actual = path.read_bytes()
+        except OSError as error:
+            raise GateError(f"mutate: cannot read snapshot file {relative}: {error}") from error
+        if actual != expected:
+            raise GateError(f"mutate: selected source differs from snapshot: {relative}")
+
+
+def _execute(
+    root: Path, config: Config, drivers: LanguageRegistry, work: Path,
+    options: MutationOptions,
+) -> _MutationResult:
+    started = time.monotonic()
+    revision, inputs = _plan(root, config, drivers, work, options.paths)
+    digest = hashlib.sha256()
+    digest.update(revision.encode("utf-8"))
+    digest.update(b"\0")
+    digest.update(config.policy_sha256.encode("utf-8"))
+    digest.update(b"\0")
+    repository = Repository(root)
+    for path in sorted(inputs.files):
+        digest.update(path.encode("utf-8", "surrogateescape"))
+        digest.update(b"\0")
+        stamp = repository.stamp(path)
+        if stamp is not None:
+            _kind, content = repository.blob(path, stamp[2])
+            if content is not None:
+                digest.update(content)
+        digest.update(b"\0")
+    digest_text = digest.hexdigest()
+    git_directory = Path(repository.run(
+        ["rev-parse", "--absolute-git-dir"], "mutation cache directory",
+    ).stdout_text.strip())
+    cache_path = git_directory / "qg-mutation" / f"{revision}-{digest_text[:24]}.json"
+    store = _Store(cache_path, revision, digest_text)
+    store.load()
+    if options.seconds - (time.monotonic() - started) <= 0:
+        return _MutationResult(
+            revision=revision, elapsed_seconds=time.monotonic() - started,
+            records=tuple(_not_reached(list(inputs.functions))), errors=(),
+        )
+    snapshot = work / "source"
+    _snapshot(root, snapshot, inputs.sources)
+    session = _Session(
+        root=root, snapshot=snapshot, work=work, config=config,
+        start=started, seconds=options.seconds,
+    )
+    records, errors = _run_functions(inputs, session, store)
+    store.save()
+    elapsed = time.monotonic() - started
+    return _MutationResult(
+        revision=revision, elapsed_seconds=elapsed, records=tuple(records),
+        errors=tuple(errors),
+    )
+
+
+def _counts(records: Sequence[_Record]) -> dict[str, int]:
+    counted = Counter(record.outcome for record in records)
     return {
-        language: runner
-        for language, runner in drivers.runners.items()
-        if language not in drivers.suites
-        and runner.test_files is not None
-        and runner.cohorts is not None
+        "killed": counted[KILLED],
+        "survived": counted[SURVIVED],
+        "untested": counted[UNTESTED],
+        "not_reached": counted[NOT_REACHED],
     }
 
 
-def _language_functions(
-    changed: _ChangedFunctions, language: str,
-) -> list[FunctionShape]:
+def _documents_for(records: Sequence[_Record], outcome: str) -> list[JsonObject]:
     return [
-        function for function in changed.functions
-        if changed.languages[function.path] == language
+        _record_document(record) for record in records if record.outcome == outcome
     ]
 
 
-def _discovery_cohorts(
-    context: AdapterContext, spec: _MutationSpec, changed: _ChangedFunctions,
-    drivers: _SuiteDrivers, selected: _SelectedSources,
-) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], list[str]]:
-    tests: dict[str, tuple[str, ...]] = {}
-    preferred: dict[str, tuple[str, ...]] = {}
-    test_files: list[str] = []
-    for language, runner in _discovery_runners(drivers).items():
-        functions = _language_functions(changed, language)
-        if not functions:
-            continue
-        if spec.test_runner not in runner.modes:
-            raise MeasurementUnavailableError(
-                f"{language}: test_runner {spec.test_runner!r} has no mutation discovery capability "
-                f"(expected one of {', '.join(runner.modes)})"
-            )
-        assert runner.test_files is not None and runner.cohorts is not None
-        files = runner.test_files(context, spec.test_runner)
-        found, ranked = runner.cohorts(context, functions, files, spec.test_runner, selected.read)
-        tests.update(found)
-        preferred.update(ranked)
-        test_files.extend(files)
-    return tests, preferred, test_files
-
-
-def _fill_suites(
-    context: AdapterContext, required: tuple[CheckDef, ...], changed: _ChangedFunctions,
-    drivers: _SuiteDrivers,
-) -> None:
-    """Select the required suite for every changed language that declares one."""
-    for language in dict.fromkeys(changed.languages[function.path] for function in changed.functions):
-        suite = _suite_for_language(context, language, required, drivers)
-        if suite is not None:
-            drivers.suites[language] = suite
-
-
-def _required_suite_tests(
-    changed: _ChangedFunctions, suites: Mapping[str, MutationSuite],
-    tests: dict[str, tuple[str, ...]],
-) -> None:
-    """Assign each changed function's cohort to its language's required suite files."""
-    for function in changed.functions:
-        language = changed.languages[function.path]
-        if language in suites:
-            tests[function.identity] = suites[language].files
-
-
-def _select_mutations(
-    context: AdapterContext, spec: _MutationSpec, base: DiffBase, *, drivers: Languages,
-) -> tuple[_MutationInputs, list[str]]:
-    CheckDeadline.mark("mutation selection")
-    required = tuple(context.config.checks[name] for name in context.check.required)
-    _validate_mode(context, spec, required, drivers=drivers)
-    selected = _SelectedSources()
-    changed = _changed_functions(context, base, drivers=drivers, selected=selected)
-    runners = {
-        name: record.mutation_runner
-        for name, record in drivers.items()
-        if record.mutation_runner is not None
+def _result_document(result: _MutationResult) -> JsonObject:
+    return {
+        "command": "mutate",
+        "revision": result.revision,
+        "elapsed_seconds": result.elapsed_seconds,
+        "counts": _counts(result.records),
+        "survivors": [
+            {
+                "file": record.file,
+                "line": record.line,
+                "function": record.function,
+                "subject": record.subject,
+                "operator": record.operator,
+                "mutated": record.mutated,
+                "tests": list(record.tests),
+            }
+            for record in result.records if record.outcome == SURVIVED
+        ],
+        "mutants": [_record_document(record) for record in result.records],
+        "untested_functions": _documents_for(result.records, UNTESTED),
+        "not_reached_functions": _documents_for(result.records, NOT_REACHED),
+        "errors": list(result.errors),
     }
-    suites: dict[str, MutationSuite] = {}
-    suite_drivers = _SuiteDrivers(suites=suites, runners=runners)
-    _fill_suites(context, required, changed, suite_drivers)
-    tests, preferred, test_files = _discovery_cohorts(
-        context, spec, changed, suite_drivers, selected,
-    )
-    _required_suite_tests(changed, suites, tests)
-    inputs = _MutationInputs(
-        functions=changed.functions, tests=tests, preferred=preferred, selected=selected.contents,
-        drivers=changed.drivers, suites=suites, runners=runners,
-        languages=changed.languages, mode=spec.test_runner,
-        referenced=frozenset(changed.referenced),
-    )
-    suite_files = [name for suite in suites.values() for name in suite.files]
-    return inputs, sorted(set(test_files).union(suite_files))
 
 
-def _run_mutation(context: AdapterContext) -> CheckResult:
-    """Generate mutants for changed functions and measure whether matching tests kill them."""
-    original_spec = context.check.spec
-    assert isinstance(original_spec, _MutationSpec)
-    run = CheckRun(context.check, context.prefix, time.monotonic())
-    try:
-        if context.base_override.error is not None:
-            raise context.base_override.error
-        if context.base_override.base is None:
-            raise GateError("mutation: --diff-base required to judge the change, got missing")
-        base = context.base_override.base
-        selection, test_files = _select_mutations(
-            context, original_spec, base, drivers=Languages(context.language_drivers),
-        )
-        CheckDeadline.mark("mutation execution")
-        spec = replace(original_spec, import_roots=context.config.python_import_roots)
-        records, findings, unfinished = _measure(context, spec, run.start, selection=selection)
-        findings.extend(
-            _over_budget_finding(function, original_spec)
-            for function in unfinished
-        )
-    except MeasurementUnavailableError as error:
-        result = run.not_measured(str(error))
-        result.budget_seconds = original_spec.run_seconds
-        return result
-    except (GateError, OSError, ValueError, SyntaxError) as error:
-        result = run.misconfigured(error)
-        result.budget_seconds = original_spec.run_seconds
-        return result
-    CheckDeadline.mark("mutation rules")
-    result = _mutation_result(
-        run,
-        measurement=_MutationSummary(
-            functions=selection.functions,
-            records=records,
-            test_files=test_files,
-            base=base,
-            findings=findings,
-        ),
-    )
-    return run.report_leftovers(result, selection.leftovers)
+def _human_lines(result: _MutationResult) -> tuple[list[str], list[str]]:
+    counted = _counts(result.records)
+    lines = [
+        f"mutate: {counted['killed']} killed, {counted['survived']} survived, "
+        f"{counted['untested']} untested, {counted['not_reached']} not reached; "
+        f"elapsed {result.elapsed_seconds:.3f} s"
+    ]
+    for record in result.records:
+        if record.outcome == SURVIVED:
+            lines.append(
+                f"mutate: survivor {record.file}:{record.line} {record.function} "
+                f"{record.operator} ({record.mutated}); tests run: {', '.join(record.tests)}"
+            )
+        elif record.outcome == UNTESTED:
+            lines.append(f"mutate: untested {record.file}:{record.line} {record.function}")
+        elif record.outcome == NOT_REACHED:
+            lines.append(f"mutate: not reached {record.file}:{record.line} {record.function}")
+    return lines, list(result.errors)
 
 
-def _mutation_budget(spec: policy.AdapterSpec) -> int:
-    assert isinstance(spec, _MutationSpec)
-    return _budget(spec)
+def _publish(result: _MutationResult, *, json_output: bool) -> None:
+    lines, errors = _human_lines(result)
+    if json_output:
+        print(json.dumps(_result_document(result), indent=2, allow_nan=False), flush=True)
+        for line in (*lines, *errors):
+            print(line, file=sys.stderr)
+        return
+    if lines:
+        print("\n".join(lines), flush=True)
+    for error in errors:
+        print(error, file=sys.stderr)
 
 
-ADAPTER = AdapterDescriptor(
-    "mutation",
-    ("mutant_seconds", "function_mutants", "run_seconds", "test_runner", "requires"),
-    _parse_spec,
-    _run_mutation,
-    location_coverage="complete",
-    budget=_mutation_budget,
-    requires_tests=True,
-    explicit_suite_only=True,
-    runs_suite=True,
-    judges_tests=False,
-    judges_non_code=False,
-    measures="tree",
-    profile_rule=ProfileRule(0, "mutants", required=False),
-    layer=Layer.DETAIL,
-    guidance=AdapterGuidance(
-        principle="A behavioral test should detect a meaningful change to the behavior it claims to protect.",
-        fixes=(
-            "Delete redundant behavior that the surviving mutation shows has no consumer.",
-            "Add the smallest input and assertion that distinguishes the original behavior from the "
-            "mutation.",
-            "Check the observable result, including boundaries and failure paths.",
-        ),
-        refused=(
-            "Asserting implementation spellings or reproducing the mutated expression in the test.",
-            "Treating a runner failure or timeout as evidence that the test caught a mutation.",
-        ),
-    ),
-    rules=CatalogRule.catalog(
-        ("python", "lisp", "bash"), "SURVIVED", "NO-TEST", "OVER-BUDGET", Scratch.LEFTOVER,
-    ),
-)
 
-
-def bind(registry: LanguageRegistry) -> AdapterDescriptor:
-    """Bind policy parsing to the discovery modes declared by the supplied runners."""
-    modes = _mutation_modes(Languages(registry))
-    return replace(ADAPTER, parse=partial(_parse_spec, modes=modes))

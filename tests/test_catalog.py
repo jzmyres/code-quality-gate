@@ -29,7 +29,7 @@ _MEASURED_AND_OWNERSHIP = (
     "crap", "clones", "source_chars", "path_scope", "module_graph", "module_depth", "surface_owner",
     "env_surface", "secrets",
 )
-_EVIDENCE_ADAPTERS = ("tests", "test_cost", "fails_first", "mutation", "verification")
+_EVIDENCE_ADAPTERS = ("tests", "test_cost", "fails_first", "verification")
 _LANGUAGES = ("python", "lisp", "bash")
 _NEEDS_PATH_TYPE = "fixture data holds regular files only"
 _NEEDS_PERMISSION = "fixture data holds readable files only"
@@ -271,17 +271,8 @@ class CatalogFixtureTests(_CatalogCase):
             "verification-skipped-python-*.toml", "verification-not-run-python-*.toml",
         )
 
-    def test_evidence_rules_for_python_suites_and_mutants(self) -> None:
-        self.prove_files("tests-*-python-*.toml", "mutation-*-python-*.toml")
-
     def test_evidence_rules_for_bash_suites_and_test_cost(self) -> None:
         self.prove_files("tests-*-bash-*.toml", "test_cost-*.toml")
-
-    def test_an_over_budget_bash_mutation_run_is_flagged(self) -> None:
-        self.prove_files("mutation-OVER-BUDGET-bash-flag.toml")
-
-    def test_evidence_rules_for_bash_mutants_and_verification(self) -> None:
-        self.prove_files("mutation-*-bash-*.toml", "verification-*-bash-*.toml")
 
     def test_evidence_rules_for_lisp_suites_and_passing_tests(self) -> None:
         self.prove_files("tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml")
@@ -310,18 +301,6 @@ class CatalogFixtureTests(_CatalogCase):
 
     def test_replay_leftovers(self) -> None:
         self.prove_files("fails_first-leftover-*.toml")
-
-    def test_mutation_leftovers_lisp(self) -> None:
-        self.prove_files("mutation-leftover-lisp-*.toml")
-
-    def test_mutation_survived_lisp(self) -> None:
-        self.prove_files("mutation-SURVIVED-lisp-*.toml")
-
-    def test_mutation_no_test_lisp(self) -> None:
-        self.prove_files("mutation-NO-TEST-lisp-*.toml")
-
-    def test_mutation_over_budget_lisp(self) -> None:
-        self.prove_files("mutation-OVER-BUDGET-lisp-*.toml")
 
     def test_only_the_named_rules_lack_a_fixture(self) -> None:
         self.assertEqual(self.missing_without(), _UNBUILT_GAPS)

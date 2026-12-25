@@ -16,8 +16,8 @@ Checks receive the drivers through their run context. The gate judges the tree i
 that tree's own policy and tool configuration. Every tool of a run resolves from the tools lock
 read at its start.
 The regular gate and the CI run on push to `main` omit mutation testing. For mutation
-sessions, run `make mutation` locally or manually dispatch the CI workflow to run its mutation
-job. Record surviving mutants as backlog items.
+sessions, run `make mutation` locally, or manually dispatch the CI workflow to run
+`qg.py mutate` over the whole tree. Record surviving mutants as backlog items.
 
 Pull requests do not start CI. Before reviewing one targeting `main`, run these commands
 from its checkout.

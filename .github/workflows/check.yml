@@ -163,6 +163,6 @@ jobs:
         run: runuser -u gate -- python3 -I -B "$GITHUB_WORKSPACE/qg.py" tools fetch
       - name: Show the unprivileged user
         run: runuser -u gate -- id -un
-      - name: Mutation-test gate decisions
+      - name: Judge the tree with mutation tests
         timeout-minutes: 120
-        run: runuser -u gate -- make mutation
+        run: runuser -u gate -- python3 -I qg.py mutate --budget-seconds 3600

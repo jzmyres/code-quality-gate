@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Never
 
 from . import checks, runner
-from .adapters import judging_files, load_config, candidate_policy
+from .adapters import (
+    MutationOptions, candidate_policy, judging_files, language_drivers, load_config,
+)
 from .files import (
     CheckScope,
     Inventory,
@@ -32,6 +34,7 @@ from .tools import (
 )
 
 _CHECK_COMMAND = "check"
+_MUTATE_COMMAND = "mutate"
 _SURVEY_COMMAND = "survey"
 _TOOLS_COMMAND = "tools"
 _CATALOG_COMMAND = "catalog"
@@ -105,6 +108,18 @@ def _build_parser() -> argparse.ArgumentParser:
         nargs="+",
         help="run only these checks and their prerequisites as a partial run",
     )
+    mutate = commands.add_parser(_MUTATE_COMMAND, help="judge production functions with mutation tests")
+    mutate.add_argument("paths", nargs="*", metavar="PATH", help="production files or directories to judge")
+    mutate.add_argument(
+        "--budget-seconds",
+        dest="budget_seconds", type=float, default=MutationOptions.DEFAULT_SECONDS, metavar="SECONDS",
+        help="wall-clock limit for the whole mutation run (default: 600)",
+    )
+    mutate.add_argument("--json", action="store_true", help="write one JSON result to stdout")
+    mutate.add_argument(
+        "--cpu-unit", choices=runner.Workers.UNITS, default=runner.Workers.LOGICAL,
+        help="size the worker count by logical CPUs or physical cores (default: logical)",
+    )
     survey = commands.add_parser(_SURVEY_COMMAND, help="map a Git work tree using its tracked source files")
     survey.add_argument("--map", dest="map_path", metavar="PATH", required=True, help="write the map to PATH")
     survey.add_argument("--progress", action="store_true", help="write progress events to stderr")
@@ -134,6 +149,8 @@ class _Options:
     lock: str | None = None
     check: bool = False
     name: str = ""
+    paths: list[str] | None = None
+    budget_seconds: float | None = None
     base: str | None = None
     full: bool = False
     preflight: bool = False
@@ -245,8 +262,18 @@ def _run_inventory(
     return code
 
 
+def _run_mutate(
+    root: Path, config: Config, _tools: RunTools, args: _Options, _invocation: _Invocation,
+) -> int:
+    requested = list(args.paths or ())
+    seconds = args.budget_seconds if args.budget_seconds is not None else MutationOptions.DEFAULT_SECONDS
+    options = MutationOptions(seconds=seconds, paths=requested, json_output=args.json)
+    return options.execute(root, config, language_drivers())
+
+
 _IDENTIFIED_COMMANDS = {
     _CHECK_COMMAND: _run_check,
+    _MUTATE_COMMAND: _run_mutate,
     Builtin.INVENTORY: _run_inventory,
 }
 
@@ -306,7 +333,9 @@ def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
 def _report_cli_error(
     error: GateError, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
-    if not isinstance(error, UsageError) and args.command not in (_CHECK_COMMAND, _SURVEY_COMMAND):
+    if not isinstance(error, UsageError) and args.command not in (
+        _CHECK_COMMAND, _SURVEY_COMMAND, _MUTATE_COMMAND,
+    ):
         raise error
     if "--json" in raw:
         _print_error_document(str(error), args, invocation)
@@ -356,7 +385,7 @@ def _main(raw: list[str], args: _Options) -> int:
 
 
 def _configure_process(args: _Options, *, set_pool: bool) -> None:
-    if args.command == _CHECK_COMMAND:
+    if args.command in (_CHECK_COMMAND, _MUTATE_COMMAND):
         runner.Workers.set_unit(args.cpu_unit)
     if set_pool:
         print(runner.Workers.set_pool(), file=sys.stderr)

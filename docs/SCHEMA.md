@@ -53,8 +53,7 @@ Rules:
   pin with no policy edit.
 - A policy declares only what the gate cannot know: test suites and their commands, time limits
   with a reason, import and load paths, the package error root, untyped-data sources beyond the
-  gate's own for a language, and checks outside the standard (`mutation`, `module_depth`,
-  `test_cost`).
+  gate's own for a language, and checks outside the standard (`module_depth`, `test_cost`).
 - A value the standard fixes is refused with its key named, whether it repeats the standard value
   or is looser or stricter: `[names]` banned names and minimum length, CRAP thresholds, clone
   lengths, `[hygiene].max_bytes`, the fixed shape bounds and the test-cost ceilings.
@@ -96,7 +95,7 @@ load, naming the rule, the language (`unknown language` when none is detected), 
 class.
 The [convention table](checks/inventory.md#convention-table) assigns the test flag from the
 test directory, the Python runner's discovery scope or the Emacs Lisp test filename. Path-scope,
-fails-first, shape, module_graph, surface_owner, variant_dispatch, mutation, the native test
+fails-first, shape, module_graph, surface_owner, variant_dispatch, the native test
 runners and verification all read that one flag, and no other module decides test-ness by path or
 suffix.
 
@@ -208,7 +207,7 @@ The module graph searches those directories
 in order for absolute imports and then search the importing file's directory. A relative import
 starts from the package containing the importing file under its most specific configured root.
 When no configured root contains the file, relative imports resolve from the file's own directory.
-Python mutation uses names relative to the same roots to associate test imports with changed
+Python mutation uses names relative to the same roots to associate test imports with
 production functions. The types check passes the same roots to mypy as
 `--explicit-package-bases` with `MYPYPATH` set to those directories, so mypy derives
 module names relative to the roots. Declare every package base a types-checked file
@@ -218,8 +217,8 @@ import error or a duplicate-module blocker. This setting controls static analysi
 suite's own setup.
 
 A package initializer has its package's dotted name and its explicit `.__init__` import name.
-A file can also have multiple dotted names when configured roots overlap. Graph extraction and
-mutation fail when two files in their inputs provide the same dotted name.
+A file can also have multiple dotted names when configured roots overlap. Graph extraction fails
+when two files in its inputs provide the same dotted name.
 
 ### Test cost measurement
 
@@ -282,7 +281,6 @@ The same `tests` evidence identifies producers for verification:
 | `swallowed_errors` | `static` |
 | `compat_shims` | `static` |
 | `speculative_generality` | `static` |
-| `mutation` | `static` |
 | `fails_first` | `static` |
 | `verification` | none |
 
@@ -470,8 +468,7 @@ Top-level keys:
   each rule that reads a language some check of its adapter has a `measured` [ledger](#standard-profile)
   row for, and each repository-wide rule whose check completed with a `pass` or `fail` outcome.
   `not_run` names the rest, including those of the optional
-  adapters `mutation`, `module_depth` and `test_cost` when the policy does not enable
-  them. The `check: passed` line gives the same two lists. A finding whose `rule` is outside its
+  adapters `module_depth` and `test_cost` when the policy does not enable them. The `check: passed` line gives the same two lists. A finding whose `rule` is outside its
   adapter's catalog makes the decision `error`. Every catalog rule id is `<adapter>/<rule>`; each adapter descriptor names its rules with
   the exact languages its evidence drivers read, and the built-in `inventory` and `hygiene`
   checks are catalog entries in the same form. A delegated analyser is one rule for its

@@ -642,7 +642,9 @@ class FailsFirstTests(FixtureCase):
     def test_changing_the_suite_adapter_keeps_existing_tests_in_base_discovery(self) -> None:
         """Judge the new test and retain the existing test when the check changes adapters."""
         current = self.read_file("quality-gate.toml")
-        previous = current.replace('[checks.unit]\nadapter = "tests"', '[checks.unit]\nadapter = "mutation"')
+        previous = current.replace(
+            '[checks.unit]\nadapter = "tests"', '[checks.unit]\nadapter = "source_chars"',
+        )
         self._prepare_new_python_test_with_base_policy(current, previous)
         result = self.assert_passes(1)
         self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
