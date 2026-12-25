@@ -531,7 +531,7 @@ def _run_selected_check(
         reason = f"process memory bound {runner.RunLimits.memory_bound()} exceeded"
         print(f"{prefix}: {reason}", file=sys.stderr)
         return CheckRun(check, prefix).result(CheckOutcome.FAIL, reason=reason)
-    if not result.is_satisfied() and (result.diagnostics.exit_code or result.diagnostics.signal):
+    if not result.is_satisfied() and result.diagnostics.argv:
         print(f"{prefix}: process memory bound {runner.RunLimits.memory_bound()}", file=sys.stderr)
     return result
 
