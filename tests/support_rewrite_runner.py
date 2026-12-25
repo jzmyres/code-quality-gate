@@ -11,7 +11,16 @@ from unittest import mock
 
 import support_rewrites as rewrites
 
-from quality_gate import adapters, checks, elisp, elisp_lang, env_surface, gate_result, python_types
+from quality_gate import (
+    adapters,
+    checks,
+    elisp,
+    elisp_lang,
+    env_surface,
+    files,
+    gate_result,
+    python_types,
+)
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.json_input import JsonValue
 from quality_gate.languages import EnvironmentFinding
@@ -108,7 +117,7 @@ def _fixture_weight(fixture: checks._CatalogFixture) -> int:
     adapter_name = fixture.rule.partition("/")[0]
     descriptor = adapters.ADAPTERS[adapter_name]
     if descriptor.needs_suite:
-        return {"lisp": 18, "python": 8}.get(fixture.language, 2)
+        return {"lisp": 18, "python": 14}.get(fixture.language, 2)
     multiplier = 3 if len(fixture.commits) > 1 else 1
     if any(path.endswith((".el", ".sh", ".bash")) for _, files in fixture.commits for path in files):
         multiplier *= 2
@@ -319,17 +328,34 @@ def _cached_shape_run(
     return invoke
 
 
+type _RecordsCall = Callable[[files.Repository, list[str], str], list[str]]
+
+
 def _cached_shell_run(original: _RunCall) -> _RunCall:
     cache: dict[tuple[tuple[str, ...], bytes], RunResult] = {}
 
     def invoke(argv: list[str], *, stdin: bytes, limits: RunLimits) -> RunResult:
-        flags = tuple(flag for flag in argv[1:] if flag in ("--to-json", "--from-json") or flag.startswith("-ln="))
+        flags = tuple(
+            flag for flag in argv[1:] if flag in ("--to-json", "--from-json") or flag.startswith("-ln=")
+        )
         key = (flags, stdin)
         if key not in cache:
             cache[key] = original(argv, stdin=stdin, limits=limits)
         return cache[key]
 
     return invoke
+
+
+def _cached_records(original: _RecordsCall) -> _RecordsCall:
+    cache: dict[tuple[Path, tuple[str, ...]], list[str]] = {}
+
+    def records(self: files.Repository, args: list[str], what: str) -> list[str]:
+        key = (self.root, tuple(args))
+        if key not in cache:
+            cache[key] = original(self, args, what)
+        return list(cache[key])
+
+    return records
 
 
 def _cached_env_findings(original: _EnvCall) -> _EnvCall:
@@ -365,6 +391,9 @@ def check_part(slot: int, anchors: tuple[str, ...]) -> list[tuple[str, str, str,
         reader_cache, shape_cache = _prime_readers(items)
         stack.enter_context(mock.patch.object(python_types, "run", return_value=_EMPTY_MYPY))
         stack.enter_context(mock.patch.object(gate_result, "run_document", _stub_document))
+        stack.enter_context(mock.patch.object(
+            files.Repository, "records", _cached_records(files.Repository.records),
+        ))
         stack.enter_context(mock.patch.object(
             env_surface, "_elisp_findings", _cached_env_findings(env_surface._elisp_findings),
         ))
