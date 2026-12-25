@@ -9,7 +9,7 @@ from support import (
     output, report_rows, report_text, report_value,
 )
 
-from quality_gate import python_tests
+from quality_gate import python_tests, test_results
 from quality_gate.adapter_core import SelectedRun
 
 __all__ = ()
@@ -114,13 +114,13 @@ class BehaviorTests(unittest.TestCase):
                                     classes={test_path: "python-test", source_path: "python"}),
         )
         with mock.patch.object(python_tests, "run_python_tests") as run:
-            outcome = python_tests.run_selection(context, frozenset(inventory))
+            outcome = test_results.run_selection(context, frozenset(inventory))
             self.assertIsInstance(outcome, SelectedRun)
             assert isinstance(outcome, SelectedRun)
             self.assertEqual(outcome.files, [test_path])
             run.assert_called_once_with(context, selection=("--files", test_path))
 
-        empty = python_tests.run_selection(context, frozenset({source_path}))
+        empty = test_results.run_selection(context, frozenset({source_path}))
         self.assertIsInstance(empty, SelectedRun)
         assert isinstance(empty, SelectedRun)
         self.assertEqual(empty.files, [])
@@ -132,7 +132,7 @@ class BehaviorTests(unittest.TestCase):
         ):
             with self.subTest(command=command):
                 variant = replace(context, check=replace(check, spec=replace(spec, run=command)))
-                diagnostic = python_tests.run_selection(variant, frozenset(inventory))
+                diagnostic = test_results.run_selection(variant, frozenset(inventory))
                 self.assertIsInstance(diagnostic, str)
                 assert isinstance(diagnostic, str)
                 self.assertIn(reason, diagnostic)

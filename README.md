@@ -496,7 +496,7 @@ These fields describe the plan. If inventory failed, the check's own row records
 The suite-evidence checks `fails-first`, each CRAP check, `test-cost` and `verification` consume
 the suite run the preflight already selects. They judge only the changed files and the selected
 tests, and the result lists each in `preflight.changed_only`. A CRAP check whose files did not
-change is not applicable. When no test runs, changed Python code scores as unexecuted, and test-cost
+change is not applicable. When no test runs, changed Python or Emacs Lisp code scores as unexecuted, and test-cost
 has nothing to judge. A changed script that no selected test starts is reported as not measured.
 On a selection under an incomplete module graph, a CRAP finding for uncovered code records
 `the module graph is incomplete with N unresolved rows; a test outside the selection may cover
@@ -525,9 +525,8 @@ tree a `module_graph` check, the graph was not extracted or has a reader refusal
 path changed since the diff base, a changed path is not a module in the graph or no longer exists, a changed code file is not reached
 by any test file, a changed path is the policy file or the tool lock, a changed path is the suite's
 entry point, the command built for
-the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, a package
-`__init__.py` at or below its start directory on the way to a selected file defines `load_tests`, or
-the suite runner has no file selection. A changed code file no test file
+the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, or a package
+`__init__.py` at or below its start directory on the way to a selected file defines `load_tests`. A changed code file no test file
 reaches is named in the reason. A change to the gate's own source does not by itself run a suite
 whole: the graph says which tests reach it.
 A preflight never refuses to run a suite. A selected failing test rejects

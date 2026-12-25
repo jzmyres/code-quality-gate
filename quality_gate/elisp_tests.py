@@ -214,7 +214,7 @@ class _Shards:
     temporary: Path
     only: str | None = None
     limit: int = 1
-    test_files: tuple[str, ...] = ()
+    test_files: tuple[str, ...] | None = None
 
     @property
     def ready(self) -> Path:
@@ -225,10 +225,11 @@ class _Shards:
 
     def command(self, index: int) -> list[str]:
         paths = " ".join(lisp_string(name) for name in self.selected)
-        sharded = self.limit > 1 or bool(self.test_files)
-        shard = f"'({index} {self.limit} {lisp_string(str(self.ready))})" if sharded else "nil"
-        only = lisp_string(self.only)
-        chosen = lisp_string(self.test_files)
+        shard = f"'({index} {self.limit} {lisp_string(str(self.ready))})"
+        only = "nil" if self.only is None else lisp_string(self.only)
+        chosen = "nil" if self.test_files is None else (
+            f"[{' '.join(lisp_string(name) for name in self.test_files)}]"
+        )
         return suite_command(
             f"(qg-elisp-child--run {lisp_string(str(self.root) + os.sep)} '({paths}) "
             f"{lisp_string(self.spec.suite)} {lisp_string(str(RunState(self.workdir(index)).result))} "
@@ -763,7 +764,7 @@ def _finish_shards(
         )
         return check_run.finish(result, None)
     document = _merge_documents(documents)
-    selection_empty = bool(shards.test_files) and document["selected"] == 0
+    selection_empty = shards.test_files is not None and document["selected"] == 0
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
@@ -787,7 +788,7 @@ def _finish_shards(
 
 
 def run_tests(
-    context: AdapterContext, *, only: str | None = None, selection: tuple[str, ...] = (),
+    context: AdapterContext, *, only: str | None = None, selection: tuple[str, ...] | None = None,
 ) -> CheckResult:
     """Run the configured suite and return its check result and evidence."""
     sampler = resources.Sampler()
@@ -802,6 +803,16 @@ def run_selected(context: AdapterContext, chosen: tuple[str, ...]) -> CheckResul
     return run_tests(context, selection=chosen)
 
 
+def run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResult:
+    """Pass a selection without test files, instrumenting the suite's code when REACHED holds any of it."""
+    instrumented, _classes = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
+    if reached.isdisjoint(instrumented):
+        return CheckRun(context.check, context.prefix).no_selected_test()
+    return run_tests(context, selection=())
+
+
 def run_alone(context: AdapterContext, name: str) -> CheckResult:
     """Measure one ERT case using the configured suite and a single worker."""
     return run_tests(context, only=name)
@@ -809,7 +820,7 @@ def run_alone(context: AdapterContext, name: str) -> CheckResult:
 
 def _run_suite(
     context: AdapterContext, sampler: resources.Sampler, *, only: str | None = None,
-    selection: tuple[str, ...] = (),
+    selection: tuple[str, ...] | None = None,
 ) -> CheckResult:
     check_run = CheckRun(context.check, context.prefix)
     spec = context.check.spec

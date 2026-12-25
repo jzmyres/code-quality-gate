@@ -204,8 +204,7 @@ them with the test-flagged files of the suite's runner language among the reache
 the resulting paths to the runner and reports them in `preflight.selected`. Unresolved graph rows
 do not widen the selection; the result reports the incomplete graph and its unresolved row count. A
 changed code file that no test file reaches, or a changed suite entry point, makes the suite run
-whole with a reason naming it. A test check whose runner has no file selection runs whole and is
-recorded in `preflight.widened` with its reason.
+whole with a reason naming it.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
 discovery would load: the file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so
@@ -236,7 +235,9 @@ For Emacs Lisp the selection is by file. The configured suite entry point loads 
 in its own order, and only then are tests chosen: the ERT tests defined in a reached test file run,
 and no others. A changed suite entry point makes the suite run whole. When the reached test files
 defining tests are none, no test runs and the check passes with the same
-`no test file imports the change: no test ran` reason as Python. The suite result carries the
+`no test file imports the change: no test ran` reason as Python. When no Lisp test file is reached
+but instrumented Lisp code is, as when only a Python test launches it, the suite loads and runs no
+test, so CRAP scores that code as unexecuted. The suite result carries the
 same test-selection, source, coverage and outcome evidence as a Python selected run, so the
 suite-evidence checks judge the selected run for both languages.
 

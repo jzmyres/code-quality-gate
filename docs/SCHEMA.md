@@ -494,8 +494,7 @@ Top-level keys:
   per changed path outside the graph, or `changed code path PATH is not reached by any test file`
   for a changed code file that no test file reaches. Unresolved rows do not widen the selection.
   Otherwise it is the suite adapter's own reason, such as
-  `the suite command COMMAND (KIND) cannot select files`, or
-  `the suite runner has no file selection` when its runner has no selection mechanism. `selected`
+  `the suite command COMMAND (KIND) cannot select files`. `selected`
   lists one `{id, files}` object per suite check that ran on selected files, or `[]`: the sorted
   file paths handed to its runner. Python and Emacs Lisp share that rule; the Emacs Lisp runner
   loads its suite whole and runs only ERT tests defined in the selected files. The test count is the

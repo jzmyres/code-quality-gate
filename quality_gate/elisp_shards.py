@@ -5,7 +5,6 @@ import json
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -37,15 +36,9 @@ class _ShardCommands:
         return self.directory / f"child-{index}"
 
 
-def lisp_string(value: str | Sequence[str] | None) -> str:
-    """Quote a Python value for literal interpolation into a batch Emacs form."""
-    if value is None:
-        return "nil"
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    if not value:
-        return "nil"
-    return "'(" + " ".join(lisp_string(item) for item in value) + ")"
+def lisp_string(value: str) -> str:
+    """Quote a Python string for literal interpolation into a batch Emacs form."""
+    return json.dumps(value, ensure_ascii=False)
 
 
 def _write_status(workdir: Path, status: int | str) -> None:

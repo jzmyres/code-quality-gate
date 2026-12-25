@@ -13,7 +13,7 @@ from .adapter_core import (
     CatalogRule,
 )
 from .gate_result import CheckResult
-from .test_results import SuiteDriver
+from .test_results import SuiteDriver, run_selection
 
 NAME = "tests"
 
@@ -54,7 +54,7 @@ def _with_language(
 ) -> AdapterDescriptor:
     driver = drivers[language]
     return replace(
-        descriptor, location_coverage=driver.location_coverage, run_selection=driver.run_selection,
+        descriptor, location_coverage=driver.location_coverage, run_selection=run_selection,
         full_measurement_reason=driver.full_measurement_reason,
     )
 

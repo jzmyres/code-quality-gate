@@ -590,18 +590,17 @@ class SuiteDriver:
     parse: Callable[[RawTable, Path | None, Path, str], SuiteSpec]
     run: Callable[[AdapterContext], CheckResult]
     run_alone: Callable[[AdapterContext, str], CheckResult] | None
-    run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None
+    run_selected: Callable[[AdapterContext, tuple[str, ...]], CheckResult]
+    run_no_test: Callable[[AdapterContext, frozenset[str]], CheckResult]
     instrumented_languages: frozenset[str]
     missing_test_cpu_reason: str
     probe: _SuiteProbe
     definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[Definition]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None
-    run_selected: Callable[[AdapterContext, tuple[str, ...]], CheckResult] | None = None
     selection_refusal: Callable[[AdapterContext, tuple[str, ...]], str | None] = (
         lambda _context, _chosen: None
     )
-    empty_selection: Callable[[AdapterContext, frozenset[str]], CheckResult] | None = None
 
     @staticmethod
     def declared(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
@@ -616,18 +615,12 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     assert language is not None
     driver = SuiteDriver.declared(context.language_drivers, language)
     assert driver is not None
-    assert driver.run_selected is not None
     chosen = [] if not reached else sorted(reached.intersection(context.test_files(language)))
     reason = driver.selection_refusal(context, tuple(chosen))
     if reason is not None:
         return reason
     if not chosen:
-        result = (
-            driver.empty_selection(context, reached)
-            if driver.empty_selection is not None
-            else CheckRun(context.check, context.prefix).no_selected_test()
-        )
-        return SelectedRun(result, chosen)
+        return SelectedRun(driver.run_no_test(context, reached), chosen)
     return SelectedRun(driver.run_selected(context, tuple(chosen)), chosen)
 
 

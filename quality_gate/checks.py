@@ -1345,35 +1345,21 @@ def _graph_checks(config: Config) -> list[str]:
     return [check.id for check in config.checks.values() if check_descriptor(check).read_only_graph]
 
 
-def _suite_static_reasons(
-    check: CheckDef, changed: frozenset[str], inputs: Sequence[str],
-) -> tuple[str, ...]:
-    """Name the static reasons one suite check runs whole."""
-    reasons = [*inputs]
-    if isinstance(check.spec, SuiteSpec):
-        entries = sorted(set(check.spec.entry_points).intersection(changed))
-        reasons.extend(f"the suite's entry point {path} changed" for path in entries)
-    if check_descriptor(check).run_selection is None:
-        reasons.append("the suite runner has no file selection")
-    return tuple(reasons)
-
-
 def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedOnly:
     """Name the suite checks with the static reasons each runs whole, and the graph check that
     selects their tests."""
     graphs = _graph_checks(config)
     inputs = _changed_input_reasons(root, _policy_inputs(config), narrowed.paths)
-    graph = ""
     if not graphs:
         inputs.append("the policy has no module graph check that a preflight runs")
-    else:
-        graph = graphs[0]
     suites: dict[str, tuple[str, ...]] = {}
     for check_id, check in config.checks.items():
-        if "tests" not in check.evidence:
-            continue
-        suites[check_id] = _suite_static_reasons(check, narrowed.paths, inputs)
-    return replace(narrowed, root=root, suites=suites, graph=graph)
+        if isinstance(check.spec, SuiteSpec):
+            suites[check_id] = (*inputs, *(
+                f"the suite's entry point {path} changed"
+                for path in sorted(narrowed.paths.intersection(check.spec.entry_points))
+            ))
+    return replace(narrowed, root=root, suites=suites, graph=next(iter(graphs), ""))
 
 
 def _changed_only_plan(

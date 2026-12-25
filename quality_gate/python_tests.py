@@ -46,9 +46,6 @@ from .runner import run as run
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
 
 
-run_selection = test_results.run_selection
-
-
 @dataclass(frozen=True)
 class _PythonTestsSpec(SuiteSpec):
     runner_language: ClassVar[str] = SourceLanguage.PYTHON

@@ -17,7 +17,7 @@ from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 from support_python_tests import tests_config
 
-from quality_gate import adapters, python_tests, runner as gate_runner
+from quality_gate import adapters, python_tests, runner as gate_runner, test_results
 from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
@@ -188,7 +188,7 @@ class PytestRealTests(FixtureCase):
 
     def _select(self, label: str, files: list[str], reached: set[str]) -> SelectedRun | str:
         context = self._tests_context(label, files)
-        run_selection = python_tests.run_selection
+        run_selection = test_results.run_selection
         assert run_selection is not None
         with mock.patch.object(sys, "executable", str(self.pytest_python)):
             return run_selection(context, frozenset(reached))
@@ -272,7 +272,7 @@ class PytestRealTests(FixtureCase):
 
     def test_runners_that_cannot_select_files_name_why(self) -> None:
         """Name the command and kind, or the probe failure, when the command cannot carry a selection."""
-        run_selection = python_tests.run_selection
+        run_selection = test_results.run_selection
         run_alone = python_tests.run_alone
         assert run_selection is not None and run_alone is not None
         for label, run, reason in (

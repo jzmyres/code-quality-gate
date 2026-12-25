@@ -373,7 +373,9 @@ Record nil when the counter for children is unavailable."
                          (qg-elisp-child--selected-tests (list first second)))
                      (error (list 'error failure)))
                    (list first second)))
-          (let ((qg-elisp-child--selected-files '("a.el"))
+          (let ((qg-elisp-child--selected-files []))
+            (should-not (qg-elisp-child--selected-tests (list first second))))
+          (let ((qg-elisp-child--selected-files ["a.el"])
                 (default-directory directory))
             (should (equal (qg-elisp-child--selected-tests (list first second))
                            (list first)))))
@@ -388,7 +390,7 @@ Record nil when the counter for children is unavailable."
                          "(ert-run-tests-batch-and-exit t)\n")))
          (result (expand-file-name "result.json" directory))
          (ready (expand-file-name "ready.json" directory))
-         (selected (list "first.el")))
+         (selected ["first.el"]))
     (unwind-protect
         (progn
           (qg-elisp-tests--write

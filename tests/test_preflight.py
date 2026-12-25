@@ -796,6 +796,40 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         rows = report_rows(crap, "findings")
         self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["src/helper.el:helper"])
 
+    def test_preflight_scores_lisp_code_only_a_python_test_reaches(self) -> None:
+        self._seed_elisp_selection(extra=(
+            '\n[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
+            'threshold = 6\nreasons.threshold = "exercise the configured cutoff"\n'
+            '[checks.crap.lisp]\n'
+            f'\n[checks.tests]\nadapter = "tests"\n\n[checks.tests.python]\nrun = {UNITTEST_COMMAND}\n'
+            "tests_pattern = '^Ran (\\d+) tests? in'\n"
+        ))
+        self.add_file("src/c.el", "(defvar launched 1)\n(provide 'c)\n")
+        self.add_file("tests/test_launch.py", PYTHON_TEST_HEADER + (
+            "\nimport subprocess\nclass Launch(unittest.TestCase):\n    def test_launch(self):\n"
+            "        self.assertEqual(subprocess.call(\n"
+            "            ['emacs', '--batch', '-l', '../src/c.el'], cwd='tests'), 0)\n"
+        ))
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        for content, blocking in (
+            ("(defvar launched 2)\n(provide 'c)\n", []),
+            ("(defun launched () \"Launched.\" 2)\n(provide 'c)\n", ["src/c.el:launched"]),
+        ):
+            with self.subTest(blocking=blocking):
+                self.add_file("src/c.el", content)
+                result, document = self._elisp_preflight(base)
+                self.assertEqual(report_value(document, "preflight", "selected"), [
+                    {"id": "legacy-tests", "files": []},
+                    {"id": "tests", "files": ["tests/test_launch.py"]},
+                ])
+                suite = self.check_by_id(document, "legacy-tests")
+                self.assertEqual(suite.get("reason"), "no test file imports the change: no test ran")
+                crap = self.check_by_id(document, "crap")
+                self.assertEqual(crap["outcome"], "fail" if blocking else "pass", output(result))
+                rows = report_rows(crap, "findings")
+                self.assertEqual([row["subject"] for row in rows if row["blocking"]], blocking)
+
     def test_preflight_selected_failure_is_rejected(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
         self.add_file("pkg/a.py", "value = 2\n")
