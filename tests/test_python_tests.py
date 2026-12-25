@@ -171,26 +171,37 @@ class PythonTestsTests(FixtureCase):
         return result, check
 
     def test_a_test_that_meets_the_memory_bound_fails_naming_the_check_bound_and_test(self) -> None:
-        self.add_test(
-            "test_memory",
-            "    def test_allocates_past_bound(self):\n"
-            "        self.assertTrue(bytearray(128 << 20))\n",
-        )
         bound = 64 << 20
         name = "test_memory.Sample.test_allocates_past_bound"
-        with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", bound, create=True):
-            result, document = self.run_tests()
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "tests")
-        reason = report_text(check, "reason")
-        self.assertEqual(check["outcome"], "fail", check)
-        self.assertNotEqual(check["outcome"], "not_applicable", check)
-        self.assertTrue(reason.startswith("command exited 1"), reason)
-        self.assertIn("process memory bound 64 MiB exceeded", reason)
-        self.assertIn(name, reason)
-        self.assertIn("check: tests", result.stderr)
-        self.assertIn("process memory bound 64 MiB exceeded", result.stderr)
-        self.assertIn(name, result.stderr)
+        for label, body in (
+            (
+                "direct allocation",
+                "    def test_allocates_past_bound(self):\n"
+                "        self.assertTrue(bytearray(128 << 20))\n",
+            ),
+            (
+                "after a failing subtest",
+                "    def test_allocates_past_bound(self):\n"
+                "        with self.subTest('first'):\n"
+                "            self.fail('boom')\n"
+                "        with self.subTest('second'):\n"
+                "            self.assertTrue(bytearray(128 << 20))\n",
+            ),
+        ):
+            with self.subTest(case=label):
+                self.add_test("test_memory", body)
+                with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", bound, create=True):
+                    result, document = self.run_tests()
+                self.assertEqual(result.returncode, 1, output(result))
+                check = self.check_by_id(document, "tests")
+                reason = report_text(check, "reason")
+                expected = f"process memory bound 64 MiB exceeded while running {name}"
+                self.assertEqual(check["outcome"], "fail", check)
+                self.assertNotEqual(check["outcome"], "not_applicable", check)
+                self.assertTrue(reason.startswith("command exited 1"), reason)
+                self.assertIn(expected, reason)
+                self.assertIn("check: tests", result.stderr)
+                self.assertIn(expected, result.stderr)
 
     def test_program_exhausting_memory_before_discovery_reports_its_bound(self) -> None:
         self.add_file(
@@ -210,25 +221,6 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail", check)
         self.assertIn("MemoryError", result.stderr)
         self.assertIn("check: tests: process memory bound 64 MiB", result.stderr)
-
-    def test_memory_exhaustion_after_a_failing_subtest_names_the_bound_and_test(self) -> None:
-        self.add_test(
-            "test_subtest_memory",
-            "    def test_second_subtest_exhausts_memory(self):\n"
-            "        with self.subTest('first'):\n"
-            "            self.fail('boom')\n"
-            "        with self.subTest('second'):\n"
-            "            self.assertTrue(bytearray(128 << 20))\n",
-        )
-        name = "test_subtest_memory.Sample.test_second_subtest_exhausts_memory"
-        with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True):
-            result, document = self.run_tests()
-        self.assertEqual(result.returncode, 1, output(result))
-        check = self.check_by_id(document, "tests")
-        reason = report_text(check, "reason")
-        self.assertEqual(check["outcome"], "fail", check)
-        self.assertIn(f"process memory bound 64 MiB exceeded while running {name}", reason)
-        self.assertIn(f"process memory bound 64 MiB exceeded while running {name}", result.stderr)
 
     def test_tests_pass_and_report_the_count(self) -> None:
         self.add_test(

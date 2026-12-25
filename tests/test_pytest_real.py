@@ -17,7 +17,7 @@ from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 from support_python_tests import tests_config
 
-from quality_gate import adapters, python_tests, runner
+from quality_gate import adapters, python_tests, runner as gate_runner
 from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
@@ -588,7 +588,7 @@ class PytestRealTests(FixtureCase):
                 context = self._tests_context(label.replace(" ", "-"), ["tests/test_mem.py"])
                 stderr = io.StringIO()
                 with (
-                    mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True),
+                    mock.patch.object(gate_runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True),
                     mock.patch.object(sys, "executable", str(self.pytest_python)),
                     contextlib.redirect_stderr(stderr),
                 ):
