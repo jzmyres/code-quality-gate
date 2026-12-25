@@ -14,7 +14,7 @@ from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
+    CheckOutcome, CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
     ResultField, TestResultRow, measurement_payload,
 )
 from .json_input import (
@@ -453,8 +453,9 @@ def _record_memory_failures(
     """Enforce allocation failures independently of native test expectations."""
     for record in records or ():
         message = RunLimits.memory_failure(bound, record.name)
-        if record.memory_exhausted or (record.failure_text or "").startswith(message + "\n"):
+        if record.memory_exhausted or message in (record.failure_text or "").splitlines():
             result.add_failure(message)
+            result.outcome = CheckOutcome.FAIL
 
 
 def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:

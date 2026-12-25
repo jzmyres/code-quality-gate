@@ -22,6 +22,14 @@ class _Item(Protocol):
     location: tuple[str, int | None, str]
 
 
+class _ExcInfo(Protocol):
+    value: BaseException
+
+
+class _Call(Protocol):
+    excinfo: _ExcInfo | None
+
+
 class _Report(Protocol):
     nodeid: str
     when: str
@@ -89,6 +97,7 @@ class _Timing(TypedDict):
     started_at: float | None
     ended_at: float | None
     condition: str | None
+    memory_exhausted: NotRequired[bool]
     assertions: int | None
 
 
@@ -109,6 +118,7 @@ class _Recorder:
         self.selected: set[str] = set()
         self.outcome = "not run"
         self.condition: str | None = None
+        self.memory_exhausted = False
 
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
@@ -121,6 +131,7 @@ class _Recorder:
         pytest = import_module("pytest")
         pytest.hookimpl(trylast=True)(cls.pytest_collection_modifyitems)
         pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_runtest_protocol)
+        pytest.hookimpl(hookwrapper=True)(cls.pytest_runtest_makereport)
         pytest.hookimpl(optionalhook=True)(cls.pytest_testnodedown)
         pytest.hookimpl(optionalhook=True)(cls.pytest_xdist_node_collection_finished)
         pytest.hookimpl(optionalhook=True)(cls.pytest_configure_node)
@@ -183,6 +194,7 @@ class _Recorder:
     def pytest_runtest_protocol(self, item: _Item) -> Iterator[None]:
         self.outcome = "not run"
         self.condition = None
+        self.memory_exhausted = False
         path, line = self.source(item)
         counter = assertion_counter()
         counter.start()
@@ -193,13 +205,21 @@ class _Recorder:
             yield
         finally:
             assertions = counter.stop()
-        self.timing.append({
+        row: _Timing = {
             "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
             "path": path, "line": line,
             "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
             "worker_pid": os.getpid(), "xdist_worker": self.worker,
             "started_at": started_at, "ended_at": time.time(), "assertions": assertions,
-        })
+        }
+        if self.memory_exhausted:
+            row["memory_exhausted"] = True
+        self.timing.append(row)
+
+    def pytest_runtest_makereport(self, call: _Call) -> Iterator[None]:
+        if call.excinfo is not None and isinstance(call.excinfo.value, MemoryError):
+            self.memory_exhausted = True
+        yield
 
     def pytest_runtest_logreport(self, report: _Report) -> None:
         if report.failed:

@@ -394,17 +394,25 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     condition = optional_field(row["condition"], str, label)
     cpu, duration = row["cpu_seconds"], row["duration_seconds"]
     optional_field(row["xdist_worker"], str, label)
+    memory_exhausted = (
+        optional_field(row.get("memory_exhausted"), bool, f"{label} ({name!r}).memory_exhausted")
+        is True
+    )
     assertions = row["assertions"]
     if assertions is not None and not test_shards.valid_assertion_count(assertions):
         raise ValueError(f"{label} ({name!r}).assertions: expected a nonnegative integer, got {assertions!r}")
     if (cpu, duration, outcome) == (None, None, test_results.Outcome.NOT_RUN):
-        return test_results.TestRecord(name, outcome, None, condition, outcome.value, position)
+        return test_results.TestRecord(
+            name, outcome, None, condition, outcome.value, position,
+            memory_exhausted=memory_exhausted,
+        )
     source = _pytest_source(row, label, name)
     if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     return test_results.TestRecord(
-        name, outcome, duration, condition, outcome.value, position, interval, cpu_seconds=cpu,
+        name, outcome, duration, condition, outcome.value, position, interval,
+        memory_exhausted=memory_exhausted, cpu_seconds=cpu,
         source=source, assertions=assertions,
     )
 

@@ -17,7 +17,7 @@ from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 from support_python_tests import tests_config
 
-from quality_gate import adapters, python_tests
+from quality_gate import adapters, python_tests, runner
 from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
@@ -555,3 +555,45 @@ class PytestRealTests(FixtureCase):
         reason = str(check.get("reason") or "")
         self.assertIn("pytest-xdist worker gw0 saved no coverage dataset in", reason)
         self.assertIn(f"{os.sep}tests{os.sep}data", reason)
+
+    def test_pytest_memory_exhaustion_fails_even_when_expected(self) -> None:
+        self.write_config(pytest_config(run=PYTEST_RUN))
+        suite = adapters.LANGUAGE_DRIVERS["python"].suite
+        assert suite is not None
+        cases = (
+            (
+                "xfail with passing sibling",
+                "import pytest\n\n"
+                "def test_ok() -> None:\n    assert True\n\n"
+                "@pytest.mark.xfail\n"
+                "def test_xfail_oom() -> None:\n    assert bytearray(128 << 20)\n",
+                "tests/test_mem.py::test_xfail_oom",
+            ),
+            (
+                "xfail alone",
+                "import pytest\n\n"
+                "@pytest.mark.xfail\n"
+                "def test_xfail_oom() -> None:\n    assert bytearray(128 << 20)\n",
+                "tests/test_mem.py::test_xfail_oom",
+            ),
+            (
+                "ordinary test",
+                "def test_oom() -> None:\n    assert bytearray(128 << 20)\n",
+                "tests/test_mem.py::test_oom",
+            ),
+        )
+        for label, source, name in cases:
+            with self.subTest(case=label):
+                self.add_file("tests/test_mem.py", source)
+                context = self._tests_context(label.replace(" ", "-"), ["tests/test_mem.py"])
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True),
+                    mock.patch.object(sys, "executable", str(self.pytest_python)),
+                    contextlib.redirect_stderr(stderr),
+                ):
+                    result = suite.run(context)
+                expected = f"process memory bound 64 MiB exceeded while running {name}"
+                self.assertEqual(result.outcome, "fail", stderr.getvalue())
+                self.assertIn(expected, result.reason or "")
+                self.assertIn(expected, stderr.getvalue())
