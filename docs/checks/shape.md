@@ -1,7 +1,7 @@
 # shape
 
 Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips files the inventory does not decide are code.
-Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/RFB` (python, lisp, bash).
+Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/RFB` (python, lisp, bash); `shape/RC` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Function shape
@@ -47,6 +47,21 @@ threshold of `0`.
   identifiers to `ID`, numbers to `N` and strings to `S`, and keeps keywords and operators; an
   f-string's data is not structure. The clone check compares text anywhere, while this rule compares
   the meaning of a function body.
+* **RC**, refactor total complexity. Each commit in the judged `BASE..HEAD` range whose subject
+  starts with the gate constant `refactor (` is judged against its own first parent. The sum of
+  cyclomatic complexity over its production functions may not rise from the parent to the commit.
+  A new function counts its own base one, so splitting one function into two raises the total by at
+  least one. The finding names the commit, both totals, and every production function that was added
+  or rose. No tolerance, baseline or policy key exists: the bound is the parent's own total. A
+  commit with any other subject is not judged. Uncommitted working-tree changes have no commit
+  subject and are not judged; the check reports that and keeps judging the commits of the range.
+  Complexity is read through the same `shape_facts` driver as the other shape rules, which is the
+  reader behind the CRAP checks, and commits are read through the same Git tree reader as the base
+  comparison. Code that moves between production files, between production and tests, and between
+  production and embedded programs is counted on both sides when the former place can be read; code
+  moved from a place the gate cannot read is new code. A production file whose complexity cannot be
+  measured in either tree is reported as `not measured` and is never counted as zero. The rule needs
+  no policy entry and every language with a shape complexity reader has `flag` and `pass` fixtures.
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
 * Python uses `ast` and the Python CRAP complexity counter. In a selected test file, a direct
@@ -70,7 +85,8 @@ matched by name within one language. The native readers track which definitions 
 including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
-PTW-SU, SCC and RFB judge all functions in the selected production files. CPF
+PTW-SU, SCC and RFB judge all functions in the selected production files. RC judges each refactor
+commit of the range against its parent and reads only the files that commit touches twice. CPF
 compares complexity with the base commit and checks helpers in new files or whose first line
 or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by the check and sources recognised by
 suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
@@ -97,12 +113,16 @@ limit. The human report adds the check id and the location:
     check: shape: PTW-SU pkg/app.py:render_json -> json.dumps (forwards data, 2 constants, 1 call site, no direct test; limit 1 call site with no direct test; expected a direct test, a second caller, or no wrapper): value 1 exceeds threshold 0 at pkg/app.py:8-9
     check: shape: SCC chain depth 7: pkg/chain.py:run -> pkg/chain.py:_chain_1 -> pkg/chain.py:_chain_2 -> pkg/chain.py:_chain_3 -> pkg/chain.py:_chain_4 -> pkg/chain.py:_chain_5 -> pkg/chain.py:_chain_6 (limit 6; expected at most 6 consecutive single-caller functions): value 1 exceeds threshold 0 at pkg/chain.py:1-3
     check: shape: RFB pkg/app.py:chip_class <-> pkg/app.py:lane_class (34 normalised tokens, similarity 1.00; limit at least 30 tokens at similarity 0.95; expected no repeated function body): value 1 exceeds threshold 0 at pkg/app.py:1-4
+    check: shape: RC commit 0123456789abcdef parent fedcba9876543210 (refactor (split step)): total complexity 6 -> 7 exceeds parent total 6; added or risen: added pkg/app.py:_step CC 2; expected remove duplication, turn branches into data, or delete code, never relabel the commit as a behaviour change: value 1 exceeds threshold 0 at pkg/app.py:10-13
 
 The `measurement` carries the measured values per rule: `rule`, `file`, `name`, `caller`, `helper`,
 `caller_cc`, `helper_cc`, `call_sites`, `direct_test`, `callee`, `forwarded`, `constants`, `cc_before`, `cc_after`, `limit`,
-`chain_depth`, `chain`, `longest`, `ratio` and `tokens`. The check reports
-`{"functions": N, "added": M}` in its measurement, so a run shows how much it measured. The metric
-version is `python-shape/1`.
+`chain_depth`, `chain`, `longest`, `ratio`, `tokens`, `commit`, `parent`, `subject`, `total_before`,
+`total_after`, `delta` and `functions`. The check reports `{"functions": N, "added": M}` in its
+measurement, so a run shows how much it measured, plus `refactor_commits` rows when the range holds
+refactor commits and `refactor_unmeasured` when a production file could not be measured. A dirty
+working tree also adds `working_tree` stating that it has no commit subject and is not judged. The
+metric version is `python-shape/1`.
 
 The standard's one `shape` check reads Python, Emacs Lisp and shell and judges every function of
 the selected production files with or without a diff base. The comparison base defaults to `HEAD`
@@ -112,7 +132,9 @@ before `main` moves. A caller can also pass `--diff-base` directly. A runner gat
 the item's base commit, and the pre-push hook of a repository without the landing harness supplies
 the destination's advertised commit as the base. Push CI runs the full check on the whole pushed
 tree without a diff base; the shape check judges that tree, and `fails-first` reports that there is
-no change to judge.
+no change to judge. When the judged range has no refactor commit, RC adds one log query and no source
+read; only files touched by a refactor commit are read from both its parent and its tree, never
+untouched files.
 A gate run resolves the caller's base once before any adapter runs, and every
 check that diffs uses that commit, so a branch that moves during the run cannot
 make checks judge different changes. The flag must name a commit. An existing

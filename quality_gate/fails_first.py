@@ -13,7 +13,8 @@ from typing import Final, Literal, NotRequired, TypedDict
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec
 from .files import (
-    InventoryClasses, MeasurementUnavailableError, Repository, Source, SourceLanguage, partition_languages,
+    InventoryClasses, MeasurementUnavailableError, Repository, Source, SourceLanguage,
+    partition_languages,
 )
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
@@ -33,7 +34,6 @@ from .run_state import Failure, FailureKind
 from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
 
-_PRESERVING_SUBJECT: Final = "refactor ("
 _TEST_ONLY_REASON = "test-only change: no production file changed, nothing to prove red"
 _BLOCKING_LABELS = {("altered",): "altered", ("new",): "new", ("altered", "new"): "new and altered"}
 _PASSED_ON_BASE: Final = "passed_on_base"
@@ -54,6 +54,9 @@ _INTERFACE_TEXT = (
     "{change} public name {name} in {file}: the preserving commit range changes the public interface, "
     "so its commits must be labelled behaviour change"
 )
+
+
+REFACTOR_PREFIX: Final = "refactor ("
 
 
 @dataclass(frozen=True)
@@ -125,7 +128,7 @@ def _characterizations(root: Path, base: str) -> dict[str, str]:
 def _is_preserving(root: Path, base: str) -> bool:
     operation = "fails-first commit kind"
     subjects = _range_log(root, base, "%s", operation).removesuffix("\0").split("\0")
-    if not all(subject.startswith(_PRESERVING_SUBJECT) for subject in subjects):
+    if not all(subject.startswith(REFACTOR_PREFIX) for subject in subjects):
         return False
     repository = Repository(root)
     return repository.worktree_clean("HEAD", operation)

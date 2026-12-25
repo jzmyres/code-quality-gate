@@ -519,6 +519,10 @@ class RuleCatalogTests(FixtureCase):
             "        self.assertTrue(True)\n"
         ))
         reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
+        self.commit_all("refactor (add the suite fixtures)")
+        reported["shape"] |= self.reported_rules(
+            "--only", "shape", "--diff-base", base,
+        )["shape"]
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 
     def test_fails_first_names_every_rule(self) -> None:

@@ -5,7 +5,7 @@ from collections import defaultdict
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from pathlib import Path
 
@@ -20,7 +20,7 @@ from .files import (
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
 from .guidance import AdapterGuidance
 from .policy import Layer
-from .shape import BaseSources
+from .shape import BaseSources, read_shapes
 
 _STANDARD_BOUND = 18
 _BOUND_RULE = "bound"
@@ -112,22 +112,6 @@ def _read_sources(root: Path, paths: Iterable[str], refusals: dict[str, str]) ->
     return sources
 
 
-def _read_shapes(
-    reader: languages.ShapeDriver, request: languages.ShapeSources, refusals: dict[str, str],
-) -> Mapping[str, languages.FileIndex[languages.FunctionShape]]:
-    """Read shapes, recording files the shape reader refuses alongside their reasons."""
-    try:
-        return reader(request)
-    except ValueError:
-        kept = dict(request.contents)
-        for path, source in request.contents.items():
-            try:
-                reader(replace(request, contents={path: source}))
-            except ValueError as refusal:
-                refusals[path] = f"{path}: {refusal}"
-                del kept[path]
-        return reader(replace(request, contents=kept))
-
 
 def _collect_shapes(
     context: AdapterContext, classes: InventoryClasses, refusals: dict[str, str],
@@ -149,7 +133,7 @@ def _collect_shapes(
             context.root, sources, suites=context.test_paths,
             python_import_roots=context.config.python_import_roots,
         )
-        indexes = _read_shapes(reader, request, refusals)
+        indexes = read_shapes(reader, request, refusals)
         files.update({
             path: _production_file(path, sources[path], index, language)
             for path, index in indexes.items() if not index.is_test
