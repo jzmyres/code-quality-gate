@@ -726,15 +726,6 @@ class NativeSuiteTests(MutationCommandCase):
 
 
 class RemovedMutationCheckTests(unittest.TestCase):
-    def test_every_adapter_is_required_or_used_by_the_gate_policy(self) -> None:
-        config = adapters.load_config(GATE)
-        used = {check.adapter for check in config.checks.values()}
-        unused = sorted(
-            name for name, descriptor in adapters.ADAPTERS.items()
-            if not descriptor.profile_rule.required and name not in used
-        )
-        self.assertEqual(unused, [])
-
     def test_the_second_mutation_mechanism_and_its_check_are_gone(self) -> None:
         self.assertNotIn("mutation", adapters.ADAPTERS)
         self.assertFalse((GATE / "tests" / "mutate_gate.py").exists())

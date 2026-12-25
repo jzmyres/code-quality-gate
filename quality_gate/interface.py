@@ -194,8 +194,8 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
     "allow": _Entry(
         "policy",
         "which code points may appear in source text?",
-        "person",
-        "permit explicit source characters; the standard fixes the default",
+        "maintainer",
+        "permit explicit source characters; the standard fixes it",
     ),
     "api_shape": _Entry(
         "policy",
@@ -248,8 +248,8 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
     "deny": _Entry(
         "policy",
         "which code points does the repository reject in source text?",
-        "person",
-        "reject explicit source characters; the standard fixes the default",
+        "maintainer",
+        "reject explicit source characters; the standard fixes it",
     ),
     "error_root": _Entry(
         "policy",
@@ -314,8 +314,8 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
     "min_tokens": _Entry(
         "policy",
         "how many tokens must a clone span to be reported?",
-        "person",
-        "set the clone detector token floor",
+        "maintainer",
+        "set the clone detector token floor; the standard fixes it",
     ),
     "module_dirs": _Entry(
         "policy",
@@ -410,7 +410,7 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
     "threshold": _Entry(
         "policy",
         "what is the repository's numeric bound for a measured quantity?",
-        "person",
-        "set a check's numeric threshold with its reason",
+        "maintainer",
+        "set a check's numeric threshold; the standard fixes it",
     ),
 })
