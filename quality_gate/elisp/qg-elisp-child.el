@@ -185,38 +185,42 @@ a test that runs ERT itself reaches the original `ert-run-test'."
   (when-let* ((file (ert-test-file-name test)))
     (file-relative-name file)))
 
+(defun qg-elisp-child--condition-fields (result expected)
+  "Report memory exhaustion even when RESULT was EXPECTED."
+  (let ((condition (when (ert-test-result-with-condition-p result)
+                     (ert-test-result-with-condition-condition result))))
+    (append
+     (when (eq condition memory-signal-data)
+       '((memory_exhausted . t)))
+     (unless expected
+       `((condition . ,(if condition
+                           (with-temp-buffer
+                             (insert "    ")
+                             (let ((print-escape-newlines t)
+                                   (print-level ert-batch-print-level)
+                                   (print-length ert-batch-print-length))
+                               (ert--pp-with-indentation-and-newline condition))
+                             (string-trim-right (buffer-string)))
+                         (ert-string-for-test-result result nil))))))))
+
 (defun qg-elisp-child--test-result (test result position start end)
   "Return TEST's native RESULT, POSITION, START and END as a JSON object."
-  (let ((id (qg-elisp-child--test-id test)))
-    (let ((expected (ert-test-result-expected-p test result)))
-      `((position . ,position)
-        (id . ,id)
-        (outcome . ,(symbol-name (type-of result)))
-        (expected . ,(if expected t :json-false))
-        ,@(when (and (ert-test-result-with-condition-p result)
-                     (eq (ert-test-result-with-condition-condition result)
-                         memory-signal-data))
-            '((memory_exhausted . t)))
-        (assertions . ,(length (ert-test-result-should-forms result)))
-        (duration_seconds . ,(ert-test-result-duration result))
-        ,@(when-let* ((cpu (and qg-elisp-child--cpu-times
-                                (gethash test qg-elisp-child--cpu-times))))
-            `((cpu_seconds . ,cpu)))
-        (file . ,(qg-elisp-child--test-file test))
-        (worker_pid . ,(emacs-pid))
-        (started_at . ,(float-time start))
-        (ended_at . ,(float-time end))
-        ,@(unless expected
-            `((condition . ,(if (ert-test-result-with-condition-p result)
-                                (with-temp-buffer
-                                  (insert "    ")
-                                  (let ((print-escape-newlines t)
-                                        (print-level ert-batch-print-level)
-                                        (print-length ert-batch-print-length))
-                                    (ert--pp-with-indentation-and-newline
-                                     (ert-test-result-with-condition-condition result)))
-                                  (string-trim-right (buffer-string)))
-                              (ert-string-for-test-result result nil)))))))))
+  (let ((id (qg-elisp-child--test-id test))
+        (expected (ert-test-result-expected-p test result)))
+    `((position . ,position)
+      (id . ,id)
+      (outcome . ,(symbol-name (type-of result)))
+      (expected . ,(if expected t :json-false))
+      (assertions . ,(length (ert-test-result-should-forms result)))
+      (duration_seconds . ,(ert-test-result-duration result))
+      ,@(when-let* ((cpu (and qg-elisp-child--cpu-times
+                              (gethash test qg-elisp-child--cpu-times))))
+          `((cpu_seconds . ,cpu)))
+      (file . ,(qg-elisp-child--test-file test))
+      (worker_pid . ,(emacs-pid))
+      (started_at . ,(float-time start))
+      (ended_at . ,(float-time end))
+      ,@(qg-elisp-child--condition-fields result expected))))
 
 (defun qg-elisp-child--definition (root definition)
   "Return DEFINITION's coverage relative to ROOT, with per-stop visit counts."

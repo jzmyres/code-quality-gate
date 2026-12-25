@@ -447,11 +447,13 @@ def _apply_leftovers(
     result.findings = findings
 
 
-def _record_memory_failures(result: CheckResult, records: Sequence[TestRecord], bound: str) -> None:
+def _record_memory_failures(
+    result: CheckResult, records: Sequence[TestRecord] | None, bound: str,
+) -> None:
     """Enforce allocation failures independently of native test expectations."""
-    for record in records:
+    for record in records or ():
         message = RunLimits.memory_failure(bound, record.name)
-        if record.memory_exhausted or message in (record.failure_text or "").splitlines():
+        if record.memory_exhausted or (record.failure_text or "").startswith(message + "\n"):
             result.add_failure(message)
 
 
@@ -718,7 +720,7 @@ def finish_python(
             error=error, sampler=report_tools.sampler
         ),
     )
-    _record_memory_failures(result, records or (), child.memory_bound_text)
+    _record_memory_failures(result, records, child.memory_bound_text)
     _apply_assertion_evidence("python", records, report_files.driver, result)
     _apply_leak_evidence(
         "python", result, measured=records is not None and report_files.driver == "unittest",

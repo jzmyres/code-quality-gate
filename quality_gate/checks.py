@@ -412,8 +412,6 @@ def _run_check(
                     reason=reason, measurement={_FILES_MEASURED: 0},
                 )
                 result.duration_seconds = 0.0
-        if deadline.failed_process_bound and not result.is_satisfied():
-            print(f"{context.prefix}: process memory bound {deadline.failed_process_bound}", file=sys.stderr)
         ledger.record(context, descriptor, result, missing)
         result.reports_function_measurements = descriptor.reports_function_measurements
         result.coverage_scored_functions = descriptor.coverage_scored_functions
@@ -517,17 +515,25 @@ def _run_selected_check(
     evidence_dir.mkdir()
     prefix = f"check: {check.id}"
     print(f"{prefix} ({check.adapter})", flush=True)
-    return _run_check(
-        check,
-        workspace=_CheckWorkspace(
-            root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
-        ),
-        execution=_CheckExecution(
-            prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache,
-            changed_only=dependencies.changed_only,
-        ),
-        destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
-    )
+    try:
+        result = _run_check(
+            check,
+            workspace=_CheckWorkspace(
+                root=workspace.root, config=workspace.config, files=workspace.files, classes=workspace.classes
+            ),
+            execution=_CheckExecution(
+                prior=prior, base_override=dependencies.diff, graph_cache=dependencies.graph_cache,
+                changed_only=dependencies.changed_only,
+            ),
+            destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
+        )
+    except MemoryError:
+        reason = f"process memory bound {runner.RunLimits.memory_bound()} exceeded"
+        print(f"{prefix}: {reason}", file=sys.stderr)
+        return CheckRun(check, prefix).result(CheckOutcome.FAIL, reason=reason)
+    if not result.is_satisfied():
+        print(f"{prefix}: process memory bound {runner.RunLimits.memory_bound()}", file=sys.stderr)
+    return result
 
 
 _Unit = tuple[CheckDef, ...]
@@ -674,8 +680,6 @@ def _measure_unit_in_worker(
     try:
         with contextlib.redirect_stdout(streams[stdout_name]), contextlib.redirect_stderr(streams["stderr"]):
             results = list(dispatch.measure(unit))
-    except MemoryError:
-        raise
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
         return _UnitDelivery(None, [], None, ReadRecord.current().failures, _failure_chain(error), failing)

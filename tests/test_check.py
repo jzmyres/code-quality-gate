@@ -956,6 +956,25 @@ class ConcurrentCheckTests(FixtureCase):
         self.assertEqual(result.stderr.count("worker detail"), 1)
         self.assertNotIn("hidden context", result.stderr)
 
+    def test_memory_exhaustion_fails_the_check_without_unbounded_replay(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "second":
+                bytearray(128 << 20)
+            return stub_check_result(context.check, 60)
+
+        self.use_independent_checks(run)
+        with (
+            mock.patch.object(runner, "CHECK_POOL", 2),
+            mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True),
+        ):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assert_check_runs("first", "second")
+        check = self.check_by_id(document, "second")
+        self.assertEqual(check["outcome"], "fail", check)
+        self.assertIn("process memory bound 64 MiB", report_text(check, "reason"))
+        self.assertIn("check: second: process memory bound 64 MiB", result.stderr)
+
     def test_missing_delivery_names_the_check_and_worker_status(self) -> None:
         parent = os.getpid()
         started = self.base / "second-started"

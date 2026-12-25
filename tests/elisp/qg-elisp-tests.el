@@ -538,6 +538,19 @@ gate's instrumentation."
               (should (stringp (alist-get 'condition row))))))
       (qg-elisp-tests--delete directory))))
 
+(ert-deftest qg-elisp-tests-child-memory-condition ()
+  "Only the native memory signal marks a test as out of memory."
+  (let* ((test (make-ert-test :name 'sample :body (lambda () t)))
+         (failure (make-ert-test-failed :condition memory-signal-data
+                                        :backtrace nil :infos nil))
+         (row (qg-elisp-child--test-result test failure 0 1 2)))
+    (should (alist-get 'memory_exhausted row))
+    (should (stringp (alist-get 'condition row)))
+    (setf (ert-test-result-with-condition-condition failure)
+          (copy-sequence memory-signal-data))
+    (should-not (alist-get 'memory_exhausted
+                           (qg-elisp-child--condition-fields failure nil)))))
+
 (ert-deftest qg-elisp-tests-child-result-document ()
   "Write the child result document for a passing fixture suite."
   (let ((directory (qg-elisp-tests--temporary-directory)))

@@ -286,10 +286,13 @@ def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
         "position", "id", "outcome", "expected", "duration_seconds", "file",
         "worker_pid", "started_at", "ended_at",
     }
-    if not isinstance(row, dict) or type(row.get("expected")) is not bool:
-        raise ValueError(f"{label}: expected a result row with boolean expectedness")
-    if not row["expected"]:
-        keys.add("condition")
+    match row:
+        case {"expected": False}:
+            keys.add("condition")
+        case {"expected": True}:
+            pass
+        case _:
+            raise ValueError(f"{label}: expected a result row with boolean expectedness")
     if row.get("memory_exhausted") is True:
         keys.add("memory_exhausted")
     keys.add("assertions")

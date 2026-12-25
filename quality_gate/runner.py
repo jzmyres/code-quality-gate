@@ -599,7 +599,6 @@ class CheckDeadline:
     started: float
     seconds: float
     step: str = "check setup"
-    failed_process_bound: str | None = None
 
     class TimeoutError(UsageError):
         """The run exceeded the wall-clock limit of its checks' budgets."""
@@ -1124,7 +1123,7 @@ def _missing_delivery(worker: _Worker[_Delivery]) -> UsageError:
     worker.process.join()
     return UsageError(
         f"check: {worker.name}: worker ended without a delivery (exit status {worker.process.exitcode}, "
-        f"process memory bound {RunLimits.memory_text(_memory_limit())})"
+        f"process memory bound {RunLimits.memory_bound()})"
     )
 
 
@@ -1691,6 +1690,11 @@ class RunLimits:
     grace_seconds: float = GRACE_SECONDS
 
     @staticmethod
+    def memory_bound() -> str:
+        """Describe the effective data limit for a check's children."""
+        return RunLimits.memory_text(_memory_limit())
+
+    @staticmethod
     def memory_failure(bound: str, name: str) -> str:
         """Identify the test whose allocation failed under the process limit."""
         return f"process memory bound {bound} exceeded while running {name}"
@@ -1750,7 +1754,7 @@ def run(
         returncode = process.poll()
         cleanup = _combine_cleanup(group_error, adopted_error, capture.close_error)
         execution, cleanup_detail, timed_out = _execution_fields(execution, returncode, cleanup)
-        result = RunResult(
+        return RunResult(
             argv=argv_tuple,
             execution=execution,
             returncode=returncode,
@@ -1763,9 +1767,6 @@ def run(
             error=cleanup_detail,
             timed_out=timed_out,
         )
-        if returncode and (scope := _check_deadline.get()) is not None:
-            scope.failed_process_bound = result.memory_bound_text
-        return result
     except BaseException as error:
         diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
         _finish_interrupted(error, process, known, diagnostics)

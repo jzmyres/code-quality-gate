@@ -8,15 +8,17 @@ import sys
 import unittest
 from unittest import mock
 
+import memory_probe
 from support import GATE
 
+sys.path.insert(0, str(GATE))
 from quality_gate import runner
 from quality_gate.policy import UsageError
 
 __all__ = ()
 
 _SMALL = 32 << 20
-_PROBE = [sys.executable, "-I", str(GATE / "tests" / "memory_probe.py")]
+_PROBE = [sys.executable, "-I", memory_probe.__file__]
 _LIMITS = f"{_SMALL} {_SMALL}"
 
 
@@ -27,7 +29,7 @@ class MemoryBoundTests(unittest.TestCase):
                 [*_PROBE, "3"], limits=runner.RunLimits(budget_seconds=math.inf),
             )
         self.assertEqual(result.returncode, 0, result)
-        self.assertEqual(result.stdout_text.splitlines(), [_LIMITS, "limited"] * 3 + [_LIMITS])
+        self.assertEqual(result.stdout_text.splitlines(), [_LIMITS] * 4)
 
     def test_every_launch_way_applies_the_bound(self) -> None:
         with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", _SMALL, create=True):

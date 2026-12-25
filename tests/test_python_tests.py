@@ -193,7 +193,15 @@ class PythonTestsTests(FixtureCase):
         self.assertIn(name, result.stderr)
 
     def test_program_exhausting_memory_before_discovery_reports_its_bound(self) -> None:
-        self.add_file("tests/suite.py", "bytearray(128 << 20)\nprint('Ran 1 test in 0.1s')\n")
+        self.add_file(
+            "tests/suite.py",
+            "import unittest\n"
+            "bytearray(128 << 20)\n"
+            "class Suite(unittest.TestCase):\n"
+            "    def test_started(self):\n"
+            "        self.assertTrue(True)\n"
+            "unittest.main()\n",
+        )
         self.write_config(tests_config(run='["{python}", "tests/suite.py"]'))
         with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True):
             result, document = self.run_tests()
