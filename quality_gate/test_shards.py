@@ -55,7 +55,7 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind, read_selection
-from .runner import ProcessSupervisor, Scratch, explicit_environment
+from .runner import ProcessSupervisor, RunLimits, Scratch, explicit_environment
 from .suite_probe import describe_failure, split_selection
 
 FAILED_OUTCOMES = ("leak", "unexpected success", "failure", "error")
@@ -79,7 +79,7 @@ class _WorkerReport(TypedDict):
 
 
 class _WorkerFrames(TypedDict):
-    started: list[JsonValue]
+    started: list[int]
     terminal: list[ReportRecord]
     fixture: list[JsonValue]
 
@@ -99,6 +99,14 @@ _exc_info_to_string = attrgetter("_exc_info_to_string")
 
 def _journal_event(journal: TextIO, event: str, value: JsonValue) -> None:
     print(json.dumps([event, value]), file=journal, flush=True)
+
+
+def _memory_bound_text() -> str | None:
+    """Name this worker's inherited data limit, or return None when it is unlimited."""
+    soft, _hard = resource.getrlimit(resource.RLIMIT_DATA)
+    return None if soft == resource.RLIM_INFINITY else RunLimits.memory_text(soft)
+
+
 
 
 def _decode_journal_frame(line: str) -> tuple[str, JsonValue]:
@@ -463,6 +471,8 @@ class _ShardResult(_TextTestResult):
         failure = (Failure(FailureKind.ASSERTION) if isinstance(err[1], assertions)
                    else describe_failure(err[1]))
         self.failures_by_id.setdefault(name, []).append(failure)
+        if isinstance(err[1], MemoryError) and (bound := _memory_bound_text()) is not None:
+            return f"process memory bound {bound} exceeded while running {name}\n{rendered}"
         return rendered
 
     def fixture_event(self, test: unittest.TestCase, outcome: str, detail: str) -> None:
@@ -1231,9 +1241,25 @@ def _append_worker_frame(events: _WorkerFrames, event: str, value: JsonValue) ->
         case "fixture":
             events["fixture"].append(value)
         case "started":
+            if not _valid_position(value):
+                raise ValueError(f"invalid started occurrence: {value!r}")
             events["started"].append(value)
         case _:
             raise ValueError(f"unexpected worker journal event {event!r}")
+
+
+def _worker_context(
+    ids: list[str], records: list[ReportRecord], started: Sequence[int], error: ValueError | None = None,
+) -> str:
+    finished = set(map(record_position, records))
+    details = [] if error is None else [str(error)]
+    for position in reversed(started):
+        if position not in finished:
+            details.append(f"running test: {_position_label(ids, position)}")
+            break
+    if (bound := _memory_bound_text()) is not None:
+        details.append(f"process memory bound {bound}")
+    return "; ".join(details)
 
 
 def _worker_failure(
@@ -1244,7 +1270,9 @@ def _worker_failure(
     with path.with_suffix(".log").open(encoding="utf-8", errors="replace") as stream:
         tail = "".join(deque(stream, maxlen=50))
     log = indent(tail.rstrip(), "  ")
-    return ValueError(f"Unrecorded tests: {outstanding}\n{log}\nshard worker {path.name}: {reason}")
+    return ValueError(
+        f"Unrecorded tests: {outstanding}\n{log}\nshard worker {path.name}: {reason}"
+    )
 
 
 def _worker_exit_reason(status: int) -> str:
@@ -1281,7 +1309,8 @@ def _read_worker(status: int, path: Path, ids: list[str], claimed: list[list[int
             _validate_records(ids, records, fixtures, claimed, started=started)
         return {"ids": discovered, "records": records, "fixtures": fixtures, "started": started}
     except ValueError as error:
-        raise _worker_failure(path, ids, positions, records, str(error)) from error
+        reason = _worker_context(ids, records, started, error)
+        raise _worker_failure(path, ids, positions, records, reason) from error
 
 
 def _spawn_worker(

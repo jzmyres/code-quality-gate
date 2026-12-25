@@ -620,7 +620,10 @@ def _require_child_execution(child: RunResult) -> None:
         raise _ChildProcessError("Emacs exceeded its budget", "fail")
     if execution.signal:
         assert child.returncode is not None
-        raise _ChildProcessError(f"Emacs terminated by signal {-child.returncode}")
+        raise _ChildProcessError(
+            f"Emacs terminated by signal {-child.returncode} "
+            f"(process memory bound {child.memory_bound_text})"
+        )
     if execution.error:
         raise _ChildProcessError(f"expected Emacs command {child.argv[0]!r}, got {child.error}")
 
@@ -629,7 +632,10 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObje
     try:
         document = _read_document(path)
     except ValueError as error:
-        reason = f"{path.name}: expected {error}; child exit {child.returncode}, execution {child.execution}"
+        reason = (
+            f"{path.name}: expected {error}; child exit {child.returncode}, execution {child.execution} "
+            f"(process memory bound {child.memory_bound_text})"
+        )
         raise _ChildProcessError(reason, "fail" if child.returncode else "unsupported") from error
     try:
         validate_report_version(document, version)

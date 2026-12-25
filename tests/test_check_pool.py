@@ -8,6 +8,7 @@ import unittest
 from support import BASE_CONFIG, GATE, FixtureCase
 from support_runner import write_siblings
 
+
 __all__ = ()
 
 _MIB = 1024 * 1024
@@ -26,18 +27,30 @@ class CheckPoolTests(FixtureCase):
         self.root = self.base / "cgroups"
         (self.root / "parent" / "leaf").mkdir(parents=True)
 
-    def test_a_child_keeps_the_inherited_data_limit_and_reserves_address_space(self) -> None:
+    def test_a_child_is_bounded_and_keeps_a_smaller_data_limit_and_reserves_address_space(self) -> None:
         soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        bound = 4 * 1024**3
+        base = [value for value in (soft, hard) if value != resource.RLIM_INFINITY]
+
+        def expected(extra: tuple[int, int] | None) -> tuple[int, int]:
+            values = [bound, *base]
+            if extra is not None:
+                values.extend(value for value in extra if value != resource.RLIM_INFINITY)
+            limit = min(values)
+            return limit, limit
+
         inherited_soft = 8192 * _MIB if hard == resource.RLIM_INFINITY else min(8192 * _MIB, hard)
-        for name, inherited, expected in (
-            ("nothing inherited", None, (soft, hard)),
-            ("inherited soft limit", (inherited_soft, hard), (inherited_soft, hard)),
+        small_soft = 3 * 1024**3 if hard == resource.RLIM_INFINITY else min(3 * 1024**3, hard)
+        for name, inherited, limits in (
+            ("nothing inherited", None, expected(None)),
+            ("larger inherited soft limit", (inherited_soft, hard), expected((inherited_soft, hard))),
+            ("smaller inherited soft limit", (small_soft, hard), expected((small_soft, hard))),
         ):
             with self.subTest(name):
                 result = self.run_child(inherited=inherited)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(
-                    result.stdout, f"{2048 * _MIB} {expected[0]} {expected[1]}\n", result.stderr,
+                    result.stdout, f"{2048 * _MIB} {limits[0]} {limits[1]}\n", result.stderr,
                 )
 
     def test_one_count_reaches_workers_token_and_pool_line(self) -> None:

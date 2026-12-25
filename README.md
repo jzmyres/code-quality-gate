@@ -271,8 +271,12 @@ the effective cgroup CPU quota. Run `python3 -I qg.py check --cpu-unit physical`
 physical cores represented in the affinity mask under the same quota. Physical mode requires
 readable, consistent CPU sibling masks from Linux sysfs.
 
-The gate sets no memory limit of its own. The enclosing cgroup bounds memory: the agent sandbox,
-a jail scope's `MemoryMax`, or a CI container.
+The gate bounds every program it starts at 4 GiB of private writable address space. The kernel
+enforces the bound with the data limit, set on the child before its program runs and inherited by
+its descendants. The bound is one gate constant; no policy key, flag or environment variable
+changes it. It limits one process, not the sum: the caller's control group bounds the sum, whether
+that is the agent sandbox, a jail scope's `MemoryMax`, or a CI container. A program that meets the
+bound fails its check.
 
 The CLI reports the worker count and the check pool once on stderr at startup:
 `workers: <W> <unit> workers; checks run up to <P> at once`.

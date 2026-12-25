@@ -121,7 +121,9 @@ def _batch_diagnostics(
         if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
             status = f"{child.execution}, exit {child.returncode}"
             details = child.error or child.stderr_text.strip()
-            raise ValueError(f"{status}: {details}")
+            raise ValueError(
+                f"{status}: {details} (process memory bound {child.memory_bound_text})"
+            )
         document = _read_document(report, files, mode, emacs_pass.version)
         if document["failed"]:
             return _compile_diagnostics(files[0], child)

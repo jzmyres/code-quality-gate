@@ -24,6 +24,10 @@ mask. With `physical`, it counts the distinct CPU sibling groups represented in 
 Both units cap the count at the effective cgroup CPU quota. Physical mode reports an error for
 unreadable or inconsistent sibling masks.
 
+Every program the gate starts receives the gate constant 4 GiB data limit before it runs, and its
+descendants inherit the bound. The bound limits one process; the caller's control group limits the
+sum. A program that meets the bound fails its check.
+
 The startup log on stderr contains one line,
 `workers: <W> <unit> workers; checks run up to <P> at once`.
 

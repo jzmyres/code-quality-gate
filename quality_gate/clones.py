@@ -359,7 +359,8 @@ def _raise_jscpd_termination(
     if outcome.signal:
         assert result.returncode is not None
         raise _CloneEvidenceError(
-            f"jscpd terminated by signal {-result.returncode}",
+            f"jscpd terminated by signal {-result.returncode} "
+            f"under process memory bound {result.memory_bound_text}",
             diagnostics=diagnostics,
             execution=outcome.name,
         )

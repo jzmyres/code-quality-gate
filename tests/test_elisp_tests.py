@@ -362,6 +362,27 @@ class ElispTests(FixtureCase):
         self.assertEqual(definition["reached"], definition["stop_points"])
         self.assertEqual(len({pid for _, pid, _ in self.shard_runs()}), 2)
 
+    def test_a_test_that_meets_the_memory_bound_fails_naming_the_bound_and_test(self) -> None:
+        self.add_file(
+            "tests/suite.el",
+            "(require 'ert)\n"
+            "(ert-deftest memory-hungry () "
+            "(let ((data (make-string (* 128 1024 1024) ?x))) (should data)))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
+        )
+        bound = 64 << 20
+        with mock.patch.object(gate_runner, "PROCESS_MEMORY_BOUND", bound, create=True):
+            result, check = self.run_check()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(check["outcome"], "fail", check)
+        self.assertIn(
+            "process memory bound 64 MiB exceeded while running memory-hungry",
+            report_text(check, "reason"),
+        )
+        self.assertIn("check: legacy-tests", result.stderr)
+        self.assertIn("process memory bound 64 MiB exceeded", result.stderr)
+        self.assertIn("memory-hungry", result.stderr)
+
     def test_failure_in_one_shard_names_the_test(self) -> None:
         self.use_workers(2)
         self.add_shard_suite(["case-passing", "case-broken"],

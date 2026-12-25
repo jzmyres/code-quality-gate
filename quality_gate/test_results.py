@@ -446,6 +446,21 @@ def _apply_leftovers(
     result.findings = findings
 
 
+def _record_memory_failures(
+    result: CheckResult, records: Sequence[TestRecord] | None, bound_text: str,
+) -> None:
+    """Add each test's memory-bound failure message to its check result."""
+    for record in records or ():
+        text = record.failure_text or ""
+        first = text.partition("\n")[0]
+        if first.startswith("process memory bound "):
+            result.add_failure(first)
+        elif "Memory exhausted" in text:
+            result.add_failure(
+                f"process memory bound {bound_text} exceeded while running {record.name}"
+            )
+
+
 def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
     if failures:
         details = "; ".join(
@@ -532,6 +547,7 @@ def finish_ert(
     )
     _apply_assertion_evidence("lisp", records, spec.suite, result)
     _apply_leak_evidence("lisp", result, measured=False)
+    _record_memory_failures(result, failures, child.memory_bound_text)
     if result.outcome == "pass":
         for label, directory in evidence.children:
             _apply_leftovers(result, directory, reference=f"{run.check.id}: {spec.suite}", label=label)
@@ -708,6 +724,7 @@ def finish_python(
             error=error, sampler=report_tools.sampler
         ),
     )
+    _record_memory_failures(result, records, child.memory_bound_text)
     _apply_assertion_evidence("python", records, report_files.driver, result)
     _apply_leak_evidence(
         "python", result, measured=records is not None and report_files.driver == "unittest",
@@ -730,7 +747,10 @@ def _python_execution_failure(run: CheckRun, child: RunResult) -> CheckResult | 
         reason = f"command exceeded its {run.budget_seconds} second budget"
     elif execution.signal:
         assert child.returncode is not None
-        reason = f"command terminated by signal {-child.returncode}"
+        reason = (
+            f"command terminated by signal {-child.returncode} "
+            f"(process memory bound {child.memory_bound_text})"
+        )
     else:
         return None
     return run.stopped(

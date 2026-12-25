@@ -29,6 +29,7 @@ import json
 import multiprocessing
 import os
 import re
+import resource
 import selectors
 import shutil
 import signal
@@ -60,6 +61,7 @@ _SIBLING_MASK = re.compile(rb"[0-9a-fA-F]{1,8}(?:,[0-9a-fA-F]{8})*\n?")
 CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
+PROCESS_MEMORY_BOUND = 4 * 1024**3
 CHECK_POOL = 1
 CLEANUP_SECONDS = 1.0
 DRAIN_AFTER_KILL_SECONDS = 1.0
@@ -92,6 +94,7 @@ class _Scratch:
 
 
 _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
+_memory_request: contextvars.ContextVar[int | None] = contextvars.ContextVar("memory_request", default=None)
 
 
 class Scratch:
@@ -779,6 +782,12 @@ class RunResult:
     duration_seconds: float = 0.0
     error: str | None = None
     timed_out: bool = False
+    memory_bytes: int = PROCESS_MEMORY_BOUND
+
+    @property
+    def memory_bound_text(self) -> str:
+        """Render the process memory bound that applied to this run."""
+        return RunLimits.memory_text(self.memory_bytes)
 
     def leftovers(self, environment: Mapping[str, str], label: str) -> tuple[Scratch.RunLeftover, ...]:
         """Inspect a mutation child's directory only after successful completion."""
@@ -1219,6 +1228,21 @@ def _interpreter(path: str) -> str:
     return os.fsdecode(words[0]) if words else path
 
 
+def _memory_limit(requested: int | None) -> int:
+    """Return the child data limit bounded by the gate constant and any smaller inherited limit."""
+    bound = PROCESS_MEMORY_BOUND if requested is None else requested
+    soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+    inherited = [value for value in (soft, hard) if value != resource.RLIM_INFINITY]
+    return min([bound, *inherited])
+
+
+def _child_setup(limit: int, caller_mask: set[int | signal.Signals] | None) -> None:
+    """Apply the child's data limit and signal mask before it executes its program."""
+    resource.setrlimit(resource.RLIMIT_DATA, (limit, limit))
+    if caller_mask is not None:
+        signal.pthread_sigmask(signal.SIG_SETMASK, caller_mask)
+
+
 def _require_executable(
     command: Sequence[str], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
 ) -> None:
@@ -1251,6 +1275,7 @@ class ProcessSupervisor:
         stdin: int | IO[bytes] | None = None
         stdout: int | IO[bytes] | None = None
         stderr: int | IO[bytes] | None = None
+        memory_bytes: int | None = None
 
     def __init__(self, mode: "ProcessSupervisor.Mode") -> None:
         self.mode = mode
@@ -1266,6 +1291,7 @@ class ProcessSupervisor:
         """
         routing = ProcessSupervisor.Options() if options is None else options
         _require_executable(argv, routing.cwd, routing.env)
+        limit = _memory_limit(routing.memory_bytes)
         with _blocked_worker_signals() as caller_mask:
             child = subprocess.Popen(
                 [*_LAUNCHER, *argv],
@@ -1275,7 +1301,7 @@ class ProcessSupervisor:
                 stdout=routing.stdout,
                 stderr=routing.stderr,
                 start_new_session=self.mode is ProcessSupervisor.Mode.INDEPENDENT,
-                preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
+                preexec_fn=partial(_child_setup, limit, caller_mask),
             )
             self.children.append(child)
         return child
@@ -1593,6 +1619,7 @@ def _popen(
         else:
             launched = _scratch_command(command, active)
             inherited = (active.fd,)
+        limit = _memory_limit(_memory_request.get())
         return subprocess.Popen(
             [*_LAUNCHER, *prefix, *launched],
             cwd=cwd,
@@ -1602,6 +1629,7 @@ def _popen(
             stderr=subprocess.PIPE,
             start_new_session=True,
             pass_fds=inherited,
+            preexec_fn=partial(_child_setup, limit, None),
         )
     except FileNotFoundError as error:
         if error.filename == command[0]:
@@ -1661,11 +1689,20 @@ def _capture_process(
 
 @dataclass(frozen=True, kw_only=True)
 class RunLimits:
-    """Set a child's time budget, captured output size and termination grace period."""
+    """Set a child's time budget, captured output size, termination grace period and memory bound."""
 
     budget_seconds: float
     capture_limit: int | None = CAPTURE_LIMIT
     grace_seconds: float = GRACE_SECONDS
+    memory_bytes: int | None = None
+
+    @staticmethod
+    def memory_text(limit: int) -> str:
+        """Render a process memory bound in the largest whole binary unit."""
+        for unit, size in (("GiB", 1024**3), ("MiB", 1024**2), ("KiB", 1024)):
+            if limit % size == 0:
+                return f"{limit // size} {unit}"
+        return f"{limit} bytes"
 
 
 def run(
@@ -1702,7 +1739,12 @@ def run(
         )
     budget_seconds, grace_seconds = _run_budget(limits.budget_seconds, limits.grace_seconds)
     deadline = started + max(0.0, budget_seconds)
-    process, failure = _spawn(argv_tuple, cwd, env, stdin, (started, started + budget_seconds))
+    memory_bytes = _memory_limit(limits.memory_bytes)
+    token = _memory_request.set(memory_bytes)
+    try:
+        process, failure = _spawn(argv_tuple, cwd, env, stdin, (started, started + budget_seconds))
+    finally:
+        _memory_request.reset(token)
     if failure is not None:
         return failure
     assert process is not None
@@ -1726,6 +1768,7 @@ def run(
             duration_seconds=time.monotonic() - started,
             error=cleanup_detail,
             timed_out=timed_out,
+            memory_bytes=memory_bytes,
         )
     except BaseException as error:
         diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)

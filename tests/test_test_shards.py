@@ -9,6 +9,7 @@ import io
 import json
 import math
 import os
+import resource
 import re
 import subprocess
 import sys
@@ -1233,6 +1234,54 @@ class Releasing(unittest.TestCase):
         self.assertIn("fixture Python stdout before crash", parallel.stderr)
         self.assertNotIn("fixture stdout 00", parallel.stderr)
         self.assertIn("Fatal Python error: Segmentation fault", parallel.stderr)
+
+    def test_memory_failures_name_the_bound_and_running_test(self) -> None:
+        def memory_failure() -> None:
+            raise MemoryError("memory")
+
+        def ordinary_failure() -> None:
+            raise AssertionError("ordinary")
+
+        cases = [unittest.FunctionTestCase(memory_failure), unittest.FunctionTestCase(ordinary_failure)]
+        ids = [case.id() for case in cases]
+        stream = io.StringIO()
+        with mock.patch.object(
+            resource, "getrlimit", return_value=(32 << 20, resource.RLIM_INFINITY),
+        ):
+            result = shards._ShardRunner(stream, ids, None).run(shards._ShardSuite(cases, [0, 1]))
+            log = self.temporary / "worker.log"
+            log.write_text("", encoding="utf-8")
+            path = self.temporary / "worker.json"
+            path.with_suffix(".jsonl").write_text('["started", 1]\n', encoding="utf-8")
+            with self.assertRaises(ValueError) as caught:
+                shards._read_worker(-15, path, ["case.a", "case.b"], [[0, 1]])
+        self.assertFalse(result.wasSuccessful())
+        memory_record, ordinary_record = sorted(result.records, key=lambda record: record[0])
+        self.assertEqual(memory_record[1], ids[0])
+        memory_detail = memory_record[3][0][2]
+        ordinary_detail = ordinary_record[3][0][2]
+        self.assertTrue(
+            memory_detail.startswith(
+                f"process memory bound 32 MiB exceeded while running {ids[0]}\n"
+            ),
+            memory_detail,
+        )
+        self.assertNotIn("process memory bound", ordinary_detail)
+        self.assertIn("running test: position 2 ('case.b')", str(caught.exception))
+        self.assertIn("process memory bound 32 MiB", str(caught.exception))
+        try:
+            raise AssertionError("direct")
+        except AssertionError as error:
+            traceback = error.__traceback__
+            self.assertIsNotNone(traceback)
+            assert traceback is not None
+            err = (AssertionError, error, traceback)
+        blank = shards._ShardResult(
+            io.StringIO(), descriptions=True, verbosity=0, ids=None, observe=None,
+        )
+        direct = blank._exc_info_to_string(err, cases[1])
+        self.assertIn("AssertionError: direct", direct)
+        self.assertNotIn("process memory bound", direct)
 
     def test_shards_missing_worker_record_includes_log(self) -> None:
         result = self._run_worker_fixture("review_missing")
