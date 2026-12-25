@@ -525,7 +525,10 @@ def finish_ert(
 ) -> CheckResult:
     """Convert validated ERT evidence into the suite result and attach resource observations."""
     if evidence.selection_empty:
-        return run.no_selected_test()
+        result = run.no_selected_test()
+        result.evidence_path = evidence.evidence
+        result.adapter_data = evidence.definitions
+        return result
     records = evidence.records
     evidence_path = evidence.evidence
     definitions = evidence.definitions

@@ -297,7 +297,8 @@ in the reached test files are chosen. Each child filters the suite's ordered ERT
 tests whose defining file is in `preflight.selected`, and runs only those. Instrumented production
 files and Edebug visit counts cover that selected run. Selection by test file is the only choice;
 individual tests cannot be chosen. A suite whose entry point loads every test file still selects only
-the test files that reach the changed path, and the entry point contributes no tests of its own.
+the test files that reach the changed path; because the entry point itself reaches the change through
+those loads, any ERT test defined directly in it runs too.
 
 For test-cost confirmation, the adapter runs the requested test alone in one fresh Emacs process
 using the suite's command, environment, Edebug instrumentation, and per-test CPU timing. The adapter

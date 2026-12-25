@@ -468,6 +468,11 @@ class ElispTestsSpec(SuiteSpec):
         """Name the suite file the ERT runner loads."""
         return (self.suite,)
 
+    @property
+    def entry_points(self) -> tuple[str, ...]:
+        """Return the loader file whose change requires running every ERT test."""
+        return (self.suite,)
+
 
 def occurrence_spec(
     raw: RawTable, root: Path, path: Path, key: str, *, metric_version: str,

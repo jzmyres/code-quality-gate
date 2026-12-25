@@ -720,6 +720,25 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             widened="the suite's entry point tests/suite.el changed",
         )
         self.assertEqual(report_value(document, "preflight", "selected"), [])
+        self.write_config(suite_policy(
+            run='["{python}", "-m", "unittest", "discover", "-s", ".", "-p", "test_entry.py"]',
+        ))
+        self.add_file(
+            "test_entry.py",
+            "import unittest\n\nclass Entry(unittest.TestCase):\n"
+            "    def test_ok(self):\n        self.assertTrue(True)\n",
+        )
+        self.commit_all()
+        python_base = self.git("rev-parse", "HEAD").stdout.strip()
+        with (self.repo / "test_entry.py").open("a", encoding="utf-8") as stream:
+            stream.write("\n")
+        result, document = self.run_json("--preflight", "--diff-base", python_base)
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        self.assertEqual(_tests_widened_reason(document), "")
+        self.assertEqual(
+            report_value(document, "preflight", "selected"),
+            [{"id": "tests", "files": ["test_entry.py"]}],
+        )
 
     def test_preflight_elisp_unresolved_rows_do_not_widen_the_selection(self) -> None:
         base = self._seed_elisp_selection()
@@ -743,7 +762,11 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(report_value(document, "preflight", "selected"), [])
 
     def test_preflight_elisp_selected_files_without_tests_run_nothing(self) -> None:
-        base = self._seed_elisp_selection()
+        self._seed_elisp_selection(extra=(
+            '\n[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
+            'threshold = 6\nreasons.threshold = "exercise the configured cutoff"\n'
+            '[checks.crap.lisp]\n'
+        ))
         self.add_file("src/helper.el", '(defun helper () "Helper." 4)\n(provide \'helper)\n')
         self.add_file("tests/helper.el", "(require 'helper)\n(provide 'fixture-helper)\n")
         suite = self.read_file("tests/suite.el")
@@ -758,7 +781,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("src/helper.el", '(defun helper () "Helper." 5)\n(provide \'helper)\n')
         result, document = self._elisp_preflight(base)
-        check = self._legacy_check(result, document)
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        check = self.check_by_id(document, "legacy-tests")
         self.assertEqual(check["outcome"], "pass", output(result))
         self.assertEqual(check.get("reason"), "no test file imports the change: no test ran")
         self.assertEqual(report_value(check, "measurement", "tests"), 0)
@@ -767,6 +791,10 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             report_value(document, "preflight", "selected"),
             [{"id": "legacy-tests", "files": ["tests/helper.el", "tests/suite.el"]}],
         )
+        crap = self.check_by_id(document, "crap")
+        self.assertEqual(crap["outcome"], "fail", output(result))
+        rows = report_rows(crap, "findings")
+        self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["src/helper.el:helper"])
 
     def test_preflight_selected_failure_is_rejected(self) -> None:
         self.delta.seed_suite_selection(suite_policy())

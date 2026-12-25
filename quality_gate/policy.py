@@ -513,6 +513,11 @@ class SuiteSpec:
     runner_language: ClassVar[str]
     discovery: tuple[str, str] | None = dataclass_field(default=None, kw_only=True)
 
+    @property
+    def entry_points(self) -> tuple[str, ...]:
+        """Return repository-relative files whose change requires running the whole suite."""
+        return ()
+
 
 @runtime_checkable
 class DeclaredSuite(Protocol):

@@ -66,7 +66,7 @@ from .policy import (
     Config,
     ConfigDocument,
     ConfigError,
-    DeclaredSuite,
+    SuiteSpec,
     GateError as GateError,
     PolicyTable,
     CHECK_BUDGET_SECONDS,
@@ -1350,8 +1350,8 @@ def _suite_static_reasons(
 ) -> tuple[str, ...]:
     """Name the static reasons one suite check runs whole."""
     reasons = [*inputs]
-    if isinstance(check.spec, DeclaredSuite):
-        entries = sorted(set(check.spec.declared_paths).intersection(changed))
+    if isinstance(check.spec, SuiteSpec):
+        entries = sorted(set(check.spec.entry_points).intersection(changed))
         reasons.extend(f"the suite's entry point {path} changed" for path in entries)
     if check_descriptor(check).run_selection is None:
         reasons.append("the suite runner has no file selection")
