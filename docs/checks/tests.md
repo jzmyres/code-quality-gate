@@ -198,9 +198,11 @@ dataset fails the check, naming the worker and the data directory.
 
 ### Preflight selection
 
-In `check --preflight` the gate passes the adapter the changed paths and every module that
-transitively imports one through the `module_graph` edges. The adapter intersects them with the
-test-flagged Python files of its convention classes among the reached files. It hands the
+In `check --preflight` the gate measures the module graph before any suite that selects from it,
+whatever order the policy lists checks in and also when the policy lists no `module_graph` check.
+It passes the adapter the changed paths and every module that transitively imports one through the
+measured graph edges. The adapter intersects them with the test-flagged Python files of its
+convention classes among the reached files. It hands the
 resulting paths to the runner and reports them in `preflight.selected`. Unresolved graph rows do not
 widen the selection; the result reports the incomplete graph and its unresolved row count. A
 changed code file that no test file reaches makes the suite run whole with a reason naming it. A
