@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -13,18 +13,18 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule, adapter_selection,
 )
 from .crap_evidence import (
-    CrapDriver, CrapFacts, CrapUnavailableError, CrapUnmeasured,
+    CrapDriver, CrapFacts, CrapUnavailableError,
 )
 from .crap_score import judge_scores as judge_scores
 from .crap_score import report as report
 from .crap_score import score as score
 from .files import selection_classes
-from .gate_result import CheckResult, CheckRun, Measurement, ResultField, measurement_payload
+from .gate_result import CheckResult, CheckRun, ResultField, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
-from .thresholds import Finding
 from .runner import Diagnostics, ExecutionOutcome
 
 DEFAULT_CRAP_THRESHOLD = 6.0
+_NO_SUBJECTS = "no subjects measured by the required suite"
 
 
 def _parse(
@@ -54,21 +54,18 @@ def _with_language(
 def _unavailable_result(run: CheckRun, error: CrapUnavailableError) -> CheckResult:
     reason = str(error)
     print(f"{run.prefix}: {reason}", file=sys.stderr)
-    diagnostics = error.diagnostics or Diagnostics(error=reason)
-    if ExecutionOutcome.from_execution(error.execution).budget:
-        return run.measured(
-            "fail", execution=error.execution, diagnostics=diagnostics, reason=reason,
-        )
     return run.measured(
-        "unsupported", execution=error.execution, diagnostics=diagnostics, reason=reason,
+        "fail" if ExecutionOutcome.from_execution(error.execution).budget else "unsupported",
+        execution=error.execution, diagnostics=error.diagnostics or Diagnostics(error=reason),
+        reason=reason,
     )
 
 
-def _guarded[Value](
-    run: CheckRun, action: Callable[[], Value],
-) -> Value | CheckResult:
+def _measure(
+    context: AdapterContext, run: CheckRun, driver: CrapDriver, selected: list[str],
+) -> CrapFacts | CheckResult:
     try:
-        return action()
+        return driver.measure(context, selected)
     except CrapUnavailableError as error:
         return _unavailable_result(run, error)
     except UnsupportedError as error:
@@ -78,114 +75,50 @@ def _guarded[Value](
 
 
 def _duplicate_failures(records: list[adapter_core.Measurement]) -> list[str]:
-    first: dict[str, tuple[str, int]] = {}
+    first: dict[str, adapter_core.Measurement] = {}
     failures: list[str] = []
     for record in records:
-        earlier = first.get(record.identity)
-        if earlier is None:
-            first[record.identity] = (record.path, record.start_line)
-        else:
-            path, line = earlier
+        earlier = first.setdefault(record.identity, record)
+        if earlier is not record:
             failures.append(
-                f"duplicate function identity {record.identity}: {path}:{line} and "
-                f"{record.path}:{record.start_line}",
+                f"duplicate function identity {record.identity}: {earlier.path}:{earlier.start_line} "
+                f"and {record.path}:{record.start_line}",
             )
     return failures
 
 
-def _private_name(context: AdapterContext) -> Callable[[str], bool] | None:
-    language = context.check.crap_language
-    record = (
-        languages.Languages(context.language_drivers).get(language)
-        if language is not None else None
-    )
-    return None if record is None else record.private_name
-
-
-def _unmeasured_rows(
-    run: CheckRun, files: tuple[CrapUnmeasured, ...] | None,
-) -> tuple[list[dict[str, str]] | None, list[str]]:
-    if files is None:
-        return None, []
-    rows: list[dict[str, str]] = []
-    details: list[str] = []
-    for item in files:
-        print(f"{run.prefix}: {item.path}: not measured ({item.reason})", file=sys.stderr)
-        rows.append({"path": item.path, "reason": item.reason})
-        details.append(f"{item.path}: {item.reason}")
-    return rows, details
-
-
-def _result_measurement(
-    findings: list[Finding], private_name: Callable[[str], bool] | None,
-    unmeasured: list[dict[str, str]] | None, *, partial: bool,
-) -> Measurement | None:
-    if partial and not findings:
-        if unmeasured is None:
-            return None
-        return measurement_payload({
-            "functions": 0, "function_measurements": [], "unmeasured": unmeasured,
-        })
-    document = report(findings, private_name)
-    if unmeasured is not None:
-        document["unmeasured"] = unmeasured
-    return measurement_payload(document)
-
-
-def _record_unmeasured(
-    result: CheckResult, context: AdapterContext, details: list[str],
-) -> None:
-    if details:
-        result.partial_evidence = {
-            str(context.check.crap_language): "; ".join(details),
-        }
-
-
-def _empty_reason(context: AdapterContext, facts: CrapFacts) -> str | None:
-    if facts.unmeasured_files is None or facts.records or context.changed_only:
-        return None
-    return "no subjects measured by the required suite"
-
-
-def _prepare(
-    context: AdapterContext, run: CheckRun, driver: CrapDriver,
-) -> CheckResult | None:
-    if driver.probe is not None:
-        probe = _guarded(run, partial(driver.probe, context))
-        if isinstance(probe, CheckResult):
-            return probe
-    if reason := _unreliable_suite(context.prior, context.check.required):
-        print(f"{run.prefix}: {reason}", file=sys.stderr)
-        return run.measured(
-            "unsupported", diagnostics=Diagnostics(error=reason), reason=reason,
-        )
-    return None
-
-
-def _finish(context: AdapterContext, run: CheckRun, facts: CrapFacts) -> CheckResult:
-    if duplicates := _duplicate_failures(facts.records):
-        return run.rejected(duplicates, None)
-    rows, details = _unmeasured_rows(run, facts.unmeasured_files)
+def _judge(
+    context: AdapterContext, run: CheckRun, selected: list[str], facts: CrapFacts,
+) -> CheckResult:
     scores = score(facts.records, message=context.selection_note)
-    failures = [*facts.failures, *scores.failures]
-    private_name = _private_name(context)
-    if failures:
-        result = run.rejected(
-            failures, _result_measurement(scores.findings, private_name, rows, partial=True),
-        )
-        _record_unmeasured(result, context, details)
-        return result
-    measurement = _result_measurement(scores.findings, private_name, rows, partial=False)
-    reason = _empty_reason(context, facts)
-    if reason is not None:
-        print(f"{run.prefix}: {reason}", file=sys.stderr)
-        result = run.measured("unsupported", reason=reason)
+    language = languages.Languages(context.language_drivers)[str(context.check.crap_language)]
+    document = report(scores.findings, language.private_name)
+    document["unmeasured"] = [
+        {"path": item.path, "reason": item.reason} for item in facts.unmeasured_files
+    ]
+    measurement = measurement_payload(document)
+    if selected and not facts.records and not context.changed_only:
+        result = _unavailable_result(run, CrapUnavailableError(_NO_SUBJECTS))
         result.measurement = measurement
-    else:
-        result = judge_scores(run, scores, ("functions", "function"), measurement)
-    if result.evaluation is not None:
-        result.excluded_lines = facts.excluded_lines
-    _record_unmeasured(result, context, details)
+        return result
+    return judge_scores(run, scores, ("functions", "function"), measurement)
+
+
+def _finish(
+    context: AdapterContext, run: CheckRun, selected: list[str], facts: CrapFacts,
+) -> CheckResult:
+    if rejected := [*facts.failures, *_duplicate_failures(facts.records)]:
+        return run.rejected(rejected)
+    for item in facts.unmeasured_files:
+        print(f"{run.prefix}: {item.path}: not measured ({item.reason})", file=sys.stderr)
+    result = _judge(context, run, selected, facts)
+    result.excluded_lines = facts.excluded_lines
+    if facts.unmeasured_files:
+        result.partial_evidence = {
+            str(context.check.crap_language): "; ".join(
+                f"{item.path}: {item.reason}" for item in facts.unmeasured_files
+            ),
+        }
     return result
 
 
@@ -198,28 +131,29 @@ def _run(context: AdapterContext) -> CheckResult:
             "unsupported", execution="not_run", satisfied=False,
         )
     _, run, selected, _names = adapter_selection(context)
-    if failure := _prepare(context, run, driver):
-        return failure
+    if reason := _unreliable_suite(context):
+        return _unavailable_result(run, CrapUnavailableError(reason))
     if failure := _instrumentation_failure(context, run, selected):
         return failure
-    facts = _guarded(run, partial(driver.measure, context, selected))
-    if isinstance(facts, CheckResult):
-        return facts
-    assert isinstance(facts, CrapFacts)
-    return _finish(context, run, facts)
+    facts = _measure(context, run, driver, selected)
+    return facts if isinstance(facts, CheckResult) else _finish(context, run, selected, facts)
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
     return {context.check.crap_language: ()}
 
 
-def _unreliable_suite(prior: Mapping[str, CheckResult], requires: tuple[str, ...]) -> str | None:
+def _unreliable_suite(context: AdapterContext) -> str | None:
     """Return the failure message for the first prerequisite suite that did not pass."""
-    for name in requires:
-        required = prior.get(name)
+    for name in context.check.required:
+        required = context.prior.get(name)
         if required is None or required.outcome != "pass":
             return f"coverage unreliable: {name} did not pass"
     return None
+
+
+def _suites_passed(context: AdapterContext) -> bool:
+    return _unreliable_suite(context) is None
 
 
 def _instrumentation_failure(
@@ -258,6 +192,7 @@ ADAPTER = AdapterDescriptor(
     requires_adapter="tests",
     parser_validates_keys=True,
     runs_suite=True,
+    can_skip_empty_selection=_suites_passed,
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
@@ -297,10 +232,8 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     descriptors = {
         language: replace(
             ADAPTER,
-            run=_run,
             requires_suite_coverage=language,
             metric_version=driver.metric_version,
-            can_skip_empty_selection=driver.can_skip_empty_selection,
             provides_suite_coverage=driver.provides_suite_coverage,
             declaration_evidence=driver.declaration_evidence,
         )

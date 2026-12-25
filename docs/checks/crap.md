@@ -21,7 +21,7 @@ Python, Emacs Lisp and shell drivers report per-subject identities, source spans
 measurable points, points hit, reporting data, and unmeasured file or function reasons.
 `quality_gate/crap.py` enforces the same steps in the same order for every language: required
 suites passed, every selected file instrumented, duplicate identities, unmeasured subjects, score
-and verdict.
+and verdict. A full check whose selected files hold no measured subject is `unsupported`.
 Coverage is points hit divided by measurable points (line coverage). CRAP is
 `CC^2 * (1 - cov)^3 + CC`. A zero-point measurement produces no finding and reports its supplied
 reason. Findings go through threshold evaluation with the identity as `subject` and the unrounded
@@ -168,6 +168,6 @@ A selected file with no Bash trace is reported as `not measured` with its sheban
 present, including scripts run under `sh` or `dash`, and the ledger row for Bash names it. Only
 files with trace evidence are scored. Two functions with the same identity in one file fail the
 check, naming both lines. Within a traced file, a function whose statement lines never ran has
-zero coverage. A check with no measured subjects is `unsupported`.
+zero coverage.
 The [shared CRAP scorer](#scoring) reports `cc`, `statements` and `executed`.
 The metric version is `shell-xtrace/1`.

@@ -20,7 +20,6 @@ from .elisp import complexity_command
 from .elisp_tests import (
     ert_temporary_directory,
     lisp_string,
-    probe_version_details,
     sum_edebug_definitions,
 )
 from .gate_result import EdebugDefinition
@@ -281,14 +280,6 @@ def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[EdebugDefinition]]:
     return True
 
 
-def _has_edebug_evidence(context: AdapterContext) -> bool:
-    suites = [context.prior.get(name) for name in context.check.required]
-    return all(
-        suite is not None and suite.outcome == "pass" and suite.adapter_data is not None
-        for suite in suites
-    )
-
-
 def _summed_evidence(context: AdapterContext) -> list[EdebugDefinition]:
     """Sum the stop-point visits that every required suite recorded for each definition."""
     collected = []
@@ -301,12 +292,6 @@ def _summed_evidence(context: AdapterContext) -> list[EdebugDefinition]:
     for definitions in collected[1:]:
         sum_edebug_definitions(collected[0], definitions)
     return collected[0]
-
-
-def _probe(context: AdapterContext) -> None:
-    _version, failure = probe_version_details(context)
-    if failure is not None:
-        raise failure
 
 
 def _measure_crap(context: AdapterContext, selected: list[str]) -> CrapFacts:
@@ -326,6 +311,4 @@ def _measure_crap(context: AdapterContext, selected: list[str]) -> CrapFacts:
 DRIVER = CrapDriver(
     measure=_measure_crap,
     metric_version="elisp-edebug/1",
-    probe=_probe,
-    can_skip_empty_selection=_has_edebug_evidence,
 )

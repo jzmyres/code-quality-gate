@@ -768,7 +768,7 @@ adapter = "lint"
         reason = "found Emacs 29.3; minimum required is Emacs 30.1"
         expected = {
             "legacy-tests": ("unsupported", reason),
-            "crap": ("unsupported", reason),
+            "crap": ("unsupported", "coverage unreliable: legacy-tests did not pass"),
             "lint": ("fail", f"Emacs for src/core.el, tests/suite.el: {reason}"),
         }
         for name, refusal in expected.items():
@@ -776,7 +776,7 @@ adapter = "lint"
                 check = self.check_by_id(document, name)
                 self.assertEqual((check["outcome"], report_text(check, "reason")), refusal, output(result))
         self.assertEqual(log.read_text().splitlines(),
-                         ["-Q --batch --eval (princ emacs-version)"] * 3)
+                         ["-Q --batch --eval (princ emacs-version)"] * 2)
 
     def test_oversized_emacs_versions_are_refused_by_every_elisp_check(self) -> None:
         """Exercise the integer limit, component bound and total text bound separately."""
@@ -786,7 +786,8 @@ adapter = "lint"
                 result, document = self.run_json()
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertNotIn("Traceback", result.stderr)
-                for name in ("legacy-tests", "crap", "lint"):
+                self.assert_crap_names_the_refused_suite(document, result)
+                for name in ("legacy-tests", "lint"):
                     with self.subTest(check=name):
                         check = self.check_by_id(document, name)
                         outcome = "fail" if name == "lint" else "unsupported"
@@ -797,15 +798,25 @@ adapter = "lint"
                         self.assertIn(repr(shown), reason)
                         self.assertLess(len(reason), len("emacs") + 288)
                 self.assertEqual(log.read_text().splitlines(),
-                                 ["-Q --batch --eval (princ emacs-version)"] * 3)
+                                 ["-Q --batch --eval (princ emacs-version)"] * 2)
+
+    def assert_crap_names_the_refused_suite(
+        self, document: dict[str, object], result: subprocess.CompletedProcess[str],
+    ) -> None:
+        check = self.check_by_id(document, "crap")
+        self.assertEqual(
+            (check["outcome"], check["reason"]),
+            ("unsupported", "coverage unreliable: legacy-tests did not pass"), output(result),
+        )
 
     def assert_probe_refused(self, log: Path, shown: str,
                             *, truncated: bool = False, exit_code: int = 0) -> None:
         result, document = self.run_json()
         self.assertEqual(log.read_text().splitlines(),
-                         ["-Q --batch --eval (princ emacs-version)"] * 3)
+                         ["-Q --batch --eval (princ emacs-version)"] * 2)
         self.assertEqual(result.returncode, 1, output(result))
-        for name in ("legacy-tests", "crap", "lint"):
+        self.assert_crap_names_the_refused_suite(document, result)
+        for name in ("legacy-tests", "lint"):
             check = self.check_by_id(document, name)
             reason = report_text(check, "reason")
             with self.subTest(check=name):

@@ -1,5 +1,6 @@
 """Test the shared CRAP score and finding conversion."""
 import contextlib
+import importlib
 import io
 import unittest
 from collections.abc import Mapping
@@ -13,7 +14,7 @@ from support import (
 from support_crap import crap_descriptor
 from support_elisp_tests import MODULE
 
-from quality_gate import adapter_core, adapters, crap, policy
+from quality_gate import adapter_core, adapters, crap, elisp_tests, policy
 from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.languages import Language
 from quality_gate.thresholds import FindingResult, Location
@@ -163,7 +164,10 @@ class CrapLanguageStepTests(unittest.TestCase):
         }
         for language in registered:
             with self.subTest(step="suites", language=language):
-                result = crap._run(self._context(language, {}, drivers))
+                with mock.patch.object(
+                    elisp_tests, "run", side_effect=AssertionError("Emacs ran before the suites step"),
+                ):
+                    result = crap._run(self._context(language, {}, drivers))
                 self.assertEqual(result.outcome, "unsupported")
                 self.assertEqual(result.reason, "coverage unreliable: tests did not pass")
             with self.subTest(step="instrumented", language=language):
@@ -178,7 +182,7 @@ class CrapLanguageStepTests(unittest.TestCase):
                 )
         driver_type = vars(crap).get("CrapDriver")
         facts_type = vars(crap).get("CrapFacts")
-        for step in ("duplicates", "unmeasured", "score", "verdict"):
+        for step in ("duplicates", "unmeasured", "no subjects", "score", "verdict"):
             with self.subTest(step=step):
                 self.assertIsNotNone(driver_type)
                 self.assertIsNotNone(facts_type)
@@ -201,6 +205,10 @@ class CrapLanguageStepTests(unittest.TestCase):
                                 Reporting("points", "hits", "no points"),
                             ),
                         ]
+                    elif step == "no subjects":
+                        records = []
+                        evidence = importlib.import_module("quality_gate.crap_evidence")
+                        facts["unmeasured_files"] = (evidence.CrapUnmeasured(path, "no trace"),)
                     else:
                         records = [
                             Measurement(
@@ -238,6 +246,10 @@ class CrapLanguageStepTests(unittest.TestCase):
                                 f"{path}:empty: unmeasured (no points at {path}:2-4)",
                             )
                             self.assertEqual(result.findings, [])
+                        elif step == "no subjects":
+                            self.assertEqual(result.outcome, "unsupported")
+                            self.assertEqual(result.reason, "no subjects measured by the required suite")
+                            self.assertEqual(result.partial_evidence, {language: f"{path}: no trace"})
                         elif step == "score":
                             self.assertEqual(result.outcome, "pass")
                             finding, = result.findings

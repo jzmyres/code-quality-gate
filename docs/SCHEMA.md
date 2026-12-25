@@ -1025,8 +1025,9 @@ key and is refused.
 Emacs Lisp CRAP findings carry `measurement` with `cc` (cyclomatic complexity), `points` (Edebug
 stop points) and `hits` (reached stop points); their metric version is `elisp-edebug/1`.
 Shell CRAP findings carry `measurement` with `cc`, `statements` and `executed`.
-Their metric version is `shell-xtrace/1`. `measurement.unmeasured` records
-`path` and `reason` for each selected file with no Bash trace.
+Their metric version is `shell-xtrace/1`.
+`measurement.unmeasured` records `path` and `reason` for each selected file the language could not
+measure, such as a script with no Bash trace.
 All three checks retain the numeric `measurement.functions` count and add
 `measurement.function_measurements`, an array with one row per scored subject, including
 subjects within threshold. Each row includes `subject`, `path`, one-based inclusive

@@ -54,7 +54,10 @@ class LanguageRegistryTests(unittest.TestCase):
     def test_language_private_name_is_a_driver_fact(self) -> None:
         self.assertIs(self.drivers[SourceLanguage.PYTHON].private_name, python_syntax.is_private_name)
         self.assertIs(self.drivers[SourceLanguage.LISP].private_name, elisp_lang.is_private_name)
-        self.assertTrue(python_syntax.is_private_name("<module>"))
+        for name, private in (("<module>", True), ("<lambda@3>", True), ("_x", True), ("__init__", False),
+                              ("Class.method", False), ("*", False)):
+            with self.subTest(name=name):
+                self.assertIs(python_syntax.is_private_name(name), private)
         self.assertTrue(elisp_lang.is_private_name("sample--secret"))
         self.assertFalse(elisp_lang.is_private_name("sample-fetch"))
         self.assertIsNone(self.drivers[SourceLanguage.BASH].private_name)

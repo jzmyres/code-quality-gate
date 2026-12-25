@@ -27,7 +27,7 @@ class CrapUnmeasured:
 class CrapFacts:
     """Carry the function measurements and unmeasured-file reasons a language supplies."""
     records: list[Measurement]
-    unmeasured_files: tuple[CrapUnmeasured, ...] | None = None
+    unmeasured_files: tuple[CrapUnmeasured, ...] = ()
     failures: tuple[str, ...] = ()
     excluded_lines: dict[str, tuple[int, ...]] | None = None
 
@@ -37,8 +37,6 @@ class CrapDriver:
     """Register a language's CRAP facts provider and its evidence metadata."""
     measure: Callable[[AdapterContext, list[str]], CrapFacts]
     metric_version: str
-    probe: Callable[[AdapterContext], None] | None = None
-    can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
     provides_suite_coverage: bool = False
     declaration_evidence: str | None = None
 

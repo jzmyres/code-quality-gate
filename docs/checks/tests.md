@@ -262,7 +262,8 @@ naming the version found and the minimum, before any suite or source file is loa
 Truncated version-probe output or output over 128 characters before whitespace is stripped also
 makes the check `unsupported`, naming the command and a bounded output excerpt. Failed version
 probes use the same excerpt bound. Test and lint reports must give an `emacs_version` exactly equal
-to the version accepted by that check's probe. A mismatch is `unsupported`, naming the expected
+to the version accepted by that check's probe. CRAP runs no probe of its own: it reports the
+suite that did not pass. A mismatch is `unsupported`, naming the expected
 version and a bounded excerpt of the reported value before it can be used in output or `tool`.
 Every lint batch is checked against the probed version, including the first batch.
 The suite must be a regular file, and every `load_path`
