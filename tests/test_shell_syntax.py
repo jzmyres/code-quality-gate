@@ -143,7 +143,11 @@ class ShellSyntaxTests(TestCase):
         inner = {"Cmd": ending, "Semicolon": {"Line": 3}}
         outer = {"Cmd": {"Type": "Block", "Stmts": [inner, call]}, "Comments": [held("outer")]}
         plain = {"Type": "Block", "Stmts": [call]}
-        kept = [{"Cmd": plain, "Redirs": [{"Op": 54}]}, {"Cmd": plain, "Negated": True}]
+        kept = [
+            {"Cmd": plain, "Redirs": [{"Op": 54}]},
+            {"Cmd": plain, "Negated": True},
+            {"Cmd": plain, "Background": True},
+        ]
         payload = json.dumps({"Stmts": [outer, *kept], "Last": [held("file end")]}).encode("utf-8")
         self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
         self.assertEqual(self.parse(b"", "script.sh", lambda node: {}), {

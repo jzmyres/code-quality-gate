@@ -5,13 +5,7 @@
 (require 'json)
 (require 'lisp-mnt)
 (require 'qg-elisp-list)
-
-(defun qg-elisp-comments--mask (start end)
-  "Blank START through END while preserving positions and line breaks."
-  (let ((text (buffer-substring-no-properties start end)))
-    (goto-char start)
-    (delete-region start end)
-    (insert (replace-regexp-in-string "[^\n]" " " text))))
+(require 'qg-elisp-mask)
 
 (defun qg-elisp-comments--character-p (start)
   "Return whether the question mark at START can start a character literal."
@@ -31,7 +25,7 @@
     (goto-char start)
     (read (current-buffer))
     (let ((entry (cons start (buffer-substring-no-properties start (point)))))
-      (qg-elisp-comments--mask start (point))
+      (qg-elisp-mask-text start (point))
       entry)))
 
 (defun qg-elisp-comments--comment-row (start end)
@@ -45,7 +39,7 @@
                            (goto-char start)
                            (buffer-substring-no-properties
                             (line-beginning-position) (line-end-position))))))
-        (qg-elisp-comments--mask start (point))
+        (qg-elisp-mask-text start (point))
         row))))
 
 (defun qg-elisp-comments--scan ()
@@ -84,7 +78,7 @@ Temporarily mask character literals during the syntax scan."
     (prog1 (concat (when (coding-system-get buffer-file-coding-system :bom)
                      "\uFEFF")
                    (buffer-substring-no-properties (point) (line-end-position)))
-      (qg-elisp-comments--mask (point) (line-end-position))
+      (qg-elisp-mask-text (point) (line-end-position))
       (goto-char (point-min)))))
 
 (defun qg-elisp-comments--first-code ()

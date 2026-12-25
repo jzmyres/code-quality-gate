@@ -8,7 +8,9 @@
 (require 'edebug)
 (require 'ert)
 (require 'json)
-(require 'qg-elisp-mask)
+(require 'qg-elisp-mask
+         (expand-file-name "qg-elisp-mask"
+                           (file-name-directory (or load-file-name byte-compile-current-file))))
 (require 'subr-x)
 
 (defvar qg-elisp-child--shard nil
