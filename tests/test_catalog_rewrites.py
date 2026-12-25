@@ -5,13 +5,16 @@ from __future__ import annotations
 import unittest
 from collections.abc import Callable
 from dataclasses import replace
-from unittest import mock
+from pathlib import Path
+from typing import ClassVar
 
 from support import GATE
-from support_rewrites import rewrite_files
+from support_rewrites import rewrites
 
-from quality_gate import adapters, checks, python_types
-from quality_gate.runner import RunResult
+from quality_gate import adapters, checks
+from quality_gate.files import Source
+from quality_gate.json_input import array, field, mapping
+from quality_gate.runner import Scratch
 
 __all__ = ()
 
@@ -34,61 +37,116 @@ _MISSED_IN_A_BLOCK = (
     "variant_dispatch-TRIAL-lisp-flag.toml",
     "variant_dispatch-TRIAL-python-flag.toml",
     "variant_dispatch-VSD-lisp-flag.toml",
+    "verification-file-suppression-bash-flag.toml",
     "variant_dispatch-vocabulary-literal-bash-flag.toml",
     "variant_dispatch-vocabulary-literal-lisp-flag.toml",
     "variant_dispatch-vocabulary-literal-python-flag.toml",
 )
 
 
-def _reads_source(identifier: str) -> bool:
-    """Report whether the gate itself measures the rule in source text, not a suite or a tool."""
-    name, _, rule = identifier.partition("/")
-    descriptor = adapters.ADAPTERS.get(name)
-    return (
-        descriptor is not None
-        and (descriptor.coverage_scored_functions or not descriptor.needs_suite)
-        and any(candidate.id == rule and not candidate.delegated for candidate in descriptor.rules)
-    )
+type _Examples = dict[str, checks._CatalogFixture]
 
 
 def _cost(fixture: checks._CatalogFixture) -> int:
-    """Estimate the processes one judgement starts, so that the parts take about as long."""
-    if adapters.ADAPTERS[fixture.rule.partition("/")[0]].needs_suite:
-        return 8
-    return 3 if any(path.endswith(".el") for _, files in fixture.commits for path in files) else 1
+    """Estimate relative process costs to balance examples across the regression cases."""
+    descriptor = adapters.ADAPTERS[fixture.rule.partition("/")[0]]
+    if descriptor.needs_suite:
+        return 12
+    if descriptor.reports_clone_groups:
+        return 10
+    return len(fixture.commits) * (4 if any(
+        path.endswith(".el") for _, files in fixture.commits for path in files
+    ) else 1)
 
 
-def _parts() -> list[dict[str, checks._CatalogFixture]]:
-    """Deal every source example to the parts, each led by one example the gate once missed."""
+def _parts() -> list[_Examples]:
     catalog = checks._read_fixtures(str(GATE / "tests" / "fixtures" / "catalog"))
-    fixtures = {name: fixture for name, fixture in catalog.items() if _reads_source(fixture.rule)}
+    fixtures = {
+        name: fixture for name, fixture in catalog.items()
+        if (descriptor := adapters.ADAPTERS.get(fixture.rule.partition("/")[0]))
+        and (not descriptor.runs_suite or descriptor.coverage_scored_functions)
+    }
     parts = [{name: fixtures.pop(name)} for name in _MISSED_IN_A_BLOCK]
     loads = [sum(map(_cost, part.values())) for part in parts]
-    for name in sorted(fixtures, key=lambda name: (-_cost(fixtures[name]), name)):
+    groups: dict[tuple[str, str], _Examples] = {}
+    for name, fixture in fixtures.items():
+        key = fixture.rule.partition("/")[0], repr(fixture.commits)
+        groups.setdefault(key, {})[name] = fixture
+    for group in sorted(groups.values(), key=lambda batch: -_cost(next(iter(batch.values())))):
         lightest = loads.index(min(loads))
-        parts[lightest][name] = fixtures[name]
-        loads[lightest] += _cost(fixtures[name])
+        parts[lightest].update(group)
+        loads[lightest] += _cost(next(iter(group.values())))
     return parts
 
 
-def _rewritten(fixture: checks._CatalogFixture) -> checks._CatalogFixture:
-    """Apply every rewrite, except a block where the rule allows only so much equal text in any language."""
-    block = fixture.language != "any" or fixture.expect != "pass"
-    commits = tuple((message, rewrite_files(files, block=block)) for message, files in fixture.commits)
-    return replace(fixture, commits=commits)
+def _diagnostics(examples: _Examples) -> dict[str, set[str]]:
+    """Run the delegated tools once on independent modules under the same policy."""
+    inputs: dict[str, str] = {}
+    owners: dict[str, str] = {}
+    for index, (name, fixture) in enumerate(examples.items()):
+        (commits,) = rewrites(fixture.commits)
+        ((message, files),) = commits
+        for path, content in files.items():
+            if Source.of_blob(path, content.encode()).code:
+                source = Path(path)
+                path = str(source.with_stem(f"case_{index}_{source.stem}"))
+                owners[path] = name
+            if inputs.setdefault(path, content) != content:
+                raise ValueError(f"{name}: inconsistent batch input {path}")
+    example = replace(fixture, commits=((message, inputs),))
+    with Scratch.directory(prefix="qg-diagnostics-") as directory:
+        root = Path(directory)
+        base = checks._build_fixture(root, example)
+        check, only = checks._fixture_check(root, example.rule.partition("/")[0])
+        result = checks._result_row(checks._run_this_gate(root, only, base), check)
+    rules = checks._reported_rules(result, check)
+    findings = {name: set[str]() for name in examples}
+    for entry in array(result["findings"], check):
+        finding = mapping(entry, check)
+        rule = field(finding["rule"], str, check)
+        if rule in rules:
+            for item in array(finding["locations"], rule):
+                path = field(mapping(item, rule)["path"], str, rule)
+                findings[owners[path]].add(rule)
+    return findings
 
 
 class CatalogRewriteTests(unittest.TestCase):
-    """Judge every source example again with its locals renamed, spaced out and wrapped in a block."""
+    """Prove the original regressions and distribute the rest of the catalog among them."""
+
+    parts: ClassVar[list[_Examples]]
+    diagnostics: ClassVar[dict[str, set[str]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.parts = _parts()
+        cls.diagnostics = {}
+        for adapter, descriptor in adapters.ADAPTERS.items():
+            if any(rule.delegated for rule in descriptor.rules):
+                batch = {
+                    name: fixture for part in cls.parts for name, fixture in part.items()
+                    if fixture.rule.partition("/")[0] == adapter
+                }
+                if batch:
+                    cls.diagnostics.update(_diagnostics(batch))
 
     def _judge(self, part: int) -> None:
+        measured: dict[tuple[str, str], set[str]] = {}
         catalog = checks._catalog_languages()
-        no_diagnostics = RunResult((), "completed", 0, stdout=b"")
-        self.enterContext(mock.patch.object(python_types, "run", return_value=no_diagnostics))
-        for name, fixture in _parts()[part].items():
-            with self.subTest(name=name):
-                _outcome, problem = checks._judge_fixture(_rewritten(fixture), catalog, checks._run_this_gate)
-                self.assertIsNone(problem)
+        for name, fixture in self.parts[part].items():
+            for commits in rewrites(fixture.commits):
+                with self.subTest(name=name):
+                    key = fixture.rule.partition("/")[0], repr(commits)
+                    if name in self.diagnostics:
+                        measured[key] = self.diagnostics[name]
+                    if key not in measured:
+                        example = replace(fixture, commits=commits)
+                        measured[key] = checks._measure_fixture(example, catalog, checks._run_this_gate)
+                    rules = measured[key]
+                    if fixture.expect == "flag":
+                        self.assertIn(fixture.rule, rules)
+                    else:
+                        self.assertFalse(rules)
 
 
 def _part_test(part: int) -> Callable[[CatalogRewriteTests], None]:

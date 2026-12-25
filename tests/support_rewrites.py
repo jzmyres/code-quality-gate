@@ -9,8 +9,10 @@ import symtable
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
+from functools import cache
 
 from quality_gate import shell_syntax
+from quality_gate.files import Source, SourceLanguage
 from quality_gate.json_input import JsonValue
 
 type Rewriter = Callable[[str], str]
@@ -260,6 +262,7 @@ def _shell_nodes(node: JsonValue, *, function: bool = False) -> Iterator[tuple[d
         yield from _shell_nodes(child, function=function)
 
 
+@cache
 def _shell_tree(source: str) -> dict[str, JsonValue]:
     return shell_syntax.parse_shell(source.encode("utf-8"), "script.sh", lambda _node: {})
 
@@ -327,20 +330,21 @@ def _padded(source: str) -> str:
 class _Language:
     """State how one language wraps code in a block, spaces it out and names its local variables."""
 
-    suffixes: tuple[str, ...]
     block: Rewriter
     layout: Rewriter
     names: Callable[[str], _Names]
 
 
-_LANGUAGES = (
-    _Language((".py",), _python_block, _python_layout, _python_names),
-    _Language((".el",), _lisp_block, _lisp_layout, _lisp_names),
-    _Language((".sh", ".bash"), _shell_block, _shell_layout, _shell_names),
-    _Language(("Makefile", ".mk"), lambda source: f"ifeq (1,1)\n{source}\nendif\n", _padded, _no_names),
-    _Language((".toml",), _unchanged, _padded, _no_names),
-    _Language((".yaml", ".yml"), _unchanged, _padded, _no_names),
-)
+_LANGUAGES: dict[str, _Language] = {
+    SourceLanguage.PYTHON: _Language(_python_block, _python_layout, _python_names),
+    SourceLanguage.LISP: _Language(_lisp_block, _lisp_layout, _lisp_names),
+    SourceLanguage.BASH: _Language(_shell_block, _shell_layout, _shell_names),
+    SourceLanguage.MAKE: _Language(lambda source: f"ifeq (1,1)\n{source}\nendif\n", _padded, _no_names),
+    **dict.fromkeys(
+        (SourceLanguage.TOML, SourceLanguage.YAML, SourceLanguage.MARKDOWN),
+        _Language(_unchanged, _padded, _no_names),
+    ),
+}
 
 
 def _rename(names: dict[str, _Names], files: dict[str, str]) -> dict[str, str]:
@@ -361,14 +365,41 @@ def _rename(names: dict[str, _Names], files: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def rewrite_files(files: dict[str, str], *, block: bool) -> dict[str, str]:
-    """Rename the local variables of the sources among FILES, space them out and, with BLOCK, wrap them."""
-    languages = {
-        path: language for path in files if path != "quality-gate.toml"
-        for language in _LANGUAGES if path.endswith(language.suffixes)
-    }
-    result = _rename({path: language.names(files[path]) for path, language in languages.items()}, files)
-    for path, language in languages.items():
-        spaced = language.layout(result[path])
-        result[path] = language.block(spaced) if block else spaced
-    return result
+type _History = tuple[tuple[str, dict[str, str]], ...]
+
+
+def rewrites(commits: _History) -> Iterator[_History]:
+    """Change the names and layout, wrapping sources with a common prefix separately.
+
+    A repeated block header would extend the identical text at the start of two files.
+    """
+    layouts: list[tuple[str, dict[str, str]]] = []
+    blocks: dict[str, Rewriter] = {}
+    groups: dict[str, int] = {}
+    for message, files in commits:
+        languages = {
+            path: _LANGUAGES[key] for path, text in files.items()
+            if path != "quality-gate.toml"
+            and (key := Source.of_blob(path, text.encode()).language) in _LANGUAGES
+        }
+        renamed = _rename({path: language.names(files[path]) for path, language in languages.items()}, files)
+        spaced = {path: language.layout(renamed[path]) for path, language in languages.items()}
+        prefixes: dict[str, int] = {}
+        for path, content in spaced.items():
+            block = languages[path].block
+            if block is not _unchanged:
+                blocks[path] = block
+                prefix = next(
+                    (line for line in content.splitlines() if line.strip() and not line.startswith(("#", ";"))),
+                    path,
+                )
+                groups.setdefault(path, prefixes.get(prefix, 0))
+                prefixes[prefix] = groups[path] + 1
+        layouts.append((message, files | spaced))
+    for group in {0, *groups.values()}:
+        yield tuple(
+            (message, {
+                path: blocks[path](text) if groups.get(path) == group else text
+                for path, text in files.items()
+            }) for message, files in layouts
+        )
