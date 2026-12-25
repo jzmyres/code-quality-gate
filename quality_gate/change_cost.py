@@ -91,7 +91,7 @@ class _Endpoint:
                 continue
             target = self.stage_blob(path)
             source = Source.of_file(target)
-            if source.code:
+            if source.code or source.programming_suffix is not None:
                 sources[path] = source.language
         return sources
 

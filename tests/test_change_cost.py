@@ -77,7 +77,7 @@ reason = "Licence text"
         _, with_base = self.run_json("--full", "--diff-base", "HEAD")
         self.assertIn("change_cost", with_base)
 
-    def test_unread_programming_file_marks_no_source_counts_missing(self) -> None:
+    def test_missing_language_driver_marks_source_counts_unavailable(self) -> None:
         self.commit_all()
         self.add_file("unsupported.js", "const example = 1;\n")
         self.commit_all()
@@ -93,8 +93,10 @@ reason = "Licence text"
         self.assertEqual(report_value(cost, "lines_added"), 1)
         self.assertEqual(report_value(cost, "files_added"), 1)
         for field in ("definitions", "import_edges", "environment_reads"):
-            self.assertEqual(report_value(cost, f"{field}_added"), 0)
-            self.assertEqual(report_value(cost, f"{field}_removed"), 0)
+            added = report_object(cost, f"{field}_added")
+            self.assertEqual(added["status"], "not measured")
+            self.assertIn("unsupported.js", report_text(added, "reason"))
+            self.assertEqual(cost[f"{field}_removed"], added)
 
     def test_change_cost_never_extracts_a_repository_graph_or_reads_untouched_source(self) -> None:
         self.add_file("untouched.py", "not valid Python !\n")
