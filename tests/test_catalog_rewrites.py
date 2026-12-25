@@ -2,21 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import os
-import subprocess
-import sys
 import unittest
-from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
-from support import GATE
-
-from quality_gate.runner import explicit_environment
+from support_rewrite_runner import check_part
 
 __all__ = ()
 
-_RUNNER = Path(__file__).with_name("support_rewrite_runner.py")
 _ANCHORS = (
     "api_shape-foreign-exception-lisp-flag.toml",
     "api_shape-foreign-exception-python-flag.toml",
@@ -40,44 +31,13 @@ _ANCHORS = (
     "variant_dispatch-vocabulary-literal-lisp-flag.toml",
     "variant_dispatch-vocabulary-literal-python-flag.toml",
 )
-type _Row = list[str | None]
 
 
 class CatalogRewriteTests(unittest.TestCase):
     """Rewrite every source catalog example in each language's three ways."""
 
-    _results: dict[int, list[_Row]] = {}
-    _failures: dict[int, str] = {}
-
-    @classmethod
-    def setUpClass(cls) -> None:
-        environment = {
-            **explicit_environment(),
-            "HOME": str(Path.home()),
-            "PYTHONPATH": os.pathsep.join([str(GATE), str(GATE / "tests")]),
-        }
-
-        def run(slot: int) -> tuple[int, subprocess.CompletedProcess[str]]:
-            result = subprocess.run(
-                [sys.executable, str(_RUNNER), str(slot), *_ANCHORS],
-                cwd=GATE,
-                env=environment,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            return slot, result
-
-        with ThreadPoolExecutor(max_workers=8) as executor:
-            for slot, result in executor.map(run, range(len(_ANCHORS))):
-                if result.returncode == 0:
-                    cls._results[slot] = json.loads(result.stdout)
-                else:
-                    cls._failures[slot] = result.stderr
-
     def _check_part(self, slot: int) -> None:
-        self.assertNotIn(slot, self._failures, self._failures.get(slot))
-        rows = self._results[slot]
+        rows = check_part(slot, _ANCHORS)
         self.assertTrue(rows)
         self.assertEqual(rows[0][0], _ANCHORS[slot])
         for name, rule, way, problem, reason in rows:

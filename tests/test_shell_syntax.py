@@ -1,4 +1,5 @@
 """Exercise shfmt invocation and validation of caller-declared JSON fields."""
+import json
 import sys
 import time
 from pathlib import Path
@@ -132,6 +133,47 @@ class ShellSyntaxTests(TestCase):
                 self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
                 with self.assertRaisesRegex(ValueError, rf"script\.sh: .*{detail}"):
                     self.parse(b"true\n", "script.sh", lambda node: {})
+
+    def test_unwraps_top_level_blocks_and_preserves_leading_comments(self) -> None:
+        inner = {"Pos": {"Line": 3}, "End": {"Line": 3}, "Cmd": {"Type": "CallExpr"}}
+        inner_comment = {"Text": " inner"}
+        block_comment = {"Text": "!/bin/bash"}
+        cases = (
+            (
+                [{"Pos": {"Line": 1}, "End": {"Line": 3}, "Position": {"Line": 1},
+                  "Cmd": {"Type": "Block", "Stmts": [inner]}}],
+                [inner],
+            ),
+            (
+                [{"Pos": {"Line": 2}, "End": {"Line": 4}, "Comments": [block_comment],
+                  "Cmd": {"Type": "Block", "Stmts": [inner]}}],
+                [{**inner, "Comments": [block_comment]}],
+            ),
+            (
+                [{"Pos": {"Line": 2}, "End": {"Line": 5}, "Comments": [block_comment],
+                  "Cmd": {"Type": "Block", "Stmts": [{**inner, "Comments": [inner_comment]}]}}],
+                [{**inner, "Comments": [block_comment, inner_comment]}],
+            ),
+            (
+                [{"Pos": {"Line": 2}, "End": {"Line": 3}, "Comments": [block_comment],
+                  "Cmd": {"Type": "Block", "Stmts": []}}],
+                [{"Pos": {"Line": 2}, "End": {"Line": 3}, "Comments": [block_comment],
+                  "Cmd": {"Type": "Block", "Stmts": []}}],
+            ),
+            (
+                [{"Pos": {"Line": 1}, "End": {"Line": 2}, "Comments": [block_comment],
+                  "Cmd": {"Type": "Block", "Stmts": [1]}}],
+                [1],
+            ),
+        )
+        for statements, expected in cases:
+            with self.subTest(statements=statements):
+                payload = json.dumps({"Stmts": statements}).encode("utf-8")
+                self.shfmt_run.return_value = runner.RunResult((), "completed", 0, stdout=payload)
+                self.assertEqual(
+                    self.parse(b"{\necho a\n}\n", "script.sh", lambda node: {}),
+                    {"Stmts": expected},
+                )
 
 
 class ShellCommentSchemaTests(TestCase):

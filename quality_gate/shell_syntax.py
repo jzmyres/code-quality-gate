@@ -148,14 +148,25 @@ class _ShellParserRuntime:
     verify_reproduction: bool = False
 
 
+def _with_comments(children: list[JsonValue], comments: list[JsonValue]) -> list[JsonValue]:
+    first = children[0]
+    if not isinstance(first, dict):
+        return children
+    existing = first.get("Comments")
+    merged = [*comments, *existing] if isinstance(existing, list) else comments
+    return [{**first, "Comments": merged}, *children[1:]]
+
+
 def _expanded_statements(statement: JsonValue) -> Iterator[JsonValue]:
     match statement:
         case {
             "Pos": _, "End": _,
             "Cmd": {"Type": "Block", "Stmts": list() as children},
             **rest,
-        } if not set(rest) - {"Position"}:
-            for child in children:
+        } if not set(rest) - {"Position", "Comments"} and (children or "Comments" not in rest):
+            comments = rest.get("Comments")
+            expanded = _with_comments(children, comments) if isinstance(comments, list) else children
+            for child in expanded:
                 yield from _expanded_statements(child)
         case _:
             yield statement

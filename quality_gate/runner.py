@@ -459,10 +459,8 @@ def _cgroup_directory(root: Path, membership: Path) -> Path | None:
         if not line.startswith("0::"):
             continue
         relative = Path(line[3:].lstrip("/"))
-        if ".." in relative.parts:
-            return None
         directory = root / relative
-        if not directory.is_dir():
+        if ".." in relative.parts or not directory.is_dir():
             raise OSError(f"{directory}: expected an existing cgroup directory under {root}")
         return directory
     return None

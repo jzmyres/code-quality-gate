@@ -1,9 +1,7 @@
-"""Rewrite one catalog partition in a clean process and report what the gate measured."""
+"""Rewrite one catalog partition and report what the gate measured."""
 
 from __future__ import annotations
 
-import json
-import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -64,8 +62,8 @@ def _removed_reason(fixture: checks._CatalogFixture) -> str | None:
         base = checks._build_fixture(root, fixture)
         adapter_name = fixture.rule.partition("/")[0]
         check_id, only = checks._fixture_check(root, adapter_name)
-        document = json.loads(checks._run_this_gate(root, only, base))
-    row = checks._result_row(json.dumps(document), check_id)
+        document = checks._run_this_gate(root, only, base)
+    row = checks._result_row(document, check_id)
     findings = row.get("findings")
     if not isinstance(findings, list):
         return None
@@ -84,12 +82,13 @@ def _removed_reason(fixture: checks._CatalogFixture) -> str | None:
     return None
 
 
-def _check_part(slot: int, anchors: tuple[str, ...]) -> list[list[str | None]]:
+def check_part(slot: int, anchors: tuple[str, ...]) -> list[tuple[str, str, str, str | None, str | None]]:
+    """Rewrite one partition of source catalog fixtures and return each verdict."""
     fixtures = _source_fixtures()
     anchor_set = set(anchors)
     names = [anchors[slot], *[name for name in fixtures if name not in anchor_set][slot::len(anchors)]]
     catalog = checks._catalog_languages()
-    rows: list[list[str | None]] = []
+    rows: list[tuple[str, str, str, str | None, str | None]] = []
     for name in names:
         fixture = fixtures[name]
         for way in _WAYS:
@@ -101,17 +100,5 @@ def _check_part(slot: int, anchors: tuple[str, ...]) -> list[list[str | None]]:
                 and problem == "expected flag, got no finding"
             ):
                 reason = _removed_reason(fixture)
-            rows.append([name, fixture.rule, way, problem, reason])
+            rows.append((name, fixture.rule, way, problem, reason))
     return rows
-
-
-def main() -> int:
-    """Run one partition named by the first argument and its remaining anchor names."""
-    slot = int(sys.argv[1])
-    anchors = tuple(sys.argv[2:])
-    print(json.dumps(_check_part(slot, anchors)))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

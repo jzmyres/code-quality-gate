@@ -25,9 +25,11 @@
     (when (qg-elisp-mask-transparent-progn-p form)
       (let* ((head (car form))
              (start (symbol-with-pos-pos head))
-             (open (1- start))
+             (open (save-excursion (goto-char start) (backward-up-list) (point)))
+             (head-end (scan-sexps start 1))
              (end (scan-sexps open 1)))
-        (qg-elisp-mask--text open (+ start (length (symbol-name (bare-symbol head)))))
+        (qg-elisp-mask--text open (1+ open))
+        (qg-elisp-mask--text start head-end)
         (qg-elisp-mask--text (1- end) end)
         (qg-elisp-mask-progns (cdr form))))))
 

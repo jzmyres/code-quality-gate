@@ -1164,6 +1164,26 @@ gate's instrumentation."
       (delete-file broken)
       (delete-file manifest))))
 
+(ert-deftest qg-elisp-list-masks-spaced-and-escaped-progn ()
+  "Mask spaced, commented and escaped top-level progn wrappers without erasing comments."
+  (let ((sample (make-temp-file "qg-reader-progn-")))
+    (unwind-protect
+        (progn
+          (with-temp-file sample
+            (insert "(\n  progn (provide 'a))\n"
+                    "(; note\n  progn (provide 'b))\n"
+                    "(\\progn (provide 'c))\n"))
+          (let* ((input (qg-elisp-list-read-file sample))
+                 (content (car input))
+                 (forms (cadr input)))
+            (should (equal content
+                           (concat " \n        (provide 'a) \n"
+                                   " ; note\n        (provide 'b) \n"
+                                   "        (provide 'c) \n")))
+            (should (equal (mapcar (lambda (form) (bare-symbol (car form))) forms)
+                           '(provide provide provide)))))
+      (delete-file sample))))
+
 (ert-deftest qg-elisp-tests-child-timed-test ()
   "Return the test's result and record its own and its children's CPU seconds.
 Record nil when the counter for children is unavailable."
