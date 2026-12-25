@@ -11,15 +11,16 @@ from unittest import mock
 
 import support_rewrites as rewrites
 
-from quality_gate import adapters, checks, elisp, elisp_lang, python_types
+from quality_gate import adapters, checks, elisp, elisp_lang, env_surface, gate_result, python_types
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.json_input import JsonValue
+from quality_gate.languages import EnvironmentFinding
 from quality_gate.runner import RunLimits, RunResult, Scratch, run
 
 _TOOLS_DIR = Path(__file__).resolve().parent.parent
 
 _WAYS = ("block", "layout", "rename")
-_READER_COMMANDS = {
+_READER_COMMANDS: dict[str, Callable[[], list[str]]] = {
     "api_shape": elisp.api_command,
     "compat_shims": elisp.shims_command,
     "embedded_programs": lambda: elisp.list_command("(qg-elisp-list--string-values-main)"),
@@ -109,7 +110,7 @@ def _fixture_weight(fixture: checks._CatalogFixture) -> int:
     if descriptor.needs_suite:
         return {"lisp": 18, "python": 8}.get(fixture.language, 2)
     multiplier = 3 if len(fixture.commits) > 1 else 1
-    if any(path.endswith(".el") for _, files in fixture.commits for path in files):
+    if any(path.endswith((".el", ".sh", ".bash")) for _, files in fixture.commits for path in files):
         multiplier *= 2
     return multiplier
 
@@ -257,6 +258,8 @@ def _prime_readers(
 
 type _ReaderCall = Callable[[Path, list[str], list[str], float], bytes]
 type _RunCall = Callable[..., RunResult]
+type _EnvFindings = tuple[list[EnvironmentFinding], list[str]]
+type _EnvCall = Callable[[Path, list[str], int], _EnvFindings]
 
 
 def _cached_reader(
@@ -285,8 +288,15 @@ def _cached_shape_run(
     original: _RunCall,
 ) -> _RunCall:
     shape_helper = str(Path(elisp.__file__).with_name("qg-shape.el"))
+    list_helper = str(Path(elisp.__file__).with_name("qg-elisp-list.el"))
+    list_cache: dict[bytes, RunResult] = {}
 
     def invoke(argv: list[str], *, cwd: Path, limits: RunLimits) -> RunResult:
+        if list_helper in argv:
+            key = Path(argv[-1]).read_bytes()
+            if key not in list_cache:
+                list_cache[key] = original(argv, cwd=cwd, limits=limits)
+            return list_cache[key]
         if shape_helper not in argv:
             return original(argv, cwd=cwd, limits=limits)
         manifest = json.loads(Path(argv[-1]).read_text(encoding="utf-8"))
@@ -309,19 +319,60 @@ def _cached_shape_run(
     return invoke
 
 
+def _cached_shell_run(original: _RunCall) -> _RunCall:
+    cache: dict[tuple[tuple[str, ...], bytes], RunResult] = {}
+
+    def invoke(argv: list[str], *, stdin: bytes, limits: RunLimits) -> RunResult:
+        flags = tuple(flag for flag in argv[1:] if flag in ("--to-json", "--from-json") or flag.startswith("-ln="))
+        key = (flags, stdin)
+        if key not in cache:
+            cache[key] = original(argv, stdin=stdin, limits=limits)
+        return cache[key]
+
+    return invoke
+
+
+def _cached_env_findings(original: _EnvCall) -> _EnvCall:
+    cache: dict[tuple[tuple[str, bytes], ...], _EnvFindings] = {}
+
+    def read(root: Path, files: list[str], budget: int) -> _EnvFindings:
+        key = tuple((path, (root / path).read_bytes()) for path in files)
+        if key not in cache:
+            cache[key] = original(root, files, budget)
+        return cache[key]
+
+    return read
+
+
+def _stub_document(root: Path, policy_sha256: str | None) -> gate_result.RunDocument:
+    return gate_result.RunDocument(
+        schema=gate_result.RESULT_SCHEMA,
+        gate_version="rewrite",
+        repository=root.name,
+        revision=None,
+        dirty=False,
+        policy_sha256=policy_sha256,
+    )
+
+
 def check_part(slot: int, anchors: tuple[str, ...]) -> list[tuple[str, str, str, str | None, str | None]]:
     """Rewrite one partition of source catalog fixtures and return each verdict."""
-    items = _partition(_source_fixtures(), anchors, slot)
     catalog = checks._catalog_languages()
-    reader_cache, shape_cache = _prime_readers(items)
     rows: list[tuple[str, str, str, str | None, str | None]] = []
     with ExitStack() as stack:
+        stack.enter_context(mock.patch("quality_gate.shell_syntax.run", _cached_shell_run(run)))
+        items = _partition(_source_fixtures(), anchors, slot)
+        reader_cache, shape_cache = _prime_readers(items)
         stack.enter_context(mock.patch.object(python_types, "run", return_value=_EMPTY_MYPY))
+        stack.enter_context(mock.patch.object(gate_result, "run_document", _stub_document))
+        stack.enter_context(mock.patch.object(
+            env_surface, "_elisp_findings", _cached_env_findings(env_surface._elisp_findings),
+        ))
         stack.enter_context(mock.patch.object(
             elisp_lang, "_run_reader", _cached_reader(reader_cache, elisp_lang._run_reader),
         ))
-        stack.enter_context(mock.patch.object(
-            elisp_lang, "run", _cached_shape_run(shape_cache, elisp_lang.run),
+        stack.enter_context(mock.patch(
+            "quality_gate.elisp_lang.run", _cached_shape_run(shape_cache, run),
         ))
         for name, fixture, pairs in items:
             for way, rewritten in pairs:
