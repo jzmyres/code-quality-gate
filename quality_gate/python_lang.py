@@ -107,6 +107,7 @@ from .python_syntax import (
     declared_exports,
     read_python,
     syntax_handlers,
+    top_level_statements,
 )
 from .runner import ExecutionOutcome, ProcessSupervisor, RunLimits, RunResult, Workers, CheckDeadline, run
 from .runner import Scratch, copy_environment, environment_option
@@ -2515,7 +2516,7 @@ def _shim_python_bindings(
     names: dict[str, _ShimBinding] = {}
     candidates: list[tuple[compat_shims.Finding, _ShimBinding]] = []
     exported = declared_exports(tree)
-    for statement in tree.body:
+    for statement in top_level_statements(tree.body):
         if isinstance(statement, ast.ImportFrom):
             candidates.extend(_shim_import_bindings(path, statement, exported, names))
         elif isinstance(statement, ast.Delete):
@@ -3274,7 +3275,7 @@ type _DeclaredTable = tuple[str, ast.Assign | ast.AnnAssign, frozenset[str]]
 
 def _declared_tables(tree: ast.Module) -> list[_DeclaredTable]:
     tables: dict[str, _DeclaredTable] = {}
-    for statement in tree.body:
+    for statement in top_level_statements(tree.body):
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
             continue
         for name in _table_names(statement):
@@ -3485,7 +3486,7 @@ def _python_owners(relative: str, tree: ast.Module, tables: list[_DeclaredTable]
         )
         for name, statement, literals in tables
     ]
-    _collect_owners(tree.body, "", relative, owners)
+    _collect_owners(top_level_statements(tree.body), "", relative, owners)
     return owners
 
 
@@ -3494,7 +3495,7 @@ def _module_functions(
 ) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
     return {
         node.name: node
-        for node in tree.body
+        for node in top_level_statements(tree.body)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
 
@@ -4626,7 +4627,7 @@ def _shape_direct_tests(tree: ast.Module, links: Mapping[ast.Call, _ShapeLink]) 
     overrides: dict[ast.AST, str | None] = {
         call.func: link.name if link.unresolved else link.definition for call, link in links.items()
     }
-    _test_functions(tree.body, in_test=False, found=names, links=overrides)
+    _test_functions(top_level_statements(tree.body), in_test=False, found=names, links=overrides)
     return frozenset(names)
 
 
@@ -6007,7 +6008,7 @@ def _exact_test_functions(relative: str, source: str) -> dict[str, set[str]]:
         return {}
     imports: dict[str, str] = {}
     functions: dict[str, set[str]] = {}
-    for statement in tree.body:
+    for statement in top_level_statements(tree.body):
         if _ordinary_test(statement, bindings, imports):
             functions[statement.name] = _test_function_calls(statement, imports, bindings)
         imports.update(_stable_test_imports([statement], bindings))

@@ -272,6 +272,14 @@ class WorkerCountTests(unittest.TestCase):
     def test_default_workers_without_cpu_max(self) -> None:
         self.assertEqual(runner.Workers.default(), 12)
 
+    def test_default_workers_ignore_membership_escaping_cgroup_root(self) -> None:
+        self.cgroup_membership.write_text("0::/../../../outside.scope\n", encoding="utf-8")
+        try:
+            workers = runner.Workers.default()
+        except OSError as error:
+            workers = str(error)
+        self.assertEqual(workers, 12)
+
     def test_default_workers_inherit_parent_quota_without_child_quota(self) -> None:
         self.parent_cpu_max.write_text("300000 100000\n", encoding="utf-8")
         self.assertEqual(runner.Workers.default(), 3)

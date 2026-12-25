@@ -4,6 +4,7 @@
 
 (require 'cl-lib)
 (require 'json)
+(require 'qg-elisp-mask)
 (require 'seq)
 (require 'subr-x)
 
@@ -200,6 +201,16 @@ RECURSE receives one form and its nesting depth and returns a list."
                                (or (qg-elisp-list--program-definitions text) 0))
                              texts))))))
 
+(defun qg-elisp-list--flatten (forms)
+  "Replace top-level transparent progn forms in FORMS with their bodies."
+  (let (flat)
+    (dolist (form forms)
+      (if (qg-elisp-mask-transparent-progn-p form)
+          (dolist (inner (qg-elisp-list--flatten (cdr form)))
+            (push inner flat))
+        (push form flat)))
+    (nreverse flat)))
+
 (defun qg-elisp-list-read-file (path)
   "Read PATH without evaluating it and return its decoded text and forms."
   (let ((read-circle nil)
@@ -235,7 +246,6 @@ RECURSE receives one form and its nesting depth and returns a list."
              (lambda (buffer _filename)
                (setq error-stage "reader")
                (with-current-buffer buffer
-                 (setq content (buffer-string))
                  (goto-char (point-min))
                  (let ((load-read-function
                         (lambda (stream)
@@ -243,8 +253,11 @@ RECURSE receives one form and its nesting depth and returns a list."
                                 (symbols-with-pos-enabled t))
                             (push (read-positioning-symbols stream) forms))
                           nil)))
-                   (eval-buffer buffer)))))
-            (list content (nreverse forms))))
+                   (eval-buffer buffer))
+                 (setq forms (nreverse forms))
+                 (qg-elisp-mask-progns forms)
+                 (setq content (buffer-string)))))
+            (list content (qg-elisp-list--flatten forms))))
       (error
        (let ((detail (error-message-string failure)))
          (list (list 'reader-error error-line error-stage

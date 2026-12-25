@@ -118,6 +118,24 @@ def _source_text(path: str, source: bytes | Path | str) -> tuple[str, str]:
         raise SourceReadError(f"{path}: {error}") from error
 
 
+def _transparent_block(statement: ast.stmt) -> bool:
+    return (
+        isinstance(statement, ast.If) and not statement.orelse
+        and isinstance(statement.test, ast.Constant) and statement.test.value is True
+    )
+
+
+def top_level_statements(statements: list[ast.stmt]) -> list[ast.stmt]:
+    """Return STATEMENTS with top-level transparent blocks replaced by their bodies."""
+    result: list[ast.stmt] = []
+    for statement in statements:
+        if isinstance(statement, ast.If) and _transparent_block(statement):
+            result.extend(top_level_statements(statement.body))
+        else:
+            result.append(statement)
+    return result
+
+
 def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
     """Parse Python from disk, revision bytes, or previously decoded text."""
     text, encoding = _source_text(path, source)
@@ -203,7 +221,7 @@ EXPORT_LIST: Final = "__all__"
 def declared_exports(tree: ast.Module, export_list: str = EXPORT_LIST) -> set[str]:
     """Read the names a module declares in its export list."""
     names: set[str] = set()
-    for statement in tree.body:
+    for statement in top_level_statements(tree.body):
         match statement:
             case (
                 ast.Assign(targets=[ast.Name(id=target)], value=value)

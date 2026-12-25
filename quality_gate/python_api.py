@@ -15,7 +15,7 @@ from .files import Repository
 from .graph_evidence import SourceReadError
 from .module_graph import PythonImports
 from .policy import GateError
-from .python_syntax import declared_exports, is_private_name, read_python
+from .python_syntax import declared_exports, is_private_name, read_python, top_level_statements
 
 type _Definition = ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
 type _Target = tuple[str, tuple[str, ...]]
@@ -158,7 +158,7 @@ def _base_target(module: _Module, parts: tuple[str, ...], providers: dict[str, s
 
 
 def _classes(module: _Module) -> Iterator[tuple[tuple[str, ...], ast.ClassDef]]:
-    pending: list[tuple[tuple[str, ...], list[ast.stmt]]] = [((), module.tree.body)]
+    pending: list[tuple[tuple[str, ...], list[ast.stmt]]] = [((), top_level_statements(module.tree.body))]
     while pending:
         owner, body = pending.pop()
         for node in body:
@@ -248,14 +248,20 @@ def _loaded_names(node: ast.AST) -> Iterator[str]:
 
 
 def _declared_names(tree: ast.Module, declarations: Declarations) -> set[str]:
-    guarded = (node for node in tree.body if _main_guard(node, declarations.main_module))
+    guarded = (
+        node for node in top_level_statements(tree.body)
+        if _main_guard(node, declarations.main_module)
+    )
     return declared_exports(tree, declarations.export_list).union(
         name for node in guarded for statement in node.body for name in _loaded_names(statement)
     )
 
 
 def _public_definitions(tree: ast.Module) -> Iterator[_Definition]:
-    return (node for node in tree.body if isinstance(node, _DEFINITIONS) and not node.name.startswith("_"))
+    return (
+        node for node in top_level_statements(tree.body)
+        if isinstance(node, _DEFINITIONS) and not node.name.startswith("_")
+    )
 
 
 def measure_interfaces(

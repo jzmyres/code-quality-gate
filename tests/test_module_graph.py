@@ -2724,12 +2724,14 @@ source "$(dirname "$0")/sibling.sh"
         self.add_file("c.el", "(provide 'c)\n(progn (progn (provide 'b)))\n")
         self.assert_elisp_outcomes(
             report_object(self.graph(0), "measurement"),
-            [edge("a.el", "b.el", 1, "require")],
+            [edge("b.el", "c.el", 1, "require")],
             [
                 {
-                    "file": "b.el",
+                    "file": "a.el",
                     "line": 1,
-                    "message": "require in an unsupported evaluation context is outside the extractor",
+                    "message": (
+                        "require feature 'b' has multiple measured providers and is outside the extractor"
+                    ),
                 },
             ],
         )

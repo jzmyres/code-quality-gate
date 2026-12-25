@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from .graph_evidence import SourceReadError
-from .json_input import JsonObject, load_json, mapping
+from .json_input import JsonObject, JsonValue, load_json, mapping
 from .policy import GateError
 from .runner import (
     CheckDeadline,
@@ -148,6 +148,19 @@ class _ShellParserRuntime:
     verify_reproduction: bool = False
 
 
+def _expanded_statements(statement: JsonValue) -> Iterator[JsonValue]:
+    match statement:
+        case {
+            "Pos": _, "End": _,
+            "Cmd": {"Type": "Block", "Stmts": list() as children},
+            **rest,
+        } if not set(rest) - {"Position"}:
+            for child in children:
+                yield from _expanded_statements(child)
+        case _:
+            yield statement
+
+
 def _parse(
     content: bytes,
     filename: str,
@@ -177,6 +190,12 @@ def _parse(
         reproduced = invoke(encoded, "--from-json", failure=failure)
         if reproduced != invoke(content):
             raise ValueError(f"{filename}: {failure}")
+    statements = tree.get("Stmts")
+    if isinstance(statements, list):
+        tree = {
+            **tree,
+            "Stmts": [child for statement in statements for child in _expanded_statements(statement)],
+        }
     _require_time(filename, remaining_budget(budget))
     return tree
 
