@@ -269,10 +269,11 @@ Every lint batch is checked against the probed version, including the first batc
 The suite must be a regular file, and every `load_path`
 entry must be a directory in the repository. Unknown keys and invalid configuration are errors. The
 adapter instruments the production Emacs Lisp files the check selects with Edebug, preserving each file's
-`load-file-name` context; a class may be empty. The suite itself must not be instrumented. The tracked
-`qg-elisp-child.el` helper does the measuring and keeps its own implementations separate from
-instrumented definitions, so it may be among the measured files or loaded by the suite without
-either replacing the active measuring code.
+`load-file-name` context; a class may be empty. The suite itself must not be instrumented. The gate's
+child helper does the measuring and takes its shard and the test to run alone as arguments. It keeps its
+own functions, variables and features apart from those of the code it measures, so another copy of the
+helper may be among the measured files or the suite's libraries without replacing the active measuring
+code.
 
 The suite must load its tests and call `ert-run-tests-batch-and-exit` exactly once, as a suite ending
 in `suite-guard-run` does. Each child loads the suite and the helper intercepts that call. The gate
@@ -285,9 +286,8 @@ report an error naming the file.
 
 For test-cost confirmation, the adapter runs the requested test alone in one fresh Emacs process
 using the suite's command, environment, Edebug instrumentation, and per-test CPU timing. The adapter
-passes the test name as an argument and restricts the suite's selector to that test. A name outside
-the suite's selection fails the child and appears in the error. Policy has no setting for this
-selection.
+passes the test name and restricts the suite's selector to that test. A name outside the suite's
+selection fails the child and appears in the error. Policy has no setting for this selection.
 
 Expected ERT results count as passed, unexpected results as failed, and skipped tests are counted
 separately. A passing check requires exit statuses of zero, valid results, at least one executed
@@ -307,7 +307,7 @@ run order. An expected failure and an unexpected pass have distinct native outco
 
 The Lisp runner applies the [temporary-directory rule](test_cost.md#per-test-cpu-budgets) to each child. The gate creates a
 check directory in the run's scratch root with the same short prefix. Each child gets its
-own empty `TMPDIR` inside it and a separate result path. After a passing check, every entry
+own empty `TMPDIR` inside it and a separate staged result path. After a passing check, every entry
 left under a child's `TMPDIR` is a `tests/leak` finding naming the entry and the child test run,
 with bound zero. The summary names the child and entries with the same path summary,
 `87 entries (109 paths) left in the suite's TMPDIR: a-dir (17 paths), b.el, ...`, counting and listing

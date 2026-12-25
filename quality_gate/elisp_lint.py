@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from typing import Literal, TypedDict, TypeGuard
 
-from .elisp import BATCH_PREFIX, EMACS, lint_command
+from .elisp import BATCH_PREFIX, lint_command
 from .elisp_lang import definitions
 from .elisp_tests import (
     ELISP_MINIMUM_VERSION, lisp_string, ert_temporary_directory,
@@ -126,7 +126,7 @@ def _batch_diagnostics(
         if document["failed"]:
             return _compile_diagnostics(files[0], child)
     except ValueError as error:
-        raise LintToolError(f"Emacs {mode} ({EMACS})", files, str(error)) from error
+        raise LintToolError(f"Emacs {mode} ({BATCH_PREFIX[0]})", files, str(error)) from error
     return [
         Diagnostic(issue["file"], issue["line"], "checkdoc", issue["message"], catalog_rule="checkdoc")
         for issue in document["issues"]
@@ -158,7 +158,7 @@ def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
             except SourceReadError:
                 raise
             except ValueError as error:
-                raise LintToolError(f"Emacs reader ({EMACS})", files, str(error)) from error
+                raise LintToolError(f"Emacs reader ({BATCH_PREFIX[0]})", files, str(error)) from error
         diagnostics.extend(_batch_diagnostics(
                                spec,
                                root,

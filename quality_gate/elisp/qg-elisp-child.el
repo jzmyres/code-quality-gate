@@ -10,132 +10,109 @@
 (require 'json)
 (require 'subr-x)
 
-(defvar qg-elisp-child--counts nil
-  "Visit counts for the instrumented definition that is running.")
+(defvar qg-elisp-child--shard nil
+  "Worker index, worker limit and selection handoff path for the active shard.")
+
+(defvar qg-elisp-child--only nil
+  "Name of the test to run alone.")
 
 (defvar qg-elisp-child--assignment nil
   "Test positions, worker index and worker count for the active shard.")
 
-(defvar qg-elisp-child--functions nil
-  "Alist mapping each driver symbol to its definition at driver load time.")
+(defconst qg-elisp-child--cells
+  (list '(fboundp symbol-function fset)
+        '(boundp symbol-value set)
+        (list #'featurep #'featurep
+              (lambda (feature present)
+                (setq features (if present
+                                   (cons feature features)
+                                 (remq feature features))))))
+  "Predicate, reader and writer of each thing a symbol can name.")
 
-(defvar qg-elisp-child--suite-functions nil
-  "Instrumented driver functions to use while suite code executes.")
+(defun qg-elisp-child--crossing ()
+  "Return a function to call code on the other side.
+The driver and the code it measures each keep their own functions,
+variables and features under the driver's names, because the measured
+code can be another copy of the driver.  Its side starts empty."
+  (let ((kinds qg-elisp-child--cells)
+        (cells nil))
+    (mapatoms
+     (lambda (symbol)
+       (when (string-match-p "\\`qg-elisp-child\\(?:-\\|\\'\\)"
+                             (symbol-name symbol))
+         (pcase-dolist (`(,present ,read ,write) kinds)
+           (when (funcall present symbol)
+             (push (list read write symbol nil) cells))))))
+    (lambda (thunk)
+      (let ((exchange (lambda ()
+                        (dolist (cell cells)
+                          (pcase-let ((`(,read ,write ,symbol ,other) cell))
+                            (setf (nth 3 cell) (funcall read symbol))
+                            (funcall write symbol other))))))
+        (funcall exchange)
+        (unwind-protect (funcall thunk)
+          (funcall exchange))))))
 
-(defun qg-elisp-child--with-functions (functions thunk)
-  "Call THUNK with driver symbols bound by FUNCTIONS.
-Restore their previous definitions afterwards."
-  (if (null functions)
-      (funcall thunk)
-    (let ((previous (mapcar (lambda (pair)
-                              (cons (car pair) (symbol-function (car pair))))
-                            functions)))
-      (unwind-protect
-          (progn
-            (dolist (pair functions)
-              (fset (car pair) (cdr pair)))
-            (funcall thunk))
-        (dolist (pair previous)
-          (fset (car pair) (cdr pair)))))))
+(defun qg-elisp-child--hooks ()
+  "Return new Edebug hooks that count visits to instrumented definitions."
+  (let ((counts nil))
+    (list (lambda (name _args body)
+            (let ((caller counts))
+              (setcar (get name 'qg-elisp-child-entry) t)
+              (setq counts (get name 'edebug-freq-count))
+              (unwind-protect (funcall body)
+                (setq counts caller))))
+          (lambda (index)
+            (cl-incf (aref counts index))
+            index)
+          (lambda (_before index value)
+            (cl-incf (aref counts index))
+            value))))
 
-(defun qg-elisp-child--enter (name _args body)
-  "Run BODY of instrumented definition NAME, counting its stop points."
-  (let ((qg-elisp-child--counts (get name 'edebug-freq-count)))
-    (setcar (get name 'qg-elisp-child-entry) t)
-    (funcall body)))
-
-(defun qg-elisp-child--before (index)
-  "Count a visit to stop point INDEX."
-  (cl-incf (aref qg-elisp-child--counts index))
-  index)
-
-(defun qg-elisp-child--after (_before index value)
-  "Count a visit to stop point INDEX and return VALUE."
-  (cl-incf (aref qg-elisp-child--counts index))
-  value)
-
-(defvar qg-elisp-child--hook-counts-symbol (make-symbol "qg-elisp-child-hook-counts")
-  "Uninterned dynamic variable holding visit counts for hook definitions.")
-
-(defconst qg-elisp-child--hook-names
-  '(qg-elisp-child--enter qg-elisp-child--before qg-elisp-child--after)
-  "Definitions that implement the Edebug behavior hooks.")
-
-(let ((hooks (mapcar #'symbol-function qg-elisp-child--hook-names))
-      (counts-symbol qg-elisp-child--hook-counts-symbol))
-  (unless (assoc 'qg-elisp-child edebug-behavior-alist)
-    (add-to-list 'edebug-behavior-alist (cons 'qg-elisp-child hooks)))
-  (unless (assoc 'qg-elisp-child-hook edebug-behavior-alist)
-    (set counts-symbol nil)
-    (add-to-list
-     'edebug-behavior-alist
-     (list 'qg-elisp-child-hook
-           (lambda (name _args body)
-             (let ((previous (symbol-value counts-symbol)))
-               (set counts-symbol (get name 'edebug-freq-count))
-               (setcar (get name 'qg-elisp-child-entry) t)
-               (unwind-protect
-                   (funcall body)
-                 (set counts-symbol previous))))
-           (lambda (index)
-             (cl-incf (aref (symbol-value counts-symbol) index))
-             index)
-           (lambda (_before index value)
-             (cl-incf (aref (symbol-value counts-symbol) index))
-             value)))))
-
-(defun qg-elisp-child--instrument (root files)
-  "Instrument FILES under ROOT and return every definition name.
-Generated lambdas are included."
+(cl-defun qg-elisp-child--instrument (root files &optional (cross (qg-elisp-child--crossing)))
+  "Instrument FILES under ROOT and return all definition names, including lambdas.
+CROSS evaluates the files on the measured side."
   (let ((names nil)
+        (behavior (make-symbol "qg-elisp-child"))
         (edebug-all-defs t))
+    (push (cons behavior (qg-elisp-child--hooks)) edebug-behavior-alist)
     (let ((edebug-new-definition-function
            (lambda (name)
              (let ((entry (list nil)))
                (put name 'qg-elisp-child-entry entry)
                (push (list name (car (get name 'edebug))
                            (get name 'edebug-freq-count) entry) names))
-             (put name 'edebug-behavior
-                  (if (memq name qg-elisp-child--hook-names)
-                      'qg-elisp-child-hook
-                    'qg-elisp-child)))))
+             (put name 'edebug-behavior behavior))))
       (dolist (file files)
         (condition-case failure
             (let ((absolute (expand-file-name file root)))
               (with-current-buffer (find-file-noselect absolute)
                 (let ((load-file-name absolute)
                       (load-true-file-name (file-truename absolute)))
-                  (eval-buffer nil nil absolute))))
+                  (funcall cross (lambda () (eval-buffer nil nil absolute))))))
           (error (error "Instrumenting %s: %s" file (error-message-string failure))))))
     names))
 
-(defun qg-elisp-child--snapshot-functions (functions)
-  "Capture current function bindings for each symbol in FUNCTIONS."
-  (mapcar (lambda (pair) (cons (car pair) (symbol-function (car pair))))
-          functions))
-
-(defun qg-elisp-child--run-tests (root suite &optional run)
-  "Load SUITE under ROOT, intercepting one batch invocation with RUN."
+(cl-defun qg-elisp-child--run-tests
+    (root suite &optional (run #'ert-run-tests-batch) (cross (qg-elisp-child--crossing)))
+  "Load SUITE under ROOT, intercepting one batch invocation with RUN.
+CROSS loads the suite and calls each test on the measured side, where
+a test that runs ERT itself reaches the original `ert-run-test'."
   (let ((calls 0)
-        (driver-functions (qg-elisp-child--snapshot-functions qg-elisp-child--functions))
-        (suite-functions qg-elisp-child--suite-functions)
-        (swap (symbol-function 'qg-elisp-child--with-functions))
+        (run-test (symbol-function 'ert-run-test))
         stats)
-    (cl-letf (((symbol-function 'ert-run-tests-batch-and-exit)
+    (cl-letf (((symbol-function 'ert-run-test)
+               (lambda (test)
+                 (cl-letf (((symbol-function 'ert-run-test) run-test))
+                   (funcall cross (lambda () (funcall run-test test))))))
+              ((symbol-function 'ert-run-tests-batch-and-exit)
                (lambda (&optional selector)
                  (cl-incf calls)
                  (when (> calls 1)
                    (error "ert-run-tests-batch-and-exit called more than once"))
-                 (setq stats
-                       (if run
-                           (let ((qg-elisp-child--suite-functions
-                                  (qg-elisp-child--snapshot-functions driver-functions)))
-                             (funcall swap driver-functions
-                                      (lambda () (funcall run selector))))
-                         (ert-run-tests-batch selector))))))
+                 (setq stats (funcall cross (lambda () (funcall run selector)))))))
       (condition-case failure
-          (funcall swap suite-functions
-                   (lambda () (load (expand-file-name suite root) nil t)))
+          (funcall cross (lambda () (load (expand-file-name suite root) nil t)))
         (error (error "Loading suite %s: %s" suite (error-message-string failure)))))
     (unless (= calls 1)
       (error "Suite %s: expected ert-run-tests-batch-and-exit exactly once, called %d times"
@@ -188,16 +165,15 @@ Generated lambdas are included."
     (+ (/ (- (car end) (car start)) (float (cdr end)))
        (float-time (time-subtract children-end children-start)))))
 
-(defun qg-elisp-child--timed-test (run test waited-cpu cpu-delta cpu-times)
-  "Run TEST via RUN and record its CPU seconds in CPU-TIMES.
-WAITED-CPU reads reaped child CPU time and CPU-DELTA computes the delta."
-  (let* ((children-start (funcall waited-cpu))
+(defun qg-elisp-child--timed-test (run test)
+  "Run TEST via RUN and record CPU seconds when both counters are available."
+  (let* ((children-start (qg-elisp-child--waited-cpu))
          (start (and (fboundp 'current-cpu-time) (current-cpu-time)))
          (result (funcall run test))
          (end (and start (current-cpu-time)))
-         (children-end (funcall waited-cpu)))
-    (puthash test (funcall cpu-delta start end children-start children-end)
-             cpu-times)
+         (children-end (qg-elisp-child--waited-cpu)))
+    (puthash test (qg-elisp-child--cpu-delta start end children-start children-end)
+             qg-elisp-child--cpu-times)
     result))
 
 (defun qg-elisp-child--test-file (test)
@@ -252,14 +228,14 @@ WAITED-CPU reads reaped child CPU time and CPU-DELTA computes the delta."
       (insert (json-encode document)))))
 
 (defun qg-elisp-child--worker-count (index limit selection ready)
-  "Return the shard count from LIMIT, publishing it to READY for INDEX zero."
-  (if (= index 0)
-      (let ((workers (max 1 (min limit (length selection))))
-            (staged (concat ready ".tmp")))
-        (qg-elisp-child--write staged workers)
-        (rename-file staged ready)
-        workers)
-    limit))
+  "Return the shard count SELECTION needs within LIMIT.
+The worker with INDEX zero publishes it to READY."
+  (let ((workers (max 1 (min limit (length selection))))
+        (staged (concat ready ".tmp")))
+    (when (= index 0)
+      (qg-elisp-child--write staged workers)
+      (rename-file staged ready))
+    workers))
 
 (defun qg-elisp-child--positions (selection)
   "Index each test in SELECTION by its original position."
@@ -274,107 +250,85 @@ WAITED-CPU reads reaped child CPU time and CPU-DELTA computes the delta."
     (when-let* ((position (gethash test positions)))
       (= (% position workers) index))))
 
-(defun qg-elisp-child--execution-selector (selection workers)
-  "Restrict SELECTION to this worker, reusing all of it for one of WORKERS."
+(defun qg-elisp-child--execution-selector (selector selection workers)
+  "Restrict SELECTOR to this worker, reusing SELECTION with one of WORKERS."
   (if (= workers 1)
       `(member ,@selection)
-    `(member ,@(cl-remove-if-not #'qg-elisp-child--assigned-p selection))))
+    (list 'and selector '(satisfies qg-elisp-child--assigned-p))))
 
-(defun qg-elisp-child--run-alone (selector only active swap)
-  "Run the single test named ONLY if it belongs to SELECTOR.
-Use ACTIVE bindings through SWAP when running the test."
-  (let ((test (cl-find only (ert-select-tests selector t)
+(defun qg-elisp-child--run-alone (selector)
+  "Run the test `qg-elisp-child--only' names if it belongs to SELECTOR."
+  (let ((test (cl-find qg-elisp-child--only (ert-select-tests selector t)
                        :test #'equal :key #'qg-elisp-child--test-id)))
     (unless test
-      (error "Suite selector did not select test %s" only))
-    (funcall swap active (lambda () (ert-run-tests-batch (list 'member test))))))
+      (error "Suite selector did not select test %s" qg-elisp-child--only))
+    (ert-run-tests-batch (list 'member test))))
 
-(defun qg-elisp-child--suite-report (root suite shard ready only)
+(cl-defun qg-elisp-child--suite-report (root suite &optional (cross (qg-elisp-child--crossing)))
   "Load SUITE under ROOT and return its statistics and selection details.
-SHARD is the worker index and worker limit, READY is the shard handoff path
-and ONLY selects one test to run alone."
+CROSS calls the measured code."
   (let* ((report (vector nil nil nil))
-         (swap (symbol-function 'qg-elisp-child--with-functions))
-         (timed-test (symbol-function 'qg-elisp-child--timed-test))
-         (waited-cpu (symbol-function 'qg-elisp-child--waited-cpu))
-         (cpu-delta (symbol-function 'qg-elisp-child--cpu-delta))
-         (cpu-times qg-elisp-child--cpu-times)
-         (run (cond
-               (only
-                (lambda (selector)
-                  (qg-elisp-child--run-alone
-                   selector only qg-elisp-child--suite-functions swap)))
-               (shard
-                (lambda (selector)
-                  (pcase-let* ((`(,index ,limit) shard)
-                               (selection (ert-select-tests selector t))
-                               (positions (qg-elisp-child--positions selection))
-                               (workers (qg-elisp-child--worker-count
-                                         index limit selection ready))
-                               (qg-elisp-child--assignment (list positions index workers))
-                               (execution (qg-elisp-child--execution-selector selection workers))
-                               (active qg-elisp-child--suite-functions))
-                    (aset report 0
-                          (vconcat (mapcar #'qg-elisp-child--test-id selection)))
-                    (aset report 1 positions)
-                    (aset report 2 (> workers 1))
-                    (funcall swap active
-                             (lambda () (ert-run-tests-batch execution)))))))))
-    (let ((run-test (symbol-function 'ert-run-test)))
-      (cl-letf (((symbol-function 'ert-run-test)
-                 (lambda (test)
-                   (funcall timed-test run-test test waited-cpu cpu-delta cpu-times))))
-        (cons (qg-elisp-child--run-tests root suite
-                                        (and run (lambda (selector) (funcall run (or selector t)))))
-              (append report nil))))))
+         (run (cond (qg-elisp-child--only #'qg-elisp-child--run-alone)
+                    (qg-elisp-child--shard
+                     (lambda (selector)
+                       (pcase-let* ((`(,index ,limit ,ready) qg-elisp-child--shard)
+                                    (selection (ert-select-tests selector t))
+                                    (positions (qg-elisp-child--positions selection))
+                                    (workers (qg-elisp-child--worker-count
+                                              index limit selection ready))
+                                    (qg-elisp-child--assignment
+                                     (list positions index workers)))
+                         (aset report 0
+                               (vconcat (mapcar #'qg-elisp-child--test-id selection)))
+                         (aset report 1 positions)
+                         (aset report 2 (> workers 1))
+                         (ert-run-tests-batch
+                          (qg-elisp-child--execution-selector
+                           selector selection workers)))))
+                    (t #'ert-run-tests-batch))))
+    (cons (qg-elisp-child--run-tests
+           root suite
+           (lambda (selector)
+             (let ((run-test (symbol-function 'ert-run-test)))
+               (cl-letf (((symbol-function 'ert-run-test)
+                          (lambda (test) (qg-elisp-child--timed-test run-test test))))
+                 (funcall run (or selector t)))))
+           cross)
+          (append report nil))))
 
-(defun qg-elisp-child--run (root files suite result-file shard ready only)
+(defun qg-elisp-child--run (root files suite result-file shard only)
   "Instrument FILES under ROOT, run SUITE and write JSON to RESULT-FILE.
-ROOT is the repository root.  Run one batch suite and report its results and
-Edebug stop-point counts.  SHARD is the worker index and worker limit, READY is
-the shard handoff path and ONLY selects a single test."
-  (let* ((driver-functions qg-elisp-child--functions)
-         (swap (cdr (assq 'qg-elisp-child--with-functions driver-functions))))
-    (funcall
-     swap driver-functions
-     (lambda ()
-       (let ((default-directory root)
-             (cpu-times (make-hash-table :test 'eq)))
-         (condition-case failure
-             (let* ((instrument (cdr (assq 'qg-elisp-child--instrument driver-functions)))
-                    (names (funcall instrument root files))
-                    (instrumented
-                     (cl-loop for symbol in (mapcar #'car driver-functions)
-                              collect (cons symbol (symbol-function symbol)))))
-               (dolist (pair driver-functions)
-                 (fset (car pair) (cdr pair)))
-               (let ((qg-elisp-child--suite-functions instrumented)
-                     (qg-elisp-child--functions driver-functions)
-                     (qg-elisp-child--cpu-times cpu-times))
-                 (pcase-let ((`(,stats ,ids ,positions ,_sharded)
-                              (qg-elisp-child--suite-report root suite shard ready only)))
-                   (let ((qg-elisp-child--cpu-times cpu-times))
-                     (qg-elisp-child--write
-                      result-file
-                      `((emacs_version . ,emacs-version)
-                        (selected . ,(ert-stats-total stats))
-                        (passed . ,(ert-stats-completed-expected stats))
-                        (failed . ,(ert-stats-completed-unexpected stats))
-                        (skipped . ,(ert-stats-skipped stats))
-                        ,@(qg-elisp-child--test-results stats ids positions)
-                        (definitions . ,(vconcat (mapcar (lambda (name)
-                                                           (qg-elisp-child--definition root name))
-                                                         names)))))))))
-           (error
-            (dolist (pair driver-functions)
-              (fset (car pair) (cdr pair)))
-            (qg-elisp-child--write result-file `((error . ,(error-message-string failure))))
-            (kill-emacs 1))))))))
+ROOT is a staged copy.  Run one batch suite and report its results and
+Edebug stop-point counts.  SHARD lists the worker index, the worker limit
+and the path that receives the worker count, or is nil for a single worker.
+ONLY names the one test to run, or is nil for the whole selection."
+  (let ((default-directory root)
+        (cross (qg-elisp-child--crossing))
+        (qg-elisp-child--shard shard)
+        (qg-elisp-child--only only)
+        (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
+    (condition-case failure
+        (let ((names (qg-elisp-child--instrument root files cross)))
+          (pcase-let ((`(,stats ,ids ,positions ,_sharded)
+                       (qg-elisp-child--suite-report root suite cross)))
+            (qg-elisp-child--write
+             result-file
+             `((emacs_version . ,emacs-version)
+               (selected . ,(ert-stats-total stats))
+               (passed . ,(ert-stats-completed-expected stats))
+               (failed . ,(ert-stats-completed-unexpected stats))
+               (skipped . ,(ert-stats-skipped stats))
+               ,@(qg-elisp-child--test-results stats ids positions)
+               (definitions . ,(vconcat (mapcar (lambda (name)
+                                                 (qg-elisp-child--definition root name))
+                                               names)))))))
+      (error
+       (qg-elisp-child--write result-file `((error . ,(error-message-string failure))))
+       (kill-emacs 1)))))
 
 (defun qg-elisp-child-temporary-file (prefix)
   "Create a temporary fixture with PREFIX in this child's scratch directory."
   (make-temp-file prefix))
-
 
 (defun qg-elisp-child--probe-request (request)
   "Return the requested cases from JSON file REQUEST or nil."
@@ -440,9 +394,7 @@ Record each defining file in ORIGINS and each case in TESTS."
 (defun qg-elisp-child--probe-outcomes (selected outcomes failures)
   "Run ERT cases in SELECTED, storing results in OUTCOMES and FAILURES."
   (when selected
-    (let ((stats (qg-elisp-child--with-functions
-                     qg-elisp-child--suite-functions
-                   (lambda () (ert-run-tests-batch (cons 'member selected))))))
+    (let ((stats (ert-run-tests-batch (cons 'member selected))))
       (cl-loop for test across (ert--stats-tests stats)
                for result across (ert--stats-test-results stats)
                do (qg-elisp-child--probe-record-result test result outcomes failures)))))
@@ -501,17 +453,19 @@ OUTCOMES and FAILURES hold results."
 (defun qg-elisp-child--probe-execute
     (root suite requested origins tests forms definitions assertions
           outcomes failures errors collection-failures)
-  "Run SUITE under ROOT for REQUESTED, filling the table arguments."
+  "Run SUITE under ROOT for REQUESTED, filling the table arguments.
+The suite calls the recorders where the probe's names are not its own."
   (let ((expand (cdr (symbol-function 'ert-deftest)))
-        (register (symbol-function 'ert-set-test)))
+        (register (symbol-function 'ert-set-test))
+        (record-form (symbol-function 'qg-elisp-child--probe-record-form))
+        (record-origin (symbol-function 'qg-elisp-child--probe-record-origin)))
     (cl-letf (((symbol-function 'ert-deftest)
                (cons 'macro
                      (lambda (&rest definition)
-                       (qg-elisp-child--probe-record-form definition forms expand))))
+                       (funcall record-form definition forms expand))))
               ((symbol-function 'ert-set-test)
                (lambda (name test)
-                 (qg-elisp-child--probe-record-origin
-                  name test origins register root))))
+                 (funcall record-origin name test origins register root))))
       (condition-case failure
           (qg-elisp-child--run-tests
            root suite
@@ -522,10 +476,7 @@ OUTCOMES and FAILURES hold results."
 
 (defun qg-elisp-child--probe-run (root suite report request)
   "Probe SUITE under ROOT and write the report for REQUEST."
-  (let* ((driver-functions (qg-elisp-child--snapshot-functions qg-elisp-child--functions))
-         (qg-elisp-child--suite-functions
-          (or qg-elisp-child--suite-functions driver-functions))
-         (requested (qg-elisp-child--probe-request request))
+  (let* ((requested (qg-elisp-child--probe-request request))
          (origins (make-hash-table :test 'equal))
          (errors (make-hash-table :test 'equal))
          (tests (make-hash-table :test 'equal))
@@ -543,14 +494,6 @@ OUTCOMES and FAILURES hold results."
                              (collection_errors . ,errors) (definitions . ,definitions)
                              (assertions . ,assertions) (failures . ,failures)
                              (collection_failures . ,collection-failures)))))
-
-
-(unless qg-elisp-child--functions
-  (setq qg-elisp-child--functions
-        (cl-loop for symbol being the symbols
-                 when (and (fboundp symbol)
-                           (string-prefix-p "qg-elisp-child--" (symbol-name symbol)))
-                 collect (cons symbol (symbol-function symbol)))))
 
 (provide 'qg-elisp-child)
 ;;; qg-elisp-child.el ends here

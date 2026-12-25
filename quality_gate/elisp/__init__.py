@@ -1,18 +1,19 @@
 """Build the batch Emacs commands that run the helpers in this folder."""
 from pathlib import Path
 
-EMACS = "emacs"
-BATCH_PREFIX = (EMACS, "-Q", "--batch")
+_EMACS = "emacs"
+BATCH_PREFIX = (_EMACS, "-Q", "--batch")
 
 
-def _batch_command(helper: Path, form: str, load_path: tuple[str, ...] = ()) -> list[str]:
-    """Invoke a trusted Lisp helper in a clean batch Emacs."""
-    if not load_path and helper.is_absolute():
+def _batch_command(
+    helper: Path, form: str, load_path: tuple[str, ...] | None = None,
+    setup: tuple[str, ...] = ("--eval", "(setq vc-handled-backends nil)"),
+) -> list[str]:
+    """Invoke a trusted Lisp helper in a clean batch Emacs, beside its siblings unless given a LOAD_PATH."""
+    if load_path is None:
         load_path = (str(helper.parent),)
-    command = [*BATCH_PREFIX, "--eval", "(setq vc-handled-backends nil)"]
-    for directory in load_path:
-        command.extend(("-L", directory))
-    return [*command, "-l", str(helper), "--eval", form]
+    directories = [item for directory in load_path for item in ("-L", directory)]
+    return [*BATCH_PREFIX, *setup, *directories, "-l", str(helper), "--eval", form]
 
 
 def api_command() -> list[str]:
@@ -67,7 +68,7 @@ def generality_command() -> list[str]:
 
 def lint_command(form: str, load_path: tuple[str, ...]) -> list[str]:
     """Evaluate FORM with the helper that compiles files and checks their documentation."""
-    return _batch_command(Path(__file__).with_name("qg-elisp-lint.el"), form, load_path)
+    return _batch_command(Path(__file__).with_name("qg-elisp-lint.el"), form, load_path or None)
 
 
 def list_command(form: str) -> list[str]:
@@ -78,6 +79,11 @@ def list_command(form: str) -> list[str]:
 def shims_command() -> list[str]:
     """Report the alias definitions of each file."""
     return _batch_command(Path(__file__).with_name("qg-elisp-shims.el"), "(qg-elisp-shims--main)")
+
+
+def suite_command(form: str, load_path: tuple[str, ...]) -> list[str]:
+    """Evaluate FORM with the driver that runs an ERT suite, under no other setting of the gate."""
+    return _batch_command(Path(__file__).with_name("qg-elisp-child.el"), form, load_path, setup=())
 
 
 def surface_owner_command() -> list[str]:

@@ -147,7 +147,7 @@ class ElispTests(FixtureCase):
                 if edit_reports is not None:
                     request = options["stdin"]
                     assert request is not None
-                    directory = json.loads(request)[0]
+                    directory, *_ = json.loads(request)
                     edit_reports(Path(directory))
                 return result
             return run(argv, **options)
@@ -1206,77 +1206,52 @@ adapter = "lint"
                 self.assertIn("got", result.stderr)
 
     def test_measuring_an_identical_helper_keeps_the_stage_separate(self) -> None:
-        """Bind the same vector for the before hook that an Edebug entry would bind."""
-        self.use_workers(2)
-        helper = (GATE / "quality_gate/qg-elisp-child.el").read_text(encoding="utf-8")
-        self.add_file("src/core.el", helper)
-        self.add_file("tests/suite.el", "(require 'ert)\n"
-                      "(ert-deftest helper-test () (let ((qg-elisp-child--counts [0])) "
-                      "(should (= (qg-elisp-child--before 0) 0))))\n"
-                      "(ert-deftest helper-second () (should t))\n"
+        """Measure and probe a copy of the driver that its suite loads, counts with and runs ERT beside."""
+        helper = (GATE / "quality_gate/elisp/qg-elisp-child.el").read_text(encoding="utf-8")
+        self.add_file("lib/qg-elisp-child.el", helper)
+        self.add_file("tests/suite.el", "(require 'ert)\n(require 'qg-elisp-child)\n"
+                      "(ert-deftest helper-counts ()\n"
+                      "  (put 'sample 'edebug-freq-count (vector 0))\n"
+                      "  (put 'sample 'qg-elisp-child-entry (list nil))\n"
+                      "  (pcase-let ((`(,enter ,before ,_after) (qg-elisp-child--hooks)))\n"
+                      "    (should (= (funcall enter 'sample nil (lambda () (funcall before 0))) 0)))\n"
+                      "  (should (equal (get 'sample 'edebug-freq-count) [1])))\n"
+                      "(ert-deftest helper-is-the-copy ()\n"
+                      "  (should-not qg-elisp-child--shard)\n"
+                      "  (should (string-suffix-p \"lib/qg-elisp-child.el\"\n"
+                      "                           (symbol-file 'qg-elisp-child--hooks 'defun))))\n"
+                      "(ert-deftest helper-beside-nested-ert ()\n"
+                      "  (should (ert-test-passed-p (ert-run-test (make-ert-test :body #'ignore)))))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        _result, check = self.assert_outcome("pass")
-        definitions = {item["symbol"]: item for item in report_rows(check, "definitions")}
-        self.assertIn("qg-elisp-child--before", definitions)
-        self.assertGreater(report_field(definitions["qg-elisp-child--before"], int, "reached"), 0)
-        for name in (
-            "qg-elisp-child--timed-test",
-            "qg-elisp-child--waited-cpu",
-            "qg-elisp-child--cpu-delta",
-            "qg-elisp-child--with-functions",
-            "qg-elisp-child--assigned-p",
-        ):
-            with self.subTest(symbol=name):
-                self.assertEqual(report_field(definitions[name], int, "reached"), 0)
-                self.assertFalse(definitions[name]["entered"])
-
-    def test_measuring_and_probing_conflicting_driver_symbols_stay_isolated(self) -> None:
+        self.write_config(config('load_path = ["lib"]'))
         self.use_workers(2)
-        self.add_file(
-            "src/core.el",
-            "(defun qg-elisp-child--timed-test (&rest _) (error \"suite timed-test\"))\n"
-            "(defun qg-elisp-child--waited-cpu () (error \"suite waited-cpu\"))\n"
-            "(defun qg-elisp-child--cpu-delta (&rest _) (error \"suite cpu-delta\"))\n"
-            "(defun qg-elisp-child--with-functions (&rest _) (error \"suite with-functions\"))\n"
-            "(defun qg-elisp-child--assigned-p (&rest _) (error \"suite assigned-p\"))\n"
-            "(defun qg-elisp-child--test-id (&rest _) (error \"suite test-id\"))\n"
-            "(defun qg-elisp-child--write (&rest _) (error \"suite write\"))\n"
-            "(setq qg-elisp-child--functions nil)\n"
-            "(setq qg-elisp-child--suite-functions nil)\n"
-            "(setq qg-elisp-child--cpu-times nil)\n"
-            "(setq qg-elisp-child--assignment nil)\n",
+        _result, check = self.assert_outcome("pass")
+        entered = [str(row["symbol"]) for row in report_rows(check, "definitions") if row["entered"]]
+        self.assertEqual(
+            [name for name in entered if name.startswith("qg-elisp-")], ["qg-elisp-child--hooks"],
         )
-        self.add_file(
-            "tests/suite.el",
-            "(require 'ert)\n"
-            "(setq qg-elisp-child--functions nil)\n"
-            "(setq qg-elisp-child--suite-functions nil)\n"
-            "(setq qg-elisp-child--cpu-times nil)\n"
-            "(setq qg-elisp-child--assignment nil)\n"
-            "(ert-deftest isolated-first () (should t))\n"
-            "(ert-deftest isolated-second () (should t))\n"
-            "(ert-run-tests-batch-and-exit t)\n",
+        directory = self.base / "probe"
+        directory.mkdir()
+        names = ("helper-counts", "helper-is-the-copy", "helper-beside-nested-ert")
+        replay = collector.probe_suite(
+            self.repo, collector.ElispTestsSpec("tests/suite.el", ("lib",), 60), directory,
+            dict.fromkeys(names, "tests/suite.el"),
         )
+        self.assertEqual(replay.collection_errors, {})
+        self.assertEqual(replay.outcomes, dict.fromkeys(names, "passed"))
+
+    def test_children_load_the_tracked_driver_and_take_their_shard_as_arguments(self) -> None:
+        written: list[Path] = []
+        self.use_workers(2, edit_reports=lambda directory: written.extend(directory.rglob("*.el")))
+        driver = json.dumps(str(GATE / "quality_gate/elisp/qg-elisp-child.el"))
+        body = (
+            f"(progn (should (equal (cadr (member \"-l\" command-line-args)) {driver})) "
+            "(should (equal (seq-take (cadr (nth 5 (read (car (last command-line-args))))) 2) '(%d 2))))"
+        )
+        names = ["case-one", "case-two"]
+        self.add_shard_suite(names, bodies={name: body % index for index, name in enumerate(names)})
         self.assert_outcome("pass")
-        self.add_file(
-            "tests/suite.el",
-            "(require 'ert)\n"
-            "(defun qg-elisp-child--test-id (&rest _) (error \"suite test-id\"))\n"
-            "(defun qg-elisp-child--write (&rest _) (error \"suite write\"))\n"
-            "(setq qg-elisp-child--functions nil)\n"
-            "(ert-deftest probed-isolated () (should t))\n"
-            "(ert-run-tests-batch-and-exit t)\n",
-        )
-        probe_dir = self.base / "probe"
-        probe_dir.mkdir()
-        evidence = collector.probe_suite(
-            self.repo,
-            collector.ElispTestsSpec("tests/suite.el", (), 60),
-            probe_dir,
-            {"probed-isolated": "tests/suite.el"},
-        )
-        self.assertEqual(evidence.outcomes, {"probed-isolated": "passed"})
-        self.assertEqual(evidence.collection_errors, {})
+        self.assertEqual(written, [])
 
     def test_elisp_tests_policy_refuses_the_emacs_key(self) -> None:
         self._assert_configuration_error(config('emacs = "emacs"'), "emacs")
@@ -1314,54 +1289,33 @@ adapter = "lint"
 
 
 class ElispShardSupervisionTests(FixtureCase):
-    """Run the shard command on stand-in Emacs workers that record their pid, then wait."""
+    """Run the shard command on stand-in workers that record their pid, then wait to be stopped."""
 
     def setUp(self) -> None:
         super().setUp()
         self.directory = self.base / "shards"
         self.temporary = self.base / "temporary"
-        self.bin = self.base / "bin"
         self.directory.mkdir()
         self.temporary.mkdir()
-        self.bin.mkdir()
-        self.emacs = self.bin / "emacs"
 
-    def install_worker(self, *, block_follower: bool = False) -> None:
-        ready_path = self.directory / "workers.json"
-        blocker = (
-            f"if [ \"$index\" = 0 ]; then : > {shlex.quote(str(self.directory / 'child-1'))}; fi\n"
-            if block_follower else ""
-        )
-        self.emacs.write_text(
-            "#!/bin/sh\n"
-            "index=\"${TMPDIR##*-}\"\n"
-            f"pid={shlex.quote(str(self.base / 'pid'))}-$index\n"
-            "echo $$ > \"$pid.tmp\"\n"
-            "mv \"$pid.tmp\" \"$pid\"\n"
-            + blocker +
-            "if [ \"$index\" = 0 ]; then\n"
-            f"  echo 2 > {shlex.quote(str(ready_path) + '.tmp')}\n"
-            f"  mv {shlex.quote(str(ready_path) + '.tmp')} {shlex.quote(str(ready_path))}\n"
-            "fi\n"
-            "exec sleep 30\n",
-            encoding="utf-8",
-        )
-        self.emacs.chmod(0o755)
+    def worker(self, index: int) -> list[str]:
+        ready = self.directory / "workers.json"
+        publish = f"mv {shlex.quote(f'{ready}.tmp')} {shlex.quote(str(ready))}; " if index == 0 else ""
+        pid = shlex.quote(str(self.base / f"pid-{index}"))
+        return ["sh", "-c", (
+            f"echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; echo 2 > {shlex.quote(f'{ready}.tmp')}; "
+            f"{publish}exec sleep 30"
+        )]
 
-    def start(self) -> subprocess.Popen[bytes]:
+    def start(self, commands: list[list[str]]) -> subprocess.Popen[bytes]:
         script = str(Path(collector.__file__).with_name("elisp_shards.py"))
-        request = [
-            str(self.directory), str(self.temporary), str(self.repo),
-            [], "tests/suite.el", [], 2, None,
-        ]
+        request = json.dumps([str(self.directory), str(self.temporary), commands])
         stdin = self.base / "request.json"
-        stdin.write_text(json.dumps(request), encoding="utf-8")
-        environment = self.env()
-        environment["PATH"] = f"{self.bin}{os.pathsep}{environment['PATH']}"
+        stdin.write_text(request, encoding="utf-8")
         with stdin.open("rb") as source, (self.base / "stderr").open("wb") as errors:
             process = subprocess.Popen(
                 [*self.python_prefix(), script], stdin=source, stderr=errors, start_new_session=True,
-                preexec_fn=interruptible, env=environment,
+                preexec_fn=interruptible,
             )
         self.addCleanup(self.stop_leftovers, process)
         return process
@@ -1384,8 +1338,7 @@ class ElispShardSupervisionTests(FixtureCase):
             os.kill(pid, 0)
 
     def test_interrupted_emacs_batch_stops_and_reaps_running_workers(self) -> None:
-        self.install_worker()
-        process = self.start()
+        process = self.start([self.worker(0), self.worker(1)])
         pids = [self.worker_pid(process, index) for index in range(2)]
         process.send_signal(signal.SIGINT)
         status, stderr = self.finish(process)
@@ -1395,25 +1348,21 @@ class ElispShardSupervisionTests(FixtureCase):
             self.assert_gone(pid)
 
     def test_failed_emacs_worker_launch_stops_the_earlier_worker(self) -> None:
-        self.install_worker(block_follower=True)
-        process = self.start()
+        process = self.start([self.worker(0), ["sh\0"]])
         pid = self.worker_pid(process, 0)
         status, stderr = self.finish(process)
         self.assertEqual(status, 1, stderr)
-        self.assertIn("File exists", stderr)
+        self.assertIn("embedded null byte", stderr)
         self.assert_gone(pid)
 
     def test_invalid_shard_request_is_refused(self) -> None:
         script = str(Path(collector.__file__).with_name("elisp_shards.py"))
-        valid = [
-            str(self.directory), str(self.temporary), str(self.repo),
-            [], "tests/suite.el", [], 2, None,
-        ]
         requests = (
             ("{}", "invalid Elisp shard supervisor request"),
-            (json.dumps(valid[:-1]), "invalid Elisp shard supervisor request"),
-            (json.dumps([*valid[:6], 0, None]), "invalid Elisp shard supervisor request"),
-            (json.dumps([*valid[:3], [1], *valid[4:]]), "invalid Elisp shard supervisor request"),
+            (json.dumps([str(self.directory), str(self.temporary), [1]]),
+             "invalid Elisp shard supervisor request"),
+            (json.dumps([str(self.directory), str(self.temporary), [["sh", 1]]]),
+             "invalid Elisp shard supervisor request"),
         )
         for request, message in requests:
             with self.subTest(message=message):

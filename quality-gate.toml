@@ -26,7 +26,7 @@ adapter = "tests"
 
 [checks.elisp-tests.lisp]
 suite = "tests/elisp/qg-elisp-tests.el"
-load_path = ["quality_gate/elisp", "quality_gate"]
+load_path = ["quality_gate/elisp"]
 
 [checks.module-depth]
 adapter = "module_depth"
