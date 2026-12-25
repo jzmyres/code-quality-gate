@@ -118,6 +118,10 @@ class ResourceTests(unittest.TestCase):
         )
         sampler._peak_pss = (3 * 1024, 2)
         self.assertEqual(resources.memory_text(sampler.summary()), "peak 3 MiB PSS, 2 processes")
+        sampler._peak_pss = (1049, 2)
+        fractional = sampler.summary()
+        self.assertEqual(fractional["peak_pss_mib"], 1.025)
+        self.assertEqual(resources.memory_text(fractional), "peak 2 MiB PSS, 2 processes")
 
     @contextlib.contextmanager
     def _sampling_allowed(self) -> Iterator[None]:
@@ -324,7 +328,10 @@ class ResourceTests(unittest.TestCase):
             (report_field(run, float, "peak_pss_mib"), report_field(run, float, "peak_rss_mib")),
             (0.5, 0.5),
         )
-        self.assertIn("upper bound", resources.memory_text(run))
+        self.assertEqual(
+            resources.memory_text(run),
+            "peak 1 MiB PSS (upper bound: unreadable processes counted at resident size), 1 processes",
+        )
         worker_memory = run["workers"][0]
         self.assertEqual(worker_memory["worker_pid"], root_pid)
         self.assertEqual(worker_memory["peak_rss_mib"], 0.5)
@@ -342,10 +349,13 @@ class ResourceTests(unittest.TestCase):
                 (path / "smaps_rollup").write_text("Pss: 128 kB\n", encoding="utf-8")
                 (path / "status").write_text("VmRSS: 512 kB\n", encoding="utf-8")
             read_kib = resources._kib
+            growing_reads = iter((128, 512))
 
             def denied(path: Path, field: str) -> int:
                 if path.parent.name == "100" and path.name == "smaps_rollup":
                     raise PermissionError(errno.EACCES, "permission denied", str(path))
+                if path.parent.name == "101":
+                    return next(growing_reads)
                 return read_kib(path, field)
 
             processes = {pid: resources._Process(1, 100, pid) for pid in (100, 101)}
@@ -361,6 +371,45 @@ class ResourceTests(unittest.TestCase):
         self.assertEqual(run["processes_at_peak_pss"], 2)
         self.assertEqual(run["processes_at_peak_rss"], 2)
         self.assertTrue(run["peak_pss_upper_bound"])
+
+    def test_real_unreadable_process_reports_peak_and_test_memory(self) -> None:
+        command = [
+            sys.executable, "-S", "-c",
+            "import ctypes, sys\n"
+            "assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0\n"
+            "print('ready', flush=True)\n"
+            "sys.stdin.readline()\n",
+        ]
+        sampler = Sampler()
+        sampler._children_path = (
+            sampler.proc / str(os.getpid()) / "task" / str(threading.get_native_id()) / "children"
+        )
+        sampler._previous = sampler._children()
+        with subprocess.Popen(
+            command, start_new_session=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        ) as worker:
+            assert worker.stdin is not None and worker.stdout is not None
+            with worker.stdin:
+                self.assertEqual(worker.stdout.readline(), "ready\n")
+                started = time.time()
+                with self._sampling_allowed():
+                    sampler._sample()
+                ended = time.time()
+                worker.stdin.write("\n")
+                worker.stdin.flush()
+            self.assertEqual(worker.wait(), 0)
+
+        run = sampler.summary({worker.pid})
+        self.assertIsNone(run["memory_reason"])
+        self.assertTrue(run["peak_pss_upper_bound"])
+        self.assertGreater(report_field(run, float, "peak_pss_mib"), 0)
+        self.assertEqual(run["peak_pss_mib"], run["peak_rss_mib"])
+        self.assertEqual(run["processes_at_peak_pss"], 1)
+        self.assertIn("upper bound", resources.memory_text(run))
+        test = sampler.test_memory(worker.pid, started, ended)
+        self.assertIsNone(test["memory_reason"])
+        self.assertGreater(report_field(test, float, "peak_rss_mib"), 0)
+        self.assertGreaterEqual(report_field(test, int, "samples"), 1)
 
     def test_peak_keeps_the_largest_value_seen_across_unreadable_samples(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -388,6 +437,15 @@ class ResourceTests(unittest.TestCase):
                     self.assertEqual(run["peak_rss_mib"], 4.0)
                     self.assertIsNotNone(run["peak_pss_upper_bound"])
                     self.assertFalse(run["peak_pss_upper_bound"])
+                    tied = {100: (1024, 3072), 101: (1024, 1024)}
+                    sampler._sample_upper_bound = True
+                    sampler._record(1.0, tied, resources._totals({
+                        100: process, 101: resources._Process(1, 100, 2),
+                    }, [100, 101], tied))
+                    after_tie = sampler.summary({100})
+                    self.assertEqual(after_tie["processes_at_peak_pss"], 1)
+                    self.assertEqual(after_tie["processes_at_peak_rss"], 1)
+                    self.assertFalse(after_tie["peak_pss_upper_bound"])
                 if rss == 8192:
                     self.assertEqual(run["peak_pss_mib"], 8.0)
                     self.assertEqual(run["peak_rss_mib"], 8.0)
@@ -412,6 +470,17 @@ class ResourceTests(unittest.TestCase):
                 self._sampling_allowed(),
             ):
                 self.assertIsNotNone(resources._memory(path, process))
+            status_error = FileNotFoundError(errno.ENOENT, "process ended", str(path))
+
+            def read_ended(file: Path, field: str) -> int:
+                raise status_error if file.name == "status" else smaps_error
+
+            with (
+                mock.patch.object(resources, "_kib", side_effect=read_ended),
+                mock.patch.object(resources, "_process", return_value=None),
+                self._sampling_allowed(),
+            ):
+                self.assertIsNone(resources._memory(path, process))
             smaps_error = FileNotFoundError(errno.ENOENT, "process ended", str(path))
             with (
                 mock.patch.object(resources, "_kib", side_effect=read),

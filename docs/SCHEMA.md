@@ -707,7 +707,7 @@ Check keys:
   The object has numeric `peak_pss_mib` and `peak_rss_mib` and integer
   `processes_at_peak_pss` and `processes_at_peak_rss`. Each process count comes from the
   sample at the corresponding peak. `peak_pss_upper_bound` is true when the PSS peak includes
-  resident size standing in for an unreadable share and null when no peak was measured.
+  resident size standing in for an unreadable share, false otherwise, and null when no peak was measured.
   `workers` is an array ordered by numeric `worker_pid`.
   Each worker has `worker_pid`, `peak_rss_mib` including its descendants, and `memory_reason`.
   `slowest_tests` and `highest_memory_tests` have up to ten `test_results` rows each, ordered

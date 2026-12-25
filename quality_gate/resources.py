@@ -144,18 +144,18 @@ def _resident(directory: Path, process: _Process) -> int | None:
 
 
 def _memory(directory: Path, process: _Process) -> _MemoryUsage | None:
-    rss = _resident(directory, process)
-    if rss is None:
-        return None
     try:
-        pss = _kib(directory / "smaps_rollup", "Pss:")
+        pss: int | None = _kib(directory / "smaps_rollup", "Pss:")
     except PermissionError:
-        return _MemoryUsage(rss, rss, upper_bound=True)
+        pss = None
     except OSError as error:
         if _lost_address_space(error, directory, process):
             return None
         raise
-    return _MemoryUsage(pss, rss, upper_bound=False)
+    rss = _resident(directory, process)
+    if rss is None:
+        return None
+    return _MemoryUsage(rss if pss is None else pss, rss, pss is None)
 
 
 def _descendants(processes: dict[int, _Process], roots: set[int]) -> list[int]:
@@ -182,7 +182,7 @@ def _totals(
 
 
 def _mib(kib: int | None) -> float | None:
-    return None if kib is None else round(kib / 1024, 3)
+    return None if kib is None else ((kib * 1000 + 1023) // 1024) / 1000
 
 
 def _missing_test_sample(start: float | None, end: float | None) -> str:
@@ -317,13 +317,11 @@ class Sampler:
     ) -> None:
         pss_total = sum(values[0] for values in memory.values())
         rss_total = sum(values[1] for values in memory.values())
-        pss_peak = (pss_total, len(memory))
-        if pss_peak > self._peak_pss:
-            self._peak_pss = pss_peak
+        if pss_total > self._peak_pss[0]:
+            self._peak_pss = (pss_total, len(memory))
             self._peak_pss_upper_bound = self._sample_upper_bound
-        rss_peak = (rss_total, len(memory))
-        if rss_peak > self._peak_rss:
-            self._peak_rss = rss_peak
+        if rss_total > self._peak_rss[0]:
+            self._peak_rss = (rss_total, len(memory))
         for pid, amount in rss.items():
             self._samples[pid].append((timestamp, amount))
 
