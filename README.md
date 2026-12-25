@@ -306,9 +306,9 @@ name, and configuration and submodules by their standard forms. See the
 inventory failure whatever its name or suffix: a binary file, or a file with no known language suffix
 or name, no interpreter and no executable mode, is recorded in `other` with `code` false, and the
 result still lists it. A file whose content is code is placed in a code class and nowhere else, so a
-classification cannot hide code. A file with an unknown interpreter, a malformed shebang, or an
-executable mode without a known code language is reported as unclassified, naming its kind, and fails
-inventory.
+classification cannot hide code. A file with an unknown interpreter or malformed shebang, or an
+executable non-binary file, without a known code language is reported as unclassified, naming its
+kind, and fails inventory.
 
 Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,

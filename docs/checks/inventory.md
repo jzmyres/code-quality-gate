@@ -11,7 +11,7 @@ and the policy's `module_dirs`. See the [inventory command](../../README.md#inve
 | --- | --- |
 | `unsupported-file` | A path is neither a regular file nor a symlink. |
 | `unreadable-file` | A path cannot be inspected, or its shebang cannot be read. |
-| `unclassified-file` | The file may be code and the convention cannot tell: an unknown interpreter, an executable file of no known code language, or another file that is not provably ordinary. |
+| `unclassified-file` | The file may be code and the convention cannot tell: an unknown or malformed interpreter line without a known code language, or an executable non-binary file without a known code language. |
 | `misplaced-code` | A code file lies outside every declared `module_dirs` entry. |
 | `unused-module-directory` | A `module_dirs` entry contains no tracked file. |
 
@@ -49,11 +49,11 @@ in `doc`, and a data file in a `test` or `tests` directory stays in `fixture`.
 
 A file with no known language suffix or name, no interpreter line, and no executable mode is an
 ordinary file of no known kind, even when its content is binary such as an image or compiled object.
-Binary content is never code. A file with an unknown interpreter line, a malformed shebang, or an
-executable mode without a known code language is unclassified: the gate cannot separate code it
-cannot read from ordinary files, so inventory fails and its message names the interpreter or the
-executable kind. The decision uses the file's content, mode, interpreter line and known language
-suffixes, never a list of harmless names.
+Binary content is never code. A file with an unknown interpreter line or a malformed shebang is
+unclassified unless the filename identifies a known code language; an executable non-binary file
+without a known code language is unclassified too. Inventory fails in either case and its message
+names the interpreter or the executable kind. The decision uses the file's content, mode,
+interpreter line and known language suffixes, never a list of harmless names.
 
 A finding has `subject`, `rule`, `message` and `blocking`. The subject is the path or the module
 directory. Each printed line starts with `inventory: inventory/<rule>: `.

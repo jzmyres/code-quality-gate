@@ -480,6 +480,17 @@ def _run_check(
     return result
 
 
+def _skipped(check: CheckDef) -> CheckResult:
+    descriptor = check_descriptor(check)
+    result = CheckRun(replace(check, descriptor=descriptor), f"check: {check.id}").result(
+        "unsupported", execution=ExecutionOutcome.RUN_ERROR,
+        budget_seconds=descriptor.budget_seconds(check.spec),
+        reason="skipped because inventory failed",
+    )
+    result.duration_seconds = 0.0
+    return result
+
+
 def _builtin_result(
     identifier: str,
     *,
@@ -557,6 +568,10 @@ def _run_selected_check(
     workspace: CheckInventory,
     dependencies: _DispatchDependencies,
 ) -> CheckResult:
+    if workspace.inventory_code != 0:
+        result = _skipped(check)
+        print(f"check: {check.id}: {result.reason}", file=sys.stderr)
+        return result
     evidence_dir = directory / check.id
     evidence_dir.mkdir()
     prefix = f"check: {check.id}"
@@ -1407,7 +1422,7 @@ def _run_builtins(
         ),
     )
     inventory.measurement = measurement_payload({Builtin.INVENTORY: rows})
-    code = int(_unsatisfied(inventory))
+    code = int(failure is not None)
     progress.done(inventory)
     results.append(inventory)
     progress.start(Builtin.HYGIENE)
@@ -1483,6 +1498,9 @@ def _causes(
     """A check's root causes: ids for a consequence, null for a root."""
     if identifier not in config.checks:
         return None
+    inventory = by_id.get(Builtin.INVENTORY)
+    if inventory is not None and inventory.execution == ExecutionOutcome.RUN_ERROR:
+        return [Builtin.INVENTORY]
     roots = _root_causes(config, identifier, by_id)
     return None if roots == [identifier] else roots
 

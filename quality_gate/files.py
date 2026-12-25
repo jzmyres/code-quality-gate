@@ -105,6 +105,7 @@ class SourceLanguage(StrEnum):
 
     PYTHON = "python", (".py", ".pyi", ".pyw"), "module", "module"
     BASH = "bash", (".sh", ".bash"), "function", "variable"
+    FISH = "fish", (".fish",)
     LISP = "lisp", (".el", ".lisp"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
     PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")

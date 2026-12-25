@@ -310,6 +310,15 @@ class ProfileTests(FixtureCase):
         ):
             load_config(self.repo)
 
+    def test_a_fish_file_with_no_shebang_fails(self) -> None:
+        self.add_file("script.fish", "function greet\n  echo hi\nend\n")
+        with self.assertRaisesRegex(
+            ConfigError,
+            r"api_shape check that measures fish code .*script\.fish in class 'fish' is not measured "
+            r"\(no api_shape reader\)",
+        ):
+            load_config(self.repo)
+
     def test_files_need_only_the_checks_that_judge_them(self) -> None:
         self.add_file("test_a.py", "print('a')\n")
         self.add_file("data/seed.py", "SEED = 1\n")

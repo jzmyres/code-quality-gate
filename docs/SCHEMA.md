@@ -95,8 +95,8 @@ which files are code: a file is code when its language, name or shebang names a 
 language; the fixed convention table places it in a code class and never hides code in another
 class. A file that is not code, including an ordinary file of no known kind, is recorded without
 failing inventory. The decision uses the file's content, mode, interpreter line and known language
-suffixes; an unknown interpreter, a malformed shebang, or an executable file without a known code
-language fails as unclassified and names its kind. The adapter's descriptor states whether it judges test-flagged files and whether it judges
+suffixes; an unknown interpreter or malformed shebang, or an executable non-binary file, without a
+known code language fails as unclassified and names its kind. The adapter's descriptor states whether it judges test-flagged files and whether it judges
 files that are not code; code in a language that no required per-file rule measures is refused at
 load, naming the rule, the language (`unknown language` when none is detected), one file and its
 class.
