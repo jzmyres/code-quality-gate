@@ -172,14 +172,6 @@ MUTATION_RUNNER = MutationRunner(
 )
 
 
-def _command(spec: ElispTestsSpec, root: Path, files: list[str], stage: Path, result: Path) -> list[str]:
-    directories = [item for directory in spec.load_path for item in ("-L", directory)]
-    paths = " ".join(lisp_string(name) for name in files)
-    form = (f"(qg-elisp-child--run {lisp_string(str(root) + os.sep)} '({paths}) "
-            f"{lisp_string(spec.suite)} {lisp_string(str(result))})")
-    return [*BATCH_PREFIX, *directories, "-l", str(stage), "--eval", form]
-
-
 class _ErtResult(TypedDict):
     """Preserve the occurrence identity, native state and timing reported for one ERT case."""
     position: int
@@ -223,16 +215,12 @@ class _Shards:
 
     @property
     def ready(self) -> Path:
-        return self.directory / "workers.json"
+        return self.directory / STAGE_FILENAME
 
     def workdir(self, index: int) -> Path:
         return self.directory / f"child-{index}"
 
-    def command(self, index: int) -> list[str]:
-        workdir = self.workdir(index)
-        return _command(
-            self.spec, self.root, self.selected, workdir / STAGE_FILENAME, RunState(workdir).result,
-        )
+
 
 def _count[Value](value: Value) -> TypeGuard[int]:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
@@ -598,7 +586,9 @@ def _missing_child_status(child: RunResult, path: Path) -> RunResult:
 
 def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
     path = shards.workdir(index) / "exit.json"
-    child = replace(group, argv=tuple(shards.command(index)))
+    child = replace(group, argv=(
+        *BATCH_PREFIX, "-l", str(Path(__file__).with_name("qg-elisp-child.el")),
+    ))
     try:
         status = load_json(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -818,11 +808,11 @@ def _run_suite(
             argv = ProcessSupervisor.script_command(
                 Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),
             )
-            commands = [
-                Scratch.emacs_command(tuple(shards.command(index)), shards.workdir(index))
-                for index in range(limit)
+            request = [
+                str(shards.directory), str(shards.temporary), str(shards.root),
+                shards.selected, shards.spec.suite, list(shards.spec.load_path),
+                limit, shards.only,
             ]
-            request = [str(shards.directory), str(shards.temporary), commands, shards.only]
             group = run(argv, cwd=shards.root, stdin=json.dumps(request).encode("utf-8"),
                         limits=RunLimits(budget_seconds=shards.spec.budget_seconds))
         return _finish_shards(
@@ -841,23 +831,27 @@ def probe_suite(
         return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)
     report = state.result
-    stage = directory / STAGE_FILENAME
-    stage_worker(directory, 0, 1, report)
-    probe = Path(__file__).with_name("elisp") / "qg-elisp-probe.el"
-    with stage.open("a", encoding="utf-8") as stream:
-        stream.write("\n")
-        stream.write(probe.read_text(encoding="utf-8"))
     request = state.write_request(selection, excluded=())
     minimum = lisp_string(ELISP_MINIMUM_VERSION)
+    call = stage_worker(
+        "qg-elisp-child--probe-run",
+        (
+            lisp_string(str(root) + os.sep), lisp_string(spec.suite),
+            lisp_string(str(report)), lisp_string(str(request)),
+        ),
+    )
     form = (f'(progn (when (version< emacs-version {minimum}) '
-            f'(error "Minimum required is Emacs %s" {minimum})) '
-            f"(qg-elisp-probe--run {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
-            f"{lisp_string(str(report))} {lisp_string(str(request))}))")
-    command = _command(spec, root, [], stage, report)
+            f'(error "Minimum required is Emacs %s" {minimum})) {call})')
+    directories = [item for directory in spec.load_path for item in ("-L", directory)]
+    command = [
+        *BATCH_PREFIX, *directories,
+        "-l", str(Path(__file__).with_name("qg-elisp-child.el")),
+        "--eval", form,
+    ]
     with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
         child = run(
-            [*command[:-1], form], cwd=root, env=environment,
+            command, cwd=root, env=environment,
             limits=RunLimits(budget_seconds=spec.budget_seconds),
         )
         return test_results.read_suite_evidence(report, child, temporary=temporary)

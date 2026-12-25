@@ -4,6 +4,13 @@
 
 ;;; Code:
 
+(eval-and-compile
+  (add-to-list 'load-path
+               (if load-file-name
+                   (expand-file-name "../../quality_gate" (file-name-directory load-file-name))
+                 (expand-file-name "quality_gate"
+                                   (locate-dominating-file default-directory "quality-gate.toml")))))
+
 (require 'cl-lib)
 (require 'ert)
 (require 'json)
@@ -55,13 +62,6 @@
 (declare-function qg-definitions--stub "qg-definitions" (&rest arguments))
 (declare-function qg-elisp-comments--file "qg-elisp-comments" (&rest arguments))
 (declare-function qg-elisp-comments--input "qg-elisp-comments" (&rest arguments))
-(declare-function qg-elisp-probe--collect "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--definitions-report "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--entry "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--execute "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--nested-assertions "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--outcomes "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--request "qg-elisp-probe" (&rest arguments))
 (declare-function qg-graph--base-provider-progns "qg-graph" (&rest arguments))
 (declare-function qg-graph--call-name "qg-graph" (&rest arguments))
 (declare-function qg-graph--call-record "qg-graph" (&rest arguments))
@@ -139,16 +139,6 @@
 (declare-function qg-elisp-comments--first-code "qg-elisp-comments" (&rest arguments))
 (declare-function qg-elisp-comments--main "qg-elisp-comments" (&rest arguments))
 (declare-function qg-elisp-comments--shebang "qg-elisp-comments" (&rest arguments))
-(declare-function qg-elisp-probe--assertion-head-p "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--assertions "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--failure "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--record-definition "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--record-form "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--record-origin "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--record-result "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--record-startup "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--result-outcome "qg-elisp-probe" (&rest arguments))
-(declare-function qg-elisp-probe--run "qg-elisp-probe" (&rest arguments))
 (declare-function qg-names--form "qg-names" (&rest arguments))
 (declare-function qg-names--main "qg-names" (&rest arguments))
 (declare-function qg-names--row "qg-names" (&rest arguments))
@@ -446,6 +436,13 @@ gate's instrumentation."
     (should-not (qg-elisp-child--assigned-p first))
     (should-not (qg-elisp-child--assigned-p
                  (make-ert-test :name 'outside :body #'ignore))))
+  (should (qg-elisp-child--with-functions nil (lambda () t)))
+  (let ((original (symbol-function 'qg-elisp-child--write))
+        (swapped (lambda () 'swapped)))
+    (qg-elisp-child--with-functions
+     (list (cons 'qg-elisp-child--write swapped))
+     (lambda () (should (eq (symbol-function 'qg-elisp-child--write) swapped))))
+    (should (eq (symbol-function 'qg-elisp-child--write) original)))
   (let ((directory (qg-elisp-tests--temporary-directory)))
     (unwind-protect
         (progn
@@ -459,6 +456,16 @@ gate's instrumentation."
             (should (= (ert-stats-total stats) 1))
             (should (= (ert-stats-completed-expected stats) 1))
             (should (= (ert-stats-completed-unexpected stats) 0)))
+          (qg-elisp-tests--write
+           directory "normal.el"
+           (concat "(require 'ert)\n"
+                   "(ert-deftest qg-elisp-tests-normal () (should t))\n"
+                   "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-normal$\")\n"))
+          (let* ((qg-elisp-child--cpu-times (make-hash-table :test 'eq))
+                 (stats (car (qg-elisp-child--suite-report
+                              (file-name-as-directory directory) "normal.el" nil nil nil))))
+            (should (= (ert-stats-total stats) 1))
+            (should (= (ert-stats-completed-expected stats) 1)))
           (qg-elisp-tests--write
            directory "twice.el"
            (concat "(require 'ert)\n"
@@ -527,7 +534,8 @@ gate's instrumentation."
             (qg-elisp-child--run
              (file-name-as-directory directory) '("module.el")
              (file-relative-name suite directory)
-             (expand-file-name "result.json" directory)))
+             (expand-file-name "result.json" directory)
+             '(0 1) (expand-file-name "ready.json" directory) nil))
           (let* ((report (qg-elisp-tests--read
                           (expand-file-name "result.json" directory)))
                  (entry (cl-find "qg-elisp-tests-fixture"
@@ -562,7 +570,7 @@ gate's instrumentation."
                               "(error \"fixture module failed\")\n"))
                      (qg-elisp-child--run
                       (file-name-as-directory directory) '("broken.el") "suite.el"
-                      result))))
+                      result nil nil "qg-elisp-tests-missing"))))
          (killed (car outcome))
          (report (cdr outcome)))
     (should (= killed 1))
@@ -598,7 +606,6 @@ gate's instrumentation."
   (let* ((directory (qg-elisp-tests--temporary-directory))
          (root (file-name-as-directory directory))
          (ready (expand-file-name "ready.json" directory))
-         (qg-elisp-child--shard (list 0 2 ready))
          (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (unwind-protect
         (progn
@@ -610,7 +617,7 @@ gate's instrumentation."
                    "(ert-deftest qg-elisp-tests-shard-third () (should t))\n"
                    "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-shard-\")\n"))
           (pcase-let ((`(,stats ,ids ,positions ,sharded)
-                       (qg-elisp-child--suite-report root "shard.el")))
+                       (qg-elisp-child--suite-report root "shard.el" '(0 2) ready nil)))
             (should (equal ids ["qg-elisp-tests-shard-first"
                                 "qg-elisp-tests-shard-second"
                                 "qg-elisp-tests-shard-third"]))
@@ -626,10 +633,12 @@ gate's instrumentation."
       (qg-elisp-tests--delete directory))))
 
 (ert-deftest qg-elisp-tests-child-run-alone ()
-  "Run only the test named by `qg-elisp-child--only' and refuse a missing one."
-  (let* ((directory (qg-elisp-tests--temporary-directory))
-         (root (file-name-as-directory directory))
-         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
+  "Run only the selected test argument and refuse a missing one."
+  (qg-elisp-child--with-functions nil
+    (lambda ()
+      (let* ((directory (qg-elisp-tests--temporary-directory))
+             (root (file-name-as-directory directory))
+             (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (unwind-protect
         (progn
           (qg-elisp-tests--write
@@ -638,8 +647,8 @@ gate's instrumentation."
                    "(ert-deftest qg-elisp-tests-alone-first () (should t))\n"
                    "(ert-deftest qg-elisp-tests-alone-second () (should t))\n"
                    "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-alone-\")\n"))
-          (let* ((qg-elisp-child--only "qg-elisp-tests-alone-second")
-                 (stats (car (qg-elisp-child--suite-report root "alone.el"))))
+          (let* ((stats (car (qg-elisp-child--suite-report
+                              root "alone.el" nil nil "qg-elisp-tests-alone-second"))))
             (should (= (ert-stats-total stats) 1))
             (should (equal (alist-get 'selected_ids
                                       (qg-elisp-child--test-results stats))
@@ -649,12 +658,12 @@ gate's instrumentation."
            (concat "(require 'ert)\n"
                    "(ert-deftest qg-elisp-tests-missing-only () (should t))\n"
                    "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-missing-\")\n"))
-          (let* ((qg-elisp-child--only "qg-elisp-tests-missing-absent")
-                 (failure (should-error
-                           (qg-elisp-child--suite-report root "missing.el"))))
+          (let* ((failure (should-error
+                           (qg-elisp-child--suite-report
+                            root "missing.el" nil nil "qg-elisp-tests-missing-absent"))))
             (should (string-match-p "Suite selector did not select test"
                                     (error-message-string failure)))))
-      (qg-elisp-tests--delete directory))))
+        (qg-elisp-tests--delete directory))))))
 
 (ert-deftest qg-elisp-tests-lint-compile ()
   "Compile a clean and a warning fixture into a temporary directory."
@@ -1910,7 +1919,7 @@ Record nil when the counter for children is unavailable."
   (should (require 'qg-api nil t))
   (should (require 'qg-definitions nil t))
   (should (require 'qg-elisp-comments nil t))
-  (should (require 'qg-elisp-probe nil t))
+  (should (require 'qg-elisp-child nil t))
   (should (require 'qg-graph nil t))
   (should (require 'qg-names nil t))
   (should (require 'qg-shape nil t))
@@ -1969,24 +1978,24 @@ Record nil when the counter for children is unavailable."
               (should (equal (qg-elisp-comments--file source) [[] 1 1 nil nil nil]))
               (should (equal (car (qg-elisp-comments--input source))
                              "(defun sample () \"Text.\")\n"))
-              (should-not (qg-elisp-probe--collect nil origins tests))
-              (should-not (qg-elisp-probe--definitions-report
+              (should-not (qg-elisp-child--probe-collect nil origins tests))
+              (should-not (qg-elisp-child--probe-definitions-report
                            tests forms-table definition-table assertion-table))
-              (should (functionp (qg-elisp-probe--entry
+              (should (functionp (qg-elisp-child--probe-entry
                                   nil origins tests forms-table definition-table
                                   assertion-table outcomes failures)))
-              (cl-letf (((symbol-function 'qg-elisp-stage--run-tests)
+              (cl-letf (((symbol-function 'qg-elisp-child--run-tests)
                          (lambda (&rest _arguments) (error "Stop"))))
-                (qg-elisp-probe--execute
+                (qg-elisp-child--probe-execute
                  directory "missing.el" nil origins tests forms-table
                  definition-table assertion-table outcomes failures
                  errors collection)
                 (should (equal (gethash "<suite startup>" errors) "Stop")))
-              (should (equal (qg-elisp-probe--nested-assertions
+              (should (equal (qg-elisp-child--probe-nested-assertions
                               (list (list 'should 'sample)))
                              '((should sample))))
-              (should-not (qg-elisp-probe--outcomes nil outcomes failures))
-              (should (eq (qg-elisp-probe--request request) :null))
+              (should-not (qg-elisp-child--probe-outcomes nil outcomes failures))
+              (should (eq (qg-elisp-child--probe-request request) :null))
               (qg-graph--base-provider-progns
                (list '(progn (provide 'feature))) "sample.el" providers)
               (should (member "sample.el" (gethash 'feature providers)))
@@ -2089,9 +2098,9 @@ Record nil when the counter for children is unavailable."
     (qg-elisp-tests--write directory "suite2.el"
                            "(ert-deftest qg-elisp-probe-second () \"Temp.\" (should t))\n")
     (unwind-protect
-        (cl-letf (((symbol-function 'qg-elisp-stage--test-id)
+        (cl-letf (((symbol-function 'qg-elisp-child--test-id)
                    (lambda (test) (symbol-name (ert-test-name test))))
-                  ((symbol-function 'qg-elisp-stage--run-tests)
+                  ((symbol-function 'qg-elisp-child--run-tests)
                    (lambda (root suite-name callback)
                      (let ((load-file-name (expand-file-name suite-name root)))
                        (load (expand-file-name suite-name root) nil t))
@@ -2099,13 +2108,13 @@ Record nil when the counter for children is unavailable."
                               (if (equal suite-name "suite.el")
                                   '(member qg-elisp-probe-first)
                                 '(member qg-elisp-probe-second)))))
-                  ((symbol-function 'qg-elisp-stage--write)
+                  ((symbol-function 'qg-elisp-child--write)
                    (lambda (file document)
                      (with-temp-file file
                        (insert (json-encode document))))))
           (let* ((request (qg-elisp-tests--json-file directory request-file '((tests . ()))))
                  (report (expand-file-name report-file directory)))
-            (qg-elisp-probe--run directory suite report request)
+            (qg-elisp-child--probe-run directory suite report request)
             (should (string-match-p "qg-elisp-probe-first"
                                     (with-temp-buffer
                                       (insert-file-contents report)
@@ -2114,57 +2123,57 @@ Record nil when the counter for children is unavailable."
                            directory selected-file
                            '((tests . ((qg-elisp-probe-second . "suite2.el"))))))
                  (report (expand-file-name report-file directory)))
-            (qg-elisp-probe--run directory "suite2.el" report request)
+            (qg-elisp-child--probe-run directory "suite2.el" report request)
             (should (string-match-p "\"passed\""
                                     (with-temp-buffer
                                       (insert-file-contents report)
                                       (buffer-string))))))
       (qg-elisp-tests--delete directory))
-    (should (equal (qg-elisp-probe--assertions '(should (list (should-not x) '(should y))))
+    (should (equal (qg-elisp-child--probe-assertions '(should (list (should-not x) '(should y))))
                    '((should (list (should-not x) '(should y))))))
-    (should (qg-elisp-probe--assertion-head-p 'should-error))
-    (should (equal (qg-elisp-probe--failure '(ert-test-failed nil))
+    (should (qg-elisp-child--probe-assertion-head-p 'should-error))
+    (should (equal (qg-elisp-child--probe-failure '(ert-test-failed nil))
                    [["assertion" nil nil]]))
-    (should (equal (qg-elisp-probe--failure '(void-function sample))
+    (should (equal (qg-elisp-child--probe-failure '(void-function sample))
                    [["missing_definition" "sample" nil]]))
-    (should (equal (qg-elisp-probe--failure '(error "x")) [["other" nil nil]]))
+    (should (equal (qg-elisp-child--probe-failure '(error "x")) [["other" nil nil]]))
     (let* ((test (make-ert-test :name 'sample :body (lambda () t)))
            (passed (make-ert-test-passed))
            (failed (make-ert-test-failed
                     :condition '(ert-test-failed nil) :backtrace nil :infos nil))
            (skipped (make-ert-test-skipped
                      :condition nil :backtrace nil :infos nil)))
-      (should (equal (qg-elisp-probe--result-outcome test passed) "passed"))
-      (should (equal (qg-elisp-probe--result-outcome test failed) "failed"))
-      (should (equal (qg-elisp-probe--result-outcome test skipped) "skipped"))
-      (should-not (qg-elisp-probe--result-outcome test 37))
+      (should (equal (qg-elisp-child--probe-result-outcome test passed) "passed"))
+      (should (equal (qg-elisp-child--probe-result-outcome test failed) "failed"))
+      (should (equal (qg-elisp-child--probe-result-outcome test skipped) "skipped"))
+      (should-not (qg-elisp-child--probe-result-outcome test 37))
       (let ((definitions (make-hash-table :test 'equal))
             (assertions (make-hash-table :test 'equal)))
-        (qg-elisp-probe--record-definition
+        (qg-elisp-child--probe-record-definition
          "sample" '(sample nil "Doc." (should t)) definitions assertions)
         (should (stringp (gethash "sample" definitions)))
         (should (stringp (gethash "sample" assertions))))
-      (cl-letf (((symbol-function 'qg-elisp-stage--test-id)
+      (cl-letf (((symbol-function 'qg-elisp-child--test-id)
                  (lambda (_test) "sample")))
         (let ((outcomes (make-hash-table :test 'equal))
               (failures (make-hash-table :test 'equal)))
-          (qg-elisp-probe--record-result test failed outcomes failures)
+          (qg-elisp-child--probe-record-result test failed outcomes failures)
           (should (equal (gethash "sample" outcomes) "failed"))
           (should (gethash "sample" failures)))))
     (let ((errors (make-hash-table :test 'equal))
           (collection (make-hash-table :test 'equal)))
-      (qg-elisp-probe--record-startup '(error "Boom") errors collection)
+      (qg-elisp-child--probe-record-startup '(error "Boom") errors collection)
       (should (equal (gethash "<suite startup>" errors) "Boom"))
       (should (gethash "<suite startup>" collection)))
     (let ((origins (make-hash-table :test 'equal))
           (registered nil))
       (let ((load-file-name "/tmp/root/suite.el"))
-        (qg-elisp-probe--record-origin
+        (qg-elisp-child--probe-record-origin
          'sample 'ignored origins (lambda (name test) (setq registered (cons name test))) "/tmp/root/"))
       (should (equal (gethash "sample" origins) "suite.el"))
       (should registered))
     (let ((forms (make-hash-table :test 'equal)))
-      (qg-elisp-probe--record-form '(sample nil "Doc.") forms (lambda (&rest body) body))
+      (qg-elisp-child--probe-record-form '(sample nil "Doc.") forms (lambda (&rest body) body))
       (should (gethash "sample" forms))))))
 
 (provide 'qg-elisp-tests)

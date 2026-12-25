@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -16,10 +17,12 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
+from .json_input import array, array_of, field as json_field, load_json, optional_field
+from .run_state import RunState
 from .runner import ProcessSupervisor, explicit_environment
 
 
-STAGE_FILENAME = "stage.el"
+STAGE_FILENAME = "workers.json"
 _SHARD_POLL_INTERVAL_SECONDS = 0.01
 
 
@@ -27,11 +30,16 @@ _SHARD_POLL_INTERVAL_SECONDS = 0.01
 class _ShardCommands:
     directory: Path
     temporary: Path
-    commands: list[list[str]]
+    root: Path
+    files: tuple[str, ...]
+    suite: str
+    load_path: tuple[str, ...]
+    limit: int
+    only: str | None
 
     @property
     def ready(self) -> Path:
-        return self.directory / "workers.json"
+        return self.directory / STAGE_FILENAME
 
     def workdir(self, index: int) -> Path:
         return self.directory / f"child-{index}"
@@ -42,17 +50,15 @@ def lisp_string(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def stage_worker(directory: Path, index: int, workers: int, ready: Path, only: str | None = None) -> None:
-    """Write a private copy of the ERT driver with its execution settings."""
-    source = Path(__file__).with_name("elisp") / "qg-elisp-child.el"
-    stage = directory / STAGE_FILENAME
-    text = source.read_text(encoding="utf-8").replace("qg-elisp-child", "qg-elisp-stage")
-    text = text.replace("qg-elisp-stage--run (", "qg-elisp-child--run (")
-    if workers > 1:
-        text += f"\n(setq qg-elisp-stage--shard '({index} {workers} {lisp_string(str(ready))}))\n"
-    if only is not None:
-        text += f"\n(setq qg-elisp-stage--only {lisp_string(only)})\n"
-    stage.write_text(text, encoding="utf-8")
+def stage_worker(command: str, operands: tuple[str, ...]) -> str:
+    """Return COMMAND called with its literal Lisp OPERANDS."""
+    return f"({command} {' '.join(operands)})"
+
+
+def _lisp_strings(values: Iterable[str | Path], base: Path | None = None) -> str:
+    return " ".join(
+        lisp_string(str(base / value if base is not None else value)) for value in values
+    )
 
 
 def _write_status(workdir: Path, status: int | str) -> None:
@@ -75,11 +81,32 @@ def _launch(
     try:
         temporary = child_temporary(shards.temporary, index)
         temporary.mkdir(mode=0o700)
-        stage_worker(workdir, index, workers, shards.ready, only)
+        shard_form = "nil" if workers <= 1 else f"'({index} {workers})"
+        only_form = "nil" if only is None else lisp_string(only)
+        paths = _lisp_strings(shards.files)
+        form = stage_worker(
+            "qg-elisp-child--run",
+            (
+                lisp_string(str(shards.root) + "/"), f"'({paths})", lisp_string(shards.suite),
+                lisp_string(str(RunState(workdir).result)), shard_form,
+                lisp_string(str(shards.ready)), only_form,
+            ),
+        )
+        cache = json.dumps(str(workdir / "eln"), ensure_ascii=False)
+        directories = _lisp_strings(shards.load_path, shards.root.resolve())
+        setup = (
+            f"(progn (when (featurep 'native-compile) "
+            f"(startup-redirect-eln-cache {cache})) "
+            f"(setq load-path (append '({directories}) load-path)))"
+        )
         return ProcessSupervisor.start(
             processes,
-            shards.commands[index],
+            [
+                "emacs", "-Q", "--batch", "--eval", setup,
+                "-l", "qg-elisp-child.el", "--eval", form,
+            ],
             options=ProcessSupervisor.Options(
+                cwd=Path(__file__).resolve().parent,
                 stdin=subprocess.DEVNULL,
                 env=explicit_environment() | {"TMPDIR": str(temporary)},
             ),
@@ -101,16 +128,27 @@ def selected_worker_count(path: Path, limit: int) -> int | None:
     raise ValueError(f"expected worker count 1 through {limit}, got {workers!r}")
 
 
-def _read_request(stream: TextIO) -> tuple[Path, Path, list[list[str]], str | None]:
-    match json.load(stream):
-        case [str() as directory, str() as temporary, commands, str() | None as only] if (
-            isinstance(commands, list) and all(
-                isinstance(command, list) and all(isinstance(part, str) for part in command)
-                for command in commands
-            )
-        ):
-            return Path(directory), Path(temporary), commands, only
-    raise ValueError("invalid Elisp shard supervisor request")
+def _read_request(stream: TextIO) -> _ShardCommands:
+    try:
+        values = array(load_json(stream.read()), "invalid Elisp shard supervisor request")
+        if len(values) != 8:
+            raise ValueError("invalid Elisp shard supervisor request")
+        directory, temporary, root, files, suite, load_path, limit, only = values
+        workers = json_field(limit, int, "limit")
+        if type(workers) is not int or workers < 1:
+            raise ValueError("invalid Elisp shard supervisor request")
+        return _ShardCommands(
+            Path(json_field(directory, str, "directory")),
+            Path(json_field(temporary, str, "temporary")),
+            Path(json_field(root, str, "root")),
+            tuple(array_of(files, str, "files")),
+            json_field(suite, str, "suite"),
+            tuple(array_of(load_path, str, "load_path")),
+            workers,
+            optional_field(only, str, "only"),
+        )
+    except (TypeError, ValueError) as error:
+        raise ValueError("invalid Elisp shard supervisor request") from error
 
 
 def _record_exits(shards: _ShardCommands, pending: dict[int, subprocess.Popen[bytes]]) -> None:
@@ -132,11 +170,9 @@ def _launch_followers(
 
 
 def _supervise() -> None:
-    directory, temporary, commands, only = _read_request(sys.stdin)
-    limit = len(commands)
-    shards = _ShardCommands(directory, temporary, commands)
+    shards = _read_request(sys.stdin)
     with ProcessSupervisor.supervise(ProcessSupervisor.Mode.INHERITED) as processes:
-        first = _launch(processes, shards, 0, limit, only)
+        first = _launch(processes, shards, 0, shards.limit, shards.only)
         if first is None:
             return
         pending = {0: first}
@@ -146,7 +182,7 @@ def _supervise() -> None:
             _record_exits(shards, pending)
             if workers is not None:
                 continue
-            workers = selected_worker_count(shards.ready, limit)
+            workers = selected_worker_count(shards.ready, shards.limit)
             if workers is not None:
                 _launch_followers(processes, shards, pending, workers)
 

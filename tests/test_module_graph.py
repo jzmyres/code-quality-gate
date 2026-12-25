@@ -1391,6 +1391,7 @@ class ModuleGraphTests(_GraphFixture):
         expected = {
             *(("elisp/__init__.py", f"elisp/{helper}") for helper in helpers),
             ("elisp_tests.py", "elisp_shards.py"),
+            ("elisp_shards.py", "qg-elisp-child.el"),
             ("output_patterns.py", "regexrun.py"),
             ("python_lang.py", "pytest_mutation_run.py"),
             ("python_tests.py", "covrun.py"),
@@ -1410,19 +1411,6 @@ class ModuleGraphTests(_GraphFixture):
             {(f"quality_gate/{source}", f"quality_gate/{target}") for source, target in expected},
         )
         self.assertTrue(all(not row.uses_names for row in launches))
-
-    def test_staged_elisp_worker_launch_has_no_guessed_target(self) -> None:
-        launcher = "quality_gate/elisp_shards.py"
-        sources = {launcher: "python", "quality_gate/elisp/qg-elisp-child.el": "lisp"}
-        extraction = module_graph._dependencies(GATE, sources, execution=module_graph.GraphExecution(
-            driver_for=module_graph.edge_driver(adapters.language_drivers()),
-        ))
-        self.assertEqual([row for row in extraction.edges if row.kind == "launch"], [])
-        self.assertEqual(
-            [(row["operand"], row["possible_targets"]) for row in extraction.evidence.unresolved
-             if row["file"] == launcher and row["kind"] == "launch"],
-            [("quality_gate.runner.ProcessSupervisor.start", [])],
-        )
 
     def test_module_graph_syntax_error(self) -> None:
         self.configure_graph()

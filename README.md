@@ -164,7 +164,7 @@ and hygiene,
 with complexity from shfmt, `crap.py` defines the score for all three languages,
 `variant_dispatch.py` refuses a
 vocabulary listed in two places and a format guessed by trial, `elisp_tests.py` and
-`elisp/qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
+`qg-elisp-child.el` run an ERT suite with Edebug coverage, `elisp_crap.py` and
 `elisp/qg-elisp-complexity.el` join that coverage with the Emacs Lisp decision rules,
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc.
 The gate's own Emacs Lisp readers live as `.el` source files under `quality_gate/elisp/`

@@ -147,7 +147,7 @@ class ElispTests(FixtureCase):
                 if edit_reports is not None:
                     request = options["stdin"]
                     assert request is not None
-                    directory, *_ = json.loads(request)
+                    directory = json.loads(request)[0]
                     edit_reports(Path(directory))
                 return result
             return run(argv, **options)
@@ -1207,7 +1207,7 @@ adapter = "lint"
 
     def test_measuring_an_identical_helper_keeps_the_stage_separate(self) -> None:
         """Bind the same vector for the before hook that an Edebug entry would bind."""
-        helper = (GATE / "quality_gate/elisp/qg-elisp-child.el").read_text(encoding="utf-8")
+        helper = (GATE / "quality_gate/qg-elisp-child.el").read_text(encoding="utf-8")
         self.add_file("src/core.el", helper)
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest helper-test () (let ((qg-elisp-child--counts [0])) "
@@ -1254,33 +1254,54 @@ adapter = "lint"
 
 
 class ElispShardSupervisionTests(FixtureCase):
-    """Run the shard command on stand-in workers that record their pid, then wait to be stopped."""
+    """Run the shard command on stand-in Emacs workers that record their pid, then wait."""
 
     def setUp(self) -> None:
         super().setUp()
         self.directory = self.base / "shards"
         self.temporary = self.base / "temporary"
+        self.bin = self.base / "bin"
         self.directory.mkdir()
         self.temporary.mkdir()
+        self.bin.mkdir()
+        self.emacs = self.bin / "emacs"
 
-    def worker(self, index: int) -> list[str]:
-        ready = self.directory / "workers.json"
-        publish = f"mv {shlex.quote(f'{ready}.tmp')} {shlex.quote(str(ready))}; " if index == 0 else ""
-        pid = shlex.quote(str(self.base / f"pid-{index}"))
-        return ["sh", "-c", (
-            f"echo $$ > {pid}.tmp; mv {pid}.tmp {pid}; echo 2 > {shlex.quote(f'{ready}.tmp')}; "
-            f"{publish}exec sleep 30"
-        )]
+    def install_worker(self, *, block_follower: bool = False) -> None:
+        ready_path = self.directory / "workers.json"
+        blocker = (
+            f"if [ \"$index\" = 0 ]; then : > {shlex.quote(str(self.directory / 'child-1'))}; fi\n"
+            if block_follower else ""
+        )
+        self.emacs.write_text(
+            "#!/bin/sh\n"
+            "index=\"${TMPDIR##*-}\"\n"
+            f"pid={shlex.quote(str(self.base / 'pid'))}-$index\n"
+            "echo $$ > \"$pid.tmp\"\n"
+            "mv \"$pid.tmp\" \"$pid\"\n"
+            + blocker +
+            "if [ \"$index\" = 0 ]; then\n"
+            f"  echo 2 > {shlex.quote(str(ready_path) + '.tmp')}\n"
+            f"  mv {shlex.quote(str(ready_path) + '.tmp')} {shlex.quote(str(ready_path))}\n"
+            "fi\n"
+            "exec sleep 30\n",
+            encoding="utf-8",
+        )
+        self.emacs.chmod(0o755)
 
-    def start(self, commands: list[list[str]]) -> subprocess.Popen[bytes]:
+    def start(self) -> subprocess.Popen[bytes]:
         script = str(Path(collector.__file__).with_name("elisp_shards.py"))
-        request = json.dumps([str(self.directory), str(self.temporary), commands, None])
+        request = [
+            str(self.directory), str(self.temporary), str(self.repo),
+            [], "tests/suite.el", [], 2, None,
+        ]
         stdin = self.base / "request.json"
-        stdin.write_text(request, encoding="utf-8")
+        stdin.write_text(json.dumps(request), encoding="utf-8")
+        environment = self.env()
+        environment["PATH"] = f"{self.bin}{os.pathsep}{environment['PATH']}"
         with stdin.open("rb") as source, (self.base / "stderr").open("wb") as errors:
             process = subprocess.Popen(
                 [*self.python_prefix(), script], stdin=source, stderr=errors, start_new_session=True,
-                preexec_fn=interruptible,
+                preexec_fn=interruptible, env=environment,
             )
         self.addCleanup(self.stop_leftovers, process)
         return process
@@ -1303,7 +1324,8 @@ class ElispShardSupervisionTests(FixtureCase):
             os.kill(pid, 0)
 
     def test_interrupted_emacs_batch_stops_and_reaps_running_workers(self) -> None:
-        process = self.start([self.worker(0), self.worker(1)])
+        self.install_worker()
+        process = self.start()
         pids = [self.worker_pid(process, index) for index in range(2)]
         process.send_signal(signal.SIGINT)
         status, stderr = self.finish(process)
@@ -1313,21 +1335,28 @@ class ElispShardSupervisionTests(FixtureCase):
             self.assert_gone(pid)
 
     def test_failed_emacs_worker_launch_stops_the_earlier_worker(self) -> None:
-        process = self.start([self.worker(0), ["sh\0"]])
+        from quality_gate import elisp_shards
+
+        self.assertEqual(elisp_shards._lisp_strings(("a", "b")), '"a" "b"')
+        self.install_worker(block_follower=True)
+        process = self.start()
         pid = self.worker_pid(process, 0)
         status, stderr = self.finish(process)
         self.assertEqual(status, 1, stderr)
-        self.assertIn("embedded null byte", stderr)
+        self.assertIn("File exists", stderr)
         self.assert_gone(pid)
 
     def test_invalid_shard_request_is_refused(self) -> None:
         script = str(Path(collector.__file__).with_name("elisp_shards.py"))
+        valid = [
+            str(self.directory), str(self.temporary), str(self.repo),
+            [], "tests/suite.el", [], 2, None,
+        ]
         requests = (
             ("{}", "invalid Elisp shard supervisor request"),
-            (json.dumps([str(self.directory), str(self.temporary), [1], None]),
-             "invalid Elisp shard supervisor request"),
-            (json.dumps([str(self.directory), str(self.temporary), [["sh", 1]], None]),
-             "invalid Elisp shard supervisor request"),
+            (json.dumps(valid[:-1]), "invalid Elisp shard supervisor request"),
+            (json.dumps([*valid[:6], 0, None]), "invalid Elisp shard supervisor request"),
+            (json.dumps([*valid[:3], [1], *valid[4:]]), "invalid Elisp shard supervisor request"),
         )
         for request, message in requests:
             with self.subTest(message=message):
