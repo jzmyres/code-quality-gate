@@ -203,19 +203,19 @@ class _LispScope:
     def _scan_list(self, form: list[_LispForm], env: set[str]) -> None:
         head = next(_lisp_atoms(form[1]), "") if len(form) > 2 and not isinstance(form[1], list) else ""
         self.names.other.add(head)
-        match [head, *form[2:-1]]:
-            case ["let" | "let*", list(bindings), *body]:
+        match head, form[2:-1]:
+            case "let" | "let*", [list(bindings), *body]:
                 self.scan(body, self._let(bindings, env, sequential=head == "let*"))
-            case ["dolist" | "dotimes", [_, variable, *values, _], *body]:
+            case "dolist" | "dotimes", [[_, variable, *values, _], *body]:
                 self.scan(values, env)
                 self.scan(body, env | self._bind(variable))
-            case ["condition-case", variable, guarded, *handlers]:
+            case "condition-case", [variable, guarded, *handlers]:
                 self.scan([guarded], env)
                 self.scan(handlers, env | self._bind(variable))
-            case [_, *rest] if (place := _LISP_PARAMETERS.get(head)) and len(rest) >= place:
+            case _, rest if (place := _LISP_PARAMETERS.get(head)) and len(rest) >= place:
                 self.names.other.update(name for item in rest[:place - 1] for name in _lisp_atoms(item))
                 self.scan(rest[place:], env | self.parameters(rest[place - 1]))
-            case [_, *rest]:
+            case _, rest:
                 self.scan(rest if head else form[1:-1], env)
 
 
@@ -302,8 +302,9 @@ def _shell_lines(source: str) -> list[_Span]:
 def _shell_block(source: str) -> str:
     if not _shell_lines(source):
         return source
-    shebang, body = re.fullmatch(r"(#![^\n]*\n)?(.*)", source, re.DOTALL).groups("")
-    return f"{shebang}{{\n{body}\n}}\n"
+    lines = source.splitlines(keepends=True)
+    first = 1 if source.startswith("#!") else 0
+    return "".join((*lines[:first], "{\n", *lines[first:], "\n}\n"))
 
 
 def _shell_layout(source: str) -> str:
@@ -360,25 +361,14 @@ def _rename(names: dict[str, _Names], files: dict[str, str]) -> dict[str, str]:
     return result
 
 
-def _each(
-    files: dict[str, str], languages: dict[str, _Language], way: Callable[[_Language], Rewriter],
-) -> dict[str, str]:
-    return files | {path: way(language)(files[path]) for path, language in languages.items()}
-
-
-WAYS: dict[str, Callable[[dict[str, str], dict[str, _Language]], dict[str, str]]] = {
-    "block": lambda files, languages: _each(files, languages, lambda language: language.block),
-    "layout": lambda files, languages: _each(files, languages, lambda language: language.layout),
-    "rename": lambda files, languages: _rename(
-        {path: language.names(files[path]) for path, language in languages.items()}, files,
-    ),
-}
-
-
-def rewrite_files(files: dict[str, str], way: str) -> dict[str, str]:
-    """Rewrite the sources among FILES in the named WAY and keep the policy file as it is."""
+def rewrite_files(files: dict[str, str], *, block: bool) -> dict[str, str]:
+    """Rename the local variables of the sources among FILES, space them out and, with BLOCK, wrap them."""
     languages = {
         path: language for path in files if path != "quality-gate.toml"
         for language in _LANGUAGES if path.endswith(language.suffixes)
     }
-    return WAYS[way](files, languages)
+    result = _rename({path: language.names(files[path]) for path, language in languages.items()}, files)
+    for path, language in languages.items():
+        spaced = language.layout(result[path])
+        result[path] = language.block(spaced) if block else spaced
+    return result

@@ -152,12 +152,11 @@ def _unwrapped(statements: list[JsonValue], comments: list[JsonValue]) -> Iterat
     """Replace each block that only groups statements with those statements, and collect its comments."""
     for statement in statements:
         match statement:
-            case {"Cmd": {"Type": "Block", "Stmts": list(children)} as block, **rest} if all(
+            case {"Cmd": {"Type": "Block", "Stmts": list(children), **block}, **rest} if all(
                 isinstance(value, dict) for key, value in rest.items() if key != "Comments"
             ):
-                for held in (rest.get("Comments"), block.get("Last")):
-                    if isinstance(held, list):
-                        comments.extend(held)
+                comments.extend(array(rest.get("Comments", []), "Comments"))
+                comments.extend(array(block.get("Last", []), "Last"))
                 yield from _unwrapped(children, comments)
             case _:
                 yield statement

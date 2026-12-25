@@ -8,7 +8,7 @@ from dataclasses import replace
 from unittest import mock
 
 from support import GATE
-from support_rewrites import WAYS, rewrite_files
+from support_rewrites import rewrite_files
 
 from quality_gate import adapters, checks, python_types
 from quality_gate.runner import RunResult
@@ -71,27 +71,24 @@ def _parts() -> list[dict[str, checks._CatalogFixture]]:
     return parts
 
 
-def _adds_what_is_measured(fixture: checks._CatalogFixture, way: str) -> bool:
-    """Report a block added for a rule that compares text of any language, to which it is more equal text."""
-    return way == "block" and fixture.language == "any" and fixture.expect == "pass"
+def _rewritten(fixture: checks._CatalogFixture) -> checks._CatalogFixture:
+    """Apply every rewrite, except a block where the rule allows only so much equal text in any language."""
+    block = fixture.language != "any" or fixture.expect != "pass"
+    commits = tuple((message, rewrite_files(files, block=block)) for message, files in fixture.commits)
+    return replace(fixture, commits=commits)
 
 
 class CatalogRewriteTests(unittest.TestCase):
-    """Judge every source example again after each rewrite that changes it."""
+    """Judge every source example again with its locals renamed, spaced out and wrapped in a block."""
 
     def _judge(self, part: int) -> None:
         catalog = checks._catalog_languages()
         no_diagnostics = RunResult((), "completed", 0, stdout=b"")
         self.enterContext(mock.patch.object(python_types, "run", return_value=no_diagnostics))
         for name, fixture in _parts()[part].items():
-            for way in WAYS:
-                commits = tuple((message, rewrite_files(files, way)) for message, files in fixture.commits)
-                if commits == fixture.commits or _adds_what_is_measured(fixture, way):
-                    continue
-                with self.subTest(name=name, way=way):
-                    rewritten = replace(fixture, commits=commits)
-                    _outcome, problem = checks._judge_fixture(rewritten, catalog, checks._run_this_gate)
-                    self.assertIsNone(problem)
+            with self.subTest(name=name):
+                _outcome, problem = checks._judge_fixture(_rewritten(fixture), catalog, checks._run_this_gate)
+                self.assertIsNone(problem)
 
 
 def _part_test(part: int) -> Callable[[CatalogRewriteTests], None]:
