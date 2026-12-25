@@ -5,8 +5,7 @@ The targeted run executes first. The comparison full run uses the same candidate
 diff. Both runs reevaluate findings against their configured thresholds.
 
 The preflight answer is what `check --preflight --diff-base` gives for the case's candidate under
-the case's policy. The preflight measures the module graph before any suite that selects from it,
-whatever order the policy lists checks in.
+the case's policy with a module graph check, as consuming repositories have.
 `Caught:` the preflight exits 1, and the named check reports one finding or reason that shows every
 quoted term after the check. `Not caught:` the preflight passes for the stated reason, while both the
 changed-scope run and the full run reject the candidate, as the comparison tests require. When a

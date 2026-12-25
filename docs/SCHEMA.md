@@ -445,7 +445,8 @@ Top-level keys:
 * `classes` - the convention-table classes seen in the inventory, keyed by class name. Each entry
   has a boolean `code` flag, an array of configured check IDs that select the class in policy order,
   and a string `description`. Preflight error documents can omit the table.
-* `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order.
+* `checks` - `inventory`, `hygiene`, and the configured checks that ran, in that order. A
+  `check --preflight` runs and lists its module graph checks ahead of the other configured checks.
 * `ledger` - rows per check and language and per dynamic evaluation, described under
   [missing readers](#standard-profile).
 * `guidance` - required except when `decision` is `error`, when it may be absent.
@@ -471,9 +472,7 @@ Top-level keys:
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result. It has `changed_only`,
-  `widened` and `selected`, each in policy order, and `graph`. A preflight measures the module graph
-  before any suite that selects tests from it, whatever order the policy lists checks in and also
-  when the policy lists no module graph check. `changed_only` lists the ids of the
+  `widened` and `selected`, each in policy order, and `graph`. `changed_only` lists the ids of the
   file-local and suite-evidence checks measured on
   the changed paths alone, with suite-evidence checks judging the selected tests, or `[]`. `widened`
   lists one `{id, reason}` object per file-local check that ran on every file, or `[]`. Its reason
@@ -481,10 +480,11 @@ Top-level keys:
   `the policy file PATH changed`, `the tool lock PATH changed`, `the gate source PATH changed`,
   or `the gate checkout PATH changed`. Both keys describe the plan. A check that an inventory
   failure skipped reports that in its own check row. `widened` also lists each suite check that a
-  preflight could run on selected files but ran whole. Its reason joins the changed policy and tool
-  lock clauses above with `the diff base has no changed paths`, the measured graph's gap,
-  `the module graph check ID did not extract the graph: REASON`,
-  `the module graph check ID has reader refusals`, one `changed path PATH no longer exists` or
+  preflight could run on selected files but ran whole. Its reason joins the changed policy
+  and tool lock clauses above with
+  `the policy has no module graph check that a preflight runs`. When none of these apply, it names the
+  measured graph's gap, `the module graph check ID did not extract the graph: REASON`,
+  `the module graph check ID has reader refusals`, `no path changed since the diff base`, one `changed path PATH no longer exists` or
   `changed path PATH is not a module in the graph` clause
   per changed path outside the graph, or `changed code path PATH is not reached by any test file`
   for a changed code file that no test file reaches. Unresolved rows do not widen the selection.
@@ -493,8 +493,8 @@ Top-level keys:
   `the suite runner has no file selection` when its runner has no selection mechanism. `selected`
   lists one `{id, files}` object per suite check that ran on selected files, or `[]`: the sorted
   file paths handed to its runner. The test count is the check result's own. `graph` has boolean
-  `incomplete` and integer `unresolved`: whether the module graph the selection used is incomplete
-  and the number of its unresolved rows. A CRAP finding whose measured points are not all covered records
+  `incomplete` and integer `unresolved`: whether the configured module graph is incomplete and the
+  number of its unresolved rows. A CRAP finding whose measured points are not all covered records
   `the module graph is incomplete with N unresolved rows; a test outside the selection may cover the
   code` in its `message` when its required suite ran on selected tests under an incomplete graph.
 * `scope` - `targeted` for bare `check` or `--base`, `full` for explicit full

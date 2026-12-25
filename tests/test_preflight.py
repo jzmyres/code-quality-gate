@@ -4,7 +4,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
-import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -14,7 +13,7 @@ from unittest import mock
 import support_gate_delta
 from support import (
     PYTHON_TEST_HEADER, _FixtureSources, cycle_traversal, fixture_check, fixture_context, output,
-    report_array, report_object, report_rows, report_text, report_value, stub_check_result,
+    real_profile, report_array, report_object, report_rows, report_text, report_value, stub_check_result,
 )
 from support_gate_delta import (
     CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
@@ -32,7 +31,7 @@ from quality_gate.graph_evidence import (
 __all__ = ()
 
 COVERED = ["inventory", "hygiene", "lint", "chars", "tests"]
-NO_CHANGES = "the diff base has no changed paths"
+NO_GRAPH = "the policy has no module graph check that a preflight runs"
 ESCAPE = chr(27)
 VERIFICATION = '\n[checks.verification]\nadapter = "verification"\n'
 SHELL_CRAP = """
@@ -101,11 +100,10 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.delta.verify_base()
         result, document = self._preflight()
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertNotIn("check: module-graph", result.stderr)
         self.assertEqual([row["id"] for row in report_rows(document, "checks")], [*COVERED, "crap"])
         self.assertEqual(document["preflight"], {
             "changed_only": ["chars", "crap"],
-            "widened": [{"id": "tests", "reason": NO_CHANGES}],
+            "widened": [{"id": "tests", "reason": NO_GRAPH}],
             "selected": [],
             "graph": {"incomplete": False, "unresolved": 0},
         })
@@ -394,7 +392,11 @@ UNSELECTABLE_SCRIPT = (
 )
 THROUGH = "test_through.Through.test_through"
 UNRESOLVED = "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\nvalue = 1\n"
-SUITE_ONLY = f"""schema = 2
+SUITE_ONLY = f"""
+schema = 2
+
+[api_shape]
+error_root = "pkg.a.PackageError"
 
 [checks.tests]
 adapter = "tests"
@@ -403,6 +405,16 @@ adapter = "tests"
 run = {UNITTEST_COMMAND}
 tests_pattern = '^Ran (\\d+) tests? in'
 """
+GATE_FILES = {
+    "gate/__init__.py": "",
+    "gate/tools.lock.toml": "schema = 1\n",
+    "gate/quality_gate/__init__.py": "",
+    "gate/quality_gate/helper.py": "value = 1\n",
+    "tests/test_gate.py": PYTHON_TEST_HEADER + (
+        "\nfrom gate.quality_gate import helper\nclass Gate(unittest.TestCase):\n"
+        "    def test_helper(self):\n        self.assertEqual(helper.value, 1)\n"
+    ),
+}
 
 
 def _tests_widened_reason(document: dict[str, object]) -> str:
@@ -418,13 +430,37 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         rows = report_rows(self.check_by_id(document, "tests"), "test_results")
         return sorted(str(row["id"]) for row in rows)
 
-    def _assert_selected_through(
-        self, result: subprocess.CompletedProcess[str], document: dict[str, object],
-    ) -> None:
-        self.assertEqual(report_value(document, "preflight", "selected"), [
-            {"id": "tests", "files": ["tests/test_through.py"]},
+    def _assert_selected(self, document: dict[str, object], path: str, test: str) -> None:
+        self.assertEqual(_tests_widened_reason(document), "")
+        self.assertEqual(report_value(document, "preflight", "selected"), [{"id": "tests", "files": [path]}])
+        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
+        self.assertEqual(self._ran(document), [test])
+
+    def test_suite_only_policy_runs_the_tests_that_reach_the_change(self) -> None:
+        self.delta.seed_suite_selection(SUITE_ONLY)
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        self.accept_types_of([
+            "pkg/__init__.py", "pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/d.py",
+            "tests/test_cases.py", "tests/test_through.py",
         ])
-        self.assertEqual((result.returncode, self._ran(document)), (0, [THROUGH]), output(result))
+        with real_profile():
+            _, document = self._preflight()
+        self._assert_selected(document, "tests/test_through.py", THROUGH)
+
+    def test_gate_source_change_runs_the_tests_that_reach_it(self) -> None:
+        for relative, content in GATE_FILES.items():
+            self.add_file(relative, content)
+        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
+        gate = self.repo / "gate"
+        self.add_file("gate/quality_gate/helper.py", "value = 1\nother = 2\n")
+        with gate_inputs_in(gate, gate / "tools.lock.toml"):
+            _, document = self._preflight()
+            self._assert_selected(document, "tests/test_gate.py", "test_gate.Gate.test_helper")
+            self.add_file("gate/tools.lock.toml", "schema = 1\n\n")
+            _, document = self._preflight()
+        self.assertEqual(report_value(document, "preflight", "selected"), [])
+        self.assertEqual(_tests_widened_reason(document), "the tool lock gate/tools.lock.toml changed")
+        self.assertEqual(len(self._ran(document)), 3)
 
     def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
         policy = suite_policy(run=UNITTEST_COMMAND)
@@ -471,68 +507,6 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 ])
                 self.assertEqual(report_value(document, "preflight", "widened"), [])
                 self.assertNotIn("not_covered", report_object(document, "preflight"))
-
-    def test_preflight_selects_when_policy_declares_only_its_suite(self) -> None:
-        self.delta.seed_suite_selection(SUITE_ONLY)
-        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
-        result, document = self._preflight()
-        self._assert_selected_through(result, document)
-        self.assertEqual(report_value(document, "preflight", "widened"), [])
-        self.assertEqual(
-            [row["id"] for row in report_rows(document, "checks")],
-            ["inventory", "hygiene", "tests"],
-        )
-
-    def test_preflight_suite_widens_for_policy_and_tool_lock_not_gate_source(self) -> None:
-        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
-        gate = self.repo / "gate"
-        self.add_file("gate/__init__.py", "")
-        self.add_file("gate/quality_gate/__init__.py", "")
-        self.add_file("gate/quality_gate/helper.py", "value = 1\n")
-        self.add_file("gate/tools.lock.toml", "schema = 1\n")
-        self.add_file(
-            "tests/test_gate.py",
-            PYTHON_TEST_HEADER + "\nfrom gate.quality_gate import helper\n"
-            "class Gate(unittest.TestCase):\n"
-            "    def test_helper(self):\n        self.assertEqual(helper.value, 1)\n",
-        )
-        self.commit_all()
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.delta.revision = base
-        cases = (
-            ("gate source", "gate/quality_gate/helper.py", "value = 1\nother = 2\n",
-             "the gate source gate/quality_gate/helper.py changed"),
-            ("policy", "quality-gate.toml", None,
-             "the policy file quality-gate.toml changed"),
-            ("tool lock", "gate/tools.lock.toml", "schema = 2\n",
-             "the tool lock gate/tools.lock.toml changed"),
-        )
-        for name, relative, content, expected in cases:
-            with self.subTest(case=name):
-                self.git("reset", "-q", "--hard", base)
-                self.git("clean", "-q", "-fd")
-                self.delta.revision = base
-                if content is None:
-                    with (self.repo / relative).open("a", encoding="utf-8") as stream:
-                        stream.write("\n")
-                else:
-                    self.add_file(relative, content)
-                with gate_inputs_in(gate, gate / "tools.lock.toml"):
-                    result, document = self._preflight()
-                self.assertEqual(result.returncode, 0, output(result))
-                widened = {
-                    row["id"]: report_text(row, "reason")
-                    for row in report_rows(document, "preflight", "widened")
-                }
-                if name == "gate source":
-                    self.assertIn(expected, widened["chars"])
-                    self.assertNotIn("tests", widened)
-                    self.assertEqual(report_value(document, "preflight", "selected"), [
-                        {"id": "tests", "files": ["tests/test_gate.py"]},
-                    ])
-                else:
-                    self.assertIn(expected, widened["tests"])
-                    self.assertEqual(report_value(document, "preflight", "selected"), [])
 
     def test_unresolved_rows_do_not_widen_selection(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
@@ -586,13 +560,10 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 append("pkg/a.py")
             return change
 
-        repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True))()
-        result, document = self._preflight()
-        self._assert_selected_through(result, document)
-        self.assertEqual(report_value(document, "preflight", "widened"), [])
-
         unselectable = suite_policy(run='["{python}", "tests/run_suite.py"]')
         cases: tuple[tuple[str, Callable[[], object], str], ...] = (
+            ("graph ordered after the suite", repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True)),
+             ""),
             ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
              "the suite command cannot select files: "),
             ("changed code no test reaches", lambda: self.add_file("pkg/d.py", UNRESOLVED),
@@ -607,6 +578,9 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 change()
                 result, document = self._preflight()
                 self.assertIn("preflight", document, output(result))
+                if name == "graph ordered after the suite":
+                    self._assert_selected(document, "tests/test_through.py", THROUGH)
+                    continue
                 tests = self.check_by_id(document, "tests")
                 measurement: dict[str, object] = {"tests": 2}
                 if name == "runner cannot select":

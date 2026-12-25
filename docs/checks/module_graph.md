@@ -305,10 +305,8 @@ imports in the file remain measurable. Reader refusals make the check an error; 
 Python dynamic imports are reported as located diagnostic rows. Inventory or policy failure can
 prevent extraction.
 
-A preflight measures the module graph before any suite that selects tests from it, whatever order
-the policy lists checks in, and also when the policy lists no `module_graph` check. It uses the
-first configured `module_graph` check's measured `modules` and `edges`, or measures the standard
-graph itself when the policy configures none. Unresolved rows do not widen the selection; they mark
-the graph incomplete and report their count. A failed extraction, a reader refusal, a deleted or
-non-module changed path, no changed paths in the diff base, or a changed code file no test file
-reaches makes the suite run whole.
+A preflight measures the `module_graph` checks before every other configured check, whatever order
+the policy lists them in, and selects the tests of each suite check from the first one's
+measured `modules` and `edges`. Unresolved rows do not widen the selection; they mark the graph incomplete and report
+their count. A failed extraction, a reader refusal, a diff with no changed path, a deleted or non-module changed path, or a
+changed code file no test file reaches makes the suite run whole.

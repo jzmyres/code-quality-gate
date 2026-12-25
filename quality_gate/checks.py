@@ -40,7 +40,6 @@ from .adapters import (
     load_config,
     measure_change_cost,
     measure_history,
-    survey_graph_check as _survey_graph_check,
 )
 from .files import (
     CheckScope,
@@ -209,7 +208,6 @@ class _ChangedOnly:
     root: Path = Path()
     suites: dict[str, tuple[str, ...]] = field(default_factory=dict)
     graph: str = ""
-    graph_check: CheckDef | None = None
     order: tuple[str, ...] = ()
     report: _PreflightReport | None = None
     runs: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
@@ -317,14 +315,16 @@ class _GraphReach:
     completed: dict[str, CheckResult]
 
     def gaps(self, root: Path, changed: frozenset[str]) -> list[str]:
-        """Name why the graph cannot select tests: no extraction, reader refusals or a changed path
-        that is not a module."""
+        """Name why the graph cannot select tests: no extraction, reader refusals, no changed path or
+        one that is not a module."""
         result = self.completed[self.check_id]
         graph = result.graph
         if graph is None:
             return [f"the module graph check {self.check_id} did not extract the graph: {result.reason}"]
         if graph.evidence.reader_refusals:
             return [f"the module graph check {self.check_id} has reader refusals"]
+        if not changed:
+            return ["no path changed since the diff base"]
         return self.missing(root, changed)
 
     def missing(self, root: Path, changed: frozenset[str]) -> list[str]:
@@ -1010,7 +1010,7 @@ def run_policy_checks(
     results: list[CheckResult] | None = None,
     progress: CheckProgress = _NO_PROGRESS,
 ) -> list[CheckResult]:
-    """Execute selected adapters in policy order inside a temporary evidence directory."""
+    """Execute selected adapters in the selection's order inside a temporary evidence directory."""
     config = workspace.config
     selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
     selected_checks = [config.checks[identifier] for identifier in selected]
@@ -1332,35 +1332,25 @@ def _changed_input_reasons(
 
 
 def _policy_inputs(config: Config) -> list[tuple[str, Path]]:
-    """Label the inputs a suite check widens for: the policy and tool lock."""
+    """Label the inputs that decide how every check runs: the policy and the tool lock."""
     return [
         ("the policy file", config.path.resolve()),
         ("the tool lock", default_lock_path().resolve()),
     ]
 
 
-def _preflight_graph(root: Path, config: Config, *, needed: bool) -> tuple[str, CheckDef | None]:
-    """Name the configured graph check, or build the implicit one when a suite needs selection."""
-    for check in config.checks.values():
-        if check_descriptor(check).read_only_graph:
-            return check.id, None
-    if not needed:
-        return "", None
-    check = _survey_graph_check(root, config.path)
-    identifier = check.id
-    suffix = 0
-    while identifier in config.checks:
-        suffix += 1
-        identifier = f"{check.id}-{suffix}"
-    return identifier, replace(check, id=identifier)
+def _graph_checks(config: Config) -> list[str]:
+    """List the module graph checks, which a preflight measures before any suite selects tests from them."""
+    return [check.id for check in config.checks.values() if check_descriptor(check).read_only_graph]
 
 
 def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedOnly:
     """Name the suite checks with the static reasons each runs whole, and the graph check that
     selects their tests."""
+    graphs = _graph_checks(config)
     inputs = _changed_input_reasons(root, _policy_inputs(config), narrowed.paths)
-    if not narrowed.paths:
-        inputs.append("the diff base has no changed paths")
+    if not graphs:
+        inputs.append("the policy has no module graph check that a preflight runs")
     suites: dict[str, tuple[str, ...]] = {}
     for check_id, check in config.checks.items():
         if "tests" not in check.evidence:
@@ -1369,10 +1359,7 @@ def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedO
         if check_descriptor(check).run_selection is None:
             reasons.append("the suite runner has no file selection")
         suites[check_id] = tuple(reasons)
-    graph, graph_check = _preflight_graph(
-        root, config, needed=any(not reasons for reasons in suites.values()),
-    )
-    return replace(narrowed, root=root, suites=suites, graph=graph, graph_check=graph_check)
+    return replace(narrowed, root=root, suites=suites, graph=next(iter(graphs), ""))
 
 
 def _changed_only_plan(
@@ -1453,21 +1440,6 @@ def _run_builtins(
     return files, classes, code
 
 
-def _finish_preflight_results(
-    results: list[CheckResult],
-    config: Config,
-    changed_only: _ChangedOnly,
-    report: _PreflightReport,
-) -> None:
-    """Record the graph status, drop an implicit graph result and restore policy check order."""
-    report["graph"] = changed_only.graph_status({result.id: result for result in results})
-    hidden = changed_only.graph_check
-    if hidden is not None:
-        results[:] = [result for result in results if result.id != hidden.id]
-    rank = {identifier: index for index, identifier in enumerate(config.checks)}
-    results[2:] = sorted(results[2:], key=lambda result: rank[result.id])
-
-
 def _check_command(
     root: Path,
     config: Config,
@@ -1479,15 +1451,9 @@ def _check_command(
     selected = list(config.checks) if selection.selected is None else selection.selected
     progress.plan([Builtin.INVENTORY, Builtin.HYGIENE, *selected])
     files, classes, code = _run_builtins(root, config, results, progress)
-    changed_only = selection.changed_only
-    graph_check = None if changed_only is None else changed_only.graph_check
-    execution_config = config if graph_check is None else replace(
-        config, checks={graph_check.id: graph_check, **config.checks},
-    )
     run_policy_checks(
         workspace=CheckInventory(
-            root=root, config=execution_config,
-            files=files, classes=classes, inventory_code=code,
+            root=root, config=config, files=files, classes=classes, inventory_code=code,
         ),
         selection=CheckSelectionPlan(
             selected_ids=selected,
@@ -1499,8 +1465,8 @@ def _check_command(
     )
     if selection.preflight is not None:
         assert selection.changed_only is not None
-        _finish_preflight_results(
-            results, config, selection.changed_only, selection.preflight,
+        selection.preflight["graph"] = selection.changed_only.graph_status(
+            {result.id: result for result in results},
         )
     return classes
 
@@ -1599,7 +1565,7 @@ def _run_check_engine(
     preflight: _PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
     if scope.name == _PREFLIGHT:
-        selected = list(config.checks)
+        selected = list(dict.fromkeys([*_graph_checks(config), *config.checks]))
         narrowed, widened = _changed_only_plan(root, config, scope)
         preflight = _PreflightReport(
             changed_only=list(narrowed.checks),
@@ -1609,10 +1575,6 @@ def _run_check_engine(
         )
         narrowed = replace(narrowed, order=tuple(config.checks), report=preflight)
         changed_only = _suite_plan(root, config, narrowed)
-        selected = (
-            list(dict.fromkeys([changed_only.graph, *config.checks]))
-            if changed_only.graph else list(config.checks)
-        )
     else:
         selected = _selected_check_ids(config, selection.only_ids)
     with _check_output(json_output=selection.json_output):

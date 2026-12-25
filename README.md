@@ -460,9 +460,11 @@ is a usage error. `--full` excludes `--only` and `--base`.
 `make preflight DIFF_BASE=<sha>` runs the gate on changed files and never passes a change by
 itself.
 
-`check --preflight --diff-base REV` runs inventory and hygiene, then every configured check,
-measuring the module graph before any suite that selects tests from it, including every check that
-runs a test suite or consumes suite evidence, and reports `scope: preflight`.
+`check --preflight --diff-base REV` runs inventory and hygiene, then the module graph, which the
+suites select their tests from, then every other check in policy order, including every check that
+runs a test suite or consumes suite evidence, and reports `scope: preflight`. The order in which a
+policy lists its checks does not change this, and neither does leaving the graph check to the
+standard profile.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--base`, `--full` or `--only`. Each conflict names both flags
@@ -492,26 +494,27 @@ the code` in its `message`.
 In a preserving commit range, `fails-first` also blocks every public name added or removed since the
 base, because such a range changes the public interface and must be labelled behaviour change.
 
-A preflight measures the module graph before any suite that selects tests from it, whatever order
-the policy lists checks in, and also when the policy lists no `module_graph` check. It runs a
-`tests` check with a Python runner only on the files that reach the change. It selects the files
-the check selects that are changed paths or that transitively import a changed path through the
-measured graph edges, whatever their names, and lists `{id, files}` in `preflight.selected`. A
-unittest command, or the shared unittest runner, loads each selected file that its discovery would
-load, under the `-s` start directory and matching the `-p` pattern, by module name with the standard
-unittest loader, so the file contributes exactly what unittest loads from that module. A pytest
-command collects as it does in full and keeps the items whose collecting file is selected. The test
-count is the check result's own. When the selection holds no test file, or the runner reports with
-exit status 5 that it discovered no test in the selected files, no test runs, the check passes, and
-its reason says `no test file imports the change: no test ran`. Unresolved rows do not widen the
-selection: the tests the graph knows reach the change run. The suite runs whole instead, with
-`{id, reason}` in `preflight.widened`, when the graph was not extracted or has a reader refusal, a
-changed path is not a module in the graph or no longer exists, the diff base has no changed paths, a
-changed code file is not reached by any test file, a changed path is the policy file or the tool
-lock, the command built for the suite cannot carry a selection, a unittest command is not discovery
-with `-s` or passes a positional discovery argument, a package `__init__.py` at or below its start
-directory on the way to a selected file defines `load_tests`, or the suite runner has no file
-selection: the Emacs Lisp runner. A changed code file no test file reaches is named in the reason.
+A preflight runs a `tests` check with a Python runner only on the files that reach the change. It selects the
+files the check selects that are changed paths or that transitively import a changed path through
+the edges the `module_graph` check measured first in the same run, whatever their names,
+and lists `{id, files}` in `preflight.selected`. A unittest command, or the shared unittest runner,
+loads each selected file that its discovery would load, under the `-s` start directory and matching
+the `-p` pattern, by module name with the standard unittest loader, so the file contributes exactly
+what unittest loads from that module. A pytest command collects as it does in full and keeps the
+items whose collecting file is selected. The test count is the check result's own.
+When the selection holds no test file, or the runner reports with exit status 5 that it
+discovered no test in the selected files, no test runs, the check passes, and its reason says
+`no test file imports the change: no test ran`. Unresolved rows do not widen the selection: the
+tests the graph knows reach the change run. The suite runs whole instead, with
+`{id, reason}` in `preflight.widened`, when neither the policy nor the standard profile gives the
+tree a `module_graph` check, the graph was not extracted or has a reader refusal, no
+path changed since the diff base, a changed path is not a module in the graph or no longer exists, a changed code file is not reached
+by any test file, a changed path is the policy file or the tool lock, the command built for
+the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, a package
+`__init__.py` at or below its start directory on the way to a selected file defines `load_tests`, or
+the suite runner has no file selection: the Emacs Lisp runner. A changed code file no test file
+reaches is named in the reason. A change to the gate's own source does not by itself run a suite
+whole: the graph says which tests reach it.
 A preflight never refuses to run a suite. A selected failing test rejects
 the preflight as it rejects the full run.
 
