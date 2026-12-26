@@ -184,17 +184,17 @@ def caller() -> int:
     return _private(2, "same") + TABLE["alpha"]
 '''
 _FORMATS = '''"""Try each reader instead of choosing one."""
+from . import readers
+
 FORMATS = ("json", "csv")
 
 
 def _read_json(value: str) -> str:
-    """Read one format."""
-    return value
+    return readers.json(value)
 
 
 def _read_csv(value: str) -> str:
-    """Read the other format."""
-    return value
+    return readers.csv(value)
 
 
 def load(value: str) -> str:
