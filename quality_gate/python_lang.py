@@ -58,7 +58,6 @@ from .languages import (
     ShapeSources,
     Suppressions,
     Surface,
-    VariantPaths,
     VariantShapes,
     Wrapper,
 )
@@ -3193,7 +3192,7 @@ def measure_speculative_generality(
     index.collect(result)
 
 
-_ENUM_AUTO_LOWERCASE = {"Enum": False, "StrEnum": True}
+_ENUM_AUTO_LOWERCASE = {"Enum": False, "StrEnum": True, "IntEnum": False, "Flag": False, "IntFlag": False}
 type _EnumMembers = dict[ast.ClassDef, dict[str, str]]
 
 
@@ -3203,21 +3202,45 @@ def _enum_name(target: _GeneralityTarget) -> str | None:
     return None
 
 
+def _enum_value_position(scope: _GeneralityScope) -> int | None:
+    """Locate the constructor argument assigned to a member's value."""
+    match scope.bindings.get("__new__"):
+        case [ast.FunctionDef(args=args, body=body)]:
+            parameters = [*args.posonlyargs, *args.args][1:]
+            positions = {arg.arg: index for index, arg in enumerate(parameters)}
+            for statement in body:
+                match statement:
+                    case ast.Assign(targets=[ast.Attribute(attr="_value_")], value=ast.Name(id=name)):
+                        return positions.get(name)
+    return None
+
+
 def _enum_members(
     bindings: _GeneralityPython, cls: ast.ClassDef, *, auto_lowercase: bool,
 ) -> dict[str, str]:
     scope = bindings.scopes[cls]
+    position = _enum_value_position(scope)
     members = {}
     for name, values in scope.bindings.items():
         match values:
-            case [ast.Constant(value=str(value))]:
-                members[name] = value
-            case [ast.Tuple(elts=[ast.Constant(value=str(value)), *_])] if "__new__" in scope.bindings:
-                members[name] = value
-            case [ast.Call(func=func)] if auto_lowercase:
-                if _enum_name(bindings.resolve(scope, func)) == "auto":
-                    members[name] = name.lower()
+            case [ast.expr() as expression] if not (name.startswith("_") and name.endswith("_")):
+                auto_name = name.lower() if auto_lowercase else None
+                literal = _enum_string(bindings, scope, expression, position, auto_name)
+                members[name] = literal if literal is not None else f"{scope.path}:{scope.qualified(name)}"
     return members
+
+
+def _enum_string(
+    bindings: _GeneralityPython, scope: _GeneralityScope, expression: ast.expr,
+    position: int | None, auto_name: str | None,
+) -> str | None:
+    match expression:
+        case ast.Tuple(elts=items) if position is not None and position < len(items):
+            return _string_literal(items[position])
+        case ast.Call(func=func) if _enum_name(bindings.resolve(scope, func)) == "auto":
+            return auto_name
+    resolved = bindings.resolve(scope, expression)
+    return _string_literal(resolved) if isinstance(resolved, ast.expr) else None
 
 
 def _enum_definitions(bindings: _GeneralityPython) -> _EnumMembers:
@@ -3226,22 +3249,11 @@ def _enum_definitions(bindings: _GeneralityPython) -> _EnumMembers:
         for base in cls.bases:
             name = _enum_name(bindings.resolve(scope, base))
             if name is not None and name in _ENUM_AUTO_LOWERCASE:
+                default_auto = "_generate_next_value_" not in bindings.scopes[cls].bindings
                 definitions[cls] = _enum_members(
-                    bindings, cls, auto_lowercase=_ENUM_AUTO_LOWERCASE[name],
+                    bindings, cls, auto_lowercase=_ENUM_AUTO_LOWERCASE[name] and default_auto,
                 )
     return definitions
-
-
-def _enum_owner(
-    bindings: _GeneralityPython, scope: _GeneralityScope, expression: ast.expr,
-) -> _GeneralityTarget:
-    if isinstance(expression, ast.Name):
-        owner, target = scope.lookup(expression.id)
-        if target is None:
-            sources = owner.sources(expression.id)
-            if len(sources) == 1:
-                return bindings.resolve(owner, sources[0])
-    return bindings.resolve(scope, expression)
 
 
 class _EnumLiterals(ast.NodeTransformer):
@@ -3252,14 +3264,19 @@ class _EnumLiterals(ast.NodeTransformer):
         self.references: dict[ast.Attribute, ast.Constant] = {}
         for scope, node in bindings.value_references:
             if isinstance(node, ast.Attribute) and node.attr in self.names:
-                self._resolve(bindings, scope, node)
+                self._resolve(scope, node)
 
     @cached_property
     def names(self) -> set[str]:
         return {name for members in self.definitions.values() for name in members}
 
-    def _resolve(self, bindings: _GeneralityPython, scope: _GeneralityScope, node: ast.Attribute) -> None:
-        cls = _enum_owner(bindings, scope, node.value)
+    def _resolve(self, scope: _GeneralityScope, node: ast.Attribute) -> None:
+        cls = self.bindings.resolve(scope, node.value)
+        if cls is None and isinstance(node.value, ast.Name):
+            owner, _binding = scope.lookup(node.value.id)
+            match owner.sources(node.value.id):
+                case [_GeneralityImport() as imported]:
+                    cls = self.bindings.resolve(owner, imported)
         if isinstance(cls, ast.ClassDef):
             value = self.definitions.get(cls, {}).get(node.attr)
             if value is not None:
@@ -3339,8 +3356,10 @@ class _EnumVocabulary(ast.NodeTransformer):
         return self.generic_visit(node)
 
 
-def _normalize_enum_literals(paths: VariantPaths, trees: dict[str, ast.Module]) -> None:
-    bindings = _lexical_bindings(paths.config, trees)
+def _variant_trees(paths: VariantShapes.Paths) -> dict[str, ast.Module]:
+    """Read the selected modules together so imports and table ownership span files."""
+    trees = {path: _read_source(paths.root, path) for path in paths}
+    bindings = _lexical_bindings(paths, trees)
     definitions = _enum_definitions(bindings)
     if definitions:
         literals = _EnumLiterals(bindings, definitions)
@@ -3349,6 +3368,7 @@ def _normalize_enum_literals(paths: VariantPaths, trees: dict[str, ast.Module]) 
         vocabulary = _EnumVocabulary(literals, trees.values())
         for tree in trees.values():
             vocabulary.visit(tree)
+    return trees
 
 
 def _text_literal(node: ast.AST | None) -> str | None:
@@ -4087,13 +4107,11 @@ def _read_source(root: Path, path: str) -> ast.Module:
 
 
 def measure_variant_shapes(
-    root: Path, paths: VariantPaths, fixed: Mapping[str, frozenset[str]],
+    _root: Path, paths: VariantShapes.Paths, fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     shapes = VariantShapes()
-    trees = {path: _read_source(root, path) for path in paths}
-    _normalize_enum_literals(paths, trees)
-    for path, tree in trees.items():
+    for path, tree in _variant_trees(paths).items():
         tables = _declared_tables(tree)
         shapes.owners.extend(_python_owners(path, tree, tables))
         _add_trials(path, tree, _format_literals(tables), shapes)

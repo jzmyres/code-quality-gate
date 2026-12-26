@@ -664,11 +664,13 @@ def dispatch(mode):
 
 
 class EnumDispatchTests(VariantCase):
-    def assert_enum_vsd(self, *owners: tuple[str, str]) -> None:
+    def assert_enum_vsd(
+        self, *owners: tuple[str, str], literals: tuple[str, str] = ("alpha", "beta"),
+    ) -> None:
         findings = self.rejected()
         vsd = [row for row in findings if report_text(row, "subject").startswith("VSD")]
         self.assertEqual(len(vsd), 1)
-        self.assertEqual(report_value(vsd[0], "measurement", "literals"), ["alpha", "beta"])
+        self.assertEqual(report_value(vsd[0], "measurement", "literals"), list(literals))
         self.assertEqual(
             [
                 (owner["name"], owner["kind"])
@@ -731,6 +733,21 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
 
+    def test_a_member_assigned_a_string_constant_has_its_value(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "from enum import Enum\n"
+            "class Labels:\n"
+            "    FIRST = 'alpha'\n"
+            "    SECOND = 'beta'\n"
+            "class Mode(Enum):\n"
+            "    ALPHA = Labels.FIRST\n"
+            "    BETA = Labels.SECOND\n"
+            + ENUM_TABLE + "\n"
+            'SECOND = {"alpha": 1, "beta": 2}\n',
+        )
+        self.assert_enum_vsd(("TABLE", "table"), ("SECOND", "table"))
+
     def test_a_string_proxy_and_an_enum_table_share_their_keys(self) -> None:
         self.add_file(
             "pkg/app.py",
@@ -764,18 +781,35 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_enum_vsd(("select", "function"), ("dispatch", "function"))
 
+    def test_numeric_enum_dispatch_reports_the_declared_names(self) -> None:
+        self.add_file(
+            "pkg/modes.py",
+            "from enum import IntEnum, auto\n"
+            "class Mode(IntEnum):\n"
+            "    ALPHA = 1\n"
+            "    BETA = auto()\n",
+        )
+        self.add_file(
+            "pkg/app.py",
+            "from .modes import *\n" + ENUM_TABLE + "\n" + ENUM_DISPATCH,
+        )
+        self.assert_enum_vsd(
+            ("TABLE", "table"), ("dispatch", "function"),
+            literals=("pkg/modes.py:Mode.ALPHA", "pkg/modes.py:Mode.BETA"),
+        )
+
     def test_custom_string_members_with_metadata_are_table_keys(self) -> None:
         self.add_file(
             "pkg/app.py",
             "from enum import Enum\n"
             "class Mode(str, Enum):\n"
-            "    def __new__(cls, name, label):\n"
+            "    def __new__(cls, label, name):\n"
             "        member = str.__new__(cls, name)\n"
             "        member._value_ = name\n"
             "        member.label = label\n"
             "        return member\n"
-            "    ALPHA = 'alpha', 'First'\n"
-            "    BETA = 'beta', 'Second'\n"
+            "    ALPHA = 'First', 'alpha'\n"
+            "    BETA = 'Second', 'beta'\n"
             + ENUM_TABLE + "\n" + ENUM_DISPATCH,
         )
         self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
@@ -810,7 +844,6 @@ class EnumDispatchTests(VariantCase):
         self.assert_vocabulary_literals(
             "pkg/use.py", [5], "TABLE", owner_path="pkg/owner.py", owner_line=3,
         )
-
 
 
 class DeclaredTableTests(VariantCase):

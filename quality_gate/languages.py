@@ -1,6 +1,7 @@
 """Resolve language measurements from the records supplied by composition."""
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from functools import partial
@@ -16,7 +17,7 @@ from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
 from .launches import InterpreterContract, LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef, Config
+from .policy import CheckDef
 from .runner import RunResult, Scratch
 from .test_results import SuiteDriver
 from .type_check import TypesSpec
@@ -255,24 +256,28 @@ class VariantShapes:
         """Record a vocabulary literal used in an operand or an argument of CALLEE."""
         self.uses.extend(_LiteralUse(path, line, value, callee) for value in self.vocabulary((literal,)))
 
-    def extend(self, other: VariantShapes) -> None:
-        """Take over the shapes another language's reader found."""
+    class Paths(list[str]):
+        """Selected files and the repository context for resolving their imports."""
+
+        def __init__(self, context: AdapterContext, paths: list[str]) -> None:
+            super().__init__(paths)
+            self.root = context.root
+            self.python_import_roots = context.config.python_import_roots
+
+    def read(
+        self, context: AdapterContext, paths: list[str], reader: VariantDriver, language: Language,
+    ) -> None:
+        """Collect a language's evidence using its declared fixed positions."""
+        positions: FixedPositions = defaultdict(frozenset, language.fixed_positions or {})
+        other = reader(context.root, self.Paths(context, paths), positions)
         self.owners.extend(other.owners)
         self.trials.extend(other.trials)
         self.uses.extend(other.uses)
         self.readers.update(other.readers)
 
 
-class VariantPaths(list[str]):
-    """Carry the selected files and their import context together for name resolution."""
-
-    def __init__(self, paths: Iterable[str], config: Config) -> None:
-        super().__init__(paths)
-        self.config = config
-
-
 type FixedPositions = Mapping[str, frozenset[str]]
-type VariantDriver = Callable[[Path, VariantPaths, FixedPositions], VariantShapes]
+type VariantDriver = Callable[[Path, VariantShapes.Paths, FixedPositions], VariantShapes]
 
 
 class FunctionShape(Protocol):

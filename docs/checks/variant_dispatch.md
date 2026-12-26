@@ -28,7 +28,9 @@ An owner's vocabulary is the union of the literal sets found by its reader.
   string values occur in that table. A lone coincidental string does not make an enum a
   vocabulary. The reader follows Python import bindings and treats a member, its `.value`
   and its string value as one name. It reads identity comparisons with members, the default
-  lowercase values of `auto()` in a `StrEnum`, and enum-keyed dictionaries wrapped in `MappingProxyType`.
+  lowercase values of `auto()` in a `StrEnum`, and enum-keyed dictionaries wrapped in
+  `MappingProxyType`. A member with no statically known string value is identified by the
+  declaring file, class and member name.
 * A Python table is a module-level assignment (or annotated assignment) to a name whose value is a
   dict display with all string keys, or a tuple, list, set or `frozenset(...)` display of string
   elements, with at least two literals; its set is its keys or elements, and a nested tuple, list or
