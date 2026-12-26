@@ -84,6 +84,10 @@ adapter = "path_scope"
         check = self.check_by_id(document, CHECK)
         self.assertEqual(check["outcome"], "error")
         self.assertIn("pkg/.loop: symlink cycle", result.stderr)
+        self.assertIn("1 (class 'fixture' is not selected)", result.stderr)
+        self.assertEqual(report_object(check, "measurement")["left_out"], {
+            "class 'fixture' is not selected": [TEST_DATA],
+        })
 
     def test_tree_links_are_followed_from_wherever_they_lead(self) -> None:
         (self.repo / "pkg").mkdir(exist_ok=True)

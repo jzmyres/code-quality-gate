@@ -312,6 +312,7 @@ class PythonCrapTests(FixtureCase):
         self.assertEqual(finding["measurement"]["cc"], 3)
         self.assertEqual(finding["measurement"]["executed"], 0)
         self.assertIn("value 12.0 exceeds threshold 0.0", result.stderr)
+        self.assertIn(f"check: crap: failed ({len(self.findings(check))} functions measured,", result.stderr)
 
     def test_imported_but_uncalled_function_scores_zero_coverage(self) -> None:
         """Importing runs the decorator and definition lines without exercising the body."""

@@ -597,6 +597,7 @@ class TestCostTests(FixtureCase):
                     self.assertEqual(report_value(cost, "measurement", "median_cpu_seconds"), median_cpu)
 
     def test_passing_cost_line_counts_tests_without_a_reading(self) -> None:
+        """A measured suite can still lack timings for individual cases."""
         self._configure(run=_UNITTEST_RUN)
         self._add_cases(("test_seen", "    self.assertTrue(True)\n"),
                         ("test_absent", "    self.skipTest('fixture')\n"))

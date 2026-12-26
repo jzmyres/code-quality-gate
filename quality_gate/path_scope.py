@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 
 from . import static_findings
@@ -115,16 +115,17 @@ def _exempt_files(context: AdapterContext, selected_classes: list[str]) -> dict[
 
 def _run_path_scope(context: AdapterContext) -> CheckResult:
     _spec, run, selected, selected_classes = adapter_selection(context)
+    left_out = _exempt_files(context, selected_classes)
     try:
         occurrences = _measure(context, selected)
     except GateError as error:
-        if isinstance(error, ConfigError):
-            return run.misconfigured(error)
-        return run.failed(error)
+        result = run.misconfigured(error) if isinstance(error, ConfigError) else run.failed(error)
+        result.measurement = measurement_payload({"left_out": left_out})
+        return result
     findings = []
     for row in static_findings.aggregate("path-scope", occurrences):
-        detail = row.measurement if isinstance(row.measurement, Mapping) else {}
-        literal = detail.get("literal")
+        assert row.measurement is not None
+        literal = row.measurement["literal"]
         findings.append(FindingResult(
             subject=row.subject, value=row.value, threshold=0,
             blocking=True, location=row.location,
@@ -137,7 +138,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
         outcome, findings=findings, reason=reason,
         measurement=measurement_payload({
             "files": len(selected),
-            "left_out": _exempt_files(context, selected_classes),
+            "left_out": left_out,
         }),
     )
     result.summary = f"{len(selected)} files measured"

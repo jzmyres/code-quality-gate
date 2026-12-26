@@ -1305,12 +1305,6 @@ _PLACE_GAPS = MappingProxyType({
 _GENERIC_THRESHOLD_REASON = "findings did not satisfy the threshold"
 
 
-def _json_number(value: JsonValue | None) -> int | float | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    return value
-
-
 def _one_line(text: str) -> str:
     return " ".join(text.splitlines())
 
@@ -1493,11 +1487,9 @@ def _summary_override(result: CheckResult) -> str | None:
 
 
 def _measured_quantity(result: CheckResult) -> str | None:
-    measurement = result.measurement
-    if isinstance(measurement, Mapping):
-        tests = _json_number(measurement.get(ResultField.TESTS))
-        if tests is not None:
-            return f"{thresholds.format_number(tests)} tests"
+    tests = (result.measurement or {}).get(ResultField.TESTS)
+    if isinstance(tests, int):
+        return f"{tests} tests"
     measured = sum(
         len(entry["paths"]) for entry in result.ledger if entry["status"] == ledger.MEASURED
     )
@@ -1575,7 +1567,7 @@ def _text_finding_line(result: CheckResult, doc: JsonObject) -> str:
             f"{prefix}{_one_line(subject)}: Line: {doc[ResultField.LINE]}, "
             f"Column: {doc['column']}, RuleID: {doc['code']}"
         )
-    message = _text_or(doc.get("message"), subject)
+    message = _first_text(doc, ("diagnostic", "message"), subject)
     path = _nonempty_text(doc.get("file"))
     if path and path not in message:
         message = f"{message} at {path}"

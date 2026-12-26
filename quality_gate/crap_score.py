@@ -137,5 +137,7 @@ def judge_scores(
         return run.rejected(scores.failures, measurement)
     noun = nouns[1] if len(scores.findings) == 1 else nouns[0]
     result = run.judge(scores.findings, f"{len(scores.findings)} {noun} within threshold")
+    if not result.is_satisfied():
+        result.summary = f"{len(scores.findings)} {noun} measured"
     result.measurement = measurement
     return result

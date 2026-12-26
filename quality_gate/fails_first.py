@@ -964,7 +964,7 @@ def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
 def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]) -> CheckResult:
     result = _verdict(run, evidence)
     result.findings = [
-        {**row, "message": _finding_line(row).removeprefix(f"{row['rule']}: ")}
+        {**row, "diagnostic": _finding_line(row).removeprefix(f"{row['rule']}: ")}
         for row in evidence.ordered_findings()
     ]
     result.summary = evidence.counts_text()

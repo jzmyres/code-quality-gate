@@ -210,7 +210,7 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual(report_value(result, "measurement", "commit_kind"), "preserving")
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
         finding, = report_rows(result, "findings")
-        self.assertIn("passed on the base", str(finding.get("message", "")))
+        self.assertIn("passed on the base", str(finding.get("diagnostic", "")))
         self.assertNotIn("passed on the base", output)
 
     def test_passing_replay_reports_its_temporary_entry(self) -> None:
@@ -273,7 +273,7 @@ class FailsFirstTests(FixtureCase):
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
                          (name, "not_runnable_on_base", False))
-        self.assertIn(f"{name} not runnable on the base", str(finding.get("message", "")))
+        self.assertIn(f"{name} not runnable on the base", str(finding.get("diagnostic", "")))
         self.assertNotIn(f"{name} not runnable on the base", output)
 
     def test_refactor_allows_a_missing_definition_on_base(self) -> None:
@@ -414,7 +414,7 @@ class FailsFirstTests(FixtureCase):
         result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="import")
         interface, (finding,) = self.interface_findings(result)
         self.assertEqual(interface, {"moved_answer": ("a.py", "added")})
-        self.assertIn(f"{TEST_ID} not runnable on the base", str(finding.get("message", "")))
+        self.assertIn(f"{TEST_ID} not runnable on the base", str(finding.get("diagnostic", "")))
         self.assertNotIn(f"{TEST_ID} not runnable on the base", output)
         self.assertEqual(finding["status"], "not_runnable_on_base")
         self.assertEqual(finding["missing_definitions"], ["moved_answer"])
@@ -432,7 +432,7 @@ class FailsFirstTests(FixtureCase):
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
                          (name, "setup_changed", False))
-        self.assertIn(f"{name} setup changed", str(finding.get("message", "")))
+        self.assertIn(f"{name} setup changed", str(finding.get("diagnostic", "")))
         self.assertNotIn(f"{name} setup changed", output)
 
     def test_fix_reports_setup_only_changes_without_replay(self) -> None:
@@ -471,7 +471,7 @@ class FailsFirstTests(FixtureCase):
             (finding.get("moved_from"), finding.get("moved_from_file")),
             (OLD_TEST_ID, TEST_FILE),
         )
-        message = str(finding.get("message", ""))
+        message = str(finding.get("diagnostic", ""))
         for text in (OLD_TEST_ID, TEST_FILE, moved_id, moved_file, "moved from"):
             self.assertIn(text, message)
             self.assertNotIn(text, output)
