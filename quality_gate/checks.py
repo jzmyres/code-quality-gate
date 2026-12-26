@@ -93,11 +93,20 @@ _FILES_MEASURED = "files"
 _RUN_ERROR_FIELD: Final = "error"
 _PARTIAL: Final = "partial"
 _PREFLIGHT: Final = "preflight"
-BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
-    Builtin.INVENTORY: CatalogRule.catalog((), *Inventory.RULES),
-    Builtin.HYGIENE: CatalogRule.catalog((), *Inventory.HYGIENE_RULES),
-    "profile": CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL),
-}
+Builtin.INVENTORY.rules = CatalogRule.catalog((), *Inventory.RULES)
+Builtin.HYGIENE.rules = CatalogRule.catalog((), *Inventory.HYGIENE_RULES)
+
+
+def _builtin_rules() -> dict[str, tuple[CatalogRule, ...]]:
+    rules: dict[str, tuple[CatalogRule, ...]] = {
+        str(builtin): tuple(rule for rule in builtin.rules if isinstance(rule, CatalogRule))
+        for builtin in Builtin
+    }
+    rules["profile"] = CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL)
+    return rules
+
+
+BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = _builtin_rules()
 
 
 class _RunCleanupError(UsageError):

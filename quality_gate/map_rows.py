@@ -82,15 +82,8 @@ _WIDENING_REASONS = "widening_reasons"
 _UNLOCATED_FINDINGS_LABEL = "Unlocated findings"
 
 _LAYER_ORDER_REASON = ", and fixing higher layers first often removes problems below."
-_LAYER_CONCERNS = {
-    Layer.ELIMINATION: "duplicate or unnecessary code",
-    Layer.ARCHITECTURE: "tangled dependencies between parts of the project",
-    Layer.INTERFACE: "parts of the code that expose too much to callers",
-    Layer.SHAPE: "files or functions that have grown too large",
-    Layer.DETAIL: "hard-to-follow or poorly tested code",
-}
 _GLOSSARY = (
-    *((None, name, f"These checks look for {_LAYER_CONCERNS[name]}{_LAYER_ORDER_REASON}")
+    *((None, name, f"These checks look for {name.concern}{_LAYER_ORDER_REASON}")
       for name in Layer),
     (_LINES, "Lines", "Total lines in the module's text files."),
     (_API, "API", "Public definitions out of the module's recorded function rows."),

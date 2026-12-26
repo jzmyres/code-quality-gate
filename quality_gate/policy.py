@@ -56,8 +56,40 @@ class _LanguageRecord(Protocol):
 type LanguageRegistry = Mapping[str, _LanguageRecord]
 
 
+class _RuleRecord(Protocol):
+    @property
+    def id(self) -> str:
+        ...
+
+    @property
+    def languages(self) -> tuple[str, ...]:
+        ...
+
+    @property
+    def delegated(self) -> bool:
+        ...
+
+    @property
+    def kind(self) -> str:
+        ...
+
+
 class Builtin(StrEnum):
     """Name the checks every run includes without a policy entry."""
+    rules: tuple[_RuleRecord, ...]
+    principle: str
+    fixes: tuple[str, ...]
+    refused: tuple[str, ...]
+
+    def __new__(cls, name: str) -> Builtin:
+        """Attach the metadata fields to the member that equals NAME."""
+        member = str.__new__(cls, name)
+        member._value_ = name
+        member.rules = ()
+        member.principle = ""
+        member.fixes = ()
+        member.refused = ()
+        return member
 
     INVENTORY = "inventory"
     HYGIENE = "hygiene"
@@ -65,12 +97,20 @@ class Builtin(StrEnum):
 
 class Layer(StrEnum):
     """Order the debt layers from the first to fix to the last."""
+    concern: str
 
-    ELIMINATION = "elimination"
-    ARCHITECTURE = "architecture"
-    INTERFACE = "interface"
-    SHAPE = "shape"
-    DETAIL = "detail"
+    def __new__(cls, name: str, concern: str) -> Layer:
+        """Attach CONCERN to the member that equals NAME."""
+        member = str.__new__(cls, name)
+        member._value_ = name
+        member.concern = concern
+        return member
+
+    ELIMINATION = "elimination", "duplicate or unnecessary code"
+    ARCHITECTURE = "architecture", "tangled dependencies between parts of the project"
+    INTERFACE = "interface", "parts of the code that expose too much to callers"
+    SHAPE = "shape", "files or functions that have grown too large"
+    DETAIL = "detail", "hard-to-follow or poorly tested code"
 
 
 _HYGIENE_KEYS = ("max_bytes", "forbidden_paths")

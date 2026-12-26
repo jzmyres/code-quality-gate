@@ -89,38 +89,32 @@ _GENERAL_GUIDANCE = _GeneralGuidance(
     ),
 )
 
-_BUILTIN_GUIDANCE: dict[str, AdapterGuidance] = {
-    Builtin.INVENTORY: AdapterGuidance(
-        principle=(
-            "Every repository file belongs to exactly one class; code the gate cannot read fails, "
-            "while an ordinary file that is not code is recorded without stopping the run."
-        ),
-        fixes=(
-            "Delete files the repository does not need.",
-            "Place the file under an existing rule that accurately describes its role.",
-            "Add a precise rule for a genuinely new kind of code and resolve any overlap.",
-        ),
-        refused=(
-            "Using the ordinary-file class to conceal code the gate cannot read.",
-            "Classifying executable source as documentation or data to avoid its checks.",
-        ),
-    ),
-    Builtin.HYGIENE: AdapterGuidance(
-        principle=(
-            "Keep only required, appropriately sized source and inputs in the repository's "
-            "declared file scope."
-        ),
-        fixes=(
-            "Delete accidental, obsolete or generated files that can be reproduced.",
-            "Keep required generated outputs in their designated publication location and make "
-            "required inputs as small as their purpose permits.",
-        ),
-        refused=(
-            "Raising the size limit to admit a file that does not belong.",
-            "Renaming or relocating a file only to bypass its scope rule.",
-        ),
-    ),
-}
+Builtin.INVENTORY.principle = (
+    "Every repository file belongs to exactly one class; code the gate cannot read fails, "
+    "while an ordinary file that is not code is recorded without stopping the run."
+)
+Builtin.INVENTORY.fixes = (
+    "Delete files the repository does not need.",
+    "Place the file under an existing rule that accurately describes its role.",
+    "Add a precise rule for a genuinely new kind of code and resolve any overlap.",
+)
+Builtin.INVENTORY.refused = (
+    "Using the ordinary-file class to conceal code the gate cannot read.",
+    "Classifying executable source as documentation or data to avoid its checks.",
+)
+Builtin.HYGIENE.principle = (
+    "Keep only required, appropriately sized source and inputs in the repository's "
+    "declared file scope."
+)
+Builtin.HYGIENE.fixes = (
+    "Delete accidental, obsolete or generated files that can be reproduced.",
+    "Keep required generated outputs in their designated publication location and make "
+    "required inputs as small as their purpose permits.",
+)
+Builtin.HYGIENE.refused = (
+    "Raising the size limit to admit a file that does not belong.",
+    "Renaming or relocating a file only to bypass its scope rule.",
+)
 
 
 def _required_list(table: PolicyTable, field: str) -> tuple[str, ...]:
@@ -175,8 +169,20 @@ def _validate_general(guidance: _GeneralGuidance) -> None:
 
 
 _validate_general(_GENERAL_GUIDANCE)
-for _name, _advice in _BUILTIN_GUIDANCE.items():
-    validate_advice(_advice, f"built-in check {_name!r}")
+
+
+def _builtin_guidance() -> dict[str, AdapterGuidance]:
+    entries: dict[str, AdapterGuidance] = {}
+    for builtin in Builtin:
+        advice = AdapterGuidance(
+            principle=builtin.principle, fixes=builtin.fixes, refused=builtin.refused,
+        )
+        validate_advice(advice, f"built-in check {builtin!r}")
+        entries[builtin] = advice
+    return entries
+
+
+_BUILTIN_GUIDANCE = _builtin_guidance()
 
 
 def load_guidance(adapters: Mapping[str, _GuidanceSource]) -> Guidance:

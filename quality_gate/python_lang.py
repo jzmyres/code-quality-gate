@@ -3192,6 +3192,374 @@ def measure_speculative_generality(
     index.collect(result)
 
 
+_ENUM_MODULES = "enum"
+_ENUM_BASES = frozenset({"Enum", "StrEnum", "IntEnum", "Flag", "IntFlag"})
+
+type _EnumKey = tuple[str, tuple[str, ...]]
+type _EnumMembers = dict[str, str]
+type _EnumLiteral = tuple[_EnumKey, str]
+type _EnumOrigin = tuple[_EnumKey, str, ast.Attribute]
+
+
+def _module_index(paths: list[str]) -> dict[str, str]:
+    """Map the module names of Python source paths to their paths."""
+    modules: dict[str, str] = {}
+    for path in paths:
+        parts = list(PurePosixPath(path).with_suffix("").parts)
+        if parts[-1:] == ["__init__"]:
+            parts.pop()
+        module = ".".join(parts)
+        modules[module] = path
+        for start in range(1, len(parts)):
+            modules.setdefault(".".join(parts[start:]), path)
+    return modules
+
+
+def _absolute_module(path: str, module: str | None, level: int) -> str | None:
+    """Resolve a Python import module name relative to its source path."""
+    if not level:
+        return module or ""
+    parts = list(PurePosixPath(path).parent.parts)
+    if level > len(parts):
+        return None
+    base = parts[:len(parts) - level + 1]
+    if module:
+        base.extend(module.split("."))
+    return ".".join(base)
+
+
+def _direct_import_bindings(statement: ast.Import) -> dict[str, str]:
+    bindings: dict[str, str] = {}
+    for alias in statement.names:
+        root = alias.name.split(".", 1)[0]
+        bindings[alias.asname or root] = alias.name if alias.asname else root
+    return bindings
+
+
+def _from_import_bindings(
+    base: str, statement: ast.ImportFrom,
+) -> tuple[dict[str, str], tuple[str, ...]]:
+    bindings: dict[str, str] = {}
+    stars: list[str] = []
+    for alias in statement.names:
+        if alias.name == "*":
+            stars.append(base)
+        else:
+            bindings[alias.asname or alias.name] = f"{base}.{alias.name}"
+    return bindings, tuple(stars)
+
+
+def _enum_import_bindings(path: str, tree: ast.Module) -> tuple[dict[str, str], tuple[str, ...]]:
+    """Bind each top-level imported name to the dotted target it names."""
+    bindings: dict[str, str] = {}
+    stars: list[str] = []
+    for statement in tree.body:
+        if isinstance(statement, ast.Import):
+            bindings.update(_direct_import_bindings(statement))
+        elif isinstance(statement, ast.ImportFrom):
+            base = _absolute_module(path, statement.module, statement.level)
+            if base:
+                found, found_stars = _from_import_bindings(base, statement)
+                bindings.update(found)
+                stars.extend(found_stars)
+    return bindings, tuple(stars)
+
+
+def _is_enum_base(base: ast.expr, bindings: Mapping[str, str]) -> bool:
+    parts = callee_parts(base)
+    if not parts:
+        return False
+    target = bindings.get(parts[0])
+    if target is not None:
+        parts = (*target.split("."), *parts[1:])
+    if len(parts) == 1:
+        return parts[0] in _ENUM_BASES
+    return parts[-1] in _ENUM_BASES and ".".join(parts[:-1]) == _ENUM_MODULES
+
+
+def _enum_member_value(value: ast.expr) -> str | None:
+    match value:
+        case ast.Tuple(elts=[first, *_]) | ast.List(elts=[first, *_]):
+            value = first
+    return _string_literal(value)
+
+
+def _enum_assignment(statement: ast.stmt) -> tuple[list[ast.expr], ast.expr] | None:
+    if isinstance(statement, ast.Assign):
+        return list(statement.targets), statement.value
+    if isinstance(statement, ast.AnnAssign) and statement.value is not None:
+        return [statement.target], statement.value
+    return None
+
+
+def _enum_member_names(targets: Iterable[ast.expr]) -> Iterator[str]:
+    for target in targets:
+        for name in assignment_names(target):
+            if not name.startswith("_"):
+                yield name
+
+
+def _enum_members(node: ast.ClassDef) -> _EnumMembers:
+    members: dict[str, str] = {}
+    for statement in node.body:
+        assignment = _enum_assignment(statement)
+        if assignment is None:
+            continue
+        targets, value = assignment
+        literal = _enum_member_value(value)
+        if literal is not None:
+            members.update(dict.fromkeys(_enum_member_names(targets), literal))
+    return members
+
+
+def _collect_enum_definitions(
+    path: str, tree: ast.Module, bindings: Mapping[str, str], definitions: dict[_EnumKey, _EnumMembers],
+) -> None:
+    def visit(body: list[ast.stmt], prefix: tuple[str, ...]) -> None:
+        for statement in body:
+            if not isinstance(statement, ast.ClassDef):
+                continue
+            class_path = (*prefix, statement.name)
+            if any(_is_enum_base(base, bindings) for base in statement.bases):
+                members = _enum_members(statement)
+                if members:
+                    definitions[(path, class_path)] = members
+            visit(statement.body, class_path)
+    visit(tree.body, ())
+
+
+@dataclass(frozen=True)
+class _EnumResolver:
+    """Resolve enum member references to their values across imported modules."""
+    modules: Mapping[str, str]
+    definitions: Mapping[_EnumKey, _EnumMembers]
+    bindings: Mapping[str, Mapping[str, str]]
+    stars: Mapping[str, tuple[str, ...]]
+
+    def literal(self, path: str, node: ast.Attribute) -> _EnumLiteral | None:
+        """Return the enum and value named by NODE, or None when it names no enum member."""
+        parts = callee_parts(node)
+        if len(parts) < 2:
+            return None
+        found = self._plain(path, parts)
+        if found is not None:
+            return found
+        if parts[-1] == "value":
+            return self._plain(path, parts[:-1])
+        return None
+
+    def _plain(self, path: str, parts: tuple[str, ...]) -> _EnumLiteral | None:
+        local = self._local(path, parts)
+        if local is not None:
+            return local
+        for target in self._targets(path, parts):
+            found = self._dotted(target)
+            if found is not None:
+                return found
+        return None
+
+    def _targets(self, path: str, parts: tuple[str, ...]) -> Iterator[tuple[str, ...]]:
+        target = self.bindings.get(path, {}).get(parts[0])
+        if target is not None:
+            yield (*target.split("."), *parts[1:])
+        for base in self.stars.get(path, ()):
+            yield (*base.split("."), *parts)
+        yield parts
+
+    def _local(self, path: str, parts: tuple[str, ...]) -> _EnumLiteral | None:
+        class_path = parts[:-1]
+        members = self.definitions.get((path, class_path))
+        if members is None:
+            return None
+        value = members.get(parts[-1])
+        return None if value is None else ((path, class_path), value)
+
+    def _dotted(
+        self, parts: tuple[str, ...], seen: frozenset[tuple[str, ...]] = frozenset(),
+    ) -> _EnumLiteral | None:
+        if len(parts) < 3 or parts in seen:
+            return None
+        return self._search_dotted(parts, seen | {parts})
+
+    def _search_dotted(
+        self, parts: tuple[str, ...], seen: frozenset[tuple[str, ...]],
+    ) -> _EnumLiteral | None:
+        for width in range(len(parts) - 2, 0, -1):
+            path = self.modules.get(".".join(parts[:width]))
+            if path is None:
+                continue
+            found = self._module_dotted(path, parts, width, seen)
+            if found is not None:
+                return found
+        return None
+
+    def _module_dotted(
+        self, path: str, parts: tuple[str, ...], width: int, seen: frozenset[tuple[str, ...]],
+    ) -> _EnumLiteral | None:
+        class_path = parts[width:-1]
+        members = self.definitions.get((path, class_path))
+        if members is not None:
+            value = members.get(parts[-1])
+            return None if value is None else ((path, class_path), value)
+        target = self.bindings.get(path, {}).get(class_path[0])
+        if target is None:
+            return None
+        return self._dotted((*target.split("."), *parts[width + 1:]), seen)
+
+
+def _enum_resolver(paths: list[str], trees: Mapping[str, ast.Module]) -> _EnumResolver:
+    """Index the enum declarations and import bindings of the selected Python files."""
+    modules = _module_index(paths)
+    bindings: dict[str, dict[str, str]] = {}
+    stars: dict[str, tuple[str, ...]] = {}
+    definitions: dict[_EnumKey, _EnumMembers] = {}
+    for path in paths:
+        bindings[path], stars[path] = _enum_import_bindings(path, trees[path])
+    for path in paths:
+        _collect_enum_definitions(path, trees[path], bindings[path], definitions)
+    return _EnumResolver(modules, definitions, bindings, stars)
+
+
+def _single_dict_argument(node: ast.Call) -> ast.Dict | None:
+    if len(node.args) != 1 or node.keywords:
+        return None
+    argument = node.args[0]
+    return argument if isinstance(argument, ast.Dict) else None
+
+
+def _has_attribute_key(keys: Iterable[ast.expr | None]) -> bool:
+    return any(isinstance(key, ast.Attribute) for key in keys)
+
+
+def _mapping_proxy_content(node: ast.Call) -> ast.Dict | None:
+    content = _single_dict_argument(node)
+    if content is None:
+        return None
+    parts = callee_parts(node.func)
+    matches = parts == ("MappingProxyType",) or parts == ("types", "MappingProxyType")
+    return content if matches and _has_attribute_key(content.keys) else None
+
+
+class _EnumLiteralNormalizer(ast.NodeTransformer):
+    def __init__(self, path: str, resolver: _EnumResolver, origins: dict[int, _EnumOrigin]) -> None:
+        self.path = path
+        self.resolver = resolver
+        self.origins = origins
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        content = _mapping_proxy_content(node)
+        if content is not None:
+            return self.generic_visit(content)
+        return self.generic_visit(node)
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        if isinstance(node.ctx, ast.Load):
+            found = self.resolver.literal(self.path, node)
+            if found is not None:
+                key, value = found
+                replacement = ast.copy_location(ast.Constant(value=value), node)
+                self.origins[id(replacement)] = (key, value, node)
+                return replacement
+        return self.generic_visit(node)
+
+
+def _declared_value_nodes(value: ast.expr) -> Iterator[ast.expr]:
+    content = value.args[0] if isinstance(value, ast.Call) else value
+    if isinstance(content, ast.Dict):
+        yield from (key for key in content.keys if key is not None)
+        return
+    assert isinstance(content, (ast.Tuple, ast.List, ast.Set))
+    yield from _display_elements(content)
+
+
+def _origin_keys(
+    nodes: Iterable[ast.expr | None], literals: AbstractSet[str], origins: Mapping[int, _EnumOrigin],
+) -> set[_EnumKey]:
+    found: set[_EnumKey] = set()
+    for node in nodes:
+        origin = origins.get(id(node))
+        if origin is not None and origin[1] in literals:
+            found.add(origin[0])
+    return found
+
+
+def _add_table_vocabulary(
+    tree: ast.Module, origins: Mapping[int, _EnumOrigin],
+    vocabulary: set[_EnumKey], key_literals: set[str],
+) -> None:
+    for _name, statement, literals in _declared_tables(tree):
+        assert statement.value is not None
+        if isinstance(statement.value, ast.Dict):
+            key_literals.update(literals)
+        vocabulary.update(
+            _origin_keys(_declared_value_nodes(statement.value), literals, origins)
+        )
+
+
+def _selection_table(node: ast.AST) -> tuple[ast.Dict, frozenset[str]] | None:
+    display, key = _selection_parts(node)
+    if not isinstance(display, ast.Dict) or key is None:
+        return None
+    keys = _string_keys(display)
+    values = VariantShapes.vocabulary(keys)
+    if literal_flags(key)[0] or len(values) < 2:
+        return None
+    return display, values
+
+
+def _add_selection_vocabulary(
+    tree: ast.Module, origins: Mapping[int, _EnumOrigin],
+    vocabulary: set[_EnumKey], key_literals: set[str],
+) -> None:
+    for candidate in ast.walk(tree):
+        found = _selection_table(candidate)
+        if found is not None:
+            display, values = found
+            key_literals.update(values)
+            vocabulary.update(_origin_keys(display.keys, values, origins))
+
+
+def _enum_vocabulary_keys(
+    paths: list[str], trees: Mapping[str, ast.Module], origins: Mapping[int, _EnumOrigin],
+    definitions: Mapping[_EnumKey, _EnumMembers],
+) -> set[_EnumKey]:
+    vocabulary: set[_EnumKey] = set()
+    key_literals: set[str] = set()
+    for path in paths:
+        tree = trees[path]
+        _add_table_vocabulary(tree, origins, vocabulary, key_literals)
+        _add_selection_vocabulary(tree, origins, vocabulary, key_literals)
+    for enum_key, members in definitions.items():
+        if any(value in key_literals for value in members.values()):
+            vocabulary.add(enum_key)
+    return vocabulary
+
+
+class _EnumLiteralFilter(ast.NodeTransformer):
+    def __init__(self, origins: Mapping[int, _EnumOrigin], vocabulary: AbstractSet[_EnumKey]) -> None:
+        self.origins = origins
+        self.vocabulary = vocabulary
+
+    def visit_Constant(self, node: ast.Constant) -> ast.AST:
+        origin = self.origins.get(id(node))
+        if origin is not None and origin[0] not in self.vocabulary:
+            return origin[2]
+        return node
+
+
+def _normalize_enum_literals(
+    paths: list[str], trees: Mapping[str, ast.Module], resolver: _EnumResolver,
+) -> None:
+    if not resolver.definitions:
+        return
+    origins: dict[int, _EnumOrigin] = {}
+    for path in paths:
+        _EnumLiteralNormalizer(path, resolver, origins).visit(trees[path])
+    vocabulary = _enum_vocabulary_keys(paths, trees, origins, resolver.definitions)
+    for path in paths:
+        _EnumLiteralFilter(origins, vocabulary).visit(trees[path])
+
+
 def _text_literal(node: ast.AST | None) -> str | None:
     if (
         isinstance(node, ast.Constant)
@@ -3923,13 +4291,20 @@ def _read_source(root: Path, path: str) -> ast.Module:
     return read_python(path, root / path).tree
 
 
+def _read_source_trees(root: Path, paths: list[str]) -> dict[str, ast.Module]:
+    return {path: _read_source(root, path) for path in paths}
+
+
 def measure_variant_shapes(
     root: Path, paths: list[str], fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     shapes = VariantShapes()
+    trees = _read_source_trees(root, paths)
+    resolver = _enum_resolver(paths, trees)
+    _normalize_enum_literals(paths, trees, resolver)
     for path in paths:
-        tree = _read_source(root, path)
+        tree = trees[path]
         tables = _declared_tables(tree)
         shapes.owners.extend(_python_owners(path, tree, tables))
         _add_trials(path, tree, _format_literals(tables), shapes)

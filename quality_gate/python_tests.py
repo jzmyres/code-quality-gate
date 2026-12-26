@@ -580,14 +580,20 @@ def _selection_arguments(
     return ()
 
 
+def _scored_language_roles(scored: frozenset[str]) -> tuple[bool, bool]:
+    """Report whether SCORED covers Python and traces shell commands."""
+    return SourceLanguage.of_suffix(".py") in scored, SourceLanguage.of_suffix(".sh") in scored
+
+
 def _no_test_launch(
     context: AdapterContext, request: test_results.SuiteRequest,
 ) -> test_results.SuiteRead:
-    scored = context.config.scored_languages(context.check)
-    coverage = SourceLanguage.PYTHON in scored
+    coverage, trace_shell = _scored_language_roles(
+        context.config.scored_languages(context.check)
+    )
     data_dir, _prefix = _tests_setup(
         context.root, context.evidence_dir,
-        trace_shell=SourceLanguage.BASH in scored, coverage=coverage,
+        trace_shell=trace_shell, coverage=coverage,
     )
     evidence_path: Path | None = None
     adapter_data: test_results.CoverageEvidence | None = None
@@ -677,13 +683,12 @@ def prepare_suite(
         raise test_results.SuiteConfigurationError(reason) from error
     shards = result_report == data_dir / "test-results.json"
     scored = context.config.scored_languages(check)
-    coverage = SourceLanguage.PYTHON in scored
+    coverage, trace_shell = _scored_language_roles(scored)
     if not coverage:
         selected, _names = select_files(
             context.config, check, context.inventory_files, context.classes, context.language_drivers,
         )
         coverage = SourceLanguage.PYTHON in source_languages(root, selected, context.classes).values()
-    trace_shell = SourceLanguage.BASH in scored
     data_dir, python_prefix = _tests_setup(
         root, context.evidence_dir, trace_shell=trace_shell, coverage=coverage,
     )

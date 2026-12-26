@@ -95,6 +95,7 @@ class SourceLanguage(StrEnum):
     call_namespace: str
     value_namespace: str
     tool_pins: tuple[str, ...]
+    is_data: bool
 
     def __new__(
         cls, name: str, suffixes: tuple[str, ...] = (), call_namespace: str = "", value_namespace: str = "",
@@ -107,6 +108,7 @@ class SourceLanguage(StrEnum):
         member.call_namespace = call_namespace
         member.value_namespace = value_namespace
         member.tool_pins = tool_pins
+        member.is_data = not call_namespace and not value_namespace
         return member
 
     __repr__ = str.__repr__
@@ -149,10 +151,6 @@ _LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MA
 _INTERPRETER_LANGUAGE = dict.fromkeys(
     ("sh", "bash", "rbash", "dash", "ksh", "mksh", "posh"), SourceLanguage.BASH.value,
 ) | {"python": SourceLanguage.PYTHON.value, "emacs": SourceLanguage.LISP.value}
-_DATA_LANGUAGES = frozenset({
-    SourceLanguage.MARKDOWN, SourceLanguage.JSON, SourceLanguage.TOML, SourceLanguage.YAML,
-    SourceLanguage.MAKE, SourceLanguage.LISP_DATA, SourceLanguage.PLAIN_DATA,
-})
 
 
 class _ProgrammingSuffixes:
@@ -246,8 +244,12 @@ class _ProgrammingSuffixes:
 })
 
 
+def _is_data_language(language: str | None) -> bool:
+    return any(member.value == language and member.is_data for member in SourceLanguage)
+
+
 def _is_code_language(language: str | None) -> bool:
-    return language is not None and language not in _DATA_LANGUAGES
+    return language is not None and not _is_data_language(language)
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
     stat.S_IFIFO: "FIFO",
@@ -1224,7 +1226,7 @@ def _non_code_class(path: PurePosixPath, language: str | None) -> str | None:
         return _CI_CLASS
     if _is_document(path):
         return _DOCUMENT_CLASS
-    if language in _DATA_LANGUAGES or path.name.startswith("."):
+    if _is_data_language(language) or path.name.startswith("."):
         return _CONFIG_CLASS
     return _OTHER_CLASS
 
@@ -1257,7 +1259,7 @@ class InventoryClasses(dict[str, str]):
     TABLE: ClassVar[Mapping[str, _FileClass]] = {
         **{
             f"{language}{suffix}": _FileClass(f"{language} {noun}", language, test=bool(suffix))
-            for language in SourceLanguage if language not in _DATA_LANGUAGES
+            for language in SourceLanguage if not language.is_data
             for suffix, noun in (("", "code"), (_TEST_SUFFIX, "tests"))
         },
         _DOCUMENT_CLASS: _FileClass("Documentation and licences"),

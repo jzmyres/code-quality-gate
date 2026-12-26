@@ -77,9 +77,6 @@ class _SuiteReport(TypedDict):
     unmeasured_tests: list[str]
 
 
-_UNMEASURED_OUTCOMES = {Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped"}
-
-
 @dataclass
 class _SuiteCosts:
     name: str
@@ -122,7 +119,8 @@ class _SuiteCosts:
 
 def _case_timing(row: TestResultRow) -> _Timing | None:
     cpu, wall = row.get("cpu_seconds"), row["duration_seconds"]
-    if cpu is None or wall is None or row["outcome"] in _UNMEASURED_OUTCOMES:
+    unmeasured = (Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped")
+    if cpu is None or wall is None or row["outcome"] in unmeasured:
         return None
     return _Timing(cpu, wall)
 
