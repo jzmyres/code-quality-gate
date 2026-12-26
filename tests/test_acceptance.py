@@ -1,8 +1,12 @@
 """Accept clean repositories of one language and of several under the whole standard profile."""
 from __future__ import annotations
 
+import subprocess
+import tempfile
 import unittest
 from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar
 
 from support import FixtureCase, output, report_rows, report_strings
 
@@ -133,6 +137,7 @@ def policy_for(selected: tuple[str, ...], suites: tuple[str, ...]) -> str:
 
 
 UNREAD: dict[str, set[object]] = {
+    SourceLanguage.PYTHON: set(),
     SourceLanguage.LISP: {"types", "untyped_interior"},
     SourceLanguage.BASH: {
         "api_shape", "fails_first", "names", "speculative_generality", "types", "untyped_interior",
@@ -140,8 +145,41 @@ UNREAD: dict[str, set[object]] = {
 }
 
 
-class AcceptanceTests(FixtureCase):
+def _unmeasured(document: dict[str, object], selected: tuple[str, ...]) -> dict[str, set[object]]:
+    measured = {
+        (row["rule"], row["language"]) for row in report_rows(document, "ledger")
+        if row["status"] == "measured"
+    }
+    read_by_language = {
+        name for name, adapter in adapters.ADAPTERS.items()
+        if adapter.profile_rule.required and adapter.profile_rule.driver is not None
+    }
+    return {
+        language: {rule for rule in read_by_language if (rule, language) not in measured}
+        for language in selected
+    }
+
+
+class IsolatedLanguageTests(FixtureCase):
     enforce_profile = True
+    runs: ClassVar[dict[tuple[str | None, tuple[str, ...]], subprocess.CompletedProcess[str]]]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        """Share each full run between the acceptance and rule coverage assertions."""
+        super().setUpClass()
+        fixture = cls()
+        directory = cls.enterClassContext(tempfile.TemporaryDirectory(prefix="qg-isolated-"))
+        fixture._create_workspace(Path(directory))
+        languages = [
+            name for name, record in adapters.language_drivers().items()
+            if record.suite is not None or record.suite_languages
+        ]
+        cls.runs = {}
+        for language in [*languages, None]:
+            environment = fixture._isolated_repository(language)
+            for base in ((), ("--diff-base", "HEAD")):
+                cls.runs[language, base] = fixture.run_qg("check", "--json", "--full", *base, env=environment)
 
     def _isolated_repository(self, language: str | None) -> dict[str, str]:
         self.repo = self.base / (language or "documents")
@@ -176,20 +214,33 @@ class AcceptanceTests(FixtureCase):
         return {"PATH": self.restricted_path("git", "python3", *sorted(set(programs) - pins.keys()))}
 
     def test_each_suite_language_needs_only_its_own_tools_and_policy(self) -> None:
-        languages = [
-            name for name, record in adapters.language_drivers().items()
-            if record.suite is not None or record.suite_languages
-        ]
-        for language in [*languages, None]:
-            environment = self._isolated_repository(language)
-            for base in ((), ("--diff-base", "HEAD")):
-                with self.subTest(language=language, base=base):
-                    result, document = self.run_json("--full", *base, env=environment)
-                    self.assertEqual(result.returncode, 0, output(result))
-                    self.assertEqual(document["decision"], "accepted", output(result))
-                    if language is None:
-                        self.assertEqual(self.check_by_id(document, "clones")["outcome"], "not_applicable")
-                        self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
+        for (language, base), result in self.runs.items():
+            with self.subTest(language=language, base=base):
+                self.assertEqual(result.returncode, 0, output(result))
+                document = self.parse_json(result)
+                refused = [
+                    (row["id"], row["reason"]) for row in report_rows(document, "checks")
+                    if not row["satisfied"]
+                ]
+                self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
+                if language is None:
+                    self.assertEqual(self.check_by_id(document, "clones")["outcome"], "not_applicable")
+                    self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
+
+    def test_clean_repositories_leave_only_the_rules_without_a_reader(self) -> None:
+        for (language, base), result in self.runs.items():
+            with self.subTest(language=language, base=base):
+                document = self.parse_json(result)
+                self.assertIn("ledger", document, result.stderr)
+                if language is None:
+                    self.assertEqual(report_rows(document, "ledger"), [])
+                else:
+                    expected = UNREAD[language] if base else UNREAD[language] | {"fails_first"}
+                    self.assertEqual(_unmeasured(document, (language,)), {language: expected})
+
+
+class AcceptanceTests(FixtureCase):
+    enforce_profile = True
 
     def unmeasured_rules(
         self, selected: tuple[str, ...], suites: tuple[str, ...], files: dict[str, str],
@@ -207,28 +258,7 @@ class AcceptanceTests(FixtureCase):
         ]
         self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
         self.assertEqual(result.returncode, 0, result.stderr)
-        measured = {
-            (row["rule"], row["language"]) for row in report_rows(document, "ledger")
-            if row["status"] == "measured"
-        }
-        read_by_language = {
-            name for name, adapter in adapters.ADAPTERS.items()
-            if adapter.profile_rule.required and adapter.profile_rule.driver is not None
-        }
-        return {
-            language: {rule for rule in read_by_language if (rule, language) not in measured}
-            for language in selected
-        }
-
-    def test_a_clean_lisp_repository_leaves_only_the_rules_without_a_reader(self) -> None:
-        selected = (SourceLanguage.LISP,)
-        unmeasured = self.unmeasured_rules(selected, selected, SOURCES[SourceLanguage.LISP].files)
-        self.assertEqual(unmeasured, {SourceLanguage.LISP: UNREAD[SourceLanguage.LISP]})
-
-    def test_a_clean_bash_repository_leaves_only_the_rules_without_a_reader(self) -> None:
-        selected = (SourceLanguage.BASH,)
-        unmeasured = self.unmeasured_rules(selected, selected, SOURCES[SourceLanguage.BASH].files)
-        self.assertEqual(unmeasured, {SourceLanguage.BASH: UNREAD[SourceLanguage.BASH]})
+        return _unmeasured(document, selected)
 
     def test_a_clean_mixed_repository_leaves_only_the_rules_without_a_reader(self) -> None:
         files = {

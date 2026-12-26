@@ -159,9 +159,11 @@ def _run(context: AdapterContext) -> CheckResult:
         (_Finding(row.path, row.line, count, language) for language, count, row in rows),
         key=lambda row: (row.path, row.line, row.language, row.definitions),
     )
+    reports = []
     for row in findings:
         print(f"{context.prefix}: {row.message()}", file=sys.stderr)
-    measurement: JsonObject = {"findings": [row.report() for row in findings]}
+        reports.append(row.report())
+    measurement: JsonObject = {"findings": reports}
     return static_findings.source_occurrences(
         run,
         measurement,

@@ -792,17 +792,6 @@ def _validate_declaration_order(checks: dict[str, CheckDef], document: PolicyTab
             latest_consumers[evidence] = check
 
 
-def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> PolicyTable:
-    declared = document.optional_table(_CHECKS_KEY) or replace(document, fields={}, key=_CHECKS_KEY)
-    for name in declared.fields:
-        if not name.strip():
-            raise declared.error("", "a non-empty check id", "an empty key")
-        if name in Builtin:
-            configured = f"configured check {name!r} conflicts with built-in check {name!r}"
-            raise ConfigError(f"{document.path}: checks.{name}: {configured}")
-    return declared
-
-
 def _declared_schema(document: PolicyTable) -> int:
     declared_schema = document.fields.get(_SCHEMA_KEY)
     if isinstance(declared_schema, bool) or declared_schema != _SUPPORTED_SCHEMA:
@@ -954,7 +943,13 @@ class ConfigDocument:
         names = PolicyTable.of(document.fields.get(_NAMES_KEY, {}), path, _NAMES_KEY)
         banned_key, min_length_key = NAMES_KEYS
         names.check_keys(NAMES_KEYS)
-        declared = _configured_checks(document, adapters)
+        declared = document.optional_table(_CHECKS_KEY) or replace(document, fields={}, key=_CHECKS_KEY)
+        for name in declared.fields:
+            if not name.strip():
+                raise declared.error("", "a non-empty check id", "an empty key")
+            if name in Builtin:
+                configured = f"configured check {name!r} conflicts with built-in check {name!r}"
+                raise ConfigError(f"{document.path}: checks.{name}: {configured}")
         checks = declared.parse_checks(path.parent, adapters)
         module_dirs = _parse_module_dirs(document)
         return Config(

@@ -1456,7 +1456,9 @@ def _read_programs(
     if not hosts:
         return
     source = comments.CommentSource(root, CheckDeadline.remaining, 30)
-    programs, errors = embedded_programs.measure_programs(source, hosts, env.context.language_drivers, env.parsers)
+    programs, errors = embedded_programs.measure_programs(
+        source, hosts, env.context.language_drivers, env.parsers,
+    )
     for error in errors:
         tree.reasons[error.path] = error.text.removeprefix(f"{error.path}: ")
     sources = _RefactorSources()

@@ -106,14 +106,16 @@ def command_entries[Word](
     """Name the language and entries a command runs, or the program it names by path."""
     program, *arguments = command
     literal = words.literal(program)
-    name = PurePosixPath(literal or "").name.rstrip(_VERSION_CHARACTERS)
+    if literal is None:
+        return None, ((Entry.SCRIPT, program),)
+    name = PurePosixPath(literal).name.rstrip(_VERSION_CHARACTERS)
     language = SourceLanguage.of_interpreter(name)
     if language is not None:
         if contracts is Entry.INTERPRETER:
             return language, ((Entry.INTERPRETER, program),)
         contract = contracts(language)
         return language, tuple(contract(name, arguments, words))
-    if search_path and literal is not None and "/" not in literal:
+    if search_path and "/" not in literal:
         return None, ()
     return None, ((Entry.SCRIPT, program),)
 

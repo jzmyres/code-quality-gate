@@ -1,7 +1,7 @@
 """Determine which registered languages a classified repository uses."""
 from __future__ import annotations
 
-from collections.abc import Callable, Set
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from .policy import GateError, LanguageRegistry
 
 def languages_in_use(
     root: Path, files: list[str], classes: dict[str, str], drivers: LanguageRegistry,
-    needed: Set[str],
+    needed: set[str],
 ) -> frozenset[str]:
     """Find the requested languages from files and, only where necessary, visible interpreter launches."""
     groups = partition_languages(source_languages(root, files, classes))
