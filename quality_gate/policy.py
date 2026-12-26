@@ -849,18 +849,15 @@ def _parse_python_import_roots(document: PolicyTable) -> tuple[str, ...]:
     return roots
 
 
-def _qualified_error_root(table: PolicyTable) -> str:
+def _qualified_error_root(table: PolicyTable | None) -> str | None:
+    if table is None:
+        return None
     table.check_keys(_API_SHAPE_KEYS)
     root = table.string("error_root")
     parts = root.split(".")
     if len(parts) < 2 or not all(part.isidentifier() for part in parts):
         raise table.error("error_root", "a fully qualified Python class name", repr(root))
     return root
-
-
-def _parse_error_root(document: PolicyTable) -> str | None:
-    table = document.optional_table(_API_SHAPE_KEY)
-    return None if table is None else _qualified_error_root(table)
 
 
 def _is_raw_value[Value](value: Value) -> TypeGuard[RawValue]:
@@ -943,7 +940,7 @@ class ConfigDocument:
         names = PolicyTable.of(document.fields.get(_NAMES_KEY, {}), path, _NAMES_KEY)
         banned_key, min_length_key = NAMES_KEYS
         names.check_keys(NAMES_KEYS)
-        declared = document.optional_table(_CHECKS_KEY) or replace(document, fields={}, key=_CHECKS_KEY)
+        declared = PolicyTable.of(document.fields.get(_CHECKS_KEY, {}), document.path, _CHECKS_KEY)
         for name in declared.fields:
             if not name.strip():
                 raise declared.error("", "a non-empty check id", "an empty key")
@@ -964,7 +961,7 @@ class ConfigDocument:
                 frozenset(names.strings(banned_key, ())),
                 names.integer(min_length_key, 1, minimum=1),
             ),
-            error_root=_parse_error_root(document),
+            error_root=_qualified_error_root(document.optional_table(_API_SHAPE_KEY)),
             module_dirs=module_dirs,
             python_import_roots=_parse_python_import_roots(document),
             declared=document.fields,
