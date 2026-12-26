@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -711,13 +710,6 @@ def _jscpd_interrupted(execution: str) -> bool:
     return outcome.budget or outcome.signal
 
 
-def _clone_summary(findings: list[Finding]) -> str:
-    if not findings:
-        return "0 clones"
-    noun = "clone" if len(findings) == 1 else "clones"
-    return f"{len(findings)} {noun} measured"
-
-
 def _clone_outcome(measurement: _CloneMeasurement) -> str:
     if _jscpd_interrupted(measurement.execution):
         return "fail"
@@ -727,7 +719,6 @@ def _clone_outcome(measurement: _CloneMeasurement) -> str:
 def _run_clones(context: AdapterContext) -> CheckResult:
     """Run the pinned detector over selected files and evaluate its complete clone report."""
     root, config = context.root, context.config
-    prefix = context.prefix
     spec, run, selected, _names = adapter_selection(context)
     assert isinstance(spec, _CloneSpec)
     measurement = _measure_clones(
@@ -741,7 +732,6 @@ def _run_clones(context: AdapterContext) -> CheckResult:
             _clone_outcome(measurement), execution=measurement.execution,
             diagnostics=measurement.diagnostics, reason=measurement.error,
         )
-        print(f"{prefix}: {result.reason}", file=sys.stderr)
         return result
     evaluation, failure = run.evaluate(measurement.findings)
     if evaluation is None:
@@ -749,9 +739,11 @@ def _run_clones(context: AdapterContext) -> CheckResult:
             failure or ExecutionOutcome.RUN_ERROR, diagnostics=measurement.diagnostics, reason=failure,
         )
     result = run.measured(evaluation.outcome, evaluation=evaluation, diagnostics=measurement.diagnostics)
-    result.summary = _clone_summary(measurement.findings)
-    if evaluation.satisfied:
-        print(f"{prefix}: {result.summary}", flush=True)
+    if not measurement.findings:
+        result.summary = "0 clones"
+    else:
+        noun = "clone" if len(measurement.findings) == 1 else "clones"
+        result.summary = f"{len(measurement.findings)} {noun} measured"
     return result
 
 

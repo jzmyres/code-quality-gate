@@ -340,11 +340,6 @@ def _finish(
         evaluation.outcome, evaluation=evaluation, measurement=measurement_payload(measurement),
     )
     result.summary = f"{count} owners measured"
-    if evaluation.satisfied:
-        print(
-            f"{run.prefix}: {count} owners measured",
-            flush=True,
-        )
     return result
 
 

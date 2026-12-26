@@ -1,7 +1,6 @@
 """Measure per-test CPU cost in multiples of the measured check median."""
 from __future__ import annotations
 
-import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -221,15 +220,6 @@ class _ConfirmedCosts:
         self.counts["not_measured"] += 1
         self.reasons.append(reason)
 
-    def report(self, prefix: str) -> None:
-        counts = self.counts
-        print(
-            f"{prefix}: {counts['candidates']} confirmation candidates, {counts['rerun']} re-run, "
-            f"{counts['confirmed']} confirmed, {counts['not_measured']} not measured",
-            file=sys.stderr,
-        )
-
-
 def _alone_timing(result: CheckResult, name: str, language: str | None) -> tuple[_Timing | None, str]:
     if result.outcome != "pass":
         return None, result.reason or result.outcome
@@ -323,7 +313,7 @@ class _CostLimits:
             findings,
             criteria=ThresholdCriteria(
                 threshold=check.threshold, prefix=context.prefix,
-                adapter=check.adapter, descriptor=check.descriptor, report=False,
+                adapter=check.adapter, descriptor=check.descriptor,
             ),
         )
         return {finding.subject for finding in preview.findings if finding.blocking}
@@ -460,6 +450,18 @@ def _report_unmeasured(
     return run.report_leftovers(result, leftovers)
 
 
+def _record_gaps(result: CheckResult, suites: list[_SuiteCosts], scope: _ChangedScope) -> None:
+    for suite in suites:
+        if suite.reason:
+            result.record_gap(
+                suite.reason, max(len(suite.unmeasured), 1), paths=sorted(suite.unmeasured),
+            )
+        elif suite.unmeasured:
+            result.record_gap("no test timing", len(suite.unmeasured), paths=sorted(suite.unmeasured))
+    if scope.reason:
+        result.record_gap(scope.reason, 1)
+
+
 def _confirmed_costs(
     context: AdapterContext, evidence: _CostEvidence, deadline: float,
 ) -> tuple[list[Finding], Measurement, list[str]]:
@@ -470,7 +472,6 @@ def _confirmed_costs(
     splits, missing = evidence.splits(costs) if costs else ([], [])
     limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, changed_subjects, splits)
     confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
-    confirmation.report(context.prefix)
     evidence.leftovers.extend(confirmation.leftovers)
     return (
         limits.judged(context, costs),
@@ -493,12 +494,15 @@ def _run(context: AdapterContext) -> CheckResult:
     )
     reason = ". ".join(filter(None, (median_reason, _missing_evidence(suites, scope), *confirmation_reasons)))
     if reason:
-        return _report_unmeasured(run, reason, findings, measurement, evidence.leftovers)
-    return run.judge(
-        findings,
-        f"measured CPU cost in check medians for {sum(len(suite.measured) for suite in suites)} tests",
-        measurement,
-    )
+        result = _report_unmeasured(run, reason, findings, measurement, evidence.leftovers)
+    else:
+        result = run.judge(
+            findings,
+            f"measured CPU cost in check medians for {sum(len(suite.measured) for suite in suites)} tests",
+            measurement,
+        )
+    _record_gaps(result, suites, scope)
+    return result
 
 
 _COMPARISON = "test definitions against the base to select the changed-test ceiling for costs and reruns"

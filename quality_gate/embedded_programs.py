@@ -1,7 +1,6 @@
 """Reject production string literals whose text is a program defining functions or classes."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
@@ -181,10 +180,7 @@ def _run(context: AdapterContext) -> CheckResult:
         (_Finding(row.path, row.line, count, language) for language, count, row in rows),
         key=lambda row: (row.path, row.line, row.language, row.definitions),
     )
-    reports = []
-    for row in findings:
-        print(f"{context.prefix}: {row.message()}", file=sys.stderr)
-        reports.append(row.report())
+    reports = [row.report() for row in findings]
     measurement: JsonObject = {"findings": reports}
     return static_findings.source_occurrences(
         run,

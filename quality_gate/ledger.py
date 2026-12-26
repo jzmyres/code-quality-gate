@@ -1,8 +1,8 @@
 """Record which required rules measured which detected languages, and why the others were not."""
 from __future__ import annotations
 
-import sys
 from collections import defaultdict
+from dataclasses import fields
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from itertools import filterfalse
@@ -16,7 +16,9 @@ from .files import (
     DynamicEvaluation, InventoryClasses, partition_languages, select_files, selection_classes,
     source_languages,
 )
-from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
+from .gate_result import (
+    CheckOutcome, CheckResult, LedgerEntry, MeasurementValue, measurement_payload,
+)
 from .policy import GateError, UnsupportedError
 from .runner import ExecutionOutcome
 from .tools import PINNED_TOOL_LANGUAGES
@@ -60,7 +62,7 @@ def _judged_code(context: AdapterContext) -> _Paths:
 
 
 class _Gaps:
-    """Print each gap in a check's evidence and keep what it means for its language.
+    """Keep each gap in a check's evidence and what it means for its language.
 
     CAUSES names the missing tool or reader that leaves a language unmeasured. PARTIAL names evidence
     the suite does not supply, while the rule's own reader still measured.
@@ -72,16 +74,12 @@ class _Gaps:
         self.partial: dict[str | None, str] = {}
         self.readers: list[_MissingReader] = []
 
-    def _notice(self, label: str, reason: str) -> None:
-        print(f"{self.context.prefix}: {label}: not measured ({reason})", file=sys.stderr)
-
     def _reader(self, language: str | None, driver: str, paths: Sequence[str]) -> None:
         self.readers.append(_MissingReader(language=language, driver=driver, paths=list(paths)))
 
     def tools(self, missing: Mapping[str, str]) -> list[_MissingTool]:
         """Name each tool that was not found and the language it reads."""
         for tool, language in missing.items():
-            self._notice(language, f"missing {tool}")
             cause = f"missing {tool}"
             if tool in PINNED_TOOL_LANGUAGES:
                 cause = str(UnsupportedError.for_tool(cause))
@@ -94,13 +92,11 @@ class _Gaps:
         cause = f"no {driver} reader"
         if language is None:
             preview = ", ".join(paths[:10]) + f" and {len(paths) - 10} more" * (len(paths) > 10)
-            label = "unknown language"
             reason = f"{cause} for {len(paths)} files: {preview}"
         elif rule.supports(language, self.context.language_drivers):
             return
         else:
-            label, reason = language, cause
-        self._notice(label, reason)
+            reason = cause
         self.causes.setdefault(language, reason)
         self._reader(language, driver, paths)
 
@@ -116,11 +112,9 @@ class _Gaps:
     def evidence(self, descriptor: AdapterDescriptor, result: CheckResult) -> None:
         """Name the suite sources and language evidence the adapter could not obtain."""
         for source in descriptor.source_gaps(self.context) if descriptor.source_gaps is not None else ():
-            self._notice(source.suite, f"no {source.driver}")
             self._reader(source.language, source.driver, source.paths)
             self.partial.setdefault(source.language, f"{source.suite}: no {source.driver}")
         for gap in result.reader_gaps:
-            self._notice(gap.language, f"no {gap.driver} reader")
             self._reader(gap.language, gap.driver, ())
             self.partial.setdefault(gap.language, f"no {gap.driver} reader")
         self.partial.update(result.partial_evidence)
@@ -180,18 +174,13 @@ def _entries(
         yield from _rows(context, language, judged[language], read.get(language, ()), verdict)
 
 
-def _unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
-    """Print the ledger rows and name the cause of each language that was not measured."""
-    causes = []
-    for entry in entries:
-        label = entry["language"] or "unknown"
-        print(
-            f"{prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
-            file=sys.stderr,
-        )
-        if entry["status"] == NOT_MEASURED:
-            causes.append(f"{label}: {entry['reason']}")
-    return causes
+def _causes(entries: Sequence[LedgerEntry]) -> list[str]:
+    """Name the cause of each language or dynamic site that was not measured."""
+    return [
+        f"{entry['language'] or 'unknown'}: {entry['reason']}"
+        for entry in entries
+        if entry["status"] == NOT_MEASURED and "count" not in entry
+    ]
 
 
 def _dynamic_entry(context: AdapterContext, language: str | None, site: DynamicEvaluation) -> LedgerEntry:
@@ -297,20 +286,105 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[
     }
 
 
+_DIRECT_GAP_FIELDS = (
+    "left_out", "missing_tools", "missing_readers", "unresolved", "reader_refusals",
+    "unresolved_launches", "unresolved_calls", "unmeasured", "refactor_unmeasured",
+    "not_measured", "working_tree", "unmeasured_suites",
+)
+
+
+def _suites_have_gaps(value: MeasurementValue | None) -> bool:
+    if not isinstance(value, list):
+        return False
+    return any(
+        isinstance(row, Mapping) and bool(
+            row.get("unmeasured_tests") or row.get("status") == NOT_MEASURED
+        )
+        for row in value
+    )
+
+
+def _scope_unmeasured(value: MeasurementValue | None) -> bool:
+    return isinstance(value, Mapping) and value.get("status") == NOT_MEASURED
+
+
+def _measurement_has_gap(measurement: Mapping[str, MeasurementValue]) -> bool:
+    return (
+        any(measurement.get(key) for key in _DIRECT_GAP_FIELDS)
+        or _suites_have_gaps(measurement.get("suites"))
+        or _scope_unmeasured(measurement.get("changed_test_scope"))
+    )
+
+
+def _validate_result_fields(result: CheckResult) -> None:
+    allowed = {item.name for item in fields(CheckResult)}
+    extra = sorted(set(vars(result)) - allowed)
+    if extra:
+        raise GateError(f"check {result.id}: records fields outside the result contract: {', '.join(extra)}")
+
+
+def public_rows(results: Iterable[CheckResult]) -> list[LedgerEntry]:
+    """Return the ledger rows a result document publishes."""
+    return [
+        entry for result in results for entry in result.ledger
+        if entry.get("kind") != "gap"
+    ]
+
+
+def _validate_measurement_gaps(result: CheckResult) -> None:
+    measurement = result.measurement
+    if measurement is None or not _measurement_has_gap(measurement):
+        return
+    if any(
+        entry.get("kind") == "gap" or entry["status"] == NOT_MEASURED
+        for entry in result.ledger
+    ):
+        return
+    raise GateError(f"check {result.id}: measurement records unmeasured values outside the ledger")
+
+
+def _expressed_languages(language_rows: Sequence[LedgerEntry]) -> set[str | None]:
+    return {
+        entry["language"] for entry in language_rows
+        if entry["status"] == NOT_MEASURED
+    }
+
+
+def _measurement_gaps(
+    result: CheckResult, missing: Sequence[_MissingTool], readers: Sequence[_MissingReader],
+    language_rows: Sequence[LedgerEntry],
+) -> None:
+    expressed = _expressed_languages(language_rows)
+    for tool_row in missing:
+        if tool_row["language"] not in expressed:
+            result.record_gap(f"missing {tool_row['tool']}", 1)
+    for reader_row in readers:
+        if reader_row["language"] not in expressed:
+            result.record_gap(
+                f"no {reader_row['driver']} reader", max(len(reader_row["paths"]), 1),
+                paths=reader_row["paths"],
+            )
+
+
 def record(
     context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult, missing: Mapping[str, str],
 ) -> None:
-    """Attach and print a check's ledger rows; a check with an unmeasured language does not pass."""
+    """Attach a check's ledger rows; a check with an unmeasured language does not pass."""
     gaps = _Gaps(context)
-    _add_measurement(result, "missing_tools", gaps.tools(missing))
+    tools = gaps.tools(missing)
+    _add_measurement(result, "missing_tools", tools)
     read = _read_paths(context, descriptor)
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
-    result.ledger = (
+    language_rows = (
         *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
         *_site_entries(context, read, result.unmeasured_sites),
     )
-    causes = _unmeasured(context.prefix, result.ledger)
+    result.ledger = (*language_rows, *result.ledger)
+    _measurement_gaps(result, tools, gaps.readers, language_rows)
+    _validate_result_fields(result)
+    _validate_measurement_gaps(result)
+    causes = _causes(language_rows)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

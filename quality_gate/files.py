@@ -14,7 +14,6 @@ import re
 import shlex
 import shutil
 import stat
-import sys
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
@@ -314,16 +313,6 @@ class _HygieneResult:
         """Give the printed line of each violation, or of the error that stopped the check."""
         lines = [str(row) for row in self.violations] if self.error is None else [str(self.error)]
         return [f"{Builtin.HYGIENE}: {line}" for line in lines]
-
-    def show(self) -> bool:
-        """Print the problems on the error stream or the summary, and tell whether the check passed."""
-        messages = self.messages
-        for message in messages:
-            print(message, file=sys.stderr)
-        if not messages:
-            print(self.summary)
-        return not messages
-
 
 class GitInspectionError(GateError):
     """Preserve the failed Git command and any subprocess result for higher-level diagnostics."""

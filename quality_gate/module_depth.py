@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections import defaultdict
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
@@ -274,11 +273,8 @@ def _run(context: AdapterContext) -> CheckResult:
         findings, refusals = _measure(context)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
         return run.failed(error)
-    for finding in findings:
-        print(f"{context.prefix}: {finding['rule']}: {finding['message']}", file=sys.stderr)
     reason = _summary(context.check, findings)
     outcome = CheckOutcome.FAIL if findings else CheckOutcome.PASS
-    print(f"{context.prefix}: {reason}", file=sys.stderr)
     result = run.result(outcome, findings=findings, reason=reason)
     result.summary = f"module-depth: {reason}"
     run.refuse_sources(result, refusals)

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import sys
 import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -21,7 +20,7 @@ from .suite_journal import read as read_journal
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
-from .policy import AdapterSpec, GateError, RULE_FIELD, RawTable, SuiteSpec
+from .policy import AdapterSpec, GateError, RawTable, SuiteSpec
 from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
@@ -180,7 +179,10 @@ class _Counts:
         """Report actual case outcomes independently of the configured command's count pattern."""
         version = f", {tool[ResultField.NAME]} {tool['version']}" if tool else ""
         result.summary = f"{self.executed} tests{version}"
-        result.test_gaps = {"skipped tests": self.skipped, "tests not run": self.unfinished}
+        if self.skipped:
+            result.record_gap("skipped tests", self.skipped)
+        if self.unfinished:
+            result.record_gap("tests not run", self.unfinished)
 
 
 def count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
@@ -322,46 +324,6 @@ def _resource_line(label: str, rows: list[TestResultRow], field: _ResourceField,
     return f"{label}: {values or 'not measured'}"
 
 
-def _names_failing_test(result: CheckResult) -> bool:
-    return any(
-        isinstance(finding, FindingResult) and bool((finding.measurement or {}).get("failure"))
-        for finding in result.findings
-    )
-
-
-def _print_output_tail(prefix: str, result: CheckResult) -> None:
-    if result.outcome == CheckOutcome.PASS or _names_failing_test(result):
-        return
-    diagnostics = result.diagnostics
-    tail = diagnostics.output_tail.rstrip()
-    if not tail:
-        print(f"{prefix}: output tail: empty", file=sys.stderr, flush=True)
-        return
-    shown = len(tail.encode("utf-8"))
-    print(
-        f"{prefix}: output tail (last {shown} of {diagnostics.output_bytes} bytes):",
-        file=sys.stderr, flush=True,
-    )
-    for line in tail.splitlines():
-        print(f"{prefix}: | {line}", file=sys.stderr, flush=True)
-
-
-def _print_resources(prefix: str, result: CheckResult) -> None:
-    stream = sys.stdout if result.outcome == CheckOutcome.PASS else sys.stderr
-    labels: dict[str, str] = {CheckOutcome.PASS: "passed", CheckOutcome.FAIL: "failed"}
-    outcome = labels.get(result.outcome, result.outcome)
-    print(
-        f"{prefix}: {outcome} ({result.summary}, {result.duration_seconds:.2f}s, {result.memory})",
-        file=stream, flush=True,
-    )
-    for row in (
-        *(f"{item[RULE_FIELD]}: {item[ResultField.SUBJECT]}" for item in result.finding_documents()),
-        *result.resource_lines,
-    ):
-        print(f"{prefix}: {row}", file=stream, flush=True)
-    _print_output_tail(prefix, result)
-
-
 def _sampled_workers(rows: list[TestResultRow], sampler: Sampler, *, sharded: bool) -> set[int] | None:
     """Choose the workers whose samples make up the suite's summary, or every sampled one."""
     pids = {row["worker_pid"] for row in rows if row["worker_pid"] is not None}
@@ -407,7 +369,6 @@ def _report_resources(
         path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")
     except OSError as error:
         CheckRun(context.check, context.prefix).finish(result, f"cannot write {path}: {error}")
-    _print_resources(context.prefix, result)
     return result
 
 
@@ -679,7 +640,7 @@ def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckRes
         outcome = CheckOutcome.FAIL
     return check_run.stopped(
         error.reason, outcome=outcome, execution=execution, configuration_error=configuration,
-        diagnostics=error.diagnostics or Diagnostics(error=error.reason), report=False,
+        diagnostics=error.diagnostics or Diagnostics(error=error.reason),
     )
 
 

@@ -203,16 +203,19 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     source = Source(
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec.settings_files,
     )
-    result = _measure(source, classified, context.language_drivers)
-    return static_findings.source_occurrences(
+    measurement = _measure(source, classified, context.language_drivers)
+    result = static_findings.source_occurrences(
         run,
-        dict(result.report()),
+        dict(measurement.report()),
         "speculative-generality",
         evidence=static_findings.SourceEvidence(
-            rows=(row.occurrence() for row in result.findings),
-            errors=[error.text for error in result.errors],
+            rows=(row.occurrence() for row in measurement.findings),
+            errors=[error.text for error in measurement.errors],
         ),
     )
+    for row in measurement.unmeasured:
+        result.record_gap(row.reason or "not measured", 1, paths=[row.definition.path])
+    return result
 
 
 ADAPTER = AdapterDescriptor(

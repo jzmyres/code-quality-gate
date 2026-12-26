@@ -113,6 +113,12 @@ def _exempt_files(context: AdapterContext, selected_classes: list[str]) -> dict[
     return exempt
 
 
+def _record_left_out(result: CheckResult, left_out: dict[str, list[str]]) -> None:
+    for reason, paths in left_out.items():
+        if paths:
+            result.record_gap(reason, len(paths), paths=paths, excluded=True)
+
+
 def _run_path_scope(context: AdapterContext) -> CheckResult:
     _spec, run, selected, selected_classes = adapter_selection(context)
     left_out = _exempt_files(context, selected_classes)
@@ -121,6 +127,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
     except GateError as error:
         result = run.misconfigured(error) if isinstance(error, ConfigError) else run.failed(error)
         result.measurement = measurement_payload({"left_out": left_out})
+        _record_left_out(result, left_out)
         return result
     findings = []
     for row in static_findings.aggregate("path-scope", occurrences):
@@ -142,6 +149,7 @@ def _run_path_scope(context: AdapterContext) -> CheckResult:
         }),
     )
     result.summary = f"{len(selected)} files measured"
+    _record_left_out(result, left_out)
     return result
 
 

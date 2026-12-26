@@ -620,7 +620,7 @@ def local(argv):
             result = env_surface._run_env_surface(context)
         self.assertEqual((result.outcome, result.execution), ("error", "error"))
         self.assertIn("cannot read a.py:", result.diagnostics.error or "")
-        self.assertIn(result.diagnostics.error, stderr.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_env_surface_unapproved_name_fails(self) -> None:
         self.configure()

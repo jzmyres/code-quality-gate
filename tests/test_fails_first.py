@@ -1476,56 +1476,6 @@ class Feature(unittest.TestCase):
             f"new test {skipped.name}: skipped",
         ])
 
-    def test_evidence_lines_render_findings_red_tests_and_summary(self) -> None:
-        from quality_gate import fails_first
-        from quality_gate.run_state import Failure, FailureKind
-        from quality_gate.test_results import Outcome
-
-        altered = fails_first._JudgedTest("a", TEST_FILE, "altered")
-        new = fails_first._JudgedTest("b", TEST_FILE, "new")
-        passing = fails_first._JudgedTest("c", TEST_FILE, "new")
-        exempted = fails_first._JudgedTest("d", TEST_FILE, "altered")
-        evidence = fails_first._Evidence()
-        self.assertEqual(evidence.lines("check"), ["check: no new tests (0.000s)"])
-        self.assertFalse(evidence.requires_replay())
-
-        evidence.errors.append("missing receipt")
-        evidence.unsupported.append("smoke")
-        self.assertEqual(evidence.lines("check"), [
-            "check: not measured (missing receipt)",
-            "check: suite smoke not measured (no native suite driver)",
-        ])
-
-        evidence.counts.update({"new": 2, "altered": 2})
-        evidence.findings[:] = [fails_first._finding(exempted, "abc"), fails_first._finding(passing)]
-        assertion = fails_first._BaseResult(
-            Outcome.FAILED, failures=(Failure(FailureKind.ASSERTION),),
-        )
-        evidence.record(new, assertion, fails_first._DefinitionChanges())
-        evidence.record(altered, assertion, fails_first._DefinitionChanges())
-        evidence.duration_seconds = 1.25
-        self.assertTrue(evidence.requires_replay())
-        self.assertEqual(evidence.red, {new, altered})
-        self.assertEqual(evidence.blocking_label(), "new")
-        self.assertEqual(evidence.hidden_changes(), [])
-        self.assertEqual(evidence.proof_summary(), ", 2 proved red")
-        self.assertEqual(evidence.lines("check"), [
-            "check: fails_first/passed_on_base: new test c passed on the base",
-            "check: fails_first/exempted: altered test d exempted by abc",
-            "check: not measured (missing receipt)",
-            "check: altered test a proved red",
-            "check: new test b proved red",
-            "check: 2 new tests, 2 altered tests, 2 proved red (1.250s)",
-            "check: suite smoke not measured (no native suite driver)",
-        ])
-        evidence.test_only = True
-        self.assertFalse(evidence.requires_replay())
-        evidence.preserving = True
-        evidence.findings.append(fails_first._finding(altered, status="hidden_behaviour_change"))
-        self.assertTrue(evidence.requires_replay())
-        self.assertEqual(evidence.hidden_changes(), [altered.name])
-        self.assertEqual(evidence.proof_summary(), " judged as preserving")
-
     def test_characterization_trailer_exempts_one_test(self) -> None:
         self.add_file("a.py", 'answer = int("1")\n')
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)

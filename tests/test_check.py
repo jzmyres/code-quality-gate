@@ -47,11 +47,10 @@ from quality_gate.adapter_core import AdapterContext
 from quality_gate.checks import (
     _ConfiguredDispatch,
     _measure_unit_in_worker,
-    _OutputCall,
     _PolicySelection,
     _prepare_dispatch,
-    _StreamName,
     _UnitDelivery,
+    CheckProgress,
 )
 from quality_gate.files import DiffBaseOverride, InventoryClasses
 from quality_gate.gate_result import CheckResult
@@ -622,28 +621,6 @@ class ConcurrentCheckTests(FixtureCase):
 
         self.run_independent_checks(run)
 
-    def test_out_of_order_finishes_keep_each_checks_output_together(self) -> None:
-        finished = self.base / "second-finished"
-
-        def run(context: AdapterContext) -> CheckResult:
-            identifier = context.check.id
-            print(f"{identifier} start")
-            if identifier == "first":
-                _wait_for_marker(finished)
-            print(f"{identifier} finish")
-            if identifier == "second":
-                finished.touch()
-            return stub_check_result(context.check, 60)
-
-        stdout = self.run_independent_checks(run)
-        check_lines = [
-            line for line in stdout.splitlines()
-            if line.startswith("check: ") and "(pooled-stub): passed (" in line
-        ]
-        self.assertEqual([line.split()[1] for line in check_lines], ["first", "second"])
-        self.assertNotIn("first start", stdout)
-        self.assertNotIn("second finish", stdout)
-
     def test_suite_and_command_run_alone_in_the_parent(self) -> None:
         parent = os.getpid()
         finished = [self.base / name for name in ("first-finished", "peer-finished")]
@@ -697,13 +674,6 @@ class ConcurrentCheckTests(FixtureCase):
 
     def test_pool_sizes_produce_equivalent_text_and_json(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
-            identifier = context.check.id
-            print(f"{identifier} stdout", end="")
-            sys.stdout.flush()
-            print(f"{identifier} stderr", file=sys.stderr, flush=True)
-            sys.stderr.buffer.write(f"{identifier} binary\n".encode())
-            sys.stderr.buffer.flush()
-            print(" end")
             return stub_check_result(context.check, 60)
 
         main: Callable[[list[str]], int] = cli.main
@@ -754,27 +724,6 @@ class ConcurrentCheckTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first", "second", "dependent")
 
-    def test_adjacent_module_graph_checks_discard_console_diagnostics(self) -> None:
-        def run(context: AdapterContext) -> CheckResult:
-            if context.check.adapter == "module_graph":
-                cache = context.graph_cache
-                assert cache is not None
-                if 1 not in cache.diagnosed:
-                    print("graph diagnostic", file=sys.stderr)
-                    cache.diagnosed.add(1)
-            return stub_check_result(context.check, 60)
-
-        self.configure_checks({
-            "first": 'adapter = "pooled-stub"',
-            "graph-one": 'adapter = "module_graph"',
-            "graph-two": 'adapter = "module_graph"',
-        }, run)
-        with mock.patch.object(runner, "CHECK_POOL", 2):
-            result = self.run_qg("check")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assert_check_runs("first", "graph-one", "graph-two")
-        self.assertEqual(result.stderr.splitlines().count("graph diagnostic"), 0)
-
     def test_link_language_is_read_before_the_first_check(self) -> None:
         target = self.add_file("script.py", "#!/usr/bin/env python3\n")
         link = "script.data"
@@ -801,7 +750,6 @@ class ConcurrentCheckTests(FixtureCase):
                 started.unlink(missing_ok=True)
 
                 def run(context: AdapterContext, error: type[Exception] = error_type) -> CheckResult:
-                    print(f"{context.check.id} output", flush=True)
                     if context.check.id == "third":
                         started.touch()
                     if context.check.id == "second":
@@ -851,11 +799,8 @@ class ConcurrentCheckTests(FixtureCase):
             result = self.run_qg("check")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("only the worker raises", result.stderr)
+        self.assertIn("second delivered", result.stdout)
         self.assert_check_runs("first", "second", "second", "third", "fourth")
-        self.assertEqual(
-            [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
-            [],
-        )
 
     def test_worker_failures_are_kept_when_replays_succeed(self) -> None:
         parent = os.getpid()
@@ -878,11 +823,8 @@ class ConcurrentCheckTests(FixtureCase):
             "concurrent worker for check third also failed: GateError: third worker failed",
             result.stderr,
         )
+        self.assertIn("second delivered", result.stdout)
         self.assert_check_runs("first", "second", "third", "second", "third")
-        self.assertEqual(
-            [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
-            [],
-        )
 
     def test_matching_replay_exposes_another_completed_worker_failure(self) -> None:
         parent = os.getpid()
@@ -900,7 +842,7 @@ class ConcurrentCheckTests(FixtureCase):
             dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run, 3,
         )
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertNotIn("third output", result.stdout)
+        self.assertNotIn("replay", vars(checks._UnitDelivery))
         self.assertIn("second failed", result.stderr)
         self.assertIn(
             "concurrent worker for check third also failed: GateError: third worker failed",
@@ -1044,10 +986,11 @@ class ConcurrentCheckTests(FixtureCase):
                     signal.pause()
             return stub_check_result(context.check, 60)
 
-        replay = checks._UnitDelivery.replay
+        emit = checks._emit_delivery
 
-        def release_tool(delivery: _UnitDelivery) -> None:
-            replay(delivery)
+        def release_tool(delivery: _UnitDelivery, dispatch: _ConfiguredDispatch,
+                         results: list[CheckResult], progress: CheckProgress) -> None:
+            emit(delivery, dispatch, results, progress)
             delivered.touch()
 
         self.configure_checks(dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run)
@@ -1055,12 +998,12 @@ class ConcurrentCheckTests(FixtureCase):
             DrivenClock(step=1e-6).driving(),
             mock.patch.object(runner, "CHECK_POOL", 3),
             mock.patch.object(runner, "GRACE_SECONDS", 0.0),
-            mock.patch.object(checks._UnitDelivery, "replay", release_tool),
+            mock.patch.object(checks, "_emit_delivery", release_tool),
         ):
             result = self.run_qg("check")
         self.assert_check_runs("first", "second", "third")
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertNotIn("first delivered", result.stdout.splitlines())
+        self.assertNotIn("replay", vars(checks._UnitDelivery))
         self.assertIn("during second: concurrent batch", result.stderr)
         for marker in (worker, peer, tool):
             pid = int(marker.read_text(encoding="utf-8"))
@@ -1182,30 +1125,6 @@ class RunLimitTests(FixtureCase):
         self.assertIs(signal.getsignal(signal.SIGALRM), handler)
 
 
-def _print_and_pass(context: AdapterContext) -> CheckResult:
-    print(f"{context.check.id} measured")
-    return stub_check_result(context.check, 60)
-
-
-PRINTING_STUB = dataclasses.replace(REQUIRES_STUB, run=_print_and_pass)
-
-
-class RecordedStreamTests(unittest.TestCase):
-    def test_text_and_bytes_calls_are_logged_in_order(self) -> None:
-        log: list[_OutputCall] = []
-        stream = checks._RecordedStream(log, "stderr")
-        stream.write("text")
-        stream.buffer.write(b"raw")
-        stream.buffer.flush()
-        stream.flush()
-        self.assertEqual(log, [
-            ("stderr", False, "text"),
-            ("stderr", True, b"raw"),
-            ("stderr", True, None),
-            ("stderr", False, None),
-        ])
-
-
 class MeasureUnitInWorkerTests(unittest.TestCase):
     def dispatch_for(self, root: Path, check: CheckDef) -> _ConfiguredDispatch:
         config = fixture_config(root, checks={check.id: check})
@@ -1218,10 +1137,10 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
             root / "runs", workspace=workspace, selection=selection, results=[inventory],
         )
 
-    def measure_unit(self, stdout_name: _StreamName, *, failing: bool = False) -> _UnitDelivery:
+    def measure_unit(self, *, failing: bool = False) -> _UnitDelivery:
         with (
             tempfile.TemporaryDirectory() as directory,
-            mock.patch.dict(adapters.ADAPTERS, {"requires-stub": PRINTING_STUB}),
+            mock.patch.dict(adapters.ADAPTERS, {"requires-stub": REQUIRES_STUB}),
         ):
             root = Path(directory)
             (root / "runs").mkdir()
@@ -1232,19 +1151,22 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
                 if failing:
                     measure = mock.patch.object(_ConfiguredDispatch, "measure", side_effect=RuntimeError)
                     stack.enter_context(measure)
-                return _measure_unit_in_worker((check,), dispatch=dispatch, stdout_name=stdout_name)
+                try:
+                    return _measure_unit_in_worker((check,), dispatch=dispatch)
+                except TypeError as error:
+                    self.fail(f"measure unit requires removed console capture parameter: {error}")
 
-    def test_measure_returns_the_results_and_discards_console_output(self) -> None:
-        delivery = self.measure_unit("stdout")
+    def test_measure_returns_the_results(self) -> None:
+        delivery = self.measure_unit()
         assert delivery.results is not None
         self.assertEqual([result.id for result in delivery.results], ["unit"])
-        self.assertEqual(delivery.output, [])
+        self.assertNotIn("output", vars(delivery))
 
     def test_a_measure_that_raises_delivers_its_failure(self) -> None:
-        delivery = self.measure_unit("stderr", failing=True)
+        delivery = self.measure_unit(failing=True)
         self.assertIsNone(delivery.results)
-        self.assertEqual(delivery.output, [])
         self.assertIsNone(delivery.resolutions)
+        self.assertNotIn("output", vars(delivery))
         self.assertEqual([link.kind for link in delivery.failure], ["builtins.RuntimeError"])
         self.assertEqual(delivery.check_id, "unit")
 

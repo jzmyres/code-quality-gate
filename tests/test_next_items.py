@@ -389,8 +389,13 @@ class NextItemsUnitTests(unittest.TestCase):
 
     @_implemented
     def test_map_input_helpers_and_report_helpers_keep_their_contracts(self) -> None:
+        import importlib.util
+
         from quality_gate import checks, gate_result
         from support import fixture_check, fixture_config, stub_check_result
+        if importlib.util.find_spec("quality_gate.report") is None:
+            self.fail("quality_gate.report is missing")
+        from quality_gate import report
 
         classes = gate_result._map_classes({
             "classes": {"python": {"code": True, "checks": ["smoke"], "description": "Python"}},
@@ -423,48 +428,48 @@ class NextItemsUnitTests(unittest.TestCase):
         builtin = stub_check_result(fixture_check("inventory", "inventory"), 1, satisfied=False)
         builtin.kind = "inventory"
         builtin.id = "inventory"
-        self.assertEqual(checks._builtin_failures([builtin, failing]), ["inventory"])
-        self.assertEqual(checks._check_failures([builtin, failing, consequence]), ["smoke", "later"])
-        self.assertEqual(checks._nonempty_text("text"), "text")
-        self.assertIsNone(checks._nonempty_text(""))
-        self.assertEqual(checks._first_text({"a": "one"}, ("a",), "none"), "one")
+        self.assertEqual(report._builtin_failures([builtin, failing]), ["inventory"])
+        self.assertEqual(report._check_failures([builtin, failing, consequence]), ["smoke", "later"])
+        self.assertEqual(report._nonempty_text("text"), "text")
+        self.assertIsNone(report._nonempty_text(""))
+        self.assertEqual(report._first_text({"a": "one"}, ("a",), "none"), "one")
         self.assertEqual(
-            checks._item_lines(1, {
+            report._item_lines(1, {
                 "check": "smoke", "kind": "finding", "location": "a.py:1", "rule": "crap/score",
                 "message": "choose", "count": 2, "detail": "value 2 exceeds bound 1",
             }),
             ["  1. smoke a.py:1 (2 findings): crap/score: choose: value 2 exceeds bound 1"],
         )
         self.assertEqual(
-            checks._item_lines(2, {
+            report._item_lines(2, {
                 "check": "tests", "kind": "check", "standing": "error", "reason": "boom",
                 "command": "python3 -I qg.py check --only tests",
             }),
             ["  2. tests: error: boom", "  Command: python3 -I qg.py check --only tests"],
         )
-        self.assertEqual(checks._remaining_part({"layer": "detail", "findings": 1}), "detail 1 finding")
-        self.assertEqual(checks._remaining_part({"layer": "detail", "findings": 2}), "detail 2 findings")
-        self.assertIsNone(checks._remaining_part({"layer": None, "findings": 1}))
+        self.assertEqual(report._remaining_part({"layer": "detail", "findings": 1}), "detail 1 finding")
+        self.assertEqual(report._remaining_part({"layer": "detail", "findings": 2}), "detail 2 findings")
+        self.assertIsNone(report._remaining_part({"layer": None, "findings": 1}))
         model: JsonObject = {
             "remaining": [{"layer": "detail", "findings": 2}],
             "value_only": ["detail"],
             "items": [],
         }
         self.assertEqual(
-            checks._later_line(model),
+            report._later_line(model),
             "check: later work waits: detail 2 findings; "
             "run the check again before working on it",
         )
-        self.assertIsNone(checks._later_line({"remaining": []}))
-        self.assertIsNone(checks._later_line({}))
-        roots, consequences = checks._failure_summary([builtin, failing, consequence])
+        self.assertIsNone(report._later_line({"remaining": []}))
+        self.assertIsNone(report._later_line({}))
+        roots, consequences = report._failure_summary([builtin, failing, consequence])
         self.assertEqual(roots, ["inventory", "smoke"])
         self.assertEqual(consequences, ["later because smoke"])
-        headers = checks._header_lines(model, checks._later_line(model), consequences)
+        headers = report._header_lines(model, report._later_line(model), consequences)
         self.assertIn("check: standard: python3 -I qg.py standard", headers)
         self.assertIn("check: churn not measured; detail ordered by value alone", headers)
         self.assertIn("check: consequences (later because smoke)", headers)
-        lines = checks._rejection_lines({}, model, roots, headers)
+        lines = report._rejection_lines({}, model, roots, headers)
         self.assertEqual(lines[-1], "check: failed (inventory, smoke)")
         self.assertIn("check: standard: python3 -I qg.py standard", lines)
         error_document = gate_result.RunDocument(
@@ -472,7 +477,7 @@ class NextItemsUnitTests(unittest.TestCase):
             policy_sha256=None, decision="error", state="error", checks=[],
             error="boom",
         )
-        self.assertEqual(checks._error_lines(error_document, []), ["check: error: boom"])
+        self.assertEqual(report._error_lines(error_document, []), ["check: error: boom"])
         evidence = gate_result._PlanEvidence(
             checks={}, counts={}, ranked={},
             ordered=[{"check": "check", "subject": "item", "churn": 1, "value": 2,

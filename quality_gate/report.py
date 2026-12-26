@@ -1,0 +1,433 @@
+"""Render the printed check log from check results."""
+from __future__ import annotations
+
+import contextlib
+import json
+import sys
+from collections.abc import Sequence
+from itertools import chain
+from typing import Final, TextIO
+
+from . import gate_result, guidance, ledger, runner, thresholds
+from .adapter_core import AdapterDescriptor
+from .gate_result import CheckOutcome, CheckResult, ResultField
+from .json_input import JsonObject, JsonValue, array, field as json_field, mapping
+from .policy import Builtin
+from .runner import ExecutionOutcome
+
+
+DECISION_MESSAGES = {
+    "accepted": "check: passed",
+    "partial": "check: partial run passed",
+    "preflight": "check: preflight passed",
+}
+_DETAIL_LINE = "check: --json holds every detail this log leaves out"
+_GENERIC_THRESHOLD_REASON = "findings did not satisfy the threshold"
+
+
+def output_stream(*, json_output: bool) -> contextlib.AbstractContextManager[TextIO | None]:
+    """Send human report lines to stderr when stdout carries the JSON document."""
+    return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
+
+
+def _builtin_failures(results: list[CheckResult]) -> list[str]:
+    return [
+        result.id
+        for result in results
+        if result.kind in Builtin and not result.is_satisfied()
+    ]
+
+
+def _check_failures(results: list[CheckResult]) -> list[str]:
+    return [
+        result.id
+        for result in results
+        if result.kind == "check" and not result.is_satisfied()
+    ]
+
+
+def _nonempty_text(value: JsonValue | None) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _first_text(record: JsonObject, keys: tuple[str, ...], default: str) -> str:
+    for key in keys:
+        value = _nonempty_text(record.get(key))
+        if value is not None:
+            return value
+    return default
+
+
+def _item_lines(rank: int, item: JsonObject) -> list[str]:
+    name = _first_text(item, ("check",), "")
+    if item.get("kind") == "check":
+        standing = _first_text(item, ("standing",), ExecutionOutcome.RUN_ERROR)
+        reason = _first_text(item, ("reason",), "")
+        command = _first_text(item, ("command",), "")
+        return [f"  {rank}. {name}: {standing}: {reason}", f"  Command: {command}"]
+    place = f"{name} {_first_text(item, ('location',), '')}".rstrip()
+    count = item.get("count")
+    count_text = f" ({count} findings)" if type(count) is int and count > 1 else ""
+    problem = [text for key in ("rule", "message", "detail") if (text := _nonempty_text(item.get(key)))]
+    return [f"  {rank}. {place}{count_text}: {': '.join(problem)}"]
+
+
+def _item_advice_lines(document: gate_result.RunDocument, items: list[JsonObject]) -> list[str]:
+    adapters = {row["id"]: row["adapter"] for row in document["checks"]}
+    guidance_table = document["guidance"]["adapters"]
+    lines: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        check = _nonempty_text(item.get("check"))
+        if check is None or check in seen:
+            continue
+        seen.add(check)
+        lines.extend(guidance.advice_lines(check, guidance_table[adapters[check]]))
+    return lines
+
+
+def _remaining_part(raw: JsonValue) -> str | None:
+    row = mapping(raw, "remaining findings")
+    layer = _nonempty_text(row.get("layer"))
+    count = row.get("findings")
+    if layer is None or type(count) is not int:
+        return None
+    noun = "finding" if count == 1 else "findings"
+    return f"{layer} {count} {noun}"
+
+
+def _later_line(model: JsonObject) -> str | None:
+    remaining = model.get(guidance.REMAINING)
+    if not isinstance(remaining, list):
+        return None
+    parts = [part for raw in remaining if (part := _remaining_part(raw)) is not None]
+    if not parts:
+        return None
+    return (
+        f"check: later work waits: {', '.join(parts)}; "
+        "run the check again before working on it"
+    )
+
+
+def _failure_summary(results: list[CheckResult]) -> tuple[list[str], list[str]]:
+    by_id = {result.id: result for result in results}
+    roots: list[str] = []
+    consequences: list[str] = []
+    for name in _builtin_failures(results) + _check_failures(results):
+        caused_by = by_id[name].caused_by
+        if caused_by is None:
+            roots.append(name)
+        else:
+            consequences.append(f"{name} because {', '.join(caused_by)}")
+    roots.sort(key=lambda name: by_id[name].severity())
+    return roots, consequences
+
+
+def _header_lines(
+    model: JsonObject, later: str | None, consequences: list[str],
+) -> list[str]:
+    lines: list[str] = []
+    if consequences:
+        lines.append(f"check: consequences ({'; '.join(consequences)})")
+    lines.append("check: standard: python3 -I qg.py standard")
+    if ordered := array(model.get(guidance.VALUE_ONLY, []), "value_only"):
+        lines.append(f"check: churn not measured; {', '.join(map(str, ordered))} ordered by value alone")
+    if later is not None:
+        lines.append(later)
+    return lines
+
+
+def _rejection_lines(
+    document: gate_result.RunDocument, model: JsonObject, roots: list[str], headers: list[str],
+) -> list[str]:
+    raw_items = model.get(guidance.ITEMS)
+    items = [mapping(raw, "next item") for raw in array(raw_items or [], "next_items")]
+    lines = list(headers)
+    if items:
+        lines.append("check: fix first:")
+        for rank, item in enumerate(items, 1):
+            lines.extend(_item_lines(rank, item))
+        lines.extend(_item_advice_lines(document, items))
+    lines.append(f"check: failed ({', '.join(roots)})")
+    return lines
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.splitlines())
+
+
+def _text_or(value: JsonValue | None, fallback: str) -> str:
+    return _nonempty_text(value) or fallback
+
+
+def _summary_override(result: CheckResult) -> str | None:
+    if result.summary:
+        return result.summary
+    if result.outcome == CheckOutcome.NOT_APPLICABLE and result.reason:
+        return _one_line(result.reason)
+    return None
+
+
+def _measured_quantity(result: CheckResult) -> str | None:
+    tests = (result.measurement or {}).get(ResultField.TESTS)
+    if isinstance(tests, int):
+        return f"{tests} tests"
+    measured = sum(
+        len(entry["paths"]) for entry in result.ledger if entry["status"] == "measured"
+    )
+    return f"{measured} files measured" if measured else None
+
+
+def _other_rule_suffix(result: CheckResult) -> str:
+    if result.is_satisfied():
+        return ""
+    blocking: set[str] = set()
+    other: set[str] = set()
+    for doc in result.finding_documents():
+        rule = _text_or(doc.get("rule"), result.adapter)
+        target = blocking if _is_blocking(doc, result.outcome) else other
+        target.add(rule)
+    missing = sorted(other - blocking)
+    return f"; other rules: {', '.join(missing)}" if missing else ""
+
+
+def _line_prefix(result: CheckResult) -> str:
+    if result.outcome == CheckOutcome.FAIL:
+        return f"check: {result.id}: failed"
+    label = "passed" if result.outcome == CheckOutcome.PASS else result.outcome.replace("_", " ")
+    return f"check: {result.id} ({result.adapter}): {label}"
+
+
+def _gap_suffix(gaps: dict[str, int]) -> str:
+    if not gaps:
+        return ""
+    listed = ", ".join(f"{count} ({reason})" for reason, count in sorted(gaps.items()))
+    return f"; not measured: {listed}"
+
+
+_GAP_FALLBACK: Final = {ledger.NOT_MEASURED: 1, ledger.EXCLUDED: 0}
+
+
+def _ledger_gaps(result: CheckResult) -> dict[str, int]:
+    gaps: dict[str, int] = {}
+    for entry in result.ledger:
+        fallback = _GAP_FALLBACK.get(entry["status"])
+        if fallback is None:
+            continue
+        count = entry.get("count")
+        if count is None:
+            count = max(len(entry["paths"]), fallback)
+        reason = entry["reason"]
+        if entry.get("kind") == "dynamic-evaluation":
+            reason = reason.removeprefix(f"{entry.get('subject', '')}: ")
+        if min(count, len(reason)):
+            gaps[reason] = gaps.get(reason, 0) + count
+    return gaps
+
+
+def _summary_line(result: CheckResult) -> str:
+    summary = _summary_override(result) or _measured_quantity(result)
+    parts = [
+        part for part in (summary, f"{result.duration_seconds:.3f}s", result.memory)
+        if part is not None
+    ]
+    gaps = _ledger_gaps(result)
+    return _one_line(
+        f"{_line_prefix(result)} ({', '.join(parts)}){_gap_suffix(gaps)}{_other_rule_suffix(result)}",
+    )
+
+
+def _numeric_finding_line(result: CheckResult, finding: thresholds.FindingResult) -> str:
+    label, detail, limit = thresholds.failure_parts(finding, AdapterDescriptor.adapter_for(result.adapter))
+    prefix = f"check: {result.id}: {finding.rule}: "
+    document = finding.to_json()
+    message = finding.message
+    if result.resource_lines:
+        prefix += f"{label}\n  "
+        message = _first_text(mapping(document["measurement"], "test finding"), ("failure",), message)
+    else:
+        source = ": ".join(guidance.source_words(document))
+        prefix += f"{finding.kind}: {source or label}: "
+    line = f"{prefix}{detail} (bound {limit}) at {finding.location}: {_one_line(message)}".removesuffix(": ")
+    extra = (str(span) for span in finding.locations or () if str(span) not in finding.location)
+    return ", ".join((line, *extra))
+
+
+def _text_finding_line(result: CheckResult, doc: JsonObject) -> str:
+    subject = _text_or(doc.get(ResultField.SUBJECT), result.id)
+    rule = _text_or(doc.get("rule"), result.adapter)
+    prefix = f"check: {result.id}: {rule}: "
+    if "column" in doc:
+        return (
+            f"{prefix}{_one_line(subject)}: Line: {doc[ResultField.LINE]}, "
+            f"Column: {doc['column']}, RuleID: {doc['code']}"
+        )
+    message = _first_text(doc, ("diagnostic", "message"), subject)
+    path = _nonempty_text(doc.get("file"))
+    if path and path not in message:
+        message = f"{message} at {path}"
+    return prefix + _one_line(message)
+
+
+def _is_blocking(doc: JsonObject, outcome: str) -> bool:
+    return doc.get(ResultField.BLOCKING, outcome == CheckOutcome.FAIL) is True
+
+
+def _finding_lines(result: CheckResult) -> list[str]:
+    lines = []
+    for finding in result.findings:
+        if isinstance(finding, thresholds.FindingResult):
+            if finding.blocking:
+                lines.append(_numeric_finding_line(result, finding))
+        elif _is_blocking(finding, result.outcome):
+            lines.append(_text_finding_line(result, finding))
+    return lines
+
+
+def _reason_needed(result: CheckResult, blocking: Sequence[str]) -> str | None:
+    reason = result.reason
+    if reason is None or reason in result.report_fields.get("output", ""):
+        return None
+    if reason == _GENERIC_THRESHOLD_REASON:
+        return None
+    flat = _one_line(reason)
+    searchable = "\n".join((_summary_override(result) or "", *blocking))
+    if flat in searchable:
+        return None
+    return f"check: {result.id}: {flat}"
+
+
+def _error_line(result: CheckResult) -> str | None:
+    error = result.diagnostics.error
+    if error is None or error == result.reason or error in (result.reason or ""):
+        return None
+    return f"check: {result.id}: error: {_one_line(error)}"
+
+
+def _reader_refusal_lines(result: CheckResult) -> list[str]:
+    measurement = result.measurement
+    if measurement is None:
+        return []
+    value = measurement.get("reader_refusals")
+    if not isinstance(value, list):
+        return []
+    return [
+        f"check: {result.id}: {row['file']}:{row['line']}: {row['message']}"
+        for item in value if isinstance(item, dict)
+        for row in (mapping(item, "reader refusals"),)
+    ]
+
+
+def _output_lines(result: CheckResult) -> list[str]:
+    diagnostics = result.diagnostics
+    if output := result.report_fields.get("output"):
+        return [output.rstrip()]
+    if diagnostics.argv is None or not diagnostics.output_tail:
+        return []
+    shown = len(diagnostics.output_tail.encode("utf-8"))
+    header = (
+        f"check: {result.id}: output tail "
+        f"(last {shown} of {diagnostics.output_bytes} bytes):"
+    )
+    return [header, *(
+        f"check: {result.id}: | {line}"
+        for line in diagnostics.output_tail.rstrip().splitlines()
+    )]
+
+
+def _failure_notes(result: CheckResult, blocking: Sequence[str]) -> list[str]:
+    lines: list[str] = []
+    reason = None if result.kind in Builtin and blocking else _reason_needed(result, blocking)
+    lines.extend(filter(None, (reason, _error_line(result))))
+    if result.diagnostics.argv:
+        lines.append(f"check: {result.id}: process memory bound {runner.RunLimits.memory_bound()}")
+    lines.extend(_reader_refusal_lines(result))
+    lines.extend(_output_lines(result))
+    return lines
+
+
+def _print_pass_summary(decision: str, results: list[CheckResult], rules: JsonValue) -> None:
+    omitted = sum(result.outcome == CheckOutcome.NOT_APPLICABLE for result in results)
+    verdict = DECISION_MESSAGES[decision]
+    if omitted:
+        verdict = f"{verdict} with {omitted} not applicable"
+    report = mapping(rules, "rules")
+    ran_rules = [json_field(item, str, "rule") for item in array(report.get("ran"), "rules.ran")]
+    missing_rules = [
+        json_field(item, str, "rule") for item in array(report.get("not_run"), "rules.not_run")
+    ]
+    ran = _text_or(", ".join(ran_rules), "none")
+    not_run = _text_or(", ".join(missing_rules), "none")
+    print(
+        f"{verdict} ({len(results) - omitted} checks); {len(ran_rules)} rules ran: {ran}; "
+        f"{len(missing_rules)} rules not run: {not_run}",
+        flush=True,
+    )
+
+
+def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
+    stopped = [result.gap_lines() for result in results if result.configuration_error]
+    return [f"check: error: {document.get(ExecutionOutcome.RUN_ERROR)}", *chain.from_iterable(stopped)]
+
+
+def _print_results(results: list[CheckResult]) -> None:
+    affected: set[str] = set()
+    for result in results:
+        summary = _summary_line(result)
+        if result.is_satisfied():
+            print(summary, flush=True)
+        else:
+            affected.add(result.id)
+            affected.update(result.dependencies)
+            blocking = _finding_lines(result)
+            notes = _failure_notes(result, blocking)
+            print(summary, *blocking, *notes, sep="\n", file=sys.stderr, flush=True)
+    for result in results:
+        if result.id in affected:
+            for line in result.resource_lines:
+                print(f"check: {result.id}: {line}", file=sys.stderr, flush=True)
+
+
+def _print_check_report(
+    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
+) -> None:
+    decision = document["decision"]
+    if notices:
+        print(*notices, sep="\n", file=sys.stderr)
+    elif decision == ExecutionOutcome.RUN_ERROR:
+        print(*_error_lines(document, results), sep="\n", file=sys.stderr)
+    elif decision == runner.REJECTED:
+        model = guidance.ranked_items(mapping(document, "check result"))
+        roots, consequences = _failure_summary(results)
+        headers = _header_lines(model, _later_line(model), consequences)
+        print(*_rejection_lines(document, model, roots, headers), sep="\n", file=sys.stderr)
+    else:
+        _print_pass_summary(decision, results, document.get("rules"))
+    stream = sys.stderr if decision in (runner.REJECTED, ExecutionOutcome.RUN_ERROR) else sys.stdout
+    print(_DETAIL_LINE, file=stream, flush=True)
+
+
+def _change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
+    fields = ", ".join(f"{name}={value}" for name, value in cost.items() if isinstance(value, int) and value)
+    return f"check: change cost: {fields}".rstrip()
+
+
+def publish_check(
+    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str], *, json_output: bool,
+) -> None:
+    """Publish the result document and its human check log."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    if json_output:
+        print(json.dumps(document, indent=2, allow_nan=False), flush=True)
+    if results:
+        with output_stream(json_output=json_output):
+            if cost := document.get("change_cost"):
+                print(_change_cost_line(cost), flush=True)
+            if document["scope"] == "targeted" and document["widening_reasons"]:
+                reasons = ", ".join(document["widening_reasons"])
+                print(f"check: targeted widening ({reasons})", flush=True)
+            _print_results(results)
+            _print_check_report(document, results, notices)

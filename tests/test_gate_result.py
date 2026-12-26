@@ -52,12 +52,6 @@ class ChangeCostReportingTests(unittest.TestCase):
                 scope = files.CheckScope("targeted", commit="scope", judged=judged)
                 self.assertEqual(checks._change_cost_base(scope), expected)
 
-    def test_summary_uses_one_line_with_only_nonzero_measured_fields(self) -> None:
-        cost = {"lines_added": 2, "lines_removed": 0,
-                "definitions_added": {"status": "not measured", "reason": "reader failed"}}
-        self.assertEqual(checks._change_cost_line(cost), "check: change cost: lines_added=2")
-        self.assertEqual(checks._change_cost_line({"lines_added": 0}), "check: change cost:")
-
 
 class RepoMapProjectionTests(unittest.TestCase):
 
@@ -322,7 +316,8 @@ class TestResultReportingTests(unittest.TestCase):
         self.assertIs(finished, result)
         self.assertEqual(finished.outcome, "fail")
         self.assertEqual(finished.reason, "suite summary; temporary files left behind")
-        self.assertEqual(stderr.getvalue(), f"check: suite: {finished.reason}\nchild output\n")
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(finished.report_fields["output"], "child output\n")
 
 
 class DecisionHelperTests(unittest.TestCase):

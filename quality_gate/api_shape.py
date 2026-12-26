@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import re
-import sys
 from collections.abc import Callable
 from dataclasses import asdict
 from functools import partial
@@ -66,14 +65,7 @@ def _collect(
     return sorted(set(findings)), unresolved
 
 
-def _report(prefix: str, rows: list[ApiFinding], unresolved: list[Launch]) -> Measurement:
-    for row in rows:
-        print(f"{prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}", file=sys.stderr)
-    for launch in unresolved:
-        print(
-            f"{prefix}: {launch.path}:{launch.line}: unresolved launch: the {launch.entry} it runs "
-            "is not spelled in the source", file=sys.stderr,
-        )
+def _report(rows: list[ApiFinding], unresolved: list[Launch]) -> Measurement:
     report: dict[str, list[dict[str, str | int]]] = {
         "findings": [asdict(row) for row in rows],
         "not_measured": [],
@@ -106,10 +98,16 @@ def _run(context: AdapterContext) -> CheckResult:
         )
         for row in rows
     )
-    return run.judge(
+    result = run.judge(
         static_findings.aggregate(ADAPTER.name, occurrences), f"{len(rows)} interface findings measured",
-        _report(context.prefix, rows, unresolved),
+        _report(rows, unresolved),
     )
+    if unresolved:
+        result.record_gap(
+            "unresolved launches", len(unresolved),
+            paths=sorted({launch.path for launch in unresolved}),
+        )
+    return result
 
 
 

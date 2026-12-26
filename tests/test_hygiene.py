@@ -1,8 +1,6 @@
 """Tests for the hygiene command."""
 from __future__ import annotations
 
-import contextlib
-import io
 import stat
 import unittest
 from unittest import mock
@@ -152,28 +150,27 @@ class HygieneTests(FixtureCase):
 
 
 class CommandHygieneTests(FixtureCase):
-    def show(self, config: Config) -> tuple[bool, str, str]:
-        """Show the hygiene of the repository, with what it prints on each stream."""
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            passed = files.Inventory(self.repo, config).hygiene().show()
-        return passed, stdout.getvalue(), stderr.getvalue()
+    def hygiene(self, config: Config) -> files._HygieneResult:
+        return files.Inventory(self.repo, config).hygiene()
 
-    def test_command_hygiene_prints_summary_and_reports_violations_or_errors(self) -> None:
+    def test_hygiene_result_keeps_summary_and_violation_or_error_messages(self) -> None:
+        self.assertNotIn("show", vars(files._HygieneResult))
         config = load_config(self.repo)
-        summary = "hygiene: 4 files within 10485760 bytes\n"
-        self.assertEqual(self.show(config), (True, summary, ""))
+        result = self.hygiene(config)
+        self.assertEqual(result.messages, [])
+        self.assertIn("hygiene: 4 files within 10485760 bytes", result.summary)
         self.add_file(".gitignore", "secret.log\n")
         self.add_file("secret.log", "secret\n")
         self.git("add", "-f", "secret.log")
-        passed, stdout, stderr = self.show(config)
-        self.assertEqual((passed, stdout), (False, ""))
-        self.assertIn("tracked file matches ignore rules: secret.log", stderr)
+        result = self.hygiene(config)
+        self.assertEqual(result.summary, "")
+        self.assertEqual(len(result.messages), 1)
+        self.assertIn("tracked file matches ignore rules: secret.log", result.messages[0])
         failure = GateError("enumeration failed")
         with mock.patch.object(files.Repository, "records", side_effect=failure):
-            passed, stdout, stderr = self.show(config)
-        self.assertEqual((passed, stdout), (False, ""))
-        self.assertIn("hygiene: enumeration failed", stderr)
+            result = self.hygiene(config)
+        self.assertEqual(result.summary, "")
+        self.assertIn("hygiene: enumeration failed", result.messages[0])
 
 
 class FileTypeTests(unittest.TestCase):

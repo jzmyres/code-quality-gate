@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import sys
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -420,10 +419,6 @@ class _Evidence:
             summary = "no new tests"
         return summary
 
-    def summary(self, prefix: str) -> tuple[str, ...]:
-        counts = self.counts_text()
-        return (f"{prefix}: {counts} ({self.duration_seconds:.3f}s)",) if counts else ()
-
     def proof_summary(self) -> str:
         return " judged as preserving" if self.preserving else f", {len(self.red)} proved red"
 
@@ -437,24 +432,6 @@ class _Evidence:
     def ordered_findings(self) -> list[FindingDocument]:
         rows = sorted(self.findings, key=lambda row: (row[ResultField.SUBJECT], row["file"]))
         return [dict(mapping(row, "fails-first finding")) for row in rows]
-
-    def lines(self, prefix: str) -> list[str]:
-        lines = []
-        for row in self.ordered_findings():
-            lines.append(f"{prefix}: {_finding_line(row)}")
-        if self.errors:
-            lines.append(f"{prefix}: not measured ({'; '.join(self.errors)})")
-        for test in sorted(self.red, key=lambda item: (item.name, item.file)):
-            line = f"{prefix}: {test.kind} test {test.name} proved red"
-            if test.moved_from is not None:
-                line = f"{line}: {_move_text(test.moved_from, test.moved_from_file, test.name, test.file)}"
-            lines.append(line)
-        lines.extend(self.summary(prefix))
-        lines.extend(
-            f"{prefix}: suite {name} not measured (no native suite driver)" for name in self.unsupported
-        )
-        return lines
-
 
 type _TestKind = Literal["new", "altered"]
 type _FindingStatus = Literal[
@@ -501,10 +478,6 @@ class _TestFinding(TypedDict):
     moved_from_file: NotRequired[str]
 
 
-def _move_text(origin: str, origin_file: str, destination: str, destination_file: str) -> str:
-    return f"moved from {origin} ({origin_file}) to {destination} ({destination_file})"
-
-
 def _finding_line(row: FindingDocument) -> str:
     if (message := row.get("message")) is not None:
         return f"{row['rule']}: {message}"
@@ -512,10 +485,10 @@ def _finding_line(row: FindingDocument) -> str:
     kind = "" if status == _SETUP_CHANGED else f"{row[ResultField.KIND]} "
     line = f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
     if (origin := row.get("moved_from")) is not None:
-        move = _move_text(
-            str(origin), str(row.get("moved_from_file", "")), str(row["subject"]), str(row.get("file", "")),
+        line = (
+            f"{line}: moved from {origin} ({row.get('moved_from_file', '')}) "
+            f"to {row['subject']} ({row.get('file', '')})"
         )
-        line = f"{line}: {move}"
     return line
 
 
@@ -997,9 +970,8 @@ def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]
     })
     evidence.duration_seconds = result.duration_seconds
     evidence.unsupported = unsupported
-    streams = dict.fromkeys(evidence.summary(run.prefix), sys.stdout)
-    for line in evidence.lines(run.prefix):
-        print(line, file=streams.get(line, sys.stderr))
+    if unsupported:
+        result.record_gap("no native suite driver", len(unsupported))
     return run.report_leftovers(result, evidence.leftovers)
 
 
@@ -1013,7 +985,6 @@ def _run(
         return run.not_measured(str(choice.error))
     if choice.base is None:
         reason = "no diff base: there is no change to judge"
-        print(f"{context.prefix}: {CheckOutcome.NOT_APPLICABLE}: {reason}", file=sys.stderr)
         return run.result(CheckOutcome.NOT_APPLICABLE, reason=reason)
     suites, unsupported = _configured_suites(context.config, Languages(context.language_drivers).suites())
     sha = choice.base.commit

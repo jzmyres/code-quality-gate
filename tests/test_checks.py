@@ -432,7 +432,6 @@ class CheckHelperContractTests(unittest.TestCase):
         )
         delivery = checks._UnitDelivery(
             results=[result],
-            output=[],
             resolutions={"ruff": resolution},
             failed_reads=[],
         )

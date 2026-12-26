@@ -1,7 +1,6 @@
 """The verification-loss adapter: unrun test files, skipped tests, coverage exclusions and suppressions."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from . import module_graph
@@ -294,20 +293,18 @@ def _count_problem(
 def _verification_findings(
     context: AdapterContext, files: list[str], run: CheckRun,
 ) -> list[Finding] | CheckResult:
-    prefix, prior = context.prefix, context.prior
+    prior = context.prior
     no_cover = _CrapExclusions.measure(context.config, prior)
     CheckDeadline.mark("verification test counts")
     identifiers = _read_suites(prior)
     if not identifiers:
         reason = "no test adapter check to measure"
-        print(f"{prefix}: {reason}", file=sys.stderr)
         return run.measured("unsupported", diagnostics=Diagnostics(error=reason), reason=reason)
     counts: list[tuple[str, int, int]] = []
     for identifier in identifiers:
         result = prior.get(identifier)
         problem = _count_problem(identifier, result)
         if problem is not None:
-            print(f"{prefix}: {problem}", file=sys.stderr)
             return run.measured(
                 "unsupported", diagnostics=Diagnostics(error=problem), reason=problem,
             )

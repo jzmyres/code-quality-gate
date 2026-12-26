@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os.path
-import sys
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
@@ -720,6 +719,19 @@ def _graph_findings(
     return findings
 
 
+def _record_graph_gaps(result: CheckResult, evidence: DependencyEvidence) -> None:
+    if evidence.unresolved:
+        result.record_gap(
+            "unresolved dependencies", len(evidence.unresolved),
+            paths=sorted({row["file"] for row in evidence.unresolved}),
+        )
+    if evidence.reader_refusals:
+        result.record_gap(
+            "reader refusals", len(evidence.reader_refusals),
+            paths=sorted({row["file"] for row in evidence.reader_refusals}),
+        )
+
+
 def _require_graph_budget() -> None:
     if CheckDeadline.remaining(CHECK_BUDGET_SECONDS) <= 0:
         raise ValueError("module graph dependency extraction deadline exceeded")
@@ -740,11 +752,6 @@ def read_graph(
     )
     _require_graph_budget()
     return extraction
-
-
-def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[ReaderDiagnostic]) -> None:
-    for row in rows:
-        print(f"{context.prefix}: {row['file']}:{row[ResultField.LINE]}: {row['message']}", file=sys.stderr)
 
 
 _GRAPH_RULES = (
@@ -792,12 +799,10 @@ class _GraphRun:
     ) -> CheckResult:
         context = self.context
         cache = context.graph_cache
-        rows = graph.evidence.diagnostics()
-        if cache is None or id(graph) not in cache.diagnosed:
-            _print_graph_diagnostics(context, rows)
-            if cache is not None and not _extraction_rows(graph.evidence):
-                cache.diagnosed.add(id(graph))
+        if cache is not None and not _extraction_rows(graph.evidence):
+            cache.diagnosed.add(id(graph))
         result = self.run.judge(findings, f"{len(graph.modules)} modules measured", measurement)
+        _record_graph_gaps(result, graph.evidence)
         self.run.refuse_sources(result, [
             f"{row['file']}:{row['line']}: {row['message']}" for row in graph.evidence.reader_refusals
         ])
@@ -841,11 +846,10 @@ class _GraphRun:
         return result
 
     def failed(self, error: Exception) -> CheckResult:
-        context = self.context
         result = self.run.failed(error)
         if _extraction_rows(self.partial):
             result.measurement = measurement_payload(self.partial.report())
-            _print_graph_diagnostics(context, _extraction_rows(self.partial))
+            _record_graph_gaps(result, self.partial)
         return result
 
 

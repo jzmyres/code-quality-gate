@@ -136,6 +136,10 @@ class SecretsTests(SharedRepoCase):
         result, stdout, stderr = self._check_bytes()
         return result, stdout, stderr.decode("utf-8")
 
+    @staticmethod
+    def _subjects(result: CheckResult) -> list[str]:
+        return [str(item["subject"]) for item in result.finding_documents()]
+
     def _check_bytes(self) -> tuple[CheckResult, str, bytes]:
         config = load_config(self.repo)
         files, classes, _violations = inventory.Inventory(self.repo, config).classify()
@@ -166,9 +170,11 @@ class SecretsTests(SharedRepoCase):
         result, stdout, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
         self.assertFalse(result.is_satisfied())
-        self.assertIn("path: 'nested/settings.txt'", stderr)
-        self.assertRegex(stderr, r"(?m)^Line:\s+2$")
-        self.assertRegex(stderr, r"(?m)^RuleID:\s+github-pat$")
+        finding, = result.finding_documents()
+        self.assertEqual(finding["subject"], "path: 'nested/settings.txt'")
+        self.assertEqual(finding["line"], 2)
+        self.assertEqual(finding["code"], "github-pat")
+        self.assertEqual((stdout, stderr), ("", ""))
         self.assertNotIn(credential, stdout + stderr + json.dumps(result.to_json()))
 
     def test_stageable_credential_fails_with_candidate_controls_disabled(self) -> None:
@@ -183,7 +189,8 @@ class SecretsTests(SharedRepoCase):
                 try:
                     result, _, stderr = self._check()
                     self.assertEqual(result.outcome, "fail", stderr)
-                    self.assertIn("path: 'new.txt'", stderr)
+                    self.assertEqual(stderr, "")
+                    self.assertIn("path: 'new.txt'", self._subjects(result))
                 finally:
                     ignore_file.unlink()
 
@@ -197,7 +204,8 @@ class SecretsTests(SharedRepoCase):
                 try:
                     result, _, stderr = self._check()
                     self.assertEqual(result.outcome, "fail", stderr)
-                    self.assertIn(f"path: {name!r}", stderr)
+                    self.assertEqual(stderr, "")
+                    self.assertIn(f"path: {name!r}", self._subjects(result))
                 finally:
                     ignore_file.unlink()
 
@@ -211,7 +219,8 @@ class SecretsTests(SharedRepoCase):
 
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn(f"path: {path!r}", stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn(f"path: {path!r}", self._subjects(result))
 
 
     def test_fresh_gate_process_does_not_import_the_candidate_package(self) -> None:
@@ -245,13 +254,15 @@ class SecretsTests(SharedRepoCase):
         with tools.tool_cache_override(cache):
             result, _, stderr = self._check()
             self.assertEqual(result.outcome, "unsupported", stderr)
-            self.assertIn("is not installed", stderr)
+            self.assertEqual(stderr, "")
+            self.assertIn("is not installed", str(result.reason))
             binary = tools._tool_binary(tools.load_tools(GATE / "tools.lock.toml")["betterleaks"], cache)
             binary.parent.mkdir(parents=True)
             binary.write_text("wrong payload", encoding="utf-8")
             result, _, stderr = self._check()
             self.assertEqual(result.outcome, "unsupported", stderr)
-            self.assertIn("payload digest mismatch", stderr)
+            self.assertEqual(stderr, "")
+            self.assertIn("payload digest mismatch", str(result.reason))
 
     def test_verified_scanner_runs_from_a_relative_cache(self) -> None:
         binary = self._require_scanner()
@@ -284,7 +295,9 @@ class SecretsTests(SharedRepoCase):
         with mock.patch.object(secrets, "run", side_effect=offline_run) as launch:
             result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertRegex(stderr, r"(?m)^RuleID: github-pat$")
+        self.assertEqual(stderr, "")
+        finding, = result.finding_documents()
+        self.assertEqual(finding["code"], "github-pat")
         launch.assert_called_once()
 
     def test_invalid_utf8_filename_fails_under_its_recovered_name(self) -> None:
@@ -292,7 +305,8 @@ class SecretsTests(SharedRepoCase):
         self._plant(os.fsdecode(b"nested/settings-\xff.txt"))
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn("path: 'nested/settings-\\udcff.txt'", stderr)
+        self.assertEqual(stderr, "")
+        self.assertIn("path: 'nested/settings-\\udcff.txt'", self._subjects(result))
 
     def test_unresolved_findings_name_non_utf8_paths_apart(self) -> None:
         self._require_scanner()
@@ -302,10 +316,12 @@ class SecretsTests(SharedRepoCase):
         self.commit_all()
         result, _, stderr = self._check()
         self.assertEqual(result.outcome, "fail", stderr)
+        self.assertEqual(stderr, "")
+        subjects = self._subjects(result)
         for name in names:
-            self.assertIn(repr(name), stderr)
-        candidates = "path candidates: 'nested/settings-\\udcfe.txt', 'nested/settings-\\udcff.txt'\n"
-        self.assertEqual(stderr.count(candidates), 2)
+            self.assertIn(repr(name), "".join(subjects))
+        candidates = "path candidates: 'nested/settings-\\udcfe.txt', 'nested/settings-\\udcff.txt'"
+        self.assertEqual(subjects.count(candidates), 2)
 
     def test_truncated_utf8_name_is_recovered(self) -> None:
         self._require_scanner()
@@ -316,7 +332,8 @@ class SecretsTests(SharedRepoCase):
                 self.commit_all()
                 result, _, stderr = self._check()
                 self.assertEqual(result.outcome, "fail", stderr)
-                self.assertIn(f"path: {name!r}\n", stderr)
+                self.assertEqual(stderr, "")
+                self.assertIn(f"path: {name!r}", self._subjects(result))
 
     def test_path_label_recovers_each_selected_name_once(self) -> None:
         cases = (
@@ -382,7 +399,8 @@ class SecretsTests(SharedRepoCase):
         ) as launch, contextlib.redirect_stderr(stderr):
             result = secrets._run_secrets(context)
         self.assertEqual(result.outcome, "error", stderr.getvalue())
-        self.assertIn("settings.txt: expected a regular file or symlink", stderr.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertIn("settings.txt: expected a regular file or symlink", str(result.reason))
         self.assertEqual(list(self.evidence.iterdir()), [])
         launch.assert_not_called()
 
@@ -395,8 +413,10 @@ class SecretsTests(SharedRepoCase):
         targets = [call.args[0][call.args[0].index("--") + 1:] for call in launch.call_args_list]
         self.assertEqual(targets, [["."]])
         self.assertEqual(result.outcome, "fail", stderr)
-        self.assertIn("path: '.hidden/secret.txt'", stderr)
-        self.assertRegex(stderr, r"(?m)^RuleID:\s+github-pat$")
+        finding, = result.finding_documents()
+        self.assertEqual(finding["subject"], "path: '.hidden/secret.txt'")
+        self.assertEqual(finding["code"], "github-pat")
+        self.assertEqual(stderr, "")
         self.assertNotIn(credential, stderr)
 
     def test_structured_report_must_be_complete_and_consistent(self) -> None:

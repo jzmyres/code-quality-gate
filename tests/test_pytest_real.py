@@ -637,4 +637,4 @@ class PytestRealTests(FixtureCase):
                 expected = f"process memory bound 64 MiB exceeded while running {name}"
                 self.assertEqual(result.outcome, "fail", stderr.getvalue())
                 self.assertIn(expected, result.reason or "")
-                self.assertIn(expected, stderr.getvalue())
+                self.assertEqual(stderr.getvalue(), "")

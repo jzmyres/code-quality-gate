@@ -332,15 +332,13 @@ class GuidanceTests(FixtureCase):
             result = evaluate([finding], criteria=ThresholdCriteria(
                 threshold=0, prefix="check", adapter="source_chars",
             ))
-        self.assertEqual(
-            errors.getvalue(),
-            f"check: source_chars/not-scanned: not-scanned: {finding.subject}: "
-            f"value 1 exceeds threshold 0 at {finding.location}\n",
-        )
+        self.assertEqual(errors.getvalue(), "")
         row = result.findings[0].to_json()
         self.assertEqual(row["kind"], "not-scanned")
         self.assertEqual(row["subject"], finding.subject)
         self.assertEqual(row["rule"], "source_chars/not-scanned")
+        self.assertEqual(row["value"], 1)
+        self.assertEqual(row["threshold"], 0)
 
     def assert_report_guidance(self, document: dict[str, object]) -> dict[str, object]:
         """Check that guidance covers every adapter represented in the report."""

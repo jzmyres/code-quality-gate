@@ -13,7 +13,7 @@ from unittest import mock
 from support import GATE, FixtureCase, fixture_context
 from support_python_tests import tests_config
 
-from quality_gate import adapters, elisp_tests, resources, runner, suites, test_results
+from quality_gate import adapters, elisp_tests, report, resources, runner, suites, test_results
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
@@ -170,7 +170,7 @@ class SuiteResultsTests(unittest.TestCase):
              "expected": False, "condition": "interrupted"},
         ])
 
-    def printed(self, result: CheckResult) -> tuple[str, str]:
+    def measured(self, result: CheckResult) -> tuple[str, str]:
         check = adapters.load_config(GATE).checks["tests"]
         stdout = io.StringIO()
         stderr = io.StringIO()
@@ -180,45 +180,51 @@ class SuiteResultsTests(unittest.TestCase):
                 test_results._report_resources(context, result, resources.Sampler())
         return stdout.getvalue(), stderr.getvalue()
 
-    def test_failed_suite_without_failing_test_prints_its_output_tail(self) -> None:
+    def test_failed_suite_without_failing_test_keeps_its_output_tail(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
         for outcome in ("fail", "unsupported"):
             with self.subTest(outcome=outcome):
                 result = CheckRun(check, "check: tests").result(
                     outcome, reason="command exited 1",
-                    diagnostics=runner.Diagnostics(output_tail="boom: Wrong type argument", output_bytes=40),
+                    diagnostics=runner.Diagnostics(
+                        argv=["python"], output_tail="boom: Wrong type argument", output_bytes=40,
+                    ),
                 )
-                _, stderr = self.printed(result)
-                self.assertIn("check: tests: output tail (last 25 of 40 bytes):\n", stderr)
-                self.assertIn("check: tests: | boom: Wrong type argument\n", stderr)
+                stdout, stderr = self.measured(result)
+                self.assertEqual((stdout, stderr), ("", ""))
+                self.assertEqual(report._output_lines(result), [
+                    "check: tests: output tail (last 25 of 40 bytes):",
+                    "check: tests: | boom: Wrong type argument",
+                ])
 
-    def test_empty_output_tail_is_reported_as_empty(self) -> None:
+    def test_empty_output_tail_keeps_no_tail_lines(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
         result = CheckRun(check, "check: tests").result(
             "fail", reason="command exited 1",
-            diagnostics=runner.Diagnostics(output_tail="", output_bytes=0),
+            diagnostics=runner.Diagnostics(
+                argv=["python"], output_tail="", output_bytes=0,
+            ),
         )
-        _, stderr = self.printed(result)
-        self.assertIn("check: tests: output tail: empty\n", stderr)
-        self.assertNotIn("output tail (last", stderr)
+        self.assertEqual(self.measured(result), ("", ""))
+        self.assertEqual(report._output_lines(result), [])
 
-    def test_failing_test_with_its_condition_prints_no_tail(self) -> None:
+    def test_failing_test_with_its_condition_keeps_the_finding(self) -> None:
         failing = TestRecord(
             "failing", Outcome.FAILED, 0.1, "assertion failed: 1 != 2", "ert-test-failed", 0, expected=False,
         )
-        _, stderr = self.printed(self.judge([failing]))
-        self.assertIn("check: tests: failed (", stderr)
-        self.assertNotIn("output tail", stderr)
+        result = self.judge([failing])
+        self.assertEqual(self.measured(result), ("", ""))
+        self.assertIn("failed (", report._summary_line(result))
+        self.assertEqual(report._output_lines(result), [])
 
-    def test_passing_suite_prints_only_its_summary_lines(self) -> None:
+    def test_passing_suite_records_summary_and_resources_without_printing(self) -> None:
         passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
-        stdout, stderr = self.printed(self.judge([passed]))
-        lines = stdout.splitlines()
-        self.assertEqual(len(lines), 3, stdout)
-        self.assertTrue(lines[0].startswith("check: tests: passed ("), stdout)
-        self.assertTrue(lines[1].startswith("check: tests: slowest tests: "), stdout)
-        self.assertTrue(lines[2].startswith("check: tests: highest-memory tests: "), stdout)
-        self.assertEqual(stderr, "")
+        result = self.judge([passed])
+        self.assertEqual(self.measured(result), ("", ""))
+        self.assertTrue(report._summary_line(result).startswith("check: tests (tests): passed ("))
+        self.assertEqual(len(result.resource_lines), 2)
+        self.assertTrue(result.resource_lines[0].startswith("slowest tests: "))
+        self.assertTrue(result.resource_lines[1].startswith("highest-memory tests: "))
 
     def test_finish_python_joins_child_records_and_coverage_evidence(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

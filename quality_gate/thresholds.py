@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import math
-import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Protocol
@@ -170,7 +169,6 @@ class ThresholdCriteria:
     prefix: str
     adapter: str | PolicyAdapter
     descriptor: _ThresholdDescriptor | None = None
-    report: bool = True
 
 
 def _verdict(
@@ -222,13 +220,6 @@ def _evaluate_all(
     return _Evaluation(measured=measured, results=results, failures=failures, failed=failed)
 
 
-def _report(criteria: ThresholdCriteria, failures: list[str]) -> None:
-    if not criteria.report:
-        return
-    for message in failures:
-        print(message, file=sys.stderr)
-
-
 def evaluate(
     findings: list[Finding],
     *,
@@ -251,7 +242,6 @@ def evaluate(
     evaluation = _evaluate_all(
         findings, threshold, prefix, criteria.descriptor,
     )
-    _report(criteria, evaluation.failures)
     return ThresholdResult(
         findings=evaluation.results,
         measured=evaluation.measured,

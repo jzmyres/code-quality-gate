@@ -27,7 +27,7 @@ class ThresholdTests(unittest.TestCase):
         self,
         findings: list[tuple[str, float]], *,
         threshold: float = 0, adapter: str | adapters.AdapterDescriptor = "metric",
-    ) -> tuple[ratchet.ThresholdResult, str, str]:
+    ) -> tuple[ratchet.ThresholdResult, str]:
         from quality_gate import thresholds as ratchet
         output = io.StringIO()
         errors = io.StringIO()
@@ -39,21 +39,27 @@ class ThresholdTests(unittest.TestCase):
                     descriptor=None if isinstance(adapter, str) else adapter,
                 ),
             )
-        return result, output.getvalue(), errors.getvalue()
+        self.assertEqual((output.getvalue(), errors.getvalue()), ("", ""))
+        return result, output.getvalue() + errors.getvalue()
 
     def test_subject_above_threshold_without_baseline_fails(self) -> None:
-        result, _out, errors = self.decide([("new", 1)])
+        from quality_gate import thresholds as ratchet
+        result, _written = self.decide([("new", 1)])
         self.assertEqual(result.outcome, "fail")
-        self.assertTrue(result.findings[0].blocking)
-        self.assertIn("new", errors)
-        self.assertIn("threshold 0", errors)
-        self.assertIn("file:1", errors)
+        finding = result.findings[0]
+        self.assertTrue(finding.blocking)
+        self.assertEqual(finding.subject, "new")
+        self.assertEqual(finding.location, "file:1")
+        self.assertEqual(finding.threshold, 0)
+        self.assertIn("new", " ".join(ratchet.failure_parts(finding, None)))
 
-    def test_an_excess_below_the_display_step_is_printed_exactly(self) -> None:
-        _result, _out, errors = self.decide(
+    def test_an_excess_below_the_display_step_is_exact(self) -> None:
+        from quality_gate import thresholds as ratchet
+        result, _written = self.decide(
             [("example.py:f", 6.0004)], threshold=6, adapter=adapters.ADAPTERS["crap"],
         )
-        self.assertIn("value 6.0004 exceeds threshold 6.0", errors)
+        _label, detail, _limit = ratchet.failure_parts(result.findings[0], adapters.ADAPTERS["crap"])
+        self.assertEqual(detail, "value 6.0004 exceeds threshold 6.0")
 
 
 

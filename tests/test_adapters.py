@@ -213,11 +213,12 @@ class ArchitectureTests(unittest.TestCase):
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
             "graph_evidence", "guidance", "interface", "json_input", "ledger", "map_derived",
             "map_rows", "output_patterns", "payload", "policy",
-            "thresholds", "regexrun", "runner", "shell_syntax", "static_findings", "survey",
+            "report", "thresholds", "regexrun", "runner", "shell_syntax", "static_findings", "survey",
             "tools", "identity", "launches", "suite_evidence",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"
+            self.assertTrue(path.is_file(), f"{path.relative_to(GATE)} is missing")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for imported in _package_imports(tree):
                 if module != "adapters":
@@ -226,6 +227,8 @@ class ArchitectureTests(unittest.TestCase):
                             imported, core,
                             f"{path.relative_to(GATE)} imports quality_gate.{imported} outside the core",
                         )
+        from quality_gate import checks
+        self.assertNotIn("_GAP_COLLECTORS", vars(checks))
         self._assert_language_drivers_belong_to_composition()
 
 

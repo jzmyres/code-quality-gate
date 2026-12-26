@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -221,6 +220,7 @@ class LedgerEntry(TypedDict):
     paths: list[str]
     kind: NotRequired[str]
     subject: NotRequired[str]
+    count: NotRequired[int]
 
 
 @dataclass
@@ -267,7 +267,6 @@ class CheckResult:
     summary: str | None = None
     memory: str | None = None
     resource_lines: tuple[str, ...] = ()
-    test_gaps: dict[str, int] = field(default_factory=dict)
     dependencies: set[str] = field(default_factory=set)
 
     def is_satisfied(self) -> bool:
@@ -350,6 +349,19 @@ class CheckResult:
     def add_reader_gap(self, language: str, driver: str) -> None:
         """Record a language whose evidence the adapter found unreadable while measuring."""
         self.reader_gaps = (*self.reader_gaps, _ReaderGap(language, driver))
+
+    def record_gap(
+        self, reason: str, count: int, *, paths: Sequence[str] = (), excluded: bool = False,
+    ) -> None:
+        """Record one unmeasured or excluded quantity with its count and reason."""
+        if not reason or count <= 0:
+            raise ValueError(f"{self.id}: gap needs a reason and positive count, got {count} for {reason!r}")
+        status = "excluded" if excluded else "not measured"
+        entry: LedgerEntry = {
+            "check": self.id, "rule": self.adapter, "language": None, "status": status,
+            "reason": reason, "paths": list(paths), "kind": "gap", "count": count,
+        }
+        self.ledger = (*self.ledger, entry)
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
@@ -568,10 +580,7 @@ class _TimedSpec(Protocol):
 
 @dataclass(frozen=True)
 class CheckRun:
-    """Turn what one run of a check observes into its result, timed from when the run began.
-
-    The run prints each failure that it records under its prefix.
-    """
+    """Turn what one run of a check observes into its result, timed from when the run began."""
     check: CheckDef
     prefix: str
     start: float = field(default_factory=lambda: time.monotonic())
@@ -583,9 +592,6 @@ class CheckRun:
         spec = self.check.spec
         assert isinstance(spec, _TimedSpec)
         return spec.budget_seconds
-
-    def _print(self, message: str | Exception) -> None:
-        print(f"{self.prefix}: {message}", file=sys.stderr)
 
     def result(
         self, outcome: str, *, execution: str = ExecutionOutcome.COMPLETED, budget_seconds: int | None = None,
@@ -625,7 +631,6 @@ class CheckRun:
             return evaluate(findings, criteria=criteria), None
         except GateError as error:
             self._errors.append(str(error))
-            self._print(error)
             return None, "unsupported" if isinstance(error, UnsupportedError) else CheckOutcome.ERROR
 
     def measured(self, outcome: str, **evidence: Unpack[_EvaluationFields]) -> CheckResult:
@@ -651,21 +656,17 @@ class CheckRun:
     def judge(
         self, findings: list[Finding], summary: str | None, measurement: Measurement | None = None,
     ) -> CheckResult:
-        """Decide complete findings against the threshold and print the summary when they satisfy it."""
+        """Decide complete findings against the threshold and record their summary."""
         evaluation, failure = self.evaluate(findings)
         if evaluation is None:
             return self.measured(failure or CheckOutcome.ERROR, reason=failure)
         result = self.measured(evaluation.outcome, evaluation=evaluation, measurement=measurement)
         if summary is not None:
             result.summary = summary
-            if evaluation.satisfied:
-                print(f"{self.prefix}: {summary}", flush=True)
         return result
 
     def rejected(self, messages: list[str], measurement: Measurement | None = None) -> CheckResult:
         """Fail a check on problems in its evidence, keeping what it measured beside them."""
-        for message in messages:
-            self._print(message)
         diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
         if diagnostics.output_truncated:
             self._errors.extend(messages)
@@ -677,7 +678,6 @@ class CheckRun:
     def failed(self, error: Exception) -> CheckResult:
         """Record a measurement that an error ended."""
         message = f"cannot read {error}" if isinstance(error, SourceReadError) else str(error)
-        self._print(message)
         return self.measured(
             CheckOutcome.ERROR, execution=ExecutionOutcome.RUN_ERROR, diagnostics=Diagnostics(error=message),
             reason=message,
@@ -691,7 +691,6 @@ class CheckRun:
 
     def not_measured(self, reason: str) -> CheckResult:
         """Record why the available evidence allows no verdict."""
-        self._print(f"not measured ({reason})")
         return self.result("unsupported", execution="not_run", satisfied=False, reason=reason)
 
     def overran(self, reason: str, budget: float) -> str:
@@ -701,14 +700,11 @@ class CheckRun:
 
     def stopped(
         self, reason: str, *, outcome: str = CheckOutcome.FAIL, execution: str = ExecutionOutcome.COMPLETED,
-        report: bool = True,
         **fields: Unpack[_StopFields],
     ) -> CheckResult:
         """Record why the check's child process, or the work around it, gave no passing result."""
         if ExecutionOutcome.from_execution(execution).budget:
             reason = self.overran(reason, self.budget_seconds)
-        if report:
-            self._print(reason)
         return self.result(
             outcome, execution=execution, budget_seconds=self.budget_seconds, reason=reason, **fields,
         )
@@ -728,7 +724,6 @@ class CheckRun:
         if not refusals:
             return
         message = f"cannot read {'; '.join(refusals)}"
-        self._print(message)
         result.outcome = result.execution = CheckOutcome.ERROR
         result.satisfied = False
         result.reason = message
@@ -747,7 +742,6 @@ class CheckRun:
             summaries.append(leftover.summary)
             for entry, _count in leftover.entries:
                 message = leftover.message(result.id, entry)
-                self._print(f"{rule}: {message}")
                 findings.append({
                     ResultField.SUBJECT: entry, RULE_FIELD: rule,
                     "message": message, ResultField.BLOCKING: True,
@@ -758,14 +752,11 @@ class CheckRun:
         return result
 
     def finish(self, result: CheckResult, leftover: str | None, combined: str | None = None) -> CheckResult:
-        """Report a suite result with its child's output, after adding any temporary-path problem."""
+        """Keep a suite's child output in its result, after adding any temporary-path problem."""
         result.add_failure(leftover)
-        if result.reason is not None:
-            self._print(result.reason)
         if combined is not None and combined.strip():
             if result.diagnostics.output_truncated or not result.diagnostics.output_tail:
                 result.report_fields["output"] = combined
-            print(combined.rstrip(), file=sys.stderr)
         return result
 
 

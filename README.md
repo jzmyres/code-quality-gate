@@ -616,12 +616,14 @@ The optional `summary` holds the check's measurement summary. The optional `outp
 diagnostics that would otherwise be missing from the output tail. A fails-first finding's
 `diagnostic` gives the explanation of the replay result.
 
-The top-level `ledger` array records what each check measured, not measured or excluded. Besides the
-per-check language rows, dynamic evaluation of data is a `not measured` row naming its file and line:
-Python `eval` and `exec`, Bash `eval` and a non-literal `bash -c` or `sh -c` argument, and Emacs Lisp
-`eval`. A file the gate cannot read for these rows is `not measured` too. For `surface-owner` alone,
-so is a process launch whose program the source does not spell out. A check with a `not measured` row
-never passes.
+The top-level `ledger` array records what each check measured, not measured or excluded. A check
+hands over each unmeasured quantity to the report as a ledger row with its reason and count; the
+printed log reads only those rows. Besides the per-check language rows, dynamic evaluation of data is
+a `not measured` row naming
+its file and line: Python `eval` and `exec`, Bash `eval` and a non-literal `bash -c` or `sh -c`
+argument, and Emacs Lisp `eval`. A file the gate cannot read for these rows is `not measured` too.
+For `surface-owner` alone, so is a process launch whose program the source does not spell out. A check
+with a `not measured` row never passes.
 
 `execution` is `completed`, `budget` (a budget expired), `signal` or `error`.
 The adapter's raw `outcome` is `pass`, `fail`, `not_applicable`, `unsupported` or `error`.

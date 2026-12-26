@@ -1,13 +1,12 @@
 """Measure untyped values outside a validated parser result."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from . import static_findings, thresholds
+from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -105,11 +104,7 @@ def _run(context: AdapterContext) -> CheckResult:
         rows = _measure(context, selected, spec, driver_for)
     except (GateError, OSError, SyntaxError, ValueError, RecursionError) as error:
         return run.failed(error)
-    result = _finish(run, rows)
-    for finding in result.findings:
-        if isinstance(finding, thresholds.FindingResult) and finding.blocking and finding.measurement:
-            print(f"{context.prefix}: {finding.measurement['message']}", file=sys.stderr)
-    return result
+    return _finish(run, rows)
 
 
 

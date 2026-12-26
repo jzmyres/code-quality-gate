@@ -2533,7 +2533,7 @@ source "$(dirname "$0")/sibling.sh"
             result = module_graph._run_module_graph(context)
         message = "require filename 'fixture.el' matches multiple measured files and is outside the extractor"
         self.assert_require_outside(_measurement(result), 2, message)
-        self.assertIn(f"check: a.el:2: {message}", stderr.getvalue().splitlines())
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_module_graph_elisp_file_local_shorthand(self) -> None:
         self.configure_graph(elisp=True)

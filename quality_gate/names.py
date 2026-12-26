@@ -1,7 +1,6 @@
 """Evaluate binding names measured by the language drivers."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from functools import partial
@@ -94,9 +93,6 @@ def _run(
 
 
 def _report(run: CheckRun, findings: list[_Finding]) -> CheckResult:
-    for row in findings:
-        print(f"{run.prefix}: {row.path}:{row.line}: {row.name!r}: {row.rule}: {row.message}",
-              file=sys.stderr)
     measurement = {
         "findings": [asdict(row) for row in findings],
         "not_measured": [],

@@ -1,7 +1,6 @@
 """Evaluate and report diagnostics gathered through the language registry."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import partial
@@ -135,10 +134,8 @@ def collect[Spec](
     return _DiagnosticBatch(sorted(diagnostics))
 
 
-def _report(prefix: str, diagnostics: list[Diagnostic]) -> Measurement:
-    """Print diagnostics and prepare the corresponding structured measurement."""
-    for row in diagnostics:
-        print(f"{prefix}: {row.path}:{row.line}: {row.rule}: {row.message}", file=sys.stderr)
+def _report(diagnostics: list[Diagnostic]) -> Measurement:
+    """Prepare the structured measurement for the diagnostics."""
     report: dict[str, list[dict[str, str | int]]] = {
         "diagnostics": [_diagnostic_detail(row) for row in diagnostics],
         "not_measured": [],
@@ -168,7 +165,7 @@ def measure_diagnostics(
     )
     return run.judge(
         findings, f"{len(batch.diagnostics)} {noun} diagnostics measured",
-        _report(run.prefix, batch.diagnostics),
+        _report(batch.diagnostics),
     )
 
 

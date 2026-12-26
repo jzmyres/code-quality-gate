@@ -295,9 +295,8 @@ class CrapTests(unittest.TestCase):
         self.assertEqual(
             (failed.outcome, failed.reason, failed.measurement), ("fail", failure, {"functions": 0}),
         )
-        self.assertEqual(stderr.getvalue(), f"check: crap: {failure}\n")
+        self.assertEqual((stderr.getvalue(), stdout.getvalue()), ("", ""))
         self.assertEqual((passed.outcome, passed.measurement), ("pass", {"functions": 1}))
-        self.assertEqual(stdout.getvalue(), "check: crap: 1 subject within threshold\n")
 
     def test_zero_points_never_produce_a_finding(self) -> None:
         records = [

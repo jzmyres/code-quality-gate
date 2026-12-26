@@ -12,7 +12,6 @@ from __future__ import annotations
 import itertools
 import os
 import re
-import sys
 from collections import Counter, defaultdict, deque
 from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
@@ -1874,17 +1873,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
     return _finish_shape(run, shapes, base, refactor)
 
 
-def _with_unmeasured(result: CheckResult, report: _RefactorReport) -> CheckResult:
-    """Withhold a pass when a refactor commit had an unmeasured production file."""
-    if not report.unmeasured or result.outcome != CheckOutcome.PASS:
-        return result
-    result.outcome = "unsupported"
-    result.execution = "not_run"
-    result.satisfied = False
-    result.reason = "; ".join(
-        f"{item.path}: not measured ({item.reason})" for item in report.unmeasured
-    )
-    return result
+_WORKING_TREE_REASON = "working tree changes have no commit subject"
 
 
 def _refactor_fields(report: _RefactorReport) -> Measurement:
@@ -1905,9 +1894,25 @@ def _refactor_fields(report: _RefactorReport) -> Measurement:
     if report.dirty:
         fields["working_tree"] = {
             "judged": False,
-            "reason": "working tree changes have no commit subject",
+            "reason": _WORKING_TREE_REASON,
         }
     return fields
+
+
+def _gap_reason(reason: str) -> str:
+    return reason or "not measured"
+
+
+def _record_shape_gaps(
+    result: CheckResult, shapes: Sequence[_ShapeInput], refactor: _RefactorReport,
+) -> None:
+    if refactor.dirty:
+        result.record_gap(_WORKING_TREE_REASON, 1)
+    for item in refactor.unmeasured:
+        result.record_gap(_gap_reason(item.reason), 1, paths=[item.path])
+    sites = list(itertools.chain.from_iterable(shape.unresolved_calls for shape in shapes))
+    if sites:
+        result.record_gap("unresolved calls", len(sites), paths=sorted({site.path for site in sites}))
 
 
 def _finish_shape(
@@ -1920,25 +1925,22 @@ def _finish_shape(
         [*itertools.chain.from_iterable(map(_findings, shapes)), *refactor.findings],
         key=lambda item: item.subject,
     )
-    measurement = _shape_measurement(shapes, base, len(functions), run.prefix, refactor)
+    measurement = _shape_measurement(shapes, base, len(functions), refactor)
     summary = f"{len(functions)} functions measured"
-    if refactor.dirty:
-        print(
-            f"{run.prefix}: working tree changes have no commit subject and are not judged "
-            f"by {_REFACTOR_RULE}",
-            file=sys.stderr,
-        )
-    for item in refactor.unmeasured:
-        print(
-            f"{run.prefix}: {item.path}: not measured ({item.reason}; commit {item.commit})",
-            file=sys.stderr,
-        )
     result = run.judge(findings, summary, measurement)
-    return _with_unmeasured(result, refactor)
+    _record_shape_gaps(result, shapes, refactor)
+    if refactor.unmeasured and result.outcome == CheckOutcome.PASS:
+        result.outcome = "unsupported"
+        result.execution = "not_run"
+        result.satisfied = False
+        result.reason = "; ".join(
+            f"{item.path}: not measured ({item.reason})" for item in refactor.unmeasured
+        )
+    return result
 
 
 def _shape_measurement(
-    shapes: list[_ShapeInput], base: DiffBase, count: int, prefix: str,
+    shapes: list[_ShapeInput], base: DiffBase, count: int,
     report: _RefactorReport,
 ) -> Measurement:
     measurement: Measurement = {
@@ -1952,7 +1954,6 @@ def _shape_measurement(
         {"file": site.path, "line": site.line, "target": site.target} for site in sites
     ]
     if unresolved:
-        print(f"{prefix}: {len(unresolved)} unresolved calls", flush=True)
         return {**measurement, "unresolved_calls": unresolved}
     return measurement
 

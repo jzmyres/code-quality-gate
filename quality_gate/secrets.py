@@ -5,7 +5,6 @@ import os
 import re
 import shutil
 import stat
-import sys
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
@@ -198,11 +197,6 @@ def _scan(binary: Path, root: Path, directory: Path, selected: Iterable[str]) ->
     rows: list[FindingDocument] = []
     for coordinate in findings:
         label = names.label(coordinate.path)
-        print(
-            f"Rule: {rule}\n{label}\nLine: {coordinate.start_line}"
-            f"\nColumn: {coordinate.start_column}\nRuleID: {coordinate.rule}",
-            file=sys.stderr,
-        )
         rows.append({
             ResultField.SUBJECT: label, RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
             ResultField.LINE: coordinate.start_line, "column": coordinate.start_column,
@@ -233,7 +227,6 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
         CheckDeadline.mark("verifying Betterleaks")
         binary = tool_binary("betterleaks").resolve(strict=True)
     except (OSError, UnsupportedError) as error:
-        print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_run.result("unsupported", execution=ExecutionOutcome.RUN_ERROR, reason=str(error))
 
     try:
@@ -248,7 +241,6 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
             result.summary = f"{len(selected)} files scanned"
             return result
     except (GateError, OSError, ValueError) as error:
-        print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_run.result(
             ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR, reason=str(error),
             diagnostics=Diagnostics(error=str(error)),

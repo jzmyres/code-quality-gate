@@ -1,7 +1,6 @@
 """Score CRAP from language-specific complexity and coverage measurements."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Mapping
 from dataclasses import replace
 from functools import partial
@@ -53,7 +52,6 @@ def _with_language(
 
 def _unavailable_result(run: CheckRun, error: CrapUnavailableError) -> CheckResult:
     reason = str(error)
-    print(f"{run.prefix}: {reason}", file=sys.stderr)
     return run.measured(
         "fail" if ExecutionOutcome.from_execution(error.execution).budget else "unsupported",
         execution=error.execution, diagnostics=error.diagnostics or Diagnostics(error=reason),
@@ -109,9 +107,9 @@ def _finish(
 ) -> CheckResult:
     if rejected := [*facts.failures, *_duplicate_failures(facts.records)]:
         return run.rejected(rejected)
-    for item in facts.unmeasured_files:
-        print(f"{run.prefix}: {item.path}: not measured ({item.reason})", file=sys.stderr)
     result = _judge(context, run, selected, facts)
+    for item in facts.unmeasured_files:
+        result.record_gap(item.reason or "not measured", 1, paths=[item.path])
     result.excluded_lines = facts.excluded_lines
     if facts.unmeasured_files:
         result.partial_evidence = {
@@ -169,7 +167,6 @@ def _instrumentation_failure(
                     f"check {context.check.id}: {path} must also be instrumented "
                     f"by required check {requires}"
                 )
-                print(f"{context.prefix}: {message}", file=sys.stderr)
                 return run.result(
                     ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR, reason=message,
                     configuration_error=True,

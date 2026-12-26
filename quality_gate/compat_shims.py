@@ -1,7 +1,6 @@
 """Collect second names for definitions from the registered language drivers."""
 from __future__ import annotations
 
-import sys
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -103,12 +102,12 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
             rows=map(_shim_occurrence, findings), errors=_texts(errors, unresolved=False),
         ),
     )
-    for text in not_measured:
-        print(f"{context.prefix}: {text}", file=sys.stderr)
-    if not_measured and result.is_satisfied():
-        result.outcome = "unsupported"
-        result.satisfied = False
-        result.reason = "\n".join(not_measured)
+    if not_measured:
+        result.record_gap("unresolved target", len(not_measured))
+        if result.is_satisfied():
+            result.outcome = "unsupported"
+            result.satisfied = False
+            result.reason = "\n".join(not_measured)
     return result
 
 
