@@ -362,7 +362,8 @@ class _AssertionCounter:
             if filename not in self._spans:
                 self._spans[filename] = self._read_spans(filename)
             self._offsets[code] = (
-                frozenset(offset for offset, _ in dis.findlinestarts(code)) if code in self._methods or _is_numpy_assertion(code)
+                frozenset(offset for offset, _ in dis.findlinestarts(code))
+                if code in self._methods or _is_numpy_assertion(code)
                 else _assert_offsets(code, self._spans[filename])
             )
         return self._offsets[code]
