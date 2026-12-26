@@ -258,7 +258,7 @@ class _ShellFields:
 
 _SHELL_PATH_CHARS = rb"[A-Za-z0-9._/+-]+"
 _SHELL_PATH = re.compile(_SHELL_PATH_CHARS)
-_SHELL_POSSIBLE_RUN = re.compile(rb"[/{}*?]|\[[^\]]*\]|^~|=~")
+_SHELL_POSSIBLE_RUN = re.compile(rb"[/{}*?]|^~|=~|^[^\[]*\[[!^]?+.+\]")
 _SHELL_DIRECTORY_PARTS: dict[bytes, JsonObject] = {
     b'"$(dirname "$0")"': {
         "Type": "CmdSubst",

@@ -1774,6 +1774,14 @@ sh
             ],
         )
 
+    def test_shell_bracket_member_needs_a_separate_closing_bracket(self) -> None:
+        unclosed = ["[]", "[!]", "[^]", "[[["]
+        patterns = [word + "]" for word in unclosed]
+        report = self.shell_fixture_report(unclosed + patterns, [])
+        self.assertEqual(report_rows(report, "reader_refusals"), [])
+        self.assertEqual(report_rows(report, "edges"), [])
+        self.assertEqual([row["operand"] for row in report_rows(report, "unresolved")], patterns)
+
     def test_module_graph_shell_uses_shared_parser_for_inventory_shell_files(self) -> None:
         self.configure_graph(shell=True)
         content = "#!/bin/sh\n  true\n"
