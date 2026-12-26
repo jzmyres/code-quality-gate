@@ -1191,13 +1191,11 @@ def _clone_finding(
 
 
 def _rfb_findings(shape: _ShapeInput) -> list[Finding]:
-    tokens = {
-        function.identity: function.tokens
-        for function in shape.functions
-    }
-    by_identity = {
-        function.identity: function for function in shape.functions
-    }
+    tokens: dict[str, tuple[str, ...]] = {}
+    by_identity: dict[str, FunctionShape] = {}
+    for function in shape.functions:
+        by_identity[function.identity] = function
+        tokens[function.identity] = function.tokens
     findings = []
     for first, second in _clone_pairs(
         shape.functions, tokens, shape.spec.clone_min_tokens

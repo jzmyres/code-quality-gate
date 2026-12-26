@@ -525,4 +525,3 @@ def load_config(
     """
     config = (document or candidate_policy(root)).config(ADAPTERS)
     return profile.validate(root, config, LANGUAGE_DRIVERS)
-
