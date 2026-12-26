@@ -3402,7 +3402,7 @@ _IDENTITY_OPERATIONS: dict[type[ast.cmpop], type[ast.cmpop]] = {
 }
 
 
-class _EnumAnalysis:
+class _EnumAnalysis(ast.NodeTransformer):
     def __init__(
         self, bindings: _GeneralityPython, definitions: _EnumMembers,
         trees: Mapping[str, ast.Module],
@@ -3416,13 +3416,15 @@ class _EnumAnalysis:
         self.var_enums: dict[tuple[_GeneralityScope, str], ast.ClassDef] = {}
         self.tables: dict[ast.expr, tuple[ast.expr, ...]] = {}
         self.proxies: dict[ast.Call, ast.Dict] = {}
-        self._build_members(definitions)
-        for scope, annotation in bindings.annotations:
-            self._record_annotation(scope, annotation)
-        for tree in trees.values():
-            self._collect_declared_tables(tree)
-        self._associate_dispatch()
+        if definitions:
+            self._build_members(definitions)
+            for scope, annotation in bindings.annotations:
+                self._record_annotation(scope, annotation)
+            for tree in trees.values():
+                self._collect_declared_tables(tree)
+            self._associate_dispatch()
         self.owned = self._owned_enums()
+        self.operands: set[ast.AST] = set()
 
     def _build_members(self, definitions: _EnumMembers) -> None:
         for cls, values in definitions.items():
@@ -3641,42 +3643,45 @@ class _EnumAnalysis:
             for member in self._table_members(nodes)
         }
 
-    def rewrite(self, trees: Mapping[str, ast.Module]) -> None:
-        rewriter = _EnumLiteralRewriter(self, self.owned)
-        for tree in trees.values():
-            rewriter.visit(tree)
-
-
-class _EnumLiteralRewriter(ast.NodeTransformer):
-    def __init__(self, analysis: _EnumAnalysis, owned: set[ast.ClassDef]) -> None:
-        self.analysis = analysis
-        self.owned = owned
-        self.owned_tokens = {
-            member.token for cls in owned for member in analysis.members[cls].values()
-        }
+    def read_tables_and_trials(
+        self, path: str, tree: ast.Module, shapes: VariantShapes,
+    ) -> list[_DeclaredTable]:
+        """Read format trials before rewriting any function body so arguments retain their source names."""
+        deferred = []
+        if self.owned:
+            for statement in tree.body:
+                if _table_names(statement):
+                    self.visit(statement)
+                else:
+                    deferred.append(statement)
+        tables = _declared_tables(tree)
+        formats = frozenset(map(shapes.label, _format_literals(tables)))
+        _add_trials(path, tree, formats, shapes)
+        for statement in deferred:
+            self.visit(statement)
+        return tables
 
     def _replacement(self, node: ast.AST, member: _EnumMember | None) -> ast.AST | None:
         if member is not None and member.owner in self.owned:
             value = member.token if VariantShapes.vocabulary((member.value,)) else member.value
-            return ast.copy_location(ast.Constant(value=value), node)
+            literal = ast.copy_location(ast.Constant(value=value), node)
+            self.operands.add(literal)
+            return literal
         return None
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        replacement = self._replacement(node, self.analysis.refs.get(node))
+        replacement = self._replacement(node, self.refs.get(node))
         return replacement if replacement is not None else self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        replacement = self._replacement(node, self.analysis.associations.get(node))
+        replacement = self._replacement(node, self.associations.get(node))
         return replacement if replacement is not None else node
-
-    def _owned_operand(self, node: ast.AST) -> bool:
-        return isinstance(node, ast.Constant) and node.value in self.owned_tokens
 
     def visit_Compare(self, node: ast.Compare) -> ast.AST:
         self.generic_visit(node)
         left = node.left
         for index, right in enumerate(node.comparators):
-            owned = self._owned_operand(left) or self._owned_operand(right)
+            owned = left in self.operands or right in self.operands
             replacement = _IDENTITY_OPERATIONS.get(type(node.ops[index])) if owned else None
             if replacement is not None:
                 node.ops[index] = replacement()
@@ -3684,9 +3689,9 @@ class _EnumLiteralRewriter(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        display = self.analysis.proxies.get(node)
+        display = self.proxies.get(node)
         if display is not None and any(
-            self.analysis._table_members(self.analysis.tables.get(display, ()))
+            self._table_members(self.tables.get(display, ()))
         ):
             return self.generic_visit(display)
         return self.generic_visit(node)
@@ -4337,16 +4342,11 @@ def measure_variant_shapes(
     shapes = VariantShapes()
     trees = {path: _read_source(paths.root, path) for path in paths}
     bindings = _lexical_bindings(paths, trees)
-    definitions = _enum_definitions(bindings)
-    if definitions:
-        analysis = _EnumAnalysis(bindings, definitions, trees)
-        analysis.rewrite(trees)
-        shapes.labels.update(analysis.labels)
+    analysis = _EnumAnalysis(bindings, _enum_definitions(bindings), trees)
+    shapes.labels.update(analysis.labels)
     for path, tree in trees.items():
-        tables = _declared_tables(tree)
+        tables = analysis.read_tables_and_trials(path, tree, shapes)
         shapes.owners.extend(_python_owners(path, tree, tables))
-        formats = frozenset(map(shapes.label, _format_literals(tables)))
-        _add_trials(path, tree, formats, shapes)
         _variant_uses(path, tree, tables, shapes)
         shapes.readers.update(_python_table_readers(path, tree))
     return shapes

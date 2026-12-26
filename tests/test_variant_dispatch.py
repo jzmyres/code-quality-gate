@@ -2022,13 +2022,16 @@ class TrialTests(VariantCase):
             "FORMATS = (Format.JSON, Format.CSV)\n"
             "def read_json(value) -> str: return value\n"
             "def read_csv(value) -> str: return value\n"
-            "def load():\n"
-            "    return read_json(Format.JSON) or read_csv(Format.JSON)\n",
+            "def load(value):\n"
+            "    return read_json(value == Format.JSON) or read_csv(value == Format.JSON)\n",
         )
+        findings = self.rejected()
         self.assertEqual(
-            [row["measurement"] for row in self.rejected()],
-            [{"caller": "load", "first": "read_json", "second": "read_csv", "argument": "Format.JSON"}],
+            findings[0]["measurement"],
+            {"caller": "load", "first": "read_json", "second": "read_csv", "argument": "value == Format.JSON"},
         )
+        self.assertEqual(report_text(findings[1], "measurement", "literal"), "json")
+        self.assertEqual(findings[1]["value"], 2)
 
     def test_f_or_g_is_a_finding(self) -> None:
         self.assert_trial(TRIAL_OR)
