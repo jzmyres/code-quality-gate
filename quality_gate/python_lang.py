@@ -3392,29 +3392,14 @@ def _enum_definitions(bindings: _GeneralityPython) -> _EnumMembers:
 @dataclass(frozen=True, eq=False)
 class _EnumMember:
     owner: ast.ClassDef
-    name: str
     value: str
     token: str
-
-
-@dataclass
-class _SubjectComparison:
-    literals: list[ast.expr] = field(default_factory=list)
 
 
 _IDENTITY_OPERATIONS: dict[type[ast.cmpop], type[ast.cmpop]] = {
     ast.Is: ast.Eq,
     ast.IsNot: ast.NotEq,
 }
-
-
-def _ast_nodes[Node: ast.AST](
-    trees: Mapping[str, ast.Module], kind: type[Node],
-) -> Iterator[Node]:
-    for tree in trees.values():
-        for node in ast.walk(tree):
-            if isinstance(node, kind):
-                yield node
 
 
 class _EnumAnalysis:
@@ -3425,36 +3410,32 @@ class _EnumAnalysis:
         self.bindings = bindings
         self.members: dict[ast.ClassDef, dict[str, _EnumMember]] = {}
         self.by_value: dict[ast.ClassDef, dict[str, _EnumMember]] = {}
-        self.token_members: dict[str, _EnumMember] = {}
         self.labels: dict[str, str] = {}
-        self.direct_refs: dict[ast.Attribute, _EnumMember] = {}
-        self.refs: dict[ast.Attribute, _EnumMember] = {}
-        self.tables: list[tuple[ast.expr, tuple[ast.expr, ...]]] = []
-        self.table_variables: dict[str, dict[str, tuple[ast.expr, ...]]] = {}
+        self.refs: dict[ast.expr, _EnumMember] = {}
         self.associations: dict[ast.Constant, _EnumMember | None] = {}
         self.var_enums: dict[tuple[_GeneralityScope, str], ast.ClassDef] = {}
+        self.tables: dict[ast.expr, tuple[ast.expr, ...]] = {}
+        self.proxies: dict[ast.Call, ast.Dict] = {}
         self._build_members(definitions)
-        self._collect_references(trees)
-        self._collect_tables(trees)
-        self._collect_enum_types(trees)
-        self._associate_tables()
-        self._associate_comparisons(trees)
-        self._associate_calls(trees)
-        self._associate_lookups(trees)
+        for scope, annotation in bindings.annotations:
+            self._record_annotation(scope, annotation)
+        for tree in trees.values():
+            self._collect_declared_tables(tree)
+        self._associate_dispatch()
         self.owned = self._owned_enums()
 
     def _build_members(self, definitions: _EnumMembers) -> None:
         for cls, values in definitions.items():
             scope = self.bindings.scopes[cls]
             members = {}
+            by_value: dict[str, _EnumMember] = {}
             for name, value in values.items():
-                token = f"\x00{scope.path}:{scope.qualified(name)}"
-                member = _EnumMember(cls, name, value, token)
+                token = f"\x00{scope.path}:{cls.lineno}:{scope.qualified(name)}"
+                member = by_value.setdefault(value, _EnumMember(cls, value, token))
                 members[name] = member
-                self.token_members[token] = member
-                self.labels[token] = value
-                self.by_value.setdefault(cls, {}).setdefault(value, member)
+                self.labels[member.token] = value
             self.members[cls] = members
+            self.by_value[cls] = by_value
 
     def _direct_member(self, scope: _GeneralityScope, node: ast.Attribute) -> _EnumMember | None:
         cls = self.bindings.resolve(scope, node.value)
@@ -3467,62 +3448,28 @@ class _EnumAnalysis:
             return self.members[cls].get(node.attr)
         return None
 
-    def member_node(self, node: ast.AST) -> _EnumMember | None:
+    def _member(self, node: ast.AST) -> _EnumMember | None:
         if not isinstance(node, ast.Attribute):
             return None
-        if node in self.refs:
-            return self.refs[node]
-        if node in self.direct_refs:
-            return self.direct_refs[node]
-        if node.attr == "value":
-            return self.member_node(node.value)
-        return None
-
-    def _collect_references(self, trees: Mapping[str, ast.Module]) -> None:
-        self.direct_refs = {
-            node: member
-            for scope, node in self.bindings.value_references
-            if isinstance(node, ast.Attribute)
-            and (member := self._direct_member(scope, node)) is not None
-        }
-        for tree in trees.values():
-            self._collect_tree_references(tree)
-
-    def _collect_tree_references(self, tree: ast.Module) -> None:
-        for item in ast.walk(tree):
-            if isinstance(item, ast.Attribute):
-                member = self.member_node(item)
-                if member is not None:
-                    self.refs[item] = member
-
-    def _mapping_proxy(self, scope: _GeneralityScope | None, func: ast.expr) -> bool:
+        scope = self.bindings.lexical.get(node)
         if scope is None:
-            return False
-        match self.bindings.resolve(scope, func):
-            case _GeneralityImport(module="types", name="MappingProxyType"):
-                return True
-        return False
+            return None
+        member = self._direct_member(scope, node)
+        if member is None and node.attr == "value" and isinstance(node.value, ast.Attribute):
+            return self._direct_member(scope, node.value)
+        return member
 
-    def _display(self, value: ast.expr, scope: _GeneralityScope | None) -> ast.expr:
+    def _display(self, value: ast.expr) -> ast.expr:
         match value:
-            case ast.Call(args=[ast.Dict() as display], keywords=[]) if self._mapping_proxy(
-                scope, value.func,
-            ):
-                if any(self.member_node(item) is not None for item in self._candidate_nodes(display)):
-                    return display
+            case ast.Call(args=[ast.Dict() as display], keywords=[]):
+                scope = self.bindings.lexical[value]
+                match self.bindings.resolve(scope, value.func):
+                    case _GeneralityImport(module="types", name="MappingProxyType"):
+                        self.proxies[value] = display
+                        return display
+            case ast.Call(args=[argument], keywords=[]) if called_name(value) == _FROZENSET_NAME:
+                return argument
         return value
-
-    def _eligible(self, node: ast.expr | None) -> bool:
-        return node is not None and (
-            self.member_node(node) is not None
-            or (isinstance(node, ast.Constant) and isinstance(node.value, str))
-        )
-
-    @staticmethod
-    def _element_count(
-        display: ast.Tuple | ast.List | ast.Set, eligible: Callable[[ast.expr | None], bool],
-    ) -> int:
-        return sum(eligible(element) for element in _display_elements(display))
 
     @staticmethod
     def _candidate_nodes(display: ast.expr) -> tuple[ast.expr, ...]:
@@ -3532,165 +3479,61 @@ class _EnumAnalysis:
             return tuple(_display_elements(display))
         return ()
 
-    def _declared_display(
-        self, statement: ast.Assign | ast.AnnAssign, scope: _GeneralityScope | None,
-    ) -> ast.expr | None:
-        if not _table_names(statement) or statement.value is None:
-            return None
-        return self._table_display(self._display(statement.value, scope))
-
-    def _table_display(self, value: ast.expr) -> ast.expr | None:
-        if isinstance(value, ast.Dict):
-            return value if self._dict_table(value) else None
-        if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
-            return value if self._element_count(value, self._eligible) >= 2 else None
-        return self._frozenset_table(value)
-
-    def _dict_table(self, value: ast.Dict) -> bool:
-        return len(value.keys) >= 2 and all(self._eligible(key) for key in value.keys)
-
-    def _frozenset_table(self, value: ast.expr) -> ast.expr | None:
-        match value:
-            case ast.Call(args=[argument], keywords=[]) if called_name(value) == _FROZENSET_NAME:
-                if (
-                    isinstance(argument, (ast.Tuple, ast.List, ast.Set))
-                    and self._element_count(argument, self._eligible) >= 2
-                ):
-                    return argument
-        return None
-
-    def _selection_display(self, node: ast.AST) -> ast.Dict | None:
-        display, key = _selection_parts(node)
-        if not isinstance(display, ast.Dict) or key is None or literal_flags(key)[0]:
-            return None
-        return display if sum(map(self._eligible, display.keys)) >= 2 else None
-
-    def _collect_tables(self, trees: Mapping[str, ast.Module]) -> None:
-        seen: set[int] = set()
-        for path, tree in trees.items():
-            self.table_variables[path] = self._table_variables(tree)
-            self._collect_declared_tables(tree, seen)
-        for tree in trees.values():
-            for node in ast.walk(tree):
-                self._add_table(self._selection_display(node), seen)
-
-    def _collect_declared_tables(self, tree: ast.Module, seen: set[int]) -> None:
+    def _collect_declared_tables(self, tree: ast.Module) -> None:
         for statement in tree.body:
-            if isinstance(statement, (ast.Assign, ast.AnnAssign)):
-                self._add_table(
-                    self._declared_display(statement, self.bindings.lexical.get(statement)), seen,
-                )
+            if isinstance(statement, (ast.Assign, ast.AnnAssign)) and _table_names(statement):
+                if statement.value is not None:
+                    self._record_table(self._display(statement.value), declared=True)
 
-    def _table_variables(self, tree: ast.Module) -> dict[str, tuple[ast.expr, ...]]:
-        variables: dict[str, tuple[ast.expr, ...]] = {}
-        for statement in tree.body:
-            self._record_table_variable(statement, variables)
-        return variables
+    def _record_table(self, display: ast.expr, *, declared: bool) -> None:
+        nodes = self._candidate_nodes(display)
+        self._associate_group(nodes)
+        if declared and isinstance(display, ast.Dict):
+            if len(nodes) != len(display.keys) or not all(map(self._is_variant_node, nodes)):
+                return
+        self.tables[display] = nodes
 
-    def _record_table_variable(
-        self, statement: ast.stmt, variables: dict[str, tuple[ast.expr, ...]],
-    ) -> None:
-        if not isinstance(statement, (ast.Assign, ast.AnnAssign)) or statement.value is None:
-            return
-        value = self._display(statement.value, self.bindings.lexical.get(statement))
-        if not isinstance(value, ast.Dict):
-            return
-        nodes = self._candidate_nodes(value)
-        for name in _table_names(statement):
-            variables[name] = nodes
+    def _record_annotation(self, scope: _GeneralityScope, node: ast.AnnAssign) -> None:
+        if isinstance(node.target, ast.Name):
+            cls = self.bindings.resolve(scope, node.annotation)
+            if isinstance(cls, ast.ClassDef) and cls in self.members:
+                self.var_enums[scope, node.target.id] = cls
 
-    def _add_table(self, display: ast.expr | None, seen: set[int]) -> None:
-        if display is not None and id(display) not in seen:
-            seen.add(id(display))
-            self.tables.append((display, self._candidate_nodes(display)))
-
-    def _resolve_enum_class(
-        self, scope: _GeneralityScope, expression: ast.expr,
-    ) -> ast.ClassDef | None:
-        target = self.bindings.resolve(scope, expression)
-        if isinstance(target, _GeneralityInstance):
-            target = target.cls
-        if not isinstance(target, ast.ClassDef):
-            return None
-        return target if target in self.members else None
-
-    def _collect_enum_types(self, trees: Mapping[str, ast.Module]) -> None:
-        for node in _ast_nodes(trees, ast.AnnAssign):
-            self._record_annotation(node)
-
-    def _record_annotation(self, node: ast.AnnAssign) -> None:
-        if not isinstance(node.target, ast.Name) or node.annotation is None:
-            return
-        scope = self.bindings.lexical.get(node)
-        if scope is None:
-            return
-        cls = self._resolve_enum_class(scope, node.annotation)
-        if cls is not None:
-            self.var_enums[scope, node.target.id] = cls
-
-    def _enum_type(self, scope: _GeneralityScope | None, node: ast.AST) -> ast.ClassDef | None:
-        if scope is None:
-            return None
-        cls = (
-            self._resolve_enum_class(scope, node)
-            if isinstance(node, (ast.Name, ast.Attribute, ast.Subscript))
-            else None
-        )
-        if cls is not None:
-            return cls
-        if isinstance(node, ast.Name):
-            return self._annotated_type(scope, node.id)
-        return None
-
-    def _annotated_type(self, scope: _GeneralityScope, name: str) -> ast.ClassDef | None:
-        current: _GeneralityScope | None = scope
-        while current is not None:
-            if (cls := self.var_enums.get((current, name))) is not None:
-                return cls
-            current = current.parent
-        return None
+    def _enum_type(self, scope: _GeneralityScope, node: ast.expr) -> ast.ClassDef | None:
+        match node:
+            case ast.Attribute(attr="value", value=base):
+                return self._enum_type(scope, base)
+            case ast.Name(id=name):
+                owner, _source = scope.lookup(name)
+                if cls := self.var_enums.get((owner, name)):
+                    return cls
+        resolved = self.bindings.resolve(scope, node)
+        return resolved.cls if isinstance(resolved, _GeneralityInstance) else None
 
     def _unique_member(self, classes: Iterable[ast.ClassDef], value: str) -> _EnumMember | None:
         found = {self.by_value.get(cls, {}).get(value) for cls in classes}
         found.discard(None)
         return next(iter(found)) if len(found) == 1 else None
 
-    def _associate(self, node: ast.AST, member: _EnumMember) -> None:
-        if not isinstance(node, ast.Constant):
-            return
-        if node in self.associations:
-            if self.associations[node] is not member:
-                self.associations[node] = None
-        else:
-            self.associations[node] = member
+    def _is_variant_node(self, node: ast.expr) -> bool:
+        return node in self.refs or isinstance(node, ast.Constant) and isinstance(node.value, str)
 
-    def _string_value(self, node: ast.AST) -> str | None:
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        return None
-
-    def _is_variant_node(self, node: ast.AST) -> bool:
-        return self.member_node(node) is not None or self._string_value(node) is not None
-
-    def _associate_value_node(self, node: ast.AST, classes: Iterable[ast.ClassDef]) -> None:
-        value = self._string_value(node)
-        if value is None:
-            return
-        member = self._unique_member(classes, value)
-        if member is not None:
-            self._associate(node, member)
-
-    def _associate_tables(self) -> None:
-        for _display, nodes in self.tables:
-            self._associate_table(nodes)
-
-    def _associate_table(self, nodes: tuple[ast.expr, ...]) -> None:
-        classes = {
-            member.owner for node in nodes
-            if (member := self.member_node(node)) is not None
-        }
+    def _associate_group(self, nodes: Sequence[ast.expr]) -> None:
+        classes = set()
         for node in nodes:
-            self._associate_value_node(node, classes)
+            if member := self._member(node):
+                self.refs[node] = member
+                classes.add(member.owner)
+        for node in nodes:
+            self._associate_string(node, classes)
+
+    def _associate_string(self, node: ast.expr, classes: Iterable[ast.ClassDef]) -> None:
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            return
+        member = self._unique_member(classes, node.value)
+        if member is not None:
+            previous = self.associations.get(node, member)
+            self.associations[node] = member if previous is member else None
 
     @staticmethod
     def _comparison_pairs(
@@ -3704,219 +3547,100 @@ class _EnumAnalysis:
                     return
         yield left, right
 
-    def _comparison_classes(
-        self, scope: _GeneralityScope, node: ast.expr, member: _EnumMember | None,
-    ) -> set[ast.ClassDef]:
-        if member is not None:
-            return {member.owner}
-        if isinstance(node, ast.Constant):
-            return set()
-        enum = self._enum_type(scope, node)
-        return set() if enum is None else {enum}
+    def _associate_dispatch(self) -> None:
+        subjects: dict[tuple[_GeneralityScope, str], list[ast.expr]] = defaultdict(list)
+        for scope, expression in self.bindings.expressions:
+            if isinstance(expression, ast.Compare):
+                for left, right in self._comparisons(scope, expression):
+                    self._compare(scope, left, right, subjects)
+            else:
+                self._selection(scope, expression)
+        for literals in subjects.values():
+            self._associate_group(literals)
+        for node, scope in self.bindings.lexical.items():
+            self._associate_display(scope, node)
 
-    def _associate_pair(
+    def _associate_display(self, scope: _GeneralityScope, node: ast.AST) -> None:
+        match node:
+            case ast.Match():
+                values = tuple(_case_values(node))
+                self._associate_group(values)
+                if enum := self._enum_type(scope, node.subject):
+                    self._associate_keys(values, enum)
+            case ast.Dict() | ast.MatchMapping():
+                self._associate_group(tuple(filter(None, node.keys)))
+
+    def _comparisons(
+        self, scope: _GeneralityScope, node: ast.Compare,
+    ) -> Iterator[tuple[ast.expr, ast.expr]]:
+        left = node.left
+        for operation, right in zip(node.ops, node.comparators, strict=True):
+            if isinstance(operation, (ast.In, ast.NotIn)):
+                self._lookup(scope, right, left)
+            yield from self._comparison_pairs(left, right, operation)
+            left = right
+
+    def _compare(
         self, scope: _GeneralityScope, first: ast.expr, second: ast.expr,
+        subjects: dict[tuple[_GeneralityScope, str], list[ast.expr]],
     ) -> None:
-        first_member = self.member_node(first)
-        second_member = self.member_node(second)
-        first_value = self._string_value(first)
-        second_value = self._string_value(second)
-        if first_value is not None:
-            classes = self._comparison_classes(scope, second, second_member)
-            if (member := self._unique_member(classes, first_value)) is not None:
-                self._associate(first, member)
-        if second_value is not None:
-            classes = self._comparison_classes(scope, first, first_member)
-            if (member := self._unique_member(classes, second_value)) is not None:
-                self._associate(second, member)
-
-    def _record_subject(
-        self, scope: _GeneralityScope, subjects: dict[tuple[int, str], _SubjectComparison],
-        first: ast.expr, second: ast.expr,
-    ) -> None:
+        self._associate_group((first, second))
         for literal, other in ((first, second), (second, first)):
             if not self._is_variant_node(literal) or self._is_variant_node(other):
                 continue
-            subject = _subject(other)
-            if subject is None:
-                continue
-            record = subjects.setdefault((id(scope), subject), _SubjectComparison())
-            record.literals.append(literal)
+            if enum := self._enum_type(scope, other):
+                self._associate_string(literal, (enum,))
+            if subject := _subject(other):
+                subjects[scope, subject].append(literal)
 
-    def _associate_table_membership(
-        self, scope: _GeneralityScope, left: ast.expr, right: ast.expr, operation: ast.cmpop,
-    ) -> None:
-        if not isinstance(operation, (ast.In, ast.NotIn)):
+    def _selection(self, scope: _GeneralityScope, node: ast.expr) -> None:
+        base, key = _selection_parts(node)
+        if isinstance(base, ast.expr) and isinstance(key, ast.expr):
+            display = self._display(base)
+            if isinstance(display, ast.Dict) and not literal_flags(key)[0]:
+                self._record_table(display, declared=False)
+            self._lookup(scope, display, key)
+
+    def _lookup(self, scope: _GeneralityScope, base: ast.expr, key: ast.expr) -> None:
+        member = self._member(key)
+        enum = member.owner if member else self._enum_type(scope, key)
+        if enum is None:
             return
-        variables = self.table_variables.get(scope.path, {})
-        for table_side, key_side in ((right, left), (left, right)):
-            if isinstance(table_side, ast.Name):
-                nodes = self._lookup_nodes(scope, table_side, variables)
-                if nodes:
-                    self._associate_lookup(scope, nodes, key_side)
-
-    def _associate_comparisons(self, trees: Mapping[str, ast.Module]) -> None:
-        subjects: dict[tuple[int, str], _SubjectComparison] = {}
-        for node in _ast_nodes(trees, ast.Compare):
-            self._associate_compare(node, subjects)
-        for record in subjects.values():
-            self._associate_subject(record)
-
-    def _associate_compare(
-        self, compare: ast.Compare, subjects: dict[tuple[int, str], _SubjectComparison],
-    ) -> None:
-        scope = self.bindings.lexical.get(compare)
-        if scope is None:
-            return
-        operands = [compare.left, *compare.comparators]
-        for index, operation in enumerate(compare.ops):
-            left, right = operands[index], operands[index + 1]
-            for first, second in self._comparison_pairs(left, right, operation):
-                self._associate_pair(scope, first, second)
-                self._record_subject(scope, subjects, first, second)
-            self._associate_table_membership(scope, left, right, operation)
-
-    def _associate_subject(self, record: _SubjectComparison) -> None:
-        classes = {
-            member.owner for literal in record.literals
-            if (member := self.member_node(literal)) is not None
-        }
-        for literal in record.literals:
-            self._associate_value_node(literal, classes)
-
-    def _associate_calls(self, trees: Mapping[str, ast.Module]) -> None:
-        for node in _ast_nodes(trees, ast.Call):
-            scope = self.bindings.lexical.get(node)
-            if scope is not None:
-                self._associate_call(node, scope)
-
-    def _associate_call(self, call: ast.Call, scope: _GeneralityScope) -> None:
-        target = self.bindings.resolve(scope, call.func)
-        if isinstance(target, ast.ClassDef) and target in self.members:
-            self._associate_constructor(call, target)
-        else:
-            self._associate_function_call(call, target)
-
-    def _associate_constructor(self, call: ast.Call, target: ast.ClassDef) -> None:
-        for argument in call.args:
-            self._associate_value_node(argument, (target,))
-
-    def _associate_function_call(self, call: ast.Call, target: _GeneralityTarget) -> None:
-        definition = self.bindings._call_definition(target)
-        if not isinstance(definition, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            return
-        self._associate_arguments(call, definition, self.bindings.positions[definition])
-
-    def _associate_arguments(
-        self, call: ast.Call, definition: _Function, annotation_scope: _GeneralityScope,
-    ) -> None:
-        positional = [*definition.args.posonlyargs, *definition.args.args]
-        named = {arg.arg: arg for arg in (*definition.args.args, *definition.args.kwonlyargs)}
-        for index, argument in enumerate(call.args):
-            if not isinstance(argument, ast.Starred) and index < len(positional):
-                self._associate_parameter(argument, positional[index], annotation_scope)
-        for option in call.keywords:
-            self._associate_keyword(option, named, annotation_scope)
-
-    def _associate_keyword(
-        self, option: ast.keyword, named: dict[str, ast.arg], scope: _GeneralityScope,
-    ) -> None:
-        parameter = named.get(option.arg) if option.arg is not None else None
-        if parameter is not None:
-            self._associate_parameter(option.value, parameter, scope)
-
-    def _associate_parameter(
-        self, argument: ast.expr, parameter: ast.arg, scope: _GeneralityScope,
-    ) -> None:
-        if parameter.annotation is None:
-            return
-        enum = self._resolve_enum_class(scope, parameter.annotation)
-        if enum is not None:
-            self._associate_value_node(argument, (enum,))
-
-    def _lookup_nodes(
-        self, scope: _GeneralityScope, base: ast.expr, variables: dict[str, tuple[ast.expr, ...]],
-    ) -> tuple[ast.expr, ...]:
-        if isinstance(base, ast.Name) and base.id in variables:
-            return variables[base.id]
+        if isinstance(base, ast.Name):
+            binding, source = scope.lookup(base.id)
+            if isinstance(source, ast.expr):
+                scope, base = binding, self._display(source)
         resolved = self.bindings.resolve(scope, base)
-        if isinstance(resolved, (ast.Dict, ast.Tuple, ast.List, ast.Set)):
-            return self._candidate_nodes(resolved)
-        return ()
+        if isinstance(resolved, ast.expr):
+            self._associate_keys(self._candidate_nodes(resolved), enum)
 
-    def _associate_lookup(
-        self, scope: _GeneralityScope, table_nodes: Iterable[ast.expr], key: ast.expr,
-    ) -> None:
-        nodes = tuple(table_nodes)
-        classes = {
-            member.owner for node in nodes
-            if (member := self.member_node(node)) is not None
-        }
-        self._associate_value_node(key, classes)
-        self._associate_lookup_tables(scope, nodes, key)
-
-    def _associate_lookup_tables(
-        self, scope: _GeneralityScope, nodes: tuple[ast.expr, ...], key: ast.expr,
-    ) -> None:
-        key_member = self.member_node(key)
-        enums = {key_member.owner} if key_member is not None else set()
-        enum = self._enum_type(scope, key)
-        if enum is not None:
-            enums.add(enum)
-        for enum_cls in enums:
-            for node in nodes:
-                self._associate_value_node(node, (enum_cls,))
-
-    def _associate_lookups(self, trees: Mapping[str, ast.Module]) -> None:
-        for path, tree in trees.items():
-            variables = self.table_variables.get(path, {})
-            for node in ast.walk(tree):
-                scope = self.bindings.lexical.get(node)
-                if scope is not None:
-                    self._associate_lookup_node(node, scope, variables)
-
-    def _associate_lookup_node(
-        self, node: ast.AST, scope: _GeneralityScope, variables: dict[str, tuple[ast.expr, ...]],
-    ) -> None:
-        match node:
-            case ast.Subscript(value=base, slice=key):
-                nodes = self._lookup_nodes(scope, base, variables)
-                self._associate_lookup(scope, nodes, key)
-            case ast.Call(func=ast.Attribute(value=base, attr=attr), args=[key, *_]) if (
-                attr == DICT_GET
-            ):
-                nodes = self._lookup_nodes(scope, base, variables)
-                self._associate_lookup(scope, nodes, key)
-
-    def _node_value(self, node: ast.expr) -> tuple[str, str] | None:
-        member = self.member_node(node)
-        if member is not None:
-            return member.token, member.value
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            associated = self.associations.get(node)
-            if associated is not None:
-                return associated.token, associated.value
-            return node.value, node.value
-        return None
-
-    def _table_tokens(self, nodes: Iterable[ast.expr]) -> set[str]:
-        tokens = set()
+    def _associate_keys(self, nodes: tuple[ast.expr, ...], enum: ast.ClassDef) -> None:
         for node in nodes:
-            value = self._node_value(node)
-            if value is not None and VariantShapes.vocabulary((value[1],)):
-                tokens.add(value[0])
-        return tokens
+            self._associate_string(node, (enum,))
+
+    def _table_members(self, nodes: tuple[ast.expr, ...]) -> Iterator[_EnumMember]:
+        literals = set()
+        members = set()
+        for node in nodes:
+            if member := self._associated_member(node):
+                if VariantShapes.vocabulary((member.value,)):
+                    members.add(member)
+                    literals.add(member.token)
+            elif value := _text_literal(node):
+                literals.add(value)
+        if len(literals) >= 2:
+            yield from members
+
+    def _associated_member(self, node: ast.expr) -> _EnumMember | None:
+        if isinstance(node, ast.Constant):
+            return self.associations.get(node)
+        return self.refs.get(node)
 
     def _owned_enums(self) -> set[ast.ClassDef]:
-        owned: set[ast.ClassDef] = set()
-        for _display, nodes in self.tables:
-            tokens = self._table_tokens(nodes)
-            if len(tokens) >= 2:
-                owned.update(
-                    member.owner for token in tokens
-                    if (member := self.token_members.get(token)) is not None
-                )
-        return owned
+        return {
+            member.owner for nodes in self.tables.values()
+            for member in self._table_members(nodes)
+        }
 
     def rewrite(self, trees: Mapping[str, ast.Module]) -> None:
         rewriter = _EnumLiteralRewriter(self, self.owned)
@@ -3929,12 +3653,13 @@ class _EnumLiteralRewriter(ast.NodeTransformer):
         self.analysis = analysis
         self.owned = owned
         self.owned_tokens = {
-            token for token, member in analysis.token_members.items() if member.owner in owned
+            member.token for cls in owned for member in analysis.members[cls].values()
         }
 
     def _replacement(self, node: ast.AST, member: _EnumMember | None) -> ast.AST | None:
         if member is not None and member.owner in self.owned:
-            return ast.copy_location(ast.Constant(value=member.token), node)
+            value = member.token if VariantShapes.vocabulary((member.value,)) else member.value
+            return ast.copy_location(ast.Constant(value=value), node)
         return None
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
@@ -3960,17 +3685,19 @@ class _EnumLiteralRewriter(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        scope = self.analysis.bindings.lexical.get(node)
-        display = self.analysis._display(node, scope)
-        if display is not node:
-            if any(
-                (member := self.analysis.member_node(item)) is not None
-                and member.owner in self.owned
-                for item in self.analysis._candidate_nodes(display)
-            ):
-                self.generic_visit(display)
-                return display
+        display = self.analysis.proxies.get(node)
+        if display is not None and any(
+            self.analysis._table_members(self.analysis.tables.get(display, ()))
+        ):
+            return self.generic_visit(display)
         return self.generic_visit(node)
+
+
+def _case_values(node: ast.Match) -> Iterator[ast.expr]:
+    for case in node.cases:
+        for pattern in ast.walk(case.pattern):
+            if isinstance(pattern, ast.MatchValue):
+                yield pattern.value
 
 
 def _text_literal(node: ast.AST | None) -> str | None:
@@ -4256,7 +3983,6 @@ def _collect_owners(
 
 def _python_owners(
     relative: str, tree: ast.Module, tables: list[_DeclaredTable],
-    labels: Mapping[str, str] | None = None,
 ) -> list[Owner]:
     owners = [
         Owner(
@@ -4270,11 +3996,6 @@ def _python_owners(
         for name, statement, literals in tables
     ]
     _collect_owners(tree.body, "", relative, owners)
-    if labels is not None:
-        owners = [
-            replace(owner, literals=_usable_variant_literals(owner.literals, labels))
-            for owner in owners
-        ]
     return owners
 
 
@@ -4597,13 +4318,6 @@ def _read_source(root: Path, path: str) -> ast.Module:
     return read_python(path, root / path).tree
 
 
-def _usable_variant_literals(literals: Iterable[str], labels: Mapping[str, str]) -> frozenset[str]:
-    return frozenset(
-        literal for literal in literals
-        if VariantShapes.vocabulary((labels.get(literal, literal),))
-    )
-
-
 def _variant_uses(
     path: str, tree: ast.Module, tables: list[_DeclaredTable], shapes: VariantShapes,
 ) -> None:
@@ -4627,20 +4341,15 @@ def measure_variant_shapes(
     trees = {path: _read_source(paths.root, path) for path in paths}
     bindings = _lexical_bindings(paths, trees)
     definitions = _enum_definitions(bindings)
-    labels: dict[str, str] = {}
     if definitions:
         analysis = _EnumAnalysis(bindings, definitions, trees)
         analysis.rewrite(trees)
-        labels = analysis.labels
-    shapes.labels.update(labels)
+        shapes.labels.update(analysis.labels)
     for path, tree in trees.items():
-        tables = []
-        for name, statement, literals in _declared_tables(tree):
-            usable = _usable_variant_literals(literals, labels)
-            if len(usable) >= 2:
-                tables.append((name, statement, usable))
-        shapes.owners.extend(_python_owners(path, tree, tables, labels))
-        _add_trials(path, tree, _format_literals(tables), shapes)
+        tables = _declared_tables(tree)
+        shapes.owners.extend(_python_owners(path, tree, tables))
+        formats = frozenset(map(shapes.label, _format_literals(tables)))
+        _add_trials(path, tree, formats, shapes)
         _variant_uses(path, tree, tables, shapes)
         shapes.readers.update(_python_table_readers(path, tree))
     return shapes

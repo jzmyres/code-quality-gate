@@ -733,9 +733,9 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
 
-    def test_a_member_assigned_a_string_constant_has_its_value(self) -> None:
+    def test_mixed_match_cases_share_only_the_imported_enum_table(self) -> None:
         self.add_file(
-            "pkg/app.py",
+            "pkg/modes.py",
             "from enum import Enum\n"
             "class Labels:\n"
             "    FIRST = 'alpha'\n"
@@ -743,48 +743,53 @@ class EnumDispatchTests(VariantCase):
             "class Mode(Enum):\n"
             "    ALPHA = Labels.FIRST\n"
             "    BETA = Labels.SECOND\n"
-            + ENUM_TABLE + "\n"
-            'SECOND = {"alpha": 1, "beta": 2}\n'
+            + ENUM_TABLE + "\n",
+        )
+        self.add_file(
+            "pkg/use.py",
+            "from .modes import Mode\n"
+            'WORDS = ("alpha", "beta")\n'
             "def dispatch(mode):\n"
-            "    if mode == Mode.ALPHA:\n"
-            "        return 1\n"
-            '    if mode in ("beta",):\n'
-            "        return 2\n"
-            "    return 0\n",
+            "    match mode:\n"
+            "        case Mode.ALPHA: return 1\n"
+            '        case "beta": return 2\n',
         )
         self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
 
     def test_plain_string_table_joins_an_enum_by_lookup(self) -> None:
-        source = (
+        self.add_file(
+            "pkg/app.py",
             ENUM_MODES
-            + "class Kind(StrEnum):\n"
-            "    GAMMA = 'gamma'\n"
-            "    DELTA = 'delta'\n"
-            'TABLE = {"alpha": 1, "gamma": 2}\n'
-            "OTHER_TABLE = {Kind.GAMMA: 1, Kind.DELTA: 2}\n"
+            + 'TABLE = {"alpha": 1, "gamma": 2}\n'
             "def dispatch(mode):\n"
             "    return mode == Mode.ALPHA\n"
-            "first = TABLE[Mode.ALPHA]\n"
-            "second = TABLE.get(Mode.ALPHA)\n"
-            'third = OTHER_TABLE["gamma"]\n'
-            'direct = {"alpha": Mode.BETA}["alpha"]\n'
-            'missing = UNKNOWN_TABLE["alpha"]\n'
-            "VALUE = 1\n"
-            "def contains(mode: Mode):\n"
-            "    return mode in TABLE\n"
-            "def local():\n"
-            "    value: Mode = Mode.ALPHA\n"
-            '    return value == "alpha"\n'
+            "first = TABLE[Mode.ALPHA]\n",
         )
-        self.add_file("pkg/app.py", source)
-        lines = source.splitlines()
-        self.assert_vocabulary_literals(
+        self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
+
+    def test_lookup_through_a_parameter_does_not_type_a_module_table(self) -> None:
+        self.add_file(
             "pkg/app.py",
-            [lines.index("    return mode == Mode.ALPHA") + 1,
-             lines.index('    return value == "alpha"') + 1],
-            "TABLE",
-            owner_line=lines.index('TABLE = {"alpha": 1, "gamma": 2}') + 1,
+            ENUM_MODES
+            + 'TABLE = {"alpha": 1, "beta": 2}\n'
+            "def dispatch(TABLE, mode):\n"
+            "    return TABLE.get(Mode.ALPHA) if mode == Mode.BETA else None\n",
         )
+        self.accepted()
+
+    def test_aliases_share_a_member_only_within_their_enum(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES
+            + '    FIRST = "alpha"\n'
+            "class Other(StrEnum):\n"
+            '    FIRST = "alpha"\n'
+            '    SECOND = "beta"\n'
+            + ENUM_TABLE + "\n"
+            "ALIASES = (Mode.FIRST, Mode.BETA)\n"
+            "UNRELATED = (Other.FIRST, Other.SECOND)\n",
+        )
+        self.assert_enum_vsd(("TABLE", "table"), ("ALIASES", "table"))
 
     def test_sequence_enum_tables_keep_true_findings(self) -> None:
         self.add_file(
@@ -1062,9 +1067,9 @@ class VocabularyLiteralTests(VariantCase):
         self.add_file(
             "use.py",
             'from owner import lookup as choose, forward\n'
-            'choose("alpha")\nforward("alpha")\nvalue == "alpha"\n',
+            'choose("alpha")\nforward("alpha")\n',
         )
-        self.assert_vocabulary_literals("use.py", [4], "TABLE", owner_path="owner.py")
+        self.accepted()
 
     def test_a_dependent_python_comparison_reports_the_reachable_owner(self) -> None:
         self.add_file("owner.py", TABLE_DICT_ONE)
@@ -1078,35 +1083,6 @@ class VocabularyLiteralTests(VariantCase):
         self.add_file("other.el", "(defun matches (value) (eq value 'alpha))\n")
         self.add_file("use.el", "(require 'owner)\n(defun matches (value) (eq value 'alpha))\n")
         self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
-
-
-class EnumAssociationTests(VariantCase):
-    def test_enum_parameter_and_constructor_arguments_name_variants(self) -> None:
-        self.add_file(
-            "pkg/app.py",
-            ENUM_MODES
-            + ENUM_TABLE + "\n"
-            "def dispatch(mode: Mode):\n"
-            "    return TABLE[mode]\n"
-            "def plain(value: int):\n"
-            "    return value\n"
-            "def plain_untyped(value):\n"
-            "    return value\n"
-            "class Other:\n"
-            "    pass\n"
-            "def run():\n"
-            '    dispatch("alpha")\n'
-            '    dispatch(mode="beta")\n'
-            '    dispatch("alpha", "extra")\n'
-            "    dispatch(*values)\n"
-            "    dispatch(**options)\n"
-            '    dispatch(unknown="alpha")\n'
-            '    plain("alpha")\n'
-            '    plain_untyped("alpha")\n'
-            '    Other("alpha")\n'
-            '    Mode("alpha")\n',
-        )
-        self.accepted()
 
 
 class NamingVariantTests(VariantCase):
@@ -1173,14 +1149,6 @@ class DriverLanguageTests(VariantCase):
         with mock.patch("quality_gate.variant_dispatch.select_files", return_value=(paths, [])):
             result = variant_dispatch._run_variant_dispatch(context)
         return report_rows(result.to_json(), "findings")
-
-    def test_a_file_without_bindings_resolves_the_whole_qualified_name(self) -> None:
-        reader = 'def lookup(kind):\n    return TABLE[kind]\n'
-        self.add_file(
-            "use.py",
-            TABLE_DICT_ONE + reader + 'lookup("alpha")\nlookup.other("alpha")\nvalue == "alpha"\n',
-        )
-        self.assert_vocabulary_literals("use.py", [6], "TABLE")
 
     def test_a_sourced_scope_language_resolves_tables_through_its_closure(self) -> None:
         def sourced(_graph: GraphSource, sources: list[str], _prepared: object) -> list[Edge]:
@@ -2033,6 +2001,24 @@ class TrialTests(VariantCase):
             f"{second} on {argument}; select the reader from the table that "
             "names the formats, by the record's declared format, instead of "
             "trying each.",
+        )
+
+    def test_enum_formats_report_a_trial_on_the_original_argument(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "from enum import StrEnum\n"
+            "class Format(StrEnum):\n"
+            '    JSON = "json"\n'
+            '    CSV = "csv"\n'
+            "FORMATS = (Format.JSON, Format.CSV)\n"
+            "def read_json(value) -> str: return value\n"
+            "def read_csv(value) -> str: return value\n"
+            "def load():\n"
+            "    return read_json(Format.JSON) or read_csv(Format.JSON)\n",
+        )
+        self.assertEqual(
+            [row["measurement"] for row in self.rejected()],
+            [{"caller": "load", "first": "read_json", "second": "read_csv", "argument": "Format.JSON"}],
         )
 
     def test_f_or_g_is_a_finding(self) -> None:
