@@ -39,6 +39,112 @@ from quality_gate.files import MeasurementUnavailableError, SourceLanguage
 __all__ = ()
 
 
+type _Loop = ast.For | ast.AsyncFor | ast.comprehension
+_READER_MEMBERS = {*vars(languages.Language), *languages.Language.capabilities(), "driver", "read"}
+
+
+def _spelled(node: ast.AST) -> set[str]:
+    return {child.id for child in ast.walk(node) if isinstance(child, ast.Name)}
+
+
+def _loop_languages(loop: _Loop) -> set[str]:
+    """Name the variable that holds a language when the loop goes through languages."""
+    key = loop.target.elts[0] if isinstance(loop.target, ast.Tuple) else loop.target
+    grouped = "partition_languages" in _spelled(loop.iter)
+    return {name for name in _spelled(key) if grouped or "language" in name}
+
+
+def _resolves(node: ast.AST, variables: set[str]) -> bool:
+    match node:
+        case ast.Call(args=arguments):
+            return any(isinstance(item, ast.Name) and item.id in variables for item in arguments)
+        case ast.Subscript(slice=ast.Name(id=name)):
+            return name in variables
+        case ast.Attribute(value=value, attr=attribute):
+            return attribute in _READER_MEMBERS and _resolves(value, variables)
+    return False
+
+
+def _called(node: ast.AST) -> str:
+    match node:
+        case ast.Call(func=ast.Name(id=name) | ast.Attribute(attr=name)):
+            return name
+    return ""
+
+
+def _runs_reader(body: list[ast.AST], variables: set[str], members: set[str]) -> bool:
+    """Tell whether code that names a language by VARIABLES looks up its reader and calls or passes it on."""
+    nodes = [node for item in body for node in ast.walk(item)]
+    readers, looked_up = set(members), set()
+    for node in nodes:
+        match node:
+            case ast.Assign(targets=[target], value=value) | ast.AnnAssign(
+                target=target, value=ast.expr() as value,
+            ) | ast.NamedExpr(target=target, value=value) if _resolves(value, variables) or (
+                isinstance(value, ast.Attribute) and _spelled(value) & readers
+            ):
+                readers |= _spelled(target)
+                if _called(value).endswith(("_for", "_measurement", "_reader", "_driver")):
+                    looked_up |= _spelled(target)
+    for call in (node for node in nodes if isinstance(node, ast.Call)):
+        match call.func:
+            case ast.Name(id=name) if name in readers:
+                return True
+            case ast.Attribute(value=ast.Name(id=name), attr=attribute) if (
+                name in readers and attribute in _READER_MEMBERS
+            ):
+                return True
+            case ast.Call() | ast.Subscript() | ast.Attribute() if _resolves(call.func, variables):
+                return True
+        for item in call.args:
+            if isinstance(item, ast.Name) and item.id in looked_up:
+                return True
+            if isinstance(item, ast.Attribute) and _resolves(item, variables):
+                return True
+    return False
+
+
+def _loops(function: ast.AST) -> list[tuple[_Loop, list[ast.AST]]]:
+    found: list[tuple[_Loop, list[ast.AST]]] = []
+    for node in ast.walk(function):
+        match node:
+            case ast.For() | ast.AsyncFor():
+                found.append((node, [*node.body]))
+            case ast.ListComp() | ast.SetComp() | ast.GeneratorExp():
+                found.extend((loop, [node.elt, *loop.ifs]) for loop in node.generators)
+            case ast.DictComp():
+                found.extend((loop, [node.key, node.value, *loop.ifs]) for loop in node.generators)
+    return found
+
+
+def _reader_loops(path: Path) -> list[str]:
+    """Name the functions of a file that loop over languages and run the reader of each."""
+    functions = [
+        node for node in ast.walk(ast.parse(path.read_bytes()))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    helpers = {
+        function.name for function in functions
+        if "language" in {row.arg for row in function.args.args}
+        and _runs_reader([*function.body], {"language"}, set())
+    }
+
+    def runs(loop: _Loop, body: list[ast.AST]) -> bool:
+        variables = _loop_languages(loop)
+        delegated = any(
+            _resolves(call, variables) and _called(call) in helpers
+            for item in body for call in ast.walk(item)
+        )
+        return bool(variables) and (
+            delegated or _runs_reader(body, variables, _spelled(loop.target) - variables)
+        )
+
+    return [
+        f"{path.relative_to(GATE).as_posix()}:{function.name}" for function in functions
+        if any(runs(loop, body) for loop, body in _loops(function))
+    ]
+
+
 def _language_declarations(path: Path, tree: ast.Module) -> set[ast.AST]:
     allowed: set[ast.AST] = set()
     for node in ast.walk(tree):
@@ -114,6 +220,12 @@ class LanguageRegistryTests(unittest.TestCase):
                     if imports & {"CheckResult", "CheckRun", "gate_result"}:
                         offenders.append(f"{path.relative_to(GATE)}:{node.lineno}: {ast.unparse(node)}")
         self.assertEqual("", "\n".join(offenders))
+
+    def test_one_function_loops_over_languages_and_runs_their_readers(self) -> None:
+        loops = [
+            name for path in sorted((GATE / "quality_gate").rglob("*.py")) for name in _reader_loops(path)
+        ]
+        self.assertEqual("quality_gate/adapter_core.py:run_readers", "\n".join(loops))
 
     def test_shared_modules_import_no_language_file_and_name_no_language(self) -> None:
         root = GATE / "quality_gate"
