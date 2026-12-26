@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from inspect import getsource
 from io import StringIO
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
@@ -67,7 +68,8 @@ def _measure_python_graph(
 ) -> tuple[_Row, list[module_graph.Cycle], list[module_graph.Edge], list[module_graph.Edge]]:
     extraction = module_graph._dependencies(
         root, dict.fromkeys(modules, "python"),
-        execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+        selection=module_graph._DependencyInputs(import_roots=(".",)),
+        execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
     )
     return module_graph._measure_graph(extraction, spec, test_sources=frozenset(), suites=frozenset())[1:]
 type _ShellDeclaration = tuple[_TreePath | str | None, str, str, str | None, str | None]
@@ -284,6 +286,7 @@ class ModuleGraphTests(_GraphFixture):
         ])
 
     def test_reexport_resolution_keeps_edges_when_it_cannot_prove_a_target(self) -> None:
+        from quality_gate import python_graph
         sources = {
             "pkg/first.py": "from .second import n as n\n",
             "pkg/second.py": "from .first import n as n\n",
@@ -293,7 +296,7 @@ class ModuleGraphTests(_GraphFixture):
         }
         for path, source in sources.items():
             self.add_file(path, source)
-        imports = module_graph.PythonImports(self.repo, (".",))
+        imports = python_graph.PythonImports(self.repo, (".",))
         discovery = python_lang._PythonDiscovery(imports, python_lang._repository_finder())
         resolver = python_lang._PythonReexports(discovery, {str(self.repo / path): path for path in sources})
 
@@ -361,8 +364,8 @@ class ModuleGraphTests(_GraphFixture):
                 report = module_graph._dependencies(
                     self.repo,
                     dict.fromkeys((caller, parent, child, target, namespace_child), "python"),
-                    selection=module_graph._DependencyInputs(python_import_roots=("high", "low", ".")),
-                    execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+                    selection=module_graph._DependencyInputs(import_roots=("high", "low", ".")),
+                    execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
                 ).report()
                 expected = [
                     edge(caller, dependency, line, "path-load" if dependency == target else "import")
@@ -388,8 +391,8 @@ class ModuleGraphTests(_GraphFixture):
         graph = module_graph._dependencies(
             self.repo,
             dict.fromkeys((source, target), "python"),
-            selection=module_graph._DependencyInputs(python_import_roots=("src",)),
-            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+            selection=module_graph._DependencyInputs(import_roots=("src",)),
+            execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
         ).report()
         self.assertEqual(graph["edges"], [edge(source, target, line) for line in (2, 3, 4)])
         self.assertEqual(
@@ -411,7 +414,8 @@ class ModuleGraphTests(_GraphFixture):
         graph = module_graph._dependencies(
             self.repo,
             dict.fromkeys((caller, target, decoy), "python"),
-            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+            selection=module_graph._DependencyInputs(import_roots=(".",)),
+            execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
         ).report()
         row, = [item for item in report_rows(graph, "unresolved") if item.get("extraction_finding")]
         self.assertEqual(row["possible_targets"], [target])
@@ -443,7 +447,8 @@ class ModuleGraphTests(_GraphFixture):
     def test_missing_python_and_bash_graph_inputs_are_reader_refusals(self) -> None:
         report = module_graph._dependencies(
             self.repo, {"missing.py": "python", "missing.sh": "bash"},
-            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+            selection=module_graph._DependencyInputs(import_roots=(".",)),
+            execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
         ).report()
         self.assertEqual(report["edges"], [])
         refusals = report_rows(report, "reader_refusals")
@@ -550,9 +555,10 @@ class ModuleGraphTests(_GraphFixture):
                 self.assertEqual(refusals, [(source, count, diagnostic)])
 
     def test_dynamic_import_base_reads_a_call_and_refuses_a_refusal(self) -> None:
-        from quality_gate import module_graph, python_lang
+        from quality_gate import python_graph
+        from quality_gate import python_lang
 
-        imports = module_graph.PythonImports(self.repo, (".",))
+        imports = python_graph.PythonImports(self.repo, (".",))
         source = Path("pkg/caller.py")
         call = ast.parse("import_module('pkg.target', package='pkg')", mode="eval").body
         assert isinstance(call, ast.Call)
@@ -608,6 +614,7 @@ class ModuleGraphTests(_GraphFixture):
         self.assertIs(evidence.prove(module_call.value, spelling), declaration)
 
     def test_graph_from_import_requires_an_in_scope_helper_provider(self) -> None:
+        from quality_gate import python_graph
         source, helper = "pkg/consumer.py", "pkg/helpers.py"
         contents = "from helpers import import_module\nimport_module(root, name)\n"
         self.add_file(source, contents)
@@ -616,7 +623,7 @@ class ModuleGraphTests(_GraphFixture):
         assert isinstance(declaration, ast.ImportFrom)
         assert isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Call)
         discovery = python_lang._PythonDiscovery(
-            module_graph.PythonImports(self.repo, (".",)), python_lang._repository_finder(),
+            python_graph.PythonImports(self.repo, (".",)), python_lang._repository_finder(),
         )
         evidence = python_lang._ModuleLoaderEvidence({}, {}, {})
         scoped = python_lang._ModuleImportResolver(
@@ -630,7 +637,8 @@ class ModuleGraphTests(_GraphFixture):
     def dependency_report(self, paths: list[str]) -> Mapping[str, object]:
         return module_graph._dependencies(
             self.repo, dict.fromkeys(paths, "python"),
-            execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+            selection=module_graph._DependencyInputs(import_roots=(".",)),
+            execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
         ).report()
 
     def test_graph_rejects_unusable_import_root(self) -> None:
@@ -1410,9 +1418,10 @@ class ModuleGraphTests(_GraphFixture):
             f"quality_gate/{path}": "lisp" if path.endswith(".el") else "python"
             for pair in expected for path in pair
         }
-        extraction = module_graph._dependencies(GATE, sources, execution=module_graph.GraphExecution(
-            driver_for=module_graph.edge_driver(adapters.language_drivers()),
-        ))
+        extraction = module_graph._dependencies(
+            GATE, sources, selection=module_graph._DependencyInputs(import_roots=(".",)),
+            execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
+        )
         launches = [row for row in extraction.edges if row.kind == "launch"]
         self.assertEqual(
             {(row.source, row.target) for row in launches},
@@ -1423,9 +1432,10 @@ class ModuleGraphTests(_GraphFixture):
     def test_staged_elisp_worker_launch_has_no_guessed_target(self) -> None:
         launcher = "quality_gate/elisp_shards.py"
         sources = {launcher: "python", "quality_gate/elisp/qg-elisp-child.el": "lisp"}
-        extraction = module_graph._dependencies(GATE, sources, execution=module_graph.GraphExecution(
-            driver_for=module_graph.edge_driver(adapters.language_drivers()),
-        ))
+        extraction = module_graph._dependencies(
+            GATE, sources, selection=module_graph._DependencyInputs(import_roots=(".",)),
+            execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
+        )
         self.assertEqual([row for row in extraction.edges if row.kind == "launch"], [])
         self.assertEqual(
             [(row["operand"], row["possible_targets"]) for row in extraction.evidence.unresolved
@@ -1511,9 +1521,9 @@ sh
             mock.patch.object(shell_syntax, "GRAPH_SHELL_PARSER", side_effect=parse),
         ):
             return module_graph._dependencies(
-                self.repo,
-                dict.fromkeys((source, *targets), "bash"),
-                execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+                self.repo, dict.fromkeys((source, *targets), "bash"),
+                selection=module_graph._DependencyInputs(import_roots=(".",)),
+                execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
             ).report()
 
     def assert_shell_fixture(
@@ -1782,7 +1792,8 @@ source "$(dirname "$0")/sibling.sh"
         with self.mock_shell_parser(trees):
             report = module_graph._dependencies(
                 self.repo, dict.fromkeys(trees, "bash"),
-                execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(adapters.language_drivers())),
+                selection=module_graph._DependencyInputs(import_roots=(".",)),
+                execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
             ).report()
         self.assertEqual(report["edges"], [edge(good, other, 1, "source")])
         refusal, = report_rows(report, "reader_refusals")
@@ -3612,7 +3623,9 @@ status = {status}
         self_loop = module_graph.Edge("left/a.sh", "left/a.sh", 2, "source")
         edges = [forward, forward, reverse, self_loop]
         languages = {"left/a.sh": "bash", "right/b.py": "python", "right/c.py": "python"}
-        extraction = module_graph.Extraction(sorted(languages), edges, module_graph.DependencyEvidence())
+        extraction = module_graph.Extraction(
+            sorted(languages), edges, module_graph.DependencyEvidence(python_import_roots=()),
+        )
         self.configure_graph(elisp=True, shell=True)
         for path in languages:
             self.add_file(path, "")
@@ -4241,7 +4254,7 @@ class DefinesTestsTests(FixtureCase):
         self.assertIsNotNone(seam)
         assert seam is not None
         self.assertNotIn("not implemented", inspect.getsource(seam))
-        return seam(self.repo, path, language)
+        return seam(adapters.language_drivers(), self.repo, path, language)
 
     def test_python_file_defining_a_test_function_is_a_suite(self) -> None:
         self.add_file("suite_sample.py", "def test_value():\n    pass\n")
@@ -4266,9 +4279,11 @@ class DefinesTestsTests(FixtureCase):
         self.assertTrue(self.defines_tests("absent.el", "lisp"))
 
     def test_a_unittest_method_without_an_underscore_makes_a_suite(self) -> None:
+        from quality_gate import python_facts
         source = "class Camel:\n    def testValue(self):\n        pass\n"
         self.add_file("camel_sample.py", source)
         self.assertTrue(self.defines_tests("camel_sample.py", "python"))
+        module_graph = SimpleNamespace(_defines_python_tests=python_facts._defines_python_tests)
         self.assertTrue(module_graph._defines_python_tests(ast.parse(source)))
         self.assertFalse(module_graph._defines_python_tests(ast.parse("def tests_config():\n    pass\n")))
 

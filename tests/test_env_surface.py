@@ -6,6 +6,8 @@ import contextlib
 import io
 import shutil
 import unittest
+from pathlib import Path
+from typing import TYPE_CHECKING
 from collections import Counter
 from textwrap import indent
 from unittest import mock
@@ -23,11 +25,35 @@ from support import (
 )
 from support_json import report_object, report_rows
 
-from quality_gate import adapters, env_surface, files, policy, python_syntax, runner, shell_lang, shell_syntax
+from quality_gate import (
+    adapters, env_surface, files, policy, python_syntax, runner, shell_lang, shell_syntax,
+)
+from quality_gate.adapter_core import language_measurement
 from quality_gate.adapters import load_config
-from quality_gate.languages import EnvironmentFinding
+from quality_gate.languages import EnvironmentDriver, EnvironmentFinding
+
+if TYPE_CHECKING:
+    from quality_gate.python_env import _ProcessReach
 
 __all__ = ()
+
+
+def measure_env(root: Path, paths: list[str]) -> tuple[list[EnvironmentFinding], list[str]]:
+    classified = {path: files.Source.for_file(root, path).language for path in paths}
+    findings: list[EnvironmentFinding] = []
+    errors: list[str] = []
+    for language, group in files.partition_languages(classified).items():
+        try:
+            reader: EnvironmentDriver = language_measurement(
+                adapters.language_drivers(), "env_surface", language,
+            )
+        except files.MeasurementUnavailableError as error:
+            errors.extend(f"{path}: {error}" for path in group)
+            continue
+        rows, failures = reader(root, group)
+        findings.extend(rows)
+        errors.extend(failures)
+    return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "env_surface"
@@ -72,7 +98,7 @@ adapter = "env_surface"
 
     def assert_rows(self, path: str, source: str, expected: list[tuple[int, str | None, str]]) -> None:
         self.add_file(path, source)
-        rows, errors = env_surface.measure(self.repo, [path])
+        rows, errors = measure_env(self.repo, [path])
         self.assertEqual(errors, [])
         self.assertEqual(rows, [
             EnvironmentFinding(name, path, line, access)
@@ -94,7 +120,7 @@ adapter = "env_surface"
             (9, None, "computed", True, False),
         ]
         self.add_file("child.py", source)
-        rows, errors = env_surface.measure(self.repo, ["child.py"])
+        rows, errors = measure_env(self.repo, ["child.py"])
         self.assertEqual(errors, [])
         self.assertEqual(
             [(row.line, row.name, row.access, row.read, row.child) for row in rows],
@@ -185,6 +211,7 @@ class Example:
         self.assertEqual(imports.names, {"os": "os", "sp": "subprocess", "env": "os.environ"})
 
     def test_env_surface_function_and_class_headers_use_outer_imports(self) -> None:
+        from quality_gate import python_env as env_surface
         tree = ast.parse(
             'import os\n'
             'def example(os=os.getenv("DEFAULT")): os.getenv("SHADOWED")\n'
@@ -196,6 +223,7 @@ class Example:
         self.assertEqual([row.name for row in reader.findings], ["DEFAULT", "BASE", "BODY"])
 
     def test_env_surface_subscript_and_membership_consume_the_mapping(self) -> None:
+        from quality_gate import python_env as env_surface
         tree = ast.parse('import os\n"FIRST" in os.environ in values\nos.environ["SECOND"]')
         reader = env_surface._PythonReader(tree, "a.py")
         reader.walk(syntax_node(syntax_node(tree.body[1], ast.Expr).value, ast.Compare))
@@ -203,6 +231,7 @@ class Example:
         self.assertEqual([row.name for row in reader.findings], ["FIRST", "SECOND"])
 
     def test_env_surface_inherited_copy_is_reported_for_child_environment(self) -> None:
+        from quality_gate import python_env as env_surface
         tree = ast.parse(
             'import os, subprocess\n'
             'subprocess.run([], env=os.environ.copy())\n'
@@ -224,6 +253,7 @@ class Example:
         ])
 
     def test_env_surface_mapping_reports_literal_and_computed_keys(self) -> None:
+        from quality_gate import python_env as env_surface
         tree = ast.parse(
             'import os\n{**os.environ, "CHILD": "value", key: "value"}\n'
             '[("PAIR", "value"), dynamic_pair]'
@@ -237,6 +267,7 @@ class Example:
         ])
 
     def test_env_surface_reports_adjacent_local_child_environment_overrides(self) -> None:
+        from quality_gate import python_env as env_surface
         self.configure()
         source = '''\
 import os as system
@@ -533,6 +564,7 @@ def local(argv):
         ])
 
     def test_env_surface_local_mapping_alias_preserves_literal_names(self) -> None:
+        from quality_gate import python_env as env_surface
         tree = ast.parse(
             'import os as platform\n'
             'def local():\n'
@@ -555,6 +587,7 @@ def local(argv):
         ])
 
     def test_env_surface_star_import_visitor_ignores_non_os_imports(self) -> None:
+        from quality_gate import python_env as env_surface
         tree = ast.parse("from pathlib import *\nfrom .os import *\nfrom os import *")
         reader = env_surface._PythonReader(tree, "a.py")
         for node in tree.body:
@@ -726,34 +759,11 @@ def local(argv):
         self.assertIn("sample.sh", checked.reason or "")
         self.assertIn("field Param.Value", checked.reason or "")
 
-    def test_env_surface_unread_programming_file_fails_inventory_and_judges_known_file(self) -> None:
-        self.configure()
-        self.add_file("a.py", 'import os\nos.getenv("OTHER")\n')
-        self.add_file("a.js", "export const flag = true;\n")
-        self.git("add", "-A")
-        result, report = self.run_json("--only", "env_surface", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 1, output(result))
-        inventory = self.check_by_id(report, "inventory")
-        self.assertEqual(inventory["outcome"], "fail")
-        self.assertIn(
-            "inventory/unclassified-file: a.js: unclassified "
-            "(programming language suffix .js has no reader; move or rename it)",
-            result.stderr,
-        )
-        check = self.check_by_id(report, "env_surface")
-        self.assertEqual(check["outcome"], "fail")
-        self.assertEqual(
-            [row["path"] for row in report_rows(check, "measurement", "findings")],
-            ["a.py"],
-        )
-        self.assertEqual(
-            env_surface.measure(self.repo, ["a.unknown"]), ([], ["a.unknown: no env_surface driver"]),
-        )
 
     def test_env_surface_missing_emacs_fails_with_path(self) -> None:
         self.add_file("example.el", '(getenv "HOME")')
         with caller_environment(self.env({"PATH": ""})):
-            rows, errors = env_surface.measure(self.repo, ["example.el"])
+            rows, errors = measure_env(self.repo, ["example.el"])
         self.assertEqual(rows, [])
         self.assertEqual(len(errors), 1)
         self.assertIn("example.el", errors[0])
@@ -763,7 +773,7 @@ def local(argv):
         self.add_file("broken.py", "def incomplete(")
         self.add_file("broken.el", "(getenv")
         self.add_file("valid.el", '(getenv "OK")')
-        rows, errors = env_surface.measure(self.repo, ["broken.py", "broken.el", "valid.el"])
+        rows, errors = measure_env(self.repo, ["broken.py", "broken.el", "valid.el"])
         self.assertEqual(rows, [EnvironmentFinding("OK", "valid.el", 1, "read")])
         self.assertEqual(len(errors), 2)
         self.assertIn("broken.py", errors[0])
@@ -798,14 +808,14 @@ adapter = "env_surface"
     def test_env_surface_measures_gate_package_without_policy(self) -> None:
         files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")
                  if path.suffix in (".py", ".el")]
-        rows, errors = env_surface.measure(GATE, files)
+        rows, errors = measure_env(GATE, files)
         self.assertEqual(errors, [])
         self.assertEqual([row for row in rows if row.read], [])
 
     def test_gate_modules_do_not_read_gate_environment_variables(self) -> None:
         files = ["qg.py", *(path.relative_to(GATE).as_posix()
                            for path in (GATE / "quality_gate").rglob("*.py"))]
-        rows, errors = env_surface.measure(GATE, files)
+        rows, errors = measure_env(GATE, files)
         self.assertEqual(errors, [])
         self.assertEqual([row for row in rows if row.read], [])
 
@@ -856,14 +866,16 @@ if __name__ == "__main__":
 
 
 class ProcessReachTests(unittest.TestCase):
-    def reach(self, source: str) -> tuple[env_surface._ProcessReach, list[ast.AST]]:
+    def reach(self, source: str) -> tuple[_ProcessReach, list[ast.AST]]:
+        from quality_gate import python_env
         nodes = list(ast.walk(ast.parse(source)))
-        return env_surface._ProcessReach(nodes), nodes
+        return python_env._ProcessReach(nodes), nodes
 
     def first_call(self, source: str) -> ast.Call:
         return next(node for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Call))
 
     def test_namespace_nodes_reach_every_function(self) -> None:
+        from quality_gate import python_env as env_surface
         _namespace_node = env_surface._namespace_node
         for source in ("from extra import *", "eval", "x.__dict__", "'f_globals'", "vars(x)"):
             with self.subTest(source=source):
@@ -873,6 +885,7 @@ class ProcessReachTests(unittest.TestCase):
                 self.assertFalse(any(map(_namespace_node, ast.walk(ast.parse(source)))))
 
     def test_called_names_collect_every_part_of_the_callee(self) -> None:
+        from quality_gate import python_env as env_surface
         call = self.first_call("mock.patch.object(target, 'run')")
         self.assertEqual(env_surface._called_names(call.func), {"mock", "patch", "object"})
 

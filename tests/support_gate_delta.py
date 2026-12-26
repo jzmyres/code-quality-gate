@@ -15,7 +15,7 @@ from support import (
     GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, fixture_mapping, output, report_rows, report_value,
 )
 
-from quality_gate import checks, module_graph, resources, tools
+from quality_gate import checks, python_lang, resources, tools
 from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 
@@ -374,7 +374,7 @@ class GateDeltaFixture:
         self.test.write_config(CONFIG + GRAPH_CHECKS)
 
     def assert_graph_rebind(self, name: str, changed_path: str) -> list[str]:
-        with mock.patch.object(module_graph, "parse_source", wraps=module_graph.parse_source) as parse:
+        with mock.patch.object(python_lang, "parse_source", wraps=python_lang.parse_source) as parse:
             targeted = self.run_gate("--diff-base", self.revision)
         self.test.assertTrue(
             {changed_path, "pkg/b.py"}.issubset(call.args[1] for call in parse.call_args_list),

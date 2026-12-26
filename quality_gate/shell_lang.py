@@ -18,18 +18,19 @@ from . import comments, compat_shims, embedded_programs
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .crap_evidence import EXECUTED, STATEMENTS
-from .comments import Finding, make_recipes, shebang_words
+from .comments import Finding, shebang_words
+from .make_lang import make_recipes
 from .files import DynamicEvaluation, SourceLanguage
 from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
 from .json_input import JsonObject, JsonValue
-from .launches import Entry, Launch, command_launches
+from .launches import ContractLookup, Entry, Launch, command_launches
 from .languages import (
     CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction, Owner,
     ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
 )
-from .module_graph import Edge, ElispGraphRows, GraphSource, measured_path, unresolved
+from .module_graph import Edge, GraphRows, GraphSource, measured_path, unresolved
 from .runner import ExecutionOutcome, RunLimits, explicit_environment, run
 
 
@@ -951,7 +952,9 @@ def _launched_arguments(args: list[JsonObject], fields: _ShellFields) -> list[Js
     return args
 
 
-def _launches(fields: _ShellFields, tree: JsonObject) -> Iterator[Launch]:
+def _launches(
+    fields: _ShellFields, tree: JsonObject, contracts: ContractLookup,
+) -> Iterator[Launch]:
     for node, kind in _shell_nodes(tree, fields):
         if kind == _SHELL_CALL:
             args = _launched_arguments(fields.nodes(node, "Args", kind), fields)
@@ -961,35 +964,40 @@ def _launches(fields: _ShellFields, tree: JsonObject) -> Iterator[Launch]:
                 for index, argument in enumerate(args)
             )
             words = [None if literal is None else literal.decode(errors="replace") for literal in literals]
-            yield from command_launches(fields.source, line, words)
+            yield from command_launches(fields.source, line, words, contracts)
 
 
 def _unread_launch(refusal: ReaderRefusal) -> Launch:
     return Launch(refusal["file"], refusal["line"], Entry.SCRIPT, None)
 
 
-def measure_launches(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Launch]:
+def measure_launches(
+    root: Path, files: list[str], *, parse_shell: ShellParser, contracts: ContractLookup,
+) -> list[Launch]:
     """Read the entries that the commands of shell files name."""
     refusals: list[ReaderRefusal] = []
     scripts = read_shell(root, files, parse_shell, refusals=refusals)
-    launches = [launch for fields, tree in scripts.values() for launch in _launches(fields, tree)]
+    launches = [
+        launch for fields, tree in scripts.values() for launch in _launches(fields, tree, contracts)
+    ]
     return [*launches, *map(_unread_launch, refusals)]
 
 
-def _make_launches(root: Path, path: str, parse_shell: ShellParser) -> Iterator[Launch]:
-    for number, command in make_recipes((root / path).read_text(encoding="utf-8")):
-        content = ("\n" * (number - 1) + command).encode()
-        try:
-            tree = parse_shell(content, path)
-        except SourceReadError as error:
-            yield _unread_launch({**error.refusal(path), "line": number})
-        else:
-            yield from _launches(_ShellFields(path, content), tree)
-
-
-def measure_make_launches(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Launch]:
+def measure_make_launches(
+    root: Path, files: list[str], *, parse_shell: ShellParser, contracts: ContractLookup,
+) -> list[Launch]:
     """Read the entries that the recipe commands of makefiles name."""
-    return [launch for path in files for launch in _make_launches(root, path, parse_shell)]
+    launches: list[Launch] = []
+    for path in files:
+        for number, command in make_recipes((root / path).read_text(encoding="utf-8")):
+            content = ("\n" * (number - 1) + command).encode()
+            try:
+                tree = parse_shell(content, path)
+            except SourceReadError as error:
+                launches.append(_unread_launch({**error.refusal(path), "line": number}))
+            else:
+                launches.extend(_launches(_ShellFields(path, content), tree, contracts))
+    return launches
 
 
 def _shell_commands(fields: _ShellFields, tree: JsonObject) -> Iterator[Surface]:
@@ -1056,7 +1064,7 @@ def _shell_graph_call(
             yield fields.source, line, dependency
 
 
-def measure_edges(graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None) -> Iterator[Edge]:
+def measure_edges(graph: GraphSource, sources: list[str], _prepared: GraphRows | None) -> Iterator[Edge]:
     """Resolve shell file dependencies or return the evidence that prevented a static target."""
     scripts = read_shell(
         graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER, refusals=graph.evidence.reader_refusals,
@@ -2011,6 +2019,7 @@ class _ShellShape:
             self.fields.read(node, "End.Line", int), 1 + body.decisions,
             json.dumps(_shell_structure(node), sort_keys=True), body.tokens,
             invocation.wrapper() if invocation is not None else None,
+            namespace=SourceLanguage.BASH.call_namespace,
             binding_scope="" if top else None,
         )
         self.functions.append(function)

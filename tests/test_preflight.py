@@ -972,7 +972,7 @@ class GraphReachTests(unittest.TestCase):
         graph = Extraction(
             ["pkg/a.py", "pkg/b.py", "tests/test_b.py", "tests/test_c.py"],
             [Edge("pkg/b.py", "pkg/a.py", 1), Edge("tests/test_b.py", "pkg/b.py", 1)],
-            DependencyEvidence(),
+            DependencyEvidence(python_import_roots=()),
         )
         complete = reach(graph)
         self.assertEqual(complete.gaps(here.parent, frozenset({"pkg/a.py"})), [])
@@ -985,13 +985,13 @@ class GraphReachTests(unittest.TestCase):
         self.assertEqual(reach(None, "parse failed").gaps(here.parent, frozenset()), [
             "the module graph check graph did not extract the graph: parse failed",
         ])
-        refusal = DependencyEvidence(reader_refusals=[ReaderRefusal(
+        refusal = DependencyEvidence(python_import_roots=(), reader_refusals=[ReaderRefusal(
             file="pkg/c.py", line=1, message="unreadable", kind="reader", stage="reader",
         )])
         self.assertEqual(reach(Extraction([], [], refusal)).gaps(here.parent, frozenset()), [
             "the module graph check graph has reader refusals",
         ])
-        unresolved = DependencyEvidence(unresolved=[UnresolvedDiagnostic(
+        unresolved = DependencyEvidence(python_import_roots=(), unresolved=[UnresolvedDiagnostic(
             file="pkg/a.py", line=1, message="unresolved", kind="launch",
             operand=None, reason="computed", possible_targets=[],
         )])
@@ -1004,7 +1004,7 @@ class GraphReachTests(unittest.TestCase):
         result.graph = Extraction(
             ["pkg/a.py", "pkg/b.py", "pkg/only.py", "tests/test_b.py", "tests/test_c.py"],
             [Edge("pkg/b.py", "pkg/a.py", 1), Edge("tests/test_b.py", "pkg/b.py", 1)],
-            DependencyEvidence(),
+            DependencyEvidence(python_import_roots=()),
         )
         classes = {
             "pkg/a.py": "python", "pkg/b.py": "python", "pkg/only.py": "python",
@@ -1048,7 +1048,7 @@ class GraphReachTests(unittest.TestCase):
         extraction = Extraction(
             paths,
             [Edge("main.sh", "library.sh", 2, "source"), Edge("user.sh", "library.sh", 1, "source")],
-            DependencyEvidence(functions={SourceLanguage.BASH: FunctionEvidence(
+            DependencyEvidence(python_import_roots=(), functions={SourceLanguage.BASH: FunctionEvidence(
                 calls=[FunctionSite("library.sh", 2, "main_answer")],
                 definitions=[FunctionSite("main.sh", 1, "main_answer")],
             )}),

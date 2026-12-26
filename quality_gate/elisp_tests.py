@@ -11,15 +11,14 @@ from dataclasses import dataclass, replace
 from functools import partial
 from itertools import zip_longest
 from pathlib import Path
-from typing import NotRequired, TypedDict, TypeGuard
+from typing import ClassVar, NotRequired, TypedDict, TypeGuard
 
 from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.adapter_core import ElispTestsSpec as ElispTestsSpec
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import child_temporary, selected_worker_count
 from quality_gate.files import select_files
-from quality_gate.gate_result import EdebugDefinition
+from quality_gate.suite_evidence import EdebugDefinition
 from quality_gate.json_input import JsonObject, field, load_json
 from quality_gate.languages import MutationRunner, MutationSuite
 from quality_gate.policy import (
@@ -27,6 +26,7 @@ from quality_gate.policy import (
     CheckDef,
     PolicyTable,
     RawTable,
+    SuiteSpec,
 )
 from quality_gate.elisp import BATCH_PREFIX, suite_command
 from quality_gate.run_state import RunState, read_result
@@ -42,6 +42,25 @@ from quality_gate.runner import (
 from quality_gate.runner import (
     run as run,
 )
+
+@dataclass(frozen=True)
+class ElispTestsSpec(SuiteSpec):
+    """Keep the suite, load directories and execution budget from policy."""
+    runner_language: ClassVar[str] = "lisp"
+    suite: str
+    load_path: tuple[str, ...]
+    budget_seconds: int
+
+    @property
+    def declared_paths(self) -> tuple[str, ...]:
+        """Name the suite file the ERT runner loads."""
+        return (self.suite,)
+
+    @property
+    def entry_points(self) -> tuple[str, ...]:
+        """Return the loader file whose change requires running every ERT test."""
+        return (self.suite,)
+
 
 ELISP_MINIMUM_VERSION = "30.1"
 _VERSION_TEXT_LIMIT = 128

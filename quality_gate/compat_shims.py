@@ -62,7 +62,7 @@ def _measure(
         try:
             rows, failures = driver_for(language)(source, paths)
         except MeasurementUnavailableError as error:
-            errors.extend(ReadError(path, f"{path}: {error}") for path in paths)
+            errors.extend(ReadError.for_paths(paths, str(error)))
         else:
             findings += rows
             errors += failures

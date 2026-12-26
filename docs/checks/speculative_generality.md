@@ -50,7 +50,8 @@ settings_files = ["lisp/site-settings.el"]
 ```
 
 `settings_files` is optional. Each entry is an exact repository-relative path to Emacs Lisp read as
-data. Files listed only there contribute customization writes. Python uses the AST and configured
+data. Files listed only there contribute customization writes to the language record that handles
+settings. Python uses the AST and configured
 [import roots](../SCHEMA.md#python-import-roots). Python implementation counts use
 declared bases and protocol implementations evidenced by annotated
 assignments. Emacs Lisp uses the positioned batch

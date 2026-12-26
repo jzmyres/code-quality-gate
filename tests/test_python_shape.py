@@ -78,6 +78,7 @@ from quality_gate.languages import (
     FunctionShape,
     ShapeSources,
 )
+
 from quality_gate.python_lang import (
     _PythonFunction,
     _arguments,
@@ -1431,7 +1432,10 @@ class ProductionCallerTests(unittest.TestCase):
         elif test_kind == "indirect":
             sources["tests/test_app.py"] = self.indirect_test(method=method).encode()
         indexes = python_lang.measure_shape_facts(
-            ShapeSources(Path.cwd(), sources, suites=frozenset({"tests/test_app.py"})),
+            ShapeSources(
+                Path.cwd(), sources, python_import_roots=(".",),
+                suites=frozenset({"tests/test_app.py"}),
+            ),
         )
         uses = _uses(_ShapeIndexes(indexes, ()), {helper.final_name})
         shape = _ShapeInput(
@@ -1470,8 +1474,14 @@ class HelperTests(unittest.TestCase):
         sites.record_literal_or_registration(function, owner, (owner,))
         sites.record_literal_or_registration(literal, identity, (identity, owner))
 
+        self.assertIs(
+            inspect.signature(CallSite).parameters["namespace"].default, inspect.Parameter.empty,
+        )
         self.assertEqual(sites.references, [
-            CallSite("callback", "callback", "sample.py", 1, owner, (owner,), definition=identity),
+            CallSite(
+                "callback", "callback", "sample.py", 1, owner, (owner,), definition=identity,
+                namespace=SourceLanguage.PYTHON.call_namespace,
+            ),
         ])
         self.assertEqual(sites.strings, [("callback", 3)])
 
@@ -1610,10 +1620,12 @@ class HelperTests(unittest.TestCase):
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(
-            "render_json", "pkg.helper.render_json", "pkg/helper.py", 3, "main"
+            "render_json", "pkg.helper.render_json", "pkg/helper.py", 3, "main",
+            namespace=SourceLanguage.PYTHON.call_namespace,
         )
         other = CallSite(
-            "other", "other", "pkg/helper.py", 4, "main"
+            "other", "other", "pkg/helper.py", 4, "main",
+            namespace=SourceLanguage.PYTHON.call_namespace,
         )
         indexes = _ShapeIndexes[FunctionShape]({
             "pkg/helper.py": FileIndex((), (site, other), frozenset({"render_json"})),
@@ -1645,12 +1657,14 @@ class HelperTests(unittest.TestCase):
             shape._ShapeUses(calls={
                 "tail": (
                     CallSite(
-                        "tail", "head.tail", "pkg/other.py", 1, head.identity
+                        "tail", "head.tail", "pkg/other.py", 1, head.identity,
+                        namespace=SourceLanguage.PYTHON.call_namespace,
                     ),
                 ),
                 "outside": (
                     CallSite(
-                        "outside", "x.outside", "pkg/other.py", 2, "elsewhere"
+                        "outside", "x.outside", "pkg/other.py", 2, "elsewhere",
+                        namespace=SourceLanguage.PYTHON.call_namespace,
                     ),
                 ),
             }),
@@ -1823,7 +1837,9 @@ class HelperInputTests(ShapeCase):
         sources = shape.BaseSources(self.repo, "HEAD")
         paths = {"pkg/policy", "pkg/legacy", "pkg/shell", "pkg/link.py", "pkg/missing.py"}
         groups = shape._base_inputs(sources, paths)
-        indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, groups["python"]))
+        indexes = python_lang.measure_shape_facts(
+            ShapeSources(self.repo, groups["python"], python_import_roots=(".",)),
+        )
         self.assertEqual({path: [site.name for site in index.calls] for path, index in indexes.items()},
                          {"pkg/legacy": ["legacy_call"]})
         self.assertEqual(set(groups), {"python", "bash"})
@@ -2126,7 +2142,7 @@ class DispatchResolutionTests(ShapeCase):
         for path, source in sources.items():
             self.add_file(path, source)
         return python_lang.measure_shape_facts(
-            ShapeSources(self.repo, dict.fromkeys(sources),
+            ShapeSources(self.repo, dict.fromkeys(sources), python_import_roots=(".",),
                          suites=frozenset(path for path in sources if path.startswith("tests/")))
         )
 
@@ -2319,7 +2335,9 @@ class Leaf(Left, Right):
             for row in report_rows(unused, "findings")
         }
         self.assertNotIn("Right.work", unused_names)
-        indexes = python_lang.measure_shape_facts(ShapeSources(self.repo, {"pkg/app.py": None}))
+        indexes = python_lang.measure_shape_facts(
+            ShapeSources(self.repo, {"pkg/app.py": None}, python_import_roots=(".",)),
+        )
         sites = [site for site in indexes["pkg/app.py"].calls if site.name == "work"]
         self.assertEqual([(site.definition, site.unresolved) for site in sites], [(None, True)])
 

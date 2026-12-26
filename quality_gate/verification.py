@@ -81,7 +81,7 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
     """Return the executed files and every suite file they reach through dependency edges."""
     sources = context.registered_languages(files)
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
-        evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
+        evidence_dir=context.evidence_dir, drivers=context.language_drivers,
     ))
     return DependencyGraph(extraction.edges).reachable(seeds, Direction.FORWARD)
 

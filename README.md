@@ -286,10 +286,12 @@ See the [forbidden-path policy](docs/SCHEMA.md#hygiene-path-policy).
 ### Source language registry
 
 [The language registry](quality_gate/languages.py) defines how checks resolve comments,
-environment access, swallowed errors, names, module edges, CRAP, and native suites.
-Each measurement field of a language record is one capability.
-Registration refuses a check whose profile rule names anything else, and the standard profile, file
-selection, and execution all look the reader up in the same record.
+environment access, swallowed errors, names, module edges, module paths, test definitions,
+interpreter contracts, CRAP, and native suites. Each field of a language record declares one
+capability or language fact. A language file reports its language's facts and never decides a
+check result; shared check code decides and names or reads no language; only the adapter
+composition joins the two. Registration refuses a check whose profile rule names anything else,
+and the standard profile, file selection, and execution all look the reader up in the same record.
 [The adapter composition](quality_gate/adapters.py) owns the immutable driver table for Python (`python`),
 Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), TOML (`toml`), and YAML (`yaml`).
 The Makefile, TOML, and YAML records supply only comments, and `profile=False` keeps their files
@@ -300,11 +302,11 @@ measurement reports the language and measurement as unmeasured. Programming-lang
 gate has no reader for are declared once in `quality_gate/files.py`, the `programming`
 entries of github-linguist's `languages.yml`, taken 2026-12-25, in lower case under the MIT licence.
 
-To add a language, bind one record in the language registry. Put its measurement
-functions in a language-owned module and declare that module in the gate's module
-map. Name the language in `SourceLanguage` in `quality_gate/files.py` with its suffixes
-and namespaces, and add any new interpreter name to the table beside it. Use `None` for unavailable measurements. Check modules
-receive the drivers through their run context.
+To add a language, bind one record in the language registry and put its readers and facts in
+files owned by that language. Name the language in `SourceLanguage` in `quality_gate/files.py`
+with its suffixes and namespaces, and add any new interpreter name to the table beside it. Use
+`None` for unavailable measurements. Shared checks need no change; they receive the drivers
+through their run context.
 
 ### tools
 

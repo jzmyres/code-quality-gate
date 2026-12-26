@@ -408,8 +408,10 @@ class SharedShapeTests(FixtureCase):
         content = {path: b"check_sample() { run sample; }\n"}
         driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
         with caller_environment(self.default_tool_env()):
-            unregistered = driver(languages.ShapeSources(self.repo, content))
-            registered = driver(languages.ShapeSources(self.repo, content, suites=frozenset({path})))
+            unregistered = driver(languages.ShapeSources(self.repo, content, python_import_roots=()))
+            registered = driver(languages.ShapeSources(
+                self.repo, content, python_import_roots=(), suites=frozenset({path}),
+            ))
         self.assertEqual(unregistered[path].tests, frozenset())
         self.assertIn("sample", registered[path].tests)
         self.assertTrue(registered[path].is_test)
@@ -426,7 +428,7 @@ class SharedShapeTests(FixtureCase):
 """
         driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
         with caller_environment(self.default_tool_env()):
-            index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
+            index = driver(languages.ShapeSources(self.repo, {path: source}, python_import_roots=()))[path]
         function, = index.functions
         self.assertEqual(function.cc, 6)
 
@@ -453,7 +455,7 @@ class SharedShapeTests(FixtureCase):
                 mock.patch.object(elisp_lang, "run", return_value=child),
                 self.assertRaisesRegex(ValueError, path),
             ):
-                driver(languages.ShapeSources(self.repo, {path: b""}))
+                driver(languages.ShapeSources(self.repo, {path: b""}, python_import_roots=()))
 
     def test_native_calls_can_follow_a_definition_on_the_same_line(self) -> None:
         cases = (
@@ -464,7 +466,9 @@ class SharedShapeTests(FixtureCase):
             for language, path, source in cases:
                 with self.subTest(language=language):
                     driver = shape._shape_driver(adapters.language_drivers())(language)
-                    index = driver(languages.ShapeSources(self.repo, {path: source}))[path]
+                    index = driver(languages.ShapeSources(
+                        self.repo, {path: source}, python_import_roots=(),
+                    ))[path]
                     function, = index.functions
                     calls = (site for site in index.calls if site.name == function.final_name)
                     self.assertTrue(any(shape._outside_sites(calls, function)))

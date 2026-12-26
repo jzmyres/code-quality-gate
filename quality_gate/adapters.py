@@ -17,6 +17,7 @@ from . import (
     compat_shims,
     crap,
     elisp_crap,
+    elisp_facts,
     elisp_lang,
     elisp_lint,
     elisp_tests,
@@ -26,11 +27,14 @@ from . import (
     history,
     languages,
     lint,
+    make_lang,
     module_depth,
     module_graph,
     names,
     path_scope,
     policy,
+    python_env,
+    python_facts,
     profile,
     python_api,
     python_crap,
@@ -42,6 +46,7 @@ from . import (
     secrets,
     shape,
     shell_crap,
+    shell_facts,
     shell_lang,
     shell_lint,
     source_chars,
@@ -51,21 +56,24 @@ from . import (
     swallowed_errors,
     test_cost,
     test_results,
+    toml_lang,
     type_check,
     untyped_interior,
     unused,
     variant_dispatch,
     verification,
+    yaml_lang,
 )
 from .adapter_core import ADAPTERS as ADAPTERS
 from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
-from .api_contract import ApiFinding, ApiSources, LispDeclarations
+from .api_contract import ApiFinding, ApiSources, InterfaceDeclarations
 from .crap_evidence import CrapDriver
-from .files import Repository, SourceLanguage, select_files
+from .files import MeasurementUnavailableError, Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
 from .languages import EnvironmentFinding
+from . import launches
 from .launches import Launch
 from .mutation import MutationOptions as MutationOptions
 from .policy import Config
@@ -109,11 +117,11 @@ def _environment_occurrences(
 
 
 def _python_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
-    return _environment_occurrences(env_surface.measure(root, [path]))
+    return _environment_occurrences(python_env.measure_env_surface(root, [path]))
 
 
 def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
-    result = env_surface.measure(root, [path], budget=CHECK_BUDGET_SECONDS)
+    result = elisp_facts.measure_env_surface(root, [path], budget=CHECK_BUDGET_SECONDS)
     return _environment_occurrences(result)
 
 
@@ -125,9 +133,23 @@ def _required_mutation_suite(
     context: AdapterContext, check: policy.CheckDef,
 ) -> languages.MutationSuite | None:
     """Build the mutation suite that the required check's own producer supplies."""
-    if isinstance(check.spec, elisp_tests.ElispTestsSpec):
-        return elisp_tests.required_mutation_suite(context, check)
-    return python_lang.required_mutation_suite(context, check)
+    language = check.suite_language
+    if language is None:
+        return None
+    record = languages.Languages(context.language_drivers).get(language)
+    if record is None or record.required_mutation_suite is None:
+        return None
+    return record.required_mutation_suite(context, check)
+
+
+def _launch_contracts(language: str | None) -> launches.InterpreterContract:
+    contract: launches.InterpreterContract | None = adapter_core.declared_reader(
+        LANGUAGE_DRIVERS, "launch_contract", language,
+    )
+    if contract is None:
+        name = language or "unknown language"
+        raise MeasurementUnavailableError(f"{name}: launch contract not measured")
+    return contract
 
 
 def _python_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, languages.Suppressions]]:
@@ -158,14 +180,14 @@ def _python_suite_definitions(
 def _elisp_suite_definitions(
     spec: policy.AdapterSpec, root: Path, files: list[str],
 ) -> Iterator[test_results.Definition]:
-    assert isinstance(spec, adapter_core.ElispTestsSpec)
+    assert isinstance(spec, elisp_tests.ElispTestsSpec)
     sources = [path for path in files if path.endswith(".el")]
     if sources:
         for path, name, stub in elisp_lang.definitions(root, sources, spec.budget_seconds):
             yield test_results.Definition(name, "", path, stub)
 
 
-_ELISP_DECLARATIONS = LispDeclarations(
+_ELISP_DECLARATIONS = InterfaceDeclarations(
     definers=frozenset({
         "defcustom", "defface", "defgroup", "define-minor-mode", "define-global-minor-mode",
         "define-globalized-minor-mode", "define-derived-mode", "defvar-keymap",
@@ -194,7 +216,7 @@ def _elisp_interfaces(root: Path, paths: list[str]) -> frozenset[tuple[str, str]
 
 
 def _elisp_launches(root: Path, paths: list[str]) -> list[Launch]:
-    return elisp_lang.measure_api(root, paths).launches()
+    return elisp_lang.measure_api(root, paths).launches(_launch_contracts)
 
 
 def _elisp_forms(root: Path, forms: list[str]) -> list[frozenset[str]]:
@@ -216,13 +238,16 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         elisp_lang.measure_swallowed_errors,
         elisp_lang.measure_compat_shims,
         elisp_lang.measure_speculative_generality,
-        env_surface=env_surface.measure,
+        test_definitions=elisp_facts.test_definitions,
+        env_surface=elisp_facts.measure_env_surface,
         embedded_programs=elisp_lang.measure_embedded_programs,
         program_definitions=elisp_lang.measure_program_definitions,
         definitions=_elisp_definitions,
         outgoing_edges=elisp_lang.measure_outgoing_edges,
         environment_reads=_elisp_environment_reads,
         variant_shapes=elisp_lang.measure_variant_shapes,
+        launch_contract=elisp_facts.interpreter_entries,
+        reads_settings=True,
         fixed_positions={
             "arg0": frozenset({
                 "require", "featurep", "provide", "executable-find", "call-process", "process-file",
@@ -254,7 +279,8 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         names=elisp_lang.measure_names,
         shape_facts=elisp_lang.measure_shape_facts,
         mutants=elisp_lang.measure_mutants,
-        mutation_runner=elisp_tests.MUTATION_RUNNER,
+        mutation_runner=replace(elisp_tests.MUTATION_RUNNER, required_suite=_required_mutation_suite),
+        required_mutation_suite=elisp_tests.required_mutation_suite,
         api_shape=_elisp_api_shape,
         interfaces=_elisp_interfaces,
         launches=_elisp_launches,
@@ -263,6 +289,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         suppressions=elisp_lang.measure_suppressions,
         dynamic_evaluations=elisp_lang.measure_dynamic_evaluations,
         private_name=elisp_lang.is_private_name,
+        crap_check_id="elisp-crap",
     ),
     SourceLanguage.BASH: languages.Language(
         shell_lang.measure_comments,
@@ -276,6 +303,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         ),
         shell_lang.measure_swallowed_errors,
         shell_lang.measure_compat_shims,
+        test_definitions=shell_facts.test_definitions,
         env_surface=shell_lang.measure_env_surface,
         embedded_programs=shell_lang.measure_embedded_programs,
         program_definitions=shell_lang.measure_program_definitions,
@@ -291,26 +319,35 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
         mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
+        launch_contract=shell_facts.interpreter_entries,
+        suite_languages=("python", "lisp"),
+        crap_check_id="shell-crap",
         lint=shell_lint.measure,
         suppressions=partial(shell_lang.measure_suppressions, parse_shell=GRAPH_SHELL_PARSER),
-        launches=partial(shell_lang.measure_launches, parse_shell=GRAPH_SHELL_PARSER),
+        launches=partial(
+            shell_lang.measure_launches,
+            parse_shell=GRAPH_SHELL_PARSER, contracts=_launch_contracts,
+        ),
         surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
     ),
     SourceLanguage.PYTHON: languages.Language(
-        comments.measure_python,
+        python_facts.measure_comments,
         python_lang.measure_edges,
         python_crap.DRIVER,
         python_lang.measure_swallowed_errors,
         python_lang.measure_compat_shims,
         python_lang.measure_speculative_generality,
-        env_surface=env_surface.measure,
+        test_definitions=python_facts.test_definitions,
+        env_surface=python_env.measure_env_surface,
         embedded_programs=python_programs.measure_embedded_programs,
         program_definitions=python_programs.measure_program_definitions,
         definitions=_python_definitions,
         outgoing_edges=python_lang.measure_outgoing_edges,
         environment_reads=_python_environment_reads,
         variant_shapes=python_lang.measure_variant_shapes,
+        module_paths=python_facts.module_paths,
+        launch_contract=python_facts.interpreter_entries,
         fixed_positions={
             "message": frozenset({"print", "builtins.print"}),
             "logging": frozenset({
@@ -336,26 +373,32 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         shape_facts=python_lang.measure_shape_facts,
         mutants=python_lang.measure_mutants,
         mutation_runner=replace(python_lang.MUTATION_RUNNER, required_suite=_required_mutation_suite),
+        required_mutation_suite=python_lang.required_mutation_suite,
         types=python_types.measure,
         api_shape=python_api.measure,
         interfaces=partial(python_api.measure_interfaces, declarations=_PYTHON_DECLARATIONS),
-        launches=python_lang.measure_launches,
+        launches=partial(python_lang.measure_launches, contracts=_launch_contracts),
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
         suppressions=_python_suppressions,
         dynamic_evaluations=python_lang.measure_dynamic_evaluations,
         private_name=python_syntax.is_private_name,
+        crap_check_id="crap",
     ),
     SourceLanguage.MAKE: languages.Language(
-        comments.measure_make, None, None, None,
-        launches=partial(shell_lang.measure_make_launches, parse_shell=GRAPH_SHELL_PARSER), profile=False,
+        make_lang.measure_comments, None, None, None,
+        launches=partial(
+            shell_lang.measure_make_launches,
+            parse_shell=GRAPH_SHELL_PARSER, contracts=_launch_contracts,
+        ),
+        profile=False,
     ),
     SourceLanguage.TOML: languages.Language(
-        comments.measure_toml, None, None, None, profile=False,
+        toml_lang.measure_comments, None, None, None, profile=False,
     ),
     SourceLanguage.YAML: languages.Language(
-        comments.measure_yaml, None, None, None, profile=False,
+        yaml_lang.measure_comments, None, None, None, profile=False,
     ),
 })
 

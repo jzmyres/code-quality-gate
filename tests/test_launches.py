@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from unittest import TestCase, main
 
+from quality_gate import adapters
+from quality_gate.languages import Languages
 from quality_gate.launches import command_launches
 
 __all__ = ()
@@ -14,8 +16,9 @@ class CommandLaunchTests(TestCase):
     ) -> None:
         for name, (command, expected) in commands.items():
             with self.subTest(command=name):
+                contracts = Languages(adapters.language_drivers()).reader("launch_contract")
                 try:
-                    launches = list(command_launches("launch", 3, command))
+                    launches = list(command_launches("launch", 3, command, contracts))
                 except NotImplementedError as error:
                     self.fail(f"the command is not read: {error}")
                 self.assertEqual(

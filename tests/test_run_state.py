@@ -8,9 +8,8 @@ import sys
 from support import GATE, FixtureCase
 
 from quality_gate import suite_probe
-from quality_gate.adapter_core import ElispTestsSpec
 from quality_gate.elisp import _batch_command
-from quality_gate.elisp_tests import probe_suite
+from quality_gate.elisp_tests import ElispTestsSpec, probe_suite
 from quality_gate.json_input import load_json
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import read_child

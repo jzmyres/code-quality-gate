@@ -3,9 +3,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 
-from . import module_graph
+from . import languages
 from .adapter_core import AdapterContext
-from .files import SourceLanguage, partition_languages
 from .policy import Config, ConfigDocument, DeclaredSuite, PolicyTable
 
 type _Launch = tuple[str, ...]
@@ -40,10 +39,13 @@ def packaging_entries(context: AdapterContext) -> Iterator[tuple[str, str]]:
 def module_paths(
     context: AdapterContext, classified: Mapping[str, str], modules: set[str],
 ) -> set[str]:
-    """Return the Python files that the module names, or their main modules, resolve to."""
+    """Return the files that the module names, or their main modules, resolve to."""
     if not modules:
         return set()
-    modules = modules | {f"{name}.__main__" for name in modules}
-    imports = module_graph.PythonImports.from_repository(context.root, context.config.python_import_roots)
-    python = partition_languages(classified).get(SourceLanguage.PYTHON, [])
-    return {path for path, names in imports.identities(python).items() if names & modules}
+    found: set[str] = set()
+    records = languages.Languages(context.language_drivers)
+    for language in sorted(set(classified.values())):
+        record = records.get(language)
+        if record is not None and record.module_paths is not None:
+            found |= record.module_paths(context, classified, modules)
+    return found

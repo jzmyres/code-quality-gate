@@ -26,7 +26,6 @@ from .policy import (
     PolicyTable,
     CHECK_BUDGET_SECONDS,
     RawTable,
-    SuiteSpec,
 )
 from .runner import CheckDeadline
 
@@ -453,25 +452,6 @@ def source_selection(context: AdapterContext) -> tuple[CheckRun, list[str], dict
     """Select the check's source paths and classify their languages."""
     _, run, selected, _ = adapter_selection(context)
     return run, selected, source_languages(context.root, selected, context.classes)
-
-
-@dataclass(frozen=True)
-class ElispTestsSpec(SuiteSpec):
-    """Keep the suite, load directories and execution budget from policy."""
-    runner_language: ClassVar[str] = "lisp"
-    suite: str
-    load_path: tuple[str, ...]
-    budget_seconds: int
-
-    @property
-    def declared_paths(self) -> tuple[str, ...]:
-        """Name the suite file the ERT runner loads."""
-        return (self.suite,)
-
-    @property
-    def entry_points(self) -> tuple[str, ...]:
-        """Return the loader file whose change requires running every ERT test."""
-        return (self.suite,)
 
 
 def occurrence_spec(

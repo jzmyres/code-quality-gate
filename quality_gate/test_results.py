@@ -14,9 +14,9 @@ from typing import Literal, NamedTuple, Protocol, TypedDict
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    CheckOutcome, CheckResult, CheckRun, CoverageEvidence as CoverageEvidence, EdebugDefinition,
-    ResultField, TestResultRow, measurement_payload,
+    CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload,
 )
+from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )

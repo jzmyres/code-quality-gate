@@ -29,6 +29,7 @@ from typing import (
 from . import guidance, runner
 from .files import CheckScope, DynamicEvaluation, Repository
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, Extraction, SourceReadError
+from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition as EdebugDefinition
 from .guidance import Guidance
 from .json_input import field as json_field
 from .json_input import (
@@ -143,25 +144,6 @@ def measurement_payload[Value](report: Mapping[str, Value] | None) -> Measuremen
 
 type FindingDocument = dict[str, JsonValue]
 type ResultFinding = FindingResult | FindingDocument
-
-
-@dataclass(frozen=True)
-class CoverageEvidence:
-    """Carry the combined dataset path and the exact settings used to interpret it."""
-    path: Path
-    configuration: Path
-    settings: str
-
-
-class EdebugDefinition(TypedDict):
-    """Describe one definition instrumented by the ERT child."""
-    symbol: str
-    file: str
-    position: int
-    stop_points: int
-    reached: int
-    visits: list[int]
-    entered: bool
 
 
 class TestResultRow(TypedDict):

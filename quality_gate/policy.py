@@ -43,6 +43,11 @@ class _LanguageRecord(Protocol):
         """Report whether the standard profile judges this language."""
         ...
 
+    @property
+    def reads_settings(self) -> bool:
+        """Report whether this language's reader consumes the configured settings files."""
+        ...
+
     def measurement[Reader](self, kind: str) -> Reader | None:
         """Return the reader declared for KIND, or None when the language declares none."""
         ...

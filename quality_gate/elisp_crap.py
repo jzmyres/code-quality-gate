@@ -22,8 +22,7 @@ from .elisp_tests import (
     lisp_string,
     sum_edebug_definitions,
 )
-from .gate_result import EdebugDefinition
-from .gate_result import ResultField
+from .suite_evidence import EdebugDefinition
 from .json_input import JsonObject, load_json
 from .policy import CHECK_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
@@ -71,7 +70,7 @@ def _positive_integer[Value](value: Value) -> TypeGuard[int]:
 
 def _definition_numbers(item: JsonObject) -> bool:
     match item:
-        case {ResultField.LINE: int(line), "end_line": int(end_line),
+        case {"line": int(line), "end_line": int(end_line),
               "start": int(start), "end": int(end)}:
             numbers = (line, end_line, start, end, item["cc"])
             return all(map(_positive_integer, numbers)) and line <= end_line and start < end

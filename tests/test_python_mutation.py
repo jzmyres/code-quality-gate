@@ -23,7 +23,7 @@ from support import (
 )
 from support_python_tests import tests_config
 
-from quality_gate import adapters, module_graph, python_lang, runner
+from quality_gate import adapters, python_lang, runner
 from quality_gate.languages import Mutation
 from quality_gate.policy import Config
 from quality_gate.runner import RunResult
@@ -1217,10 +1217,11 @@ class ContractTests(unittest.TestCase):
         )
 
     def test_module_names_use_each_root_and_include_package_initializers(self) -> None:
+        from quality_gate import python_graph
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "src").mkdir()
-            imports = module_graph.PythonImports.from_repository(root, (".", "src"))
+            imports = python_graph.PythonImports.from_repository(root, (".", "src"))
             self.assertEqual(
                 imports.identities(["pkg/app.py", "src/pkg/__init__.py"]),
                 {

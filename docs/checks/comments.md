@@ -59,12 +59,11 @@ the registry through the run context. A `None` entry
 marks an unavailable measurement.
 A check that requests it reports the language and measurement as unmeasured.
 
-To add a source language, bind one record and add its measurement module.
+To add a source language, bind one record and add its own measurement files.
 Name it in `SourceLanguage` in `quality_gate/files.py` with its suffixes and the namespaces
-its names bind in, and add any new interpreter to the table beside it. Declare the new module and the composition module's
-allowed dependency on it in the gate's module map. The adapter passes the registered
-functions to the existing checks. Direct imports from checks into the driver
-modules fail the gate's module dependency rules.
+its names bind in, and add any new interpreter to the table beside it. The adapter passes the
+registered functions to the existing checks. Shared checks neither import language files nor
+name a language, and language files never decide check results.
 
 The comments, swallowed errors, compatibility shims, module graph, and clone
 adapters use the language recorded by inventory. For regular files, inventory takes the first-line shebang interpreter

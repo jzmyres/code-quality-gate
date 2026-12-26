@@ -28,7 +28,7 @@ from .crap_evidence import (
     CrapUnavailableError,
 )
 from .coverage_tool import coverage_config_data, import_coverage
-from .gate_result import CoverageEvidence, EdebugDefinition
+from .suite_evidence import CoverageEvidence, EdebugDefinition
 from .policy import GateError
 from .python_syntax import read_python
 from .runner import CheckDeadline

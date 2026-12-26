@@ -1,7 +1,7 @@
 """Resolve language measurements from the records supplied by composition."""
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from functools import partial
 from pathlib import Path
@@ -14,9 +14,9 @@ from .crap_evidence import CrapDriver
 from .files import DynamicEvaluation, SourceLanguage
 from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
-from .launches import LaunchDriver
+from .launches import InterpreterContract, LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef, Config
+from .policy import CheckDef
 from .runner import RunResult, Scratch
 from .test_results import SuiteDriver
 from .type_check import TypesSpec
@@ -65,6 +65,8 @@ class Surface:
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 type Suppressions = tuple[list[int], list[tuple[int, str]]]
 type SuppressionsReader = Callable[[Path, list[str]], Iterable[tuple[str, Suppressions]]]
+type TestDefinitionsDriver = Callable[[Path, str], bool]
+type ModulePathsDriver = Callable[[AdapterContext, Mapping[str, str], set[str]], set[str]]
 
 
 _FACT: Mapping[str, bool] = MappingProxyType({"fact": True})
@@ -87,6 +89,10 @@ class Language:
     embedded_programs: _CommentDriver[embedded_programs.SourceText] | None = None
     program_definitions: _ProgramDriver | None = None
     env_surface: EnvironmentDriver | None = None
+    test_definitions: TestDefinitionsDriver | None = None
+    module_paths: ModulePathsDriver | None = None
+    launch_contract: InterpreterContract | None = None
+    reads_settings: bool = field(default=False, metadata=_FACT)
     definitions: SourceDriver | None = None
     outgoing_edges: SourceDriver | None = None
     environment_reads: SourceDriver | None = None
@@ -96,6 +102,7 @@ class Language:
     shape_facts: ShapeDriver | None = None
     mutants: MutantDriver | None = None
     mutation_runner: MutationRunner | None = None
+    required_mutation_suite: Callable[[AdapterContext, CheckDef], MutationSuite | None] | None = None
     lint: DiagnosticDriver[LintSpec] | None = None
     suite: SuiteDriver | None = None
     names: _CommentDriver[names.Binding] | None = None
@@ -110,6 +117,8 @@ class Language:
     suppressions: SuppressionsReader | None = None
     dynamic_evaluations: DynamicEvaluations | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
+    suite_languages: tuple[str, ...] = field(default=(), metadata=_FACT)
+    crap_check_id: str | None = field(default=None, metadata=_FACT)
     profile: bool = field(default=True, kw_only=True, metadata=_FACT)
 
     @classmethod
@@ -350,7 +359,7 @@ class NativeFunction:
     tokens: tuple[str, ...]
     wrapper: Wrapper | None = None
     is_method: bool = False
-    namespace: str = SourceLanguage.LISP.call_namespace
+    namespace: str = field(kw_only=True)
     binding_scope: str | None = ""
 
     @property
@@ -391,7 +400,7 @@ class CallSite:
     exact: bool = False
     unresolved: bool = False
     dispatch_name: str | None = None
-    namespace: str = SourceLanguage.PYTHON.call_namespace
+    namespace: str = field(kw_only=True)
 
     @classmethod
     def from_string(cls, name: str, path: str, line: int, definition: str) -> CallSite:
@@ -467,8 +476,8 @@ class ShapeSources:
 
     root: Path
     contents: Mapping[str, bytes | None]
+    python_import_roots: tuple[str, ...] = field(kw_only=True)
     suites: frozenset[str] = frozenset()
-    python_import_roots: tuple[str, ...] = Config.python_import_roots
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]
@@ -575,3 +584,19 @@ class MutationRunner:
         tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
     ] | None = None
     required_message: str = ""
+
+    @property
+    def supports_discovery(self) -> bool:
+        """Report whether the runner supplies the evidence to execute discovery cohorts."""
+        return (
+            self.test_files is not None
+            and self.cohorts is not None
+            and self.run_cohort is not None
+        )
+
+    def mode_in_suite(self, words: Sequence[str]) -> str | None:
+        """Find the first discovery mode named by a suite command."""
+        for mode in self.modes:
+            if any(mode in word for word in words):
+                return mode
+        return None

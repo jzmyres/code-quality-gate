@@ -21,7 +21,6 @@ from .files import (
     InventoryClasses,
     MeasurementUnavailableError,
     Repository,
-    SourceLanguage,
 )
 from .json_input import JsonObject, JsonValue, array, array_of, field as json_field, load_json, mapping
 from .languages import (
@@ -496,20 +495,19 @@ def _tests_checks(config: Config) -> list[CheckDef]:
     return [check for check in config.checks.values() if check.adapter == "tests"]
 
 
-def _python_mode(checks: list[CheckDef]) -> str:
+def _discovery_mode(checks: list[CheckDef], runner: MutationRunner) -> str:
     for check in checks:
         spec = check.spec
-        words: tuple[str, ...] = tuple(spec.run) if isinstance(spec, _SuiteRun) else ()
-        if any("pytest" in word for word in words):
-            return "pytest"
-    return "unittest"
+        if isinstance(spec, _SuiteRun):
+            if (mode := runner.mode_in_suite(spec.run)) is not None:
+                return mode
+    return runner.modes[0] if runner.modes else ""
 
 
-def _suite_check(language: str, checks: list[CheckDef]) -> CheckDef | None:
-    preferences = (
-        (SourceLanguage.PYTHON, SourceLanguage.LISP)
-        if language == SourceLanguage.BASH else (language,)
-    )
+def _suite_check(
+    language: str, checks: list[CheckDef], record: Language,
+) -> CheckDef | None:
+    preferences = record.suite_languages or (language,)
     for preferred in preferences:
         for check in checks:
             if check.suite_language == preferred:
@@ -517,29 +515,25 @@ def _suite_check(language: str, checks: list[CheckDef]) -> CheckDef | None:
     return None
 
 
-def _mutation_runner(record: Language | None) -> MutationRunner | None:
-    if record is None:
-        return None
-    return record.mutation_runner
-
-
 def _discovery_harness(
-    state: _PlanState, runner: MutationRunner | None, checks: list[CheckDef], fallback: CheckDef,
-) -> _Harness | None:
-    if runner is None:
-        return None
-    matching = [check for check in checks if check.suite_language == SourceLanguage.PYTHON]
+    state: _PlanState, language: str, runner: MutationRunner, checks: list[CheckDef],
+) -> _Harness:
+    matching = [check for check in checks if check.suite_language == language]
+    fallback = checks[0] if checks else CheckDef(
+        id="mutate", adapter="tests", metric_version="test-count/1",
+        evidence=("tests",), spec=None, threshold=None,
+    )
     check = matching[0] if matching else fallback
     return _Harness(
-        kind="discovery", mode=_python_mode(matching), runner=runner, suite=None,
+        kind="discovery", mode=_discovery_mode(matching, runner), runner=runner, suite=None,
         context=_context(state, check),
     )
 
 
 def _suite_harness(
-    state: _PlanState, runner: MutationRunner | None, check: CheckDef | None,
+    state: _PlanState, runner: MutationRunner, check: CheckDef | None,
 ) -> _Harness | None:
-    if runner is None or check is None:
+    if check is None:
         return None
     builder = runner.required_suite
     if builder is None:
@@ -554,36 +548,22 @@ def _suite_harness(
 def _harness_contexts(
     state: _PlanState, checks: list[CheckDef],
 ) -> dict[str, _Harness]:
-    fallback = checks[0] if checks else CheckDef(
-        id="mutate", adapter="tests", metric_version="test-count/1",
-        evidence=("tests",), spec=None, threshold=None,
-    )
-    records = Languages(state.drivers)
-    candidates = (
-        (
-            SourceLanguage.PYTHON,
-            _discovery_harness(
-                state, _mutation_runner(records.get(SourceLanguage.PYTHON)), checks, fallback,
-            ),
-        ),
-        (
-            SourceLanguage.BASH,
-            _suite_harness(
-                state, _mutation_runner(records.get(SourceLanguage.BASH)),
-                _suite_check(SourceLanguage.BASH, checks),
-            ),
-        ),
-        (
-            SourceLanguage.LISP,
-            _suite_harness(
-                state, _mutation_runner(records.get(SourceLanguage.LISP)),
-                _suite_check(SourceLanguage.LISP, checks),
-            ),
-        ),
-    )
-    return {
-        language: harness for language, harness in candidates if harness is not None
-    }
+    harnesses: dict[str, _Harness] = {}
+    for language, record in Languages(state.drivers).items():
+        runner = record.mutation_runner
+        if runner is None:
+            continue
+        if runner.supports_discovery:
+            harnesses[language] = _discovery_harness(
+                state, language, runner, checks,
+            )
+        else:
+            harness = _suite_harness(
+                state, runner, _suite_check(language, checks, record),
+            )
+            if harness is not None:
+                harnesses[language] = harness
+    return harnesses
 
 
 def _shape_record(drivers: LanguageRegistry, language: str) -> Language:

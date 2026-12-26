@@ -14,8 +14,9 @@ environment for a child process is not a read: its literal entries and
 nonliteral child mappings are measured separately as `write` rows in
 `measurement.child_environments`, not as blocking findings. Writes to the
 process environment remain blocking.
-The Python AST and Emacs Lisp reader handle `.py`, Python shebang scripts,
-and `.el` files. The shell driver uses the shared pinned shfmt JSON parser.
+The inventory selects each file's language, and that language's module supplies the reader:
+Python AST for `.py` and Python shebang scripts, Emacs Lisp in batch mode, and shell through the
+shared pinned shfmt JSON parser.
 Reader errors and selected files without a driver produce an `error` outcome
 with the file path in the report. A shfmt schema mismatch also names the
 mismatched field.
@@ -65,11 +66,10 @@ The `env_surface` adapter reads all code and test-flagged files its adapter judg
 accepted keys are `adapter` and `reasons`. `allow` and
 `allow_computed_python` are refused at load, naming the key.
 
-The Python AST driver reads `.py` files and Python shebang scripts. The Emacs
-reader handles `.el` files in batch mode. Shell sources use the inventory language
-and the shared pinned shfmt JSON parser. A selected file without a driver or
-with a reader error produces an `error` outcome and appears in its reason. A shfmt JSON
-schema mismatch identifies the mismatched field.
+The inventory selects each file's language, and its record supplies the reader: Python AST for
+`.py` and Python shebang scripts, Emacs Lisp in batch mode, and shell through the pinned shfmt
+JSON parser. A selected file without a driver or with a reader error produces an `error` outcome
+and appears in its reason. A shfmt JSON schema mismatch identifies the mismatched field.
 
 The Python reader follows direct local aliases such as `env = os.environ` and resolves
 module-level string constants with a single binding.

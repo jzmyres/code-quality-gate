@@ -51,6 +51,7 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .graph_evidence import SourceReadError
+from .files import InventoryClasses
 from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
 from .run_state import Failure, FailureKind, read_selection
@@ -724,7 +725,7 @@ _DISCOVERY_PREFIXES = {SHARDS_KIND: (), UNITTEST_KIND: ("discover",)}
 def _discovery_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     parser.add_argument("-s", "--start-directory", dest="start")
-    parser.add_argument("-p", "--pattern", default="test*.py")
+    parser.add_argument("-p", "--pattern", default=InventoryClasses.test_name_patterns()[0])
     parser.add_argument("-t", "--top-level-directory", dest="top")
     parser.add_argument("-k", action="append")
     return parser
@@ -1436,7 +1437,7 @@ def _write_result_report(path: Path | None, ids: list[str], reports: list[_Worke
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-s", "--start-directory", dest="start", required=True)
-    parser.add_argument("-p", "--pattern", default="test*.py")
+    parser.add_argument("-p", "--pattern", default=InventoryClasses.test_name_patterns()[0])
     parser.add_argument("-j", "--workers", type=int)
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--only", metavar="ID")

@@ -8,24 +8,15 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import NamedTuple
+from typing import Final, NamedTuple
 
 from . import compat_shims, embedded_programs, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
-from .api_contract import ApiFinding, LispDeclarations
+from .api_contract import ApiFinding, InterfaceDeclarations
 from .api_shape import placeholder_docstring
-from .comments import (
-    CommentPositions,
-    CommentRow,
-    CommentSource,
-    Finding,
-    ReadError,
-    elisp_exempt_lines,
-    read_files,
-    shebang_words,
-)
+from .comments import CommentSource, Finding, ReadError, read_files, shebang_words
 from .elisp import (
     api_command,
     comments_command,
@@ -48,7 +39,7 @@ from .graph_evidence import (
 )
 from .json_input import JsonObject, JsonValue, array, load_json, optional_field
 from .json_input import field as json_field
-from .launches import COMPUTED, Launch, command_launches
+from .launches import COMPUTED, ContractLookup, Launch, command_launches
 from .languages import (
     CallSite,
     FileIndex,
@@ -64,13 +55,58 @@ from .languages import (
     Wrapper,
 )
 from .files import DynamicEvaluation, SourceLanguage
-from .module_graph import Edge, ElispGraphRows, GraphSource, UnresolvedReference, unresolved
+from .module_graph import Edge, GraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import GateError, CHECK_BUDGET_SECONDS, UnsupportedError
 from .run_state import RunState, read_result
 from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_child, run, Scratch
 
 _ELISP_SHAPE_READER_BUDGET_SECONDS = 30
 _ELISP_MUTATION_READER_BUDGET_SECONDS = 30
+_ELISP_HEADER: Final = "header"
+_ELISP_COMMENTARY: Final = "commentary"
+_ELISP_CODE: Final = "code"
+_ELISP_FOOTER: Final = "footer"
+_ELISP_ALLOWED_LINES = {
+    _ELISP_HEADER: r";;; {name} --- (?=\S)[^\r\n]*\S  -\*- lexical-binding: t; -\*-",
+    _ELISP_COMMENTARY: r";;; Commentary:",
+    _ELISP_CODE: r";;; Code:",
+    _ELISP_FOOTER: r";;; {name} ends here",
+}
+
+
+def _elisp_allowed(kind: str, text: str, name: str = "") -> bool:
+    return re.fullmatch(_ELISP_ALLOWED_LINES[kind].format(name=re.escape(name)), text) is not None
+
+
+def _elisp_sections(
+    physical_lines: dict[int, str], first_code: int, commentary: int | None, code: int | None,
+) -> dict[str, int]:
+    if commentary is None or commentary >= first_code:
+        return {}
+    if not _elisp_allowed(_ELISP_COMMENTARY, physical_lines.get(commentary, "")):
+        return {}
+    sections = {_ELISP_COMMENTARY: commentary}
+    if code is not None and commentary < code:
+        sections[_ELISP_CODE] = code
+    return sections
+
+
+type CommentRow = tuple[int, str, str]
+type CommentPositions = tuple[int, int, int | None, int | None]
+
+
+def _elisp_exempt_lines(
+    rows: list[CommentRow], name: str, positions: CommentPositions, *, emacs_script: bool
+) -> set[int]:
+    """Recognize conventional Elisp markers only at their reader-confirmed positions."""
+    last, first_code, commentary, code = positions
+    physical_lines = {line: physical for line, _, physical in rows}
+    eligible = {_ELISP_HEADER: 2 if emacs_script else 1, _ELISP_FOOTER: last}
+    eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
+    return {
+        line for kind, line in eligible.items()
+        if _elisp_allowed(kind, physical_lines.get(line, ""), name)
+    }
 
 @dataclass(frozen=True)
 class _CommentReport:
@@ -127,7 +163,7 @@ def _elisp_comment_report(report: JsonValue) -> _CommentReport | ReadError:
 def _elisp_rows(report: _CommentReport) -> list[Finding]:
     path, rows, shebang = report.path, report.comments, report.shebang
     emacs_script = _emacs_script(shebang or "")
-    exempt = elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script=emacs_script)
+    exempt = _elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script=emacs_script)
     findings = [Finding.from_text(path, line, text) for line, text, _ in rows if line not in exempt]
     if shebang and not emacs_script:
         findings.insert(0, Finding.from_text(path, 1, shebang.removeprefix("\ufeff")))
@@ -502,7 +538,7 @@ def _graph_elisp_records[Value](
     return rows
 
 
-def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> ElispGraphRows:
+def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> GraphRows:
     """Validate batch graph rows against the requested sources and module identities."""
     document = read_result(report, load_json)
     if not isinstance(document, dict) or document.keys() != set(files):
@@ -512,7 +548,7 @@ def _graph_elisp_report(report: Path, files: list[str], modules: set[str]) -> El
 
 def _read_graph_elisp(
     graph: GraphSource, files: list[str],
-) -> ElispGraphRows:
+) -> GraphRows:
     try:
         with Scratch.directory(prefix="qg-module-graph-", dir=graph.evidence_dir) as directory:
             state = RunState(Path(directory))
@@ -531,7 +567,7 @@ def _read_graph_elisp(
         raise ValueError(f"cannot read Emacs Lisp module graph for {', '.join(files)}: {error}") from error
 
 
-def _elisp_records(elisp: ElispGraphRows, *kinds: str) -> Iterator[tuple[str, JsonObject]]:
+def _elisp_records(elisp: GraphRows, *kinds: str) -> Iterator[tuple[str, JsonObject]]:
     sources = sorted(elisp)
     return (
         (source, row) for kind in kinds for source in sources for row in elisp[source]
@@ -589,7 +625,7 @@ def measure_outgoing_edges(root: Path, path: str) -> Iterator[_ElispEdge]:
     yield from _elisp_edge_lookups(path, rows)
 
 
-def _elisp_edge_lookups(path: str, rows: ElispGraphRows) -> Iterator[_ElispEdge]:
+def _elisp_edge_lookups(path: str, rows: GraphRows) -> Iterator[_ElispEdge]:
     for row in rows[path]:
         deferred_value = row.get("deferred", False)
         assert isinstance(deferred_value, (str, int, float, type(None), list, dict))
@@ -675,8 +711,8 @@ class _ElispResolver:
 
 def _bind_elisp[Row](
     sources: Mapping[str, Sequence[Row]], modules: set[str],
-) -> ElispGraphRows:
-    normalized: ElispGraphRows = {
+) -> GraphRows:
+    normalized: GraphRows = {
         path: _graph_elisp_records(rows, path, modules)
         for path, rows in sources.items()
     }
@@ -694,7 +730,7 @@ def _elisp_display_row(row: Mapping[str, JsonValue]) -> JsonObject:
     return {name: value for name, value in row.items() if name != "feature-key"}
 
 
-def _elisp_reader_errors(elisp: ElispGraphRows) -> list[ReaderRefusal]:
+def _elisp_reader_errors(elisp: GraphRows) -> list[ReaderRefusal]:
     return [
         ReaderRefusal(
             file=source, line=_line(row), kind=_text(row, _GraphField.KIND),
@@ -704,14 +740,14 @@ def _elisp_reader_errors(elisp: ElispGraphRows) -> list[ReaderRefusal]:
     ]
 
 
-def _elisp_function_sites(elisp: ElispGraphRows, kind: str) -> list[FunctionSite]:
+def _elisp_function_sites(elisp: GraphRows, kind: str) -> list[FunctionSite]:
     return [
         FunctionSite(path, _line(row), _text(row, _GraphField.NAME))
         for path, row in _elisp_records(elisp, kind)
     ]
 
 
-def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -> None:
+def _record_elisp_outside(elisp: GraphRows, evidence: DependencyEvidence) -> None:
     for source, row in _elisp_records(elisp, "outside", Edge.LAUNCH):
         kind = _text(row, _GraphField.KIND)
         if kind == Edge.LAUNCH:
@@ -734,7 +770,7 @@ def _record_elisp_outside(elisp: ElispGraphRows, evidence: DependencyEvidence) -
             ))
 
 
-def measure_edges(graph: GraphSource, sources: list[str], prepared: ElispGraphRows | None) -> Iterator[Edge]:
+def measure_edges(graph: GraphSource, sources: list[str], prepared: GraphRows | None) -> Iterator[Edge]:
     """Resolve feature and filename dependencies, recording unresolved reader evidence."""
     if not sources:
         return
@@ -1123,7 +1159,10 @@ def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
                     wrapper = Wrapper(callee, names, constants)
                 case _:
                     raise ValueError("invalid Emacs wrapper report")
-            return NativeFunction(path, name, start, end, cc, definition, shape, wrapper)
+            return NativeFunction(
+                path, name, start, end, cc, definition, shape, wrapper,
+                namespace=SourceLanguage.LISP.call_namespace,
+            )
     raise ValueError(f"{path}: invalid Emacs function shape report")
 
 
@@ -1243,7 +1282,7 @@ def _runs_hook(kind: str, detail: tuple[_ApiDetail, ...], runners: Mapping[str, 
 
 
 def _declares(
-    detail: tuple[_ApiDetail, ...], name: str, declarations: LispDeclarations, hooks: Set[str],
+    detail: tuple[_ApiDetail, ...], name: str, declarations: InterfaceDeclarations, hooks: Set[str],
 ) -> bool:
     head, *marks = detail
     return (
@@ -1323,7 +1362,7 @@ class _ApiReading:
                     findings.append(finding)
         return findings
 
-    def interfaces(self, declarations: LispDeclarations) -> frozenset[tuple[str, str]]:
+    def interfaces(self, declarations: InterfaceDeclarations) -> frozenset[tuple[str, str]]:
         """Name the definitions of each file that declare an outside interface."""
         rows = self._rows()
         hooks = {
@@ -1335,13 +1374,13 @@ class _ApiReading:
             if kind == _ApiKind.DEFINITION and _declares(detail, name, declarations, hooks)
         )
 
-    def launches(self) -> list[Launch]:
+    def launches(self, contracts: ContractLookup) -> list[Launch]:
         """Read the entries of each process call, with None where its form does not spell one."""
         launches: list[Launch] = []
         for path, kind, line, _, _, detail in self._rows():
             if kind == _ApiKind.LAUNCH:
                 words = [word if isinstance(word, str) else None for word in detail]
-                launches.extend(command_launches(path, line, words))
+                launches.extend(command_launches(path, line, words, contracts))
         return launches
 
     def references(self) -> list[frozenset[str]]:

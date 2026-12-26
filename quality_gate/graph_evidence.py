@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import ClassVar, Final, NamedTuple, NotRequired, TypedDict
 
 from .json_input import JsonObject
+from .launches import ContractLookup
 from .policy import Config, GateError
 
 
@@ -133,10 +134,10 @@ class ImportBinding(NamedTuple):
 @dataclass
 class DependencyEvidence:
     """Accumulate providers and unresolved references while dependency extraction is in progress."""
+    python_import_roots: tuple[str, ...] = field(kw_only=True)
     unresolved: list[UnresolvedDiagnostic] = field(default_factory=list)
     reader_refusals: list[ReaderRefusal] = field(default_factory=list)
     providers: list[Provider] = field(default_factory=list)
-    python_import_roots: tuple[str, ...] = Config.python_import_roots
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
 
@@ -230,10 +231,11 @@ class GraphSource:
     evidence: DependencyEvidence
     evidence_dir: Path | None
     budget: int
+    commands: ContractLookup | None = None
 
 
-ElispGraphRows = dict[str, list[JsonObject]]
-EdgeDriver = Callable[[GraphSource, list[str], ElispGraphRows | None], Iterable[Edge]]
+GraphRows = dict[str, list[JsonObject]]
+EdgeDriver = Callable[[GraphSource, list[str], GraphRows | None], Iterable[Edge]]
 
 
 @dataclass

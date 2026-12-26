@@ -214,7 +214,7 @@ class ArchitectureTests(unittest.TestCase):
             "graph_evidence", "guidance", "interface", "json_input", "ledger", "map_derived",
             "map_rows", "output_patterns", "payload", "policy",
             "thresholds", "regexrun", "runner", "shell_syntax", "static_findings", "survey",
-            "tools", "identity",
+            "tools", "identity", "launches", "suite_evidence",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"

@@ -30,7 +30,7 @@ from .files import partition_languages, select_files
 from .gate_result import CheckResult, CheckRun, measurement_payload, ResultField
 from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import Owner, VariantDriver, VariantShapes
-from .module_graph import edge_driver, read_graph
+from .module_graph import read_graph
 from .policy import GateError, Layer, ParsedSpec, RawTable
 from .thresholds import Finding, Location
 from .runner import CheckDeadline
@@ -364,7 +364,7 @@ def _variant_edges(
     sources = context.registered_languages(context.files)
     extraction = read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, budget=policy.CHECK_BUDGET_SECONDS,
-        driver_for=edge_driver(context.language_drivers),
+        drivers=context.language_drivers,
     ))
     kinds = {"import", "require", "deferred-require", "source"}
     return [edge for edge in extraction.edges if edge.kind in kinds], extraction.evidence.bindings

@@ -27,7 +27,6 @@ from .coverage_tool import (
     write_unexecuted_coverage,
 )
 from .files import MeasurementUnavailableError, SourceLanguage, select_files, source_languages
-from .gate_result import ResultField
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
     AdapterSpec,
@@ -476,7 +475,7 @@ def _tests_summary(
             reason, execution=execution, diagnostics=diagnostics,
         ))
     CheckDeadline.mark("test count analysis")
-    totals = matches.get(ResultField.TESTS, [])
+    totals = matches.get("tests", [])
     ran, skipped, error = output_patterns.summarize_matches(
         spec, totals, matches.get(test_results.Outcome.SKIPPED.value, []),
     )

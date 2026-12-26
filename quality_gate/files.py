@@ -1172,8 +1172,8 @@ def _shebang_line(path: Path) -> str:
 
 
 _TEST_SUFFIX: Final = "-test"
-_TEST_DIRECTORY = re.compile(r"^(?:test|tests)$")
 _TEST_NAMES: Final = ("test*.py", "*_test.py", "conftest.py", "*-test.el", "*-tests.el")
+_TEST_DIRECTORY = re.compile(r"^(?:test|tests)$")
 _DOCUMENT_CLASS: Final = "doc"
 _CONFIG_CLASS: Final = "config"
 _CI_CLASS: Final = "ci"
@@ -1259,6 +1259,11 @@ class InventoryClasses(dict[str, str]):
         _OTHER_CLASS: _FileClass("Files of no known kind", selectable=False),
         _SUBMODULE_CLASS: _FileClass("Submodules", selectable=False),
     }
+
+    @classmethod
+    def test_name_patterns(cls) -> tuple[str, ...]:
+        """Name the file patterns that mark a source file as a test."""
+        return _TEST_NAMES
 
     @classmethod
     def is_test(cls, name: str | None) -> bool:

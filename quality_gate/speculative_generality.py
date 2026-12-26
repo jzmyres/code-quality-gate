@@ -19,7 +19,7 @@ from .adapter_core import (
 from .comments import CommentSource, ReadError
 from .files import MeasurementUnavailableError, partition_languages, source_languages
 from .gate_result import CheckResult, ResultField
-from .policy import Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import LanguageRegistry, Layer, ParsedSpec, PolicyTable, RawTable
 from .runner import CheckDeadline
 
 
@@ -34,6 +34,15 @@ class Source(CommentSource):
     """Supply the repository and lookup policy needed when readers resolve concrete calls."""
     python_import_roots: tuple[str, ...]
     settings_files: tuple[str, ...]
+
+    def settings_languages(self, records: LanguageRegistry) -> tuple[str | None, ...]:
+        """Name the languages whose readers consume the configured settings files."""
+        if not self.settings_files:
+            return ()
+        return tuple(
+            language for language, record in records.items()
+            if record.reads_settings
+        )
 
 
 @dataclass(frozen=True, order=True)
@@ -107,17 +116,18 @@ class Measurement:
 def _measure(
     source: Source, languages: Mapping[str, str | None], *,
     driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]],
+    records: LanguageRegistry,
 ) -> Measurement:
     """Dispatch reader work by source language and collect all observed generality evidence."""
     result = Measurement()
     batches = partition_languages(languages)
-    if source.settings_files:
-        batches.setdefault("lisp", [])
+    for settings_language in source.settings_languages(records):
+        batches.setdefault(settings_language, [])
     for language, paths in batches.items():
         try:
             driver = driver_for(language)
         except MeasurementUnavailableError as error:
-            result.errors.extend(ReadError(path, f"{path}: {error}") for path in paths)
+            result.errors.extend(ReadError.for_paths(paths, str(error)))
         else:
             driver(source, paths, result)
     return result
@@ -181,11 +191,11 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
     )
     spec, run, selected, _classes = adapter_selection(context)
     assert isinstance(spec, _Policy)
-    languages = source_languages(context.root, selected, context.classes)
+    classified = source_languages(context.root, selected, context.classes)
     source = Source(
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec.settings_files,
     )
-    result = _measure(source, languages, driver_for=driver_for)
+    result = _measure(source, classified, driver_for=driver_for, records=context.language_drivers)
     return static_findings.source_occurrences(
         run,
         dict(result.report()),

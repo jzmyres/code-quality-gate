@@ -1,10 +1,8 @@
 """Resolve language dependencies, then evaluate module boundaries, cycles and tree structure."""
 from __future__ import annotations
 
-import ast
 import json
 import os.path
-import symtable
 import sys
 from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -17,10 +15,10 @@ from typing import Final, TypedDict
 from . import languages, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, optional_driver, CatalogRule,
+    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+    optional_driver, CatalogRule,
 )
 from .files import (
-    SourceLanguage,
     partition_languages,
     select_files,
 )
@@ -37,7 +35,7 @@ from .graph_evidence import (
     EdgeDriver as EdgeDriver,
 )
 from .graph_evidence import (
-    ElispGraphRows as ElispGraphRows,
+    GraphRows as GraphRows,
 )
 from .graph_evidence import (
     Extraction as Extraction,
@@ -48,7 +46,6 @@ from .graph_evidence import (
     EdgeRow,
     FunctionEvidence,
     ReaderDiagnostic,
-    SourceReadError,
     UnresolvedDiagnostic,
 )
 from .graph_evidence import (
@@ -59,7 +56,6 @@ from .graph_evidence import (
     GraphSource as GraphSource,
 )
 from .policy import (
-    Config,
     ConfigError,
     GateError,
     Layer,
@@ -69,7 +65,6 @@ from .policy import (
     RawTable,
     UsageError,
 )
-from .python_syntax import read_python
 from .runner import CheckDeadline
 
 
@@ -160,11 +155,8 @@ class UnresolvedReference:
 
 @dataclass(frozen=True, kw_only=True)
 class _DependencyInputs:
-    """Supply the Python lookup roots for graph extraction."""
-    python_import_roots: tuple[str, ...] = Config.python_import_roots
-
-
-_DEFAULT_DEPENDENCY_INPUTS = _DependencyInputs()
+    """Supply the language lookup roots for graph extraction."""
+    import_roots: tuple[str, ...]
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -173,7 +165,7 @@ class GraphExecution:
     partial: DependencyEvidence | None = None
     evidence_dir: Path | None = None
     budget: int = CHECK_BUDGET_SECONDS
-    driver_for: Callable[[str | None], EdgeDriver]
+    drivers: LanguageRegistry
 
 
 def unresolved(
@@ -282,30 +274,16 @@ def _matched_paths(modules: Iterable[str], patterns: tuple[str, ...]) -> set[str
     return {module for module in modules if any(fnmatchcase(module, pattern) for pattern in patterns)}
 
 
-def _defines_python_tests(tree: ast.Module) -> bool:
-    """Find a test method under unittest's name prefix, or a module-level test function."""
-    scopes = [("test_", tree.body)]
-    scopes.extend(("test", node.body) for node in ast.walk(tree) if isinstance(node, ast.ClassDef))
-    return any(
-        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(prefix)
-        for prefix, body in scopes for node in body
-    )
-
-
-def _defines_tests(root: Path, path: str, language: str | None) -> bool:
+def _defines_tests(
+    registry: LanguageRegistry, root: Path, path: str, language: str | None,
+) -> bool:
     """Tell a test-flagged file that holds test cases from the support files that suites share."""
-    if language == SourceLanguage.PYTHON:
-        try:
-            tree, _text, _encoding = read_python(path, root / path)
-        except (SourceReadError, OSError):
-            return True
-        return _defines_python_tests(tree)
-    if language == SourceLanguage.LISP:
-        try:
-            return "(ert-deftest" in (root / path).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            return True
-    return False
+    if language is None or language not in registry:
+        return False
+    reader: Callable[[Path, str], bool] = language_measurement(
+        registry, "test_definitions", language,
+    )
+    return bool(reader(root, path))
 
 
 def _suite_imports(edges: list[Edge], suites: set[str]) -> list[Edge]:
@@ -336,24 +314,28 @@ def _dependencies(
     root: Path,
     sources: Mapping[str, str],
     *,
-    selection: _DependencyInputs = _DEFAULT_DEPENDENCY_INPUTS,
+    selection: _DependencyInputs,
     execution: GraphExecution,
 ) -> Extraction:
     """Extract repository dependency edges and retain evidence for every unresolved reference."""
     root = root.absolute()
     modules = sorted(sources)
-    evidence = DependencyEvidence(python_import_roots=selection.python_import_roots)
+    evidence = DependencyEvidence(python_import_roots=selection.import_roots)
     if execution.partial is not None:
         evidence.reader_refusals = execution.partial.reader_refusals
         evidence.unresolved = execution.partial.unresolved
     resolved_root = root.resolve()
     paths = {str(resolved_root / module): module for module in modules}
-    graph = GraphSource(root, modules, paths, evidence, execution.evidence_dir, execution.budget)
+    commands = languages.Languages(execution.drivers).reader("launch_contract")
+    graph = GraphSource(
+        root, modules, paths, evidence, execution.evidence_dir, execution.budget, commands=commands,
+    )
     groups = partition_languages(sources)
     edges: list[Edge] = []
-    for language in dict.fromkeys((SourceLanguage.LISP, SourceLanguage.BASH, SourceLanguage.PYTHON, *groups)):
+    driver_for = edge_driver(execution.drivers)
+    for language in dict.fromkeys((*execution.drivers, *groups)):
         group_paths = groups.get(language, [])
-        measure = optional_driver(execution.driver_for, language)
+        measure = optional_driver(driver_for, language)
         if measure is None:
             continue
         CheckDeadline.mark("module graph dependencies")
@@ -685,98 +667,6 @@ def bounded_report(report: static_findings.ReportFields) -> static_findings.Repo
     return summary
 
 
-def _import_names(path: Path) -> Iterator[str]:
-    parts = path.with_suffix("").parts
-    if not all(part.isidentifier() for part in parts):
-        return
-    yield ".".join(parts)
-    if len(parts) > 1 and path.name == "__init__.py":
-        yield ".".join(parts[:-1])
-
-
-@dataclass(frozen=True)
-class PythonImports:
-    """Repository paths and identities used by graph and mutation analysis."""
-
-    root: Path
-    roots: tuple[str, ...]
-
-    @classmethod
-    def from_repository(cls, root: Path, roots: tuple[str, ...]) -> PythonImports:
-        """Validate import roots as real directories inside the checkout before resolving module names."""
-        canonical_root = root.resolve()
-        for relative in roots:
-            directory = canonical_root / relative
-            if Path(os.path.realpath(directory)) != directory or not directory.is_dir():
-                raise ValueError(
-                    f"python_import_roots: {relative!r}: expected an existing repository directory"
-                )
-        return cls(root, roots)
-
-    def directories(self, source: Path | None = None) -> list[str]:
-        """Provide configured import roots followed by the source file's own parent."""
-        directories = [str(self.root / directory) for directory in self.roots]
-        if source is not None:
-            directories.append(str(self.root / source.parent))
-        return directories
-
-    def _relative_paths(self, source: Path) -> Iterator[Path]:
-        for directory in self.roots:
-            if source.is_relative_to(directory):
-                yield source.relative_to(directory)
-
-    def package(self, source: Path) -> tuple[str, ...]:
-        """Infer the source's package from its most specific import root or its repository path."""
-        relative = min(self._relative_paths(source), key=lambda path: len(path.parts), default=source)
-        return relative.parts[:-1]
-
-    def _names(self, source: Path) -> Iterator[str]:
-        if source.suffix == SourceLanguage.PYTHON.suffix:
-            for relative in self._relative_paths(source):
-                yield from _import_names(relative)
-
-    def identities(self, paths: Iterable[str]) -> dict[str, frozenset[str]]:
-        """Index module names for source files, rejecting names supplied by multiple files."""
-        providers: dict[str, str] = {}
-        identities = {}
-        for path in sorted(set(paths)):
-            names = frozenset(self._names(Path(path)))
-            for name in sorted(names):
-                previous = providers.setdefault(name, path)
-                if previous != path:
-                    raise ValueError(f"ambiguous Python module {name!r}: {previous}, {path}")
-            identities[path] = names
-        return identities
-
-
-def callee_parts(node: ast.expr) -> tuple[str, ...]:
-    """Split a simple name or attribute chain into its ordered identifiers."""
-    attributes = []
-    while isinstance(node, ast.Attribute):
-        attributes.append(node.attr)
-        node = node.value
-    return (node.id, *reversed(attributes)) if isinstance(node, ast.Name) else ()
-
-
-def parse_source(root: Path, source: str) -> tuple[ast.Module, symtable.SymbolTable]:
-    """Read a Python file and build both its syntax tree and lexical binding table."""
-    try:
-        tree, text, _ = read_python(source, root / source)
-        table = symtable.symtable(text, source, "exec")
-    except SourceReadError as error:
-        reason = str(error).removeprefix(f"{source}: ")
-        raise SourceReadError(
-            f"{source}: expected readable, valid Python source, got {reason}",
-            line=error.line, stage=error.stage,
-        ) from error
-    except (SyntaxError, RecursionError) as error:
-        line = (error.lineno or 1) if isinstance(error, SyntaxError) else 1
-        raise SourceReadError(
-            f"{source}: expected readable, valid Python source, got {error}", line=line,
-        ) from error
-    return tree, table
-
-
 def _module_graph_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     programs = PolicyTable(raw, path, key).strings("programs", ())
     return ParsedSpec(_GraphSpec(programs), "module-graph/4", ("static",), threshold=0)
@@ -852,9 +742,7 @@ def read_graph(
     extraction = _dependencies(
         context.root,
         sources,
-        selection=_DependencyInputs(
-            python_import_roots=context.config.python_import_roots,
-        ),
+        selection=_DependencyInputs(import_roots=context.config.python_import_roots),
         execution=execution,
     )
     _require_graph_budget()
@@ -872,7 +760,7 @@ def _extract_graph(
         return cache.completed[key]
     extraction = read_graph(context, sources, GraphExecution(
         partial=partial, evidence_dir=context.evidence_dir,
-        budget=CHECK_BUDGET_SECONDS, driver_for=edge_driver(context.language_drivers),
+        budget=CHECK_BUDGET_SECONDS, drivers=context.language_drivers,
     ))
     if cache is not None and not _extraction_rows(extraction.evidence):
         cache.completed[key] = extraction
@@ -950,7 +838,9 @@ class _GraphRun:
         test_sources = test_suites.intersection(graph.modules)
         suites = frozenset(
             path for path in test_sources
-            if _defines_tests(context.root, path, source_kinds.get(path))
+            if _defines_tests(
+                context.language_drivers, context.root, path, source_kinds.get(path),
+            )
         )
         measured, measurement, cycles, suite_edges, program_edges = _measure_graph(
             graph, spec, test_sources=test_sources, suites=suites,

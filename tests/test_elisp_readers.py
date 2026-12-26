@@ -11,7 +11,8 @@ from unittest import mock
 
 from support import FixtureCase
 
-from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface, speculative_generality
+from types import ModuleType
+from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, speculative_generality
 from quality_gate import adapters
 from quality_gate.api_contract import ApiFinding
 from quality_gate.api_shape import ApiSources
@@ -109,6 +110,11 @@ _SHAPES = {
 }
 
 
+def _elisp_facts() -> ModuleType:
+    from quality_gate import elisp_facts
+    return elisp_facts
+
+
 _NO_DETECTOR_PROBE = """\
 import json
 import sys
@@ -117,7 +123,7 @@ from pathlib import Path
 
 time.monotonic = lambda: 0.0
 sys.path.insert(0, sys.argv[1])
-from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, env_surface
+from quality_gate import compat_shims, elisp_crap, elisp_facts, elisp_lang, elisp_lint
 from quality_gate.comments import CommentSource
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
@@ -171,7 +177,10 @@ capture("shims", lambda: observations(
 
 
 def graph_reader():
-    graph = GraphSource(root, files, {item: item for item in files}, DependencyEvidence(), None, 30)
+    graph = GraphSource(
+        root, files, {item: item for item in files},
+        DependencyEvidence(python_import_roots=()), None, 30,
+    )
     edges = [[edge.source, edge.target, edge.line, edge.kind]
              for edge in elisp_lang.measure_edges(graph, files, None)]
     return {
@@ -187,7 +196,7 @@ def graph_reader():
 
 capture("graph", graph_reader)
 def environment_reader():
-    rows, errors = env_surface._elisp_findings(root, [path], 30)
+    rows, errors = elisp_facts.measure_env_surface(root, [path], budget=30)
     return {"rows": [[row.path, row.line, row.name, row.access] for row in rows], "errors": errors}
 
 
@@ -233,7 +242,7 @@ capture("variant", lambda: {
 })
 
 
-index = elisp_lang.measure_shape_facts(ShapeSources(root, {path: None}))[path]
+index = elisp_lang.measure_shape_facts(ShapeSources(root, {path: None}, python_import_roots=()))[path]
 
 
 def shape_reader():
@@ -308,7 +317,9 @@ class BindingReaderTests(FixtureCase):
         source = speculative_generality.Source(self.repo, float, 30, (), ())
         shims = compat_shims.Source(self.repo, float, 30, ())
         generality = speculative_generality.Measurement()
-        graph = GraphSource(self.repo, files, {path: path}, DependencyEvidence(), None, 30)
+        graph = GraphSource(
+            self.repo, files, {path: path}, DependencyEvidence(python_import_roots=()), None, 30,
+        )
 
         error_readers: dict[str, Callable[[], object]] = {
             "comments": lambda: elisp_lang.measure_comments(source, files)[1],
@@ -318,7 +329,9 @@ class BindingReaderTests(FixtureCase):
             "module graph": lambda: elisp_lang._elisp_reader_errors(
                 elisp_lang._read_graph_elisp(graph, files),
             ),
-            "environment surface": lambda: env_surface._elisp_findings(self.repo, files, 30)[1],
+            "environment surface": lambda: _elisp_facts().measure_env_surface(
+                self.repo, files, budget=30,
+            )[1],
             "complexity": partial(self.complexity_error, files),
             "compile and checkdoc": partial(elisp_lint.measure, self.repo, files, LintSpec((), 30)),
         }
@@ -331,14 +344,20 @@ class BindingReaderTests(FixtureCase):
 
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
                          consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
-        function = NativeFunction(path, "bindings-sample", 10, 18, 0, "", ())
+        function = NativeFunction(
+            path, "bindings-sample", 10, 18, 0, "", (),
+            namespace=SourceLanguage.LISP.call_namespace,
+        )
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
             "variant dispatch": partial(
                 elisp_lang.measure_variant_shapes, self.repo, files,
                 adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
             ),
-            "shape": partial(elisp_lang.measure_shape_facts, ShapeSources(self.repo, {path: None})),
+            "shape": partial(
+                elisp_lang.measure_shape_facts,
+                ShapeSources(self.repo, {path: None}, python_import_roots=()),
+            ),
             "API shape": partial(_lisp_api_shape, api),
             "mutation": partial(elisp_lang.measure_mutants, function, BINDINGS.encode()),
         }
@@ -501,7 +520,8 @@ class BindingReaderTests(FixtureCase):
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
                          consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
         graph = GraphSource(
-            self.repo, files, {path: path for path in files}, DependencyEvidence(), None, 30,
+            self.repo, files, {path: path for path in files},
+            DependencyEvidence(python_import_roots=()), None, 30,
         )
 
         def generality_failure() -> list[tuple[str, int | None]]:
@@ -534,7 +554,7 @@ class BindingReaderTests(FixtureCase):
                 )
             ],
             "environment surface": lambda: _text_failure_pairs(
-                env_surface._elisp_findings(self.repo, files, 30)[1],
+                _elisp_facts().measure_env_surface(self.repo, files, budget=30)[1],
             ),
             "complexity": complexity_failure,
             "compile and checkdoc": lambda: _exception_failure_pairs(
@@ -550,14 +570,19 @@ class BindingReaderTests(FixtureCase):
                 ),
             ),
             "shape": lambda: _exception_failure_pairs(
-                lambda: elisp_lang.measure_shape_facts(ShapeSources(self.repo, dict.fromkeys(files))),
+                lambda: elisp_lang.measure_shape_facts(
+                    ShapeSources(self.repo, dict.fromkeys(files), python_import_roots=()),
+                ),
             ),
             "API shape": lambda: _exception_failure_pairs(
                 lambda: _lisp_api_shape(api),
             ),
             "mutation": lambda: _exception_failure_pairs(
                 lambda: elisp_lang.measure_mutants(
-                    NativeFunction(broken, "broken-sample", 3, 5, 0, "", ()),
+                    NativeFunction(
+                        broken, "broken-sample", 3, 5, 0, "", (),
+                        namespace=SourceLanguage.LISP.call_namespace,
+                    ),
                     (self.repo / broken).read_bytes(),
                 ),
             ),
@@ -570,7 +595,10 @@ class BindingReaderTests(FixtureCase):
     def test_mutation_reader_execution_error_is_unsupported(self) -> None:
         path = "sample.el"
         self.add_file(path, "(defun sample (x) x)\n")
-        function = NativeFunction(path, "sample", 1, 1, 0, "", ())
+        function = NativeFunction(
+            path, "sample", 1, 1, 0, "", (),
+            namespace=SourceLanguage.LISP.call_namespace,
+        )
         missing = RunResult((), "error", None, error="emacs missing")
         content = (self.repo / path).read_bytes()
         raised: BaseException | None = None
@@ -613,11 +641,11 @@ class BindingReaderTests(FixtureCase):
         aliases, errors = elisp_lang.measure_compat_shims(shims, files)
         self.assertEqual(errors, [])
         self.assertEqual({(row.path, row.target) for row in aliases}, expected)
-        evidence = DependencyEvidence()
+        evidence = DependencyEvidence(python_import_roots=())
         graph = GraphSource(self.repo, files, {path: path for path in files}, evidence, None, 30)
         self.assertEqual(list(elisp_lang.measure_edges(graph, files, None)), [])
         self.assertEqual({row["file"] for row in evidence.providers if row["line"] == 4}, set(files))
-        reads, failures = env_surface._elisp_findings(self.repo, files, 30)
+        reads, failures = _elisp_facts().measure_env_surface(self.repo, files, budget=30)
         self.assertEqual(failures, [])
         self.assertEqual({row.path for row in reads if row.name == "VAR"}, set(files))
         self.assertIsNone(self.complexity_error(files))
@@ -628,12 +656,16 @@ class BindingReaderTests(FixtureCase):
         self.assertEqual({row.path for row in surfaces if row.literal == "tool"}, set(files))
         variants = elisp_lang.measure_variant_shapes(self.repo, files, {})
         self.assertTrue(expected.issubset(variants.readers))
-        index = elisp_lang.measure_shape_facts(ShapeSources(self.repo, dict.fromkeys(files)))
+        index = elisp_lang.measure_shape_facts(
+            ShapeSources(self.repo, dict.fromkeys(files), python_import_roots=()),
+        )
         self.assertEqual({(path, row.name) for path in files for row in index[path].functions
                           if row.start_line == 2}, expected)
         api = elisp_lang.measure_api(self.repo, files)
         findings = api.findings(frozenset(files), frozenset())
         self.assertTrue(expected.issubset((row.path, row.name) for row in findings))
-        function = NativeFunction("deep.el", "deep-sample", 1, 1, 0, "", ())
+        function = NativeFunction(
+            "deep.el", "deep-sample", 1, 1, 0, "", (), namespace=SourceLanguage.LISP.call_namespace,
+        )
         mutants = elisp_lang.measure_mutants(function, (self.repo / function.path).read_bytes())
         self.assertEqual([change.replacement for change in mutants.changes], ["2"])

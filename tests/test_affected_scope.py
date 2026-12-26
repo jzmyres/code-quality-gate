@@ -22,7 +22,7 @@ from support import (
 )
 
 from quality_gate import (
-    adapters, comments, env_surface, files, policy, python_lang, runner, source_chars,
+    adapters, files, policy, python_lang, runner, source_chars,
 )
 
 __all__ = ()
@@ -390,10 +390,13 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.delta.verify_base()
         self.add_file("pkg/new.py", "import os\nos.getenv('FIXTURE_KEY')  # forbidden fixture note\n"
                       + peer.replace("choose", "select"))
+        from quality_gate import python_env, python_facts
         with (
-            mock.patch.object(comments, "_python_findings", wraps=comments._python_findings) as comment_read,
             mock.patch.object(
-                env_surface, "_python_findings", wraps=env_surface._python_findings,
+                python_facts, "_python_findings", wraps=python_facts._python_findings,
+            ) as comment_read,
+            mock.patch.object(
+                python_env, "_python_findings", wraps=python_env._python_findings,
             ) as env_read,
             mock.patch.object(
                 python_lang, "_read_source", wraps=python_lang._read_source,

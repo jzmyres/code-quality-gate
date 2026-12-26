@@ -1210,7 +1210,7 @@ def cycle_traversal() -> Iterator[tuple[list[str], Extraction, mock.MagicMock]]:
         Edge("b.py", "a.py", 1),
         Edge("b.py", "leaf.py", 1),
     ]
-    extraction = Extraction(paths, edges, DependencyEvidence())
+    extraction = Extraction(paths, edges, DependencyEvidence(python_import_roots=()))
     with (
         mock.patch.object(
             AdapterContext, "registered_languages", return_value=dict.fromkeys(paths, "python"),

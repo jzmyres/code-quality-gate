@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 @dataclass(frozen=True, kw_only=True)
-class LispDeclarations:
+class InterfaceDeclarations:
     """Name the definition forms that declare an interface for callers outside the repository."""
 
     definers: frozenset[str]

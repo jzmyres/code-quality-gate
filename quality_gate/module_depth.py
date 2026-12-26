@@ -162,7 +162,7 @@ def _measure_graph(context: AdapterContext) -> tuple[_NameUsers, list[str]]:
     assert isinstance(classes, InventoryClasses)
     sources = context.registered_languages(sorted(classes.code_paths))
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
-        evidence_dir=context.evidence_dir, driver_for=module_graph.edge_driver(context.language_drivers),
+        evidence_dir=context.evidence_dir, drivers=context.language_drivers,
     ))
     refusals = {
         row["file"]: f"{row['file']}: {row['line']}: {row['message']}"

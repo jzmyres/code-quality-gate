@@ -13,7 +13,7 @@ from .api_contract import ApiFinding, ApiSources
 from .api_shape import placeholder_docstring
 from .files import Repository
 from .graph_evidence import SourceReadError
-from .module_graph import PythonImports
+from .python_graph import PythonImports
 from .policy import GateError
 from .python_syntax import declared_exports, is_private_name, read_python
 

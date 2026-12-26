@@ -41,7 +41,7 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
-from .files import DynamicEvaluation, SourceLanguage
+from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
 from .languages import (
@@ -75,14 +75,13 @@ from .lint import (
 )
 from .module_graph import (
     Edge,
-    ElispGraphRows,
+    GraphRows,
     GraphSource,
-    PythonImports,
     UnresolvedReference,
-    callee_parts,
     measured_path,
     unresolved,
 )
+from .python_graph import PythonImports, callee_parts, parse_source as parse_source
 from .policy import CheckDef, GateError, PolicyTable, RawTable, UnsupportedError
 from .python_crap import (
     TYPING_MODULES,
@@ -110,7 +109,7 @@ from .python_syntax import (
 )
 from .runner import ExecutionOutcome, ProcessSupervisor, RunLimits, RunResult, Workers, CheckDeadline, run
 from .runner import Scratch, copy_environment, environment_option
-from .launches import Entry, Launch, Words, command_entries
+from .launches import ContractLookup, Entry, Launch, Words, command_entries
 from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
 
@@ -1736,6 +1735,7 @@ class _LaunchedEntry:
     line: int
     entry: Entry
     operand: ast.expr | None
+    language: str | None = None
 
 
 def _launch_edges(
@@ -1904,7 +1904,7 @@ def _read_repository_source(
     if not _repository_python_path(root, path):
         return None
     try:
-        return module_graph.parse_source(root, path.relative_to(root).as_posix())
+        return parse_source(root, path.relative_to(root).as_posix())
     except ValueError:
         return None
 
@@ -2327,9 +2327,10 @@ class _PythonSource:
 def _extract_python(
     root: Path, source: str, *,
     discovery: _PythonDiscovery | None = None, providers: dict[str, str] | None = None,
+    contracts: ContractLookup | None = None,
 ) -> _PythonSource:
     """Read imports and dynamic loader references together with their source binding context."""
-    tree, table = module_graph.parse_source(root, source)
+    tree, table = parse_source(root, source)
     nodes = list(ast.walk(tree))
     imports = [node for node in nodes if isinstance(node, _IMPORTS)]
     if discovery is None:
@@ -2340,7 +2341,7 @@ def _extract_python(
         list(_loader_references(tree)),
         list(bindings.calls(discovery, Path(source), providers)),
         _sole_imports(table, imports),
-        list(_launched_entries(source, bindings)),
+        list(_launched_entries(source, bindings, contracts)) if contracts is not None else [],
     )
 
 
@@ -2386,6 +2387,7 @@ def _python_edges(
     refusals: list[ReaderRefusal],
     *,
     inputs: _PythonGraphInputs,
+    graph_contracts: ContractLookup,
 ) -> Iterator[Edge]:
     python_modules = inputs.python_modules
     identities = imports.identities(python_modules)
@@ -2395,7 +2397,10 @@ def _python_edges(
     dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
     for source in sorted(python_modules):
         try:
-            facts = _extract_python(imports.root, source, discovery=discovery, providers=paths)
+            facts = _extract_python(
+                imports.root, source, discovery=discovery, providers=paths,
+                contracts=graph_contracts,
+            )
         except SourceReadError as error:
             refusals.append(error.refusal(source))
             continue
@@ -2414,22 +2419,28 @@ def _python_edges(
 
 
 def measure_edges(
-    graph: GraphSource, sources: list[str], _prepared: ElispGraphRows | None,
+    graph: GraphSource, sources: list[str], _prepared: GraphRows | None,
 ) -> Iterator[Edge]:
     """Resolve Python module references and retain diagnostics when a target remains unknown."""
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
-    module_files = {head + suffix: head for head in _LOADER_HEADS for suffix in all_suffixes()}
+    module_files = dict(map(
+        lambda pair: (pair[0] + pair[1], pair[0]),
+        itertools.product(_LOADER_HEADS, all_suffixes()),
+    ))
     shadow_modules: dict[str, str] = {}
     for module in graph.modules:
         path = Path(module)
         heads = _LOADER_HEADS.intersection(path.parts[:-1])
-        if path.name in module_files:
-            heads.add(module_files[path.name])
+        heads.add(module_files.get(path.name, ""))
+        heads.discard("")
         for head in heads:
             shadow_modules.setdefault(head, module)
+    if graph.commands is None:
+        raise ValueError("Python module graph requires launch contracts")
     return _python_edges(
         imports,
         graph.evidence.reader_refusals,
+        graph_contracts=graph.commands,
         inputs=_PythonGraphInputs(
             python_modules=sources,
             literal_paths=graph.paths,
@@ -4133,22 +4144,22 @@ def _script_launch_of(
 
 
 def _launch_entries(
-    source: str, launch: _Launch, names: dict[str, str],
-) -> Sequence[tuple[Entry, ast.expr | None]]:
+    source: str, launch: _Launch, names: dict[str, str], contracts: ContractLookup,
+) -> tuple[str | None, Sequence[tuple[Entry, ast.expr | None]]]:
     """Find the entries a launch runs, with None for a command the source does not list."""
     if launch.script is not None:
-        return ((Entry.SCRIPT, launch.script),)
+        return None, ((Entry.SCRIPT, launch.script),)
     built = _script_launch_of(source, launch.argv, names)
     if built is not None and built[1].script is not None:
-        return ()
+        return None, ()
     command = launch.command()
     if not command or isinstance(command[0], ast.Starred):
-        return ((Entry.SCRIPT, None),)
+        return None, ((Entry.SCRIPT, None),)
     words = Words[ast.expr](
         literal=partial(_launch_word, names=names),
         spread=lambda word: isinstance(word, ast.Starred), inline=ast.Constant,
     )
-    return command_entries(command, words, search_path=launch.search_path)
+    return command_entries(command, words, search_path=launch.search_path, contracts=contracts)
 
 
 def _launch_word(word: ast.expr, *, names: dict[str, str]) -> str | None:
@@ -4170,7 +4181,9 @@ def _launch_bindings(
     return scopes
 
 
-def _launched_entries(source: str, bindings: _DynamicBindings) -> Iterator[_LaunchedEntry]:
+def _launched_entries(
+    source: str, bindings: _DynamicBindings, contracts: ContractLookup,
+) -> Iterator[_LaunchedEntry]:
     """List the entries that the process launches of one file run."""
     parents = _syntax_parents(bindings.nodes)
     scopes = _launch_bindings(source, bindings, parents)
@@ -4183,15 +4196,18 @@ def _launched_entries(source: str, bindings: _DynamicBindings) -> Iterator[_Laun
         found = _script_launch_of(source, node, names)
         if found is not None:
             launcher, launch = found
-            for entry, operand in _launch_entries(source, launch, names):
-                yield _LaunchedEntry(launcher, node.lineno, entry, operand)
+            language, entries = _launch_entries(source, launch, names, contracts)
+            for entry, operand in entries:
+                yield _LaunchedEntry(launcher, node.lineno, entry, operand, language)
 
 
-def measure_launches(root: Path, paths: list[str]) -> list[Launch]:
+def measure_launches(
+    root: Path, paths: list[str], *, contracts: ContractLookup,
+) -> list[Launch]:
     """Read the entries of each process launch, with None where the source does not spell one."""
     launches = []
     for path in paths:
-        facts = _extract_python(root, path)
+        facts = _extract_python(root, path, contracts=contracts)
         for found in facts.launches:
             if found.operand is None:
                 value = None
@@ -4199,7 +4215,9 @@ def measure_launches(root: Path, paths: list[str]) -> list[Launch]:
                 value = _path_operand(found.operand, facts.sole_imports)[0]
             else:
                 value = _string_literal(found.operand)
-            launches.append(Launch(path, found.line, found.entry, value))
+            launches.append(Launch(
+                path, found.line, found.entry, value, language=found.language,
+            ))
     return launches
 
 
@@ -4495,16 +4513,23 @@ class _PythonShapeSites:
                 name = target.rpartition(".")[2]
                 link = self.links.get(child)
                 if link is None:
-                    self.calls.append(CallSite(name, target, self.path, child.lineno, owner))
+                    self.calls.append(CallSite(
+                        name, target, self.path, child.lineno, owner,
+                        namespace=SourceLanguage.PYTHON.call_namespace,
+                    ))
                 else:
                     self.calls.append(CallSite(
                         name, target, self.path, child.lineno, owner,
                         definition=link.definition, exact=not link.unresolved,
                         unresolved=link.unresolved, dispatch_name=link.name,
+                        namespace=SourceLanguage.PYTHON.call_namespace,
                     ))
             if (value := _shape_value_location(child, node)) is not None:
                 name, line = value
-                self.references.append(CallSite(name, name, self.path, line, owner, body_owners))
+                self.references.append(CallSite(
+                    name, name, self.path, line, owner, body_owners,
+                    namespace=SourceLanguage.PYTHON.call_namespace,
+                ))
             self.record_literal_or_registration(child, owner, body_owners)
             self.walk(child, owner, body_owners)
 
@@ -4517,7 +4542,8 @@ class _PythonShapeSites:
             case ast.FunctionDef() | ast.AsyncFunctionDef():
                 self.references.extend(
                     CallSite(node.name, node.name, self.path, decorator.lineno, caller, enclosing,
-                             definition=self.identities[id(node)])
+                             definition=self.identities[id(node)],
+                             namespace=SourceLanguage.PYTHON.call_namespace)
                     for decorator in _registration_decorators(node)
                 )
 
@@ -4793,7 +4819,8 @@ def _shape_class_references(
             caller = next(iter(enclosing), None)
             references[scope.path].extend(
                 CallSite(function.final_name, function.name, scope.path, expression.lineno,
-                         caller, enclosing, definition=function.identity)
+                         caller, enclosing, definition=function.identity,
+                         namespace=SourceLanguage.PYTHON.call_namespace)
                 for function in methods.get(cls, ())
             )
     return references
@@ -5907,7 +5934,7 @@ def _test_import_bindings(nodes: list[ast.AST]) -> Iterable[tuple[str, str]]:
 
 def _test_load_paths(nodes: list[ast.AST]) -> set[str]:
     return {
-        ".".join(module_graph.callee_parts(node))
+        ".".join(callee_parts(node))
         for node in nodes
         if isinstance(node, (ast.Name, ast.Attribute)) and isinstance(node.ctx, ast.Load)
     }
@@ -5956,7 +5983,7 @@ def _stable_test_imports(nodes: list[ast.AST], bindings: Counter[str]) -> dict[s
 
 
 def _test_callee(node: ast.expr, imports: dict[str, str]) -> str:
-    paths = {".".join(module_graph.callee_parts(node))}
+    paths = {".".join(callee_parts(node))}
     return next(
         (target for local, imported in imports.items()
          for target in _qualify_test_paths(paths, local, imported)),
@@ -6061,7 +6088,7 @@ def _mutation_test_cohorts(
     read_source: Callable[[Path, str], str],
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
     """Match Python tests to changed functions and rank the optional pytest cohorts."""
-    imports = module_graph.PythonImports.from_repository(context.root, context.config.python_import_roots)
+    imports = PythonImports.from_repository(context.root, context.config.python_import_roots)
     module_names = imports.identities(context.inventory_files)
     tests = _tests_by_function(
         context.root, functions, test_files, module_names, read_source=read_source,
@@ -6077,7 +6104,7 @@ def _mutation_test_cohorts(
     return tests, _preferred_pytest_tests(functions, tests, module_names, references, exact)
 
 
-_DEFAULT_TEST_PATTERN = "test*.py"
+_DEFAULT_TEST_PATTERN = InventoryClasses.test_name_patterns()[0]
 _SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
 _COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
 _UNITTEST_SUMMARY = re.compile(

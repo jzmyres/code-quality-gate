@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
 
-from support import fixture_check, fixture_context
+from support import GATE, fixture_check, fixture_context
 
 from quality_gate import (
     adapters,
@@ -20,8 +20,12 @@ from quality_gate import (
     elisp_crap,
     elisp_lang,
     elisp_tests,
+    env_surface,
+    files,
     languages,
     module_graph,
+    profile,
+    programs,
     python_crap,
     python_lang,
     python_syntax,
@@ -63,21 +67,184 @@ class LanguageRegistryTests(unittest.TestCase):
         self.assertIsNone(self.drivers[SourceLanguage.BASH].private_name)
         self.assertIsNone(self.drivers[SourceLanguage.MAKE].private_name)
 
-    def test_crap_language_evidence_imports_no_check_result_type(self) -> None:
-        for module in (python_crap, elisp_crap, shell_crap):
-            with self.subTest(module=module.__name__):
-                filename = module.__file__
-                self.assertIsNotNone(filename)
-                assert filename is not None
-                tree = ast.parse(Path(filename).read_text(encoding="utf-8"))
-                imported = {
-                    alias.name
-                    for node in ast.walk(tree)
-                    if isinstance(node, (ast.Import, ast.ImportFrom))
-                    for alias in node.names
-                }
-                self.assertNotIn("CheckResult", imported)
-                self.assertNotIn("CheckRun", imported)
+    def language_files(self) -> list[Path]:
+        root = GATE / "quality_gate"
+        found = [
+            path for path in root.glob("*.py")
+            if path.name.startswith(("python_", "elisp_", "shell_", "make_", "toml_", "yaml_"))
+            or path.name in {
+                "test_shards.py", "pytest_cost.py", "pytest_mutation_run.py",
+                "suite_probe.py", "covrun.py", "coverage_tool.py", "unittest_bootstrap.py",
+            }
+        ]
+        found.append(root / "elisp" / "__init__.py")
+        return sorted(found)
+
+    def shared_modules(self) -> list[Path]:
+        language = set(self.language_files())
+        return sorted(
+            path for path in (GATE / "quality_gate").glob("*.py")
+            if path not in language and path.name not in {"adapters.py", "files.py", "__init__.py"}
+        )
+
+    def test_language_files_import_no_check_result_or_run(self) -> None:
+        offenders = []
+        forbidden = {"CheckResult", "CheckRun"}
+        for path in self.language_files():
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    blocked = any(
+                        alias.name in {"gate_result", "quality_gate.gate_result"}
+                        or alias.name.endswith(".gate_result")
+                        for alias in node.names
+                    )
+                elif isinstance(node, ast.ImportFrom):
+                    module = node.module or ""
+                    names = {alias.name for alias in node.names}
+                    blocked = (
+                        module in {"gate_result", "quality_gate.gate_result"}
+                        or module.endswith(".gate_result")
+                        or "gate_result" in names
+                        or bool(names & forbidden)
+                    )
+                else:
+                    continue
+                if blocked:
+                    offenders.append(
+                        f"{path.relative_to(GATE)}:{node.lineno}: imports {ast.unparse(node)}"
+                    )
+        self.assertEqual("", "\n".join(offenders))
+
+    def test_shared_modules_import_no_language_file_and_name_no_language(self) -> None:
+        language_modules = {path.stem for path in self.language_files()} | {"elisp"}
+        language_names = {"python", "lisp", "bash", "emacs", "elisp", "make", "toml", "yaml"}
+        catalog_data = {"_NO_FIXTURE", "_NO_FLAG_FIXTURE", "_PINS_BY_LANGUAGE"}
+        offenders: list[str] = []
+        for path in self.shared_modules():
+            filename = path.name
+            stack: list[object] = list(ast.parse(path.read_text(encoding="utf-8")).body)
+            while stack:
+                node = stack.pop()
+                if not isinstance(node, ast.AST):
+                    continue
+                match node:
+                    case ast.Expr(value=ast.Constant(value=str())):
+                        continue
+                    case ast.Assign(targets=[ast.Name(id=name)]) if name in catalog_data:
+                        continue
+                    case ast.AnnAssign(target=ast.Name(id=name)) if name in catalog_data:
+                        continue
+                    case ast.AnnAssign(
+                        target=ast.Name(id="TABLE"),
+                        value=ast.Call(args=[ast.Dict(values=values)]),
+                    ) if filename == "interface.py":
+                        stack.extend(values)
+                        continue
+                    case ast.Call(func=func):
+                        called = (
+                            func.attr if isinstance(func, ast.Attribute)
+                            else func.id if isinstance(func, ast.Name) else ""
+                        )
+                        if called in {"CatalogRule", "catalog"}:
+                            continue
+                        if called == "AdapterDescriptor":
+                            stack.extend(node.args)
+                            stack.extend(
+                                keyword.value for keyword in node.keywords if keyword.arg != "rules"
+                            )
+                            continue
+                    case ast.Constant(value=value):
+                        if value in language_names:
+                            offenders.append(f"{path.relative_to(GATE)}:{node.lineno}: names {value!r}")
+                        continue
+                    case ast.Attribute(value=ast.Name(id="SourceLanguage"), attr=attr):
+                        if attr not in {"of_interpreter", "of_suffix"}:
+                            offenders.append(
+                                f"{path.relative_to(GATE)}:{node.lineno}: names {ast.unparse(node)}"
+                            )
+                        continue
+                    case ast.Import(names=aliases):
+                        if any(alias.name.rsplit(".", 1)[-1] in language_modules for alias in aliases):
+                            offenders.append(
+                                f"{path.relative_to(GATE)}:{node.lineno}: imports {ast.unparse(node)}"
+                            )
+                        continue
+                    case ast.ImportFrom(module=module, names=aliases):
+                        target = module or ""
+                        names = {alias.name for alias in aliases}
+                        if target.rsplit(".", 1)[-1] in language_modules or (
+                            target in {"", "quality_gate"} and names & language_modules
+                        ):
+                            offenders.append(
+                                f"{path.relative_to(GATE)}:{node.lineno}: imports {ast.unparse(node)}"
+                            )
+                        continue
+                for value in vars(node).values():
+                    if isinstance(value, list):
+                        stack.extend(value)
+                    elif isinstance(value, ast.AST):
+                        stack.append(value)
+        self.assertEqual("", "\n".join(sorted(offenders)))
+
+    def test_made_up_language_receives_shared_check_results(self) -> None:
+        from quality_gate.languages import EnvironmentFinding
+
+        def read_comments(
+            context: comments.CommentSource, paths: list[str],
+        ) -> tuple[list[comments.Finding], list[comments.ReadError]]:
+            return [comments.Finding.from_text(path, 1, "# made") for path in paths], []
+
+        def read_environment(
+            root: Path, paths: list[str],
+        ) -> tuple[list[EnvironmentFinding], list[str]]:
+            return [EnvironmentFinding("MADE", path, 1, "read") for path in paths], []
+
+        try:
+            record = languages.Language(
+                read_comments, None, None, None,
+                test_definitions=lambda root, path: True,
+                env_surface=read_environment,
+                module_paths=lambda context, classified, modules: (
+                    set(classified) if "sample" in modules else set()
+                ),
+                launch_contract=lambda name, arguments, words: (),
+                crap_check_id="madeup-crap",
+            )
+        except TypeError as error:
+            self.fail(f"registry cannot declare a language's shared check facts: {error}")
+        registry = {**self.drivers, "madeup": record}
+        tree = comments.CommentSource(Path("."), runner.CheckDeadline.remaining, 30)
+        rows, errors = comments._measure(
+            tree, ["sample.madeup"], {"sample.madeup": "madeup"},
+            driver_for=languages.Languages(registry).reader("comments"),
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual([row.text for row in rows], ["# made"])
+        classes = files.InventoryClasses(
+            {"sample.madeup": "madeup"}, {"sample.madeup": files.Source("madeup")},
+            set(), gitlinks=set(),
+        )
+        context = replace(
+            fixture_context(check=fixture_check("env_surface", "env_surface")),
+            root=Path("."), classes=classes, files=["sample.madeup"],
+            inventory_files=["sample.madeup"], language_drivers=registry,
+        )
+        findings, failures = env_surface._measure_environment(context, ["sample.madeup"])
+        self.assertEqual(failures, [])
+        self.assertEqual(findings, [EnvironmentFinding("MADE", "sample.madeup", 1, "read")])
+        self.assertTrue(module_graph._defines_tests(registry, Path("."), "sample.madeup", "madeup"))
+        self.assertEqual(
+            programs.module_paths(context, {"sample.madeup": "madeup"}, {"sample"}),
+            {"sample.madeup"},
+        )
+        self.assertEqual(profile._crap_check_id(registry, "madeup"), "madeup-crap")
+        without = replace(record, test_definitions=None, crap_check_id=None)
+        missing = {**self.drivers, "madeup": without}
+        with self.assertRaisesRegex(MeasurementUnavailableError, "madeup: test definitions not measured"):
+            module_graph._defines_tests(missing, Path("."), "sample.madeup", "madeup")
+        with self.assertRaisesRegex(MeasurementUnavailableError, "madeup: crap check id not declared"):
+            profile._crap_check_id(missing, "madeup")
 
     def test_missing_measurements_are_explicit(self) -> None:
         shell = self.drivers["bash"]
@@ -93,8 +260,9 @@ class LanguageRegistryTests(unittest.TestCase):
                 SourceLanguage.MAKE, SourceLanguage.TOML, SourceLanguage.YAML,
             },
         )
+        from quality_gate import yaml_lang
         yaml = self.drivers[SourceLanguage.YAML]
-        self.assertIs(yaml.comments, comments.measure_yaml)
+        self.assertIs(yaml.comments, yaml_lang.measure_comments)
         self.assertIsNone(yaml.module_edges)
         for name in (SourceLanguage.PYTHON, SourceLanguage.LISP, SourceLanguage.BASH):
             with self.subTest(language=name):
@@ -132,7 +300,8 @@ class LanguageRegistryTests(unittest.TestCase):
             graph = module_graph._dependencies(
                 root,
                 {"caller.py": "python", "target.py": "python", "sample.sh": "bash"},
-                execution=module_graph.GraphExecution(driver_for=module_graph.edge_driver(self.drivers)),
+                selection=module_graph._DependencyInputs(import_roots=(".",)),
+                execution=module_graph.GraphExecution(drivers=self.drivers),
             )
         self.assertEqual(graph.modules, ["caller.py", "sample.sh", "target.py"])
         self.assertEqual([(edge.source, edge.target) for edge in graph.edges], [("caller.py", "target.py")])
@@ -184,8 +353,9 @@ class LanguageRegistryTests(unittest.TestCase):
                 shape._shape_driver(self.drivers)(SourceLanguage.BASH)
 
     def test_registry_exposes_the_measurement_entry_points(self) -> None:
+        from quality_gate import python_facts
         for language, implementation, comment_driver in (
-            (SourceLanguage.PYTHON, python_lang, comments.measure_python),
+            (SourceLanguage.PYTHON, python_lang, python_facts.measure_comments),
             (SourceLanguage.LISP, elisp_lang, elisp_lang.measure_comments),
             (SourceLanguage.BASH, shell_lang, shell_lang.measure_comments),
         ):
@@ -243,7 +413,7 @@ class LanguageRegistryTests(unittest.TestCase):
         )
         driver = shell_syntax.GRAPH_SHELL_PARSER
         index = shell_lang.measure_shape_facts(
-            languages.ShapeSources(Path("."), {path: source}), parse_shell=driver,
+            languages.ShapeSources(Path("."), {path: source}, python_import_roots=()), parse_shell=driver,
         )
         function, = index[path].functions
         try:
@@ -265,7 +435,7 @@ class LanguageRegistryTests(unittest.TestCase):
         source = b"f() { :; }\n"
         driver = shell_syntax.GRAPH_SHELL_PARSER
         index = shell_lang.measure_shape_facts(
-            languages.ShapeSources(Path("."), {path: source}), parse_shell=driver,
+            languages.ShapeSources(Path("."), {path: source}, python_import_roots=()), parse_shell=driver,
         )
         function, = index[path].functions
         assert isinstance(function, languages.NativeFunction)
