@@ -1144,11 +1144,11 @@ class _RefactorSources:
     tests: set[str] = field(default_factory=set)
 
     def add(
-        self, language: str, name: str, content: bytes, category: str, path: str, line: int | None,
+        self, language: str, name: str, content: bytes, origin: tuple[str, int | None], *, is_test: bool,
     ) -> None:
         self.contents[language][name] = content
-        self.origins[name] = path, line
-        if category == "test":
+        self.origins[name] = origin
+        if is_test:
             self.tests.add(name)
 
     def write_hosts(
@@ -1168,6 +1168,7 @@ class _RefactorSources:
 
 @dataclass
 class _TreeRead:
+    tests: set[str]
     functions: list[_CodeFunction] = field(default_factory=list)
     reasons: dict[str, str] = field(default_factory=dict)
 
@@ -1202,7 +1203,8 @@ class _RefactorState:
         for path in paths:
             self.totals.pop(path, None)
             self.reasons.pop(path, None)
-        self.reasons.update(tree.reasons)
+        for path in tree.reasons.keys() - tree.tests:
+            self.reasons[path] = tree.reasons[path]
         for item in tree.functions:
             if item.category == "production":
                 self.totals[item.path] += item.function.cc
@@ -1332,7 +1334,7 @@ def _build_refactor_env(
 
 
 def _read_programs(
-    env: _RefactorEnv, root: Path, hosts: Mapping[str, str], tests: AbstractSet[str], tree: _TreeRead,
+    env: _RefactorEnv, root: Path, hosts: Mapping[str, str], tree: _TreeRead,
 ) -> None:
     if not hosts:
         return
@@ -1343,8 +1345,12 @@ def _read_programs(
     sources = _RefactorSources()
     for index, (language, _count, text) in enumerate(programs):
         virtual = f"{text.path}.__embedded_{text.line}_{index}"
-        category = "test" if text.path in tests else "production"
-        sources.add(language, virtual, text.text.encode("utf-8"), category, text.path, text.line)
+        try:
+            content = text.text.encode("utf-8")
+        except UnicodeEncodeError as error:
+            tree.reasons[text.path] = f"{language} program at line {text.line}: {error}"
+            continue
+        sources.add(language, virtual, content, (text.path, text.line), is_test=text.path in tree.tests)
     tree.read(env, sources)
 
 
@@ -1357,16 +1363,15 @@ def _read_tree(
     for path, blob in sorted(blobs.items()):
         category, language = _blob_kind(env.context, path, blob)
         if category in categories:
-            assert category is not None
-            sources.add(language or "unknown language", path, blob, category, path, None)
-    tree = _TreeRead()
+            sources.add(language or "unknown language", path, blob, (path, None), is_test=category == "test")
+    tree = _TreeRead(sources.tests)
     tree.read(env, sources)
     with Scratch.directory(prefix="qg-shape-embedded-") as directory:
         root = Path(directory)
         hosts = sources.write_hosts(root, env.embedded_languages, tree.reasons)
-        _read_programs(env, root, hosts, sources.tests, tree)
-    for path in sources.tests:
-        tree.reasons.pop(path, None)
+        for path in sources.tests:
+            tree.reasons.pop(path, None)
+        _read_programs(env, root, hosts, tree)
     return tree
 
 
@@ -1459,8 +1464,8 @@ def _head_state(env: _RefactorEnv, shapes: Sequence[_ShapeInput]) -> _RefactorSt
         path: language for path, language in env.context.registered_languages(paths).items()
         if language in env.embedded_languages
     }
-    tree = _TreeRead()
-    _read_programs(env, env.context.root, hosts, set(), tree)
+    tree = _TreeRead(set())
+    _read_programs(env, env.context.root, hosts, tree)
     state.apply((), tree)
     return state
 
@@ -1552,28 +1557,28 @@ def _move_effects(
 
 
 def _unmeasured_record(
-    commit: _CommitRecord, path: str, parent_state: _RefactorState,
-    commit_state: _RefactorState,
+    commit: _CommitRecord, path: str, parent: Mapping[str, str],
+    current: Mapping[str, str],
 ) -> _RefactorUnmeasured:
-    """Name one production file that either tree could not measure."""
+    """Name one source that either tree could not measure."""
     trees: list[str] = []
     reasons: list[str] = []
-    if path in parent_state.reasons:
+    if path in parent:
         trees.append("parent")
-        reasons.append(parent_state.reasons[path])
-    if path in commit_state.reasons:
+        reasons.append(parent[path])
+    if path in current:
         trees.append("commit")
-        reasons.append(commit_state.reasons[path])
+        reasons.append(current[path])
     return _RefactorUnmeasured(path, commit.sha, tuple(trees), "; ".join(reasons))
 
 
 def _unmeasured_records(
-    commit: _CommitRecord, parent_state: _RefactorState, commit_state: _RefactorState,
+    commit: _CommitRecord, parent: Mapping[str, str], current: Mapping[str, str],
 ) -> list[_RefactorUnmeasured]:
-    """Deduplicate the unmeasured production files of one comparison."""
-    paths = parent_state.reasons.keys() | commit_state.reasons.keys()
+    """Deduplicate the unmeasured sources of one comparison."""
+    paths = parent.keys() | current.keys()
     return [
-        _unmeasured_record(commit, path, parent_state, commit_state)
+        _unmeasured_record(commit, path, parent, current)
         for path in sorted(paths)
     ]
 
@@ -1620,7 +1625,9 @@ def _evaluate_refactor(
     """Compare one refactor commit's totals with its parent."""
     before = parent_state.totals.total()
     after = commit_state.totals.total()
-    unmeasured = _unmeasured_records(commit, parent_state, commit_state)
+    unmeasured = _unmeasured_records(
+        commit, parent_state.reasons | parent_read.reasons, commit_state.reasons | commit_read.reasons,
+    )
     if unmeasured:
         return None, unmeasured, {
             "commit": commit.sha,

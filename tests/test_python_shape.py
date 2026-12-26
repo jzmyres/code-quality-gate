@@ -2765,6 +2765,22 @@ class RefactorComplexityTests(ShapeCase):
         refusal, = report_rows(row, "unmeasured")
         self.assertEqual((refusal["path"], refusal["trees"]), ("pkg/host.py", ["parent", "commit"]))
 
+    def test_unencodable_program_reports_its_host(self) -> None:
+        self.base_commit({"pkg/host.py": "CODE = ''\n"})
+        self.refactor_commit({"pkg/host.py": """CODE = '(defun answer () "\\ud800")'\n"""})
+        _result, _document, check = self.run_shape()
+        row = self.assert_unmeasured_row(check)
+        self.assertEqual(report_rows(row, "unmeasured")[0]["path"], "pkg/host.py")
+
+    def test_unreadable_program_in_a_test_cannot_supply_move_evidence(self) -> None:
+        program = "# coding: unknown-encoding\n" + RC_PROGRAM
+        self.base_commit({"tests/test_prog.py": f"CODE = {program!r}\n"})
+        self.refactor_commit({"tests/test_prog.py": None, "pkg/moved.py": RC_PROGRAM})
+        _result, _document, check = self.run_shape()
+        row = self.assert_unmeasured_row(check)
+        refusal, = report_rows(row, "unmeasured")
+        self.assertEqual((refusal["path"], refusal["trees"]), ("tests/test_prog.py", ["parent"]))
+
     def test_code_from_an_unreadable_former_place_is_new_code(self) -> None:
         self.base_commit({"old.txt": RC_PROGRAM})
         (self.repo / "old.txt").unlink()
