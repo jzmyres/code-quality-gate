@@ -26,7 +26,10 @@ runner owns the budget, sampling, temporary directory, counts, findings and verd
 
 A suite fails if it executes no tests, skips every test, leaves a selected test unfinished,
 or supplies missing or malformed test evidence. An aggregate count cannot override these
-failures. A timeout or signal fails the suite. A command that cannot start gives an execution
+failures. A timeout or signal fails the suite. When the suite ends at its time budget or by a process
+memory bound, its reason and its `running_tests` array name every test still running and how long
+it had run. A runner that does not report which test is running is named as such, and no test name
+is guessed. A command that cannot start gives an execution
 error. A command that fails before it names a test gives its last error output and the process
 memory bound it ran under in its reason. The report retains native outcomes and ERT expectedness
 and conditions.

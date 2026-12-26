@@ -15,6 +15,7 @@ from typing import NotRequired, Protocol, TypedDict
 
 from .coverage_tool import coverage_config_path
 from .run_state import RepositoryInventory, RunState, read_repository_files
+from .suite_journal import Journal, journal_for, journal_text
 from .test_shards import assertion_counter, cpu_time
 
 
@@ -121,6 +122,7 @@ class _Recorder:
         self.outcome = "not run"
         self.condition: str | None = None
         self.memory_exhausted = False
+        self.journal: Journal | None = None
 
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
@@ -194,6 +196,22 @@ class _Recorder:
             self.config.hook.pytest_deselected(items=deselected)
         items[:] = selected
 
+    def _journal(self) -> Journal | None:
+        """Open this process's journal once, or report that the report path is unavailable."""
+        if self.journal is not None:
+            return self.journal
+        report = self.config.getoption("--qg-cost-report")
+        if not isinstance(report, str):
+            return None
+        root = journal_text(journal_for(Path(report)))
+        if root is None:
+            return None
+        name = "controller.jsonl" if self.worker is None else f"xdist-{self.worker}.jsonl"
+        journal = Journal(Path(root) / name)
+        journal.open()
+        self.journal = journal
+        return journal
+
     def pytest_runtest_protocol(self, item: _Item) -> Iterator[None]:
         self.outcome = "not run"
         self.condition = None
@@ -201,6 +219,9 @@ class _Recorder:
         path, line = self.source(item)
         counter = assertion_counter(self.inventory)
         counter.start()
+        journal = self._journal()
+        if journal is not None:
+            journal.started(item.nodeid)
         started_at = time.time()
         start = time.monotonic()
         cpu = cpu_time()
@@ -208,6 +229,8 @@ class _Recorder:
             yield
         finally:
             assertions = counter.stop()
+            if journal is not None:
+                journal.ended(item.nodeid)
         row: _Timing = {
             "id": item.nodeid, "outcome": self.outcome, "condition": self.condition,
             "path": path, "line": line,
@@ -278,6 +301,8 @@ class _Recorder:
         if self.coverage is not None:
             self.coverage.stop()
             self.coverage.save()
+        if self.journal is not None:
+            self.journal.close()
         if isinstance(vars(self.config).get("workeroutput"), dict):
             self.config.workeroutput["qg_test_cost"] = self.records()
             return

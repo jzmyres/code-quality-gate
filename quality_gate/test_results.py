@@ -17,6 +17,7 @@ from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload,
 )
 from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition
+from .suite_journal import read as read_journal
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
@@ -557,6 +558,7 @@ class SuiteLaunch:
     stdin: bytes | None = None
     environment: Mapping[str, str] = field(default_factory=dict)
     worker_argument: bytes | None = None
+    journal: Path | None = None
 
 
 class _SuiteProbe(Protocol):
@@ -608,14 +610,17 @@ class SuiteDriver:
         with Scratch.suite_directory() as temporary:
             request = SuiteRequest(temporary=temporary, only=only, files=files, reached=reached)
             deadline = check_run.start + check_run.budget_seconds
-            output = None
+            output: str | None = None
             child: RunResult | None = None
+            launch: SuiteLaunch | SuiteRead | None = None
+            ended_at: float | None = None
             try:
                 launch = self.command(context, request)
                 if isinstance(launch, SuiteRead):
                     result = check_run.no_selected_test()
                     _attach_evidence(result, launch, sampler)
                     return result
+                assert isinstance(launch, SuiteLaunch)
                 environment = explicit_environment() | dict(launch.environment) | {"TMPDIR": str(temporary)}
                 sampler.worker_argument = launch.worker_argument
                 CheckDeadline.mark("suite command")
@@ -625,6 +630,7 @@ class SuiteDriver:
                         env=environment, stdin=launch.stdin,
                         limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
                     )
+                ended_at = time.time()
                 output = child.combined_text
                 SuiteExecutionError.require_completed(child, check_run.budget_seconds)
                 read = launch.read(child, deadline)
@@ -637,6 +643,7 @@ class SuiteDriver:
             if result.outcome != CheckOutcome.PASS:
                 if failed_before_test:
                     _annotate_command_failure(result, child)
+                _attach_running_tests(result, launch, child, output, ended_at)
                 check_run.finish(result, None, output)
         return _report_resources(context, result, sampler, sharded=self.sharded_sampling)
 
@@ -674,6 +681,31 @@ def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckRes
         error.reason, outcome=outcome, execution=execution, configuration_error=configuration,
         diagnostics=error.diagnostics or Diagnostics(error=error.reason), report=False,
     )
+
+
+def _ended_by_limit(result: CheckResult, child: RunResult, output: str | None) -> bool:
+    execution = ExecutionOutcome.from_execution(result.execution)
+    if execution.budget or execution.signal:
+        return True
+    return (
+        "terminated by signal" in (output or "")
+        and child.returncode not in (None, 0)
+    )
+
+
+def _attach_running_tests(
+    result: CheckResult, launch: SuiteLaunch | SuiteRead | None, child: RunResult | None,
+    output: str | None, ended_at: float | None,
+) -> None:
+    """Name every test still running when the suite ended, or report that none was named."""
+    if not isinstance(launch, SuiteLaunch) or child is None:
+        return
+    if not _ended_by_limit(result, child, output):
+        return
+    finished = ended_at if ended_at is not None else time.time()
+    view = read_journal(launch.journal, finished)
+    result.report_fields["running_tests"] = view.rows()
+    result.add_failure(view.reason())
 
 
 def _annotate_command_failure(result: CheckResult, child: RunResult | None) -> None:

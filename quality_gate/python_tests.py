@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import ClassVar, TypedDict, TypeGuard
 
 from . import output_patterns, resources, shell_syntax, suite_probe, test_results
+from .suite_journal import journal_for
 from . import test_shards as test_shards
 from .adapter_core import AdapterContext
 from .coverage_tool import (
@@ -731,6 +732,7 @@ def prepare_suite(
         read=partial(_read_python_suite, state),
         environment=environment,
         worker_argument=b"--worker" if shards else None,
+        journal=journal_for(result_report),
     )
 
 

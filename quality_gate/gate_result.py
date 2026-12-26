@@ -165,6 +165,7 @@ class TestResultRow(TypedDict):
 class _SuiteReportFields(TypedDict, total=False):
     test_results: list[TestResultRow]
     test_resources: Measurement
+    running_tests: list[dict[str, str | float]]
     output: str
 
 

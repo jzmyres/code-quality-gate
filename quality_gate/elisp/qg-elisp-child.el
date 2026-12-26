@@ -174,16 +174,28 @@ a test that runs ERT itself reaches the original `ert-run-test'."
     (+ (/ (- (car end) (car start)) (float (cdr end)))
        (float-time (time-subtract children-end children-start)))))
 
-(defun qg-elisp-child--timed-test (run test)
-  "Run TEST via RUN and record CPU seconds when both counters are available."
-  (let* ((children-start (qg-elisp-child--waited-cpu))
-         (start (and (fboundp 'current-cpu-time) (current-cpu-time)))
-         (result (funcall run test))
-         (end (and start (current-cpu-time)))
-         (children-end (qg-elisp-child--waited-cpu)))
-    (puthash test (qg-elisp-child--cpu-delta start end children-start children-end)
-             qg-elisp-child--cpu-times)
-    result))
+(defun qg-elisp-child--journal-event (journal event id)
+  "Append EVENT for test ID with its wall time to JOURNAL."
+  (when journal
+    (let ((create-lockfiles nil))
+      (write-region
+       (concat (qg-elisp-mask-json-encode (list event id (float-time))) "\n")
+       nil journal t 'silent))))
+
+(defun qg-elisp-child--timed-test (run test &optional journal)
+  "Run TEST via RUN, record CPU seconds and JOURNAL events when available."
+  (let* ((id (and journal (qg-elisp-child--test-id test)))
+         (children-start (qg-elisp-child--waited-cpu))
+         (start (and (fboundp 'current-cpu-time) (current-cpu-time))))
+    (qg-elisp-child--journal-event journal "started" id)
+    (unwind-protect
+        (let* ((result (funcall run test))
+               (end (and start (current-cpu-time)))
+               (children-end (qg-elisp-child--waited-cpu)))
+          (puthash test (qg-elisp-child--cpu-delta start end children-start children-end)
+                   qg-elisp-child--cpu-times)
+          result)
+      (qg-elisp-child--journal-event journal "ended" id))))
 
 (defun qg-elisp-child--test-file (test)
   "Return the file defining TEST relative to `default-directory', or nil."
@@ -291,9 +303,10 @@ The worker with INDEX zero publishes it to READY."
       (error "Suite selector did not select test %s" qg-elisp-child--only))
     (ert-run-tests-batch (list 'member test))))
 
-(cl-defun qg-elisp-child--suite-report (root suite &optional (cross (qg-elisp-child--crossing)))
+(cl-defun qg-elisp-child--suite-report
+    (root suite &optional (cross (qg-elisp-child--crossing)) journal)
   "Load SUITE under ROOT and return its statistics and selection details.
-CROSS calls the measured code."
+CROSS calls the measured code and JOURNAL receives test events."
   (let* ((report (vector nil nil nil))
          (run (if qg-elisp-child--only
                   #'qg-elisp-child--run-alone
@@ -318,7 +331,8 @@ CROSS calls the measured code."
            (lambda (selector)
              (let ((run-test (symbol-function 'ert-run-test)))
                (cl-letf (((symbol-function 'ert-run-test)
-                          (lambda (test) (qg-elisp-child--timed-test run-test test))))
+                          (lambda (test)
+                            (qg-elisp-child--timed-test run-test test journal))))
                  (funcall run (or selector t)))))
            cross)
           (append report nil))))
@@ -337,11 +351,12 @@ tests run, or nil for every test."
         (qg-elisp-child--shard shard)
         (qg-elisp-child--only only)
         (qg-elisp-child--selected-files selected-files)
+        (journal (expand-file-name (concat "journal" ".jsonl") (file-name-directory result-file)))
         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files cross)))
           (pcase-let ((`(,stats ,ids ,positions ,_sharded)
-                       (qg-elisp-child--suite-report root suite cross)))
+                       (qg-elisp-child--suite-report root suite cross journal)))
             (qg-elisp-child--write
              result-file
              `((emacs_version . ,emacs-version)

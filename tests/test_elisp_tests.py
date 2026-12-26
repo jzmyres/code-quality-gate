@@ -662,6 +662,10 @@ requires = "legacy-tests"
         self.assertEqual(check["execution"], "signal")
         self.assertEqual(report_value(check, "diagnostics", "signal"), 9)
         self.assertNotIn("test_results", check)
+        self.assertIn("running test: interrupted", report_text(check, "reason"))
+        running, = report_rows(check, "running_tests")
+        self.assertEqual(running["id"], "interrupted")
+        self.assertGreaterEqual(report_field(running, float, "duration_seconds"), 0)
 
     def test_no_tests_and_all_skipped_fail(self) -> None:
         suites = [

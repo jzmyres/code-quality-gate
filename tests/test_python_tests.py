@@ -982,6 +982,13 @@ class PackageOrigin(unittest.TestCase):
         self.assertEqual(check["execution"], "budget")
         self.assertEqual(check["budget_seconds"], 1)
         self.assertIn("exceeded its 1 second budget", result.stderr)
+        reason = report_text(check, "reason")
+        self.assertIn("running test: test_slow.Sample.test_slow", reason)
+        running, = report_rows(check, "running_tests")
+        self.assertEqual(running["id"], "test_slow.Sample.test_slow")
+        duration = running["duration_seconds"]
+        assert isinstance(duration, (int, float))
+        self.assertGreaterEqual(duration, 0)
 
     def test_ambiguous_skipped_summary_is_unsupported(self) -> None:
         self.add_file(

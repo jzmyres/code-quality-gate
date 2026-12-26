@@ -711,6 +711,10 @@ Check keys:
   `samples` counts those observations. `memory_reason` is null for a measured peak and
   a string when `peak_rss_mib` is null. A test shorter than 100 ms with no observation
   reports that reason and has zero samples.
+* `running_tests` - set on a failed suite check whose process ended at its time budget or by a
+  process memory bound. Each `{id, duration_seconds}` row names a test still running when the
+  suite ended and its elapsed wall time in seconds. The array is empty when no test was running or
+  the runner does not report which test is running; the reason states which case applied.
 * `test_resources` - run-level resource evidence for each attempted Python or ERT test check.
   The parent samples the suite subprocess and its live descendants every 100 ms. It sums
   `Pss` from `/proc/PID/smaps_rollup` and `VmRSS` from `/proc/PID/status` at each sample.

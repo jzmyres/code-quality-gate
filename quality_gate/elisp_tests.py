@@ -812,6 +812,7 @@ def prepare_suite(
         command=tuple(argv),
         read=partial(_read_shards, shards=shards, version=version),
         stdin=json.dumps(request_document).encode("utf-8"),
+        journal=shards.directory,
     )
 
 

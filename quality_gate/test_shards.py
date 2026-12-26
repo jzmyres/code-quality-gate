@@ -51,13 +51,14 @@ if not __package__:
 
 from .graph_evidence import SourceReadError
 from .files import InventoryClasses
-from .json_input import JsonValue, array, load_json
+from .json_input import JsonValue, array, load_json, mapping
 from .python_syntax import read_python
 from .run_state import (
     Failure, FailureKind, RepositoryInventory, RunState, child_inventory, current_inventory,
     read_selection, relative_source,
 )
 from .runner import ProcessSupervisor, RunLimits, Scratch, explicit_environment
+from .suite_journal import Journal, journal_for, journal_text, open_journal
 from .suite_probe import describe_failure, split_selection
 
 _FAILED_OUTCOMES = ("leak", "unexpected success", "failure", "error")
@@ -393,6 +394,21 @@ class _LeakFailure(NamedTuple):
     detail: str
 
 
+class _NoJournal:
+    """Accept test start and end events when no journal is configured."""
+
+    def started(self, name: str) -> None:
+        """Ignore NAME starting."""
+        return None
+
+    def ended(self, name: str) -> None:
+        """Ignore NAME ending."""
+        return None
+
+
+_NO_JOURNAL = _NoJournal()
+
+
 class _ShardResult(_TextTestResult):
     event_fields = (
         ("skipped", "skipped"),
@@ -417,6 +433,7 @@ class _ShardResult(_TextTestResult):
         self.ids = [] if ids is None else ids
         self.worker_pid = os.getpid()
         self.observe = observe
+        self.journal: Journal | _NoJournal = _NO_JOURNAL
         self.records: list[ReportRecord] = []
         self.started: list[int] = []
         self.fixtures: list[CaseEvent] = []
@@ -443,6 +460,7 @@ class _ShardResult(_TextTestResult):
         self.passed_tests = []
         self.started.append(self.position)
         self.emit("started", self.position)
+        self.journal.started(self.ids[self.position])
         super().startTest(test)
         self.initial_state = _interpreter_state()
         self.counter.start()
@@ -504,6 +522,7 @@ class _ShardResult(_TextTestResult):
         stopped_at = time.monotonic()
         if test is not self.active_test:
             raise ValueError(f"unittest occurrence {_test_ids([test])[0]!r} stopped without starting")
+        self.journal.ended(self.ids[self.position])
         if (leak := _interpreter_changes(self.initial_state, _interpreter_state())) is not None:
             self.failures.append(_LeakFailure(test, leak + "\n"))
             name = self.ids[self.position]
@@ -823,26 +842,32 @@ def _test_ids(tests: Iterable[unittest.TestCase]) -> list[str]:
 
 
 class _ShardRunner(unittest.TextTestRunner):
-    def __init__(self, stream: TextIO, ids: list[str], observe: Observe | None) -> None:
+    def __init__(
+        self, stream: TextIO, ids: list[str], observe: Observe | None,
+        journal: Journal | None = None,
+    ) -> None:
         super().__init__(stream=stream, warnings=None if sys.warnoptions else "default")
         self.ids = ids
         self.observe = observe
+        self.journal = journal
 
     @override
     def _makeResult(self) -> _ShardResult:
-        return _ShardResult(
+        result = _ShardResult(
             self.stream, descriptions=self.descriptions, verbosity=self.verbosity,
             ids=self.ids, observe=self.observe,
         )
+        result.journal = self.journal or _NO_JOURNAL
+        return result
 
 
 def _run_cases(
     tests: Sequence[unittest.TestCase], ids: list[str], selected: Sequence[int],
-    observe: Observe | None,
+    observe: Observe | None, journal: Journal | None = None,
 ) -> _ShardResult:
     suite = _ShardSuite([tests[position] for position in selected], selected)
     with open(os.devnull, "w", encoding="utf-8") as stream:
-        result = _ShardRunner(stream, ids, observe).run(suite)
+        result = _ShardRunner(stream, ids, observe, journal).run(suite)
     if not isinstance(result, _ShardResult):
         raise ValueError("unittest runner did not return a shard result")
     return result
@@ -859,8 +884,9 @@ def _selected_positions(ids: Sequence[str], only: str | None) -> Sequence[int]:
 
 def _execute(
     tests: Sequence[unittest.TestCase], ids: list[str], selected: Sequence[int] | None = None,
+    journal: Journal | None = None,
 ) -> _WorkerReport:
-    result = _run_cases(tests, ids, range(len(tests)) if selected is None else selected, None)
+    result = _run_cases(tests, ids, range(len(tests)) if selected is None else selected, None, journal)
     return {"ids": ids, "records": result.records, "fixtures": result.fixtures, "started": result.started}
 
 
@@ -1148,6 +1174,7 @@ def _environment(raw: str) -> dict[str, str]:
 class _WorkerPlan(TypedDict):
     ids: list[str]
     blocks: list[list[int]]
+    journal: NotRequired[str | None]
 
 
 def _valid_blocks[Value](blocks: Value) -> TypeGuard[list[list[int]]]:
@@ -1162,9 +1189,17 @@ def _valid_blocks[Value](blocks: Value) -> TypeGuard[list[list[int]]]:
 def _read_worker_plan(path: Path) -> _WorkerPlan:
     document = load_json(path.read_text(encoding="utf-8"))
     match document:
-        case {"ids": ids, "blocks": blocks}:
-            if _valid_blocks(blocks) and valid_ids(ids):
-                return {"ids": ids, "blocks": blocks}
+        case {"ids": ids, "blocks": blocks} if (
+            valid_ids(ids) and _valid_blocks(blocks)
+        ):
+            fields = mapping(document, "plan")
+            journal = fields.get("journal")
+            if journal is not None and not isinstance(journal, str):
+                raise ValueError("expected a journal path string")
+            plan: _WorkerPlan = {"ids": ids, "blocks": blocks}
+            if isinstance(journal, str):
+                plan["journal"] = journal
+            return plan
     raise ValueError(f"{path}: expected discovery IDs and module blocks")
 
 
@@ -1187,24 +1222,27 @@ class _LineBuffered(Protocol):
 def _run_claimed_blocks(
     tests: Sequence[unittest.TestCase], plan: _WorkerPlan, counter_path: Path, index: int, journal: TextIO,
 ) -> None:
+    journal_root = plan.get("journal")
+    root = Path(journal_root) if isinstance(journal_root, str) else None
     with counter_path.open("ab") as counter:
-        blocks = plan["blocks"]
-        observe = functools.partial(_journal_event, journal)
-        while True:
-            fcntl.flock(counter, fcntl.LOCK_EX)
-            try:
-                claimed = counter.seek(0, os.SEEK_END) // _CLAIM.size
-                if claimed >= len(blocks):
-                    block: int | None = None
-                else:
-                    counter.write(_CLAIM.pack(index))
-                    counter.flush()
-                    block = claimed
-            finally:
-                fcntl.flock(counter, fcntl.LOCK_UN)
-            if block is None:
-                break
-            _run_cases(tests, plan["ids"], blocks[block], observe)
+        with open_journal(root, f"worker-{index}.jsonl") as shared:
+            blocks = plan["blocks"]
+            observe = functools.partial(_journal_event, journal)
+            while True:
+                fcntl.flock(counter, fcntl.LOCK_EX)
+                try:
+                    claimed = counter.seek(0, os.SEEK_END) // _CLAIM.size
+                    if claimed >= len(blocks):
+                        block: int | None = None
+                    else:
+                        counter.write(_CLAIM.pack(index))
+                        counter.flush()
+                        block = claimed
+                finally:
+                    fcntl.flock(counter, fcntl.LOCK_UN)
+                if block is None:
+                    break
+                _run_cases(tests, plan["ids"], blocks[block], observe, shared)
 
 
 def _worker(options: _ShardOptions) -> None:
@@ -1359,7 +1397,10 @@ def _parallel(
         plan = Path(directory) / "plan.json"
         counter = plan.with_name("counter")
         counter.touch()
-        plan.write_text(json.dumps({"ids": ids, "blocks": blocks}), encoding="utf-8")
+        document: _WorkerPlan = {"ids": ids, "blocks": blocks, "journal": journal_text(
+            journal_for(options.result_report),
+        )}
+        plan.write_text(json.dumps(document), encoding="utf-8")
         workers = []
         for index in range(min(options.processes, len(blocks))):
             argv = [*command, "--worker", str(plan), str(index)]
@@ -1555,7 +1596,9 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
         ids = _test_ids(tests)
         blocks = _parallel_blocks(tests, ids, options.processes)
         if blocks is None and options.environment is not None:
-            return ids, [_execute(tests, ids, _selected_positions(ids, options.only))]
+            with open_journal(journal_for(options.result_report), "main.jsonl") as journal:
+                report = _execute(tests, ids, _selected_positions(ids, options.only), journal)
+            return ids, [report]
     return ids, _parallel(options, tests, ids, blocks=blocks)
 
 
@@ -1592,11 +1635,15 @@ class _UnittestProgram(unittest.TestProgram):
 
 
 class _TimedUnittestRunner(unittest.TextTestRunner):
+    journal: Journal | None = None
+
     @override
     def _makeResult(self) -> _ShardResult:
-        return _ShardResult(
+        result = _ShardResult(
             self.stream, descriptions=self.descriptions, verbosity=self.verbosity, ids=None, observe=None,
         )
+        result.journal = self.journal or _NO_JOURNAL
+        return result
 
 
 def _run_unittest_selection(
@@ -1606,7 +1653,8 @@ def _run_unittest_selection(
     try:
         tests = _unittest_discovery(UNITTEST_KIND, arguments, _loader(files))
         ids = _test_ids(tests)
-        reports = [_execute(tests, ids, _selected_positions(ids, only))]
+        with open_journal(journal_for(report), "main.jsonl") as journal:
+            reports = [_execute(tests, ids, _selected_positions(ids, only), journal)]
         _validate_reports(ids, reports, only=only)
     except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
@@ -1631,10 +1679,16 @@ def _run_unittest(argv: list[str]) -> int:
                     return _run_unittest_selection(Path(report), arguments, only=only, files=files)
         raise ValueError("invalid unittest selection")
     with child_inventory(repository_path):
-        program = unittest.TestProgram(
-            module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
-        )
-        result = program.result
+        with open_journal(journal_for(Path(report)), "main.jsonl") as journal:
+            _TimedUnittestRunner.journal = journal
+            try:
+                program = unittest.TestProgram(
+                    module=None, argv=["python -m unittest", *arguments],
+                    testRunner=_TimedUnittestRunner, exit=False,
+                )
+            finally:
+                _TimedUnittestRunner.journal = None
+            result = program.result
         assert isinstance(result, _ShardResult)
         status = int(not result.wasSuccessful()) if result.testsRun or result.skipped else 5
         return _write_result_report(
