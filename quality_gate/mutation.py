@@ -9,7 +9,7 @@ import shutil
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -25,7 +25,10 @@ from .files import (
     Repository,
     partition_languages,
 )
-from .json_input import JsonObject, JsonValue, array, array_of, field as json_field, load_json, mapping
+from .json_input import (
+    JsonObject, JsonValue, array, array_of, field as json_field, load_json, mapping,
+    optional_field,
+)
 from .languages import (
     CohortResult,
     FileIndex,
@@ -123,6 +126,45 @@ class _Inputs:
 
 
 @dataclass(frozen=True, kw_only=True)
+class _FileAnswer:
+    passed: bool
+    seconds: float
+    detail: str | None
+    systemic: bool
+    baseline: JsonValue
+
+
+@dataclass(frozen=True, kw_only=True)
+class _FileResult:
+    answer: _FileAnswer | None = None
+    cutoff: bool = False
+    leftovers: tuple[Scratch.RunLeftover, ...] = ()
+
+
+@dataclass(frozen=True, kw_only=True)
+class _TestUnitSpec:
+    key: str
+    label: str
+    language: str
+    harness: _Harness
+    tests: tuple[str, ...]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _BaselineTask:
+    kind: ClassVar[str] = "file"
+    number: int
+    spec: _TestUnitSpec
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MutantTask:
+    kind: ClassVar[str] = "mutant"
+    number: int
+    job: _Job
+
+
+@dataclass(frozen=True, kw_only=True)
 class _MutationResult:
     revision: str
     elapsed_seconds: float
@@ -175,18 +217,6 @@ class _PlanState:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _Attempt:
-    function: FunctionShape
-    tests: tuple[str, ...]
-    stage: str
-    copy_root: Path
-    harness: _Harness
-    session: _Session
-    seconds: float
-    baseline: CohortResult | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
 class _FunctionWork:
     function: FunctionShape
     inputs: _Inputs
@@ -211,6 +241,27 @@ class _FunctionState:
     error: str | None = None
     systemic: bool = False
     cutoff: bool = False
+    failed: bool = False
+    urgent: bool = False
+    unit_keys: tuple[str, ...] = ()
+    file_units: dict[str, str] = field(default_factory=dict)
+    pending_units: set[str] = field(default_factory=set)
+
+
+@dataclass
+class _TestUnit:
+    spec: _TestUnitSpec
+    states: list[_FunctionState] = field(default_factory=list)
+    started: bool = False
+    answered: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class _TaskBinding:
+    task: _BaselineTask | _MutantTask
+    state: _FunctionState | None = None
+    key: str = ""
+    unit: _TestUnit | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -259,7 +310,7 @@ class _Session:
     seconds: float
     number: int = 0
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
-    baselines: dict[tuple[str, str, tuple[str, ...]], _Baseline] = field(default_factory=dict)
+    answers: dict[str, _FileAnswer] = field(default_factory=dict)
     tools_dir: Path = field(init=False)
 
     def __post_init__(self) -> None:
@@ -280,6 +331,7 @@ class _Store:
         self.revision = revision
         self.digest = digest
         self.functions: dict[str, _CachedFunction] = {}
+        self.tests: dict[str, _FileAnswer] = {}
         self.dirty = False
 
     def function(self, identity: str) -> _CachedFunction:
@@ -295,6 +347,7 @@ class _Store:
             revision = json_field(document.get("revision"), str, "mutation cache revision")
             digest = json_field(document.get("digest"), str, "mutation cache digest")
             rows = mapping(document.get("functions"), "mutation cache functions")
+            tests = mapping(document.get("tests"), "mutation cache tests")
         except (OSError, ValueError) as error:
             raise GateError(f"mutate: cached result {self.path}: {error}") from error
         if (revision, digest) != (self.revision, self.digest):
@@ -302,8 +355,8 @@ class _Store:
                 f"mutate: cached result {self.path}: expected revision {self.revision} and "
                 f"digest {self.digest}, got {revision} and {digest}"
             )
-        for identity, raw in rows.items():
-            self.functions[identity] = _read_cached(raw, identity)
+        _load_cache_entries(self.functions, rows, _read_cached, "mutation cache function")
+        _load_cache_entries(self.tests, tests, _read_file_answer, "mutation cache test")
 
     def flush(self) -> None:
         if self.dirty:
@@ -324,11 +377,37 @@ class _Store:
                 }
                 for identity, entry in self.functions.items()
             },
+            "tests": {
+                key: {
+                    "passed": answer.passed,
+                    "seconds": answer.seconds,
+                    "detail": answer.detail,
+                    "systemic": answer.systemic,
+                    "baseline": answer.baseline,
+                }
+                for key, answer in sorted(self.tests.items())
+            },
         }
         staged = self.path.with_name(f"{self.path.name}.tmp")
         staged.write_text(json.dumps(document, allow_nan=False), encoding="utf-8")
         os.replace(staged, self.path)
         self.dirty = False
+
+
+def _read_file_answer(value: JsonValue, label: str) -> _FileAnswer:
+    row = mapping(value, label)
+    seconds = json_field(row.get("seconds"), float, f"{label} seconds")
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError(f"{label} seconds: expected a non-negative finite number, got {seconds!r}")
+    if "baseline" not in row:
+        raise ValueError(f"{label} baseline: expected a field")
+    return _FileAnswer(
+        passed=json_field(row.get("passed"), bool, f"{label} passed"),
+        seconds=seconds,
+        detail=optional_field(row.get("detail"), str, f"{label} detail"),
+        systemic=json_field(row.get("systemic"), bool, f"{label} systemic"),
+        baseline=row["baseline"],
+    )
 
 
 def _record_document(record: _Record) -> JsonObject:
@@ -358,9 +437,16 @@ def _read_record(value: JsonValue, label: str) -> _Record:
     )
 
 
-def _read_cached[Value](value: Value, identity: str) -> _CachedFunction:
-    row = mapping(value, f"mutation cache function {identity}")
-    label = f"mutation cache function {identity}"
+def _load_cache_entries[Item](
+    target: dict[str, Item], rows: JsonObject,
+    reader: Callable[[JsonValue, str], Item], kind: str,
+) -> None:
+    for key, raw in rows.items():
+        target[key] = reader(raw, f"{kind} {key}")
+
+
+def _read_cached(value: JsonValue, label: str) -> _CachedFunction:
+    row = mapping(value, label)
     return _CachedFunction(
         complete=json_field(row.get("complete"), bool, f"{label} complete"),
         records=[
@@ -616,7 +702,9 @@ def _shape_functions(
         partial(_shape_language, state, sources), missing=refuse_language,
     )
     found.sort(key=lambda function: (function.path, function.start_line))
-    return found, languages
+    unique = {function.identity: function for function in found}
+    functions = sorted(unique.values(), key=lambda function: (function.path, function.start_line))
+    return functions, languages
 
 
 def _production_paths(files: list[str], classes: InventoryClasses) -> list[str]:
@@ -630,7 +718,10 @@ def _production_paths(files: list[str], classes: InventoryClasses) -> list[str]:
 
 def _validate_discovery(language: str, harness: _Harness) -> None:
     runner = harness.runner
-    capabilities = (runner.test_files, runner.cohorts, runner.run_cohort)
+    capabilities = (
+        runner.test_files, runner.cohorts, runner.run_cohort, runner.run_file,
+        runner.combine_baseline, runner.encode_baseline, runner.decode_baseline,
+    )
     for capability in capabilities:
         if capability is None:
             raise MeasurementUnavailableError(
@@ -783,17 +874,6 @@ def _stage_failure(function: FunctionShape, stage: str, result: RunResult) -> _S
     return None
 
 
-def _not_passed(function: FunctionShape, detail: str) -> str:
-    return (
-        f"mutate: baseline tests for {function.identity} "
-        f"did not pass unchanged: {detail}"
-    )
-
-
-def _cohort_detail(result: CohortResult, fallback: str) -> str:
-    return result.error or result.reason or fallback
-
-
 def _discard_copy(
     copy_root: Path, leftovers: list[Scratch.RunLeftover], label: str,
 ) -> None:
@@ -807,107 +887,90 @@ def _discard_copy(
         print(f"mutate: cannot remove {copy_root}: {error}", file=sys.stderr)
 
 
-def _run_cohort(attempt: _Attempt) -> CohortResult:
-    runner = attempt.harness.runner
-    session = attempt.session
-    assert runner.run_cohort is not None
-    try:
-        deadline = time.monotonic() + max(0.0, attempt.seconds)
-        invocation = MutationAttempt(
-            function=attempt.function, tests=attempt.tests, stage=attempt.stage,
-            mode=attempt.harness.mode, copy_root=attempt.copy_root, source_root=session.root,
-            seconds=max(0.0, attempt.seconds), budget_cut=True, tools_dir=session.tools_dir,
-            import_roots=session.config.python_import_roots,
-            environment=copy_environment(session.root, attempt.copy_root),
-            remaining=lambda: max(
-                0.0, min(deadline - time.monotonic(), session.remaining()),
-            ),
-            baseline=attempt.baseline,
+def _unit_key(language: str, harness: _Harness, tests: tuple[str, ...]) -> str:
+    if harness.kind == "suite":
+        assert harness.suite is not None
+        return json.dumps(
+            ["suite", language, list(harness.suite.command), list(harness.suite.files)],
+            ensure_ascii=False,
         )
-        return runner.run_cohort(invocation)
-    except GateError as error:
-        return CohortResult(
-            completed=False, failed=False, unavailable=isinstance(error, UnsupportedError),
-            error=str(error),
-        )
+    return json.dumps(["file", language, harness.mode, *tests], ensure_ascii=False)
 
 
-def _suite_baseline(attempt: _Attempt) -> _BaselineOutcome:
-    harness = attempt.harness
-    session = attempt.session
-    assert harness.suite is not None
-    started = time.monotonic()
-    result, leftovers = _run_suite(
-        session, harness.suite, attempt.copy_root, attempt.seconds,
-        f"original tests for {attempt.function.identity}",
+def _unit_spec(
+    language: str, harness: _Harness, tests: tuple[str, ...],
+) -> _TestUnitSpec:
+    key = _unit_key(language, harness, tests)
+    label = tests[0] if len(tests) == 1 else ", ".join(tests)
+    return _TestUnitSpec(
+        key=key, label=label, language=language, harness=harness, tests=tests,
     )
-    session.leftovers.extend(leftovers)
-    seconds = max(0.0, time.monotonic() - started)
-    if _budget_cut(result):
-        return _BaselineOutcome()
-    failure = _stage_failure(attempt.function, "baseline tests", result)
-    if failure is not None:
-        return _BaselineOutcome(
-            failure=_not_passed(attempt.function, failure.message),
-            systemic=failure.systemic,
+
+
+def _cohort_detail(result: CohortResult, fallback: str) -> str:
+    detail = result.error
+    if detail is None:
+        detail = result.reason
+    return detail if detail is not None else fallback
+
+
+def _file_answer(
+    cohort: CohortResult, seconds: float, encode: Callable[[CohortResult], JsonValue],
+) -> tuple[_FileAnswer | None, bool]:
+    if cohort.over_budget:
+        return None, True
+    if not cohort.completed:
+        return _FileAnswer(
+            passed=False, seconds=seconds,
+            detail=_cohort_detail(cohort, "unchanged tests did not complete"),
+            systemic=cohort.unavailable, baseline=None,
+        ), False
+    if cohort.failed:
+        return _FileAnswer(
+            passed=False, seconds=seconds,
+            detail=_cohort_detail(cohort, "unchanged tests failed"),
+            systemic=False, baseline=None,
+        ), False
+    return _FileAnswer(
+        passed=True, seconds=seconds, detail=None, systemic=False,
+        baseline=encode(cohort),
+    ), False
+
+
+def _suite_execution_answer(
+    result: RunResult, execution: ExecutionOutcome, seconds: float,
+) -> _FileAnswer:
+    if execution.signal:
+        return _FileAnswer(
+            passed=False, seconds=seconds,
+            detail=f"terminated by signal {_signal_number(result)}",
+            systemic=False, baseline=None,
         )
-    reason = _suite_reason(harness.suite, result, max(0.0, session.remaining()))
+    detail = result.error or result.execution
+    return _FileAnswer(
+        passed=False, seconds=seconds, detail=detail,
+        systemic=bool(execution.error), baseline=None,
+    )
+
+
+def _suite_answer(
+    result: RunResult, seconds: float, suite: MutationSuite, session: _Session,
+) -> _FileAnswer:
+    execution = ExecutionOutcome.from_execution(result.execution)
+    if execution.signal or not execution.completed:
+        return _suite_execution_answer(result, execution, seconds)
+    reason = _suite_reason(suite, result, max(0.0, session.remaining()))
     if reason is not None:
-        return _BaselineOutcome(failure=_not_passed(attempt.function, reason))
+        return _FileAnswer(
+            passed=False, seconds=seconds, detail=reason, systemic=False, baseline=None,
+        )
     if result.returncode != 0:
-        return _BaselineOutcome(
-            failure=_not_passed(attempt.function, _detail(result)),
+        return _FileAnswer(
+            passed=False, seconds=seconds, detail=_detail(result), systemic=False, baseline=None,
         )
-    return _BaselineOutcome(value=_Baseline(seconds=seconds, cohort=None))
-
-
-def _discovery_baseline(attempt: _Attempt) -> _BaselineOutcome:
-    started = time.monotonic()
-    result = _run_cohort(attempt)
-    seconds = max(0.0, time.monotonic() - started)
-    if result.over_budget:
-        return _BaselineOutcome()
-    if not result.completed:
-        return _BaselineOutcome(
-            failure=_not_passed(
-                attempt.function, _cohort_detail(result, "original tests did not complete"),
-            ),
-            systemic=result.unavailable,
-        )
-    if result.failed:
-        return _BaselineOutcome(
-            failure=_not_passed(
-                attempt.function, _cohort_detail(result, "original tests failed"),
-            ),
-            systemic=result.unavailable,
-        )
-    return _BaselineOutcome(value=_Baseline(seconds=seconds, cohort=result))
-
-
-def _run_baseline(
-    function: FunctionShape, tests: tuple[str, ...], harness: _Harness, session: _Session,
-) -> _BaselineOutcome:
-    if session.remaining() <= 0:
-        return _BaselineOutcome()
-    key = (function.path, harness.kind, tests)
-    cached = session.baselines.get(key)
-    if cached is not None:
-        return _BaselineOutcome(value=cached)
-    copy_root = _fresh_copy(session, session.allocate())
-    try:
-        attempt = _Attempt(
-            function=function, tests=tests, stage="original tests", copy_root=copy_root,
-            harness=harness, session=session, seconds=max(0.0, session.remaining()),
-        )
-        if harness.kind == "suite":
-            outcome = _suite_baseline(attempt)
-        else:
-            outcome = _discovery_baseline(attempt)
-    finally:
-        _discard_copy(copy_root, session.leftovers, function.identity)
-    if outcome.value is not None:
-        session.baselines[key] = outcome.value
-    return outcome
+    return _FileAnswer(
+        passed=True, seconds=seconds, detail=None, systemic=False, baseline=None,
+    )
 
 
 def _reach(
@@ -994,18 +1057,32 @@ def _discovery_job_outcome(
     job: _Job, session: _Session, copy_root: Path,
     leftovers: list[Scratch.RunLeftover],
 ) -> _JobResult:
-    cohort = _run_cohort(_Attempt(
-        function=job.function, tests=job.tests, stage="mutant run",
-        copy_root=copy_root, harness=job.harness, session=session,
-        seconds=job.seconds, baseline=job.baseline,
-    ))
+    runner = job.harness.runner
+    assert runner.run_cohort is not None
+    try:
+        deadline = time.monotonic() + max(0.0, job.seconds)
+        invocation = MutationAttempt(
+            function=job.function, tests=job.tests, stage="mutant run",
+            mode=job.harness.mode, copy_root=copy_root, source_root=session.root,
+            seconds=max(0.0, job.seconds), budget_cut=True, tools_dir=session.tools_dir,
+            import_roots=session.config.python_import_roots,
+            environment=copy_environment(session.root, copy_root),
+            remaining=lambda: max(0.0, min(deadline - time.monotonic(), session.remaining())),
+            baseline=job.baseline,
+        )
+        cohort = runner.run_cohort(invocation)
+    except GateError as failure:
+        cohort = CohortResult(
+            completed=False, failed=False, unavailable=isinstance(failure, UnsupportedError),
+            error=str(failure),
+        )
     if cohort.over_budget:
         return _job_result(job, NOT_REACHED, None, leftovers)
     if not cohort.completed:
         detail = _cohort_detail(cohort, "mutant run did not complete")
-        error = f"mutate: mutant run for {job.function.identity}: {detail}"
+        message = f"mutate: mutant run for {job.function.identity}: {detail}"
         return _job_result(
-            job, NOT_REACHED, error, leftovers, systemic=cohort.unavailable,
+            job, NOT_REACHED, message, leftovers, systemic=cohort.unavailable,
         )
     outcome = KILLED if cohort.failed else SURVIVED
     return _job_result(job, outcome, None, leftovers)
@@ -1129,25 +1206,6 @@ def _initial_tests(work: _FunctionWork) -> tuple[str, ...]:
     return work.preferred or work.tests
 
 
-def _baseline_ready(state: _FunctionState) -> bool:
-    work = state.work
-    outcome = _run_baseline(
-        work.function, _initial_tests(work), work.harness, work.session,
-    )
-    if outcome.failure is not None:
-        state.error = outcome.failure
-        state.systemic = outcome.systemic
-        return False
-    if outcome.value is None:
-        state.cutoff = True
-        return False
-    state.baseline = outcome.value
-    if work.session.remaining() <= 0:
-        state.cutoff = True
-        return False
-    return True
-
-
 def _probe_ready(state: _FunctionState, outcome: _ReachOutcome) -> bool:
     if outcome.error is not None:
         state.error = outcome.error
@@ -1185,20 +1243,29 @@ def _mutation_ready(state: _FunctionState) -> bool:
     return _probe_ready(state, outcome)
 
 
-_PREPARE_STEPS = (_baseline_ready, _mutation_ready)
-
-
-def _prepare_state(state: _FunctionState) -> None:
-    for step in _PREPARE_STEPS:
-        if not step(state):
-            return
-    state.prepared = True
-
-
-def _fallback_tests(work: _FunctionWork) -> tuple[str, ...]:
-    if work.preferred and work.preferred != work.tests:
-        return work.tests
-    return ()
+def _baseline_cohort(state: _FunctionState, tests: tuple[str, ...]) -> CohortResult | None:
+    work = state.work
+    if work.harness.kind == "suite":
+        return None
+    combine = work.harness.runner.combine_baseline
+    decode = work.harness.runner.decode_baseline
+    assert combine is not None
+    assert decode is not None
+    answers: dict[str, CohortResult] = {}
+    for token in tests:
+        relative = token.partition("::")[0]
+        key = state.file_units.get(relative)
+        if key is None:
+            raise GateError(
+                f"mutate: {work.function.identity}: no unchanged answer for test {token}"
+            )
+        answer = work.session.answers[key]
+        if answer.baseline is None:
+            raise GateError(
+                f"mutate: {work.function.identity}: missing baseline evidence for {relative}"
+            )
+        answers[relative] = decode(answer.baseline)
+    return combine(answers, tests)
 
 
 def _fallback_dispatch(
@@ -1206,23 +1273,19 @@ def _fallback_dispatch(
 ) -> _Dispatch:
     work = state.work
     session = work.session
-    fallback = _fallback_tests(work)
+    fallback = () if work.preferred in ((), work.tests) else work.tests
     if not fallback:
         return _Dispatch(
             record=_record(job.function, job.mutation, result.tests, result.outcome),
         )
-    outcome = _run_baseline(work.function, fallback, work.harness, session)
-    if outcome.failure is not None:
-        return _Dispatch(error=outcome.failure, systemic=outcome.systemic)
-    if outcome.value is None:
-        return _Dispatch(cutoff=True)
-    seconds = _mutant_seconds(session, outcome.value.seconds)
+    assert state.baseline is not None
+    seconds = _mutant_seconds(session, state.baseline.seconds)
     if seconds <= 0:
         return _Dispatch(cutoff=True)
     fallback_job = _Job(
         number=session.allocate(), harness=work.harness, function=job.function,
-        mutation=job.mutation, tests=fallback, baseline=outcome.value.cohort,
-        seconds=seconds,
+        mutation=job.mutation, tests=fallback,
+        baseline=_baseline_cohort(state, fallback), seconds=seconds,
     )
     fallback_result = _job_outcome(fallback_job, session)
     session.leftovers.extend(fallback_result.leftovers)
@@ -1243,89 +1306,6 @@ def _settle_job(
     if fallback and result.outcome == SURVIVED:
         return _fallback_dispatch(state, job, result)
     return _Dispatch(record=_record(job.function, job.mutation, result.tests, result.outcome))
-
-
-def _settle_state_failure(state: _FunctionState, errors: list[str]) -> bool:
-    if state.error is None:
-        return False
-    errors.append(state.error)
-    if state.systemic:
-        return True
-    _finish_unfinished(state)
-    return False
-
-
-def _state_for_job(
-    state: _FunctionState, errors: list[str],
-) -> tuple[bool, bool]:
-    if state.done:
-        return False, False
-    if not state.prepared:
-        _prepare_state(state)
-        if state.cutoff:
-            return True, False
-        if _settle_state_failure(state, errors):
-            return True, False
-        _check_state_done(state)
-    return False, bool(state.pending)
-
-
-def _next_job(
-    states: list[_FunctionState], cursor: int, session: _Session, errors: list[str],
-) -> tuple[_FunctionState | None, str, _Job | None, int, bool]:
-    for offset in range(len(states)):
-        index = (cursor + offset) % len(states)
-        state = states[index]
-        stop, ready = _state_for_job(state, errors)
-        if stop:
-            return None, "", None, cursor, True
-        if not ready:
-            continue
-        if session.remaining() <= 0:
-            return None, "", None, cursor, True
-        assert state.baseline is not None
-        seconds = _mutant_seconds(session, state.baseline.seconds)
-        key = next(iter(state.pending))
-        mutation = state.pending.pop(key)
-        job = _Job(
-            number=session.allocate(), harness=state.work.harness,
-            function=state.work.function, mutation=mutation,
-            tests=_initial_tests(state.work), baseline=state.baseline.cohort, seconds=seconds,
-        )
-        return state, key, job, (index + 1) % len(states), False
-    return None, "", None, cursor, False
-
-
-def _select_batch(
-    states: list[_FunctionState], cursor: int, session: _Session,
-    errors: list[str], limit: int,
-) -> tuple[list[tuple[_FunctionState, str, _Job]], int, bool]:
-    jobs: list[tuple[_FunctionState, str, _Job]] = []
-    while len(jobs) < limit:
-        state, key, job, cursor, stop = _next_job(states, cursor, session, errors)
-        if stop:
-            return jobs, cursor, True
-        if state is None:
-            break
-        assert job is not None
-        jobs.append((state, key, job))
-    return jobs, cursor, False
-
-
-def _batch_results(
-    jobs: list[tuple[_FunctionState, str, _Job]], session: _Session,
-) -> Iterator[tuple[_FunctionState, str, _Job, _JobResult]]:
-    workers = Workers.default()
-    if workers <= 1:
-        for state, key, job in jobs:
-            yield state, key, job, _job_outcome(job, session)
-        return
-    execute = partial(_job_outcome, session=session)
-    with Workers.concurrent(
-        ((key, job) for state, key, job in jobs), execute, limit=workers,
-    ) as deliveries:
-        for (state, key, job), result in zip(jobs, deliveries, strict=True):
-            yield state, key, job, result
 
 
 def _accept_result(
@@ -1352,26 +1332,6 @@ def _accept_result(
         cached.records = list(cached.outcomes.values())
         state.work.store.dirty = True
     return session.remaining() <= 0
-
-
-def _apply_batch(
-    states: list[_FunctionState], jobs: list[tuple[_FunctionState, str, _Job]],
-    session: _Session, errors: list[str], store: _Store,
-) -> bool:
-    stopped = False
-    try:
-        for state, key, job, result in _batch_results(jobs, session):
-            if _accept_result(state, key, job, result, errors):
-                stopped = True
-                break
-        for state in states:
-            if state.error is not None and not state.done:
-                _finish_unfinished(state)
-            else:
-                _check_state_done(state)
-    finally:
-        store.flush()
-    return stopped
 
 
 def _finish_states(states: list[_FunctionState]) -> list[_Record]:
@@ -1407,19 +1367,329 @@ def _initial_states(
     return states
 
 
+def _state_finished(state: _FunctionState) -> bool:
+    return state.done or state.failed or state.cutoff or state.error is not None
+
+
+def _register_state_units(schedule: _Schedule, state: _FunctionState) -> None:
+    work = state.work
+    language = work.inputs.languages[work.function.path]
+    if work.harness.kind == "suite":
+        assert work.harness.suite is not None
+        tests = work.harness.suite.files
+        entries = [(_unit_key(language, work.harness, tests), tests)]
+    else:
+        entries = [
+            (_unit_key(language, work.harness, (test,)), (test,))
+            for test in work.tests
+        ]
+    keys = tuple(dict.fromkeys(key for key, _tests in entries))
+    state.unit_keys = keys
+    state.pending_units = set(keys)
+    state.file_units = {}
+    for key, tests in entries:
+        state.file_units.update(dict.fromkeys(tests, key))
+        unit = schedule.units.get(key)
+        if unit is None:
+            unit = _TestUnit(_unit_spec(language, work.harness, tests))
+            schedule.units[key] = unit
+        unit.states.append(state)
+
+
+def _block_unit(schedule: _Schedule, unit: _TestUnit, answer: _FileAnswer) -> None:
+    functions = ", ".join(state.work.function.identity for state in unit.states)
+    assert answer.detail is not None
+    schedule.errors.append(
+        f"mutate: unchanged test {unit.spec.label} failed for {functions}: {answer.detail}"
+    )
+    if answer.systemic:
+        schedule.stopped = True
+    for state in unit.states:
+        if _state_finished(state):
+            continue
+        state.failed = True
+        _finish_unfinished(state)
+
+
+def _settle_activation(schedule: _Schedule, state: _FunctionState) -> None:
+    schedule.errors.extend((state.error,) if state.error is not None else ())
+    schedule.stopped = schedule.stopped or state.cutoff or state.systemic
+    _finish_delivered_state(state)
+
+
+def _activate_state(schedule: _Schedule, state: _FunctionState) -> None:
+    if _state_finished(state):
+        return
+    seconds = 0.0
+    for key in state.unit_keys:
+        seconds += schedule.session.answers[key].seconds
+    state.baseline = _Baseline(
+        seconds=seconds, cohort=_baseline_cohort(state, _initial_tests(state.work)),
+    )
+    if not _mutation_ready(state):
+        _settle_activation(schedule, state)
+        return
+    state.prepared = True
+    _check_state_done(state)
+    if state.pending:
+        state.urgent = True
+
+
+def _accept_unit(schedule: _Schedule, unit: _TestUnit, answer: _FileAnswer) -> None:
+    assert not unit.answered
+    unit.answered = True
+    if not answer.passed:
+        _block_unit(schedule, unit, answer)
+        return
+    for state in unit.states:
+        if _state_finished(state):
+            continue
+        state.pending_units.discard(unit.spec.key)
+        if not state.pending_units:
+            _activate_state(schedule, state)
+
+
+def _next_pending_unit(schedule: _Schedule, state: _FunctionState) -> str | None:
+    for key in state.unit_keys:
+        unit = schedule.units[key]
+        if key in state.pending_units and not unit.started and not unit.answered:
+            return key
+    return None
+
+
+def _baseline_task(schedule: _Schedule) -> _BaselineTask | None:
+    for offset in range(len(schedule.states)):
+        index = (schedule.baseline_cursor + offset) % len(schedule.states)
+        state = schedule.states[index]
+        if _state_finished(state):
+            continue
+        key = _next_pending_unit(schedule, state)
+        if key is None:
+            continue
+        unit = schedule.units[key]
+        schedule.baseline_cursor = (index + 1) % len(schedule.states)
+        unit.started = True
+        number = schedule.session.allocate()
+        task = _BaselineTask(number=number, spec=unit.spec)
+        schedule.tasks[number] = _TaskBinding(task=task, unit=unit)
+        return task
+    return None
+
+
+def _ready_for_mutant(state: _FunctionState, *, urgent: bool) -> bool:
+    if _state_finished(state):
+        return False
+    if not state.prepared or not state.pending:
+        return False
+    return not urgent or state.urgent
+
+
+def _mutant_task(schedule: _Schedule, *, urgent: bool = False) -> _MutantTask | None:
+    for offset in range(len(schedule.states)):
+        index = (schedule.cursor + offset) % len(schedule.states)
+        state = schedule.states[index]
+        if not _ready_for_mutant(state, urgent=urgent):
+            continue
+        if schedule.session.remaining() <= 0:
+            schedule.stopped = True
+            return None
+        assert state.baseline is not None
+        seconds = _mutant_seconds(schedule.session, state.baseline.seconds)
+        key = next(iter(state.pending))
+        mutation = state.pending.pop(key)
+        job = _Job(
+            number=schedule.session.allocate(), harness=state.work.harness,
+            function=state.work.function, mutation=mutation,
+            tests=_initial_tests(state.work), baseline=state.baseline.cohort,
+            seconds=seconds,
+        )
+        schedule.cursor = (index + 1) % len(schedule.states)
+        state.urgent = False
+        task = _MutantTask(number=job.number, job=job)
+        schedule.tasks[job.number] = _TaskBinding(task=task, state=state, key=key)
+        return task
+    return None
+
+
+def _select_task(schedule: _Schedule) -> _BaselineTask | _MutantTask | None:
+    if schedule.last_kind == "mutant":
+        return _baseline_task(schedule) or _mutant_task(schedule)
+    return _mutant_task(schedule) or _baseline_task(schedule)
+
+
+def _finish_delivered_state(state: _FunctionState) -> None:
+    if state.error is not None and not state.done:
+        _finish_unfinished(state)
+    else:
+        _check_state_done(state)
+
+
+class _Schedule:
+    states: list[_FunctionState]
+    session: _Session
+    store: _Store
+    errors: list[str]
+    units: dict[str, _TestUnit]
+    tasks: dict[int, _TaskBinding]
+    cursor: int
+    baseline_cursor: int
+    last_kind: str
+    stopped: bool
+
+    def __init__(
+        self, states: list[_FunctionState], session: _Session,
+        store: _Store, errors: list[str],
+    ) -> None:
+        self.states, self.session, self.store, self.errors = states, session, store, errors
+        self.units = {}
+        self.tasks = {}
+        self.cursor = 0
+        self.baseline_cursor = 0
+        self.last_kind = ""
+        self.stopped = False
+        for state in states:
+            if state.done:
+                continue
+            _register_state_units(self, state)
+        for unit in self.units.values():
+            answer = self.store.tests.get(unit.spec.key)
+            if answer is not None:
+                _accept_unit(self, unit, answer)
+
+    def next_task(self) -> _BaselineTask | _MutantTask | None:
+        if self.stopped or self.session.remaining() <= 0:
+            self.stopped = True
+            return None
+        task = _mutant_task(self, urgent=True) or _select_task(self)
+        if task is not None:
+            self.last_kind = task.kind
+        return task
+
+    def worker_job(
+        self,
+    ) -> tuple[str, _BaselineTask | _MutantTask] | None:
+        task = self.next_task()
+        if task is None:
+            return None
+        return str(task.number), task
+
+    def deliver(
+        self, number: int, result: _FileResult | _JobResult,
+    ) -> bool:
+        binding = self.tasks.pop(number)
+        try:
+            if isinstance(binding.task, _BaselineTask):
+                assert isinstance(result, _FileResult)
+                assert binding.unit is not None
+                self.session.leftovers.extend(result.leftovers)
+                if result.cutoff:
+                    self.stopped = True
+                    return True
+                assert result.answer is not None
+                key = binding.unit.spec.key
+                answer = result.answer
+                self.session.answers[key] = answer
+                self.store.tests[key] = answer
+                self.store.dirty = True
+                _accept_unit(self, binding.unit, answer)
+                stop = self.stopped or self.session.remaining() <= 0
+            else:
+                assert isinstance(binding.task, _MutantTask)
+                assert isinstance(result, _JobResult)
+                assert binding.state is not None
+                stop = _accept_result(
+                    binding.state, binding.key, binding.task.job, result, self.errors,
+                )
+                _finish_delivered_state(binding.state)
+            if stop:
+                self.stopped = True
+            return stop
+        finally:
+            self.store.flush()
+
+
+def _execute_task(
+    task: _BaselineTask | _MutantTask, session: _Session,
+) -> tuple[int, _FileResult | _JobResult]:
+    if isinstance(task, _MutantTask):
+        return task.number, _job_outcome(task.job, session)
+    copy_root = _fresh_copy(session, task.number)
+    leftovers: list[Scratch.RunLeftover] = []
+    try:
+        if task.spec.harness.kind == "suite":
+            suite = task.spec.harness.suite
+            assert suite is not None
+            started = time.monotonic()
+            result, found = _run_suite(
+                session, suite, copy_root, max(0.0, session.remaining()),
+                f"unchanged test {task.spec.label}",
+            )
+            leftovers.extend(found)
+            seconds = max(0.0, time.monotonic() - started)
+            if _budget_cut(result):
+                answer, cutoff = None, True
+            else:
+                answer, cutoff = _suite_answer(result, seconds, suite, session), False
+        else:
+            harness = task.spec.harness
+            runner = harness.runner
+            assert runner.run_file is not None
+            assert runner.encode_baseline is not None
+            attempt = MutationAttempt(
+                function=None, tests=task.spec.tests, stage="unchanged test", mode=harness.mode,
+                copy_root=copy_root, source_root=session.root,
+                seconds=max(0.0, session.remaining()), budget_cut=True,
+                tools_dir=session.tools_dir, import_roots=session.config.python_import_roots,
+                environment=copy_environment(session.root, copy_root),
+                remaining=session.remaining, leftovers=leftovers,
+            )
+            started = time.monotonic()
+            try:
+                cohort = runner.run_file(attempt)
+            except GateError as error:
+                cohort = CohortResult(
+                    completed=False, unavailable=isinstance(error, UnsupportedError),
+                    error=str(error),
+                )
+            seconds = max(0.0, time.monotonic() - started)
+            answer, cutoff = _file_answer(cohort, seconds, runner.encode_baseline)
+    finally:
+        _discard_copy(copy_root, leftovers, f"unchanged test {task.spec.label}")
+    return task.number, _FileResult(
+        answer=answer, cutoff=cutoff, leftovers=tuple(leftovers),
+    )
+
+
+def _run_pool(schedule: _Schedule, session: _Session, workers: int) -> None:
+    execute = partial(_execute_task, session=session)
+    with Workers.concurrent(
+        schedule.worker_job, execute, limit=workers, ordered=False,
+    ) as deliveries:
+        for number, result in deliveries:
+            if schedule.deliver(number, result):
+                break
+
+
 def _run_functions(
     inputs: _Inputs, session: _Session, store: _Store,
 ) -> tuple[list[_Record], list[str]]:
     errors: list[str] = []
     states = _initial_states(inputs, session, store)
-    cursor = 0
+    schedule = _Schedule(states, session, store, errors)
     workers = max(1, Workers.default())
-    while True:
-        jobs, cursor, stop = _select_batch(states, cursor, session, errors, workers)
-        if stop or not jobs:
-            break
-        if _apply_batch(states, jobs, session, errors, store):
-            break
+    try:
+        if workers <= 1:
+            while not schedule.stopped:
+                task = schedule.next_task()
+                if task is None:
+                    break
+                number, result = _execute_task(task, session)
+                if schedule.deliver(number, result):
+                    break
+        else:
+            _run_pool(schedule, session, workers)
+    finally:
+        store.flush()
     records = _finish_states(states)
     return records, errors
 
@@ -1475,7 +1745,7 @@ def _execute(
     _snapshot(root, snapshot, inputs.sources)
     session = _Session(
         root=root, snapshot=snapshot, work=work, config=config,
-        start=started, seconds=options.seconds,
+        start=started, seconds=options.seconds, answers=store.tests,
     )
     records, errors = _run_functions(inputs, session, store)
     store.save()

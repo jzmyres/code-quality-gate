@@ -6749,7 +6749,11 @@ def _run_one_test(attempt: MutationAttempt, relative: str, deadline: float) -> R
             argv, cwd=attempt.copy_root, env=environment,
             limits=RunLimits(budget_seconds=remaining),
         )
-        label = f"{attempt.stage} for {attempt.function.identity}: {relative} ({attempt.copy_root.name})"
+        subject = (
+            attempt.stage if attempt.function is None
+            else f"{attempt.stage} for {attempt.function.identity}"
+        )
+        label = f"{subject}: {relative} ({attempt.copy_root.name})"
         attempt.leftovers.extend(result.leftovers(environment, label))
         return result
 
@@ -6858,6 +6862,22 @@ def _run_unittest(attempt: MutationAttempt) -> CohortResult:
     if attempt.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True)
     return _unittest_result(failure, ran_total, skipped_total, refusal)
+
+
+def _run_unittest_file(attempt: MutationAttempt) -> CohortResult:
+    assert attempt.tests
+    deadline = time.monotonic() + attempt.seconds
+    if attempt.remaining() <= 0:
+        return CohortResult(completed=False, over_budget=True)
+    outcome, failure, counts = _unittest_file(attempt, attempt.tests[0], deadline, None)
+    if outcome is not None:
+        return outcome
+    if attempt.remaining() <= 0:
+        return CohortResult(completed=False, over_budget=True)
+    if isinstance(counts, str):
+        return _unittest_result(failure, 0, 0, counts)
+    assert counts is not None
+    return _unittest_result(failure, counts[0], counts[1], None)
 
 
 @dataclass(frozen=True)
@@ -6990,56 +7010,128 @@ def _verify_pytest_report(result: RunResult, report: Path, subject: str) -> _Pyt
         raise GateError(f"{subject} could not be verified: {error}\n{detail[-2000:]}") from error
 
 
-def _pytest_outcome(
-    function: FunctionShape, *, baseline: CohortResult,
-    evidence: _PytestEvidence | None,
-) -> str:
-    original = baseline.evidence
-    assert isinstance(original, _PytestEvidence)
-    if evidence is None:
-        return "timed out"
-    if (evidence.collected, evidence.executed) != (original.collected, original.executed):
-        raise GateError(
-            f"mutation: pytest mutant run for {function.identity} "
-            "collected or executed different tests from the original"
-        )
-    return "killed" if evidence.assertions else "survived"
+def _pytest_session(attempt: MutationAttempt, subject: str) -> _PytestSession:
+    return _PytestSession(
+        source_root=attempt.source_root,
+        copy_root=attempt.copy_root,
+        seconds=attempt.seconds,
+        tools_dir=attempt.tools_dir,
+        total_budget_cut=attempt.budget_cut,
+        import_roots=attempt.import_roots,
+        environment=attempt.environment, leftovers=attempt.leftovers,
+        subject_identity=subject,
+        remaining=attempt.remaining,
+    )
 
 
-def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
-    """Run one Python cohort in a mutation copy through its discovery mode."""
+def _run_test_file(attempt: MutationAttempt) -> CohortResult:
+    """Run one unchanged Python test file through its discovery mode."""
     if attempt.mode == "pytest":
+        target = attempt.tests[0]
         result = _run_pytest(
-            attempt.tests,
-            attempt.function.path,
-            stage=attempt.stage,
-            session=_PytestSession(
-                source_root=attempt.source_root,
-                copy_root=attempt.copy_root,
-                seconds=attempt.seconds,
-                tools_dir=attempt.tools_dir,
-                total_budget_cut=attempt.budget_cut,
-                import_roots=attempt.import_roots,
-                environment=attempt.environment, leftovers=attempt.leftovers,
-                subject_identity=attempt.function.identity,
-                remaining=attempt.remaining,
-            ),
+            attempt.tests, target, stage=attempt.stage, session=_pytest_session(attempt, target),
         )
         if not result.completed:
             return result
         evidence = result.evidence
         assert isinstance(evidence, _PytestEvidence)
-        if attempt.stage == "original tests":
-            if evidence.assertions:
-                raise GateError(
-                    f"mutation: pytest original tests for {attempt.function.identity} failed: "
-                    + ", ".join(evidence.assertions[:3])
-                )
+        if evidence.assertions:
+            return CohortResult(
+                completed=True, failed=True,
+                error="failed: " + ", ".join(evidence.assertions[:3]),
+            )
+        return result
+    return _run_unittest_file(attempt)
+
+
+def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
+    """Run one Python cohort in a mutation copy through its discovery mode."""
+    assert attempt.function is not None
+    if attempt.mode == "pytest":
+        result = _run_pytest(
+            attempt.tests, attempt.function.path, stage=attempt.stage,
+            session=_pytest_session(attempt, attempt.function.identity),
+        )
+        if not result.completed:
             return result
+        evidence = result.evidence
+        assert isinstance(evidence, _PytestEvidence)
         assert attempt.baseline is not None
-        outcome = _pytest_outcome(attempt.function, baseline=attempt.baseline, evidence=evidence)
+        original = attempt.baseline.evidence
+        assert isinstance(original, _PytestEvidence)
+        if (evidence.collected, evidence.executed) != (original.collected, original.executed):
+            raise GateError(
+                f"mutation: pytest mutant run for {attempt.function.identity} "
+                "collected or executed different tests from the original"
+            )
+        outcome = "killed" if evidence.assertions else "survived"
         return CohortResult(completed=True, failed=outcome == "killed", evidence=evidence)
     return _run_unittest(attempt)
+
+
+def _pytest_family(nodes: tuple[str, ...], prefix: str) -> tuple[str, ...]:
+    selected = []
+    for node in nodes:
+        if node == prefix or node.startswith(f"{prefix}["):
+            selected.append(node)
+    return tuple(selected)
+
+
+def _combine_pytest_baseline(
+    answers: Mapping[str, CohortResult], tests: tuple[str, ...],
+) -> CohortResult:
+    collected: set[str] = set()
+    executed: set[str] = set()
+    found = False
+    for token in tests:
+        relative, delimiter, function = token.partition("::")
+        evidence = answers[relative].evidence
+        if evidence is None:
+            continue
+        assert isinstance(evidence, _PytestEvidence)
+        found = True
+        if delimiter:
+            prefix = f"{relative}::{function}"
+            collected.update(_pytest_family(evidence.collected, prefix))
+            executed.update(_pytest_family(evidence.executed, prefix))
+        else:
+            collected.update(evidence.collected)
+            executed.update(evidence.executed)
+    if not found:
+        return CohortResult(completed=True)
+    return CohortResult(
+        completed=True,
+        evidence=_PytestEvidence(tuple(sorted(collected)), tuple(sorted(executed)), ()),
+    )
+
+
+def _encode_pytest_baseline(result: CohortResult) -> JsonObject:
+    evidence = result.evidence
+    if evidence is None:
+        return {"evidence": None}
+    assert isinstance(evidence, _PytestEvidence)
+    return {
+        "evidence": {
+            key: list(value)
+            for key, value in (
+                ("collected", evidence.collected),
+                ("executed", evidence.executed),
+                ("assertions", evidence.assertions),
+            )
+        },
+    }
+
+
+def _decode_pytest_baseline(value: JsonValue) -> CohortResult:
+    row = mapping(value, "mutation baseline")
+    raw = row.get("evidence")
+    if raw is None:
+        return CohortResult(completed=True)
+    evidence_row = mapping(raw, "mutation baseline evidence")
+    evidence = _PytestEvidence(**{
+        key: _pytest_names(evidence_row, key) for key in _PytestEvidence.__annotations__
+    })
+    return CohortResult(completed=True, evidence=evidence)
 
 
 def _required_command_argv(
@@ -7137,6 +7229,10 @@ MUTATION_RUNNER = MutationRunner(
     modes=("unittest", "pytest"),
     freeze=lambda mode: mode == "pytest",
     run_cohort=_run_mutation_cohort,
+    run_file=_run_test_file,
+    combine_baseline=_combine_pytest_baseline,
+    encode_baseline=_encode_pytest_baseline,
+    decode_baseline=_decode_pytest_baseline,
     test_files=_mutation_test_files,
     cohorts=_mutation_test_cohorts,
 )

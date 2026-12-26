@@ -58,6 +58,27 @@ class MutationCommandCase(FixtureCase):
         assert isinstance(counts, dict)
         return {str(key): int(value) for key, value in counts.items() if isinstance(value, int)}
 
+    def assert_blocked(
+        self, document: dict[str, object], error: tuple[str, str], not_reached: int,
+    ) -> None:
+        errors = document.get("errors")
+        self.assertIsInstance(errors, list)
+        assert isinstance(errors, list)
+        self.assertEqual(len(errors), 1, errors)
+        self.assertIn(error[0], str(errors[0]))
+        self.assertIn(error[1], str(errors[0]))
+        self.assertEqual(self.counts(document)["killed"] + self.counts(document)["survived"], 0)
+        self.assertEqual(self.counts(document)["not_reached"], not_reached)
+
+    def assert_reused_unchanged(
+        self, result: subprocess.CompletedProcess[str], document: dict[str, object], marker: Path,
+    ) -> None:
+        self.assertNotEqual(result.returncode, 2, output(result))
+        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["unchanged"])
+        self.assertGreater(
+            self.counts(document)["killed"] + self.counts(document)["survived"], 0,
+        )
+
 
 class WholeTreeTests(MutationCommandCase):
     def test_one_command_judges_every_production_function_or_only_the_given_path(self) -> None:
@@ -723,6 +744,212 @@ class NativeSuiteTests(MutationCommandCase):
         counts = self.counts(document)
         self.assertGreater(counts["killed"], 0)
         self.assertGreater(counts["untested"], 0)
+
+
+class SharedBaselineTests(MutationCommandCase):
+    def test_unchanged_test_file_runs_once_for_every_function_it_reaches(self) -> None:
+        self.use_policy(TEST_CHECK)
+        marker = self.base / "unchanged"
+        alpha = "def alpha(value):\n    return value >= 1\n"
+        beta = "def beta(value):\n    return value > 0\n"
+        self.add_file("pkg/alpha.py", alpha)
+        self.add_file("pkg/beta.py", beta)
+        self.add_file(
+            "tests/test_both.py",
+            "import pathlib, sys, unittest\n"
+            "sys.path.insert(0, '.')\n"
+            "from pkg.alpha import alpha\n"
+            "from pkg.beta import beta\n"
+            f"if (pathlib.Path('pkg/alpha.py').read_text() == {alpha!r} and "
+            f"pathlib.Path('pkg/beta.py').read_text() == {beta!r}):\n"
+            f"    with pathlib.Path({str(marker)!r}).open('a') as stream:\n"
+            "        stream.write('unchanged\\n')\n"
+            "class BothTests(unittest.TestCase):\n"
+            "    def test_both(self):\n"
+            "        self.assertTrue(alpha(1))\n"
+            "        self.assertTrue(beta(1))\n",
+        )
+        self.commit_all()
+        result, _document = self.mutate()
+        self.assertNotEqual(result.returncode, 2, output(result))
+        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["unchanged"])
+
+    def test_files_run_together_and_release_a_function_with_fewer_files(self) -> None:
+        self.use_policy(TEST_CHECK)
+        events = self.base / "events"
+        heavy = "def heavy(value):\n    return value >= 1\n"
+        light = "def light(value):\n    return value >= 1\n"
+        self.add_file("pkg/heavy.py", heavy)
+        self.add_file("pkg/light.py", light)
+        names = ("a", "b", "c", "d")
+        for name in names:
+            self.add_file(
+                f"tests/test_heavy_{name}.py",
+                "import pathlib, sys, time, unittest\n"
+                "sys.path.insert(0, '.')\n"
+                "from pkg.heavy import heavy\n"
+                f"if pathlib.Path('pkg/heavy.py').read_text() == {heavy!r}:\n"
+                f"    with pathlib.Path({str(events)!r}).open('a') as stream:\n"
+                f"        stream.write(f'heavy_{name} {{time.time()}}\\n')\n"
+                "    time.sleep(0.3)\n"
+                f"    with pathlib.Path({str(events)!r}).open('a') as stream:\n"
+                f"        stream.write(f'heavy_{name}-end {{time.time()}}\\n')\n"
+                f"class Heavy{name.title()}Tests(unittest.TestCase):\n"
+                "    def test_heavy(self):\n"
+                "        self.assertTrue(heavy(1))\n",
+            )
+        self.add_file(
+            "tests/test_light.py",
+            "import pathlib, sys, time, unittest\n"
+            "sys.path.insert(0, '.')\n"
+            "from pkg.light import light\n"
+            f"if pathlib.Path('pkg/light.py').read_text() != {light!r}:\n"
+            f"    with pathlib.Path({str(events)!r}).open('a') as stream:\n"
+            "        stream.write(f'light-mutant {time.time()}\\n')\n"
+            "class LightTests(unittest.TestCase):\n"
+            "    def test_light(self):\n"
+            "        self.assertTrue(light(1))\n",
+        )
+        self.commit_all()
+        result, _document = self.mutate("pkg/heavy.py", "pkg/light.py", workers=2)
+        self.assertNotEqual(result.returncode, 2, output(result))
+        times: dict[str, list[float]] = {}
+        for line in events.read_text(encoding="utf-8").splitlines():
+            label, _, stamp = line.partition(" ")
+            times.setdefault(label, []).append(float(stamp))
+        starts = {name: times[f"heavy_{name}"][0] for name in names}
+        ends = {name: times[f"heavy_{name}-end"][0] for name in names}
+        self.assertTrue(any(
+            starts[first] < ends[second] and starts[second] < ends[first]
+            for index, first in enumerate(names)
+            for second in names[index + 1:]
+        ))
+        self.assertTrue(any(
+            starts[name] < stamp < ends[name]
+            for name in names
+            for stamp in times.get("light-mutant", ())
+        ))
+
+    def test_same_commit_reuses_unchanged_answers_before_mutants_finish(self) -> None:
+        self.use_policy(TEST_CHECK)
+        marker = self.base / "unchanged"
+        source = "def flag(value):\n    return value >= 1\n"
+        self.add_file("pkg/app.py", source)
+        self.add_file(
+            "tests/test_app.py",
+            "import pathlib, sys, unittest\n"
+            "sys.path.insert(0, '.')\n"
+            "from pkg.app import flag\n"
+            f"if pathlib.Path('pkg/app.py').read_text() == {source!r}:\n"
+            f"    with pathlib.Path({str(marker)!r}).open('a') as stream:\n"
+            "        stream.write('unchanged\\n')\n"
+            "class FlagTests(unittest.TestCase):\n"
+            "    def test_flag(self):\n"
+            "        self.assertTrue(flag(1))\n",
+        )
+        self.commit_all()
+
+        def fail_job(job: mutation._Job, *args: object) -> mutation._JobResult:
+            del args
+            return mutation._JobResult(
+                outcome=mutation.NOT_REACHED, tests=job.tests, error="stop marker",
+                systemic=True,
+            )
+
+        with mock.patch.object(mutation, "_job_outcome", side_effect=fail_job):
+            first, _first = self.mutate("pkg/app.py")
+        self.assertEqual(first.returncode, 2, output(first))
+        second, second_document = self.mutate("pkg/app.py")
+        self.assert_reused_unchanged(second, second_document, marker)
+
+    def test_failing_unchanged_test_file_is_reported_once_and_blocks_its_functions(self) -> None:
+        self.use_policy(TEST_CHECK)
+        self.add_file("pkg/alpha.py", "def alpha(value):\n    return value >= 1\n")
+        self.add_file("pkg/beta.py", "def beta(value):\n    return value > 0\n")
+        self.add_file(
+            "tests/test_bad.py",
+            "import sys, unittest\n"
+            "sys.path.insert(0, '.')\n"
+            "from pkg.alpha import alpha\n"
+            "from pkg.beta import beta\n"
+            "class BadTests(unittest.TestCase):\n"
+            "    def test_bad(self):\n"
+            "        self.fail('shared failure marker')\n",
+        )
+        self.commit_all()
+        result, document = self.mutate()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assert_blocked(document, ("tests/test_bad.py", "shared failure marker"), 2)
+
+    def test_same_commit_reuses_pytest_unchanged_answers(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="qg-mutate-pytest-cache-") as temporary:
+            python = create_pytest_venv(Path(temporary) / "venv")
+            self.default_tool_env()
+            self.write_config(pytest_config(
+                run='["{python}", "-m", "pytest", "-q", "-p", "no:xdist", "tests"]',
+            ))
+            marker = self.base / "unchanged"
+            original = "def answer(value):\n    return value >= 2\n"
+            self.add_file("pkg/answer.py", original)
+            self.add_file(
+                "tests/test_answer.py",
+                "import pathlib, sys\n"
+                "sys.path.insert(0, '.')\n"
+                "from pkg.answer import answer\n"
+                f"if pathlib.Path('pkg/answer.py').read_text() == {original!r}:\n"
+                f"    with pathlib.Path({str(marker)!r}).open('a') as stream:\n"
+                "        stream.write('unchanged\\n')\n"
+                "def test_answer():\n"
+                "    assert answer(2)\n"
+                "def test_other():\n"
+                "    assert True\n",
+            )
+            self.commit_all()
+
+            def stop_job(job: mutation._Job, *args: object) -> mutation._JobResult:
+                del args
+                return mutation._JobResult(
+                    outcome=mutation.NOT_REACHED, tests=job.tests, error="stop pytest",
+                    systemic=True,
+                )
+
+            with mock.patch.object(sys, "executable", str(python)):
+                with mock.patch.object(mutation, "_job_outcome", side_effect=stop_job):
+                    first, _first = self.mutate("pkg/answer.py")
+            self.assertEqual(first.returncode, 2, output(first))
+            with mock.patch.object(sys, "executable", str(python)):
+                second, second_document = self.mutate("pkg/answer.py")
+            self.assert_reused_unchanged(second, second_document, marker)
+
+    def test_overload_declarations_do_not_duplicate_a_function(self) -> None:
+        self.use_policy(TEST_CHECK)
+        self.add_file(
+            "pkg/overloaded.py",
+            "from typing import overload\n\n"
+            "@overload\ndef convert(value: int) -> int: ...\n\n"
+            "@overload\ndef convert(value: str) -> str: ...\n\n"
+            "def convert(value: int) -> int:\n    return value + 1\n",
+        )
+        self.commit_all()
+        result, document = self.mutate("pkg/overloaded.py")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(self.counts(document)["untested"], 1)
+        untested = document.get("untested_functions")
+        self.assertIsInstance(untested, list)
+        assert isinstance(untested, list)
+        self.assertEqual(
+            [row for row in untested if isinstance(row, dict) and row.get("function") == "convert"],
+            [{
+                "subject": "pkg/overloaded.py:convert",
+                "file": "pkg/overloaded.py",
+                "function": "convert",
+                "line": 9,
+                "operator": "",
+                "mutated": "",
+                "outcome": "untested",
+                "tests": [],
+            }],
+        )
 
 
 class RemovedMutationCheckTests(unittest.TestCase):

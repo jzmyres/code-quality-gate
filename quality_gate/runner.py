@@ -44,7 +44,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
-from itertools import islice
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -534,17 +533,21 @@ class Workers:
     @staticmethod
     @contextlib.contextmanager
     def concurrent(
-        jobs: Iterator[tuple[str, _Work]], execute: Callable[[_Work], _Delivery], *,
-        limit: int | None = None,
+        jobs: Iterator[tuple[str, _Work]] | Callable[[], tuple[str, _Work] | None],
+        execute: Callable[[_Work], _Delivery], *,
+        limit: int | None = None, ordered: bool = True,
     ) -> Iterator[Iterator[_Delivery]]:
-        """Deliver forked work in job order and clean up the batch on exit.
+        """Deliver forked work in job order or completion order and clean up on exit.
 
+        JOBS yields work in order, or supplies the next available work each time it is called.
         Up to LIMIT workers run at once, or the check pool's size without one.
         """
         known = _batch_child_snapshot()
         workers: deque[_Worker[_Delivery]] = deque()
         try:
-            yield _worker_deliveries(jobs, execute, workers, CHECK_POOL if limit is None else limit)
+            yield _worker_deliveries(
+                jobs, execute, workers, CHECK_POOL if limit is None else limit, ordered=ordered,
+            )
         finally:
             if (detail := _stop_workers(workers, known)) is not None:
                 if (error := sys.exception()) is not None:
@@ -1171,22 +1174,41 @@ def _start_worker(
             raise
 
 
+def _next_scheduled_job(
+    jobs: Iterator[tuple[str, _Work]] | Callable[[], tuple[str, _Work] | None],
+) -> tuple[str, _Work] | None:
+    if callable(jobs):
+        return jobs()
+    return next(jobs, None)
+
+
+def _completed_worker(workers: deque[_Worker[_Delivery]]) -> _Worker[_Delivery]:
+    ready = wait([worker.receiver for worker in workers])
+    receiver = ready[0]
+    return next(worker for worker in workers if worker.receiver is receiver)
+
+
 def _worker_deliveries(
-    jobs: Iterator[tuple[str, _Work]],
+    jobs: Iterator[tuple[str, _Work]] | Callable[[], tuple[str, _Work] | None],
     execute: Callable[[_Work], _Delivery],
     workers: deque[_Worker[_Delivery]],
     limit: int,
+    *,
+    ordered: bool,
 ) -> Iterator[_Delivery]:
-    for job in islice(jobs, limit):
+    for _ in range(limit):
+        if (job := _next_scheduled_job(jobs)) is None:
+            break
         _start_worker(workers, *job, execute)
     while workers:
-        worker = workers[0]
+        worker = workers[0] if ordered else _completed_worker(workers)
         result = _receive_worker(worker)
         worker.process.join()
         with _blocked_worker_signals():
-            workers.popleft().close()
+            workers.remove(worker)
+            worker.close()
         yield result
-        if (next_job := next(jobs, None)) is not None:
+        if (next_job := _next_scheduled_job(jobs)) is not None:
             _start_worker(workers, *next_job, execute)
 
 

@@ -17,7 +17,7 @@ from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
 from .launches import InterpreterContract, LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef
+from .policy import CheckDef, JsonValue
 from .runner import RunResult, Scratch
 from .test_results import SuiteDriver
 from .type_check import TypesSpec
@@ -548,7 +548,7 @@ type MutantDriver = Callable[[FunctionShape, bytes], Mutants]
 class MutationAttempt:
     """Supply one original or mutant cohort run inside a mutation copy."""
 
-    function: FunctionShape
+    function: FunctionShape | None
     tests: tuple[str, ...]
     stage: str
     mode: str
@@ -599,6 +599,12 @@ class MutationRunner:
     discovery_mode: Callable[[list[CheckDef]], str] | None = None
     freeze: Callable[[str], bool] | None = None
     run_cohort: Callable[[MutationAttempt], CohortResult] | None = None
+    run_file: Callable[[MutationAttempt], CohortResult] | None = None
+    combine_baseline: Callable[
+        [Mapping[str, CohortResult], tuple[str, ...]], CohortResult,
+    ] | None = None
+    encode_baseline: Callable[[CohortResult], JsonValue] | None = None
+    decode_baseline: Callable[[JsonValue], CohortResult] | None = None
     test_files: Callable[[AdapterContext, str], list[str]] | None = None
     cohorts: Callable[
         [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],

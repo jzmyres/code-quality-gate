@@ -1050,19 +1050,23 @@ mutation check entry in the policy and does not run as part of `qg.py check`.
 `--budget-seconds` bounds the whole run (default 600 seconds), `--json` writes one result document,
 and `--cpu-unit` selects the existing logical or physical worker limit. Mutants run side by side
 through the gate worker pool; only the tests that reach a function run against each mutant. Before
-mutants run, the function's tests must pass unchanged in a fresh copy of the repository. When they
-do not, the command names the function and the cause. Each mutant's time limit is derived from the
-measured time of those unchanged tests. A function no test reaches is `untested`.
+mutants run, every unchanged test file that reaches the function runs once in a fresh copy of the
+repository. A test file shared by several functions runs once and its answer serves all of them.
+The unchanged files run in parallel within the worker count, and a function's mutants start once
+its own files have answered, so a function reached by many files does not hold back one reached by
+few. When an unchanged file fails, the command names that file once and counts every function it
+reaches as `not reached`. Each mutant's time limit is derived from the measured time of those
+unchanged tests. A function no test reaches is `untested`.
 
 The result reports the counts of killed, survived, untested and not reached mutants, every survivor
 with its file, line, function, operator and changed line, the elapsed time, and what the budget did
 not reach. A mutant that times out or never starts is `not reached` and is never counted as killed;
 survivors, untested functions and not reached work fail the command.
 
-Finished answers are cached per commit under the repository's Git directory. A later run on the
-same commit takes up the finished killed, survived and untested answers, while answers from another
-commit are not used. `make mutation` and the manually dispatched CI mutation job run the command
-over the whole tree.
+Finished answers, including unchanged test-file answers, are cached per commit under the
+repository's Git directory. A later run on the same commit takes up the finished killed, survived,
+untested and unchanged answers, while answers from another commit are not used. `make mutation` and
+the manually dispatched CI mutation job run the command over the whole tree.
 
 ## Continuous integration
 
