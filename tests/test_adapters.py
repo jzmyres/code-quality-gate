@@ -601,10 +601,11 @@ class AdapterRegistrationTests(unittest.TestCase):
             with self.subTest(adapter=name):
                 compares = vars(descriptor).get("compares")
                 self.assertEqual(bool(compares), bool(expected))
-                for rule in descriptor.rules:
-                    value = vars(rule).get("compares")
-                    with self.subTest(rule=f"{name}/{rule.id}"):
-                        if rule.id in expected:
+                comparisons = {rule.id: vars(rule).get("compares") for rule in descriptor.rules}
+                for identifier in comparisons.keys() | expected:
+                    value = comparisons.get(identifier)
+                    with self.subTest(rule=f"{name}/{identifier}"):
+                        if identifier in expected:
                             self.assertIsInstance(value, str)
                             self.assertTrue(str(value).strip())
                         else:

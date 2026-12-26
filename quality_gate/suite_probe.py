@@ -58,28 +58,13 @@ def _is_assertion(node: ast.AST) -> bool:
     return False
 
 
-def _definition_tree(definition: str) -> ast.Module:
-    source = "if True:\n" + definition if definition.startswith((" ", "\t")) else definition
-    return ast.parse(source)
-
-
-def statements(definition: str) -> set[str]:
-    """Identify complete statements in a test body without formatting or documentation."""
-    tree = _definition_tree(definition)
-    return {
-        ast.dump(statement)
-        for function in ast.walk(tree) if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for statement in function.body
-        if not (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))
-    }
-
-
 def assertion_digests(definitions: dict[str, str]) -> dict[str, str]:
     """Hash Python assertions without changing the contents of indented literals."""
-    return {
-        name: _digest(_assertion_forms(_definition_tree(definition)))
-        for name, definition in definitions.items()
-    }
+    result = {}
+    for name, definition in definitions.items():
+        source = "if True:\n" + definition if definition.startswith((" ", "\t")) else definition
+        result[name] = _digest(_assertion_forms(ast.parse(source)))
+    return result
 
 
 def _assertion_forms(tree: ast.AST) -> list[str]:

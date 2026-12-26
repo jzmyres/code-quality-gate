@@ -73,6 +73,12 @@ class _Suite:
     def key(self) -> tuple[str, str]:
         return self.name, self.language
 
+    def work(self, sources: Iterable[tuple[str, str | None]]) -> dict[str, set[str]]:
+        """Index each comparable test by its suite's executable statements."""
+        return {
+            name: self.driver.statements(source) for name, source in sources if source is not None
+        }
+
     def replay(self, root: Path, tests: dict[str, str]) -> SuiteEvidence:
         CheckDeadline.mark(f"fails-first {self.name}: replay")
         return _probe_suite(self, root, tests, historical=False)
@@ -690,27 +696,31 @@ class _DiscoveredChanges:
 
 def _moved_statements(
     before: dict[str, set[str]], after: dict[str, set[str]],
-) -> dict[str, str]:
-    """Map each statement that one base test alone held, and no longer holds, to that test."""
+) -> dict[str, tuple[str, set[str]]]:
+    """Identify each uniquely owned move and whether work remains in the original test."""
     holders = Counter(chain.from_iterable(before.values()))
-    return {
-        statement: name for name, held in before.items()
-        for statement in held - after.get(name, set()) if holders[statement] == 1
-    }
+    moved = {}
+    for name, held in before.items():
+        current = after.get(name, set())
+        retained = {name} if held & current else set()
+        for statement in held - current:
+            if holders[statement] == 1:
+                moved[statement] = name, retained
+    return moved
 
 
 def _split_tests(
-    known: dict[str, _TestDefinition], definitions: Mapping[str, str], driver: SuiteDriver,
+    known: dict[str, _TestDefinition], definitions: Mapping[str, str], suite: _Suite,
 ) -> dict[str, set[str]]:
     """Find the new tests carrying work from a single test and any part that stayed in place."""
-    before = {name: driver.statements(test.source) for name, test in known.items() if test.source}
-    after = {name: driver.statements(source) for name, source in definitions.items()}
+    before = suite.work((name, test.source) for name, test in known.items())
+    after = suite.work(definitions.items())
     moved = _moved_statements(before, after)
     parts: dict[str, set[str]] = {}
     for name in after.keys() - known.keys():
         for statement in after[name] & moved.keys():
-            origin = moved[statement]
-            parts.setdefault(origin, {origin} & after.keys()).add(name)
+            origin, retained = moved[statement]
+            parts.setdefault(origin, retained).add(name)
     return {origin: names for origin, names in parts.items() if len(names) > 1}
 
 
@@ -733,7 +743,7 @@ def _discover_changed(
             )
         known = historic.seen.get(suite.key, {})
         tests, setup = _changed_tests(candidate_evidence, known)
-        splits[suite.key] = _split_tests(known, candidate_evidence.definitions, suite.driver)
+        splits[suite.key] = _split_tests(known, candidate_evidence.definitions, suite)
         changed_ids = changed.setdefault(suite.key, set())
         changed_ids.update(tests)
         changed_ids.update(row["subject"] for row in setup)

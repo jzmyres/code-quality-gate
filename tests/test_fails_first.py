@@ -556,6 +556,15 @@ class FailsFirstTests(FixtureCase):
             }
         }})
 
+    def test_reusing_a_test_name_after_moving_its_entire_body_is_not_a_split(self) -> None:
+        header = PYTHON_TEST_HEADER + "\nclass Feature(unittest.TestCase):\n"
+        body = "        self.assertEqual(1 + 1, 2)\n"
+        self.add_file(TEST_FILE, header + "    def test_original(self):\n" + body)
+        self.commit_all()
+        self.add_file(TEST_FILE, header + "    def test_moved(self):\n" + body
+                      + "    def test_original(self):\n        self.assertTrue(1)\n")
+        self._assert_splits("unit", "HEAD", {("unit", "python"): {}})
+
     def test_ert_split_uses_executable_forms_and_leaves_out_documentation(self) -> None:
         self.use_ert()
         self.add_file("tests/cases.el", '(ert-deftest whole () "Doc." (should 1) (should 2))\n')

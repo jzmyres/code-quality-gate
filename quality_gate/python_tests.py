@@ -1,6 +1,7 @@
 """Run Python tests under coverage and translate unittest evidence."""
 from __future__ import annotations
 
+import ast
 import doctest
 import json
 import re
@@ -37,6 +38,8 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
+from .python_crap import is_docstring
+from .python_syntax import read_python
 from .run_state import RunState
 from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunLimits, RunResult, Workers, Scratch
 from .runner import CheckDeadline
@@ -770,6 +773,17 @@ def _missing_suite_input(root: Path, kind: str, arguments: tuple[str, ...]) -> b
         return False
     start = test_shards.discovery_start(kind, arguments)
     return start is not None and not (root / start[0]).exists()
+
+
+def statements(definition: str) -> set[str]:
+    """Identify complete statements in a test body without formatting or documentation."""
+    source = "if True:\n" + definition if definition.startswith((" ", "\t")) else definition
+    tree = read_python("<test>", source).tree
+    return {
+        ast.dump(statement)
+        for function in tree.body if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for statement in function.body if not is_docstring(statement)
+    }
 
 
 def probe_suite(

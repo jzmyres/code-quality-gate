@@ -140,8 +140,8 @@ The check reports violations of the applicable ceiling.
 The parts of a split test also answer to the changed-test ceiling together, or to the general one when
 no changed-test ceiling is set. A test absent from the base is a part of a base test when it holds a
 complete Python statement or ERT form that this base test alone held and no longer holds. Formatting
-changes, documentation and comments do not establish a move. The base test is a part too while it
-exists. When the parts' in-run costs add up to more than the ceiling, each part is re-run alone. When
+changes, documentation and comments do not establish a move. The original test counts as a part
+while it retains some of its work. When the parts' in-run costs add up to more than the ceiling, each part is re-run alone. When
 their sum still exceeds the ceiling, `test_cost/split` names the base test and its parts. The rule uses
 this run's readings and median and never a stored time.
 A finding's subject is `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its
