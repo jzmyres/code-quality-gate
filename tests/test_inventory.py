@@ -220,6 +220,8 @@ adapter = "path_scope"
             "tests/input.txt": ("fixture", False),
             ".github/workflows/check.yml": ("ci", False),
             "README.md": ("doc", False),
+            "docs/references.bst": ("doc", False),
+            "docs/ACM.BST": ("doc", False),
             "LICENSE": ("doc", False),
             "NOTICE.txt": ("doc", False),
             "settings.json": ("config", False),

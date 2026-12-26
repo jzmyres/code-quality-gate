@@ -26,7 +26,7 @@ The first matching row places a file. No policy key changes the table.
 | `<language>` | Any other code. |
 | `fixture` | A file that is not code, in a `test` or `tests` directory. |
 | `ci` | A file under `.github/workflows`. |
-| `doc` | A file with suffix `.md`, `.rst`, `.org` or `.adoc`, or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
+| `doc` | A file with suffix `.md`, `.rst`, `.org`, `.adoc` or `.bst` (BibTeX style), or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
 | `config` | A JSON, TOML, YAML, Make, Emacs Lisp data (`.eld`, `.dir-locals.el`, `.dir-locals-2.el`) or plain data (`.txt`, `.patch`, `.diff`, `.env`, `.conf`) file, or a file whose name starts with a dot. |
 | `other` | A file that is not code and matches no earlier row. |
 

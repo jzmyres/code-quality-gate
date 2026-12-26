@@ -1157,7 +1157,8 @@ class Source:
         position = name.find(".")
         while position >= 0:
             suffix = name[position:]
-            if suffix in _ProgrammingSuffixes.SUFFIXES and suffix not in _LANGUAGE_BY_SUFFIX:
+            if (suffix in _ProgrammingSuffixes.SUFFIXES and suffix not in _LANGUAGE_BY_SUFFIX
+                    and suffix not in _DOCUMENT_SUFFIXES):
                 return suffix
             position = name.find(".", position + 1)
         return None
@@ -1196,7 +1197,7 @@ class _FileClass:
         return self.language is not None
 
 
-_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc"})
+_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc", ".bst"})
 _DOCUMENT_NAMES: Final = frozenset({"README", "LICENSE", "LICENCE", "COPYING", "NOTICE"})
 _CI_DIRECTORY: Final = (".github", "workflows")
 
