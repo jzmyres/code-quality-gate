@@ -12,12 +12,12 @@ import tempfile
 from pathlib import Path
 from unittest import mock
 
-from support import FixtureCase, output, report_rows, report_value
+from support import FixtureCase, SHARD_RUNNER, output, report_rows, report_value
 from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 from support_python_tests import tests_config
 
-from quality_gate import adapters, python_tests, runner as gate_runner, test_results
+from quality_gate import adapters, runner as gate_runner, test_results
 from quality_gate.adapter_core import AdapterContext, SelectedRun
 from quality_gate.files import MeasurementUnavailableError
 from quality_gate.gate_result import CheckResult
@@ -223,14 +223,13 @@ class PytestRealTests(FixtureCase):
 
     def test_selection_without_tests_passes_on_every_runner(self) -> None:
         """Pass and say so, without the zero-tests line, when the selected files define no test."""
-        shards = Path(python_tests.__file__).with_name("test_shards.py")
         self.add_file("tests/helper.py", "value = 1\n")
         self.add_file(
             "tests/test_other.py", "def test_other() -> None:\n    raise AssertionError('must not run')\n",
         )
         for runner, run in (
             ("unittest", '["{python}", "-m", "unittest", "discover", "-s", "tests"]'),
-            ("shards", json.dumps(["{python}", str(shards), "-s", "tests"])),
+            ("shards", json.dumps(["{python}", SHARD_RUNNER, "-s", "tests"])),
             ("pytest", '["{python}", "-m", "pytest", "-q", "--basetemp=pytest-tmp", "tests"]'),
         ):
             with self.subTest(runner=runner):
@@ -285,6 +284,7 @@ class PytestRealTests(FixtureCase):
         ):
             with self.subTest(runner=label):
                 self.write_config(pytest_config(run=run))
+                (self.repo / SHARD_RUNNER).unlink(missing_ok=True)
                 context = self._tests_context(label, ["tests/test_a.py"])
                 self.assertIn(reason, str(run_selection(context, frozenset())))
                 with self.assertRaises(MeasurementUnavailableError):

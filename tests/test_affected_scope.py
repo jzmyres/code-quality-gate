@@ -205,7 +205,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         return document
 
     def test_partial_history_measures_head_instead_of_the_judged_base(self) -> None:
-        self.write_config(self.delta.config_for_gate())
+        self.write_config(CONFIG)
         self.commit_all("base")
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("pkg/a.py", "value = 2\n")

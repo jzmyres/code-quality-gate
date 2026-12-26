@@ -24,6 +24,7 @@ from unittest import mock
 from support import (
     GATE,
     PYTHON_TEST_HEADER,
+    SHARD_RUNNER,
     DrivenClock,
     FixtureCase,
     assert_gate_temporary_directory,
@@ -688,9 +689,8 @@ class PythonTestsTests(FixtureCase):
         self.failed_tests("command exited 1", "deliberate")
 
     def use_shard_runner(self, start: str = "tests") -> None:
-        script = GATE / "quality_gate" / "test_shards.py"
         self.write_config(tests_config(run=json.dumps([
-            "{python}", str(script), "-s", start,
+            "{python}", SHARD_RUNNER, "-s", start,
         ])))
 
     def test_suite_probe_imports_the_measured_repository_package(self) -> None:
@@ -727,9 +727,8 @@ class PackageOrigin(unittest.TestCase):
     def test_probe_suite_expands_the_workers_token(self) -> None:
         from quality_gate.adapters import load_config
 
-        script = GATE / "quality_gate" / "test_shards.py"
         self.write_config(tests_config(run=json.dumps([
-            "{python}", str(script), "-s", "tests", "--workers", "{workers}",
+            "{python}", SHARD_RUNNER, "-s", "tests", "--workers", "{workers}",
         ])))
         self.add_test("test_worker_probe", "    def test_passes(self):\n        pass\n")
         spec = load_config(self.repo).checks["tests"].spec
@@ -792,7 +791,6 @@ class PackageOrigin(unittest.TestCase):
         )
 
     def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
-        script = GATE / "quality_gate" / "test_shards.py"
         self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
         for arguments, detail in (
             (["-j", "7"], "-j '7'"),
@@ -804,7 +802,7 @@ class PackageOrigin(unittest.TestCase):
         ):
             with self.subTest(arguments=arguments):
                 self.write_config(tests_config(run=json.dumps([
-                    "{python}", str(script), "-s", "tests", *arguments,
+                    "{python}", SHARD_RUNNER, "-s", "tests", *arguments,
                 ])))
                 result, document = self.run_tests()
                 self.assertEqual(result.returncode, 2, output(result))
@@ -814,13 +812,12 @@ class PackageOrigin(unittest.TestCase):
                 self.assertIn("the adapter supplies the worker count", result.stderr)
 
     def test_python_tests_refuses_a_policy_selection(self) -> None:
-        script = GATE / "quality_gate" / "test_shards.py"
         test_id = "test_sample.Sample.test_passes"
         self.add_test("test_sample", "    def test_passes(self):\n        pass\n")
         for command, selection in (
-            ([str(script), "-s", "tests"], ["--only", test_id]),
-            ([str(script), "-s", "tests"], [f"--only={test_id}"]),
-            ([str(script), "-s", "tests"], ["--on", test_id]),
+            ([SHARD_RUNNER, "-s", "tests"], ["--only", test_id]),
+            ([SHARD_RUNNER, "-s", "tests"], [f"--only={test_id}"]),
+            ([SHARD_RUNNER, "-s", "tests"], ["--on", test_id]),
             (["-m", "unittest"], ["--only", test_id, "discover", "-s", "tests"]),
         ):
             with self.subTest(command=command, selection=selection):

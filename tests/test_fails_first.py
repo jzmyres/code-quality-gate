@@ -24,6 +24,8 @@ from support import (
     BASE_CONFIG,
     GATE,
     PYTHON_TEST_HEADER,
+    SHARD_COMMAND,
+    SHARD_RUNNER,
     DrivenClock,
     FixtureCase,
     caller_environment,
@@ -42,14 +44,13 @@ CHECK = """
 [checks.fails-first]
 adapter = "fails_first"
 """
-SHARDS = GATE / "quality_gate" / "test_shards.py"
 SUITE = r"""
 [checks.unit]
 adapter = "tests"
 [checks.unit.python]
 run = @RUN@
 tests_pattern = '^Ran (\d+) tests? in'
-""".replace("@RUN@", json.dumps(["{python}", str(SHARDS), "-s", "tests"]))
+""".replace("@RUN@", SHARD_COMMAND)
 TEST_FILE = "tests/test_feature.py"
 TEST_ID = "test_feature.Feature.test_new"
 OLD_TEST_ID = "test_feature.Feature.test_old"
@@ -547,7 +548,7 @@ class FailsFirstTests(FixtureCase):
         pytest_python = create_pytest_venv(self.base / "pytest-venv")
         run = json.dumps([str(pytest_python), "-m", "pytest", *options, "--confcutdir=.", "tests"])
         self.write_config(self.read_file("quality-gate.toml").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+            SHARD_COMMAND, run,
         ))
         self.repo.joinpath(TEST_FILE).unlink()
 
@@ -702,7 +703,7 @@ class FailsFirstTests(FixtureCase):
     def test_new_positional_unittest_discovery_root_has_no_base_tests(self) -> None:
         (self.repo / TEST_FILE).unlink()
         config = self.read_file("quality-gate.toml").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]),
+            SHARD_COMMAND,
             json.dumps(["{python}", "-m", "unittest", "discover", "tests"]),
         )
         self.write_config(config)
@@ -727,7 +728,7 @@ class Feature(unittest.TestCase):
         self.add_file(test_file, PYTHON_TEST_HEADER + OLD_TEST)
         run = json.dumps(["{python}", "-m", "unittest", "test_feature"])
         self.write_config(self.read_file("quality-gate.toml").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+            SHARD_COMMAND, run,
         ))
         spec = load_config(self.repo).checks["unit"].spec
         evidence = python_tests.probe_suite(self.repo, spec, self.base, None, historical=True)
@@ -933,7 +934,7 @@ class Feature(unittest.TestCase):
     def test_unsupported_python_suite_names_command_and_supported_kinds(self) -> None:
         command = ["sh", "tests/custom-launcher.sh"]
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), json.dumps(command),
+            SHARD_COMMAND, json.dumps(command),
         ))
         result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
@@ -948,7 +949,7 @@ class Feature(unittest.TestCase):
 
         run = json.dumps(["{python}", "-I", "-m", "unittest", "discover", "-s", "tests"])
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+            SHARD_COMMAND, run,
         ))
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
         self.add_file("a.py", "answer = 2\n")
@@ -1515,7 +1516,7 @@ new_value = 2
             with self.subTest(run=run):
                 if run is not None:
                     self.write_config(self.config_path.read_text(encoding="utf-8").replace(
-                        json.dumps(["{python}", str(SHARDS), "-s", "tests"]), json.dumps(run),
+                        SHARD_COMMAND, json.dumps(run),
                     ))
                 result = self.assert_passes(1)
                 self.assertEqual(report_value(result, "measurement", "red_tests"), ["test_b.Cases.test_new"])
@@ -1890,9 +1891,9 @@ new_value = 2
 
     def test_python_probe_launch_failure_is_not_a_test_failure(self) -> None:
         missing_python = str(self.repo / "not-installed" / "python")
-        run = json.dumps([missing_python, str(SHARDS), "-s", "tests"])
+        run = json.dumps([missing_python, SHARD_RUNNER, "-s", "tests"])
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]), run,
+            SHARD_COMMAND, run,
         ))
         result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
@@ -2103,7 +2104,7 @@ literal""", str(value))
         )
         run_command = json.dumps([str(pytest_python), "-m", "pytest", "--confcutdir=.", sample])
         raw = tomllib.loads(SUITE.replace(
-            json.dumps(["{python}", str(SHARDS), "-s", "tests"]),
+            SHARD_COMMAND,
             run_command,
         ))["checks"]["unit"]["python"]
         spec = python_tests.parse_spec(raw, self.config_path, "checks.unit")

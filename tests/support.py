@@ -44,6 +44,8 @@ QG = GATE / "qg.py"
 JSCPD_VERSION = "5.4.1"
 RUFF_VERSION = "0.17.0"
 TOOLS_LOCK = GATE / "tools.lock.toml"
+SHARD_RUNNER = "quality_gate/test_shards.py"
+SHARD_COMMAND = json.dumps(["{python}", SHARD_RUNNER, "-s", "tests"])
 if str(GATE) not in sys.path:
     sys.path.insert(0, str(GATE))
 _REAL_PROFILE_VALIDATE: Callable[..., object] | None = None
@@ -189,7 +191,7 @@ adapter = "secrets"
 BASE_FILES = {
     "a.py": "print('a')\n",
     "README.md": "# fixture\n",
-    ".gitignore": "__pycache__/\n",
+    ".gitignore": "__pycache__/\nquality_gate/test_shards.py\n",
 }
 
 PYTHON_TEST_HEADER = (
@@ -401,6 +403,10 @@ class FixtureCase(unittest.TestCase):
         if isinstance(content, bytes):
             path.write_bytes(content)
         else:
+            if relative == ".gitignore" and SHARD_RUNNER not in content.splitlines():
+                if content and not content.endswith("\n"):
+                    content += "\n"
+                content += f"{SHARD_RUNNER}\n"
             path.write_text(content, encoding="utf-8")
         return path
 
@@ -416,9 +422,19 @@ class FixtureCase(unittest.TestCase):
 
     def write_config(self, text: str) -> None:
         self.config_path.write_text(text, encoding="utf-8")
+        self._sync_shard_runner(text)
+
+    def _sync_shard_runner(self, config: str) -> None:
+        link = self.repo / SHARD_RUNNER
+        if SHARD_RUNNER in config:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            if not link.is_symlink():
+                link.symlink_to(GATE / "quality_gate" / "test_shards.py")
+        elif link.is_symlink():
+            link.unlink()
 
     def git(self, *args: str) -> subprocess.CompletedProcess[str]:
-        return subprocess.run(
+        result = subprocess.run(
             ["git", "-c", "maintenance.auto=false", *args],
             cwd=self.repo,
             env=self.env(),
@@ -428,6 +444,32 @@ class FixtureCase(unittest.TestCase):
             errors="replace",
             check=True,
         )
+        if args and args[0] in {"add", "commit"}:
+            self._refuse_checkout_paths()
+        return result
+
+    def _refuse_checkout_paths(self) -> None:
+        checkout = str(GATE)
+        pattern = re.compile(
+            rb"(?<![\w./-])" + re.escape(os.fsencode(checkout)) + rb"(?![\w.-])",
+        )
+        names = []
+        for relative in self.git("ls-files", "-z").stdout.split("\0"):
+            if not relative:
+                continue
+            path = self.repo / relative
+            if path.is_symlink():
+                content = os.fsencode(str(path.readlink()))
+            elif path.is_file():
+                content = path.read_bytes()
+            else:
+                continue
+            if pattern.search(content):
+                names.append(relative)
+        if names:
+            self.fail(
+                f"tracked sample repository file {', '.join(names)} holds the gate checkout path {checkout}"
+            )
 
     def commit_all(self, message: str = "fixture") -> None:
         self.git("add", "-A")

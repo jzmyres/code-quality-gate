@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import json
 import shutil
 import subprocess
 import sys
@@ -12,7 +11,8 @@ from unittest import mock
 
 import support
 from support import (
-    GATE, PYTHON_TEST_HEADER, TOOLS_LOCK, fixture_mapping, output, report_rows, report_value,
+    GATE, PYTHON_TEST_HEADER, SHARD_COMMAND, TOOLS_LOCK, fixture_mapping, output, report_rows,
+    report_value,
 )
 
 from quality_gate import checks, python_lang, resources, tools
@@ -22,11 +22,6 @@ from quality_gate.json_input import field as json_field
 __all__ = ()
 
 
-def shard_command(gate: Path) -> str:
-    return json.dumps(["{python}", str(gate / "quality_gate" / "test_shards.py"), "-s", "tests"])
-
-
-SHARD_COMMAND = shard_command(GATE)
 
 CONFIG = r"""
 schema = 2
@@ -250,9 +245,6 @@ class GateDeltaFixture:
             f"    def test_value(self):\n        {body}\n",
         )
 
-    def config_for_gate(self) -> str:
-        return CONFIG.replace(SHARD_COMMAND, shard_command(self.test.gate))
-
     def run_gate(self, *args: str) -> _CheckRun:
         if self.process_runner:
             return self.run_gate_process(*args)
@@ -387,7 +379,7 @@ class GateDeltaFixture:
         return component
 
     def source_policy(self) -> None:
-        self.test.write_config(self.config_for_gate())
+        self.test.write_config(CONFIG)
 
     def seed(self, case: str) -> Callable[..., _CheckRun]:
         """Commit CASE's base without a full run and make its candidate under a policy with a module graph

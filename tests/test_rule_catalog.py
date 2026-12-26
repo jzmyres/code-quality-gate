@@ -6,11 +6,10 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, PYTHON_TEST_HEADER, SECRETS_CHECK, DrivenClock, FixtureCase, output, report_rows,
-    stub_check_result,
+    BASE_CONFIG, PYTHON_TEST_HEADER, SECRETS_CHECK, SHARD_COMMAND, DrivenClock, FixtureCase, output,
+    report_rows, stub_check_result,
 )
 from support_adapters import CATALOG, STUB_ADAPTER
-from support_gate_delta import SHARD_COMMAND
 
 from quality_gate import files
 from quality_gate.adapter_core import AdapterContext

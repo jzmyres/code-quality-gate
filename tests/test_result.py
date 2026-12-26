@@ -21,6 +21,7 @@ from support import (
     BASE_CONFIG,
     GATE,
     PYTHON_TEST_HEADER,
+    SHARD_RUNNER,
     FixtureCase,
     RunOptions,
     caller_environment,
@@ -364,7 +365,7 @@ adapter = "module_graph"
         return document
 
     def test_empty_targeted_diff_keeps_runtime_and_records_real_execution(self) -> None:
-        argv = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
+        argv = ["{python}", SHARD_RUNNER, "-s", "tests"]
         self.write_config(_policy_with([rf"""
 [checks.suite]
 adapter = "tests"

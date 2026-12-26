@@ -84,5 +84,26 @@ class InProcessRunQGTests(FixtureCase):
                 self.assertEqual(comparable(in_process), comparable(process))
 
 
+class SampleRepositoryTests(FixtureCase):
+    def test_commit_refuses_a_tracked_file_holding_the_checkout_path(self) -> None:
+        path = "notes.md"
+        self.add_file(path, f"{GATE}\n")
+        with self.assertRaises(AssertionError) as raised:
+            self.commit_all()
+        message = str(raised.exception)
+        self.assertIn(path, message)
+        self.assertIn(str(GATE), message)
+
+    def test_gate_delta_sample_repository_tracks_no_checkout_path(self) -> None:
+        import support_gate_delta
+
+        self.write_config(support_gate_delta.CONFIG)
+        self.commit_all()
+        checkout = str(GATE).encode()
+        for relative in self.git("ls-files", "-z").stdout.split("\0"):
+            if relative:
+                self.assertNotIn(checkout, (self.repo / relative).read_bytes(), relative)
+
+
 if __name__ == "__main__":
     unittest.main()

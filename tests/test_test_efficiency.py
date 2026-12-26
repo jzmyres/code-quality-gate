@@ -19,6 +19,7 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
+    SHARD_RUNNER,
     FixtureCase,
     RunOptions,
     output,
@@ -166,7 +167,7 @@ class TestEvidenceTests(FixtureCase):
         self.add_file("tests/test_repeat.py", PYTHON_CASES + PYTHON_HOOK)
         self.add_file("tests/test_other.py", PYTHON_CASES)
         self.enterContext(mock.patch.object(runner.Workers, "default", return_value=2))
-        argv = ["{python}", str(SHARDS), "-s", "tests"]
+        argv = ["{python}", SHARD_RUNNER, "-s", "tests"]
         self.write_config(tests_config(run=json.dumps(argv)))
         self.commit_all()
 
@@ -389,11 +390,11 @@ class TestEvidenceTests(FixtureCase):
         ):
             check = self.gate_rows("tests", "--diff-base", "HEAD")
         commands = (*launch.call_args_list, *adapter_launch.call_args_list)
-        command, = [call.args[0] for call in commands if str(SHARDS) in call.args[0]]
+        command, = [call.args[0] for call in commands if SHARD_RUNNER in call.args[0]]
         self.assertNotIn("--affected", command)
         self.assertEqual(command[command.index("--workers") + 1], "2")
         worker_prefix = json.loads(command[command.index("--python-prefix") + 1])
-        self.assertEqual(worker_prefix, command[:command.index(str(SHARDS))])
+        self.assertEqual(worker_prefix, command[:command.index(SHARD_RUNNER)])
         self.assertIn("--result-report", command)
         self.assertTrue(check["test_results"])
 

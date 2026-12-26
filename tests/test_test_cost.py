@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import (
-    FixtureCase, GATE, fixture_check, fixture_context, output, report_field, report_rows,
+    FixtureCase, SHARD_COMMAND, fixture_check, fixture_context, output, report_field, report_rows,
     report_text, report_value,
 )
 from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
@@ -25,7 +25,6 @@ from support_python_tests import tests_config
 from quality_gate import coverage_tool, pytest_cost, runner, test_cost, tools
 
 
-_SHARD_RUN = json.dumps(["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"])
 _UNITTEST_RUN = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
 _CPU_BURN = """\
     import subprocess
@@ -48,7 +47,7 @@ _FAILED_READINGS = (256.61 - 28.15, 256.61)
 class TestCostTests(FixtureCase):
     """Exercise CPU budgets using the actual gate and suite drivers."""
 
-    def _configure(self, *, ceiling: float = 1.0, extra: str = "", run: str = _SHARD_RUN) -> None:
+    def _configure(self, *, ceiling: float = 1.0, extra: str = "", run: str = SHARD_COMMAND) -> None:
         (self.repo / "a.py").unlink(missing_ok=True)
         config = tests_config(run=run)
         self.write_config(config + textwrap.dedent(f"""

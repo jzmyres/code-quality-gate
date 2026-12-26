@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from subprocess import CompletedProcess
 
-from support import GATE, FixtureCase, output, report_rows, report_text, report_value
+from support import SHARD_RUNNER, FixtureCase, output, report_rows, report_text, report_value
 from support_python_tests import tests_config
 
 __all__ = ()
@@ -165,7 +165,7 @@ decisions() {
         self.assertEqual(check["reason"], "coverage unreliable: tests did not pass")
 
     def test_tracing_is_inherited_by_nested_bash_and_kept_out_of_test_output(self) -> None:
-        command = ["{python}", str(GATE / "quality_gate" / "test_shards.py"), "-s", "tests"]
+        command = ["{python}", SHARD_RUNNER, "-s", "tests"]
         self.write_config(tests_config(run=json.dumps(command)) + SHELL_CHECK)
         script = SIMPLE_SCRIPT.replace("hello\n", "bash -c '[[ $- == *x* ]]'\ncd tests\nhello\n")
         self.add_file("example.sh", script)

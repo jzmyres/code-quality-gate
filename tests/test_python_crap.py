@@ -2139,6 +2139,43 @@ class FunctionCollectionTests(unittest.TestCase):
         self.assertEqual(item.end_line, 2)
         self.assertEqual(item.cc, 2)
 
+    def test_written_names_resolve_every_binding_target(self) -> None:
+        assignment = ast.parse("value = 1").body[0]
+        assert isinstance(assignment, ast.Assign)
+        argument = ast.parse("def one(value): pass").body[0]
+        assert isinstance(argument, ast.FunctionDef)
+        protocol = ast.parse("types.Protocol = value").body[0]
+        assert isinstance(protocol, ast.Assign)
+        other = ast.parse("types.Other = value").body[0]
+        assert isinstance(other, ast.Assign)
+        handler = ast.parse("try:\n    pass\nexcept Error as error:\n    pass").body[0]
+        assert isinstance(handler, ast.Try)
+        capture = ast.parse("match value:\n    case first:\n        pass").body[0]
+        assert isinstance(capture, ast.Match)
+        sequence = ast.parse("match value:\n    case [first, *rest]:\n        pass").body[0]
+        assert isinstance(sequence, ast.Match)
+        sequence_pattern = sequence.cases[0].pattern
+        assert isinstance(sequence_pattern, ast.MatchSequence)
+        mapping = ast.parse("match value:\n    case {**rest}:\n        pass").body[0]
+        assert isinstance(mapping, ast.Match)
+        literal = ast.parse("1").body[0]
+        assert isinstance(literal, ast.Expr)
+        cases = (
+            (assignment.targets[0], "value"),
+            (argument.args.args[0], "value"),
+            (protocol.targets[0], "types"),
+            (other.targets[0], None),
+            (handler.handlers[0], "error"),
+            (capture.cases[0].pattern, "first"),
+            (sequence_pattern.patterns[0], "first"),
+            (sequence_pattern.patterns[1], "rest"),
+            (mapping.cases[0].pattern, "rest"),
+            (literal.value, None),
+        )
+        for item, expected in cases:
+            with self.subTest(item=ast.dump(item)):
+                self.assertEqual(python_crap._written_name(item), expected)
+
     def test_deep_expression_uses_one_frame_per_nesting_level(self) -> None:
         source = "value = " + " + ".join(["1"] * 600) + "\n"
         found = python_crap._collect_all_functions("pkg/example.py", source)
