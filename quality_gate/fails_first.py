@@ -8,12 +8,14 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Final, Literal, NotRequired, TypedDict
+from typing import Final, Literal, Never, NotRequired, TypedDict
 
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec, run_readers,
+)
 from .files import (
-    InventoryClasses, MeasurementUnavailableError, Repository, Source, SourceLanguage,
+    InventoryClasses, MeasurementUnavailableError, Repository, Source,
     partition_languages,
 )
 from .gate_result import (
@@ -817,30 +819,30 @@ def discover_changed_tests(
         return _discover_changed(context.root, suites.values(), historic, _Evidence())
 
 
-def _languages(root: Path, paths: list[str]) -> dict[str, list[str]]:
-    return partition_languages({
-        path: Source.of_file(root / path).language or "unknown language"
-        for path in paths if (root / path).is_file()
-    })
-
-
 def _public_names(
     context: AdapterContext, root: Path, paths: list[str],
 ) -> tuple[dict[tuple[str, str, str], str], set[str]]:
     """Map each public name to its file, and report each file whose names no reader can list."""
-    records = Languages(context.language_drivers)
-    names: dict[tuple[str, str, str], str] = {}
     unmeasured: set[str] = set()
-    for language, files in _languages(root, paths).items():
-        sources = ShapeSources(
+
+    def missing(
+        language: str, files: list[str], _error: MeasurementUnavailableError,
+    ) -> tuple[Never, ...]:
+        unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
+        return ()
+
+    languages = {
+        path: Source.of_file(root / path).language or "unknown language"
+        for path in paths if (root / path).is_file()
+    }
+    names = run_readers(
+        partition_languages(languages), Languages(context.language_drivers).public_names,
+        lambda _language, reader, files: reader(ShapeSources(
             root, dict.fromkeys(files), python_import_roots=context.config.python_import_roots,
-        )
-        record = records.get(language)
-        if record is None or (found := record.public_names(sources, SourceLanguage(language))) is None:
-            unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
-        else:
-            names.update(found)
-    return names, unmeasured
+        )).items(),
+        missing=missing,
+    )
+    return dict(names), unmeasured
 
 
 def _interface_changes(

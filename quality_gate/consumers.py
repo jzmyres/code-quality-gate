@@ -1,13 +1,12 @@
 """Measure what consumes a definition without referring to it: launches and declared interfaces."""
 from __future__ import annotations
 
-import itertools
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Set
 from functools import partial
 
 from . import languages, programs
-from .adapter_core import AdapterContext, optional_driver
+from .adapter_core import AdapterContext, refuse_language, run_readers, skip_language
 from .files import partition_languages
 from .launches import COMPUTED, ContractLookup, Entry, Launch, LaunchDriver, command_launches
 from .policy import ConfigDocument, DeclaredSuite, PolicyTable
@@ -19,9 +18,11 @@ def _launches(
     driver_for: Callable[[str | None], LaunchDriver] = languages.Languages(
         context.language_drivers,
     ).reader("launches")
-    for language, paths in partition_languages(classified).items():
-        if (driver := optional_driver(driver_for, language)) is not None:
-            yield from driver(context.root, paths, contracts)
+    yield from run_readers(
+        partition_languages(classified), driver_for,
+        lambda _language, driver, paths: driver(context.root, paths, contracts),
+        missing=skip_language,
+    )
     for check in context.config.checks.values():
         if isinstance(check.spec, DeclaredSuite):
             yield from command_launches(
@@ -37,16 +38,18 @@ def _read_forms(
     driver_for: Callable[[str | None], languages.FormDriver] = languages.Languages(
         context.language_drivers,
     ).reader("forms")
-    unread: list[Launch] = []
-    for language, entries in forms.items():
-        launches, texts = zip(*entries, strict=True)
-        read = driver_for(language)(context.root, list(texts))
-        functions[language].update(*read)
-        unread.extend(
-            launch for launch, found in zip(launches, read, strict=True)
-            if COMPUTED in "".join(found)
-        )
-    return unread
+
+    def read(
+        language: str, driver: languages.FormDriver, entries: list[tuple[Launch, str]],
+    ) -> list[Launch]:
+        found = driver(context.root, [text for _, text in entries])
+        functions[language].update(*found)
+        return [
+            launch for (launch, _), names in zip(entries, found, strict=True)
+            if COMPUTED in "".join(names)
+        ]
+
+    return run_readers(forms, driver_for, read, missing=refuse_language)
 
 
 def _tables(parents: Iterable[PolicyTable], *names: str) -> list[PolicyTable]:
@@ -81,12 +84,15 @@ def _consumed(
     driver_for: Callable[[str | None], languages.InterfaceDriver] = languages.Languages(
         context.language_drivers,
     ).reader("interfaces")
-    consumed = set(packaged)
-    for language, files in partition_languages(context.registered_languages(sorted(paths))).items():
-        consumed.update(itertools.product(files, launched.get(language, ())))
-        if (driver := optional_driver(driver_for, language)) is not None:
-            consumed |= driver(context.root, files)
-    return frozenset(consumed)
+    classified = context.registered_languages(sorted(paths))
+    declared = run_readers(
+        partition_languages(classified), driver_for,
+        lambda _language, driver, files: driver(context.root, files),
+        missing=skip_language,
+    )
+    return frozenset(packaged).union(declared, (
+        (path, name) for path, language in classified.items() for name in launched.get(language, ())
+    ))
 
 
 def measure_consumers(

@@ -13,7 +13,7 @@ from __future__ import annotations
 import itertools
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from functools import partial
@@ -24,7 +24,7 @@ from . import languages, module_graph, policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
-    CatalogRule,
+    CatalogRule, refuse_language, run_readers,
 )
 from .files import partition_languages, select_files
 from .gate_result import CheckResult, CheckRun, measurement_payload, ResultField
@@ -286,11 +286,18 @@ def _measure(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
     shapes = VariantShapes()
-    production: _Production = {}
-    for language, paths in partition_languages(context.registered_languages(selected)).items():
-        read, record = language_for(language)
-        shapes.read(context, paths, read, record)
-        production.update(dict.fromkeys(paths, record.sourced_tables))
+
+    def read(
+        _language: str, reader: tuple[VariantDriver, languages.Language], paths: list[str],
+    ) -> Iterable[tuple[str, bool]]:
+        driver, record = reader
+        shapes.read(context, paths, driver, record)
+        return dict.fromkeys(paths, record.sourced_tables).items()
+
+    production: _Production = dict(run_readers(
+        partition_languages(context.registered_languages(selected)), language_for, read,
+        missing=refuse_language,
+    ))
     shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     candidates = _candidate_findings(shapes)
     if shapes.uses and any(owner.table for owner in shapes.owners):

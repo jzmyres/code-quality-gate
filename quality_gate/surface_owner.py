@@ -7,7 +7,10 @@ from pathlib import Path
 
 from . import languages, thresholds
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule, refuse_language,
+    run_readers,
+)
 from .files import DynamicEvaluation, partition_languages, source_languages
 from .gate_result import CheckResult
 from .policy import GateError, Layer, ParsedSpec, RawTable
@@ -85,9 +88,11 @@ def _run(context: AdapterContext) -> CheckResult:
     try:
         driver_for: _DriverLookup = languages.Languages(context.language_drivers).reader("surfaces")
         classified = source_languages(context.root, selected, context.classes)
-        rows: list[languages.Surface] = []
-        for language, paths in partition_languages(classified).items():
-            rows.extend(driver_for(language)(context.root, paths))
+        rows = run_readers(
+            partition_languages(classified), driver_for,
+            lambda _language, driver, paths: driver(context.root, paths),
+            missing=refuse_language,
+        )
     except (GateError, OSError, ValueError, RecursionError) as error:
         return run.failed(error)
     findings = [*_shared_surfaces(rows), *_duplicate_launches(rows)]

@@ -14,6 +14,8 @@ from .adapter_core import (
     LanguageRegistry,
     ProfileRule,
     language_measurement,
+    run_readers,
+    skip_language,
     occurrence_spec,
     source_selection,
 )
@@ -81,12 +83,16 @@ def _program_counts(
 
 
 def _accepted_languages(
-    source: CommentSource, texts: list[str], programs: Mapping[str, ProgramDriver],
+    source: CommentSource, texts: list[str], registry: LanguageRegistry,
 ) -> list[tuple[str, int] | None]:
-    ranked = [
-        (language, _program_counts(source, language, programs[language], texts))
-        for language in sorted(programs)
-    ]
+    program_for: Callable[[str], ProgramDriver] = partial(
+        language_measurement, registry, "program_definitions",
+    )
+    ranked = run_readers(
+        dict.fromkeys(sorted(registry), texts), program_for,
+        lambda language, driver, group: [(language, _program_counts(source, language, driver, group))],
+        missing=skip_language,
+    )
     return [
         max(
             ((language, counts[index]) for language, counts in ranked if counts[index] > 0),
@@ -94,15 +100,6 @@ def _accepted_languages(
         )
         for index in range(len(texts))
     ]
-
-
-def _program_drivers(registry: LanguageRegistry) -> dict[str, ProgramDriver]:
-    programs: dict[str, ProgramDriver] = {}
-    for language, record in registry.items():
-        driver: ProgramDriver | None = record.measurement("program_definitions")
-        if driver is not None:
-            programs[language] = driver
-    return programs
 
 
 def measure_programs(
@@ -114,8 +111,11 @@ def measure_programs(
     string_for: Callable[[str | None], StringDriver] = partial(
         language_measurement, registry, ADAPTER.name,
     )
-    texts, errors = measure_languages(source, languages, driver_for=string_for, unknown=None)
-    accepted = _accepted_languages(source, [row.text for row in texts], _program_drivers(registry))
+    texts, errors = measure_languages(
+        source, languages, driver_for=string_for,
+        missing=lambda _language, paths, error: ReadError.for_paths(paths, str(error)),
+    )
+    accepted = _accepted_languages(source, [row.text for row in texts], registry)
     found = [
         (language, count, row)
         for row, accepted_row in zip(texts, accepted, strict=True)

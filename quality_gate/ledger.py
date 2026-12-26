@@ -4,11 +4,14 @@ from __future__ import annotations
 import sys
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from functools import partial
 from itertools import filterfalse
 from pathlib import Path
 from typing import TypedDict
 
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, declared_reader
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, language_measurement, run_readers, skip_language,
+)
 from .files import (
     DynamicEvaluation, InventoryClasses, partition_languages, select_files, selection_classes,
     source_languages,
@@ -224,15 +227,16 @@ def _site_entries(
 
 def _dynamic_entries(context: AdapterContext, read: _Paths) -> list[LedgerEntry]:
     """Record each dynamic evaluation in the files a check reads that are present after it ran."""
-    rows: list[LedgerEntry] = []
-    for language in sorted(read, key=_by_name):
-        reader: _DynamicReader | None = declared_reader(
-            context.language_drivers, _DYNAMIC_EVALUATIONS, language,
-        )
-        if reader is not None:
-            paths = [path for path in read[language] if (context.root / path).exists()]
-            rows.extend(_dynamic_language_entries(context, language, reader, paths))
-    return rows
+    reader_for: Callable[[str | None], _DynamicReader] = partial(
+        language_measurement, context.language_drivers, _DYNAMIC_EVALUATIONS,
+    )
+    present = {
+        language: [path for path in read[language] if (context.root / path).exists()]
+        for language in sorted(read, key=_by_name)
+    }
+    return run_readers(
+        present, reader_for, partial(_dynamic_language_entries, context), missing=skip_language,
+    )
 
 
 def _add_measurement(

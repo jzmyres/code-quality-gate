@@ -1,10 +1,10 @@
 """Resolve module paths for packaging entries that consume definitions."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 from . import languages
-from .adapter_core import AdapterContext
+from .adapter_core import AdapterContext, run_readers, skip_language
 from .files import partition_languages
 
 
@@ -14,10 +14,11 @@ def module_paths(
     """Return the files that the module names, or their main modules, resolve to."""
     if not modules:
         return set()
-    found: set[str] = set()
-    records = languages.Languages(context.language_drivers)
-    for language, paths in partition_languages(classified).items():
-        reader = records[language].module_paths
-        if reader is not None:
-            found |= reader(context, paths, modules)
-    return found
+    reader_for: Callable[[str | None], languages.ModulePathsDriver] = languages.Languages(
+        context.language_drivers,
+    ).reader("module_paths")
+    return set(run_readers(
+        partition_languages(classified), reader_for,
+        lambda _language, reader, paths: reader(context, paths, modules),
+        missing=skip_language,
+    ))

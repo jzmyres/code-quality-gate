@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_checkable
+from typing import Callable, ClassVar, NamedTuple, Never, Protocol, TypedDict, runtime_checkable
 
 from . import thresholds
 from .files import (
@@ -494,11 +494,34 @@ def language_measurement[**Args, Result](
     return reader
 
 
-def optional_driver[Language, Driver](
-    driver_for: Callable[[Language], Driver], language: Language,
-) -> Driver | None:
-    """Resolve a driver for a check whose existing coverage report allows missing drivers."""
-    try:
-        return driver_for(language)
-    except MeasurementUnavailableError:
-        return None
+def skip_language[Language, Group](
+    _language: Language, _group: Group, _error: MeasurementUnavailableError,
+) -> tuple[Never, ...]:
+    """Leave out a language without a reader, whose absence the ledger records."""
+    return ()
+
+
+def refuse_language[Language, Group](
+    _language: Language, _group: Group, error: MeasurementUnavailableError,
+) -> Never:
+    """Stop the measurement at a language without a reader."""
+    raise error
+
+
+def run_readers[Language, Group, Reader, Row](
+    groups: Mapping[Language, Group],
+    reader_for: Callable[[Language], Reader],
+    read: Callable[[Language, Reader, Group], Iterable[Row]],
+    *,
+    missing: Callable[[Language, Group, MeasurementUnavailableError], Iterable[Row]],
+) -> list[Row]:
+    """Join the rows READ takes from each language's reader, or MISSING gives where none is declared."""
+    rows: list[Row] = []
+    for language, group in groups.items():
+        try:
+            reader = reader_for(language)
+        except MeasurementUnavailableError as error:
+            rows.extend(missing(language, group, error))
+        else:
+            rows.extend(read(language, reader, group))
+    return rows

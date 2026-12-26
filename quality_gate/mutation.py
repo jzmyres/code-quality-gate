@@ -15,12 +15,15 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
+from .adapter_core import (
+    AdapterContext, LanguageRegistry, language_measurement, refuse_language, run_readers,
+)
 from .files import (
     Inventory,
     InventoryClasses,
     MeasurementUnavailableError,
     Repository,
+    partition_languages,
 )
 from .json_input import JsonObject, JsonValue, array, array_of, field as json_field, load_json, mapping
 from .languages import (
@@ -563,16 +566,6 @@ def _shape_record(drivers: LanguageRegistry, language: str) -> Language:
     return record
 
 
-def _language_tests(
-    files: list[str], classes: InventoryClasses, language: str,
-) -> list[str]:
-    return sorted(
-        path for path in files
-        if InventoryClasses.is_test(classes.get(path))
-        and classes.languages.get(path) == language
-    )
-
-
 def _index_functions(
     indexes: Mapping[str, FileIndex[FunctionShape]], paths: list[str],
 ) -> list[FunctionShape]:
@@ -587,12 +580,13 @@ def _index_functions(
 
 
 def _shape_language(
-    state: _PlanState, language: str, languages: Mapping[str, str],
-    selected: list[str], sources: dict[str, bytes],
+    state: _PlanState, sources: dict[str, bytes],
+    language: str, record: Language, language_paths: list[str],
 ) -> list[FunctionShape]:
-    record = _shape_record(state.drivers, language)
-    language_paths = [path for path in selected if languages[path] == language]
-    test_paths = _language_tests(state.files, state.classes, language)
+    test_paths = [
+        path for path in state.classes.detected_languages()[language]
+        if InventoryClasses.is_test(state.classes.get(path))
+    ]
     contents: dict[str, bytes] = {}
     for path in sorted(set(language_paths).union(test_paths)):
         content = Repository(state.root).read(path)
@@ -617,9 +611,10 @@ def _shape_functions(
         language = state.classes.languages.get(path)
         if language is not None:
             languages[path] = language
-    found: list[FunctionShape] = []
-    for language in sorted(set(languages.values())):
-        found.extend(_shape_language(state, language, languages, selected, sources))
+    found = run_readers(
+        dict(sorted(partition_languages(languages).items())), partial(_shape_record, state.drivers),
+        partial(_shape_language, state, sources), missing=refuse_language,
+    )
     found.sort(key=lambda function: (function.path, function.start_line))
     return found, languages
 

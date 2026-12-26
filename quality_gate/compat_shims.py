@@ -18,7 +18,6 @@ from .adapter_core import (
     occurrence_spec,
 )
 from .comments import CommentDriver, CommentSource, ReadError
-from .files import MeasurementUnavailableError, partition_languages
 from .gate_result import CheckResult
 from .runner import CheckDeadline
 from .guidance import AdapterGuidance
@@ -56,16 +55,10 @@ def _measure(
     driver_for: Callable[[str | None], CommentDriver[Source, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Read language-specific compatibility aliases and retain any files reported as unmeasured."""
-    findings: list[Finding] = []
-    errors: list[ReadError] = []
-    for language, paths in partition_languages(languages).items():
-        try:
-            rows, failures = driver_for(language)(source, paths)
-        except MeasurementUnavailableError as error:
-            errors.extend(ReadError.for_paths(paths, str(error)))
-        else:
-            findings += rows
-            errors += failures
+    findings, errors = comments.measure_languages(
+        source, languages, driver_for=driver_for,
+        missing=lambda _language, paths, error: ReadError.for_paths(paths, str(error)),
+    )
     findings.sort(key=lambda row: (row.path, row.line))
     errors.sort(key=lambda row: row.path)
     return findings, errors

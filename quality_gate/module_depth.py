@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 import sys
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from functools import cached_property
@@ -11,11 +11,10 @@ from pathlib import Path
 
 from . import languages, module_graph, policy
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, declared_reader, optional_driver,
+    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, run_readers, skip_language,
 )
 from .files import (
     InventoryClasses, Repository, Source, SourceLanguage, partition_languages,
-    source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
 from .guidance import AdapterGuidance
@@ -99,46 +98,38 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
     })
 
 
-def _read_sources(root: Path, paths: Iterable[str], refusals: dict[str, str]) -> dict[str, bytes]:
-    """Read files without a recorded refusal and record each filesystem error as a refusal."""
-    sources: dict[str, bytes] = {}
-    for path in paths:
-        if path in refusals:
-            continue
-        try:
-            sources[path] = (root / path).read_bytes()
-        except OSError as error:
-            refusals[path] = f"{path}: {error}"
-    return sources
-
-
-
 def _collect_shapes(
     context: AdapterContext, classes: InventoryClasses, refusals: dict[str, str],
 ) -> dict[str, _ProductionFile]:
     """Read production shapes, recording refused files apart from those whose language has no reader."""
-    classified = source_languages(context.root, _production_paths(context, classes), classes)
+    classified = context.registered_languages(_production_paths(context, classes))
     driver_for: Callable[[str | None], languages.ShapeDriver] = languages.Languages(
         context.language_drivers,
     ).reader("shape_facts")
     edge_driver_for = module_graph.edge_driver(context.language_drivers)
-    files: dict[str, _ProductionFile] = {}
-    for language, paths in partition_languages(classified).items():
-        reader = optional_driver(driver_for, language)
-        if reader is None or optional_driver(edge_driver_for, language) is None:
-            continue
-        assert language is not None
-        sources = _read_sources(context.root, paths, refusals)
+
+    def reader_for(language: str) -> languages.ShapeDriver:
+        edge_driver_for(language)
+        return driver_for(language)
+
+    def read(
+        language: str, reader: languages.ShapeDriver, paths: list[str],
+    ) -> Iterator[tuple[str, _ProductionFile]]:
+        sources: dict[str, bytes] = {}
+        for path in paths:
+            if path in refusals:
+                continue
+            try:
+                sources[path] = (context.root / path).read_bytes()
+            except OSError as error:
+                refusals[path] = f"{path}: {error}"
         request = languages.ShapeSources(
-            context.root, sources, suites=context.test_paths,
-            python_import_roots=context.config.python_import_roots,
+            context.root, sources, python_import_roots=context.config.python_import_roots,
         )
-        indexes = read_shapes(reader, request, refusals)
-        files.update({
-            path: _production_file(path, sources[path], index, language)
-            for path, index in indexes.items() if not index.is_test
-        })
-    return files
+        for path, index in read_shapes(reader, request, refusals).items():
+            yield path, _production_file(path, sources[path], index, language)
+
+    return dict(run_readers(partition_languages(classified), reader_for, read, missing=skip_language))
 
 
 @dataclass(frozen=True)
@@ -190,23 +181,23 @@ def _base_blobs(context: AdapterContext, changed: AbstractSet[str], base: str) -
 
 def _base_files(context: AdapterContext, blobs: Mapping[str, bytes]) -> dict[str, _ProductionFile]:
     """Read the shapes of base sources in every language that has a reader."""
-    files: dict[str, _ProductionFile] = {}
     classified = {path: Source.of_blob(path, blob).language for path, blob in blobs.items()}
-    for language, paths in partition_languages(classified).items():
-        reader: languages.ShapeDriver | None = declared_reader(
-            context.language_drivers, "shape_facts", language,
-        )
-        if reader is None:
-            continue
+    driver_for: Callable[[str | None], languages.ShapeDriver] = languages.Languages(
+        context.language_drivers,
+    ).reader("shape_facts")
+
+    def read(
+        language: str | None, reader: languages.ShapeDriver, paths: list[str],
+    ) -> Iterator[tuple[str, _ProductionFile]]:
         assert language is not None
         indexes = reader(languages.ShapeSources(
             context.root, {path: blobs[path] for path in paths},
             python_import_roots=context.config.python_import_roots,
         ))
-        files.update({
-            path: _production_file(path, blobs[path], index, language) for path, index in indexes.items()
-        })
-    return files
+        for path, index in indexes.items():
+            yield path, _production_file(path, blobs[path], index, language)
+
+    return dict(run_readers(partition_languages(classified), driver_for, read, missing=skip_language))
 
 
 def _bindings(files: Mapping[str, _ProductionFile], path: str) -> set[tuple[str, _Binding]]:

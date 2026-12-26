@@ -19,14 +19,14 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import Final
+from typing import Final, Never
 
 from .fails_first import REFACTOR_PREFIX
 from .guidance import AdapterGuidance
 from . import comments, crap, embedded_programs
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule,
-    declared_reader, optional_driver,
+    declared_reader, refuse_language, run_readers, skip_language,
 )
 from .files import (
     GitInspectionError,
@@ -572,12 +572,10 @@ def _shape_drivers(
     languages: Iterable[str], driver_for: Callable[[str], ShapeDriver],
 ) -> dict[str, ShapeDriver]:
     """The shape reader of each named language whose driver has one."""
-    drivers = {}
-    for language in sorted(set(languages)):
-        driver = optional_driver(driver_for, language)
-        if driver is not None:
-            drivers[language] = driver
-    return drivers
+    return dict(run_readers(
+        dict.fromkeys(sorted(set(languages))), driver_for,
+        lambda language, driver, _group: [(language, driver)], missing=skip_language,
+    ))
 
 
 def _shape_readers(context: AdapterContext, drivers: Mapping[str, ShapeDriver]) -> dict[str, _ShapeReader]:
@@ -593,7 +591,11 @@ def _read_shape_revision(
 ) -> dict[str, _ShapeIndexes[FunctionShape]]:
     if suites is not None:
         readers = {language: replace(reader, suites=suites) for language, reader in readers.items()}
-    return {language: reader.read(root, sources.get(language, {})) for language, reader in readers.items()}
+    return dict(run_readers(
+        {language: sources.get(language, {}) for language in readers}, readers.__getitem__,
+        lambda language, reader, contents: [(language, reader.read(root, contents))],
+        missing=refuse_language,
+    ))
 
 
 def _read_current_shape(
@@ -1285,19 +1287,33 @@ class _TreeRead:
 
     def read(self, env: _RefactorEnv, sources: _RefactorSources) -> None:
         """Read each language and attribute each definition to its containing file."""
-        for language, contents in sorted(sources.contents.items()):
+        def read(
+            language: str, driver: ShapeDriver, contents: dict[str, bytes],
+        ) -> Iterator[_CodeFunction]:
             refusals: dict[str, str] = {}
-            indexes = env.measure(language, contents, sources.tests, refusals)
+            indexes = read_shapes(driver, ShapeSources(
+                env.context.root, contents, suites=frozenset(sources.tests.intersection(contents)),
+                python_import_roots=env.context.config.python_import_roots,
+            ), refusals)
             for name, reason in refusals.items():
                 path, _line = sources.origins[name]
                 self.reasons[path] = reason.removeprefix(f"{name}: ")
             for name, index in indexes.items():
                 path, line = sources.origins[name]
                 category = "test" if index.is_test else "production"
-                self.functions.extend(
-                    _CodeFunction(path, category, language, function, line)
-                    for function in index.functions
-                )
+                for function in index.functions:
+                    yield _CodeFunction(path, category, language, function, line)
+
+        def missing(
+            _language: str, contents: dict[str, bytes], error: MeasurementUnavailableError,
+        ) -> tuple[Never, ...]:
+            self.reasons.update((sources.origins[name][0], str(error)) for name in contents)
+            return ()
+
+        self.functions.extend(run_readers(
+            dict(sorted(sources.contents.items())), _shape_driver(env.context.language_drivers),
+            read, missing=missing,
+        ))
 
 
 @dataclass
@@ -1416,19 +1432,6 @@ class _RefactorEnv:
     repository: Repository
     readers: Mapping[str, _ShapeReader]
     embedded_languages: frozenset[str]
-
-    def measure(
-        self, language: str, contents: Mapping[str, bytes], tests: set[str], refusals: dict[str, str],
-    ) -> Mapping[str, FileIndex[FunctionShape]]:
-        """Collect shape evidence or a refusal for each source of one language."""
-        if language not in self.readers:
-            refusals.update(dict.fromkeys(contents, f"{language}: shape facts not measured"))
-            return {}
-        request = ShapeSources(
-            self.context.root, contents, suites=frozenset(tests.intersection(contents)),
-            python_import_roots=self.context.config.python_import_roots,
-        )
-        return read_shapes(self.readers[language].driver, request, refusals)
 
 
 def _build_refactor_env(

@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from . import comments, policy, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    optional_driver,
+    skip_language,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -19,7 +19,7 @@ from .adapter_core import (
     CatalogRule,
 )
 from .comments import CommentDriver, CommentSource
-from .files import partition_languages, source_languages
+from .files import source_languages
 from .gate_result import CheckResult, CheckRun, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, RawTable
 from .runner import CheckDeadline
@@ -76,22 +76,6 @@ def _findings(
     return sorted(found | prefixes)
 
 
-def _collect(
-    source: CommentSource, groups: dict[str | None, list[str]],
-    driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
-) -> tuple[list[Binding], list[str]]:
-    bindings: list[Binding] = []
-    errors: list[str] = []
-    for language, paths in groups.items():
-        driver = optional_driver(driver_for, language)
-        if driver is None:
-            continue
-        rows, failures = driver(source, paths)
-        bindings.extend(rows)
-        errors.extend(failure.text for failure in failures)
-    return bindings, errors
-
-
 def _run(
     context: AdapterContext, *, source: CommentSource,
     driver_for: Callable[[str | None], CommentDriver[CommentSource, Binding]],
@@ -101,9 +85,11 @@ def _run(
     constraints = context.config.names
     assert constraints is not None
     files = source_languages(context.root, selected, context.classes)
-    bindings, errors = _collect(source, partition_languages(files), driver_for)
+    bindings, errors = comments.measure_languages(
+        source, files, driver_for=driver_for, missing=skip_language,
+    )
     if errors:
-        return run.failed(GateError("\n".join(errors)))
+        return run.failed(GateError("\n".join(error.text for error in errors)))
     return _report(run, _findings(bindings, constraints.problem))
 
 

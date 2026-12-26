@@ -11,7 +11,8 @@ from typing import NamedTuple
 from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    optional_driver,
+    run_readers,
+    skip_language,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
@@ -125,12 +126,12 @@ def collect[Spec](
     driver_for: Callable[[str | None], DiagnosticDriver[Spec]],
 ) -> _DiagnosticBatch:
     """Run the driver of each language among the selected files."""
-    diagnostics: list[Diagnostic] = []
     sources = source_languages(context.root, selected, context.classes)
-    for language, paths in partition_languages(sources).items():
-        driver = optional_driver(driver_for, language)
-        if driver is not None:
-            diagnostics.extend(driver(context.root, paths, spec))
+    diagnostics = run_readers(
+        partition_languages(sources), driver_for,
+        lambda _language, driver, paths: driver(context.root, paths, spec),
+        missing=skip_language,
+    )
     return _DiagnosticBatch(sorted(diagnostics))
 
 

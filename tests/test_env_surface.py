@@ -85,7 +85,7 @@ adapter = "env_surface"
 
     def assert_rows(self, path: str, source: str, expected: list[tuple[int, str | None, str]]) -> None:
         self.add_file(path, source)
-        rows, errors = measure_env(self.repo, [path])
+        rows, errors = env_surface._measure_environment(fixture_context(root=self.repo), [path])
         self.assertEqual(errors, [])
         self.assertEqual(rows, [
             EnvironmentFinding(name, path, line, access)

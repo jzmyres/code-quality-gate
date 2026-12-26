@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
 from . import comments
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
 from .crap_evidence import CrapDriver
-from .files import DynamicEvaluation, SourceLanguage
+from .files import DynamicEvaluation, MeasurementUnavailableError, SourceLanguage
 from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
 from .launches import InterpreterContract, LaunchDriver
@@ -133,17 +133,6 @@ class Language:
         reader: Reader | None = getattr(self, kind)
         return reader
 
-    def public_names(
-        self, sources: ShapeSources, namespaces: SourceLanguage,
-    ) -> dict[tuple[str, str, str], str] | None:
-        """Map each public name, keyed with owner and namespace, to its file, or None if none is listed."""
-        if self.shape_facts is None or self.private_name is None:
-            return None
-        return {
-            key: path for path, index in self.shape_facts(sources).items()
-            for key in index.public_names(path, self.private_name, namespaces)
-        }
-
 
 class Languages(dict[str, Language]):
     """Hold the language records of a registry that adapters pass on without knowing their type."""
@@ -167,6 +156,17 @@ class Languages(dict[str, Language]):
     def reader[**Args, Result](self, kind: str) -> Callable[[str | None], Callable[Args, Result]]:
         """Bind the lookup of a language's measurement to these records."""
         return partial(language_measurement, self, kind)
+
+    def public_names(self, language: str) -> Callable[[ShapeSources], dict[tuple[str, str, str], str]]:
+        """Bind the reader that maps a language's public names, keyed with owner and namespace, to files."""
+        shape_facts: ShapeDriver = language_measurement(self, "shape_facts", language)
+        private_name = self[language].private_name
+        if private_name is None:
+            raise MeasurementUnavailableError(f"{language}: public names not measured")
+        return lambda sources: {
+            key: path for path, index in shape_facts(sources).items()
+            for key in index.public_names(path, private_name, SourceLanguage(language))
+        }
 
 
 @dataclass(frozen=True)

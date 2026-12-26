@@ -1,6 +1,8 @@
 """Inventory process environment accesses through the registered language readers."""
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 from . import static_findings, thresholds
@@ -13,7 +15,8 @@ from .adapter_core import (
     language_measurement,
     CatalogRule,
 )
-from .files import MeasurementUnavailableError, partition_languages, source_languages
+from .comments import measure_languages
+from .files import source_languages
 from .gate_result import CheckResult
 from .languages import EnvironmentDriver, EnvironmentFinding
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable
@@ -63,19 +66,13 @@ def _measure_environment(
         sources = source_languages(context.root, selected, context.classes)
     except GateError as error:
         return [], [str(error).replace("cannot read shebang of ", "cannot read ", 1)]
-    findings: list[EnvironmentFinding] = []
-    errors: list[str] = []
-    for language, paths in partition_languages(sources).items():
-        try:
-            reader: EnvironmentDriver = language_measurement(
-                context.language_drivers, ADAPTER.name, language,
-            )
-        except MeasurementUnavailableError as error:
-            errors.extend(f"{path}: {error}" for path in paths)
-            continue
-        rows, failures = reader(context.root, paths)
-        findings.extend(rows)
-        errors.extend(failures)
+    reader_for: Callable[[str | None], EnvironmentDriver] = partial(
+        language_measurement, context.language_drivers, ADAPTER.name,
+    )
+    findings, errors = measure_languages(
+        context.root, sources, driver_for=reader_for,
+        missing=lambda _language, paths, error: [f"{path}: {error}" for path in paths],
+    )
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
 
 

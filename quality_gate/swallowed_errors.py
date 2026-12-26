@@ -45,7 +45,10 @@ def _measure(
     *, driver_for: Callable[[str | None], CommentDriver[CommentSource, Finding]],
 ) -> tuple[list[Finding], list[ReadError]]:
     """Collect discarded-failure evidence from the language drivers and retain reader errors."""
-    findings, errors = measure_languages(source, languages, driver_for=driver_for, unknown=None)
+    findings, errors = measure_languages(
+        source, languages, driver_for=driver_for,
+        missing=lambda _language, paths, error: ReadError.for_paths(paths, str(error)),
+    )
     return sorted(findings, key=lambda row: (row.path, row.line)), sorted(errors, key=lambda row: row.path)
 
 

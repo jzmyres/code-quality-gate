@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+from typing import Never
 
 from . import static_findings
 from .guidance import AdapterGuidance
@@ -13,6 +15,7 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
+    run_readers,
     CatalogRule,
 )
 from .comments import CommentSource, ReadError
@@ -112,6 +115,9 @@ class Measurement:
         }
 
 
+type _Driver = Callable[[Source, list[str], Measurement], None]
+
+
 def _measure(
     source: Source, languages: Mapping[str, str | None], records: LanguageRegistry,
 ) -> Measurement:
@@ -120,15 +126,21 @@ def _measure(
     batches = partition_languages(languages)
     for settings_language in source.settings_languages(records):
         batches.setdefault(settings_language, [])
-    for language, paths in batches.items():
-        try:
-            driver: Callable[[Source, list[str], Measurement], None] = language_measurement(
-                records, ADAPTER.name, language,
-            )
-        except MeasurementUnavailableError as error:
-            result.errors.extend(ReadError.for_paths(paths or list(source.settings_files), str(error)))
-        else:
-            driver(source, paths, result)
+    driver_for: Callable[[str | None], _Driver] = partial(
+        language_measurement, records, ADAPTER.name,
+    )
+
+    def read(_language: str | None, driver: _Driver, paths: list[str]) -> tuple[Never, ...]:
+        driver(source, paths, result)
+        return ()
+
+    def missing(
+        _language: str | None, paths: list[str], error: MeasurementUnavailableError,
+    ) -> tuple[Never, ...]:
+        result.errors.extend(ReadError.for_paths(paths or list(source.settings_files), str(error)))
+        return ()
+
+    run_readers(batches, driver_for, read, missing=missing)
     return result
 
 

@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Never
 
 from . import static_findings, thresholds
 from .json_input import JsonObject
@@ -17,6 +18,7 @@ from .adapter_core import (
     AdapterDescriptor,
     ProfileRule,
     language_measurement,
+    run_readers,
     source_selection,
     CatalogRule,
     occurrence_spec,
@@ -79,7 +81,8 @@ class CommentSource:
     budget: int
 
 
-type CommentDriver[Source, Row] = Callable[[Source, list[str]], tuple[list[Row], list[ReadError]]]
+type _ReportDriver[Source, Row, Failure] = Callable[[Source, list[str]], tuple[list[Row], list[Failure]]]
+type CommentDriver[Source, Row] = _ReportDriver[Source, Row, ReadError]
 
 
 def read_files[Item](
@@ -97,25 +100,28 @@ def read_files[Item](
     return findings, failures
 
 
-def measure_languages[Row](
-    source: CommentSource, languages: Mapping[str, str | None], *,
-    driver_for: Callable[[str | None], CommentDriver[CommentSource, Row]],
-    unknown: str | None,
-) -> tuple[list[Row], list[ReadError]]:
-    """Collect each language reader's rows and failures; a file of no language reads `unknown` when given."""
-    findings: list[Row] = []
-    errors: list[ReadError] = []
-    for language, paths in partition_languages(languages).items():
-        try:
-            driver = driver_for(language)
-        except MeasurementUnavailableError as error:
-            reason = unknown if language is None and unknown is not None else str(error)
-            errors.extend(ReadError.for_paths(paths, reason))
-            continue
+def measure_languages[Source, Row, Failure](
+    source: Source, languages: Mapping[str, str | None], *,
+    driver_for: Callable[[str | None], _ReportDriver[Source, Row, Failure]],
+    missing: Callable[[str | None, list[str], MeasurementUnavailableError], Iterable[Failure]],
+) -> tuple[list[Row], list[Failure]]:
+    """Collect the rows and failures of each reader, and the failures MISSING gives where none exists."""
+    errors: list[Failure] = []
+
+    def read(
+        _language: str | None, driver: _ReportDriver[Source, Row, Failure], paths: list[str],
+    ) -> list[Row]:
         rows, failures = driver(source, paths)
-        findings.extend(rows)
         errors.extend(failures)
-    return findings, errors
+        return rows
+
+    def unread(
+        language: str | None, paths: list[str], error: MeasurementUnavailableError,
+    ) -> tuple[Never, ...]:
+        errors.extend(missing(language, paths, error))
+        return ()
+
+    return run_readers(partition_languages(languages), driver_for, read, missing=unread), errors
 
 
 def _measure(
@@ -125,7 +131,10 @@ def _measure(
     """Report forbidden comments and files that could not be analyzed."""
     selected = {path: languages.get(path) for path in sorted(set(files))}
     findings, errors = measure_languages(
-        source, selected, driver_for=driver_for, unknown="no comments driver",
+        source, selected, driver_for=driver_for,
+        missing=lambda language, paths, error: ReadError.for_paths(
+            paths, "no comments driver" if language is None else str(error),
+        ),
     )
     return sorted(findings, key=lambda row: (row.path, row.line)), errors
 

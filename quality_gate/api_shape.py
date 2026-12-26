@@ -19,6 +19,8 @@ from .adapter_core import (
     ProfileRule,
     adapter_selection,
     language_measurement,
+    refuse_language,
+    run_readers,
     CatalogRule,
 )
 from .files import partition_languages, source_languages
@@ -48,16 +50,20 @@ def _collect(
     files = source_languages(context.root, context.inventory_files, context.classes)
     consumed_by, unresolved = consumers.measure_consumers(context)
     active = frozenset(selected)
-    findings: list[ApiFinding] = []
-    for language, paths in partition_languages(files).items():
-        if not active.intersection(paths):
-            continue
-        production = [path for path in paths if path not in context.test_paths]
-        sources = ApiSources(
-            root=context.root, paths=paths, selected=active, consumed=consumed_by(production),
-            tests=context.test_paths, import_roots=config.python_import_roots, error_root=config.error_root,
-        )
-        findings.extend(driver_for(language)(sources))
+    error_root = config.error_root
+    groups = {
+        language: paths for language, paths in partition_languages(files).items()
+        if active.intersection(paths)
+    }
+    findings = run_readers(
+        groups, driver_for,
+        lambda _language, driver, paths: driver(ApiSources(
+            root=context.root, paths=paths, selected=active,
+            consumed=consumed_by([path for path in paths if path not in context.test_paths]),
+            tests=context.test_paths, import_roots=config.python_import_roots, error_root=error_root,
+        )),
+        missing=refuse_language,
+    )
     return sorted(set(findings)), unresolved
 
 

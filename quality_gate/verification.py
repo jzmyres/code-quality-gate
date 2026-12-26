@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from . import module_graph
 from .guidance import AdapterGuidance
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule
+from .adapter_core import (
+    AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule, run_readers, skip_language,
+)
 from .files import InventoryClasses, Repository, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
-from .languages import Languages, Suppressions
+from .languages import Languages, Suppressions, SuppressionsReader
 from .lint import LintSpec, RUFF_IGNORE_SETTINGS
 from .policy import (
     CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, RawTable,
@@ -281,15 +283,6 @@ def _count_problem(
     return None
 
 
-def _suppressions(context: AdapterContext, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
-    """Read the suppressions of every selected file whose language has a reader."""
-    records = Languages(context.language_drivers)
-    for language, paths in partition_languages(context.registered_languages(files)).items():
-        reader = records[language].suppressions
-        if reader is not None:
-            yield from reader(context.root, paths)
-
-
 def _verification_findings(
     context: AdapterContext, files: list[str], run: CheckRun,
 ) -> list[Finding] | CheckResult:
@@ -325,7 +318,14 @@ def _verification_findings(
             kind="skipped",
             rule=f"{ADAPTER.name}/skipped",
         ))
-    for relative, directives in _suppressions(context, files):
+    reader_for: Callable[[str | None], SuppressionsReader] = Languages(
+        context.language_drivers,
+    ).reader("suppressions")
+    for relative, directives in run_readers(
+        partition_languages(context.registered_languages(files)), reader_for,
+        lambda _language, reader, paths: reader(context.root, paths),
+        missing=skip_language,
+    ):
         findings.extend(_measure_exclusions(relative, directives))
     findings.extend(_config_ignore_findings(context.root, context.config))
     CheckDeadline.mark("verification test sources")

@@ -16,7 +16,7 @@ from . import languages, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
-    optional_driver, CatalogRule,
+    run_readers, skip_language, CatalogRule,
 )
 from .files import (
     partition_languages,
@@ -331,15 +331,15 @@ def _dependencies(
         root, modules, paths, evidence, execution.evidence_dir, execution.budget, commands=commands,
     )
     groups = partition_languages(sources)
-    edges: list[Edge] = []
-    driver_for = edge_driver(execution.drivers)
-    for language in dict.fromkeys((*execution.drivers, *groups)):
-        group_paths = groups.get(language, [])
-        measure = optional_driver(driver_for, language)
-        if measure is None:
-            continue
+
+    def read(_language: str, measure: EdgeDriver, group_paths: list[str]) -> Iterable[Edge]:
         CheckDeadline.mark("module graph dependencies")
-        edges.extend(measure(graph, group_paths, None))
+        return measure(graph, group_paths, None)
+
+    edges = run_readers(
+        {**{language: [] for language in execution.drivers}, **groups},
+        edge_driver(execution.drivers), read, missing=skip_language,
+    )
     CheckDeadline.mark("module graph dependencies")
     return Extraction(modules, edges, evidence)
 

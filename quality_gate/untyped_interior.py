@@ -10,12 +10,13 @@ from pathlib import Path
 from . import static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    optional_driver,
     AdapterContext,
     AdapterDescriptor,
     ProfileRule,
     adapter_selection,
     language_measurement,
+    run_readers,
+    skip_language,
     CatalogRule,
 )
 from .files import partition_languages, source_languages
@@ -78,13 +79,11 @@ def _measure(
     driver_for: Callable[[str | None], Driver],
 ) -> list[Finding]:
     sources = source_languages(context.root, selected, context.classes)
-    findings: list[Finding] = []
-    for language, paths in partition_languages(sources).items():
-        driver = optional_driver(driver_for, language)
-        if driver is None:
-            continue
-        findings.extend(driver(context.root, sorted(paths), spec.sources))
-    return sorted(findings)
+    return sorted(run_readers(
+        partition_languages(sources), driver_for,
+        lambda _language, driver, paths: driver(context.root, sorted(paths), spec.sources),
+        missing=skip_language,
+    ))
 
 
 def _finish(run: CheckRun, rows: list[Finding]) -> CheckResult:
