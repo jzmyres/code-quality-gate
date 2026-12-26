@@ -481,18 +481,6 @@ def _directory_rollup(layer: _DirectoryLayer) -> _DirectoryRollup:
     )
 
 
-def _conventional_interfaces(
-    source_initializers: Mapping[str, str | None], root_name: str,
-) -> dict[str, set[str]]:
-    conventional: dict[str, set[str]] = defaultdict(set)
-    for path, initializer in source_initializers.items():
-        file = PurePosixPath(path)
-        folder_name = file.parent.name or root_name
-        if folder_name in (file.name, file.stem) or file.name == initializer:
-            conventional[file.parent.as_posix()].add(path)
-    return conventional
-
-
 _ANCESTOR_INTERNAL: Final = "ancestor-internal"
 _SUBTREE_INTERNAL: Final = "subtree-internal"
 _FOLDER_CYCLE: Final = "folder-cycle"
@@ -597,7 +585,12 @@ def _folder_findings(
     initializers = {
         path: records[language].module_initializer for path, language in source_kinds.items()
     }
-    interfaces = _conventional_interfaces(initializers, context.root.name)
+    interfaces: dict[str, set[str]] = defaultdict(set)
+    for path, initializer in initializers.items():
+        file = PurePosixPath(path)
+        folder_name = file.parent.name or context.root.name
+        if folder_name in (file.name, file.stem) or file.name == initializer:
+            interfaces[file.parent.as_posix()].add(path)
     return [
         *_interface_findings(graph.edges, interfaces, test_suites),
         *_folder_cycle_findings(layers, interfaces),
@@ -749,38 +742,9 @@ def read_graph(
     return extraction
 
 
-def _extract_graph(
-    context: AdapterContext, sources: dict[str, str], partial: DependencyEvidence,
-) -> Extraction:
-    """Reuse a complete extraction for the same classified inputs and import roots."""
-    key = tuple(sorted(sources.items())), context.config.python_import_roots
-    _require_graph_budget()
-    cache = context.graph_cache
-    if cache is not None and key in cache.completed:
-        return cache.completed[key]
-    extraction = read_graph(context, sources, GraphExecution(
-        partial=partial, evidence_dir=context.evidence_dir,
-        budget=CHECK_BUDGET_SECONDS, drivers=context.language_drivers,
-    ))
-    if cache is not None and not _extraction_rows(extraction.evidence):
-        cache.completed[key] = extraction
-    return extraction
-
-
 def _print_graph_diagnostics(context: AdapterContext, rows: Iterable[ReaderDiagnostic]) -> None:
     for row in rows:
         print(f"{context.prefix}: {row['file']}:{row[ResultField.LINE]}: {row['message']}", file=sys.stderr)
-
-
-def _report_graph_diagnostics(
-    context: AdapterContext, graph: Extraction, rows: Iterable[ReaderDiagnostic],
-) -> None:
-    """Emit reader diagnostics once for each cached complete graph."""
-    cache = context.graph_cache
-    if cache is None or id(graph) not in cache.diagnosed:
-        _print_graph_diagnostics(context, rows)
-        if cache is not None and not _extraction_rows(graph.evidence):
-            cache.diagnosed.add(id(graph))
 
 
 _GRAPH_RULES = (
@@ -808,14 +772,31 @@ class _GraphRun:
         self._step("module graph inputs")
         source_kinds = self.context.registered_languages(candidates)
         self._step("module graph dependencies")
-        return _extract_graph(self.context, source_kinds, self.partial), source_kinds
+        context = self.context
+        key = tuple(sorted(source_kinds.items())), context.config.python_import_roots
+        _require_graph_budget()
+        cache = context.graph_cache
+        if cache is not None and key in cache.completed:
+            return cache.completed[key], source_kinds
+        extraction = read_graph(context, source_kinds, GraphExecution(
+            partial=self.partial, evidence_dir=context.evidence_dir,
+            budget=CHECK_BUDGET_SECONDS, drivers=context.language_drivers,
+        ))
+        if cache is not None and not _extraction_rows(extraction.evidence):
+            cache.completed[key] = extraction
+        return extraction, source_kinds
 
     def _finish(
         self, graph: Extraction, source_kinds: dict[str, str], findings: list[thresholds.Finding],
         measurement: Measurement,
     ) -> CheckResult:
         context = self.context
-        _report_graph_diagnostics(context, graph, graph.evidence.diagnostics())
+        cache = context.graph_cache
+        rows = graph.evidence.diagnostics()
+        if cache is None or id(graph) not in cache.diagnosed:
+            _print_graph_diagnostics(context, rows)
+            if cache is not None and not _extraction_rows(graph.evidence):
+                cache.diagnosed.add(id(graph))
         result = self.run.judge(findings, f"{len(graph.modules)} modules measured", measurement)
         self.run.refuse_sources(result, [
             f"{row['file']}:{row['line']}: {row['message']}" for row in graph.evidence.reader_refusals

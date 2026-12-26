@@ -735,32 +735,11 @@ def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str 
     return f"{prefix} with a {runner}"
 
 
-def _validate_requires(
-    checks: dict[str, CheckDef], table: PolicyTable, requires: str | None, descriptor: PolicyAdapter,
-) -> None:
-    if requires is None:
-        return
-    required = checks.get(requires)
-    if required is None:
-        expected = (
-            "the id of an earlier check that produces tests" if descriptor.requires_tests
-            else f"the id of a {descriptor.requires_adapter} check declared earlier"
-        )
-        raise table.error("requires", expected, f"unknown check {requires!r}")
-    if mismatch := _requirement_mismatch(descriptor, required):
-        raise ConfigError(f"{table.path}: {table.where('requires')}: {mismatch}")
-
-
-def _check_header(table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> PolicyAdapter:
+def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> CheckDef:
     descriptor = adapters.get(table.string(_ADAPTER_KEY))
     if descriptor is None or descriptor.parse is None:
         names = ", ".join(item.name for item in adapters.values() if item.parse is not None)
         raise table.mismatch(_ADAPTER_KEY, f"one of {names}")
-    return descriptor
-
-
-def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> CheckDef:
-    descriptor = _check_header(table, adapters)
     layer = None if descriptor.layer == "no_debt" else descriptor.layer
     return CheckDef(
         id=name, adapter=descriptor.name,
@@ -774,7 +753,16 @@ def _complete_check(
 ) -> CheckDef:
     descriptor = parts.descriptor or check.descriptor
     assert descriptor is not None
-    _validate_requires(checks, table, parts.requires, descriptor)
+    if parts.requires is not None:
+        predecessor = checks.get(parts.requires)
+        if predecessor is None:
+            expected = (
+                "the id of an earlier check that produces tests" if descriptor.requires_tests
+                else f"the id of a {descriptor.requires_adapter} check declared earlier"
+            )
+            raise table.error("requires", expected, f"unknown check {parts.requires!r}")
+        if mismatch := _requirement_mismatch(descriptor, predecessor):
+            raise ConfigError(f"{table.path}: {table.where('requires')}: {mismatch}")
     required = descriptor.required_checks(parts.requires, list(checks.values()))
     return replace(
         check,
@@ -809,10 +797,6 @@ def _validate_declaration_order(checks: dict[str, CheckDef], document: PolicyTab
             latest_consumers[evidence] = check
 
 
-def _reject_builtin_check(name: str, path: Path | str) -> None:
-    if name in Builtin:
-        configured = f"configured check {name!r} conflicts with built-in check {name!r}"
-        raise ConfigError(f"{path}: checks.{name}: {configured}")
 
 
 def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> PolicyTable:
@@ -820,7 +804,9 @@ def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapt
     for name in declared.fields:
         if not name.strip():
             raise declared.error("", "a non-empty check id", "an empty key")
-        _reject_builtin_check(name, document.path)
+        if name in Builtin:
+            configured = f"configured check {name!r} conflicts with built-in check {name!r}"
+            raise ConfigError(f"{document.path}: checks.{name}: {configured}")
     return declared
 
 

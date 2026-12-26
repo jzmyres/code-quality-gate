@@ -31,15 +31,6 @@ def _parse_spec(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSp
     return ParsedSpec(None, "path-scope/1", ("static",), threshold=0)
 
 
-def _literals(text: str) -> Iterator[str]:
-    for match in _TOKEN.finditer(text):
-        quoted = match["quoted"]
-        if quoted is not None:
-            yield quoted
-        elif (bare := match["bare"]) is not None:
-            yield bare
-
-
 def _follow_link(path: Path, resolved: dict[Path, Path | None], pending: list[str | Path]) -> Path:
     if path in resolved:
         destination = resolved[path]
@@ -83,7 +74,14 @@ def _violates_scope(root: Path, relative: str, literal: str) -> bool:
 
 def _lines_with_paths(text: str) -> Iterator[tuple[int, str]]:
     for line, content in enumerate(text.split("\n"), 1):
-        yield from ((line, literal) for literal in dict.fromkeys(_literals(content)))
+        literals: list[str] = []
+        for match in _TOKEN.finditer(content):
+            quoted = match["quoted"]
+            if quoted is not None:
+                literals.append(quoted)
+            elif (bare := match["bare"]) is not None:
+                literals.append(bare)
+        yield from ((line, literal) for literal in dict.fromkeys(literals))
 
 
 def _file_occurrences(root: Path, relative: str) -> Iterator[static_findings.Occurrence]:

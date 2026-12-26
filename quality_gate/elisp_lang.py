@@ -127,14 +127,12 @@ def _elisp_rows(report: _CommentReport) -> list[Finding]:
     return findings
 
 
-def _elisp_findings(
-    root: Path, files: list[str], budget: int,
-) -> tuple[list[Finding], list[ReadError]]:
+def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
+    """Read positioned comments and omit only supported script and file markers."""
     try:
-        reports = _elisp_reports(root, files, budget)
+        reports = _elisp_reports(context.root, files, context.budget)
     except (OSError, ValueError) as error:
         return [], [ReadError(path, f"cannot read {path}: {error}") for path in files]
-
     findings, errors = [], []
     for report in reports:
         if isinstance(report, ReadError):
@@ -142,11 +140,6 @@ def _elisp_findings(
         else:
             findings.extend(_elisp_rows(report))
     return findings, errors
-
-
-def measure_comments(context: CommentSource, files: list[str]) -> tuple[list[Finding], list[ReadError]]:
-    """Read positioned comments and omit only supported script and file markers."""
-    return _elisp_findings(context.root, files, context.budget)
 
 
 _ELISP_LINT_DIRECTIVE = re.compile(
@@ -394,36 +387,48 @@ def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Su
         yield report.path, (sorted(lines + forms[report.path]), file_wide)
 
 
-def _elisp_shim_file(
-    rows: Sequence[JsonValue], path: str,
-) -> list[tuple[compat_shims.Finding, str]]:
-    findings = []
-    for row in rows:
-        match row:
-            case [int() as line, str() as alias, str() as target, str() as status]:
-                findings.append((compat_shims.Finding(path, line, alias, target), status))
-            case _:
-                raise ValueError("invalid Emacs compatibility shim row")
-    return findings
+def _shim_internal(
+    findings: list[compat_shims.Finding], errors: list[ReadError], row: compat_shims.Finding,
+) -> None:
+    findings.append(row)
+
+
+def _shim_external(
+    findings: list[compat_shims.Finding], errors: list[ReadError], row: compat_shims.Finding,
+) -> None:
+    return None
+
+
+def _shim_unknown(
+    findings: list[compat_shims.Finding], errors: list[ReadError], row: compat_shims.Finding,
+) -> None:
+    errors.append(row.unmeasured())
+
+
+_SHIM_HANDLERS = {
+    "internal": _shim_internal,
+    "external": _shim_external,
+}
 
 
 def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[ReadError]]:
     """Extract alias definitions and report target resolution failures with their locations."""
-    rows, errors = _form_files(
-        context, files, shims_command(),
-        lambda reports, _source, path: _elisp_shim_file(_form_rows(reports, path), path),
-    )
-    findings = []
+    def shim_file(reports: _FormReports, _source: Path, path: str) -> list[tuple[compat_shims.Finding, str]]:
+        findings = []
+        for row in _form_rows(reports, path):
+            match row:
+                case [int() as line, str() as alias, str() as target, str() as status]:
+                    findings.append((compat_shims.Finding(path, line, alias, target), status))
+                case _:
+                    raise ValueError("invalid Emacs compatibility shim row")
+        return findings
+
+    rows, errors = _form_files(context, files, shims_command(), shim_file)
+    findings: list[compat_shims.Finding] = []
     for row, status in rows:
-        match status:
-            case "internal":
-                findings.append(row)
-            case "external":
-                continue
-            case _:
-                errors.append(row.unmeasured())
+        _SHIM_HANDLERS.get(status, _shim_unknown)(findings, errors, row)
     return findings, errors
 
 

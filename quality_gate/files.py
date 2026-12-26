@@ -869,26 +869,18 @@ def _driver_supported(check: CheckDef, language: str | None, drivers: LanguageRe
     return language is not None and rule.supports(language, drivers)
 
 
-def _language_selected(
-    config: Config, check: CheckDef, path: str, classes: dict[str, str], drivers: LanguageRegistry | None,
-) -> bool:
-    """Report whether a file's recorded language satisfies the check's binding and driver rule."""
-    if not isinstance(classes, InventoryClasses) or path not in classes.languages:
-        return True
-    language = classes.languages[path]
-    bound = config.evidence_languages(check)
-    return (not bound or language in bound) and _driver_supported(check, language, drivers)
-
-
 def _file_selected(
     config: Config, check: CheckDef, path: str, classes: dict[str, str],
     drivers: LanguageRegistry | None,
 ) -> bool:
     """Report whether one file passes a check's narrowing, kind, language binding and driver rule."""
-    return (
-        _selects_class(check, classes.get(path, ""))
-        and _language_selected(config, check, path, classes, drivers)
-    )
+    if not isinstance(classes, InventoryClasses) or path not in classes.languages:
+        language_selected = True
+    else:
+        language = classes.languages[path]
+        bound = config.evidence_languages(check)
+        language_selected = (not bound or language in bound) and _driver_supported(check, language, drivers)
+    return _selects_class(check, classes.get(path, "")) and language_selected
 
 
 def select_files(
@@ -1364,46 +1356,49 @@ class _InventoryValidator:
             if entry.gitlink:
                 self.classes[entry.path] = _SUBMODULE_CLASS
             else:
-                self._record_source(entry.path)
+                _record_source(self, entry.path)
         modules = self.config.module_dirs
         if modules is not None:
-            self._check_module_placement(set(files) - self.gitlinks, modules)
+            _check_module_placement(self, set(files) - self.gitlinks, modules)
             self.violations.extend(_unused_module_violations(self.entries, self.gitlinks, modules))
         classes = InventoryClasses(
             self.classes, self.sources, _tracked_paths(self.entries), gitlinks=self.gitlinks,
         )
         return files, classes, self.violations
 
-    def _record_source(self, relative: str) -> Source | None:
-        try:
-            source = Source.of_file(self.root / relative)
-        except OSError as error:
-            self.violations.append(Violation.unreadable(
-                relative, f"{relative}: cannot read shebang: {error}",
-            ))
-            return None
-        self.sources[relative] = source
-        name = source.file_class(relative, discovery=self.config.discovery)
-        if name is not None:
-            self.classes[relative] = name
-            return source
-        reason = source._refusal
-        assert reason is not None
-        self.violations.append(_inventory_violation(
-            _UNCLASSIFIED_FILE, relative,
-            f"{relative}: unclassified ({reason}; move or rename it)",
-        ))
-        return source
 
-    def _check_module_placement(self, paths: set[str], modules: tuple[str, ...]) -> None:
-        declared = _known_names(map(repr, modules))
-        for relative in _outside_module_paths(paths, modules):
-            source = self.sources.get(relative)
-            if source is not None and source.code:
-                self.violations.append(_inventory_violation(
-                    _MISPLACED_CODE, relative,
-                    f"{relative}: code file outside declared module directories ({declared})",
-                ))
+def _record_source(validator: _InventoryValidator, relative: str) -> None:
+    try:
+        source = Source.of_file(validator.root / relative)
+    except OSError as error:
+        validator.violations.append(Violation.unreadable(
+            relative, f"{relative}: cannot read shebang: {error}",
+        ))
+        return
+    validator.sources[relative] = source
+    name = source.file_class(relative, discovery=validator.config.discovery)
+    if name is not None:
+        validator.classes[relative] = name
+        return
+    reason = source._refusal
+    assert reason is not None
+    validator.violations.append(_inventory_violation(
+        _UNCLASSIFIED_FILE, relative,
+        f"{relative}: unclassified ({reason}; move or rename it)",
+    ))
+
+
+def _check_module_placement(
+    validator: _InventoryValidator, paths: set[str], modules: tuple[str, ...],
+) -> None:
+    declared = _known_names(map(repr, modules))
+    for relative in _outside_module_paths(paths, modules):
+        recorded = validator.sources.get(relative)
+        if recorded is not None and recorded.code:
+            validator.violations.append(_inventory_violation(
+                _MISPLACED_CODE, relative,
+                f"{relative}: code file outside declared module directories ({declared})",
+            ))
 
 
 def _outside_module_paths(paths: set[str], modules: tuple[str, ...]) -> list[str]:

@@ -307,20 +307,6 @@ def _pytest_probe(
     }
 
 
-def _doctests(path: Path, source: str) -> list[doctest.DocTest]:
-    if path.suffix == ".py":
-        from pydoc import importfile
-
-        sys.path.insert(0, str(path.parent))
-        try:
-            module = importfile(str(path))
-        finally:
-            del sys.path[0]
-        return doctest.DocTestFinder().find(module, name=f"{source}::{module.__name__}")
-    text = path.read_text(encoding="utf-8")
-    return [doctest.DocTestParser().get_doctest(text, {"__name__": "__main__"}, source, source, 0)]
-
-
 def _run_doctest_example(
     runner: doctest.DebugRunner, test: doctest.DocTest, options: int,
 ) -> tuple[str, Failure | None]:
@@ -391,7 +377,22 @@ def _record_doctests(
     from pydoc import ErrorDuringImport
 
     try:
-        tests = _doctests(path, source)
+        if path.suffix == ".py":
+            from pydoc import importfile
+
+            sys.path.insert(0, str(path.parent))
+            try:
+                module = importfile(str(path))
+            finally:
+                del sys.path[0]
+            tests = doctest.DocTestFinder().find(module, name=f"{source}::{module.__name__}")
+        else:
+            text = path.read_text(encoding="utf-8")
+            tests = [
+                doctest.DocTestParser().get_doctest(
+                    text, {"__name__": "__main__"}, source, source, 0,
+                )
+            ]
     except (Exception, SystemExit) as error:
         report["collection_errors"][source] = f"{type(error).__name__}: {error}"
         original = error.value if isinstance(error, ErrorDuringImport) else error

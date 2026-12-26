@@ -94,32 +94,6 @@ def _program(command: list[str]) -> str:
     return " ".join(head)
 
 
-def _prepared(
-    argv: list[str],
-) -> tuple[Path, Path, Path, Path, Path, list[str]]:
-    data_dir = Path(argv[1])
-    source_root = Path(argv[2])
-    coverage_dir = Path(argv[3])
-    version = argv[4]
-    payload_sha256 = argv[5]
-    config_file = Path(argv[6])
-    registry = Path(argv[7])
-    command = argv[8:]
-    _program(command)
-    if not coverage_dir.is_dir():
-        raise ValueError(
-            f"coverage is not installed at {coverage_dir}; "
-            "run 'python3 -I qg.py tools fetch'"
-        )
-    _verify_coverage(coverage_dir, version, payload_sha256)
-    if not config_file.is_file():
-        raise ValueError(
-            f"coverage configuration is missing at {config_file}; "
-            "the Python runner of the tests check creates it"
-        )
-    return data_dir, source_root, coverage_dir, config_file, registry, command
-
-
 class _Cover(Protocol):
     def start(self) -> None:
         ...
@@ -224,14 +198,26 @@ def _run(argv: list[str]) -> int | None:
             "-m unittest discover -s tests"
         )
     try:
-        (
-            data_dir,
-            source_root,
-            coverage_dir,
-            config_file,
-            registry,
-            command,
-        ) = _prepared(argv)
+        data_dir = Path(argv[1])
+        source_root = Path(argv[2])
+        coverage_dir = Path(argv[3])
+        version = argv[4]
+        payload_sha256 = argv[5]
+        config_file = Path(argv[6])
+        registry = Path(argv[7])
+        command = argv[8:]
+        _program(command)
+        if not coverage_dir.is_dir():
+            raise ValueError(
+                f"coverage is not installed at {coverage_dir}; "
+                "run 'python3 -I qg.py tools fetch'"
+            )
+        _verify_coverage(coverage_dir, version, payload_sha256)
+        if not config_file.is_file():
+            raise ValueError(
+                f"coverage configuration is missing at {config_file}; "
+                "the Python runner of the tests check creates it"
+            )
     except ValueError as error:
         return _fail(str(error))
 

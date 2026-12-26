@@ -127,7 +127,9 @@ includes `tests`.
 The registry is the only list of supported adapters, and it is also the rule catalog. Each adapter
 descriptor names its rules: a rule id unique within the adapter plus the exact languages its evidence
 drivers read. Every distinct kind of finding is its own rule, and the built-in `inventory` and
-`hygiene` checks are catalog entries in the same form. A rule id is `<adapter>/<rule>`. For a
+`hygiene` checks are catalog entries in the same form. A rule or check whose verdict needs the base
+declares what it compares in its registration; a rule whose verdict is a fact of the tree declares
+none and reports its finding on the whole tree with or without a diff base. A rule id is `<adapter>/<rule>`. For a
 delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
 ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
 `module_depth` and `test_cost` run only when a consumer's policy enables them.
@@ -495,6 +497,10 @@ A file-local check reads each file alone with only policy inputs: `comments`, `e
 changed files, and the result lists it in `preflight.changed_only`.
 It measures every file and records `{id, reason}` in `preflight.widened` when the changed paths
 include the policy, tool lock, gate source or gate checkout. The reason names each path.
+The affected `shape` check judges only findings the change can alter: definitions the change
+replaces, helpers whose call or value references or direct tests the change adds or removes, and
+chains or reused pairs those definitions belong to. The result lists it in `preflight.changed_only`,
+and it widens with the same reason as a file-local check.
 These fields describe the plan. If inventory failed, the check's own row records the skip.
 
 The suite-evidence checks `fails-first`, each CRAP check, `test-cost` and `verification` consume

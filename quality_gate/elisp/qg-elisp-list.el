@@ -159,9 +159,8 @@ A pattern such as (let NAME VALUE) has no binding list."
   (condition-case failure
       (with-temp-buffer
         (insert text)
-        (qg-elisp-mask-labels)
-        (cl-loop for entry in (qg-elisp-mask-entries (point-min) (point-max))
-                 sum (qg-elisp-list--definition-count (car entry))))
+        (cl-loop for entry in (qg-elisp-mask-read t)
+                 sum (qg-elisp-list--definition-count entry)))
     ((invalid-read-syntax end-of-file) (and failure nil))))
 
 (defun qg-elisp-list--string-values ()

@@ -447,6 +447,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
+    compares="the new, altered and setup-changed tests of the base",
     profile_rule=ProfileRule(
         STANDARD_CEILING, required=False, repository_wide=True,
         limits=((_CHANGED_CEILING_FIELD, STANDARD_CHANGED_CEILING),),
@@ -481,5 +482,8 @@ ADAPTER = AdapterDescriptor(
             "Skipping assertions or raising the budget to accommodate the same work.",
         ),
     ),
-    rules=CatalogRule.catalog((), "test-cost", Scratch.LEFTOVER),
+    rules=CatalogRule.catalog(
+        (), "test-cost", Scratch.LEFTOVER,
+        compares="the new, altered and setup-changed tests of the base",
+    ),
 )

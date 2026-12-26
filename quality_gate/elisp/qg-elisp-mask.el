@@ -60,7 +60,7 @@ only the dot of a dotted list is not a form."
   (when (symbol-with-pos-p form)
     (get-text-property (symbol-with-pos-pos form) 'qg-elisp-mask-label)))
 
-(defun qg-elisp-mask-labels ()
+(defun qg-elisp-mask--labels ()
   "Validate the buffer and make each part independently readable.
 Keep label positions and reference identities as text properties."
   (qg-elisp-mask-entries (point-min) (point-max))
@@ -81,10 +81,11 @@ Keep label positions and reference identities as text properties."
                t t)))))
        nil))))
 
-(defun qg-elisp-mask-read ()
-  "Return positioned top-level forms and blank their grouping delimiters."
-  (qg-elisp-mask-labels)
-  (let* ((symbols-with-pos-enabled t)
+(defun qg-elisp-mask-read (&optional plain)
+  "Return positioned top-level forms and blank their grouping delimiters.
+PLAIN returns plain symbols instead of positioned ones."
+  (qg-elisp-mask--labels)
+  (let* ((symbols-with-pos-enabled (not plain))
          (pending (qg-elisp-mask-entries (point-min) (point-max)))
          flat)
     (while pending
@@ -97,6 +98,7 @@ Keep label positions and reference identities as text properties."
           (qg-elisp-mask-text (1- end) end)
           (setq pending (append (cdr members) pending)))))
     (nreverse flat)))
+
 
 (provide 'qg-elisp-mask)
 ;;; qg-elisp-mask.el ends here

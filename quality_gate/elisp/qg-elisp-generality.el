@@ -307,17 +307,6 @@ whose read syntax strips symbol positions."
   "Return the variable initializer in FORM."
   (list (nth 2 form)))
 
-(defun qg-elisp-generality--children (form head)
-  "Return evaluated children of FORM headed by HEAD."
-  (let ((reader (or (nth 2 (qg-elisp-list-definition head))
-                    (alist-get head qg-elisp-generality--body-readers))))
-    (cond
-     (reader (copy-sequence (funcall reader form)))
-     ((or (eq head '\`) (qg-elisp-list-body-reader head))
-      (qg-elisp-list-children form head))
-     ((symbolp head) (qg-elisp-list-children (cdr form) nil))
-     (t (qg-elisp-list-children form nil)))))
-
 (defun qg-elisp-generality--let-binding (binding)
   "Describe BINDING with its initializer and positioned name."
   (let* ((positioned (if (consp binding) (car binding) binding))
@@ -344,7 +333,14 @@ whose read syntax strips symbol positions."
 (defun qg-elisp-generality--nested (form head)
   "Collect events from the evaluated children of FORM headed by HEAD."
   (mapcan (lambda (child) (qg-elisp-walk-later #'qg-elisp-generality--forms child))
-          (qg-elisp-generality--children form head)))
+          (let ((reader (or (nth 2 (qg-elisp-list-definition head))
+                            (alist-get head qg-elisp-generality--body-readers))))
+            (cond
+             (reader (copy-sequence (funcall reader form)))
+             ((or (eq head '\`) (qg-elisp-list-body-reader head))
+              (qg-elisp-list-children form head))
+             ((symbolp head) (qg-elisp-list-children (cdr form) nil))
+             (t (qg-elisp-list-children form nil))))))
 
 (defun qg-elisp-generality--forms (form)
   "Collect definition and use events from FORM without evaluating it."

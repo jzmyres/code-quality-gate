@@ -39,7 +39,7 @@ from .files import (
     select_files,
 )
 from .gate_result import CheckOutcome, CheckResult, CheckRun, Measurement, MeasurementValue, ResultField
-from .json_input import JsonObject
+from .json_input import JsonObject, JsonValue
 from .languages import (
     CallSite,
     FileIndex,
@@ -148,6 +148,7 @@ class _ShapeInput:
     limit: float
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
+    affected: frozenset[str] | None = None
 
 
 def _after_path(header: str) -> str | None:
@@ -374,6 +375,8 @@ class _ShapeCorpus:
     current: _ShapeIndexes[FunctionShape]
     historical: _ShapeIndexes[FunctionShape]
     diff: _Diff
+    changed_only: bool = False
+    base_changed: _ShapeIndexes[FunctionShape] | None = None
 
 
 def _shape_input(
@@ -393,8 +396,9 @@ def _shape_input(
     names = {function.final_name for function in functions}
     current = _uses(indexes, names)
     unresolved = _unresolved_sites(indexes)
+    affected = _affected_identities(corpus, functions, indexes, diff)
     return _ShapeInput(functions, _base_complexities(base_functions), added,
-                      current, spec, limit, tuple(scoped), unresolved)
+                      current, spec, limit, tuple(scoped), unresolved, affected)
 
 
 def _unresolved_sites(indexes: _ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
@@ -453,9 +457,11 @@ def _literal_targets(
 def _with_string_references(
     indexes: _ShapeIndexes[FunctionShape],
     corpus: Mapping[str, _ShapeIndexes[FunctionShape]],
+    *,
+    targets: _ShapeIndexes[FunctionShape] | None = None,
 ) -> _ShapeIndexes[FunctionShape]:
     files = dict(itertools.chain.from_iterable(group.items() for group in corpus.values()))
-    names = _string_targets(indexes)
+    names = _string_targets(indexes if targets is None else targets)
     punctuated = _punctuated_names(names)
     references = []
     for path, index in _production_indexes(files):
@@ -466,11 +472,127 @@ def _with_string_references(
     return _ShapeIndexes(indexes, indexes.references + tuple(references))
 
 
+def _count_site_keys(
+    counts: Counter[tuple[str, str | None]], kind: str, site: CallSite,
+) -> None:
+    for key in (site.name, site.use_key, site.dispatch_name):
+        counts[(kind, key)] += 1
+
+
+def _index_evidence(
+    counts: Counter[tuple[str, str | None]], index: FileIndex[FunctionShape],
+) -> None:
+    if index.is_test:
+        for key in index.tests:
+            counts[("test", key)] += 1
+        return
+    for site in index.calls:
+        _count_site_keys(counts, "call", site)
+
+
+def _evidence_keys(
+    indexes: _ShapeIndexes[FunctionShape], paths: AbstractSet[str],
+) -> Counter[tuple[str, str | None]]:
+    """Count the call, value, test and literal references in each changed path."""
+    counts: Counter[tuple[str, str | None]] = Counter()
+    for path in paths & indexes.keys():
+        _index_evidence(counts, indexes[path])
+    for site in indexes.references:
+        if site.path in paths:
+            _count_site_keys(counts, "ref", site)
+    return counts
+
+
+def _changed_identities(
+    functions: tuple[FunctionShape, ...],
+    base_changed: _ShapeIndexes[FunctionShape],
+    diff: _Diff,
+) -> set[str]:
+    """Name the selected definitions whose source or declaration the change replaced."""
+    defined = _index_definitions(base_changed, sorted(base_changed))
+    changed: set[str] = set()
+    for function in functions:
+        if function.path not in diff.paths:
+            continue
+        previous = defined.get(function.path, {}).get(function.identity)
+        previous_value = None if previous is None else (
+            previous.definition, previous.cc, previous.final_name, previous.is_method,
+        )
+        current_value = (function.definition, function.cc, function.final_name, function.is_method)
+        if function.path in diff.whole or previous_value != current_value:
+            changed.add(function.identity)
+    return changed
+
+
+def _changed_evidence_keys(
+    current: Counter[tuple[str, str | None]], base: Counter[tuple[str, str | None]],
+) -> set[tuple[str, str | None]]:
+    return {
+        key for key in current.keys() | base.keys()
+        if current[key] != base[key]
+    }
+
+
+def _call_in_function(site: CallSite, identity: str) -> bool:
+    return site.caller == identity or (
+        site.enclosing is not None and identity in site.enclosing
+    )
+
+
+def _function_call_keys(
+    function: FunctionShape, index: FileIndex[FunctionShape] | None,
+) -> set[tuple[str, str | None]]:
+    keys: set[tuple[str, str | None]] = set()
+    calls = index.calls if index is not None else ()
+    for site in calls:
+        if _call_in_function(site, function.identity):
+            keys.update(("call", key) for key in (site.name, site.use_key, site.dispatch_name))
+    return keys
+
+
+def _affected_ids(
+    functions: tuple[FunctionShape, ...], changed: set[str], names: set[str | None],
+) -> set[str]:
+    affected = set(changed)
+    for function in functions:
+        if function.final_name in names or function.identity in names:
+            affected.add(function.identity)
+    return affected
+
+
+def _affected_identities(
+    corpus: _ShapeCorpus, functions: tuple[FunctionShape, ...],
+    indexes: _ShapeIndexes[FunctionShape], diff: _Diff,
+) -> frozenset[str] | None:
+    """Name the definitions whose rule verdict the change can alter."""
+    if not corpus.changed_only:
+        return None
+    base_changed = corpus.base_changed or _ShapeIndexes({}, ())
+    paths = frozenset(diff.paths)
+    changed = _changed_identities(functions, base_changed, diff)
+    keys = _changed_evidence_keys(
+        _evidence_keys(indexes, paths), _evidence_keys(base_changed, paths),
+    )
+    for function in functions:
+        if function.identity in changed:
+            keys.update(_function_call_keys(function, indexes.get(function.path)))
+    names = {key for _kind, key in keys}
+    return frozenset(_affected_ids(functions, changed, names))
+
+
 def _current_paths(kinds: Mapping[str, str], readable: Container[str | None]) -> dict[str, list[str]]:
     return {
         language: paths
         for language, paths in partition_languages(kinds).items()
         if language is not None and language in readable
+    }
+
+
+def _current_indexes_by_language(
+    current: dict[str, _ShapeIndexes[FunctionShape]],
+) -> dict[str, _ShapeIndexes[FunctionShape]]:
+    return {
+        language: _with_string_references(current[language], current) for language in current
     }
 
 
@@ -524,6 +646,40 @@ def _read_current_shape(
     return _read_shape_revision(root, readers, sources)
 
 
+def _changed_base(
+    context: AdapterContext, sources: BaseSources, diff: _Diff,
+) -> tuple[dict[str, dict[str, bytes]], set[str]]:
+    if not context.changed_only:
+        return {}, set()
+    paths = set(diff.paths)
+    tests = {
+        path for path in paths
+        if path in sources.regular_paths
+        and _blob_kind(context, path, sources.blob(path))[0] == "test"
+    }
+    return _base_inputs(sources, paths), tests
+
+
+def _base_changed_indexes(
+    context: AdapterContext, readers: Mapping[str, _ShapeReader],
+    base_tests: set[str], groups: dict[str, dict[str, bytes]],
+    current_with_strings: dict[str, _ShapeIndexes[FunctionShape]],
+) -> dict[str, _ShapeIndexes[FunctionShape]]:
+    if not context.changed_only:
+        return {}
+    base_readers = {
+        language: replace(reader, suites=reader.suites | base_tests)
+        for language, reader in readers.items()
+    }
+    raw_base = _read_shape_revision(context.root, base_readers, groups)
+    return {
+        language: _with_string_references(
+            indexes, {language: indexes}, targets=current_with_strings[language],
+        )
+        for language, indexes in raw_base.items()
+    }
+
+
 def _shape_inputs(
     context: AdapterContext,
     limit: float,
@@ -541,25 +697,40 @@ def _shape_inputs(
     kinds = context.registered_languages(context.inventory_files)
     selected_kinds = context.registered_languages(selected)
     sources = BaseSources(context.root, base.commit)
+    base_groups, base_tests = _changed_base(context, sources, diff)
     before_paths = selected_kinds.keys() & diff.paths
     historical = _base_inputs(sources, before_paths)
-    drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
+    drivers = _shape_drivers(
+        {*kinds.values(), *historical, *base_groups}, driver_for,
+    )
     selected_paths = _current_paths(selected_kinds, drivers)
-    active = selected_paths.keys() or historical.keys() & drivers.keys()
+    active = (
+        selected_paths.keys() or historical.keys() & drivers.keys()
+        or base_groups.keys() & drivers.keys()
+    )
     if not active:
         return []
     readers = _shape_readers(context, drivers)
     current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     previous = _read_shape_revision(context.root, readers, historical)
+    current_with_strings = _current_indexes_by_language(current)
+    by_language = _base_changed_indexes(
+        context, readers, base_tests, base_groups, current_with_strings,
+    )
     return [
         _shape_input(
             spec, limit,
             corpus=_ShapeCorpus(
                 production=selected_paths.get(language, []),
-                inputs=set(context.files),
-                current=_with_string_references(current[language], current),
+                inputs=(
+                    set(selected_paths.get(language, []))
+                    if context.changed_only else set(context.files)
+                ),
+                current=current_with_strings[language],
                 historical=previous[language],
                 diff=diff,
+                changed_only=context.changed_only,
+                base_changed=by_language.get(language, _ShapeIndexes({}, ())),
             ),
         )
         for language in sorted(active)
@@ -834,41 +1005,52 @@ def _same_file_cpf_findings(
     return ()
 
 
+def _cpf_target_finding(
+    shape: _ShapeInput, helper: FunctionShape,
+    target: tuple[int, FunctionShape] | None,
+) -> Finding | None:
+    if target is None:
+        return None
+    if not any(item.identity == helper.identity for item in shape.added):
+        return None
+    before, function = target
+    subject = (
+        f"CPF {function.identity} CC {before} -> {function.cc}, helper "
+        f"{helper.identity} (1 call site, no direct test; limit "
+        f"{_number_text(shape.limit)} CC; expected the helper to have a direct "
+        "test or a second caller, or the function to stay unsplit)"
+    )
+    measurement: JsonObject = {
+        RULE_FIELD: "CPF",
+        CALL_SITES_FIELD: 1,
+        DIRECT_TEST_FIELD: False,
+        "file": function.path,
+        ResultField.NAME: function.name,
+        CALLER_FIELD: function.identity,
+        HELPER_FIELD: helper.identity,
+        HELPER_FILE_FIELD: helper.path,
+        HELPER_NAME_FIELD: helper.name,
+        CC_BEFORE_FIELD: before,
+        CC_AFTER_FIELD: function.cc,
+        "limit": shape.limit,
+    }
+    return Finding(
+        subject, 1, _span(function), measurement,
+        (_location(function), _location(helper)), rule=f"{ADAPTER.name}/CPF",
+    )
+
+
 def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
-    """Each added untested single-use helper, and each one inside a payoff target."""
+    """Each untested single-use helper, and each added one inside a payoff target."""
     targets = _cpf_targets(shape)
     findings = []
-    for helper in shape.added:
+    for helper in shape.functions:
         site = _cpf_call_site(shape, helper)
         if site is None:
             continue
-        target = targets.get(site.caller)
-        if target is not None:
-            before, function = target
-            subject = (
-                f"CPF {function.identity} CC {before} -> {function.cc}, helper "
-                f"{helper.identity} (1 call site, no direct test; limit "
-                f"{_number_text(shape.limit)} CC; expected the helper to have a direct "
-                "test or a second caller, or the function to stay unsplit)"
-            )
-            measurement: JsonObject = {
-                RULE_FIELD: "CPF",
-                CALL_SITES_FIELD: 1,
-                DIRECT_TEST_FIELD: False,
-                "file": function.path,
-                ResultField.NAME: function.name,
-                CALLER_FIELD: function.identity,
-                HELPER_FIELD: helper.identity,
-                HELPER_FILE_FIELD: helper.path,
-                HELPER_NAME_FIELD: helper.name,
-                CC_BEFORE_FIELD: before,
-                CC_AFTER_FIELD: function.cc,
-                "limit": shape.limit,
-            }
-            findings.append(Finding(
-                subject, 1, _span(function), measurement,
-                (_location(function), _location(helper)), rule=f"{ADAPTER.name}/CPF",
-            ))
+        target_finding = _cpf_target_finding(shape, helper, targets.get(site.caller))
+        if target_finding is not None:
+            findings.append(target_finding)
             continue
         if not helper.is_method and site.path == helper.path:
             findings.extend(_same_file_cpf_findings(shape, helper, site))
@@ -878,7 +1060,7 @@ def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
             "test; limit 1 call site with no direct test; expected a direct "
             "test, a second caller, or the function to stay with its caller)"
         )
-        measurement = {
+        measurement: JsonObject = {
             RULE_FIELD: "CPF",
             CALL_SITES_FIELD: 1,
             DIRECT_TEST_FIELD: False,
@@ -1556,31 +1738,23 @@ def _move_effects(
     return parent_extra, commit_extra, entries
 
 
-def _unmeasured_record(
-    commit: _CommitRecord, path: str, parent: Mapping[str, str],
-    current: Mapping[str, str],
-) -> _RefactorUnmeasured:
-    """Name one source that either tree could not measure."""
-    trees: list[str] = []
-    reasons: list[str] = []
-    if path in parent:
-        trees.append("parent")
-        reasons.append(parent[path])
-    if path in current:
-        trees.append("commit")
-        reasons.append(current[path])
-    return _RefactorUnmeasured(path, commit.sha, tuple(trees), "; ".join(reasons))
-
-
 def _unmeasured_records(
     commit: _CommitRecord, parent: Mapping[str, str], current: Mapping[str, str],
 ) -> list[_RefactorUnmeasured]:
     """Deduplicate the unmeasured sources of one comparison."""
     paths = parent.keys() | current.keys()
-    return [
-        _unmeasured_record(commit, path, parent, current)
-        for path in sorted(paths)
-    ]
+    records: list[_RefactorUnmeasured] = []
+    for path in sorted(paths):
+        trees: list[str] = []
+        reasons: list[str] = []
+        if path in parent:
+            trees.append("parent")
+            reasons.append(parent[path])
+        if path in current:
+            trees.append("commit")
+            reasons.append(current[path])
+        records.append(_RefactorUnmeasured(path, commit.sha, tuple(trees), "; ".join(reasons)))
+    return records
 
 
 def _refactor_finding(
@@ -1714,12 +1888,37 @@ RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
 )
 
 
+def _strings_in(value: JsonValue) -> set[str]:
+    if isinstance(value, str):
+        return {value}
+    if not isinstance(value, list):
+        return set()
+    return {item for item in value if isinstance(item, str)}
+
+
+def _finding_identities(finding: Finding) -> set[str]:
+    """Read the definition identities a finding names in its measurement."""
+    measurement = finding.measurement or {}
+    identities: set[str] = set()
+    for field_name in (
+        HELPER_FIELD, CALLER_FIELD, FIRST_FIELD, SECOND_FIELD, "chain",
+    ):
+        identities.update(_strings_in(measurement.get(field_name)))
+    path = measurement.get("file")
+    name = measurement.get("name")
+    if isinstance(path, str) and isinstance(name, str):
+        identities.add(f"{path}:{name}")
+    return identities
+
+
 def _findings(shape: _ShapeInput) -> list[Finding]:
     """One finding per violation of any rule, in subject order."""
+    affected = shape.affected if isinstance(shape.affected, frozenset) else None
     findings = [
         finding
         for rule in RULES
         for finding in rule(shape)
+        if affected is None or _finding_identities(finding) & affected
     ]
     findings.sort(key=lambda item: item.subject)
     return findings
@@ -1866,6 +2065,11 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
+    affected_by_change=True,
+    compares=(
+        "CPF compares a caller's complexity with the base, and RC compares each refactor commit "
+        "with its parent"
+    ),
     profile_rule=ProfileRule(
         0, "shape_facts", required=True, coverage_priority=16,
         limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
@@ -1894,7 +2098,15 @@ ADAPTER = AdapterDescriptor(
             "Relabelling a refactor commit as a behaviour change to let its total complexity rise.",
         ),
     ),
-    rules=CatalogRule.catalog(
-        ("python", "lisp", "bash"), "CPF", "PTW-SU", "SCC", "RFB", _REFACTOR_RULE,
+    rules=(
+        *CatalogRule.catalog(
+            ("python", "lisp", "bash"), "CPF",
+            compares="a caller's complexity above the limit before the base and at most it after",
+        ),
+        *CatalogRule.catalog(("python", "lisp", "bash"), "PTW-SU", "SCC", "RFB"),
+        *CatalogRule.catalog(
+            ("python", "lisp", "bash"), _REFACTOR_RULE,
+            compares="each refactor commit's production complexity with its first parent",
+        ),
     ),
 )

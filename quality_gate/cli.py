@@ -218,14 +218,6 @@ def _print_error_document(message: str, options: _Options, invocation: _Invocati
     )
 
 
-def _reject_nul(raw: list[str]) -> None:
-    if any("\x00" in argument for argument in raw):
-        raise UsageError(
-            "qg.py: command line: expected an argument without NUL, "
-            "got embedded NUL"
-        )
-
-
 def _run_check(
     root: Path, config: Config, tools: RunTools, args: _Options, invocation: _Invocation,
 ) -> int:
@@ -299,13 +291,6 @@ def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
         raise UsageError("qg.py: --full: cannot be combined with --only")
 
 
-def _run_gate(root: Path, args: _Options, invocation: _Invocation) -> int:
-    invocation.policy = candidate_policy(root)
-    config = load_config(root, invocation.policy)
-    with RunTools.pinned(default_lock_path()) as tools:
-        return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
-
-
 def _report_cli_error(
     error: GateError, args: _Options, raw: list[str], invocation: _Invocation,
 ) -> int:
@@ -352,7 +337,10 @@ def _main(raw: list[str], args: _Options) -> int:
                     _requested_check_scope(args, invocation)
                     root = Repository.resolve(args.repo).root
                     _resolve_check_scope(root, args, invocation)
-                    return _run_gate(root, args, invocation)
+                    invocation.policy = candidate_policy(root)
+                    config = load_config(root, invocation.policy)
+                    with RunTools.pinned(default_lock_path()) as tools:
+                        return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
     except runner.Scratch.CleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code
@@ -372,7 +360,11 @@ def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     args = _Options()
     try:
-        _reject_nul(raw)
+        if "\x00" in "".join(raw):
+            raise UsageError(
+                "qg.py: command line: expected an argument without NUL, "
+                "got embedded NUL"
+            )
         args, error = _read_options(raw)
         if error is not None:
             raise error

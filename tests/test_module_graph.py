@@ -3628,7 +3628,7 @@ status = {status}
         self.configure_graph(elisp=True, shell=True)
         for path in languages:
             self.add_file(path, "")
-        with mock.patch.object(module_graph, "_extract_graph", return_value=extraction):
+        with mock.patch.object(module_graph, "read_graph", return_value=extraction):
             result = module_graph._run_module_graph(self.graph_context(list(languages)))
         report = _measurement(result)
         cycle, = [finding.measurement["cycle"] for finding in _ratchet_rows(result)

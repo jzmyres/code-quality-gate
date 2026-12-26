@@ -302,6 +302,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
+    compares="names the base tree held that the change moved into another file",
     profile_rule=ProfileRule(
         _STANDARD_BOUND, "shape_facts", required=False,
         threshold_reason=(
@@ -324,5 +325,11 @@ ADAPTER = AdapterDescriptor(
             "Moving names into another file that the same callers then use.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), _BOUND_RULE, _MOVE_RULE),
+    rules=(
+        *CatalogRule.catalog(("python", "lisp", "bash"), _BOUND_RULE),
+        *CatalogRule.catalog(
+            ("python", "lisp", "bash"), _MOVE_RULE,
+            compares="names the base tree held that the change moved into another file",
+        ),
+    ),
 )

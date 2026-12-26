@@ -366,14 +366,14 @@ class CheckHelperContractTests(unittest.TestCase):
         from quality_gate import checks, files
         from quality_gate.identity import RunIdentity
 
-        config = mock.Mock(policy_sha256="sha")
+        config = mock.Mock(policy_sha256="sha", checks={})
+        config.path.name = "quality-gate.toml"
         document: dict[str, object] = {"decision": "accepted", "checks": [], "revision": None}
         identity = mock.Mock()
         identity.finish.return_value = (0, document)
         snapshot: dict[str, object] = {"repository": {"checks": []}}
         with (
             mock.patch.object(RunIdentity, "start", return_value=identity),
-            mock.patch.object(checks, "judging_files", return_value=[]),
             mock.patch.object(checks, "load_guidance", return_value=mock.Mock()),
             mock.patch.object(checks, "_run_check_engine", return_value=(0, document)),
             mock.patch.object(checks, "run_guidance", return_value={}),
@@ -399,9 +399,10 @@ class CheckHelperContractTests(unittest.TestCase):
         from quality_gate.identity import RunIdentity
         from quality_gate.runner import ExecutionOutcome
 
+        config = mock.Mock(checks={})
+        config.path.name = "quality-gate.toml"
         with (
             mock.patch.object(checks, "CheckProgress") as progress_type,
-            mock.patch.object(checks, "judging_files", return_value=[]),
             mock.patch.object(
                 RunIdentity, "start", side_effect=policy.GateError("stopped"),
             ),
@@ -409,7 +410,7 @@ class CheckHelperContractTests(unittest.TestCase):
         ):
             checks.command_check(
                 Path("/repo"),
-                mock.Mock(),
+                config,
                 mock.Mock(),
                 options=checks.CheckOptions(scope=files.CheckScope("full")),
             )

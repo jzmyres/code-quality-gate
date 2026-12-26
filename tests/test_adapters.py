@@ -586,6 +586,30 @@ class AdapterRegistrationTests(unittest.TestCase):
                 self.assertEqual(descriptor.measures, "tree")
 
 
+    def test_rules_declare_their_base_comparison_where_their_verdict_needs_the_base(self) -> None:
+        compared = {
+            "fails_first": {
+                "passed_on_base", "hidden_behaviour_change", "not_runnable_on_base",
+                "setup_changed", "exempted", "leftover",
+            },
+            "module_depth": {"move"},
+            "shape": {"CPF", "RC"},
+            "test_cost": {"test-cost", "leftover"},
+        }
+        for name, descriptor in adapters.ADAPTERS.items():
+            expected = compared.get(name, set())
+            with self.subTest(adapter=name):
+                compares = vars(descriptor).get("compares")
+                self.assertTrue(compares is None or bool(str(compares).strip()))
+                for rule in descriptor.rules:
+                    value = vars(rule).get("compares")
+                    with self.subTest(rule=f"{name}/{rule.id}"):
+                        if rule.id in expected:
+                            self.assertIsInstance(value, str)
+                            self.assertTrue(str(value).strip())
+                        else:
+                            self.assertIsNone(value)
+
     def test_descriptors_declare_their_full_measurement_reason(self) -> None:
         expected_phrases = {
             "api_shape": "interface dependencies",

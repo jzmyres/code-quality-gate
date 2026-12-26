@@ -358,10 +358,6 @@ def _print_output_tail(prefix: str, result: CheckResult) -> None:
         print(f"{prefix}: | {line}", file=sys.stderr, flush=True)
 
 
-def _finding_lines(result: CheckResult) -> list[str]:
-    return [f"{row[RULE_FIELD]}: {row[ResultField.SUBJECT]}" for row in result.finding_documents()]
-
-
 def _print_resources(prefix: str, result: CheckResult, memory: str, costliest: _CostliestTests) -> None:
     stream = sys.stdout if result.outcome == CheckOutcome.PASS else sys.stderr
     labels: dict[str, str] = {CheckOutcome.PASS: "passed", CheckOutcome.FAIL: "failed"}
@@ -374,7 +370,11 @@ def _print_resources(prefix: str, result: CheckResult, memory: str, costliest: _
     largest = _resource_line(
         "highest-memory tests", costliest["highest_memory_tests"], "peak_rss_mib", " MiB RSS",
     )
-    for row in (*_finding_lines(result), slowest, largest):
+    for row in (
+        *(f"{item[RULE_FIELD]}: {item[ResultField.SUBJECT]}" for item in result.finding_documents()),
+        slowest,
+        largest,
+    ):
         print(f"{prefix}: {row}", file=stream, flush=True)
     _print_output_tail(prefix, result)
 

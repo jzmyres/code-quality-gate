@@ -3913,16 +3913,6 @@ def _chains(
     return chains
 
 
-def _caller_span(relative: str, node: _Function) -> Owner:
-    return Owner(
-        relative,
-        node.name,
-        start_line(node),
-        node.end_lineno or node.lineno,
-        frozenset(),
-    )
-
-
 def _probes_one_format(first: _Function, second: _Function, formats: frozenset[str]) -> bool:
     """Tell whether two readers give the same type and differ in their names by a declared format."""
     return (
@@ -3952,7 +3942,9 @@ def _add_trials(relative: str, tree: ast.Module, formats: frozenset[str], shapes
     if formats:
         functions = _module_functions(tree)
         for node in _all_functions(tree):
-            span = _caller_span(relative, node)
+            span = Owner(
+                relative, node.name, start_line(node), node.end_lineno or node.lineno, frozenset(),
+            )
             for first, second, argument in _format_probes(node, functions, formats):
                 shapes.add_trial(span, first, second, argument)
 
@@ -4202,13 +4194,9 @@ def _listed_arguments(launch: _Launch) -> tuple[ast.expr, ...]:
     return (ast.Starred(launch.argv),)
 
 
-def _runs_shell_text(call: ast.Call) -> bool:
-    shell = _surface_operand(call, 8, "shell")
-    return shell is not None and not (isinstance(shell, ast.Constant) and not shell.value)
-
-
 def _subprocess_launch(call: ast.Call) -> _Launch:
-    if _runs_shell_text(call):
+    shell = _surface_operand(call, 8, "shell")
+    if shell is not None and not (isinstance(shell, ast.Constant) and not shell.value):
         return _Launch()
     executable = _surface_operand(call, 2, "executable")
     if isinstance(executable, ast.Constant) and executable.value is None:

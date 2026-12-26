@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Protocol
 
 from .json_input import array, load_json, mapping, optional_field
-from .policy import PolicyTable
 from .runner import ExecutionOutcome, ProcessSupervisor, RunLimits, RunResult, CheckDeadline, run, Scratch
 
 
@@ -36,37 +35,6 @@ SKIPPED = "skipped"
 
 
 type PatternMatches = dict[str, list[list[str | None]]]
-
-
-def _one_group_pattern(table: PolicyTable, key: str) -> tuple[str | None, re.Pattern[str] | None]:
-    if key not in table.fields:
-        return None, None
-    text = table.string(key)
-    try:
-        pattern = re.compile(text, re.MULTILINE)
-    except re.error as error:
-        raise table.error(key, "a valid regular expression", str(error)) from error
-    if pattern.groups != 1:
-        raise table.error(
-            key, "a regular expression with one capture group", f"{pattern.groups} capture groups",
-        )
-    return text, pattern
-
-
-def test_patterns(table: PolicyTable) -> tuple[
-    str | None,
-    re.Pattern[str] | None,
-    str | None,
-    re.Pattern[str] | None,
-]:
-    """Validate and compile the executed and skipped count patterns from policy."""
-    if "skipped_pattern" in table.fields and "tests_pattern" not in table.fields:
-        raise table.error(
-            "skipped_pattern", "tests_pattern in the same check", "skipped_pattern without tests_pattern",
-        )
-    tests_text, tests_re = _one_group_pattern(table, "tests_pattern")
-    skipped_text, skipped_re = _one_group_pattern(table, "skipped_pattern")
-    return tests_text, tests_re, skipped_text, skipped_re
 
 
 def command_patterns(spec: SummaryPatterns) -> dict[str, str]:

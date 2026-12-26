@@ -192,6 +192,42 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
             ["tests:test_cases.Example.test_slow"],
         )
 
+    def test_preflight_shape_reports_only_findings_the_change_can_alter(self) -> None:
+        self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
+        self.add_file("pkg/old.py", (
+            "def old_helper(value):\n    return value\n\n\n"
+            "def old_caller(value):\n    return old_helper(value)\n\n\nold_caller(1)\n"
+        ))
+        self.add_file("pkg/app.py", (
+            "def helper(value):\n    return value\n\n\n"
+            "def caller(value):\n    return helper(value)\n\n\ncaller(1)\n"
+        ))
+        self.add_file("tests/test_app.py", (
+            "import unittest\n\nfrom pkg.app import helper, caller\n\n\n"
+            "class AppTest(unittest.TestCase):\n"
+            "    def test_app(self):\n"
+            "        self.assertEqual(helper(1), 1)\n"
+            "        self.assertEqual(caller(1), 1)\n"
+        ))
+        self.commit_all("base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/app.py", (
+            "def helper(value):\n    return value + 0\n\n\n"
+            "def caller(value):\n    return helper(value) + 1\n\n\ncaller(1)\n"
+        ))
+        self.add_file("tests/test_app.py", (
+            "import unittest\n\n\nclass AppTest(unittest.TestCase):\n"
+            "    def test_app(self):\n        self.assertTrue(True)\n"
+        ))
+        self.commit_all("change")
+        result, document = self.delta.run_gate("--preflight", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertIn("shape", report_array(document, "preflight", "changed_only"))
+        shape = self.check_by_id(document, "shape")
+        subjects = [report_text(row, "subject") for row in report_rows(shape, "findings")]
+        self.assertTrue(any("pkg/app.py:helper" in subject for subject in subjects), subjects)
+        self.assertFalse(any("pkg/old.py" in subject for subject in subjects), subjects)
+
     def _outcomes(self, document: dict[str, object], *names: str) -> dict[str, object]:
         rows = {str(row["id"]): row["outcome"] for row in report_rows(document, "checks")}
         return {name: rows.get(name) for name in names}

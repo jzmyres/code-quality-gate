@@ -1,14 +1,14 @@
 """Describe checks and validate adapter registrations."""
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, ClassVar, NamedTuple, Protocol, TypedDict, runtime_checkable
 
 from . import thresholds
 from .files import (
-    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError, partition_languages,
+    DiffBaseOverride, InventoryClasses, MeasurementUnavailableError,
     select_files, source_languages,
 )
 from .gate_result import CheckResult, CheckRun
@@ -43,13 +43,18 @@ class CatalogRule:
     languages: tuple[str, ...]
     delegated: bool = field(default=False, kw_only=True)
     kind: str = field(default=FINDING, kw_only=True)
+    compares: str | None = field(default=None, kw_only=True)
 
     @staticmethod
     def catalog(
         languages: tuple[str, ...], *identifiers: str, kind: str = FINDING,
+        compares: str | None = None,
     ) -> tuple["CatalogRule", ...]:
         """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
-        return tuple(CatalogRule(identifier, languages, kind=kind) for identifier in identifiers)
+        return tuple(
+            CatalogRule(identifier, languages, kind=kind, compares=compares)
+            for identifier in identifiers
+        )
 
 
 @dataclass(frozen=True)
@@ -171,10 +176,13 @@ class AdapterDescriptor:
     selects_inventory_code: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False
+    affected_by_change: bool = False
+    compares: str | None = None
     metric_version: str | None = None
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
     source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
+    configuration_inputs: Callable[[CheckDef], Iterable[str]] | None = None
     OCCURRENCE_FAILURE_WORDING: ClassVar[str] = "occurrences"
 
     @staticmethod
@@ -299,6 +307,22 @@ def _names_rules(descriptor: AdapterDescriptor) -> bool:
     return bool(rules) and len(identifiers) == len(rules)
 
 
+def _valid_comparison(value: str | None) -> bool:
+    return value is None or isinstance(value, str) and bool(value.strip())
+
+
+def _rule_comparisons(descriptor: AdapterDescriptor) -> bool:
+    rules = vars(descriptor).get("rules")
+    if not isinstance(rules, tuple):
+        return True
+    if not _valid_comparison(vars(descriptor).get("compares")):
+        return False
+    return all(
+        isinstance(rule, CatalogRule) and _valid_comparison(rule.compares)
+        for rule in rules
+    )
+
+
 def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
     checks: tuple[tuple[Callable[[], bool], str], ...] = (
         (
@@ -306,6 +330,10 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
             "profile_rule must be a ProfileRule",
         ),
         (lambda: _names_rules(descriptor), "rules must be a non-empty tuple of CatalogRule with unique ids"),
+        (
+            lambda: _rule_comparisons(descriptor),
+            "a check's or rule's compares must be a non-empty string when given",
+        ),
         (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
         (lambda: descriptor.budget is None or callable(descriptor.budget), "budget must be callable"),
         (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
@@ -411,21 +439,6 @@ class AdapterContext:
             path: kind for path, kind in classified.items()
             if kind is not None and kind in self.language_drivers
         }
-
-
-def check_read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
-    """Return the paths a check reads grouped by language before driver filtering."""
-    files, _ = select_files(context.config, context.check, context.files, context.classes)
-    selected = partition_languages(
-        source_languages(context.root, files, context.classes),
-    )
-    read_languages = descriptor.read_languages
-    if read_languages is None:
-        return selected
-    return {
-        language: list(paths or selected.get(language, ()))
-        for language, paths in read_languages(context).items()
-    }
 
 
 class _AdapterSelection(NamedTuple):

@@ -944,20 +944,6 @@ def _measure_definition(
     )
 
 
-def _measure_one(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
-    """Dispatch the body evidence for functions, lambdas and module statements."""
-    node = function.node
-    if isinstance(node, ast.Lambda):
-        return _measure_lambda(function, file)
-    if isinstance(node, ast.Module):
-        own_lines = set(function.lines or ())
-        return replace(file.measured(
-            function, _lines_in(file.statements, own_lines), _lines_in(file.excluded, own_lines),
-        ), requires_execution=False)
-    assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    return _measure_definition(function, file, node)
-
-
 class _CoverageData(Protocol):
     def lines(self, filename: str) -> list[int] | None:
         ...
@@ -1004,7 +990,20 @@ def _analyse_file(
     filename = str(root / relative)
     _filename, statements, excluded, missing, _formatted = cover.analysis2(filename)
     file = _FileCoverage(statements, excluded, missing, _executed_lines(cover, filename))
-    return [_measure_one(function, file) for function in functions]
+    measurements: list[Measurement] = []
+    for function in functions:
+        node = function.node
+        if isinstance(node, ast.Lambda):
+            measurements.append(_measure_lambda(function, file))
+        elif isinstance(node, ast.Module):
+            own_lines = set(function.lines or ())
+            measurements.append(replace(file.measured(
+                function, _lines_in(file.statements, own_lines), _lines_in(file.excluded, own_lines),
+            ), requires_execution=False))
+        else:
+            assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            measurements.append(_measure_definition(function, file, node))
+    return measurements
 
 
 def _load_usable_evidence(cover: _Coverage, evidence: Path) -> None:
@@ -1040,17 +1039,6 @@ def _measure_records(
     return records
 
 
-def _excluded_lines_by_file(records: list[Measurement]) -> dict[str, tuple[int, ...]]:
-    excluded_by_file: dict[str, set[int]] = {}
-    for record in records:
-        lines = record.extra_fields[EXCLUDED_LINES]
-        assert isinstance(lines, (tuple, list))
-        excluded_by_file.setdefault(record.path, set()).update(
-            line for line in lines if isinstance(line, int)
-        )
-    return {path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()}
-
-
 def _measure_crap(
     root: Path,
     selected: list[str],
@@ -1059,7 +1047,17 @@ def _measure_crap(
 ) -> CrapFacts:
     """Measure every function and outside-function subject in SELECTED."""
     records = _measure_records(root, selected, evidence, settings)
-    return CrapFacts(records, excluded_lines=_excluded_lines_by_file(records))
+    excluded_by_file: dict[str, set[int]] = {}
+    for record in records:
+        lines = record.extra_fields[EXCLUDED_LINES]
+        assert isinstance(lines, (tuple, list))
+        excluded_by_file.setdefault(record.path, set()).update(
+            line for line in lines if isinstance(line, int)
+        )
+    return CrapFacts(
+        records,
+        excluded_lines={path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()},
+    )
 
 
 def _combine_coverage(paths: list[Path], destination: Path) -> None:
@@ -1077,20 +1075,6 @@ def _combine_coverage(paths: list[Path], destination: Path) -> None:
             f"cannot combine coverage data from {', '.join(map(str, paths))} at "
             f"{destination}: {error}"
         ) from error
-
-
-def _combine_suites(
-    evidence: list[tuple[Path, str]], evidence_dir: Path,
-) -> tuple[Path, str]:
-    first, settings = evidence[0]
-    if len(evidence) == 1:
-        return first, settings
-    destination = evidence_dir / "combined-suites.coverage"
-    try:
-        _combine_coverage([path for path, _settings in evidence], destination)
-    except (GateError, OSError) as error:
-        raise CrapUnavailableError(f"coverage unreliable: {error}") from error
-    return destination, settings
 
 
 def _missing_evidence(
@@ -1118,7 +1102,15 @@ def _measure_facts(context: AdapterContext, selected: list[str]) -> CrapFacts:
         assert required.evidence_path is not None
         assert isinstance(required.adapter_data, CoverageEvidence)
         evidence.append((required.evidence_path, required.adapter_data.settings))
-    evidence_path, settings = _combine_suites(evidence, context.evidence_dir)
+    first, settings = evidence[0]
+    if len(evidence) == 1:
+        evidence_path = first
+    else:
+        evidence_path = context.evidence_dir / "combined-suites.coverage"
+        try:
+            _combine_coverage([path for path, _settings in evidence], evidence_path)
+        except (GateError, OSError) as error:
+            raise CrapUnavailableError(f"coverage unreliable: {error}") from error
     CheckDeadline.mark("CRAP analysis")
     return _measure_crap(context.root, selected, evidence_path, settings)
 

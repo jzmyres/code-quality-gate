@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 from . import module_graph
 from .guidance import AdapterGuidance
@@ -258,27 +258,6 @@ def _config_ignore_findings(root: Path, config: Config) -> list[Finding]:
     ]
 
 
-def _measure_verification(
-    suppressions: Iterable[tuple[str, Suppressions]],
-    test_counts: list[tuple[str, int, int]],
-    no_cover: _CrapExclusions,
-) -> list[Finding]:
-    findings: list[Finding] = no_cover.findings()
-    for check_id, ran, skipped in test_counts:
-        findings.append(Finding(
-            f"tests:{check_id}:skipped",
-            skipped,
-            f"test summary {check_id}",
-            measurement={"ran": ran, "skipped": skipped},
-            kind="skipped",
-            rule=f"{ADAPTER.name}/skipped",
-        ))
-    for relative, directives in suppressions:
-        findings.extend(_measure_exclusions(relative, directives))
-    findings.sort(key=lambda item: item.subject)
-    return findings
-
-
 def _recorded_test_counts(
     result: CheckResult,
 ) -> tuple[int, int] | None:
@@ -302,25 +281,6 @@ def _count_problem(
     return None
 
 
-def _verification_counts(
-    prior: dict[str, CheckResult]
-) -> tuple[list[tuple[str, int, int]] | None, str | None]:
-    identifiers = _read_suites(prior)
-    if not identifiers:
-        return None, "no test adapter check to measure"
-    counts: list[tuple[str, int, int]] = []
-    for identifier in identifiers:
-        result = prior.get(identifier)
-        problem = _count_problem(identifier, result)
-        if problem is not None:
-            return None, problem
-        assert result is not None
-        recorded = _recorded_test_counts(result)
-        assert recorded is not None
-        counts.append((identifier, *recorded))
-    return counts, None
-
-
 def _suppressions(context: AdapterContext, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
     """Read the suppressions of every selected file whose language has a reader."""
     records = Languages(context.language_drivers)
@@ -336,13 +296,37 @@ def _verification_findings(
     prefix, prior = context.prefix, context.prior
     no_cover = _CrapExclusions.measure(context.config, prior)
     CheckDeadline.mark("verification test counts")
-    counts, problem = _verification_counts(prior)
-    if problem is not None:
-        print(f"{prefix}: {problem}", file=sys.stderr)
-        return run.measured("unsupported", diagnostics=Diagnostics(error=problem), reason=problem)
-    assert counts is not None
+    identifiers = _read_suites(prior)
+    if not identifiers:
+        reason = "no test adapter check to measure"
+        print(f"{prefix}: {reason}", file=sys.stderr)
+        return run.measured("unsupported", diagnostics=Diagnostics(error=reason), reason=reason)
+    counts: list[tuple[str, int, int]] = []
+    for identifier in identifiers:
+        result = prior.get(identifier)
+        problem = _count_problem(identifier, result)
+        if problem is not None:
+            print(f"{prefix}: {problem}", file=sys.stderr)
+            return run.measured(
+                "unsupported", diagnostics=Diagnostics(error=problem), reason=problem,
+            )
+        assert result is not None
+        recorded = _recorded_test_counts(result)
+        assert recorded is not None
+        counts.append((identifier, *recorded))
     CheckDeadline.mark("verification analysis")
-    findings = _measure_verification(_suppressions(context, files), counts, no_cover)
+    findings: list[Finding] = no_cover.findings()
+    for check_id, ran, skipped in counts:
+        findings.append(Finding(
+            f"tests:{check_id}:skipped",
+            skipped,
+            f"test summary {check_id}",
+            measurement={"ran": ran, "skipped": skipped},
+            kind="skipped",
+            rule=f"{ADAPTER.name}/skipped",
+        ))
+    for relative, directives in _suppressions(context, files):
+        findings.extend(_measure_exclusions(relative, directives))
     findings.extend(_config_ignore_findings(context.root, context.config))
     CheckDeadline.mark("verification test sources")
     findings.extend(_suite_not_run_findings(context))

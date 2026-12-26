@@ -61,15 +61,37 @@ class _PythonTestsSpec(SuiteSpec):
         return self.run
 
 
+def _one_group_pattern(table: PolicyTable, key: str) -> tuple[str | None, re.Pattern[str] | None]:
+    if key not in table.fields:
+        return None, None
+    text = table.string(key)
+    try:
+        compiled = re.compile(text, re.MULTILINE)
+    except re.error as error:
+        raise table.error(key, "a valid regular expression", str(error)) from error
+    if compiled.groups != 1:
+        raise table.error(
+            key, "a regular expression with one capture group", f"{compiled.groups} capture groups",
+        )
+    return text, compiled
+
+
 def parse_spec(
     raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
     """Validate the suite command, count patterns and time budget for Python coverage."""
     table = PolicyTable(raw, path, full_key)
     run = table.argv()
-    pattern_text, pattern, skipped_pattern_text, skipped_pattern = output_patterns.test_patterns(table)
-    if pattern_text is None or pattern is None:
+    if "skipped_pattern" in table.fields and "tests_pattern" not in table.fields:
+        raise table.error(
+            "skipped_pattern", "tests_pattern in the same check", "skipped_pattern without tests_pattern",
+        )
+
+    pattern_text, pattern = _one_group_pattern(table, "tests_pattern")
+    skipped_pattern_text, skipped_pattern = _one_group_pattern(table, "skipped_pattern")
+    if pattern is None:
         raise table.mismatch("tests_pattern", "a regular expression with one capture group")
+    assert pattern_text is not None
     budget = table.budget_seconds()
     runner = _python_runner(path.parent, run)
     return _PythonTestsSpec(
@@ -697,15 +719,6 @@ def prepare_suite(
     )
 
 
-def _python_executable(argv: tuple[str, ...]) -> str:
-    launcher = argv[0]
-    if launcher == "{python}":
-        return sys.executable
-    if re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
-        return launcher
-    raise _unsupported_probe(argv)
-
-
 def _pytest_executable(root: Path, launcher: str) -> str:
     command = root / launcher if "/" in launcher else launcher
     selected = shutil.which(command)
@@ -730,7 +743,12 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
     launcher = argv[0]
     if Path(launcher).name in {suite_probe.PYTEST, "py.test"}:
         return _pytest_executable(root, launcher), suite_probe.PYTEST, argv[1:]
-    executable = _python_executable(argv)
+    if launcher == "{python}":
+        executable = sys.executable
+    elif re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
+        executable = launcher
+    else:
+        raise _unsupported_probe(argv)
     runner = _python_runner(root, argv)
     if runner:
         return executable, *runner

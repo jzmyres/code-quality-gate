@@ -14,17 +14,22 @@ shattering a duplicate. The registered Python, Emacs Lisp and shell
 readers supply facts to four shared structural rules. Every finding has value `1` against a
 threshold of `0`.
 
-* **CPF**, CRAP-payoff fragmentation and an untested single-use helper. A function present before
+* **CPF**, CRAP-payoff fragmentation and an untested single-use helper. Every production
+  function with exactly one production call site, no direct test and no outside function value
+  reference is an untested single-use helper. A method, or a function whose only call site is in
+  another module, fails as one. A non-method function whose only call site is in its own file fails
+  when the caller's complexity plus the helper's complexity minus one is at most the CRAP limit,
+  naming the caller, the helper, both complexities and the limit; the finding expects the helper
+  to be inlined, or given a direct test because it has a meaningful independent contract, and
+  never renamed or moved to another file to dodge it (a moved helper is still judged by the
+  other-module case). A helper whose inlining would exceed the limit is not flagged. This helper
+  condition states a fact of the tree and judges the whole tree with or without a diff base: a
+  helper already in the base is reported, and a change that removes its second caller or its
+  direct test is rejected although it does not touch the helper.
+  The CRAP-payoff condition compares a caller's complexity with the base: a function present before
   and after in a changed file has complexity above the CRAP limit before and at most it after, and
-  the commit adds a helper whose only call site is inside that function and which no test
-  references. An added method, or an added function whose only call site is in another module, with
-  exactly one production caller and no direct test also fails as a single-use helper. An added
-  non-method function whose only call site is in its own file also fails when the caller's
-  complexity plus the helper's complexity minus one is at most the CRAP limit, naming the caller,
-  the helper, both complexities and the limit; the finding expects the helper to be inlined, or
-  given a direct test because it has a meaningful independent contract, and never renamed or moved
-  to another file to dodge it (a moved helper is still judged by the other-module case). A helper
-  whose inlining would exceed the limit is not flagged. A function
+  the change adds a helper whose only call site is inside that function and which no test
+  references. That condition keeps the change scope and reports only an added helper. A function
   value reference outside the helper's definition can introduce a caller the gate cannot see, so
   CPF skips the helper. This includes Python callbacks passed as arguments and Emacs Lisp symbol
   occurrences such as `#'helper`, `'helper`, or a bare symbol in data. A direct callee occurrence
@@ -91,12 +96,15 @@ matched by name within one language. The native readers track which definitions 
 including when a call and a definition share a line. They normalise body tokens using their own
 syntax, preserving control forms and operators.
 
-PTW-SU, SCC and RFB judge all functions in the selected production files. RC judges each refactor
+PTW-SU, SCC, RFB and CPF's untested single-use helper condition judge all functions in the
+selected production files, with or without a diff base. RC judges each refactor
 commit of the range against its first parent along the commit graph, reading each refactor commit's
 touched files from both its parent and its tree; intervening non-refactor commits on paths leading to
-a refactor commit are stepped back once per touched file to recover the parent totals. CPF
-compares complexity with the base commit and checks helpers in new files or whose first line
-or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by the check and sources recognised by
+a refactor commit are stepped back once per touched file to recover the parent totals. CPF's
+CRAP-payoff condition compares a caller's complexity with the base commit and checks an added helper
+in a new file or whose first line or signature line the diff adds. Those base comparisons declare
+what they compare where the rules are registered; a rule whose verdict is a fact of the tree
+declares none. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by the check and sources recognised by
 suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
 regular Git blobs at changed paths in the selected tree, using the base blob's suffix or shebang.
 Policy `scope` and `base` keys are unknown keys and are refused.
@@ -104,6 +112,13 @@ Policy `scope` and `base` keys are unknown keys and are refused.
 A missing or invalid input is a configuration error, never a skipped rule: unknown keys and a bound
 set by the policy are rejected. A required source that cannot be read, decoded or parsed raises an
 error naming the path. A path Git still quotes in the patch also raises an error.
+
+In `check --preflight`, `shape` is an affected check and the result lists it in
+`preflight.changed_only`. It judges only what the change can alter: definitions the change replaces,
+helpers whose call or value references or direct tests the change adds or removes, and chains or
+reused pairs those definitions belong to. An unrelated finding already in the tree stays out of the
+preflight. The shape check widens to the whole tree and records the reason in `preflight.widened`
+when the changed paths include the policy file, tool lock, gate source or gate checkout.
 
 The shapes the rules accept are deliberate. A single-use helper with a direct test passes CPF and
 PTW-SU; a helper with two call sites passes them too. A same-file helper whose inlining would put

@@ -8,9 +8,10 @@ from itertools import filterfalse
 from pathlib import Path
 from typing import TypedDict
 
-from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, check_read_paths, declared_reader
+from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, declared_reader
 from .files import (
-    DynamicEvaluation, InventoryClasses, partition_languages, selection_classes, source_languages,
+    DynamicEvaluation, InventoryClasses, partition_languages, select_files, selection_classes,
+    source_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, LedgerEntry, measurement_payload
 from .policy import GateError, UnsupportedError
@@ -263,9 +264,26 @@ def _profile_excluded(
     return record.profile and len(code_paths) == len(paths)
 
 
+def _descriptor_paths(
+    context: AdapterContext, descriptor: AdapterDescriptor,
+    selected: dict[str | None, list[str]],
+) -> dict[str | None, list[str]]:
+    read_languages = descriptor.read_languages
+    if read_languages is None:
+        return selected
+    return {
+        language: list(paths or selected.get(language, ()))
+        for language, paths in read_languages(context).items()
+    }
+
+
 def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[str | None, list[str]]:
     """Return the paths a check reads, excluding unsupported profiled or non-code languages."""
-    read = check_read_paths(context, descriptor)
+    files, _ = select_files(context.config, context.check, context.files, context.classes)
+    selected = partition_languages(
+        source_languages(context.root, files, context.classes),
+    )
+    read = _descriptor_paths(context, descriptor, selected)
     if not descriptor.profile_rule.required:
         return read
     return {

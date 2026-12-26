@@ -459,7 +459,7 @@ class GateDeltaFixture:
         self.test.add_file("pkg/caller.py", "from pkg.a import helper\nvalue = helper()\n")
         self.write_case(
             "import pkg.a",
-            "self.assertEqual(getattr(pkg.a, 'helper')(), 1)",
+            "self.assertEqual(pkg.a.helper(), 1)",
         )
         self.test.commit_all("original caller")
         initial = self.test.git("rev-parse", "HEAD").stdout.strip()

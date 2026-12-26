@@ -61,12 +61,9 @@ SOURCES: dict[str, _Sources] = {
             "src/salute.el": (
                 ";;; salute.el --- Salute a reader  -*- lexical-binding: t; -*-\n\n"
                 ";;; Commentary:\n\n;;; Code:\n\n"
-                "(defun salute--text (reader)\n"
-                '  "Return the salute that names READER."\n'
-                '  (let ((name reader)) (concat "Hello, " name)))\n\n'
                 "(defun salute-reader ()\n"
                 '  "Show the salute for the current reader."\n'
-                '  (message "%s" (salute--text "reader")))\n\n'
+                '  (let ((name "reader")) (message "%s" (concat "Hello, " name))))\n\n'
                 "(provide 'salute)\n"
                 ";;; salute.el ends here\n"
             ),

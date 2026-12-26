@@ -477,8 +477,9 @@ Top-level keys:
   prerequisites in policy order.
 * `preflight` - present only on a finalized `check --preflight` result. It has `changed_only`,
   `widened` and `selected`, each in policy order, and `graph`. `changed_only` lists the ids of the
-  file-local and suite-evidence checks measured on
-  the changed paths alone, with suite-evidence checks judging the selected tests, or `[]`. `widened`
+  file-local, affected `shape` and suite-evidence checks measured on
+  the changed paths alone, with suite-evidence checks judging the selected tests, and `shape`
+  judging only findings the change can alter, or `[]`. `widened`
   lists one `{id, reason}` object per file-local check that ran on every file, or `[]`. Its reason
   joins with `; ` one clause per cause:
   `the policy file PATH changed`, `the tool lock PATH changed`, `the gate source PATH changed`,

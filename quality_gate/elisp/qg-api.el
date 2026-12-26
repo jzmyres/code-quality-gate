@@ -116,16 +116,6 @@
         (given (qg-api--command given (cdr operands)))
         (t (qg-api--command head operands))))
 
-(defun qg-api--launch (form)
-  "Record any outer process launch expressed by FORM."
-  (let* ((head (car form))
-         (operands (cdr form))
-         (given (qg-api--given-launcher head operands))
-         (launcher (or given head)))
-    (when (qg-launchers-row launcher)
-      (qg-api--row "launch" head "" nil
-                   (qg-api--words (qg-api--launch-words head operands given))))))
-
 (defun qg-api--reference-p (form)
   "Return whether FORM is a positioned symbol that denotes a reference."
   (and (symbol-with-pos-p form)
@@ -137,7 +127,13 @@
   (qg-api--definition form)
   (when (symbol-with-pos-p (car form))
     (qg-api--quoted form)
-    (qg-api--launch form))
+    (let* ((head (car form))
+           (operands (cdr form))
+           (given (qg-api--given-launcher head operands))
+           (launcher (or given head)))
+      (when (qg-launchers-row launcher)
+        (qg-api--row "launch" head "" nil
+                     (qg-api--words (qg-api--launch-words head operands given))))))
   nil)
 
 (defun qg-api--walk-list (form quoted)

@@ -113,7 +113,7 @@ reason = "Licence text"
         scope = files.CheckScope.requested(full=True)
         scope.resolve(self.repo, "HEAD^")
         with (
-            mock.patch.object(module_graph, '_extract_graph') as extract,
+            mock.patch.object(module_graph, 'read_graph') as extract,
             mock.patch.object(module_graph, '_dependencies') as dependencies,
             mock.patch.object(
                 files.Repository, "run", autospec=True, side_effect=files.Repository.run,

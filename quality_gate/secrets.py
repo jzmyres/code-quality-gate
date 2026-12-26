@@ -85,14 +85,6 @@ def _snapshot(root: Path, directory: Path, selected: Iterable[str]) -> set[str]:
     return paths
 
 
-def _scanner_argv(binary: Path) -> list[str]:
-    return [
-        str(binary), "dir", "--no-banner", "--no-color", "--redact=100",
-        "--validation=false", "--unsafe-auto-load-config=false",
-        "--gitleaks-ignore-path=/dev/null", "--ignore-gitleaks-allow",
-    ]
-
-
 def _decode_report(child: RunResult) -> list[_Coordinate]:
     if child.output_truncated:
         raise ValueError("Betterleaks report was truncated")
@@ -112,22 +104,18 @@ def _metadata[Metadata](raw: JsonObject, name: str, expected: type[Metadata]) ->
     return value
 
 
-def _finding_coordinate(raw: JsonObject) -> _Coordinate:
-    if not raw.keys() >= {_FILE, _RULE_ID, *_POSITION_FIELDS}:
-        raise ValueError(_MISSING_METADATA)
-    path, rule = _metadata(raw, _FILE, str), _metadata(raw, _RULE_ID, str)
-    if not all((path, rule)):
-        raise ValueError(_MISSING_METADATA)
-    start_line, end_line, start_column, end_column = (
-        _metadata(raw, name, int) for name in _POSITION_FIELDS
-    )
-    return _Coordinate(path, rule, start_line, end_line, start_column, end_column)
-
-
 def _parse_finding(value: JsonValue) -> _Coordinate:
     if not isinstance(value, dict):
         raise ValueError(_MISSING_METADATA)
-    return _finding_coordinate(value)
+    if not value.keys() >= {_FILE, _RULE_ID, *_POSITION_FIELDS}:
+        raise ValueError(_MISSING_METADATA)
+    path, rule = _metadata(value, _FILE, str), _metadata(value, _RULE_ID, str)
+    if "" in (path, rule):
+        raise ValueError(_MISSING_METADATA)
+    start_line, end_line, start_column, end_column = (
+        _metadata(value, name, int) for name in _POSITION_FIELDS
+    )
+    return _Coordinate(path, rule, start_line, end_line, start_column, end_column)
 
 
 def _report(child: RunResult) -> Sequence[_Coordinate]:
@@ -168,8 +156,10 @@ def _scan_findings(
     directory: Path, paths: set[str], binary: Path,
 ) -> tuple[RunResult, list[_Coordinate]]:
     argv = [
-        *_scanner_argv(binary), f"--exit-code={_FINDINGS_EXIT}",
-        "--report-format=json", "--report-path=-", "--",
+        str(binary), "dir", "--no-banner", "--no-color", "--redact=100",
+        "--validation=false", "--unsafe-auto-load-config=false",
+        "--gitleaks-ignore-path=/dev/null", "--ignore-gitleaks-allow",
+        f"--exit-code={_FINDINGS_EXIT}", "--report-format=json", "--report-path=-", "--",
     ]
     findings: list[_Coordinate] = []
     reports_by_exit: dict[int, RunResult] = {}

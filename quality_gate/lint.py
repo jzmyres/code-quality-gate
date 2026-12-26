@@ -23,7 +23,7 @@ from .adapter_core import (
 from .files import Repository, partition_languages, source_languages
 from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload
 from .graph_evidence import SourceReadError
-from .policy import ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import CheckDef, ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
 
 
 @dataclass(frozen=True)
@@ -235,6 +235,12 @@ def _lint_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 
 
+def _judged_configuration(check: CheckDef) -> tuple[str, ...]:
+    spec = check.spec
+    assert isinstance(spec, LintSpec)
+    return (spec.ruff_path,)
+
+
 ADAPTER = AdapterDescriptor(
     "lint",
     ("load_path", "budget_seconds", "ruff_config"),
@@ -249,6 +255,7 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
     layer=Layer.DETAIL,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
+    configuration_inputs=_judged_configuration,
     guidance=AdapterGuidance(
         principle="Resolve the source issue reported by the language tool while preserving behavior.",
         fixes=(

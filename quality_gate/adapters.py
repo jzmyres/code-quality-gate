@@ -526,11 +526,3 @@ def load_config(
     config = (document or candidate_policy(root)).config(ADAPTERS)
     return profile.validate(root, config, LANGUAGE_DRIVERS)
 
-
-def judging_files(config: Config) -> list[str]:
-    """Name the policy file and each lint check's Ruff configuration file, which decide a run's verdict."""
-    ruff_configs = {
-        check.spec.ruff_path for check in config.checks.values()
-        if isinstance(check.spec, lint.LintSpec)
-    }
-    return [config.path.name, *sorted(ruff_configs)]

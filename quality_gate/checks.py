@@ -35,7 +35,6 @@ from .adapters import (
     bounded_graph_report,
     check_descriptor,
     empty_class_selection,
-    judging_files,
     language_drivers,
     load_config,
     measure_change_cost,
@@ -217,7 +216,7 @@ class _ChangedOnly:
 
     def files(self, check: CheckDef, files: list[str]) -> list[str]:
         """Return the inventory files the check measures."""
-        if check.id not in self.checks:
+        if check.id not in self.checks or check_descriptor(check).affected_by_change:
             return files
         return [path for path in files if path in self.paths]
 
@@ -484,17 +483,6 @@ def _run_check(
     return result
 
 
-def _skipped(check: CheckDef) -> CheckResult:
-    descriptor = check_descriptor(check)
-    result = CheckRun(replace(check, descriptor=descriptor), f"check: {check.id}").result(
-        "unsupported", execution=ExecutionOutcome.RUN_ERROR,
-        budget_seconds=descriptor.budget_seconds(check.spec),
-        reason="skipped because inventory failed",
-    )
-    result.duration_seconds = 0.0
-    return result
-
-
 def _builtin_result(
     identifier: str,
     *,
@@ -544,15 +532,6 @@ def _run_limit(selected_checks: Iterable[CheckDef]) -> float:
 _SignalHandler = Callable[[int, FrameType | None], None] | int | None
 
 
-def _arm_run_limit(limit: float) -> _SignalHandler:
-    def handler(_signum: int, _frame: FrameType | None) -> None:
-        raise CheckDeadline.TimeoutError(limit, RUN_ALLOWANCE_SECONDS)
-
-    previous = signal.signal(signal.SIGALRM, handler)
-    signal.setitimer(signal.ITIMER_REAL, limit)
-    return previous
-
-
 def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report: bool = False) -> None:
     try:
         directory.cleanup()
@@ -573,7 +552,13 @@ def _run_selected_check(
     dependencies: _DispatchDependencies,
 ) -> CheckResult:
     if workspace.inventory_code != 0:
-        result = _skipped(check)
+        descriptor = check_descriptor(check)
+        result = CheckRun(replace(check, descriptor=descriptor), f"check: {check.id}").result(
+            "unsupported", execution=ExecutionOutcome.RUN_ERROR,
+            budget_seconds=descriptor.budget_seconds(check.spec),
+            reason="skipped because inventory failed",
+        )
+        result.duration_seconds = 0.0
         print(f"check: {check.id}: {result.reason}", file=sys.stderr)
         return result
     evidence_dir = directory / check.id
@@ -1019,7 +1004,13 @@ def run_policy_checks(
     if results is None:
         results = []
     run_directory = Scratch.directory(prefix="qg-run-")
-    previous = _arm_run_limit(_run_limit(selected_checks))
+    limit = _run_limit(selected_checks)
+
+    def handler(_signum: int, _frame: FrameType | None) -> None:
+        raise CheckDeadline.TimeoutError(limit, RUN_ALLOWANCE_SECONDS)
+
+    previous = signal.signal(signal.SIGALRM, handler)
+    signal.setitimer(signal.ITIMER_REAL, limit)
     try:
         try:
             directory = Path(run_directory.name)
@@ -1378,7 +1369,7 @@ def _changed_only_plan(
     widened: list[_PreflightWidened] = []
     for check_id, check in config.checks.items():
         descriptor = check_descriptor(check)
-        if descriptor.file_local:
+        if descriptor.file_local or descriptor.affected_by_change:
             if shared:
                 widened.append(_PreflightWidened(id=check_id, reason="; ".join(shared)))
             else:
@@ -1472,18 +1463,14 @@ def _check_command(
     return classes
 
 
-def _unsatisfied(result: CheckResult | None) -> bool:
-    """Identify a prior check that ran and did not satisfy policy."""
-    return result is not None and not result.is_satisfied()
-
-
 def _root_causes(
     config: Config, identifier: str, by_id: dict[str, CheckResult]
 ) -> list[str]:
     """The root check ids an unsatisfied check's failure comes from."""
     roots: set[str] = set()
     for required in config.checks[identifier].required:
-        if _unsatisfied(by_id.get(required)):
+        result = by_id.get(required)
+        if result is not None and not result.is_satisfied():
             roots.update(_root_causes(config, required, by_id))
     if not roots:
         return [identifier]
@@ -1650,7 +1637,14 @@ def command_check(
     notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
     try:
-        identity = RunIdentity.start(root, config, tools, judging_files(config))
+        ruff_configs: set[str] = set()
+        for check in config.checks.values():
+            inputs = check_descriptor(check).configuration_inputs
+            if inputs is not None:
+                ruff_configs.update(inputs(check))
+        identity = RunIdentity.start(
+            root, config, tools, [config.path.name, *sorted(ruff_configs)],
+        )
         catalog = load_guidance(ADAPTERS)
         code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
@@ -1742,21 +1736,6 @@ def _fixture_files(table: PolicyTable) -> dict[str, str]:
     }
 
 
-def _read_fixture(path: Path) -> _CatalogFixture:
-    document = ConfigDocument.read(path).table
-    document.check_keys((RULE_FIELD, "language", "expect", _FILES_MEASURED, "commits"))
-    expect = document.string("expect")
-    if expect not in _VERDICTS:
-        raise document.error("expect", " or ".join(_VERDICTS), repr(expect))
-    rule = document.string(RULE_FIELD)
-    language = document.string("language")
-    commits: list[tuple[str, dict[str, str]]] = [("fixture base", _fixture_files(document))]
-    for commit in document.tables("commits"):
-        commit.check_keys(("message", _FILES_MEASURED))
-        commits.append((commit.string("message"), _fixture_files(commit)))
-    return _CatalogFixture(rule=rule, language=language, expect=expect, commits=tuple(commits))
-
-
 def _catalog_entries() -> dict[str, CatalogRule]:
     adapters = {**BUILTIN_RULES, **{name: descriptor.rules for name, descriptor in ADAPTERS.items()}}
     return {
@@ -1771,16 +1750,6 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
         identifier: rule.languages or _ANY_LANGUAGE
         for identifier, rule in _catalog_entries().items()
     }
-
-
-def _probe_refusal(root: Path) -> set[str]:
-    try:
-        load_config(root)
-    except ConfigError as error:
-        if not error.rule:
-            raise
-        return {error.rule}
-    return set()
 
 
 def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
@@ -1894,7 +1863,13 @@ def _measure_fixture(
         root = Path(directory)
         base = _build_fixture(root, fixture)
         if rule.kind == CatalogRule.REFUSAL:
-            return _probe_refusal(root)
+            try:
+                load_config(root)
+            except ConfigError as error:
+                if not error.rule:
+                    raise
+                return {error.rule}
+            return set()
         identifier, only = _fixture_check(root, fixture.rule.partition("/")[0])
         return _reported_rules(_result_row(gate(root, only, base), identifier), identifier)
 
@@ -1933,7 +1908,22 @@ def _catalog_gaps(catalog: dict[str, tuple[str, ...]], fixtures: Iterable[_Catal
 
 def _read_fixtures(directory: str | None) -> dict[str, _CatalogFixture]:
     source = Path(directory) if directory is not None else _GATE_CHECKOUT / "tests" / "fixtures" / "catalog"
-    fixtures = {path.name: _read_fixture(path) for path in sorted(source.glob("*.toml"))}
+    fixtures: dict[str, _CatalogFixture] = {}
+    for path in sorted(source.glob("*.toml")):
+        document = ConfigDocument.read(path).table
+        document.check_keys((RULE_FIELD, "language", "expect", _FILES_MEASURED, "commits"))
+        expect = document.string("expect")
+        if expect not in _VERDICTS:
+            raise document.error("expect", " or ".join(_VERDICTS), repr(expect))
+        rule = document.string(RULE_FIELD)
+        language = document.string("language")
+        commits: list[tuple[str, dict[str, str]]] = [("fixture base", _fixture_files(document))]
+        for commit in document.tables("commits"):
+            commit.check_keys(("message", _FILES_MEASURED))
+            commits.append((commit.string("message"), _fixture_files(commit)))
+        fixtures[path.name] = _CatalogFixture(
+            rule=rule, language=language, expect=expect, commits=tuple(commits),
+        )
     if not fixtures:
         raise UsageError(f"qg.py catalog: {source}: expected TOML fixtures, got none")
     return fixtures

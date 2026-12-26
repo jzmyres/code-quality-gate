@@ -34,17 +34,14 @@ _FIXED_SETTINGS = MappingProxyType({
 })
 
 
-def _required_adapters() -> list[AdapterDescriptor]:
-    return sorted(
-        (descriptor for descriptor in ADAPTERS.values() if descriptor.profile_rule.required),
-        key=lambda item: item.profile_rule.coverage_priority,
-    )
-
-
 def _standard_ids() -> dict[str, str]:
     """Name the one check of each required adapter that needs no suite of its own."""
     return {
-        descriptor.name.replace("_", "-"): descriptor.name for descriptor in _required_adapters()
+        descriptor.name.replace("_", "-"): descriptor.name
+        for descriptor in sorted(
+            (item for item in ADAPTERS.values() if item.profile_rule.required),
+            key=lambda item: item.profile_rule.coverage_priority,
+        )
         if descriptor.name not in (_SUITE_ADAPTER, _CRAP_ADAPTER)
     }
 

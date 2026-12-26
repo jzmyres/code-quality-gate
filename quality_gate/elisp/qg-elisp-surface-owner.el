@@ -68,21 +68,6 @@
     ((wrong-type-argument wrong-number-of-arguments args-out-of-range)
      qg-elisp-surface-owner--computed)))
 
-(defun qg-elisp-surface-owner--select (function arguments)
-  "Return each part FUNCTION may select from ARGUMENTS.
-A computed argument stands for every key the others hold."
-  (if (not (memq qg-elisp-surface-owner--computed arguments))
-      (list (qg-elisp-surface-owner--apply function arguments))
-    (let* ((known (remq qg-elisp-surface-owner--computed arguments))
-           (parts (seq-mapcat #'qg-elisp-surface-owner--parts known))
-           (keys (append (number-sequence 0 (length parts)) (seq-filter #'atom parts)))
-           (found (mapcar (lambda (key)
-                            (qg-elisp-surface-owner--apply
-                             function (cl-substitute key qg-elisp-surface-owner--computed arguments)))
-                          keys)))
-      (or (seq-filter (lambda (value) (and value (memq value parts))) found)
-          (list qg-elisp-surface-owner--computed)))))
-
 (defun qg-elisp-surface-owner--entry (key alist)
   "Return the value under KEY in ALIST for any equality the source may name."
   (alist-get key alist nil nil #'equal))
@@ -102,8 +87,20 @@ A computed argument stands for every key the others hold."
 
 (defun qg-elisp-surface-owner--read-parts (groups reader)
   "Return each part that READER may select from each combination of GROUPS."
-  (seq-mapcat (lambda (values) (qg-elisp-surface-owner--select reader values))
-              (qg-elisp-surface-owner--combinations groups)))
+  (seq-mapcat
+   (lambda (values)
+     (if (not (memq qg-elisp-surface-owner--computed values))
+         (list (qg-elisp-surface-owner--apply reader values))
+       (let* ((known (remq qg-elisp-surface-owner--computed values))
+              (parts (seq-mapcat #'qg-elisp-surface-owner--parts known))
+              (keys (append (number-sequence 0 (length parts)) (seq-filter #'atom parts)))
+              (found (mapcar (lambda (key)
+                               (qg-elisp-surface-owner--apply
+                                reader (cl-substitute key qg-elisp-surface-owner--computed values)))
+                             keys)))
+         (or (seq-filter (lambda (value) (and value (memq value parts))) found)
+             (list qg-elisp-surface-owner--computed)))))
+   (qg-elisp-surface-owner--combinations groups)))
 
 (defun qg-elisp-surface-owner--each-data (forms)
   "Return the data of each of FORMS as groups."

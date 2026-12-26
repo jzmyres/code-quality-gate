@@ -278,19 +278,6 @@ def _candidate_findings(shapes: VariantShapes) -> list[Finding]:
     return candidates
 
 
-def _read_shapes(
-    context: AdapterContext, selected: list[str], language_for: _VariantLanguages,
-) -> tuple[VariantShapes, _Production]:
-    shapes = VariantShapes()
-    production: _Production = {}
-    for language, paths in partition_languages(context.registered_languages(selected)).items():
-        read, record = language_for(language)
-        shapes.read(context, paths, read, record)
-        production.update(dict.fromkeys(paths, record.sourced_tables))
-    shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
-    return shapes, production
-
-
 def _measure(
     context: AdapterContext, language_for: _VariantLanguages,
     edges_for: _DependencyEdges,
@@ -298,7 +285,13 @@ def _measure(
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    shapes, production = _read_shapes(context, selected, language_for)
+    shapes = VariantShapes()
+    production: _Production = {}
+    for language, paths in partition_languages(context.registered_languages(selected)).items():
+        read, record = language_for(language)
+        shapes.read(context, paths, read, record)
+        production.update(dict.fromkeys(paths, record.sourced_tables))
+    shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     candidates = _candidate_findings(shapes)
     if shapes.uses and any(owner.table for owner in shapes.owners):
         candidates.extend(_literal_candidates(shapes, production, edges_for(context)))

@@ -1251,6 +1251,77 @@ class ScopeTests(ShapeCase):
         )
         self.assertEqual(report_value(finding, "measurement", "chain_depth"), 7)
 
+    def test_tree_facts_report_untouched_findings(self) -> None:
+        self.base_commit({
+            "pkg/cpf.py": (
+                "def helper(value):\n    return value\n\n\n"
+                "def caller(value):\n    return helper(value) + 1\n\n\ncaller(1)\n"
+            ),
+            "pkg/ptw.py": PTW_WRAPPED,
+            "pkg/chain.py": chain_module(6),
+            "pkg/rfb.py": RFB_DUPLICATE,
+        })
+        self.commit({"notes.md": "# the tree is untouched\n"})
+        result, _document, check = self.run_shape()
+        self.assertEqual(result.returncode, 1, output(result))
+        rules = {
+            report_text(item, "measurement", "rule")
+            for item in report_rows(check, "findings")
+        }
+        self.assertLessEqual({"CPF", "PTW-SU", "SCC", "RFB"}, rules)
+
+    def test_an_untouched_helper_is_reported_with_and_without_a_diff_base(self) -> None:
+        self.base_commit({
+            "pkg/app.py": (
+                "def helper(value):\n    return value\n\n\n"
+                "def caller(value):\n    return helper(value) + 1\n\n\ncaller(1)\n"
+            ),
+        })
+        self.commit({"notes.md": "# the helper is untouched\n"})
+        finding = self.rejected()
+        self.assertIn("CPF pkg/app.py:helper", report_text(finding, "subject"))
+        result, _document = self.run_json("--only", "shape")
+        check = self.check_by_id(_document, "shape")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertTrue(
+            any("CPF pkg/app.py:helper" in str(item["subject"])
+                for item in report_rows(check, "findings")),
+            check["findings"],
+        )
+
+    def test_removing_a_second_caller_rejects_the_untouched_helper(self) -> None:
+        self.base_commit({
+            "pkg/app.py": "def helper(value):\n    return value\n",
+            "pkg/one.py": "from pkg.app import helper\nvalue = helper(1)\n",
+            "pkg/two.py": "from pkg.app import helper\nvalue = helper(2)\n",
+        })
+        self.commit({"pkg/two.py": "from pkg.app import helper\nvalue = 2\n"})
+        finding = self.rejected()
+        self.assertIn("CPF pkg/app.py:helper", report_text(finding, "subject"))
+
+    def test_deleting_a_caller_file_rejects_the_untouched_helper(self) -> None:
+        self.base_commit({
+            "pkg/app.py": "def helper(value):\n    return value\n",
+            "pkg/one.py": "from pkg.app import helper\nvalue = helper(1)\n",
+            "pkg/two.py": "from pkg.app import helper\nvalue = helper(2)\n",
+        })
+        self.git("rm", "-q", "pkg/two.py")
+        self.commit_all("change")
+        finding = self.rejected()
+        self.assertIn("CPF pkg/app.py:helper", report_text(finding, "subject"))
+
+    def test_removing_a_direct_test_rejects_the_untouched_helper(self) -> None:
+        self.base_commit({
+            "pkg/app.py": (
+                "def helper(value):\n    return value\n\n\n"
+                "def caller(value):\n    return helper(value) + 1\n\n\ncaller(1)\n"
+            ),
+            "tests/test_app.py": self.names_test("helper"),
+        })
+        self.commit({"tests/test_app.py": "import unittest\n"})
+        finding = self.rejected()
+        self.assertIn("CPF pkg/app.py:helper", report_text(finding, "subject"))
+
 
 class CallSiteTests(ShapeCase):
     """A selected Python file counts its call sites whatever its name."""

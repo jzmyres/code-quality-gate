@@ -25,12 +25,6 @@ _GRAPH = "module-graph"
 _POLICY_FILE = "quality-gate.toml"
 
 
-def _survey_policy(root: Path, classified: dict[str, str]) -> policy.Config:
-    path = root / _POLICY_FILE
-    check = survey_graph_check(root, path)
-    return policy.Config.for_survey(path, classified, check)
-
-
 def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str, str | int | bool | None]:
     if path in classes.gitlinks:
         kind, lines = "gitlink", None
@@ -53,18 +47,6 @@ def _inventory_row(root: Path, path: str, classes: InventoryClasses) -> dict[str
         gate_result.ResultField.KIND: kind,
         "code": path in classes.code_paths,
     }
-
-
-def _inventory_result(root: Path, classes: InventoryClasses) -> gate_result.CheckResult:
-    return gate_result.CheckResult(
-        id=Builtin.INVENTORY, kind=Builtin.INVENTORY,
-        adapter=Builtin.INVENTORY, evidence=(), metric_version="inventory/1",
-        outcome=gate_result.CheckOutcome.PASS, execution=ExecutionOutcome.COMPLETED,
-        duration_seconds=0, budget_seconds=None,
-        measurement=gate_result.measurement_payload({
-            Builtin.INVENTORY: [_inventory_row(root, path, classes) for path in sorted(classes.tracked)],
-        }),
-    )
 
 
 def _tracked_paths(root: Path) -> tuple[set[str], set[str]]:
@@ -93,21 +75,10 @@ def _survey_inventory(root: Path) -> tuple[policy.Config, InventoryClasses]:
             path, discovery=(), gitlink=path in gitlinks,
         )) is not None
     }
-    config = _survey_policy(root, classified)
+    path = root / _POLICY_FILE
+    check = survey_graph_check(root, path)
+    config = policy.Config.for_survey(path, classified, check)
     return config, InventoryClasses(classified, sources, tracked, gitlinks=gitlinks)
-
-
-def _external_scratch(root: Path) -> tempfile.TemporaryDirectory[str]:
-    failure = None
-    for candidate in (root.parent, Path.home()):
-        parent = candidate.resolve()
-        if not parent.is_relative_to(root):
-            try:
-                return Scratch.directory(prefix="qg-survey-", dir=parent)
-            except OSError as error:
-                failure = error
-    message = f"{root}: survey requires writable scratch outside the Git work tree"
-    raise policy.UsageError(message) from failure
 
 
 @contextmanager
@@ -117,9 +88,22 @@ def _survey_scratch(root: Path) -> Iterator[None]:
         with Scratch.run():
             yield
         return
-    with _external_scratch(root) as scratch:
-        with Scratch.run(Path(scratch)):
-            yield
+    failure = None
+    for candidate in (root.parent, Path.home()):
+        parent = candidate.resolve()
+        if parent.is_relative_to(root):
+            continue
+        try:
+            scratch = Scratch.directory(prefix="qg-survey-", dir=parent)
+        except OSError as error:
+            failure = error
+            continue
+        with scratch as directory:
+            with Scratch.run(Path(directory)):
+                yield
+        return
+    message = f"{root}: survey requires writable scratch outside the Git work tree"
+    raise policy.UsageError(message) from failure
 
 
 def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
@@ -130,7 +114,17 @@ def command_survey(root: Path, map_path: str, *, progress: bool = False) -> int:
         with _survey_scratch(root):
             events.start(Builtin.INVENTORY)
             config, classes = _survey_inventory(root)
-            inventory = _inventory_result(root, classes)
+            inventory = gate_result.CheckResult(
+                id=Builtin.INVENTORY, kind=Builtin.INVENTORY,
+                adapter=Builtin.INVENTORY, evidence=(), metric_version="inventory/1",
+                outcome=gate_result.CheckOutcome.PASS, execution=ExecutionOutcome.COMPLETED,
+                duration_seconds=0, budget_seconds=None,
+                measurement=gate_result.measurement_payload({
+                    Builtin.INVENTORY: [
+                        _inventory_row(root, path, classes) for path in sorted(classes.tracked)
+                    ],
+                }),
+            )
             events.done(inventory)
             catalog = load_guidance(ADAPTERS)
             graph, = checks.run_policy_checks(
