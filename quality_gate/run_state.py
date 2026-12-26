@@ -114,6 +114,14 @@ def inventory_scope(root: Path, files: Iterable[str]) -> Iterator[None]:
         current_inventory.reset(token)
 
 
+def child_inventory(path: Path | None) -> contextlib.AbstractContextManager[None]:
+    """Bind the supplied manifest or require an already bound in-process inventory."""
+    if path is None:
+        current_inventory.get()
+        return contextlib.nullcontext()
+    return inventory_scope(Path.cwd(), read_repository_files(path))
+
+
 def read_repository_files(path: Path) -> frozenset[str]:
     """Read the inventory file a parent process handed to a child."""
     document = load_json(path.read_text(encoding="utf-8"))

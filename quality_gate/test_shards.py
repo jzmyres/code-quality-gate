@@ -54,8 +54,8 @@ from .files import InventoryClasses
 from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
 from .run_state import (
-    Failure, FailureKind, current_inventory, read_repository_files, read_selection,
-    inventory_scope, relative_source, RepositoryInventory, RunState,
+    Failure, FailureKind, RepositoryInventory, RunState, child_inventory, current_inventory,
+    read_selection, relative_source,
 )
 from .runner import ProcessSupervisor, RunLimits, Scratch, explicit_environment
 from .suite_probe import describe_failure, split_selection
@@ -1523,7 +1523,7 @@ def _options(argv: list[str] | None) -> _ShardOptions:
             parser.error("--workers is required")
     elif options.workers < 1:
         parser.error(f"--workers: expected an integer >= 1, got {options.workers}")
-    if options.repository_files is None and current_inventory.get(None) is None:
+    if (options.repository_files, current_inventory.get(None)) == (None, None):
         parser.error("--repository-files is required")
     return options
 
@@ -1564,10 +1564,7 @@ def main(argv: list[str] | None = None) -> int:
     options = None
     try:
         options = _options(argv)
-        with contextlib.ExitStack() as scope:
-            if options.repository_files is not None:
-                files = read_repository_files(options.repository_files)
-                scope.enter_context(inventory_scope(Path.cwd(), files))
+        with child_inventory(options.repository_files):
             _ENVIRONMENT.begin(options.environment)
             start = time.monotonic()
             if options.worker:
@@ -1630,10 +1627,10 @@ def _run_unittest(argv: list[str]) -> int:
         group.add_argument("--files", nargs="+", default=[], metavar="PATH")
         match parser.parse_args(selection):
             case argparse.Namespace(only=str() | None as only, files=files) if valid_ids(files):
-                with inventory_scope(Path.cwd(), read_repository_files(repository_path)):
+                with child_inventory(repository_path):
                     return _run_unittest_selection(Path(report), arguments, only=only, files=files)
         raise ValueError("invalid unittest selection")
-    with inventory_scope(Path.cwd(), read_repository_files(repository_path)):
+    with child_inventory(repository_path):
         program = unittest.TestProgram(
             module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
         )
@@ -1862,7 +1859,7 @@ def _probe_main(argv: list[str]) -> None:
     _option, environment, kind, request, report, *arguments = argv
     repository_path = RunState(Path(report).parent).repository_files
     _ENVIRONMENT.begin(_environment(environment))
-    with inventory_scope(Path.cwd(), read_repository_files(repository_path)):
+    with child_inventory(repository_path):
         evidence = _unittest_probe(kind, arguments, read_selection(Path(request)))
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 

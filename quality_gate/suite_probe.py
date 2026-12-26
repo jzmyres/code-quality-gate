@@ -30,8 +30,7 @@ if not __package__:
     sys.modules[__package__] = support
 
 from .run_state import (
-    Failure, FailureKind, current_inventory, inventory_scope, read_repository_files,
-    read_selection, relative_source, RunState,
+    Failure, FailureKind, RunState, child_inventory, current_inventory, read_selection, relative_source,
 )
 
 
@@ -450,8 +449,7 @@ class _ProbeRequest:
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
     request = _ProbeRequest.parse(argv)
-    files = read_repository_files(RunState(request.report.parent).repository_files)
-    with inventory_scope(Path.cwd(), files):
+    with child_inventory(RunState(request.report.parent).repository_files):
         evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 

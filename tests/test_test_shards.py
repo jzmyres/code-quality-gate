@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
+run_state = importlib.import_module("quality_gate.run_state")
 files_module = importlib.import_module("quality_gate.files")
 python_tests = importlib.import_module("quality_gate.python_tests")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
@@ -540,7 +541,7 @@ class ShardsTests(_ShardFixture):
         self.script = self.root / "code-quality-gate" / "quality_gate" / SCRIPT.name
         self.script.parent.mkdir(parents=True)
         self.script.symlink_to(SCRIPT)
-        self.enterContext(shards.inventory_scope(GATE, ["tests/test_test_shards.py"]))
+        self.enterContext(run_state.inventory_scope(GATE, ["tests/test_test_shards.py"]))
 
     def _covered_run(
         self, name: str, command: list[str], invocations: int,
@@ -697,10 +698,10 @@ class ShardsTests(_ShardFixture):
     def test_assertion_source_uses_only_readable_python_under_the_suite_root(self) -> None:
         source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "helper.py"
         source.write_text("def check():\n    assert True\n", encoding="utf-8")
-        counter = shards._AssertionCounter(shards.current_inventory.get())
+        counter = shards._AssertionCounter(run_state.current_inventory.get())
         self.assertEqual(counter._read_spans(str(source)), ())
         self.assertEqual(counter._read_spans("<memory>"), ())
-        inventory = shards.RepositoryInventory(source.parent, frozenset({"helper.py"}))
+        inventory = run_state.RepositoryInventory(source.parent, frozenset({"helper.py"}))
         counter = shards._AssertionCounter(inventory)
         self.assertEqual(counter._read_spans(str(source)), (((2, 4), (2, 15)),))
         source.write_text("def broken(:\n", encoding="utf-8")
@@ -715,7 +716,7 @@ class ShardsTests(_ShardFixture):
         )
         module = compile(source.read_text(encoding="utf-8"), str(source), "exec")
         check, plain = [code for code in module.co_consts if isinstance(code, types.CodeType)]
-        counter = shards._AssertionCounter(shards.RepositoryInventory(root, frozenset({"helper.py"})))
+        counter = shards._AssertionCounter(run_state.RepositoryInventory(root, frozenset({"helper.py"})))
         tool = sys.monitoring.DEBUGGER_ID
         counter._tool = tool
         sys.monitoring.use_tool_id(tool, "isolated assertion events")
@@ -746,7 +747,7 @@ class ShardsTests(_ShardFixture):
                 self.assertEqual(shards._starts_in_assertion(position, spans), expected)
 
     def test_assertion_measurement_reports_when_both_monitoring_slots_are_occupied(self) -> None:
-        counter = shards._AssertionCounter(shards.current_inventory.get())
+        counter = shards._AssertionCounter(run_state.current_inventory.get())
         with mock.patch.object(sys.monitoring, "get_tool", return_value="another observer"):
             self.assertIsNone(counter._ensure_tool())
             counter.start()
@@ -1397,7 +1398,7 @@ class UnittestShardEntryTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(contextlib.chdir(self.root))
         self.request = write_probe_suite(self.root)
-        self.enterContext(shards.inventory_scope(self.root, ["tests/test_probe.py"]))
+        self.enterContext(run_state.inventory_scope(self.root, ["tests/test_probe.py"]))
 
     def test_probe_main_writes_the_unittest_collection_report(self) -> None:
         report = self.root / "report.json"
@@ -1459,7 +1460,7 @@ def _leak_record(change: Callable[[], None]) -> tuple[str, str]:
 
 class InterpreterLeakTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.enterContext(shards.inventory_scope(GATE, ["tests/test_test_shards.py"]))
+        self.enterContext(run_state.inventory_scope(GATE, ["tests/test_test_shards.py"]))
 
     def assert_list_leak(self, change: Callable[[], None], expected: str) -> None:
         outcome, message = _leak_record(change)
@@ -1607,7 +1608,7 @@ class ShardHelperContractTests(unittest.TestCase):
 
     def test_unittest_source_names_the_defining_file_and_rejects_unlocatable_case(self) -> None:
         case = unittest.FunctionTestCase(lambda: None)
-        with shards.inventory_scope(GATE, ["tests/test_test_shards.py"]):
+        with run_state.inventory_scope(GATE, ["tests/test_test_shards.py"]):
             self.assertEqual(shards._unittest_source(case), "tests/test_test_shards.py")
         module = types.ModuleType("fileless_source_test")
         fileless = type("FilelessSourceCase", (unittest.TestCase,), {"__module__": module.__name__})()
