@@ -236,15 +236,6 @@ def _starts_in_assertion(position: dis.Positions | None, spans: tuple[_AssertSpa
     return any(first <= start < last for first, last in spans)
 
 
-def _assert_offsets(code: CodeType, spans: tuple[_AssertSpan, ...]) -> frozenset[int]:
-    if not spans:
-        return frozenset()
-    return frozenset(
-        instruction.offset for instruction in dis.get_instructions(code)
-        if _starts_in_assertion(instruction.positions, spans)
-    )
-
-
 class _AssertionCounter:
     """Observe entry to assertion statements and assertion implementations."""
 
@@ -253,8 +244,9 @@ class _AssertionCounter:
         self._marks: list[int] = []
         self._count = 0
         self._root = Path.cwd().resolve()
-        self._offsets: dict[CodeType, frozenset[int]] = {}
+        self._offsets: dict[tuple[str, CodeType], frozenset[int]] = {}
         self._spans: dict[str, tuple[_AssertSpan, ...]] = {}
+        self._external: set[str] = set()
         case = unittest.TestCase()
         contexts = {
             "assertRaises": case.assertRaises(Exception),
@@ -264,16 +256,15 @@ class _AssertionCounter:
             "assertLogs": case.assertLogs(),
             "assertNoLogs": case.assertNoLogs(),
         }
-        self._context_factories = {
-            vars(unittest.TestCase)[name].__code__ for name in contexts
+        self._context_checks: dict[CodeType, bool] = {
+            vars(unittest.TestCase)[name].__code__: False for name in contexts
         }
-        self._methods = {
-            vars(type(context))["__exit__"].__code__ for context in contexts.values()
-        }
+        for context in contexts.values():
+            self.observe_method(vars(type(context))["__exit__"])
 
     def observe_method(self, method: FunctionType) -> None:
         """Observe the implementation of a runner's assertion method."""
-        self._methods.add(method.__code__)
+        self._context_checks[method.__code__] = True
 
     def _ensure_tool(self) -> int | None:
         if self._tool is not None:
@@ -305,11 +296,16 @@ class _AssertionCounter:
             return None
         return int(self._count != self._marks.pop())
 
-    def _on_entry(self, code: CodeType, _offset: int) -> _MonitorReturn:
-        tool = self._tool
-        if tool is not None and self._offsets_for(code):
+    def _on_entry(self, code: CodeType, _offset: int) -> _MonitorReturn | None:
+        offsets = self._offsets_for(code)
+        external_assertion = code.co_filename in self._external and code.co_name.lower().startswith("assert")
+        if self._context_checks.get(code, external_assertion):
+            self._count += 1
+            return None
+        if offsets:
+            assert self._tool is not None
             events = sys.monitoring.events
-            sys.monitoring.set_local_events(tool, code, events.INSTRUCTION | events.LINE)
+            sys.monitoring.set_local_events(self._tool, code, events.INSTRUCTION | events.LINE)
         return sys.monitoring.DISABLE
 
     def _on_line(self, code: CodeType, _line: int) -> _MonitorReturn:
@@ -326,43 +322,30 @@ class _AssertionCounter:
         return None
 
     def _offsets_for(self, code: CodeType) -> frozenset[int]:
-        if code not in self._offsets:
-            filename = code.co_filename
+        filename = code.co_filename
+        key = (filename, code)
+        if key not in self._offsets:
             if filename not in self._spans:
                 self._spans[filename] = self._read_spans(filename)
-            self._offsets[code] = (
-                frozenset(offset for offset, _ in dis.findlinestarts(code))
-                if self._assertion_implementation(code)
-                else _assert_offsets(code, self._spans[filename])
-            )
-        return self._offsets[code]
-
-    def _assertion_implementation(self, code: CodeType) -> bool:
-        if code in self._context_factories:
-            return False
-        if code in self._methods:
-            return True
-        if not code.co_name.lower().startswith("assert"):
-            return False
-        path = self._source_path(code.co_filename)
-        return path is not None and not path.is_relative_to(self._root)
-
-    def _source_path(self, filename: str) -> Path | None:
-        if filename.startswith("<"):
-            return None
-        try:
-            return (self._root / filename).resolve()
-        except (OSError, RuntimeError):
-            return None
+            spans = self._spans[filename]
+            self._offsets[key] = frozenset(
+                instruction.offset for instruction in dis.get_instructions(code)
+                if _starts_in_assertion(instruction.positions, spans)
+            ) if spans else frozenset()
+        return self._offsets[key]
 
     def _read_spans(self, filename: str) -> tuple[_AssertSpan, ...]:
-        path = self._source_path(filename)
-        if path is None or not path.is_relative_to(self._root):
+        """Index external files by origin and repository files by assertion spans."""
+        if filename.startswith("<"):
             return ()
         try:
-            return _assert_spans(read_python(str(path), path).tree)
+            path = (self._root / filename).resolve()
+            if path.is_relative_to(self._root):
+                return _assert_spans(read_python(str(path), path).tree)
+            self._external.add(filename)
         except (OSError, RuntimeError, SourceReadError):
             return ()
+        return ()
 
 
 _ASSERTION_COUNTER: _AssertionCounter | None = None

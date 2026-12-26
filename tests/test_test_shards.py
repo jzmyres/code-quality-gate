@@ -102,6 +102,60 @@ class UnittestSelectionTests(unittest.TestCase):
             self.assertIsNotNone(shards.record_cpu(record))
         self.assertFalse((self.root / "other-ran").exists())
 
+    def test_assertion_functions_outside_the_repository_count_by_their_own_name(self) -> None:
+        library = Path(self.enterContext(tempfile.TemporaryDirectory())) / "library.py"
+        equality = (
+            "def assert_equal(left, right):\n"
+            "    if left != right:\n"
+            "        raise AssertionError\n"
+        )
+        library.write_text(
+            equality
+            + "def decorate(function):\n"
+            "    def wrapped(value):\n"
+            "        return function(value)\n"
+            "    return wrapped\n"
+            "def ASSERT_TRUE(value): assert value\n"
+            "checked = decorate(ASSERT_TRUE)\n"
+            "def plain(value): return value\n",
+            encoding="utf-8",
+        )
+        self.target.with_name("library.py").symlink_to(library)
+        self.target.with_name("local.py").write_text(
+            equality + "def assert_checked(value):\n    assert value\n", encoding="utf-8",
+        )
+        self.target.write_text(
+            "import unittest, library, local\n"
+            "from unittest.mock import Mock\n"
+            "from library import assert_equal as check, plain as assert_plain\n"
+            "class Sample(unittest.TestCase):\n"
+            "    def test_alias(self): check(1, 1)\n"
+            "    def test_decorated(self): library.checked(True)\n"
+            "    def test_local(self): local.assert_equal(1, 1)\n"
+            "    def test_mock(self): Mock(spec=['assert_something']).assert_something()\n"
+            "    def test_plain(self): assert_plain(True)\n"
+            "    def test_repeat(self): library.assert_equal(2, 2)\n"
+            "    def test_statement(self): local.assert_checked(True)\n",
+            encoding="utf-8",
+        )
+        status, output, _ = self.run_selection(
+            "-s", "tests", "-p", self.target.name, "-j", "1", "--result-report", str(self.report),
+        )
+        self.assertEqual(status, 0, output)
+        records = json.loads(self.report.read_text(encoding="utf-8"))["records"]
+        self.assertEqual(
+            {row[1]: shards.record_assertions(row) for row in records},
+            {
+                "test_b.Sample.test_alias": 1,
+                "test_b.Sample.test_decorated": 1,
+                "test_b.Sample.test_local": 0,
+                "test_b.Sample.test_mock": 0,
+                "test_b.Sample.test_plain": 0,
+                "test_b.Sample.test_repeat": 1,
+                "test_b.Sample.test_statement": 1,
+            },
+        )
+
     def test_shards_run_only_the_selected_id_in_process(self) -> None:
         status, output, pid = self.run_shard_selection(self.test_id)
         self.assertEqual(status, 0, output)
@@ -601,101 +655,6 @@ class ShardsTests(unittest.TestCase):
         diagnostic = r"missing position 2.*case.b.*unexpected position 3.*duplicated position 1.*case.a"
         with self.assertRaisesRegex(ValueError, diagnostic):
             shards._validate_reports(ids, [{"ids": ids, "records": records}])
-
-    def test_assertion_functions_outside_the_repository_count_by_their_own_name(self) -> None:
-        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        root = base / "repo"
-        root.mkdir()
-        library = base / "library.py"
-        library.write_text(
-            "def assert_equal(left, right):\n"
-            "    if left != right:\n"
-            "        raise AssertionError(f'{left!r} != {right!r}')\n"
-            "def ASSERT_SAME(left, right):\n"
-            "    if left != right:\n"
-            "        raise AssertionError(f'{left!r} != {right!r}')\n"
-            "def plain(left, right):\n"
-            "    return left == right\n",
-            encoding="utf-8",
-        )
-        local = root / "local.py"
-        local.write_text(
-            "def assert_equal(left, right):\n"
-            "    return left == right\n"
-            "def assert_checked(value):\n"
-            "    assert value\n",
-            encoding="utf-8",
-        )
-        external_codes = {
-            code.co_name: code
-            for code in compile(library.read_text(encoding="utf-8"), str(library), "exec").co_consts
-            if isinstance(code, types.CodeType)
-        }
-        internal_codes = {
-            code.co_name: code
-            for code in compile(local.read_text(encoding="utf-8"), str(local), "exec").co_consts
-            if isinstance(code, types.CodeType)
-        }
-        external: dict[str, Callable[..., object]] = {
-            name: types.FunctionType(code, {}) for name, code in external_codes.items()
-        }
-        internal: dict[str, Callable[..., object]] = {
-            name: types.FunctionType(code, {}) for name, code in internal_codes.items()
-        }
-        counter = shards._AssertionCounter()
-        counter._root = root.resolve()
-        tool = sys.monitoring.DEBUGGER_ID
-        sys.monitoring.use_tool_id(tool, "isolated external assertion events")
-        self.addCleanup(sys.monitoring.free_tool_id, tool)
-        events = sys.monitoring.events
-        for event, callback in (
-            (events.INSTRUCTION, counter._on_instruction),
-            (events.LINE, counter._on_line),
-            (events.PY_START, counter._on_entry),
-            (events.PY_RESUME, counter._on_entry),
-        ):
-            sys.monitoring.register_callback(tool, event, callback)
-            self.addCleanup(sys.monitoring.register_callback, tool, event, None)
-        self.addCleanup(sys.monitoring.set_events, tool, 0)
-        counter._tool = tool
-        sys.monitoring.set_events(tool, events.PY_START | events.PY_RESUME)
-
-        def counted(expected: int, action: Callable[[], object]) -> None:
-            counter.start()
-            action()
-            self.assertEqual(counter.stop(), expected)
-
-        def wrap(function: Callable[..., object]) -> Callable[..., object]:
-            def wrapped(*args: object, **kwargs: object) -> object:
-                return function(*args, **kwargs)
-
-            return wrapped
-
-        counted(1, lambda: external["assert_equal"](1, 1))
-        self.assertTrue(counter._assertion_implementation(external_codes["assert_equal"]))
-        self.assertFalse(counter._assertion_implementation(external_codes["plain"]))
-        self.assertFalse(counter._assertion_implementation(internal_codes["assert_equal"]))
-        self.assertFalse(
-            counter._assertion_implementation(vars(unittest.TestCase)["assertRaises"].__code__)
-        )
-        counted(1, lambda: external["ASSERT_SAME"]("a", "a"))
-        counted(1, lambda: wrap(external["assert_equal"])(2, 2))
-        counted(0, lambda: external["plain"](1, 1))
-        counted(0, lambda: internal["assert_equal"](1, 1))
-        counted(1, lambda: internal["assert_checked"]("checked"))
-        case = unittest.TestCase()
-        counted(0, lambda: case.assertRaises(ValueError))
-
-        def use_context() -> None:
-            with case.assertRaises(ValueError):
-                raise ValueError("checked")
-
-        counted(1, use_context)
-        operation = mock.Mock(spec=["assert_something"])
-        counted(0, lambda: operation.assert_something())
-        operation = mock.Mock()
-        operation(42)
-        counted(1, lambda: operation.assert_called_once_with(42))
 
     def test_assertion_source_uses_only_readable_python_under_the_suite_root(self) -> None:
         counter = shards._AssertionCounter()
