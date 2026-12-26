@@ -64,6 +64,17 @@
        (makunbound name)
        (fmakunbound name)))))
 
+(ert-deftest qg-elisp-tests-child-coverage-snapshot ()
+  "Later visits during report writing must not alter recorded coverage."
+  (with-temp-buffer
+    (setq buffer-file-name (expand-file-name "sample.el"))
+    (let* ((counts (vector 0))
+           (definition (list 'sample (point-marker) counts (list nil)))
+           (report (qg-elisp-child--definition default-directory definition)))
+      (aset counts 0 1)
+      (should (equal (alist-get 'visits report) [0]))
+      (should (= (alist-get 'reached report) 0)))))
+
 (ert-deftest qg-elisp-tests-child-stop-points ()
   "Instrument a fixture and count its stop points directly."
   (let ((directory (qg-elisp-tests--temporary-directory)))

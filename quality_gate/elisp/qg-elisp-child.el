@@ -236,7 +236,7 @@ a test that runs ERT itself reaches the original `ert-run-test'."
       (stop_points . ,(length counts))
       (reached . ,(cl-count-if (lambda (count) (> count 0)) counts))
       (entered . ,(if (car entry) t :json-false))
-      (visits . ,counts))))
+      (visits . ,(copy-sequence counts)))))
 
 (defun qg-elisp-child--write (file document)
   "Write DOCUMENT as JSON to FILE."
