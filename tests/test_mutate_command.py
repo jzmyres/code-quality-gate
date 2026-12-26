@@ -17,6 +17,7 @@ from support import BASE_CONFIG, GATE, DrivenClock, FixtureCase, output, search_
 from support_pytest import create_pytest_venv, pytest_config
 
 from quality_gate import adapters, mutation, python_lang, runner
+from quality_gate.languages import Mutation
 
 __all__ = ()
 
@@ -750,13 +751,14 @@ class SharedBaselineTests(MutationCommandCase):
     def test_unchanged_test_file_runs_once_for_every_function_it_reaches(self) -> None:
         self.use_policy(TEST_CHECK)
         marker = self.base / "unchanged"
+        spans = self.base / "mutant-spans"
         alpha = "def alpha(value):\n    return value >= 1\n"
         beta = "def beta(value):\n    return value > 0\n"
         self.add_file("pkg/alpha.py", alpha)
         self.add_file("pkg/beta.py", beta)
         self.add_file(
             "tests/test_both.py",
-            "import pathlib, sys, unittest\n"
+            "import pathlib, sys, time, unittest\n"
             "sys.path.insert(0, '.')\n"
             "from pkg.alpha import alpha\n"
             "from pkg.beta import beta\n"
@@ -764,15 +766,184 @@ class SharedBaselineTests(MutationCommandCase):
             f"pathlib.Path('pkg/beta.py').read_text() == {beta!r}):\n"
             f"    with pathlib.Path({str(marker)!r}).open('a') as stream:\n"
             "        stream.write('unchanged\\n')\n"
+            "else:\n"
+            "    started = time.time()\n"
+            "    time.sleep(0.3)\n"
+            f"    with pathlib.Path({str(spans)!r}).open('a') as stream:\n"
+            "        stream.write(f'{started} {time.time()}\\n')\n"
             "class BothTests(unittest.TestCase):\n"
             "    def test_both(self):\n"
             "        self.assertTrue(alpha(1))\n"
             "        self.assertTrue(beta(1))\n",
         )
         self.commit_all()
-        result, _document = self.mutate()
+        result, document = self.mutate(workers=3)
         self.assertNotEqual(result.returncode, 2, output(result))
         self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["unchanged"])
+        self.assertEqual(self.counts(document)["not_reached"], 0)
+        times = [
+            tuple(map(float, line.split()))
+            for line in spans.read_text(encoding="utf-8").splitlines()
+        ]
+        self.assertTrue(any(
+            first[0] < second[0] < first[1] for first in times for second in times
+        ), times)
+
+    def test_a_fully_skipped_test_file_runs_once_and_blocks_no_function(self) -> None:
+        self.use_policy(TEST_CHECK)
+        marker = self.base / "skipped-ran"
+        for name in ("alpha", "beta"):
+            self.add_file(f"pkg/{name}.py", f"def {name}(value):\n    return value >= 1\n")
+            self.add_file(
+                f"tests/test_{name}.py",
+                "import sys, unittest\nsys.path.insert(0, '.')\n"
+                f"from pkg.{name} import {name}\n"
+                "class JudgingTests(unittest.TestCase):\n"
+                "    def test_judges(self):\n"
+                f"        self.assertEqual([{name}(0), {name}(1)], [False, True])\n",
+            )
+        self.add_file(
+            "tests/test_skipped.py",
+            "import pathlib, sys, unittest\nsys.path.insert(0, '.')\n"
+            "from pkg.alpha import alpha\nfrom pkg.beta import beta\n"
+            "sources = [pathlib.Path(f'pkg/{name}.py').read_text() for name in ('alpha', 'beta')]\n"
+            "if all('value >= 1' in source for source in sources):\n"
+            f"    with pathlib.Path({str(marker)!r}).open('a') as stream:\n"
+            "        stream.write('unchanged\\n')\n"
+            "class SkippedTests(unittest.TestCase):\n"
+            "    @unittest.skip('its tool is missing')\n"
+            "    def test_skipped(self):\n"
+            "        self.assertTrue(alpha(1) and beta(1))\n",
+        )
+        self.commit_all()
+        result, document = self.mutate()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertGreater(self.counts(document)["killed"], 0)
+        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["unchanged"])
+
+    def test_an_unfinished_unchanged_run_is_reported_once_and_repeated_by_a_later_run(self) -> None:
+        self.use_policy(TEST_CHECK)
+        ready = self.base / "ready"
+        self.add_file("pkg/alpha.py", "def alpha(value):\n    return value >= 1\n")
+        self.add_file("pkg/beta.py", "def beta(value):\n    return value >= 1\n")
+        self.add_file(
+            "tests/test_both.py",
+            "import os, pathlib, signal, sys, unittest\nsys.path.insert(0, '.')\n"
+            "from pkg.alpha import alpha\nfrom pkg.beta import beta\n"
+            f"if not pathlib.Path({str(ready)!r}).exists():\n"
+            "    os.kill(os.getpid(), signal.SIGTERM)\n"
+            "class BothTests(unittest.TestCase):\n"
+            "    def test_both(self):\n"
+            "        self.assertEqual([alpha(0), alpha(1)], [False, True])\n"
+            "        self.assertEqual([beta(0), beta(1)], [False, True])\n",
+        )
+        self.commit_all()
+        first, blocked = self.mutate()
+        self.assertEqual(first.returncode, 2, output(first))
+        self.assert_blocked(blocked, ("tests/test_both.py", "signal"), 2)
+        ready.touch()
+        second, document = self.mutate()
+        self.assertEqual(second.returncode, 0, output(second))
+        self.assertGreater(self.counts(document)["killed"], 0)
+
+    def test_a_suite_runs_once_unchanged_and_each_function_starts_after_its_own_probe(self) -> None:
+        self.use_policy(TEST_CHECK)
+        events = self.base / "events"
+        self.add_file(
+            "src/first.sh",
+            "if [ -n \"$BASH_VERSION\" ]; then\n"
+            "first() {\n    test \"$1\" -eq 1\n}\n"
+            "else\n"
+            "first() {\n    test \"$1\" -eq 2\n}\n"
+            "fi\n",
+        )
+        self.add_file("src/second.sh", "second() {\n    test \"$1\" -eq 1\n}\n")
+        originals = [(self.repo / f"src/{name}.sh").read_text() for name in ("first", "second")]
+        self.add_file(
+            "tests/test_shell.py",
+            "import pathlib, subprocess, unittest\n"
+            "sources = [pathlib.Path(f'src/{name}.sh').read_text() for name in ('first', 'second')]\n"
+            f"originals = {originals!r}\n"
+            "kind = 'probe' if pathlib.Path('.qg-reach').exists() else 'mutant'\n"
+            f"with pathlib.Path({str(events)!r}).open('a') as stream:\n"
+            "    stream.write(('unchanged' if sources == originals else kind) + '\\n')\n"
+            "class ShellTests(unittest.TestCase):\n"
+            "    def test_shell(self):\n"
+            "        for name in ('first', 'second'):\n"
+            "            script = f'source src/{name}.sh; {name} 1'\n"
+            "            self.assertEqual(subprocess.run(['bash', '-c', script]).returncode, 0)\n",
+        )
+        self.commit_all()
+        result, document = self.mutate("src", env=self.default_tool_env())
+        self.assertNotEqual(result.returncode, 2, output(result))
+        self.assertEqual(self.counts(document)["untested"], 0)
+        kinds = events.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(kinds.count("unchanged"), 1)
+        self.assertEqual(kinds[:4], ["unchanged", "probe", "mutant", "probe"])
+
+    def test_slow_mutant_generation_does_not_hold_back_another_function(self) -> None:
+        self.use_policy(TEST_CHECK)
+        judged = self.base / "fast-judged"
+        overlapped = self.base / "overlapped"
+        fast = "def fast(value):\n    return value >= 1\n"
+        self.add_file("pkg/a_slow.py", "def slow(value):\n    return value >= 1\n")
+        self.add_file("pkg/fast.py", fast)
+        for module, name in (("a_slow", "slow"), ("fast", "fast")):
+            self.add_file(
+                f"tests/test_{name}.py",
+                "import pathlib, sys, unittest\nsys.path.insert(0, '.')\n"
+                f"from pkg.{module} import {name}\n"
+                f"if pathlib.Path('pkg/fast.py').read_text() != {fast!r}:\n"
+                f"    pathlib.Path({str(judged)!r}).touch()\n"
+                "class JudgingTests(unittest.TestCase):\n"
+                "    def test_judges(self):\n"
+                f"        self.assertEqual([{name}(0), {name}(1)], [False, True])\n",
+            )
+        self.commit_all()
+        generate = python_lang._mutations
+
+        def slow_generation(
+            function: ast.FunctionDef | ast.AsyncFunctionDef, source: str, path: str,
+        ) -> list[Mutation]:
+            if path == "pkg/a_slow.py":
+                for _poll in range(200):
+                    if judged.exists():
+                        overlapped.touch()
+                        break
+                    time.sleep(0.02)
+            return generate(function, source, path)
+
+        with mock.patch.object(python_lang, "_mutations", side_effect=slow_generation):
+            result, document = self.mutate("pkg", workers=2)
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(self.counts(document)["not_reached"], 0)
+        self.assertTrue(overlapped.exists())
+
+    def test_a_function_defined_twice_is_counted_once_with_the_mutants_of_both(self) -> None:
+        self.use_policy(TEST_CHECK)
+        self.add_file(
+            "pkg/app.py",
+            "import sys\n"
+            "if sys.platform == 'linux':\n"
+            "    def flag(value):\n        return value >= 1\n"
+            "else:\n"
+            "    def flag(value):\n        return value > 0\n",
+        )
+        self.add_file(
+            "tests/test_app.py",
+            "import sys, unittest\nsys.path.insert(0, '.')\nfrom pkg.app import flag\n"
+            "class FlagTests(unittest.TestCase):\n"
+            "    def test_flag(self):\n"
+            "        self.assertEqual([flag(0), flag(1)], [False, True])\n",
+        )
+        self.commit_all()
+        for _run in range(2):
+            result, document = self.mutate("pkg/app.py")
+            self.assertEqual(result.returncode, 1, output(result))
+            mutants = document.get("mutants")
+            assert isinstance(mutants, list)
+            self.assertEqual({row["line"] for row in mutants}, {4, 7})
+            self.assertEqual(self.counts(document)["not_reached"], 0)
 
     def test_files_run_together_and_release_a_function_with_fewer_files(self) -> None:
         self.use_policy(TEST_CHECK)
@@ -903,6 +1074,14 @@ class SharedBaselineTests(MutationCommandCase):
                 "    assert answer(2)\n"
                 "def test_other():\n"
                 "    assert True\n",
+            )
+            self.add_file(
+                "tests/test_skipped.py",
+                "import sys\nimport pytest\nsys.path.insert(0, '.')\n"
+                "from pkg import answer\n"
+                "@pytest.mark.skip(reason='its tool is missing')\n"
+                "def test_skipped():\n"
+                "    assert answer.answer(2)\n",
             )
             self.commit_all()
 

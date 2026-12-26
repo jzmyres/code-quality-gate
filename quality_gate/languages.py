@@ -601,10 +601,9 @@ class MutationRunner:
     run_cohort: Callable[[MutationAttempt], CohortResult] | None = None
     run_file: Callable[[MutationAttempt], CohortResult] | None = None
     combine_baseline: Callable[
-        [Mapping[str, CohortResult], tuple[str, ...]], CohortResult,
+        [Mapping[str, JsonValue], tuple[str, ...]], CohortResult,
     ] | None = None
     encode_baseline: Callable[[CohortResult], JsonValue] | None = None
-    decode_baseline: Callable[[JsonValue], CohortResult] | None = None
     test_files: Callable[[AdapterContext, str], list[str]] | None = None
     cohorts: Callable[
         [AdapterContext, list[FunctionShape], list[str], str, Callable[[Path, str], str]],

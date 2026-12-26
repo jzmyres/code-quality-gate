@@ -1065,7 +1065,8 @@ survivors, untested functions and not reached work fail the command.
 
 Finished answers, including unchanged test-file answers, are cached per commit under the
 repository's Git directory. A later run on the same commit takes up the finished killed, survived,
-untested and unchanged answers, while answers from another commit are not used. `make mutation` and
+untested and unchanged answers, while answers from another commit are not used. An unchanged test
+file whose run did not complete is no answer, so a later run runs it again. `make mutation` and
 the manually dispatched CI mutation job run the command over the whole tree.
 
 ## Continuous integration

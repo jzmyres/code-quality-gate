@@ -1196,11 +1196,11 @@ def _worker_deliveries(
     *,
     ordered: bool,
 ) -> Iterator[_Delivery]:
-    for _ in range(limit):
-        if (job := _next_scheduled_job(jobs)) is None:
-            break
-        _start_worker(workers, *job, execute)
-    while workers:
+    while True:
+        while len(workers) < limit and (job := _next_scheduled_job(jobs)) is not None:
+            _start_worker(workers, *job, execute)
+        if not workers:
+            return
         worker = workers[0] if ordered else _completed_worker(workers)
         result = _receive_worker(worker)
         worker.process.join()
@@ -1208,8 +1208,6 @@ def _worker_deliveries(
             workers.remove(worker)
             worker.close()
         yield result
-        if (next_job := _next_scheduled_job(jobs)) is not None:
-            _start_worker(workers, *next_job, execute)
 
 
 def _require_single_thread() -> None:

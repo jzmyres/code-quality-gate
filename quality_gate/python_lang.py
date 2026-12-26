@@ -6831,7 +6831,12 @@ def _unittest_result(
     failure: RunResult | None, ran: int, skipped: int, refusal: str | None,
 ) -> CohortResult:
     """Score the cohort's aggregated unittest summaries as mutation evidence."""
-    reason = refusal or output_patterns.completed_tests_reason(ran, skipped)
+    return _unittest_outcome(
+        failure, refusal or output_patterns.completed_tests_reason(ran, skipped),
+    )
+
+
+def _unittest_outcome(failure: RunResult | None, reason: str | None) -> CohortResult:
     detail: str | None = None
     if failure is not None:
         detail = failure.stderr_text.strip() or failure.stdout_text.strip()
@@ -6840,7 +6845,15 @@ def _unittest_result(
     )
 
 
-def _run_unittest(attempt: MutationAttempt) -> CohortResult:
+@dataclass(frozen=True, kw_only=True)
+class _UnittestRun:
+    failure: RunResult | None
+    ran: int
+    skipped: int
+    refusal: str | None
+
+
+def _run_unittest_files(attempt: MutationAttempt) -> CohortResult | _UnittestRun:
     assert attempt.tests
     deadline = time.monotonic() + attempt.seconds
     failure: RunResult | None = None
@@ -6861,23 +6874,16 @@ def _run_unittest(attempt: MutationAttempt) -> CohortResult:
             skipped_total += counts[1]
     if attempt.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True)
-    return _unittest_result(failure, ran_total, skipped_total, refusal)
+    return _UnittestRun(
+        failure=failure, ran=ran_total, skipped=skipped_total, refusal=refusal,
+    )
 
 
-def _run_unittest_file(attempt: MutationAttempt) -> CohortResult:
-    assert attempt.tests
-    deadline = time.monotonic() + attempt.seconds
-    if attempt.remaining() <= 0:
-        return CohortResult(completed=False, over_budget=True)
-    outcome, failure, counts = _unittest_file(attempt, attempt.tests[0], deadline, None)
-    if outcome is not None:
+def _run_unittest(attempt: MutationAttempt) -> CohortResult:
+    outcome = _run_unittest_files(attempt)
+    if isinstance(outcome, CohortResult):
         return outcome
-    if attempt.remaining() <= 0:
-        return CohortResult(completed=False, over_budget=True)
-    if isinstance(counts, str):
-        return _unittest_result(failure, 0, 0, counts)
-    assert counts is not None
-    return _unittest_result(failure, counts[0], counts[1], None)
+    return _unittest_result(outcome.failure, outcome.ran, outcome.skipped, outcome.refusal)
 
 
 @dataclass(frozen=True)
@@ -6926,8 +6932,6 @@ def _read_pytest_evidence(report: Path, returncode: int | None) -> _PytestEviden
 
 
 def _pytest_evidence_reason(evidence: _PytestEvidence, returncode: int | None) -> str | None:
-    if not evidence.executed:
-        return "pytest executed zero selected tests"
     if not set(evidence.assertions) <= set(evidence.executed) <= set(evidence.collected):
         return "inconsistent collection and execution in pytest evidence"
     if returncode != int(bool(evidence.assertions)):
@@ -7041,7 +7045,10 @@ def _run_test_file(attempt: MutationAttempt) -> CohortResult:
                 error="failed: " + ", ".join(evidence.assertions[:3]),
             )
         return result
-    return _run_unittest_file(attempt)
+    outcome = _run_unittest_files(attempt)
+    if isinstance(outcome, CohortResult):
+        return outcome
+    return _unittest_outcome(outcome.failure, outcome.refusal)
 
 
 def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
@@ -7064,8 +7071,12 @@ def _run_mutation_cohort(attempt: MutationAttempt) -> CohortResult:
                 f"mutation: pytest mutant run for {attempt.function.identity} "
                 "collected or executed different tests from the original"
             )
-        outcome = "killed" if evidence.assertions else "survived"
-        return CohortResult(completed=True, failed=outcome == "killed", evidence=evidence)
+        if not evidence.executed:
+            raise GateError(
+                f"mutation: pytest mutant run for {attempt.function.identity} "
+                "executed zero selected tests"
+            )
+        return CohortResult(completed=True, failed=bool(evidence.assertions), evidence=evidence)
     return _run_unittest(attempt)
 
 
@@ -7078,14 +7089,14 @@ def _pytest_family(nodes: tuple[str, ...], prefix: str) -> tuple[str, ...]:
 
 
 def _combine_pytest_baseline(
-    answers: Mapping[str, CohortResult], tests: tuple[str, ...],
+    answers: Mapping[str, JsonValue], tests: tuple[str, ...],
 ) -> CohortResult:
     collected: set[str] = set()
     executed: set[str] = set()
     found = False
     for token in tests:
         relative, delimiter, function = token.partition("::")
-        evidence = answers[relative].evidence
+        evidence = _decode_pytest_baseline(answers[relative]).evidence
         if evidence is None:
             continue
         assert isinstance(evidence, _PytestEvidence)
@@ -7232,7 +7243,6 @@ MUTATION_RUNNER = MutationRunner(
     run_file=_run_test_file,
     combine_baseline=_combine_pytest_baseline,
     encode_baseline=_encode_pytest_baseline,
-    decode_baseline=_decode_pytest_baseline,
     test_files=_mutation_test_files,
     cohorts=_mutation_test_cohorts,
 )
