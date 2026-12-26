@@ -234,25 +234,36 @@ class PythonTestsTests(FixtureCase):
         self.assertIn(message, reason)
         self.assertIn(f"process memory bound {runner.RunLimits.memory_bound()}", reason)
 
+    def test_early_failure_preserves_the_last_stderr_after_capture_and_later_stdout(self) -> None:
+        message = "invalid fields: first; ;last"
+        self.add_file(
+            "tests/suite.sh",
+            f"printf '%{runner.CAPTURE_LIMIT}s\\n' log >&2\n"
+            f"echo '{message}' >&2\n"
+            f"printf '%{runner.TAIL_LIMIT}s\\n' done\n"
+            "exit 1\n",
+        )
+        self.write_config(tests_config(run='["bash", "tests/suite.sh"]'))
+        _result, check = self.failed_tests("command exited 1")
+        self.assertIn(message, report_text(check, "reason"))
+
     def test_suite_process_starts_with_one_openmp_thread_and_chooses_more_before_import(self) -> None:
         self.add_file("tests/library.py", "import os\nTHREADS = os.environ['OMP_NUM_THREADS']\n")
-        self.add_file(
-            "tests/suite.py",
-            "import os, subprocess, sys\n"
-            "assert os.environ['OMP_NUM_THREADS'] == '1'\n"
-            "subprocess.run([sys.executable, '-I', '-c', "
-            "\"import os; assert os.environ['OMP_NUM_THREADS'] == '1'\"], check=True)\n"
-            "os.environ['OMP_NUM_THREADS'] = '4'\n"
-            "sys.path.insert(0, os.path.dirname(__file__))\n"
-            "import library\n"
-            "assert library.THREADS == '4'\n"
-            "print('Ran 1 test in 0.001s')\n",
+        self.add_test(
+            "test_threads",
+            "    def test_threads(self):\n"
+            "        import os, subprocess\n"
+            "        from unittest.mock import patch\n"
+            "        self.assertEqual(os.environ['OMP_NUM_THREADS'], '1')\n"
+            "        self.assertEqual(subprocess.check_output(['printenv', 'OMP_NUM_THREADS']), b'1\\n')\n"
+            "        with patch.dict(os.environ, OMP_NUM_THREADS='4'):\n"
+            "            import library\n"
+            "            self.assertEqual(library.THREADS, '4')\n",
         )
-        self.write_config(tests_config(run='["{python}", "tests/suite.py"]'))
         caller_env = self.default_tool_env()
         caller_env["OMP_NUM_THREADS"] = "8"
         result, document = self.run_tests(env=caller_env)
-        assert_tests_pass(self, result, document, 1, cases_unmeasured=True)
+        assert_tests_pass(self, result, document, 1)
 
     def test_tests_pass_and_report_the_count(self) -> None:
         self.add_test(

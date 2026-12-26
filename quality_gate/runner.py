@@ -6,8 +6,8 @@ when their block ends.  Everything else (repository helpers, tools and
 test runs) goes through 'run': the child starts in its own process group, the whole group is
 terminated at the budget (SIGTERM, then SIGKILL after a grace period) and
 reaped, and output is captured up to a fixed byte limit.  Bytes beyond the
-limit are counted and discarded; a rolling tail of all output is kept for
-diagnostics.
+limit are counted and discarded. Rolling tails retain the combined output
+and the last error output separately.
 
 Policies and the tools lock name the commands to run.  One fixed program, '_LAUNCHER',
 starts and becomes each of them; unlike a shell, it leaves their environment
@@ -791,6 +791,7 @@ class RunResult:
     error: str | None = None
     timed_out: bool = False
     memory_bytes: int = field(default_factory=_memory_limit)
+    stderr_tail: str = ""
 
     @property
     def memory_bound_text(self) -> str:
@@ -1340,6 +1341,7 @@ class _Capture:
     captured: int = 0
     close_error: str | None = None
     tail: bytearray = field(default_factory=bytearray)
+    stderr_tail: bytearray = field(default_factory=bytearray)
 
     def add(self, name: str, chunk: bytes) -> None:
         self.total += len(chunk)
@@ -1348,9 +1350,10 @@ class _Capture:
             take = min(room, len(chunk))
             self.buffers[name].extend(chunk[:take])
             self.captured += take
-        self.tail.extend(chunk)
-        if len(self.tail) > TAIL_LIMIT:
-            del self.tail[: len(self.tail) - TAIL_LIMIT]
+        tails = (self.tail, self.stderr_tail) if name == "stderr" else (self.tail,)
+        for tail in tails:
+            tail.extend(chunk)
+            del tail[:-TAIL_LIMIT]
 
     @property
     def truncated(self) -> bool:
@@ -1760,6 +1763,7 @@ def run(
             stderr=bytes(capture.buffers["stderr"]),
             output_bytes=capture.total,
             output_tail=bytes(capture.tail),
+            stderr_tail=capture.stderr_tail.decode("utf-8", "replace"),
             output_truncated=capture.truncated,
             duration_seconds=time.monotonic() - started,
             error=cleanup_detail,

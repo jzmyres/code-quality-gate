@@ -401,6 +401,29 @@ class ElispTests(FixtureCase):
         self.assertIn("fixture child died", reason)
         self.assertIn(f"process memory bound {gate_runner.RunLimits.memory_bound()}", reason)
 
+    def test_an_invalid_report_does_not_hide_another_childs_early_exit(self) -> None:
+        def corrupt_first_report(directory: Path) -> None:
+            (directory / "child-0" / "result.json").write_text("{}", encoding="utf-8")
+
+        self.use_workers(2, edit_reports=corrupt_first_report)
+        self.add_shard_suite(["passing", "dying"], bodies={
+            "dying": '(progn (message "worker stopped") (kill-emacs 2))',
+        })
+        _result, check = self.assert_outcome("fail", "child 0:", "child 1:")
+        self.assertIn("worker stopped", report_text(check, "reason"))
+
+    def test_an_unnamed_result_cannot_hide_a_startup_error(self) -> None:
+        def unnamed_report(directory: Path) -> None:
+            report = {"emacs_version": "invalid", "test_results": [{}]}
+            (directory / "child-0" / "result.json").write_text(json.dumps(report), encoding="utf-8")
+
+        self.use_workers(1, edit_reports=unnamed_report)
+        self.add_file("tests/suite.el", '(message "initialization failed")\n(kill-emacs 1)\n')
+        _result, check = self.assert_outcome("fail", "expected Emacs version")
+        reason = report_text(check, "reason")
+        self.assertIn("initialization failed", reason)
+        self.assertIn(f"process memory bound {gate_runner.RunLimits.memory_bound()}", reason)
+
     def test_worker_count_is_capped_at_the_selection_size(self) -> None:
         self.use_workers(4)
         self.add_shard_suite(["case-one", "case-two"])

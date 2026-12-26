@@ -639,7 +639,11 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObje
     try:
         validate_report_version(document, version)
     except ValueError as error:
-        names_test = bool(document.get("test_results")) if isinstance(document, dict) else False
+        match document:
+            case {"test_results": [{"id": str(name)}, *_]}:
+                names_test = bool(name)
+            case _:
+                names_test = False
         raise test_results.SuiteExecutionError(
             f"{path.name}: expected {error}",
             execution=child.execution, diagnostics=child.diagnostics(), names_test=names_test,
@@ -746,7 +750,9 @@ def _read_shards(
         ) from error
     if failures:
         reason = "; ".join(f"child {index}: {failure}" for index, failure in failures)
-        _, chosen = max(failures, key=lambda item: item[1].execution != ExecutionOutcome.COMPLETED)
+        _, chosen = max(failures, key=lambda item: (
+            item[1].execution != ExecutionOutcome.COMPLETED, item[1].failed_before_test,
+        ))
         raise test_results.SuiteExecutionError(
             reason, execution=chosen.execution, diagnostics=chosen.diagnostics,
             names_test=chosen.names_test,

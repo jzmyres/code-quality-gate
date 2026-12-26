@@ -481,6 +481,13 @@ class SuiteExecutionError(GateError):
     diagnostics: Diagnostics | None = None
     names_test: bool = False
 
+    @property
+    def failed_before_test(self) -> bool:
+        """Distinguish an early command failure from a rejected report or a named case."""
+        if self.names_test or self.diagnostics is None:
+            return False
+        return (self.execution, self.diagnostics.exit_code) != (ExecutionOutcome.COMPLETED, 0)
+
     @classmethod
     def invalid_report(cls, child: RunResult, detail: str) -> SuiteExecutionError:
         """Retain a failing command's exit status alongside its evidence problem."""
@@ -634,15 +641,14 @@ class SuiteDriver:
                 read = launch.read(child, deadline)
             except SuiteExecutionError as error:
                 result = _failure_result(check_run, error)
-                if child is not None:
-                    _annotate_command_failure(result, child, names_test=error.names_test)
-                result = check_run.finish(result, None, output)
+                failed_before_test = error.failed_before_test
             else:
-                assert child is not None
                 result = _finish_suite(check_run, child, read, sampler=sampler)
-                if result.outcome != CheckOutcome.PASS:
-                    _annotate_command_failure(result, child, names_test=False)
-                    check_run.finish(result, None, output)
+                failed_before_test = bool(child.returncode) and not reported_test_rows(result)
+            if result.outcome != CheckOutcome.PASS:
+                if failed_before_test:
+                    _annotate_command_failure(result, child)
+                check_run.finish(result, None, output)
         return _report_resources(context, result, sampler, sharded=self.sharded_sampling)
 
     @staticmethod
@@ -681,26 +687,17 @@ def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckRes
     )
 
 
-def _annotate_command_failure(result: CheckResult, child: RunResult, *, names_test: bool) -> None:
-    """Name the last output and memory bound when a failed command named no test."""
-    diagnostics = result.diagnostics
-    if (
-        (bool(result.report_fields.get("test_results")), names_test) == (False, False)
-        and (
-            child.execution,
-            child.returncode,
-            diagnostics.exit_code,
-            diagnostics.signal,
-            diagnostics.error,
-        ) != (ExecutionOutcome.COMPLETED, 0, 0, None, None)
-    ):
-        reason = result.reason or ""
-        tail = diagnostics.output_tail.strip()
-        bound = f"process memory bound {child.memory_bound_text}"
-        parts = [reason, tail]
-        if bound not in reason:
-            parts.append(bound)
-        result.reason = "; ".join(parts).replace("; ;", ";").strip("; ")
+def _annotate_command_failure(result: CheckResult, child: RunResult | None) -> None:
+    """Keep the effective bound and the last stderr even when stdout filled the combined tail."""
+    if child is None:
+        return
+    assert result.reason is not None
+    bound = f"process memory bound {child.memory_bound_text}"
+    if bound not in result.reason:
+        result.add_failure(bound)
+    tail = child.stderr_tail.strip() or result.diagnostics.output_tail.strip()
+    if tail:
+        result.add_failure(tail)
 
 
 def _counts_from(read: SuiteRead, child: RunResult) -> _Counts | None:
