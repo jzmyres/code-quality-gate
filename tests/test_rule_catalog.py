@@ -507,10 +507,8 @@ class RuleCatalogTests(FixtureCase):
             "from pkg.new_mover import moved_one\n\n"
             "print(moved_one(), moved_two(), added_three())\n"
         ))
-        reported = self.reported_rules()
-        reported["module_depth"] |= self.reported_rules(
-            "--only", "depth", "--diff-base", base,
-        )["module_depth"]
+        self.commit_all("refactor (add the suite fixtures)")
+        reported = self.reported_rules("--diff-base", base)
         self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
             "import os\n"
             "\nclass Sample(unittest.TestCase):\n    def test_failure(self):\n        self.fail('broken')\n\n"
@@ -519,10 +517,6 @@ class RuleCatalogTests(FixtureCase):
             "        self.assertTrue(True)\n"
         ))
         reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
-        self.commit_all("refactor (add the suite fixtures)")
-        reported["shape"] |= self.reported_rules(
-            "--only", "shape", "--diff-base", base,
-        )["shape"]
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 
     def test_fails_first_names_every_rule(self) -> None:

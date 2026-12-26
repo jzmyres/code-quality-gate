@@ -86,7 +86,9 @@ including when a call and a definition share a line. They normalise body tokens 
 syntax, preserving control forms and operators.
 
 PTW-SU, SCC and RFB judge all functions in the selected production files. RC judges each refactor
-commit of the range against its parent and reads only the files that commit touches twice. CPF
+commit of the range against its first parent along the commit graph, reading each refactor commit's
+touched files from both its parent and its tree; intervening non-refactor commits on paths leading to
+a refactor commit are stepped back once per touched file to recover the parent totals. CPF
 compares complexity with the base commit and checks helpers in new files or whose first line
 or signature line the diff adds. Current call and value references are matched by function name. Current call evidence includes inventoried files selected by the check and sources recognised by
 suffix or shebang, including inventoried untracked sources. CPF reads previous complexity from
@@ -133,8 +135,8 @@ the item's base commit, and the pre-push hook of a repository without the landin
 the destination's advertised commit as the base. Push CI runs the full check on the whole pushed
 tree without a diff base; the shape check judges that tree, and `fails-first` reports that there is
 no change to judge. When the judged range has no refactor commit, RC adds one log query and no source
-read; only files touched by a refactor commit are read from both its parent and its tree, never
-untouched files.
+read; only files touched by a refactor commit are read from both its parent and its tree, while
+intervening non-refactor commits along the path to a refactor commit read only their parent blobs.
 A gate run resolves the caller's base once before any adapter runs, and every
 check that diffs uses that commit, so a branch that moves during the run cannot
 make checks judge different changes. The flag must name a commit. An existing

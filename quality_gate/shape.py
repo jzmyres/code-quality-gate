@@ -10,6 +10,7 @@ or invalid input is a configuration error, never a skipped rule.
 from __future__ import annotations
 
 import itertools
+import os
 import re
 import sys
 from collections import defaultdict, deque
@@ -17,7 +18,7 @@ from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Final
 
 from .fails_first import REFACTOR_PREFIX
@@ -1105,8 +1106,13 @@ _REFACTOR_RULE = "RC"
 @dataclass(frozen=True)
 class _CommitRecord:
     sha: str
-    parent: str | None
+    parents: tuple[str, ...]
     subject: str
+
+    @property
+    def parent(self) -> str | None:
+        """Return the first parent commit, or None for a root commit."""
+        return self.parents[0] if self.parents else None
 
 
 @dataclass(frozen=True)
@@ -1186,60 +1192,28 @@ def _range_commits(root: Path, base: str) -> list[_CommitRecord]:
         lines = row.split("\n", 2)
         if len(lines) != 3:
             raise GateError(f"shape refactor commits: malformed commit record {row!r}")
-        sha, parents, subject = lines
-        parent = parents.split()[0] if parents.strip() else None
-        commits.append(_CommitRecord(sha, parent, subject))
+        sha, raw_parents, subject = lines
+        commits.append(_CommitRecord(sha, tuple(raw_parents.split()), subject))
     return commits
-
-
-def _tree_entries(repository: Repository, commit: str) -> list[_DiffEntry]:
-    """List every tree entry of a root commit as new paths."""
-    entries: list[_DiffEntry] = []
-    for record in repository.records(["ls-tree", "-r", "-z", commit, "--"], "shape refactor tree"):
-        metadata, _separator, path = record.partition("\t")
-        fields = metadata.split()
-        if not fields:
-            raise GateError(f"shape refactor tree: malformed entry {record!r}")
-        entries.append(_DiffEntry(path, "000000", fields[0]))
-    return entries
-
-
-def _raw_entry(header: str, path: str) -> _DiffEntry:
-    """Read one raw diff header into its old and new modes."""
-    fields = header.split()
-    if len(fields) < 5:
-        raise GateError(f"shape refactor diff: malformed header {header!r}")
-    return _DiffEntry(path, fields[0].lstrip(":"), fields[1])
-
-
-def _raw_entries(repository: Repository, parent: str, commit: str) -> list[_DiffEntry]:
-    """List the raw diff entries between a parent and its commit."""
-    records = repository.records(
-        ["diff", "--raw", "-z", "--no-renames", parent, commit, "--"], "shape refactor diff",
-    )
-    if len(records) % 2:
-        raise GateError("shape refactor diff: expected a path after each raw diff header")
-    return [
-        _raw_entry(header, path)
-        for header, path in zip(records[0::2], records[1::2], strict=True)
-    ]
 
 
 def _diff_entries(repository: Repository, parent: str | None, commit: str) -> list[_DiffEntry]:
     """List the paths one commit changes, with their parent and commit modes."""
-    if parent is None:
-        return _tree_entries(repository, commit)
-    return _raw_entries(repository, parent, commit)
-
-
-def _tree_blob(repository: Repository, revision: str, path: str) -> bytes:
-    """Read one regular file's content from a commit tree."""
-    try:
-        return repository.run(
-            ["show", f"{revision}:{path}"], f"shape refactor content for {path}",
-        ).stdout
-    except GitInspectionError as error:
-        raise GateError(f"shape refactor: cannot read {path} at {revision}: {error}") from error
+    base = parent or repository.run(
+        ["hash-object", "-t", "tree", os.devnull], "shape refactor empty tree",
+    ).stdout_text.strip()
+    records = repository.records(
+        ["diff", "--raw", "-z", "--no-renames", base, commit, "--"], "shape refactor diff",
+    )
+    if len(records) % 2:
+        raise GateError("shape refactor diff: expected a path after each raw diff header")
+    entries: list[_DiffEntry] = []
+    for header, path in zip(records[0::2], records[1::2], strict=True):
+        fields = header.split()
+        if len(fields) < 5:
+            raise GateError(f"shape refactor diff: malformed header {header!r}")
+        entries.append(_DiffEntry(path, fields[0].lstrip(":"), fields[1]))
+    return entries
 
 
 def _blobs_at(
@@ -1252,185 +1226,21 @@ def _blobs_at(
     for entry in entries:
         mode = entry.old_mode if old else entry.new_mode
         if mode.startswith("100"):
-            blobs[entry.path] = _tree_blob(repository, revision, entry.path)
+            blobs[entry.path] = _base_blob(repository, revision, entry.path)
     return blobs
-
-
-def _write_embedded_hosts(root: Path, hosts: Mapping[str, tuple[bytes, str]]) -> None:
-    """Write the touched source blobs under a private reader root."""
-    for path, (blob, _language) in sorted(hosts.items()):
-        target = root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(blob)
-
-
-def _host_texts(
-    context: AdapterContext, source: comments.CommentSource,
-    hosts: Mapping[str, tuple[bytes, str]], language: str,
-) -> list[embedded_programs.SourceText]:
-    """Extract string texts from hosts written in one source language."""
-    driver: comments.CommentDriver[comments.CommentSource, embedded_programs.SourceText] | None = (
-        declared_reader(context.language_drivers, "embedded_programs", language)
-    )
-    if driver is None:
-        return []
-    paths = sorted(
-        path for path, (_blob, item_language) in hosts.items()
-        if item_language == language
-    )
-    found, _errors = driver(source, paths)
-    return found
-
-
-def _source_texts(
-    context: AdapterContext, hosts: Mapping[str, tuple[bytes, str]],
-) -> list[embedded_programs.SourceText]:
-    """Extract string-literal program texts from the given source blobs."""
-    if not hosts:
-        return []
-    texts: list[embedded_programs.SourceText] = []
-    with Scratch.directory(prefix="qg-shape-embedded-") as directory:
-        root = Path(directory)
-        _write_embedded_hosts(root, hosts)
-        source = comments.CommentSource(root, CheckDeadline.remaining, 30)
-        languages = sorted({language for _blob, language in hosts.values()})
-        for language in languages:
-            texts.extend(_host_texts(context, source, hosts, language))
-    return texts
-
-
-def _validate_counts(language: str, counts: list[int], expected: int) -> list[int]:
-    """Refuse a program parser report that does not match the texts."""
-    if len(counts) != expected:
-        raise ValueError(f"{language}: program parser returned {len(counts)} counts for {expected} texts")
-    if any(type(count) is not int or count < 0 for count in counts):
-        raise ValueError(f"{language}: program parser returned a count outside non-negative integers")
-    return counts
-
-
-def _language_counts(
-    context: AdapterContext, source: comments.CommentSource,
-    language: str, texts: Sequence[embedded_programs.SourceText],
-) -> list[int] | None:
-    """Ask one program parser for its definition count on each text."""
-    driver: Callable[[comments.CommentSource, list[str]], list[int]] | None = (
-        declared_reader(context.language_drivers, "program_definitions", language)
-    )
-    if driver is None:
-        return None
-    counts = driver(source, [text.text for text in texts])
-    return _validate_counts(language, counts, len(texts))
-
-
-def _program_counts(
-    context: AdapterContext, texts: Sequence[embedded_programs.SourceText],
-) -> list[tuple[str, list[int]]]:
-    """Collect every program parser's definition counts for the texts."""
-    source = comments.CommentSource(context.root, CheckDeadline.remaining, 30)
-    ranked: list[tuple[str, list[int]]] = []
-    for language in sorted(context.language_drivers):
-        counts = _language_counts(context, source, language, texts)
-        if counts is not None:
-            ranked.append((language, counts))
-    return ranked
-
-
-def _accepted_language(index: int, ranked: Sequence[tuple[str, list[int]]]) -> str | None:
-    """Name the parser with the most definitions for one text, if any."""
-    positive = [
-        (counts[index], language)
-        for language, counts in ranked if counts[index] > 0
-    ]
-    if not positive:
-        return None
-    return max(positive, key=lambda item: item[0])[1]
-
-
-def _program_languages(
-    context: AdapterContext, texts: Sequence[embedded_programs.SourceText],
-) -> list[tuple[str, embedded_programs.SourceText]]:
-    """Name the programming language each string text parses as, if any."""
-    if not texts:
-        return []
-    ranked = _program_counts(context, texts)
-    selected: list[tuple[str, embedded_programs.SourceText]] = []
-    for index, text in enumerate(texts):
-        language = _accepted_language(index, ranked)
-        if language is not None:
-            selected.append((language, text))
-    return selected
-
-
-def _embedded_sources(
-    selected: Sequence[tuple[str, embedded_programs.SourceText]],
-    readers: Mapping[str, _ShapeReader],
-) -> tuple[dict[str, dict[str, bytes]], dict[str, str]]:
-    """Group embedded program texts into virtual source files by language."""
-    grouped: dict[str, dict[str, bytes]] = defaultdict(dict)
-    origins: dict[str, str] = {}
-    for index, (language, text) in enumerate(selected):
-        if language not in readers:
-            continue
-        virtual = f"{text.path}.__embedded_{text.line}_{index}"
-        grouped[language][virtual] = text.text.encode("utf-8", "replace")
-        origins[virtual] = text.path
-    return grouped, origins
-
-
-def _embedded_group(
-    context: AdapterContext, language: str, contents: Mapping[str, bytes],
-    origins: Mapping[str, str], reader: _ShapeReader,
-) -> list[_CodeFunction]:
-    """Measure the functions of one language's embedded program texts."""
-    request = ShapeSources(
-        context.root, dict(contents), suites=frozenset(),
-        python_import_roots=context.config.python_import_roots,
-    )
-    refusals: dict[str, str] = {}
-    indexes = read_shapes(reader.driver, request, refusals)
-    functions: list[_CodeFunction] = []
-    for virtual, index in indexes.items():
-        host = origins[virtual]
-        functions.extend(
-            _CodeFunction(host, "embedded", language, function)
-            for function in index.functions
-        )
-    return functions
-
-
-def _embedded_functions(
-    context: AdapterContext,
-    hosts: Mapping[str, tuple[bytes, str]],
-    readers: Mapping[str, _ShapeReader],
-) -> tuple[_CodeFunction, ...]:
-    """Measure functions inside the readable embedded programs of the touched files."""
-    selected = _program_languages(context, _source_texts(context, hosts))
-    grouped, origins = _embedded_sources(selected, readers)
-    functions: list[_CodeFunction] = []
-    for language, contents in sorted(grouped.items()):
-        functions.extend(
-            _embedded_group(context, language, contents, origins, readers[language]),
-        )
-    return tuple(functions)
 
 
 def _blob_kind(context: AdapterContext, path: str, blob: bytes) -> tuple[str | None, str | None]:
     """Classify one blob as production, test or non-code and return its language."""
     source = Source.of_blob(path, blob)
     kind = source.file_class(path, discovery=context.config.discovery)
-    if kind is None or not InventoryClasses.is_code(kind):
+    if kind is None:
+        if {"test", "tests"}.intersection(PurePosixPath(path).parts[:-1]):
+            return None, None
+        return "production", None
+    if not InventoryClasses.is_code(kind):
         return None, None
-    category = "test" if InventoryClasses.is_test(kind) else "production"
-    return category, source.language
-
-
-def _missing_measurement(category: str, language: str | None) -> str | None:
-    """Explain why a production blob's language has no complexity measurement."""
-    if category != "production":
-        return None
-    if language is None:
-        return "unknown language: shape facts not measured"
-    return f"{language}: shape facts not measured"
+    return ("test" if InventoryClasses.is_test(kind) else "production"), source.language
 
 
 def _classify_blob(
@@ -1438,59 +1248,74 @@ def _classify_blob(
 ) -> _BlobPlacement:
     """Place one blob by class and measurement availability."""
     category, language = _blob_kind(context, path, blob)
-    if category is None:
-        return _BlobPlacement(path, blob, None, None, None)
-    if language is not None and language in readers:
+    if category is None or language in readers:
         return _BlobPlacement(path, blob, category, language, None)
-    reason = _missing_measurement(category, language)
+    reason = (
+        f"{language or 'unknown language'}: shape facts not measured"
+        if category == "production" else None
+    )
     return _BlobPlacement(path, blob, category, None, reason)
 
 
-def _classify_blobs(
-    context: AdapterContext, blobs: Mapping[str, bytes], readers: Mapping[str, _ShapeReader],
-) -> list[_BlobPlacement]:
-    """Classify each supplied blob of one tree revision."""
+def _functions_of(
+    values: Mapping[str, tuple[_CodeFunction, ...] | None],
+) -> list[_CodeFunction]:
+    """Keep the measured functions from a group read."""
     return [
-        _classify_blob(context, path, blob, readers)
-        for path, blob in sorted(blobs.items())
+        item for functions in values.values() if functions is not None for item in functions
     ]
 
 
+@dataclass(frozen=True)
+class _RefactorEnv:
+    """Shared context, repository handle and reader tables for one refactor range walk."""
+
+    context: AdapterContext
+    repository: Repository
+    readers: Mapping[str, _ShapeReader]
+    embedded_languages: frozenset[str]
+
+
+def _build_refactor_env(
+    context: AdapterContext, repository: Repository, driver_for: Callable[[str], ShapeDriver],
+) -> _RefactorEnv:
+    drivers = _shape_drivers(context.language_drivers, driver_for)
+    readers = _shape_readers(context, drivers)
+    embedded_languages = frozenset(
+        language for language in readers
+        if declared_reader(context.language_drivers, embedded_programs.ADAPTER.name, language)
+        is not None
+    )
+    return _RefactorEnv(context, repository, readers, embedded_languages)
+
+
 def _read_group(
-    context: AdapterContext, language: str, contents: Mapping[str, bytes],
-    reader: _ShapeReader, category: str,
+    env: _RefactorEnv, language: str, contents: Mapping[str, bytes], category: str,
 ) -> tuple[dict[str, tuple[_CodeFunction, ...] | None], dict[str, str]]:
-    """Read one language category's blobs and record refused files apart."""
     request = ShapeSources(
-        context.root, dict(contents), suites=frozenset(contents) if category == "test" else frozenset(),
-        python_import_roots=context.config.python_import_roots,
+        env.context.root, dict(contents),
+        suites=frozenset(contents) if category == "test" else frozenset(),
+        python_import_roots=env.context.config.python_import_roots,
     )
     refusals: dict[str, str] = {}
-    indexes = read_shapes(reader.driver, request, refusals)
+    indexes = read_shapes(env.readers[language].driver, request, refusals)
     values: dict[str, tuple[_CodeFunction, ...] | None] = {}
     reasons: dict[str, str] = {}
     for path in sorted(contents):
         if path in refusals:
             values[path] = None
             reasons[path] = refusals[path].removeprefix(f"{path}: ")
-            continue
-        index = indexes.get(path)
-        if index is None:
-            values[path] = None
-            reasons[path] = f"{path}: shape facts not measured"
-            continue
-        values[path] = tuple(
-            _CodeFunction(path, category, language, function)
-            for function in index.functions
-        )
+        else:
+            values[path] = tuple(
+                _CodeFunction(path, category, language, function)
+                for function in indexes[path].functions
+            )
     return values, reasons
 
 
 def _production_functions(
-    context: AdapterContext, placements: Sequence[_BlobPlacement],
-    readers: Mapping[str, _ShapeReader],
+    env: _RefactorEnv, placements: Sequence[_BlobPlacement],
 ) -> tuple[dict[str, tuple[_CodeFunction, ...] | None], dict[str, str]]:
-    """Read production functions for every production placement."""
     production: dict[str, tuple[_CodeFunction, ...] | None] = {}
     reasons: dict[str, str] = {}
     groups: dict[str, dict[str, bytes]] = defaultdict(dict)
@@ -1503,87 +1328,203 @@ def _production_functions(
         else:
             groups[item.language][item.path] = item.blob
     for language, contents in sorted(groups.items()):
-        values, group_reasons = _read_group(
-            context, language, contents, readers[language], "production",
-        )
+        values, group_reasons = _read_group(env, language, contents, "production")
         production.update(values)
         reasons.update(group_reasons)
     return production, reasons
 
 
-def _host_files(
-    placements: Sequence[_BlobPlacement], readers: Mapping[str, _ShapeReader],
-) -> dict[str, tuple[bytes, str]]:
-    """Select readable production blobs for embedded string extraction."""
-    hosts: dict[str, tuple[bytes, str]] = {}
-    for item in placements:
-        language = item.language
-        if item.category != "production" or language is None or language not in readers:
-            continue
-        hosts[item.path] = (item.blob, language)
-    return hosts
-
-
-def _test_files(
-    placements: Sequence[_BlobPlacement], readers: Mapping[str, _ShapeReader],
-) -> dict[str, dict[str, bytes]]:
-    """Group readable test blobs by language."""
+def _test_functions(env: _RefactorEnv, placements: Sequence[_BlobPlacement]) -> list[_CodeFunction]:
     groups: dict[str, dict[str, bytes]] = defaultdict(dict)
     for item in placements:
-        language = item.language
-        if item.category != "test" or language is None or language not in readers:
-            continue
-        groups[language][item.path] = item.blob
-    return groups
-
-
-def _functions_of(
-    values: Mapping[str, tuple[_CodeFunction, ...] | None],
-) -> list[_CodeFunction]:
-    """Keep the measured functions from a group read."""
-    return [
-        item for functions in values.values() if functions is not None for item in functions
-    ]
-
-
-def _test_functions(
-    context: AdapterContext, placements: Sequence[_BlobPlacement],
-    readers: Mapping[str, _ShapeReader],
-) -> list[_CodeFunction]:
-    """Read test functions for the embedded-placement pass."""
+        if item.category == "test" and item.language in env.readers:
+            assert item.language is not None
+            groups[item.language][item.path] = item.blob
     functions: list[_CodeFunction] = []
-    for language, contents in sorted(_test_files(placements, readers).items()):
-        values, _reasons = _read_group(
-            context, language, contents, readers[language], "test",
-        )
+    for language, contents in sorted(groups.items()):
+        values, _reasons = _read_group(env, language, contents, "test")
         functions.extend(_functions_of(values))
     return functions
 
 
-def _other_functions(
-    context: AdapterContext, placements: Sequence[_BlobPlacement],
-    readers: Mapping[str, _ShapeReader],
-) -> tuple[_CodeFunction, ...]:
-    """Read test functions and embedded programs in the touched files."""
-    other = _test_functions(context, placements, readers)
-    hosts = _host_files(placements, readers)
-    if hosts:
-        other.extend(_embedded_functions(context, hosts, readers))
-    return tuple(other)
+def _embedded_hosts(
+    env: _RefactorEnv,
+    placements: Sequence[_BlobPlacement],
+    production: Mapping[str, tuple[_CodeFunction, ...] | None],
+) -> dict[str, tuple[bytes, str]]:
+    hosts: dict[str, tuple[bytes, str]] = {}
+    for item in placements:
+        if (
+            item.category == "production"
+            and item.language in env.embedded_languages
+            and production.get(item.path) is not None
+        ):
+            assert item.language is not None
+            hosts[item.path] = (item.blob, item.language)
+    return hosts
+
+
+def _measure_embedded_group(
+    env: _RefactorEnv, language: str, contents: Mapping[str, bytes], origins: Mapping[str, str],
+) -> tuple[list[_CodeFunction], dict[str, str]]:
+    request = ShapeSources(
+        env.context.root, dict(contents), suites=frozenset(),
+        python_import_roots=env.context.config.python_import_roots,
+    )
+    refusals: dict[str, str] = {}
+    indexes = read_shapes(env.readers[language].driver, request, refusals)
+    functions = [
+        _CodeFunction(origins[virtual], "embedded", language, function)
+        for virtual, index in indexes.items()
+        for function in index.functions
+    ]
+    unmeasured = {
+        origins[virtual]: reason.removeprefix(f"{virtual}: ")
+        for virtual, reason in refusals.items()
+    }
+    return functions, unmeasured
+
+
+def _measure_embedded(
+    env: _RefactorEnv,
+    selected: Sequence[tuple[str, int, embedded_programs.SourceText]],
+    errors: Sequence[comments.ReadError],
+) -> tuple[list[_CodeFunction], dict[str, str]]:
+    unmeasured = {error.path: error.text.removeprefix(f"{error.path}: ") for error in errors}
+    grouped: dict[str, dict[str, bytes]] = defaultdict(dict)
+    origins: dict[str, str] = {}
+    for index, (language, _count, text) in enumerate(selected):
+        if language not in env.readers:
+            unmeasured[text.path] = f"{language}: shape facts not measured"
+            continue
+        virtual = f"{text.path}.__embedded_{text.line}_{index}"
+        grouped[language][virtual] = text.text.encode("utf-8", "replace")
+        origins[virtual] = text.path
+    functions: list[_CodeFunction] = []
+    for language, contents in sorted(grouped.items()):
+        found, group_unmeasured = _measure_embedded_group(env, language, contents, origins)
+        functions.extend(found)
+        unmeasured.update(group_unmeasured)
+    return functions, unmeasured
+
+
+def _embedded_functions(
+    env: _RefactorEnv, hosts: Mapping[str, tuple[bytes, str]],
+) -> tuple[list[_CodeFunction], dict[str, str]]:
+    with Scratch.directory(prefix="qg-shape-embedded-") as directory:
+        root = Path(directory)
+        for path, (blob, _language) in sorted(hosts.items()):
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(blob)
+        source = comments.CommentSource(root, CheckDeadline.remaining, 30)
+        selected, errors = embedded_programs.measure_programs(
+            source, {path: lang for path, (_blob, lang) in hosts.items()},
+            env.context.language_drivers,
+        )
+    return _measure_embedded(env, selected, errors)
 
 
 def _read_tree(
-    context: AdapterContext,
-    blobs: Mapping[str, bytes],
-    readers: Mapping[str, _ShapeReader],
-    *,
-    all_categories: bool,
+    env: _RefactorEnv, blobs: Mapping[str, bytes], *, all_categories: bool,
 ) -> _TreeRead:
     """Classify and measure every supplied blob of one commit tree."""
-    placements = _classify_blobs(context, blobs, readers)
-    production, reasons = _production_functions(context, placements, readers)
-    other = _other_functions(context, placements, readers) if all_categories else ()
-    return _TreeRead(production, reasons, other)
+    placements = [
+        _classify_blob(env.context, path, blobs[path], env.readers)
+        for path in sorted(blobs)
+    ]
+    production, reasons = _production_functions(env, placements)
+    if not all_categories:
+        return _TreeRead(production, reasons)
+    other = _test_functions(env, placements)
+    hosts = _embedded_hosts(env, placements, production)
+    if hosts:
+        embedded, unmeasured = _embedded_functions(env, hosts)
+        other.extend(embedded)
+        for path, reason in unmeasured.items():
+            production[path] = None
+            reasons[path] = reason
+    return _TreeRead(production, reasons, tuple(other))
+
+
+def _adjust_head_state(env: _RefactorEnv, state: _RefactorState, head: str) -> None:
+    dirty = _dirty_paths(env.repository, head)
+    for path in dirty:
+        state.production.pop(path, None)
+        state.reasons.pop(path, None)
+    sources = BaseSources(env.context.root, head)
+    blobs = {
+        path: sources.blob(path) for path in sorted(dirty) if path in sources.regular_paths
+    }
+    _apply_tree(state, dirty, _read_tree(env, blobs, all_categories=False))
+
+
+def _propagate_parents(
+    env: _RefactorEnv, commit_sha: str, parents: Sequence[str],
+    state: _RefactorState, states: dict[str, _RefactorState],
+) -> None:
+    for index, parent in enumerate(parents):
+        branch = state if index == len(parents) - 1 else state.copy()
+        entries = _diff_entries(env.repository, parent, commit_sha)
+        blobs = _blobs_at(env.repository, parent, entries, old=True)
+        _apply_tree(
+            branch, [entry.path for entry in entries],
+            _read_tree(env, blobs, all_categories=False),
+        )
+        states[parent] = branch
+
+
+def _visit_refactor(
+    env: _RefactorEnv, commit: _CommitRecord, current: _RefactorState,
+    states: dict[str, _RefactorState], needed: AbstractSet[str],
+) -> tuple[Finding | None, list[_RefactorUnmeasured], JsonObject]:
+    extra = _unvisited_needed(commit.parents[1:], needed, states)
+    branch_base = current.copy() if extra else None
+    entries = _diff_entries(env.repository, commit.parent, commit.sha)
+    paths = [entry.path for entry in entries]
+    commit_read = _read_tree(
+        env, _blobs_at(env.repository, commit.sha, entries, old=False), all_categories=True,
+    )
+    commit_state = current.copy()
+    _apply_tree(commit_state, paths, commit_read)
+    parent_read = _read_tree(
+        env, _blobs_at(env.repository, commit.parent, entries, old=True), all_categories=True,
+    )
+    _apply_tree(current, paths, parent_read)
+    outcome = _evaluate_refactor(commit, current, commit_state, parent_read, commit_read)
+    if _unvisited_needed(commit.parents[:1], needed, states):
+        assert commit.parent is not None
+        states[commit.parent] = current
+    if branch_base is not None:
+        _propagate_parents(env, commit.sha, extra, branch_base, states)
+    return outcome
+
+
+def _judge_commits(
+    env: _RefactorEnv, commits: Sequence[_CommitRecord], head: str, state: _RefactorState,
+) -> tuple[list[Finding], list[_RefactorUnmeasured], list[JsonObject]]:
+    """Judge each refactor commit against its first parent along the commit graph."""
+    needed = _needed_commits(commits)
+    states: dict[str, _RefactorState] = {}
+    states[head] = state
+    findings: list[Finding] = []
+    unmeasured: list[_RefactorUnmeasured] = []
+    rows: list[JsonObject] = []
+    for commit in commits:
+        if commit.sha not in needed:
+            continue
+        current = states.pop(commit.sha)
+        if not commit.subject.startswith(REFACTOR_PREFIX):
+            _propagate_parents(
+                env, commit.sha, _unvisited_needed(commit.parents, needed, states), current, states,
+            )
+            continue
+        finding, commit_unmeasured, row = _visit_refactor(env, commit, current, states, needed)
+        rows.append(row)
+        unmeasured.extend(commit_unmeasured)
+        if finding is not None:
+            findings.append(finding)
+    return findings, unmeasured, rows
 
 
 def _head_state(shapes: Sequence[_ShapeInput]) -> _RefactorState:
@@ -1661,22 +1602,6 @@ def _match_functions(
     return pairs, leftover, remaining
 
 
-def _pair_code_functions(
-    parent: Sequence[_CodeFunction], commit: Sequence[_CodeFunction],
-) -> tuple[list[tuple[_CodeFunction, _CodeFunction]], list[_CodeFunction]]:
-    """Pair moved and modified functions by identity, definition and name."""
-    pairs, parent_left, commit_left = _match_functions(
-        parent, commit, lambda item: item.function.identity,
-    )
-    exact, parent_left, commit_left = _match_functions(
-        parent_left, commit_left, lambda item: (item.language, item.function.definition),
-    )
-    named, _parent_left, commit_left = _match_functions(
-        parent_left, commit_left, lambda item: (item.language, item.function.final_name),
-    )
-    return [*pairs, *exact, *named], commit_left
-
-
 def _cross_extras(before: _CodeFunction, after: _CodeFunction) -> tuple[int, int]:
     """Count the complexity a category-crossing move needs on both sides."""
     if before.category == after.category:
@@ -1686,18 +1611,6 @@ def _cross_extras(before: _CodeFunction, after: _CodeFunction) -> tuple[int, int
     if after.category == "production":
         return before.function.cc, 0
     return 0, 0
-
-
-def _added_entry(after: _CodeFunction) -> _RefactorEntry:
-    """Describe one added production function."""
-    payload: JsonObject = {
-        "change": "added",
-        "identity": after.function.identity,
-        "file": after.path,
-        "name": after.function.name,
-        "cc": after.function.cc,
-    }
-    return payload, f"added {after.function.identity} CC {after.function.cc}", after
 
 
 def _rose_entry(before: _CodeFunction, after: _CodeFunction) -> _RefactorEntry | None:
@@ -1735,7 +1648,14 @@ def _move_effects(
             entries.append(rose)
     for after in commit_left:
         if after.category == "production":
-            entries.append(_added_entry(after))
+            payload: JsonObject = {
+                "change": "added",
+                "identity": after.function.identity,
+                "file": after.path,
+                "name": after.function.name,
+                "cc": after.function.cc,
+            }
+            entries.append((payload, f"added {after.function.identity} CC {after.function.cc}", after))
     entries.sort(key=lambda item: item[1])
     return parent_extra, commit_extra, entries
 
@@ -1770,45 +1690,19 @@ def _unmeasured_records(
     ]
 
 
-def _unmeasured_row(
-    commit: _CommitRecord, unmeasured: Sequence[_RefactorUnmeasured],
-) -> JsonObject:
-    """Report a commit whose comparison had an unmeasured production file."""
-    return {
-        "commit": commit.sha,
-        "subject": commit.subject,
-        "parent": commit.parent,
-        "status": "not measured",
-        "unmeasured": [
-            {"path": item.path, "trees": list(item.trees), "reason": item.reason}
-            for item in unmeasured
-        ],
-    }
-
-
-def _refactor_row(
-    commit: _CommitRecord, before: int, after: int, entries: Sequence[_RefactorEntry],
-) -> JsonObject:
-    """Report one judged refactor commit's totals and changed functions."""
-    return {
-        "commit": commit.sha,
-        "subject": commit.subject,
-        "parent": commit.parent,
-        "status": "fail" if after > before else "pass",
-        "total_before": before,
-        "total_after": after,
-        "functions": [item[0] for item in entries],
-    }
-
-
 def _refactor_finding(
-    commit: _CommitRecord, before: int, after: int, entries: Sequence[_RefactorEntry],
+    commit: _CommitRecord, before: int, after: int,
+    entries: Sequence[_RefactorEntry], functions: list[JsonObject],
 ) -> Finding:
     """Build the finding for one refactor commit whose total complexity rose."""
-    subject = _refactor_subject(
-        commit, commit.parent, before, after, [item[1] for item in entries],
+    detail = "; ".join(item[1] for item in entries)
+    parent_text = f" parent {commit.parent}" if commit.parent is not None else ""
+    subject = (
+        f"RC commit {commit.sha}{parent_text} ({commit.subject}): total complexity "
+        f"{before} -> {after} exceeds parent total {before}; added or risen: {detail}; "
+        "expected remove duplication, turn branches into data, or delete code, never relabel "
+        "the commit as a behaviour change"
     )
-    functions = [item[0] for item in entries]
     measurement: JsonObject = {
         RULE_FIELD: _REFACTOR_RULE,
         "commit": commit.sha,
@@ -1831,24 +1725,6 @@ def _refactor_finding(
     )
 
 
-def _refactor_subject(
-    commit: _CommitRecord,
-    parent: str | None,
-    before: int,
-    after: int,
-    descriptions: Sequence[str],
-) -> str:
-    """Describe a refactor commit's rise, totals and added or risen functions."""
-    detail = "; ".join(descriptions) or "no added or risen function"
-    parent_text = f" parent {parent}" if parent is not None else ""
-    return (
-        f"RC commit {commit.sha}{parent_text} ({commit.subject}): total complexity "
-        f"{before} -> {after} exceeds parent total {before}; added or risen: {detail}; "
-        "expected remove duplication, turn branches into data, or delete code, never relabel "
-        "the commit as a behaviour change"
-    )
-
-
 def _evaluate_refactor(
     commit: _CommitRecord,
     parent_state: _RefactorState,
@@ -1861,15 +1737,42 @@ def _evaluate_refactor(
     after = _state_total(commit_state)
     unmeasured = _unmeasured_records(commit, parent_state, commit_state)
     if unmeasured:
-        return None, unmeasured, _unmeasured_row(commit, unmeasured)
-    pairs, commit_left = _pair_code_functions(_tree_items(parent_read), _tree_items(commit_read))
-    parent_extra, commit_extra, entries = _move_effects(pairs, commit_left)
+        return None, unmeasured, {
+            "commit": commit.sha,
+            "subject": commit.subject,
+            "parent": commit.parent,
+            "status": "not measured",
+            "unmeasured": [
+                {"path": item.path, "trees": list(item.trees), "reason": item.reason}
+                for item in unmeasured
+            ],
+        }
+    pairs, parent_left, commit_left = _match_functions(
+        _tree_items(parent_read), _tree_items(commit_read), lambda item: item.function.identity,
+    )
+    exact, parent_left, commit_left = _match_functions(
+        parent_left, commit_left, lambda item: (item.language, item.function.definition),
+    )
+    named, _parent_left, commit_left = _match_functions(
+        parent_left, commit_left,
+        lambda item: (item.category, item.language, item.function.final_name),
+    )
+    parent_extra, commit_extra, entries = _move_effects([*pairs, *exact, *named], commit_left)
     before += parent_extra
     after += commit_extra
-    row = _refactor_row(commit, before, after, entries)
+    functions = [item[0] for item in entries]
+    row: JsonObject = {
+        "commit": commit.sha,
+        "subject": commit.subject,
+        "parent": commit.parent,
+        "status": "fail" if after > before else "pass",
+        "total_before": before,
+        "total_after": after,
+        "functions": functions,
+    }
     if after <= before:
         return None, [], row
-    return _refactor_finding(commit, before, after, entries), [], row
+    return _refactor_finding(commit, before, after, entries, functions), [], row
 
 
 def _missing_reader_reason(name: str | None, readers: Mapping[str, _ShapeReader]) -> str | None:
@@ -1905,115 +1808,24 @@ def _dirty_paths(repository: Repository, head: str) -> set[str]:
     )
 
 
-def _adjust_head_state(
-    context: AdapterContext,
-    repository: Repository,
-    state: _RefactorState,
-    readers: Mapping[str, _ShapeReader],
-    head: str,
-) -> None:
-    """Replace the working tree's dirty paths in the baseline with HEAD versions."""
-    dirty = _dirty_paths(repository, head)
-    for path in dirty:
-        state.production.pop(path, None)
-        state.reasons.pop(path, None)
-    sources = BaseSources(context.root, head)
-    blobs = {
-        path: sources.blob(path) for path in sorted(dirty) if path in sources.regular_paths
-    }
-    head_read = _read_tree(context, blobs, readers, all_categories=False)
-    _apply_tree(state, dirty, head_read)
+def _needed_commits(commits: Sequence[_CommitRecord]) -> set[str]:
+    """Select commits that are refactors or can reach one along parent links in range."""
+    needed: set[str] = set()
+    for commit in reversed(commits):
+        if commit.subject.startswith(REFACTOR_PREFIX) or any(
+            parent in needed for parent in commit.parents
+        ):
+            needed.add(commit.sha)
+    return needed
 
 
-def _refactor_indices(commits: Sequence[_CommitRecord]) -> list[int]:
-    """Locate every commit whose subject carries the refactor prefix."""
+def _unvisited_needed(
+    parents: Sequence[str], needed: AbstractSet[str], states: Mapping[str, _RefactorState],
+) -> list[str]:
     return [
-        index for index, commit in enumerate(commits)
-        if commit.subject.startswith(REFACTOR_PREFIX)
+        parent for parent in dict.fromkeys(parents)
+        if parent in needed and parent not in states
     ]
-
-
-def _refactor_step(
-    context: AdapterContext, repository: Repository, commit: _CommitRecord,
-    state: _RefactorState, readers: Mapping[str, _ShapeReader],
-) -> tuple[Finding | None, list[_RefactorUnmeasured], JsonObject]:
-    """Judge one refactor commit and move the running state to its parent."""
-    entries = _diff_entries(repository, commit.parent, commit.sha)
-    paths = [entry.path for entry in entries]
-    old_blobs = _blobs_at(repository, commit.parent, entries, old=True)
-    new_blobs = _blobs_at(repository, commit.sha, entries, old=False)
-    commit_read = _read_tree(context, new_blobs, readers, all_categories=True)
-    commit_state = state.copy()
-    _apply_tree(commit_state, paths, commit_read)
-    parent_read = _read_tree(context, old_blobs, readers, all_categories=True)
-    _apply_tree(state, paths, parent_read)
-    return _evaluate_refactor(commit, state, commit_state, parent_read, commit_read)
-
-
-def _other_step(
-    context: AdapterContext, repository: Repository, commit: _CommitRecord,
-    state: _RefactorState, readers: Mapping[str, _ShapeReader],
-) -> None:
-    """Move the running state across a commit with another subject."""
-    entries = _diff_entries(repository, commit.parent, commit.sha)
-    paths = [entry.path for entry in entries]
-    old_blobs = _blobs_at(repository, commit.parent, entries, old=True)
-    parent_read = _read_tree(context, old_blobs, readers, all_categories=False)
-    _apply_tree(state, paths, parent_read)
-
-
-def _judge_commits(
-    context: AdapterContext,
-    repository: Repository,
-    commits: Sequence[_CommitRecord],
-    state: _RefactorState,
-    readers: Mapping[str, _ShapeReader],
-) -> tuple[list[Finding], list[_RefactorUnmeasured], list[JsonObject]]:
-    """Judge each refactor commit in order and move the state through the range."""
-    findings: list[Finding] = []
-    unmeasured: list[_RefactorUnmeasured] = []
-    rows: list[JsonObject] = []
-    for commit in commits:
-        if commit.subject.startswith(REFACTOR_PREFIX):
-            finding, commit_unmeasured, row = _refactor_step(
-                context, repository, commit, state, readers,
-            )
-            rows.append(row)
-            unmeasured.extend(commit_unmeasured)
-            if finding is not None:
-                findings.append(finding)
-        else:
-            _other_step(context, repository, commit, state, readers)
-    return findings, unmeasured, rows
-
-
-def _run_refactor(
-    context: AdapterContext,
-    base: DiffBase,
-    shapes: Sequence[_ShapeInput],
-    driver_for: Callable[[str], ShapeDriver],
-) -> _RefactorReport:
-    """Judge each refactor commit of the range against its own parent."""
-    repository = Repository(context.root)
-    committed = _range_commits(context.root, base.commit)
-    head = committed[0].sha if committed else base.commit
-    dirty = bool(_dirty_paths(repository, head))
-    refactor_indices = _refactor_indices(committed)
-    if not refactor_indices:
-        return _RefactorReport(dirty=dirty, active=dirty)
-    drivers = _shape_drivers(context.language_drivers, driver_for)
-    readers = _shape_readers(context, drivers)
-    state = _head_state(shapes)
-    _record_missing_readers(context, readers, state)
-    if dirty:
-        _adjust_head_state(context, repository, state, readers, head)
-    findings, unmeasured, rows = _judge_commits(
-        context, repository, committed[:refactor_indices[-1] + 1], state, readers,
-    )
-    return _RefactorReport(
-        findings=tuple(findings), unmeasured=tuple(unmeasured), rows=tuple(rows),
-        dirty=dirty, active=True,
-    )
 
 
 RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
@@ -2047,25 +1859,29 @@ def _run_shape(context: AdapterContext) -> CheckResult:
                      limit,
                      base,
                      driver_for=driver_for)
-        refactor = _run_refactor(context, base, shapes, driver_for)
+        repository = Repository(context.root)
+        committed = _range_commits(context.root, base.commit)
+        head = repository.run(
+            ["rev-parse", "--verify", "HEAD^{commit}"], "shape refactor HEAD",
+        ).stdout_text.strip()
+        if not any(commit.subject.startswith(REFACTOR_PREFIX) for commit in committed):
+            dirty = not repository.worktree_clean(head, "shape refactor working tree")
+            refactor = _RefactorReport(dirty=dirty, active=dirty)
+        else:
+            dirty = bool(_dirty_paths(repository, head))
+            env = _build_refactor_env(context, repository, driver_for)
+            state = _head_state(shapes)
+            _record_missing_readers(context, env.readers, state)
+            if dirty:
+                _adjust_head_state(env, state, head)
+            findings, unmeasured, rows = _judge_commits(env, committed, head, state)
+            refactor = _RefactorReport(
+                findings=tuple(findings), unmeasured=tuple(unmeasured), rows=tuple(rows),
+                dirty=dirty, active=True,
+            )
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
     return _finish_shape(run, shapes, base, refactor)
-
-
-def _print_refactor_messages(prefix: str, report: _RefactorReport) -> None:
-    """Report the dirty-tree note and each unmeasured production file."""
-    if report.dirty:
-        print(
-            f"{prefix}: working tree changes have no commit subject and are not judged "
-            f"by {_REFACTOR_RULE}",
-            file=sys.stderr,
-        )
-    for item in report.unmeasured:
-        print(
-            f"{prefix}: {item.path}: not measured ({item.reason}; commit {item.commit})",
-            file=sys.stderr,
-        )
 
 
 def _with_unmeasured(result: CheckResult, report: _RefactorReport) -> CheckResult:
@@ -2081,62 +1897,59 @@ def _with_unmeasured(result: CheckResult, report: _RefactorReport) -> CheckResul
     return result
 
 
-def _unmeasured_fields(report: _RefactorReport) -> list[Measurement]:
-    """Serialize the unmeasured production files of the judged range."""
-    return [
-        {
-            "path": item.path,
-            "commit": item.commit,
-            "trees": list(item.trees),
-            "reason": item.reason,
-        }
-        for item in report.unmeasured
-    ]
-
-
-def _working_tree_field() -> Measurement:
-    """State that the dirty working tree has no subject and is not judged."""
-    return {
-        "judged": False,
-        "reason": "working tree changes have no commit subject",
-    }
-
-
-def _refactor_fields(report: _RefactorReport | None) -> Measurement:
+def _refactor_fields(report: _RefactorReport) -> Measurement:
     """Expose the refactor range rows, unmeasured files and dirty-tree note."""
     fields: dict[str, MeasurementValue] = {}
-    if report is None:
-        return fields
     if report.active:
         fields["refactor_commits"] = list(report.rows)
         if report.unmeasured:
-            fields["refactor_unmeasured"] = _unmeasured_fields(report)
+            fields["refactor_unmeasured"] = [
+                {
+                    "path": item.path,
+                    "commit": item.commit,
+                    "trees": list(item.trees),
+                    "reason": item.reason,
+                }
+                for item in report.unmeasured
+            ]
     if report.dirty:
-        fields["working_tree"] = _working_tree_field()
+        fields["working_tree"] = {
+            "judged": False,
+            "reason": "working tree changes have no commit subject",
+        }
     return fields
 
 
 def _finish_shape(
     run: CheckRun, shapes: list[_ShapeInput], base: DiffBase,
-    refactor: _RefactorReport | None = None,
+    refactor: _RefactorReport,
 ) -> CheckResult:
     CheckDeadline.mark("shape rules")
-    report = refactor or _RefactorReport()
     functions = set(itertools.chain.from_iterable(shape.functions for shape in shapes))
     findings = sorted(
-        [*(finding for shape in shapes for finding in _findings(shape)), *report.findings],
+        [*itertools.chain.from_iterable(map(_findings, shapes)), *refactor.findings],
         key=lambda item: item.subject,
     )
-    measurement = _shape_measurement(shapes, base, len(functions), run.prefix, report)
+    measurement = _shape_measurement(shapes, base, len(functions), run.prefix, refactor)
     summary = f"{len(functions)} functions measured"
-    _print_refactor_messages(run.prefix, report)
+    if refactor.dirty:
+        print(
+            f"{run.prefix}: working tree changes have no commit subject and are not judged "
+            f"by {_REFACTOR_RULE}",
+            file=sys.stderr,
+        )
+    for item in refactor.unmeasured:
+        print(
+            f"{run.prefix}: {item.path}: not measured ({item.reason}; commit {item.commit})",
+            file=sys.stderr,
+        )
     result = run.judge(findings, summary, measurement)
-    return _with_unmeasured(result, report)
+    return _with_unmeasured(result, refactor)
 
 
 def _shape_measurement(
     shapes: list[_ShapeInput], base: DiffBase, count: int, prefix: str,
-    report: _RefactorReport | None = None,
+    report: _RefactorReport,
 ) -> Measurement:
     measurement: Measurement = {
         "functions": count,

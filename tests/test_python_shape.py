@@ -69,11 +69,9 @@ from support import (
 )
 
 from quality_gate import files, languages, policy, python_lang, shape
-from quality_gate.comments import CommentSource
-from quality_gate.embedded_programs import SourceText
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
-from quality_gate.files import DiffBase, _SHEBANG_LIMIT, SourceLanguage
+from quality_gate.files import _SHEBANG_LIMIT, SourceLanguage
 from quality_gate.languages import (
     CallSite,
     FileIndex,
@@ -2673,6 +2671,13 @@ class RefactorComplexityTests(ShapeCase):
         self.assertEqual(check["outcome"], "pass", check)
         self.assert_pass_row(check)
 
+    def assert_unmeasured_row(self, check: dict[str, object]) -> dict[str, object]:
+        self.assert_rows(check)
+        self.assertEqual(check["outcome"], "unsupported", check)
+        row, = report_rows(check, "measurement", "refactor_commits")
+        self.assertEqual(row["status"], "not measured")
+        return row
+
     def test_dirty_tree_changes_are_not_judged_and_the_check_says_so(self) -> None:
         self.base_commit({"pkg/app.py": RC_BASE})
         base = self.git("rev-parse", "HEAD").stdout.strip()
@@ -2686,6 +2691,13 @@ class RefactorComplexityTests(ShapeCase):
         self.assertIn(
             "working tree changes have no commit subject and are not judged by RC", result.stderr,
         )
+        self.git("checkout", "--", "pkg/app.py")
+        self.git("checkout", "-b", "other")
+        other = self.refactor_commit({"pkg/app.py": RC_RISEN}, "fix (other branch)")
+        self.git("checkout", "-")
+        clean_result, _document, clean_check = self.run_shape("--diff-base", other)
+        self.assertNotIn("working_tree", report_object(clean_check, "measurement"))
+        self.assertNotIn("not judged by RC", clean_result.stderr)
 
     def test_moving_a_function_between_files_keeps_the_total(self) -> None:
         self.base_commit({"pkg/a.py": RC_PROGRAM})
@@ -2776,212 +2788,206 @@ class RefactorComplexityTests(ShapeCase):
         self.add_file("pkg/app.py", RC_RENAMED)
         self.commit_all("refactor (repair it)")
         _result, _document, check = self.run_shape("--diff-base", base)
-        self.assert_rows(check)
-        self.assertEqual(check["outcome"], "unsupported", check)
-        row, = report_rows(check, "measurement", "refactor_commits")
-        self.assertEqual(row["status"], "not measured")
+        row = self.assert_unmeasured_row(check)
         self.assertEqual(report_rows(row, "unmeasured")[0]["trees"], ["parent"])
 
-    def test_refactor_helper_contracts(self) -> None:
-        self.base_commit({"pkg/app.py": RC_BASE})
-        self.refactor_commit({"pkg/app.py": RC_RISEN})
+    def test_merge_commit_keeps_each_branch_state_separate(self) -> None:
+        self.base_commit({
+            "pkg/w.py": "def weight(value):\n    return value\n",
+            "pkg/a.py": "def alpha(value):\n    return value\n",
+            "pkg/b.py": "def beta(value):\n    return value\n",
+        })
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file(
+            "pkg/w.py",
+            "def weight(value):\n    if value == 1:\n        return 1\n"
+            "    if value == 2:\n        return 2\n    if value == 3:\n        return 3\n    return 0\n",
+        )
+        self.commit_all("fix (grow weight on main)")
+        branch_a = self.refactor_commit(
+            {"pkg/a.py": "def alpha(item):\n    return item\n"},
+            "refactor (rename alpha)",
+        )
+        self.git("checkout", "-b", "side", base)
+        self.add_file(
+            "pkg/w.py",
+            "def weight(value):\n    if value == 1:\n        return 1\n    return 0\n",
+        )
+        self.commit_all("fix (grow weight on side)")
+        branch_b = self.refactor_commit(
+            {"pkg/b.py": "def beta(item):\n    return item\n"},
+            "refactor (rename beta)",
+        )
+        self.git("checkout", "-")
+        self.git("merge", "--no-ff", "-X", "ours", "-m", "fix (merge side keeping main weight)", "side")
+        _result, _document, check = self.run_shape("--diff-base", base)
+        self.assert_rows(check)
+        rows = {
+            row["commit"]: row
+            for row in report_rows(check, "measurement", "refactor_commits")
+        }
+        self.assertEqual(
+            (rows[branch_a]["status"], rows[branch_a]["total_before"], rows[branch_a]["total_after"]),
+            ("pass", 6, 6),
+        )
+        self.assertEqual(
+            (rows[branch_b]["status"], rows[branch_b]["total_before"], rows[branch_b]["total_after"]),
+            ("pass", 4, 4),
+        )
+
+    def test_same_name_in_test_and_production_does_not_credit_unrelated_code(self) -> None:
+        self.base_commit({
+            "tests/test_helper.py": (
+                "def helper(value):\n    if value == 1:\n        return 1\n    return 0\n"
+            ),
+            "pkg/keep.py": "VALUE = 1\n",
+        })
+        (self.repo / "tests/test_helper.py").unlink()
+        self.add_file(
+            "pkg/app.py",
+            "def helper(flag):\n    if flag:\n        return 9\n    return -1\n",
+        )
+        self.commit_all("refactor (replace helper)")
         _result, _document, check = self.run_shape()
-        self.assertEqual(len(self.rc_findings(check)), 1)
-        one = shape._raw_entry(":100644 100644 aaa bbb M", "pkg/a.py")
-        self.assertEqual((one.path, one.old_mode, one.new_mode), ("pkg/a.py", "100644", "100644"))
-        repository = mock.Mock()
-        repository.records.return_value = [
-            ":100644 100644 aaa bbb M", "pkg/a.py",
-        ]
-        self.assertEqual(shape._raw_entries(repository, "p", "c"), [one])
-        self.assertEqual(shape._diff_entries(repository, "p", "c"), [one])
-        repository.records.return_value = ["100644 blob aaa\tpkg/a.py"]
-        tree_entry = shape._tree_entries(repository, "c")[0]
-        self.assertEqual((tree_entry.old_mode, tree_entry.new_mode), ("000000", "100644"))
-        self.assertEqual(shape._diff_entries(repository, None, "c"), [tree_entry])
-        commit = shape._CommitRecord("commit", "parent", "refactor (change)")
-        code = shape._CodeFunction(
-            "pkg/a.py", "production", "python",
-            shape_function("def added():\n    return 1\n", path="pkg/a.py"),
-        )
-        entry = shape._added_entry(code)
-        self.assertEqual(entry[1], "added pkg/a.py:added CC 1")
-        row = shape._refactor_row(commit, 1, 2, [entry])
-        self.assertEqual((row["status"], row["total_before"], row["total_after"]), ("fail", 1, 2))
-        unmeasured = shape._RefactorUnmeasured("pkg/a.py", "commit", ("commit",), "bad")
-        self.assertEqual(shape._unmeasured_row(commit, [unmeasured])["status"], "not measured")
-        report = shape._RefactorReport(unmeasured=(unmeasured,))
-        self.assertEqual(shape._unmeasured_fields(report)[0]["path"], "pkg/a.py")
-        self.assertEqual(shape._working_tree_field()["judged"], False)
-        self.assertEqual(shape._blobs_at(repository, None, [], old=True), {})
-        self.assertEqual(shape._refactor_fields(None), {})
-        self.assertEqual(shape._missing_measurement("test", "python"), None)
-        self.assertEqual(
-            shape._missing_measurement("production", "python"), "python: shape facts not measured",
-        )
-        self.assertEqual(
-            shape._missing_measurement("production", None),
-            "unknown language: shape facts not measured",
-        )
-        context = fixture_context(
-            root=self.repo, config=load_config(self.repo),
-            check=load_config(self.repo).checks["shape"],
-            sources=_FixtureSources(files=[], inventory_files=[], classes={}),
-        )
-        empty_context = replace(context, language_drivers={})
-        self.assertEqual(shape._refactor_indices([]), [])
-        self.assertEqual(shape._head_state([]).production, {})
-        self.assertEqual(
-            shape._judge_commits(context, repository, [], shape._RefactorState(), {})[2], [],
-        )
-        self.assertTrue(callable(shape._judge_commits))
-        self.assertTrue(callable(shape._refactor_step))
-        self.assertTrue(callable(shape._other_step))
-        other_state = shape._RefactorState()
-        shape._other_step(
-            empty_context, mock.Mock(records=lambda *args: []),
-            shape._CommitRecord("commit", None, "fix"), other_state, {},
-        )
-        self.assertEqual(other_state.production, {})
-        initial = shape._RefactorState()
-        shape._adjust_head_state(
-            context, files.Repository(self.repo), initial, {},
-            self.git("rev-parse", "HEAD").stdout.strip(),
-        )
-        self.assertEqual(initial.production, {})
-        current = self.git("rev-parse", "HEAD").stdout.strip()
-        report = shape._run_refactor(
-            context, DiffBase(current, "--diff-base"), [],
-            shape._shape_driver(context.language_drivers),
-        )
-        self.assertFalse(report.active)
-        placement = shape._classify_blob(context, "pkg/a.py", b"VALUE = 1\n", {})
-        self.assertEqual(
-            (placement.category, placement.reason),
-            ("production", "python: shape facts not measured"),
-        )
-        self.assertEqual(
-            shape._classify_blobs(context, {"pkg/a.py": b"VALUE = 1\n"}, {}), [placement],
-        )
-        readers: dict[str, shape._ShapeReader] = {"python": mock.Mock()}
-        readable = shape._BlobPlacement(
-            "pkg/a.py", b"VALUE = 1\n", "production", "python", None,
-        )
-        self.assertEqual(
-            shape._host_files([readable], readers), {"pkg/a.py": (readable.blob, "python")},
-        )
-        test_placement = shape._BlobPlacement("tests/test_a.py", b"pass\n", "test", "python", None)
-        self.assertEqual(
-            shape._test_files([test_placement], readers),
-            {"python": {"tests/test_a.py": b"pass\n"}},
-        )
-        moved = shape._CodeFunction(
-            "pkg/a.py", "test", "python",
-            shape_function("def moved():\n    return 1\n", path="pkg/a.py"),
-        )
-        promoted = shape._CodeFunction(
-            "pkg/b.py", "production", "python",
-            shape_function("def moved():\n    return 1\n", path="pkg/b.py"),
-        )
-        fresh = shape._CodeFunction(
-            "pkg/c.py", "production", "python",
-            shape_function("def fresh():\n    return 1\n", path="pkg/c.py"),
-        )
-        self.assertEqual(
-            shape._pair_code_functions([moved], [promoted, fresh]),
-            ([(moved, promoted)], [fresh]),
-        )
-        root = self.base / "embedded"
-        shape._write_embedded_hosts(root, {"pkg/a.py": (b"VALUE = 1\n", "python")})
-        self.assertEqual((root / "pkg/a.py").read_bytes(), b"VALUE = 1\n")
-        self.assertEqual(shape._source_texts(empty_context, {}), [])
-        source = CommentSource(self.repo, lambda remaining: remaining, 30)
-        self.assertIsNone(shape._language_counts(empty_context, source, "python", []))
-        self.assertEqual(shape._program_languages(empty_context, []), [])
-        text = SourceText("pkg/a.py", 1, "VALUE = 1\n")
-        self.assertEqual(shape._embedded_sources([("python", text)], {}), ({}, {}))
-        self.assertEqual(shape._host_texts(empty_context, source, {"a.py": (b"x", "python")}, "python"), [])
-        self.assertEqual(shape._validate_counts("python", [0], 1), [0])
-        with self.assertRaisesRegex(ValueError, "counts for"):
-            shape._validate_counts("python", [1], 2)
-        with self.assertRaisesRegex(ValueError, "non-negative integers"):
-            shape._validate_counts("python", [-1], 1)
-        self.assertIsNone(shape._accepted_language(0, [("python", [0])]))
-        reader = mock.Mock(driver=lambda request: {})
-        self.assertEqual(shape._embedded_group(empty_context, "python", {}, {}, reader), [])
-        self.assertEqual(shape._embedded_functions(empty_context, {}, {}), ())
-        self.assertEqual(shape._other_functions(empty_context, [], {}), ())
-        values, reasons = shape._read_group(
-            empty_context, "python", {"pkg/a.py": b"x"}, reader, "production",
-        )
-        self.assertEqual(values["pkg/a.py"], None)
-        self.assertIn("shape facts not measured", reasons["pkg/a.py"])
-        missing = shape._BlobPlacement("pkg/a.py", b"x", "production", None, None)
-        production, reasons = shape._production_functions(empty_context, [missing], {})
-        self.assertEqual(production["pkg/a.py"], None)
-        self.assertEqual(reasons["pkg/a.py"], "shape facts not measured")
-        test_code = shape._CodeFunction(
-            "tests/test_a.py", "test", "python", shape_function("def a():\n    return 1\n"),
-        )
-        embedded_code = shape._CodeFunction(
-            "pkg/a.py", "embedded", "python", shape_function("def b():\n    return 1\n"),
-        )
-        self.assertEqual(shape._cross_extras(test_code, embedded_code), (0, 0))
-        rose_source = shape._CodeFunction(
-            "tests/test_a.py", "test", "python", shape_function("def a():\n    return 1\n", cc=1),
-        )
-        rose_target = shape._CodeFunction(
-            "pkg/a.py", "embedded", "python", shape_function("def b():\n    return 1\n", cc=2),
-        )
-        self.assertIsNone(shape._rose_entry(rose_source, rose_target))
-        self.assertEqual(shape._missing_reader_reason("python", {}), "python: shape facts not measured")
-        state = shape._RefactorState()
-        missing_reader_context = fixture_context(
-            root=self.repo, config=load_config(self.repo),
-            check=load_config(self.repo).checks["shape"],
+        self.assert_rows(check)
+        finding, = self.rc_findings(check)
+        subject = report_text(finding, "subject")
+        self.assertIn("total complexity 0 -> 2 exceeds parent total 0", subject)
+        self.assertIn("added pkg/app.py:helper CC 2", subject)
+
+    def test_unclassified_code_file_in_refactor_commit_is_reported_not_measured(self) -> None:
+        self.base_commit({"pkg/app.py": RC_BASE, "pkg/lib.rs": "fn main() {}\n"})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.refactor_commit({"pkg/lib.rs": "fn main() { let x = 1; }\n"}, "refactor (edit rust)")
+        self.refactor_commit({"pkg/lib.rs": None}, "fix (remove rust)")
+        _result, _document, check = self.run_shape("--diff-base", base)
+        self.assert_unmeasured_row(check)
+        self.assertIn("pkg/lib.rs: not measured", report_text(check, "reason"))
+
+    def test_embedded_program_read_error_and_refusal_are_not_measured(self) -> None:
+        from collections.abc import Mapping
+        from quality_gate.comments import ReadError
+        from quality_gate.files import DiffBase, DiffBaseOverride
+
+        self.base_commit({"pkg/app.py": RC_EMBEDDED})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.refactor_commit({"pkg/app.py": RC_EMBEDDED + "VALUE = 1\n"}, "refactor (touch host)")
+        config = load_config(self.repo)
+        drivers = dict(language_drivers())
+        real_python = drivers["python"]
+        real_shape = real_python.shape_facts
+        assert real_shape is not None
+        base_context = fixture_context(
+            root=self.repo, config=config, check=config.checks["shape"],
             sources=_FixtureSources(
-                files=["pkg/a.py"], inventory_files=["pkg/a.py"], classes={"pkg/a.py": "python"},
+                files=["pkg/app.py"], inventory_files=["pkg/app.py"],
+                classes={"pkg/app.py": "python"},
             ),
         )
-        no_readers: dict[str, shape._ShapeReader] = {}
-        shape._record_missing_readers(missing_reader_context, no_readers, state)
-        self.assertEqual(state.production["pkg/a.py"], None)
-        empty = shape._RefactorState()
-        read = shape._TreeRead({}, {})
-        none = shape._CommitRecord("commit", None, "refactor (none)")
-        finding, unmeasured_rows, outcome = shape._evaluate_refactor(none, empty, empty, read, read)
-        self.assertEqual((finding, unmeasured_rows, outcome["status"]), (None, [], "pass"))
-        absent = shape._RefactorState({"pkg/a.py": None}, {"pkg/a.py": "bad"})
-        finding, unmeasured_rows, outcome = shape._evaluate_refactor(none, absent, absent, read, read)
-        self.assertIsNone(finding)
-        self.assertEqual(outcome["status"], "not measured")
-        self.assertEqual(unmeasured_rows[0].trees, ("parent", "commit"))
-        log = SimpleNamespace(output_truncated=True, stdout_text="")
-        with (
-            mock.patch.object(files.Repository, "run", return_value=log),
-            self.assertRaises(policy.GateError),
+        base_context = replace(
+            base_context, base_override=DiffBaseOverride(base=DiffBase(base, "--diff-base")),
+        )
+        error_drivers = {
+            **drivers,
+            "python": replace(
+                real_python,
+                embedded_programs=lambda _src, _paths: (
+                    [], [ReadError("pkg/app.py", "pkg/app.py: bad host")],
+                ),
+            ),
+        }
+        error_result = shape._run_shape(replace(base_context, language_drivers=error_drivers))
+        self.assertEqual(error_result.outcome, "unsupported")
+        self.assertIn("bad host", error_result.reason or "")
+
+        def refusing_shapes(request: ShapeSources) -> Mapping[str, FileIndex[FunctionShape]]:
+            if any(".__embedded_" in path for path in request.contents):
+                raise ValueError("bad embedded program")
+            return real_shape(request)
+
+        refusal_drivers = {
+            **drivers,
+            "python": replace(real_python, shape_facts=refusing_shapes),
+        }
+        refusal_result = shape._run_shape(replace(base_context, language_drivers=refusal_drivers))
+        self.assertEqual(refusal_result.outcome, "unsupported")
+        self.assertIn("bad embedded program", refusal_result.reason or "")
+
+    def test_malformed_git_records_raise_gate_error(self) -> None:
+        from quality_gate.files import DiffBase, DiffBaseOverride
+
+        self.base_commit({"pkg/app.py": RC_BASE})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.refactor_commit({"pkg/app.py": RC_RENAMED}, "refactor (rename)")
+        config = load_config(self.repo)
+        context = replace(
+            fixture_context(
+                root=self.repo, config=config, check=config.checks["shape"],
+                sources=_FixtureSources(
+                    files=["pkg/app.py"], inventory_files=["pkg/app.py"],
+                    classes={"pkg/app.py": "python"},
+                ),
+            ),
+            base_override=DiffBaseOverride(base=DiffBase(base, "--diff-base")),
+        )
+        real_run = files.Repository.run
+        truncated = SimpleNamespace(output_truncated=True, stdout_text="")
+        with mock.patch.object(
+            files.Repository, "run",
+            lambda repo, args, what, expected=(0,): (
+                truncated if args[0] == "log" else real_run(repo, args, what, expected=expected)
+            ),
         ):
-            shape._range_commits(self.repo, "base")
-        log = SimpleNamespace(output_truncated=False, stdout_text="only-one-line")
-        with (
-            mock.patch.object(files.Repository, "run", return_value=log),
-            self.assertRaisesRegex(policy.GateError, "malformed commit record"),
+            result = shape._run_shape(context)
+        self.assertIn("incomplete history", result.reason or "")
+        malformed = SimpleNamespace(output_truncated=False, stdout_text="only-one-line")
+        with mock.patch.object(
+            files.Repository, "run",
+            lambda repo, args, what, expected=(0,): (
+                malformed if args[0] == "log" else real_run(repo, args, what, expected=expected)
+            ),
         ):
-            shape._range_commits(self.repo, "base")
-        repository.records.return_value = ["\tpkg/a.py"]
-        with self.assertRaisesRegex(policy.GateError, "malformed entry"):
-            shape._tree_entries(repository, "commit")
-        with self.assertRaisesRegex(policy.GateError, "malformed header"):
-            shape._raw_entry("bad", "pkg/a.py")
-        repository.records.return_value = ["only-header"]
-        with self.assertRaisesRegex(policy.GateError, "expected a path"):
-            shape._raw_entries(repository, "parent", "commit")
-        repository.run.side_effect = files.GitInspectionError("boom", ["git", "show"])
-        with self.assertRaisesRegex(policy.GateError, "cannot read pkg/a.py"):
-            shape._tree_blob(repository, "revision", "pkg/a.py")
-        blob_repository = files.Repository(self.repo)
+            result = shape._run_shape(context)
+        self.assertIn("malformed commit record", result.reason or "")
+        real_records = files.Repository.records
+        with mock.patch.object(
+            files.Repository, "records",
+            lambda repo, args, what: (
+                ["only-header"] if "diff" in args else real_records(repo, args, what)
+            ),
+        ):
+            result = shape._run_shape(context)
+        self.assertIn("expected a path", result.reason or "")
+
+    def test_refactor_merge_commit_and_empty_refactor_range_paths(self) -> None:
+        self.base_commit({
+            "pkg/a.py": "def alpha(value):\n    return value\n",
+            "pkg/b.py": "def beta(value):\n    return value\n",
+        })
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("checkout", "-b", "side", base)
+        side = self.refactor_commit(
+            {"pkg/b.py": "def beta(item):\n    return item\n"},
+            "refactor (rename beta)",
+        )
+        self.git("checkout", "-")
+        self.add_file("pkg/a.py", "def alpha(item):\n    return item\n")
+        self.git("commit", "-am", "fix (rename alpha)")
+        self.git("merge", "--no-ff", "--no-edit", "-m", "refactor (merge side)", "side")
+        merge = self.git("rev-parse", "HEAD").stdout.strip()
+        _result, _document, check = self.run_shape("--diff-base", base)
+        self.assert_rows(check)
+        rows = {
+            row["commit"]: row
+            for row in report_rows(check, "measurement", "refactor_commits")
+        }
         self.assertEqual(
-            shape._tree_blob(blob_repository, "HEAD", "pkg/app.py"), RC_RISEN.encode(),
+            (rows[merge]["status"], rows[merge]["total_before"], rows[merge]["total_after"]),
+            ("pass", 2, 2),
+        )
+        self.assertEqual(
+            (rows[side]["status"], rows[side]["total_before"], rows[side]["total_after"]),
+            ("pass", 2, 2),
         )
 
 if __name__ == "__main__":

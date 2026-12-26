@@ -11,6 +11,7 @@ from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     CatalogRule,
+    LanguageRegistry,
     ProfileRule,
     language_measurement,
     occurrence_spec,
@@ -95,24 +96,34 @@ def _accepted_languages(
     ]
 
 
-def _measure(
+def _program_drivers(registry: LanguageRegistry) -> dict[str, ProgramDriver]:
+    programs: dict[str, ProgramDriver] = {}
+    for language, record in registry.items():
+        driver: ProgramDriver | None = record.measurement("program_definitions")
+        if driver is not None:
+            programs[language] = driver
+    return programs
+
+
+def measure_programs(
     source: CommentSource,
     languages: Mapping[str, str | None],
-    *,
-    string_for: Callable[[str | None], StringDriver],
-    programs: Mapping[str, ProgramDriver],
-) -> tuple[list[_Finding], list[ReadError]]:
+    registry: LanguageRegistry,
+) -> tuple[list[tuple[str, int, SourceText]], list[ReadError]]:
+    """Extract string literals that parse as programs with their language and definition count."""
+    string_for: Callable[[str | None], StringDriver] = partial(
+        language_measurement, registry, ADAPTER.name,
+    )
     texts, errors = measure_languages(source, languages, driver_for=string_for, unknown=None)
-    accepted = _accepted_languages(source, [row.text for row in texts], programs)
-    findings = [
-        _Finding(row.path, row.line, count, language)
+    accepted = _accepted_languages(source, [row.text for row in texts], _program_drivers(registry))
+    found = [
+        (language, count, row)
         for row, accepted_row in zip(texts, accepted, strict=True)
         if accepted_row is not None
         for language, count in (accepted_row,)
     ]
-    findings.sort(key=lambda row: (row.path, row.line, row.language, row.definitions))
     errors.sort(key=lambda row: row.path)
-    return findings, errors
+    return found, errors
 
 
 def _occurrence(row: _Finding) -> static_findings.Occurrence:
@@ -125,23 +136,14 @@ def _occurrence(row: _Finding) -> static_findings.Occurrence:
     )
 
 
-def _program_drivers(context: AdapterContext) -> dict[str, ProgramDriver]:
-    programs: dict[str, ProgramDriver] = {}
-    for language, record in context.language_drivers.items():
-        driver: ProgramDriver | None = record.measurement("program_definitions")
-        if driver is not None:
-            programs[language] = driver
-    return programs
-
-
 def _run(context: AdapterContext) -> CheckResult:
-    string_for: Callable[[str | None], StringDriver] = partial(
-        language_measurement, context.language_drivers, ADAPTER.name,
-    )
-    programs = _program_drivers(context)
     run, _, selected = source_selection(context)
     source = CommentSource(context.root, CheckDeadline.remaining, 30)
-    findings, errors = _measure(source, selected, string_for=string_for, programs=programs)
+    rows, errors = measure_programs(source, selected, context.language_drivers)
+    findings = sorted(
+        (_Finding(row.path, row.line, count, language) for language, count, row in rows),
+        key=lambda row: (row.path, row.line, row.language, row.definitions),
+    )
     for row in findings:
         print(f"{context.prefix}: {row.message()}", file=sys.stderr)
     measurement: JsonObject = {"findings": [row.report() for row in findings]}
