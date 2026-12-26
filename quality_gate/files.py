@@ -282,8 +282,6 @@ def _is_data_language(language: str | None) -> bool:
     return any(member.value == language and member.is_data for member in SourceLanguage)
 
 
-def _is_code_language(language: str | None) -> bool:
-    return language is not None and not _is_data_language(language)
 _SHEBANG_ENV = "env"
 _TYPE_NAMES = {
     stat.S_IFIFO: "FIFO",
@@ -1083,7 +1081,7 @@ class Source:
     @property
     def code(self) -> bool:
         """Report whether the detected language is a programming language rather than data."""
-        return _is_code_language(self.language)
+        return self.language is not None and not _is_data_language(self.language)
 
     @property
     def _refusal(self) -> str | None:
