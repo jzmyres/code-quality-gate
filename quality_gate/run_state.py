@@ -89,9 +89,9 @@ class RepositoryInventory:
         if not resolved.is_relative_to(self.root):
             return None
         relative = resolved.relative_to(self.root).as_posix()
-        if relative in self.files:
-            return relative
-        if resolved.is_dir() and any(name.startswith(f"{relative}/") for name in self.files):
+        if relative in self.files or (
+            resolved.is_dir() and any(name.startswith(f"{relative}/") for name in self.files)
+        ):
             return relative
         return None
 

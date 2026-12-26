@@ -408,6 +408,8 @@ class TestEvidenceTests(FixtureCase):
 
 class CallbackTimingTests(unittest.TestCase):
     def test_start_and_stop_boundaries_exclude_bookkeeping_and_event_collection(self) -> None:
+        from quality_gate.run_state import inventory_scope
+
         current_time = 0.0
 
         def advance(_result: unittest.TestResult, _test: unittest.TestCase) -> None:
@@ -432,7 +434,7 @@ class CallbackTimingTests(unittest.TestCase):
             yield from native_events(result, test)
 
         with (
-            shards.inventory_scope(GATE, ["tests/test_test_efficiency.py"]),
+            inventory_scope(GATE, ["tests/test_test_efficiency.py"]),
             mock.patch.object(shards, "time", SimpleNamespace(monotonic=lambda: current_time)),
             mock.patch.object(shards, "wall_time", lambda: 100.0 + current_time),
             mock.patch.object(shards, "cpu_time", lambda: current_time / 2),

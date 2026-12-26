@@ -78,8 +78,10 @@ recorded independently of memory. Opaque Python commands still get run-level pea
 The `run` value above uses the shared unittest runner from a gate submodule at
 `code-quality-gate/`. Pass `-s DIR` (`--start-directory DIR`) to select the discovery directory
 and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
-For a standalone full run, pass `-j N` (`--workers N`) with a positive worker limit. Use `--only ID`
-to run every occurrence of one exact discovered ID. The worker limit is optional for a selected run.
+For a standalone run, supply `--repository-files PATH` pointing to a UTF-8 JSON array of
+repository-relative file names from the inventory. For a full run, pass `-j N` (`--workers N`) with
+a positive worker limit. Use `--only ID` to run every occurrence of one exact discovered ID.
+The worker limit is optional for a selected run.
 `--environment JSON` gives the runner the exact environment its own process started with, as an object
 of strings. With it, `-j 1` and `--only` run in-process. Without it, every case runs in a worker that
 starts with an explicit environment: `PATH`, `TMPDIR`, `LC_CTYPE`, `PYTHONDONTWRITEBYTECODE` and
@@ -91,7 +93,8 @@ exactly the tests unittest loads from it, including tests a package initializer 
 test class and its own `load_tests` additions. Any other given file contributes no test. The adapter supplies `--only` and `--files`
 itself, after the command's own arguments, so a `run` value that passes either, or the pytest
 plugin's `--qg-files`, is refused.
-The gate adapter supplies `--workers`, `--result-report` and `--environment` for the command above.
+The gate adapter supplies `--repository-files`, `--workers`, `--result-report` and `--environment`
+for the command above.
 By default, the gate counts the logical CPUs in the process's affinity mask. With
 `check --cpu-unit physical`, it counts the distinct physical cores represented in that mask.
 The effective cgroup v2 CPU quota caps either count, with a minimum of one worker. The gate walks

@@ -47,6 +47,7 @@ class RunStateTests(FixtureCase):
         self.add_file(source, ">>> 0\n0\n" + example)
         with contextlib.chdir(self.repo):
             _, name = suite_probe._doctest_probe([source], None)["tests"]
+        state.write_repository_files([source])
         request = state.write_request({name: source})
         self.add_file(source, example)
         self.assertEqual(request, self.base / "request.json")

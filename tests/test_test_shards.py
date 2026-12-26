@@ -453,6 +453,15 @@ class UnittestSelectionTests(_ShardFixture):
                 else:
                     self.assertIn(f"has positional discovery argument {widens!r}", widening or "")
 
+    def test_standalone_shards_require_the_repository_inventory(self) -> None:
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(SCRIPT), "-s", "tests", "-j", "1", "--environment", "{}"],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("--repository-files is required", result.stderr)
+        self.assertFalse((self.root / "other-ran").exists())
+
     def test_shard_runner_files_need_a_path(self) -> None:
         status, output, _ = self.run_selection("-s", "tests", "--result-report", str(self.report), "--files")
         self.assertEqual(status, 2, output)
@@ -670,7 +679,7 @@ class ShardsTests(_ShardFixture):
                 contextlib.redirect_stderr(io.StringIO()) as error,
                 contextlib.redirect_stdout(io.StringIO()) as output,
             ):
-                self.assertEqual(shards.main(["-s", "tests", "-j", "2", *self.repository_arguments()]), 1)
+                self.assertEqual(shards.main(["-s", "tests", "-j", "2"]), 1)
                 self.assertIn(diagnostic, error.getvalue())
                 self.assertIn(expected, error.getvalue())
                 self.assertEqual(output.getvalue(), "")
@@ -1011,8 +1020,7 @@ class Releasing(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()) as stderr,
             mock.patch.object(sys, "path", list(sys.path)),
         ):
-            arguments = ["-s", str(missing), "-j", "1", "--result-report", str(path)]
-            self.assertEqual(shards.main([*arguments, *self.repository_arguments()]), 1)
+            self.assertEqual(shards.main(["-s", str(missing), "-j", "1", "--result-report", str(path)]), 1)
         self.assertIn(
             f"discovery start {str(missing)!r}: expected an importable test directory", stderr.getvalue(),
         )
@@ -1054,8 +1062,7 @@ class Releasing(unittest.TestCase):
             self.assertEqual(shards.main(argv), 0)
         self.assertIn("OK (skipped=2)", output.getvalue())
         with contextlib.redirect_stderr(io.StringIO()) as error:
-            arguments = ["-s", str(self.root / "missing"), "-j", "1", *self.repository_arguments()]
-            self.assertEqual(shards.main(arguments), 1)
+            self.assertEqual(shards.main(["-s", str(self.root / "missing"), "-j", "1"]), 1)
             with self.assertRaises(SystemExit) as raised:
                 shards._options(["-s", "tests", "-j", "0"])
         self.assertEqual(raised.exception.code, 2)
@@ -1154,8 +1161,7 @@ class Releasing(unittest.TestCase):
             io.TextIOWrapper(io.BytesIO(), encoding="utf-8", line_buffering=True) as output,
             contextlib.redirect_stdout(output),
         ):
-            arguments = ["-s", str(suite), "--worker", str(plan), "0", *self.repository_arguments()]
-            self.assertEqual(shards.main(arguments), 0)
+            self.assertEqual(shards.main(["-s", str(suite), "--worker", str(plan), "0"]), 0)
         self.assertEqual(
             json.loads((self.temporary / "worker-0.json").read_text(encoding="utf-8")),
             ids,

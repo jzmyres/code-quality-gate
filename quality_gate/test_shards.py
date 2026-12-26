@@ -1336,7 +1336,8 @@ def _spawn_worker(
 def _worker_command(options: _ShardOptions, environment: dict[str, str]) -> list[str]:
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     selection = ["--files", *options.files] if options.files else []
-    assert options.repository_files is not None
+    if options.repository_files is None:
+        raise ValueError("starting workers requires --repository-files PATH")
     return [
         *prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern, *selection,
         "--environment", json.dumps(environment), "--repository-files", str(options.repository_files),
@@ -1518,10 +1519,12 @@ def _options(argv: list[str] | None) -> _ShardOptions:
     parser = _build_parser()
     options = _read_options(parser, argv)
     if options.workers is None:
-        if options.worker is None and options.only is None:
+        if (options.worker, options.only) == (None, None):
             parser.error("--workers is required")
     elif options.workers < 1:
         parser.error(f"--workers: expected an integer >= 1, got {options.workers}")
+    if options.repository_files is None and current_inventory.get(None) is None:
+        parser.error("--repository-files is required")
     return options
 
 
@@ -1556,18 +1559,15 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     return ids, _parallel(options, tests, ids, blocks=blocks)
 
 
-def _repository_files(path: Path | None) -> frozenset[str]:
-    if path is None:
-        raise ValueError("expected --repository-files PATH")
-    return read_repository_files(path)
-
-
 def main(argv: list[str] | None = None) -> int:
     """Discover and execute the requested unittest suite, optionally writing a shard receipt."""
     options = None
     try:
         options = _options(argv)
-        with inventory_scope(Path.cwd(), _repository_files(options.repository_files)):
+        with contextlib.ExitStack() as scope:
+            if options.repository_files is not None:
+                files = read_repository_files(options.repository_files)
+                scope.enter_context(inventory_scope(Path.cwd(), files))
             _ENVIRONMENT.begin(options.environment)
             start = time.monotonic()
             if options.worker:

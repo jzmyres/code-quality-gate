@@ -1385,7 +1385,7 @@ class Feature(unittest.TestCase):
 
     def test_replay_evidence_requires_assertion_failures_for_red(self) -> None:
         from quality_gate import fails_first
-        from quality_gate.run_state import Failure, FailureKind
+        from quality_gate.run_state import Failure, FailureKind, RepositoryInventory
         from quality_gate.test_results import Outcome, SuiteEvidence
 
         file, other = TEST_FILE, "tests/test_other.py"
@@ -1393,6 +1393,7 @@ class Feature(unittest.TestCase):
         new = fails_first._JudgedTest(TEST_ID, other, "new")
         tests = {altered.name: altered, new.name: new}
         files = {altered.name: file, new.name: other}
+        inventory = RepositoryInventory(self.repo, frozenset(files.values()))
         outcomes = {altered.name: Outcome.NOT_RUN, new.name: Outcome.FAILED}
         receipt = SuiteEvidence(
             files, outcomes, {"launcher.py": "startup failed"}, {},
@@ -1404,8 +1405,8 @@ class Feature(unittest.TestCase):
         suite.replay.return_value = receipt
 
         evidence = fails_first._Evidence()
-        evidence.replay(fails_first._Replay(suite, tests, base_started=True), self.repo)
-        suite.replay.assert_called_once_with(self.repo, files)
+        evidence.replay(fails_first._Replay(suite, tests, base_started=True), inventory)
+        suite.replay.assert_called_once_with(inventory, files)
         self.assertEqual(evidence.red, {new})
         self.assertEqual(evidence.errors, [f"altered test {altered.name}: launcher.py: startup failed"])
 
@@ -1420,9 +1421,9 @@ class Feature(unittest.TestCase):
 
         suite.replay.return_value = SuiteEvidence(files, {new.name: Outcome.PASSED}, {}, {})
         evidence = fails_first._Evidence()
-        evidence.replay(fails_first._Replay(suite, tests, base_started=False), self.repo)
+        evidence.replay(fails_first._Replay(suite, tests, base_started=False), inventory)
         self.assertEqual((evidence.red, evidence.findings, evidence.errors), (set(), [], []))
-        evidence.replay(fails_first._Replay(suite, tests, None), self.repo)
+        evidence.replay(fails_first._Replay(suite, tests, None), inventory)
         self.assertEqual(evidence.findings, [fails_first._finding(new)])
         self.assertEqual(evidence.errors, [f"altered test {altered.name}: missing result from defining file"])
 
