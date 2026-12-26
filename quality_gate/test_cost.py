@@ -119,8 +119,8 @@ class _SuiteCosts:
 
 def _case_timing(row: TestResultRow) -> _Timing | None:
     cpu, wall = row.get("cpu_seconds"), row["duration_seconds"]
-    unmeasured = (Outcome.SKIPPED, Outcome.NOT_RUN, "ert-test-skipped")
-    if cpu is None or wall is None or row["outcome"] in unmeasured:
+    outcome = row["outcome"]
+    if cpu is None or wall is None or Outcome.unexecuted(outcome) or outcome == "ert-test-skipped":
         return None
     return _Timing(cpu, wall)
 

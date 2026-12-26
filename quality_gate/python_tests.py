@@ -278,7 +278,7 @@ def _unittest_record(
         fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
         if fixture == ExecutionOutcome.RUN_ERROR:
             outcome = test_results.Outcome.NOT_RUN
-        elif fixture == test_results.Outcome.SKIPPED.value:
+        elif fixture == test_shards.SKIPPED:
             outcome = test_results.Outcome.SKIPPED
         else:
             outcome = test_results.Outcome.PASSED
@@ -477,7 +477,7 @@ def _tests_summary(
     CheckDeadline.mark("test count analysis")
     totals = matches.get("tests", [])
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, totals, matches.get(test_results.Outcome.SKIPPED.value, []),
+        spec, totals, matches.get(output_patterns.SKIPPED, []),
     )
     return test_results.SuiteSummary(
         ran, skipped, error=output_patterns.capture_reason(child, error), ambiguous=len(totals) > 1,
@@ -582,7 +582,7 @@ def _selection_arguments(
 
 def _scored_language_roles(scored: frozenset[str]) -> tuple[bool, bool]:
     """Report whether SCORED covers Python and traces shell commands."""
-    return SourceLanguage.of_suffix(".py") in scored, SourceLanguage.of_suffix(".sh") in scored
+    return _PythonTestsSpec.runner_language in scored, SourceLanguage.BASH in scored
 
 
 def _no_test_launch(
@@ -688,7 +688,7 @@ def prepare_suite(
         selected, _names = select_files(
             context.config, check, context.inventory_files, context.classes, context.language_drivers,
         )
-        coverage = SourceLanguage.PYTHON in source_languages(root, selected, context.classes).values()
+        coverage = spec.runner_language in source_languages(root, selected, context.classes).values()
     data_dir, python_prefix = _tests_setup(
         root, context.evidence_dir, trace_shell=trace_shell, coverage=coverage,
     )

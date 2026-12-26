@@ -61,12 +61,12 @@ from .suite_probe import describe_failure, split_selection
 FAILED_OUTCOMES = ("leak", "unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *FAILED_OUTCOMES)
 _PASSED = EVENT_OUTCOMES[0]
-_SKIPPED = EVENT_OUTCOMES[1]
+SKIPPED = EVENT_OUTCOMES[1]
 _EXPECTED_FAILURE = EVENT_OUTCOMES[2]
 _LEAK, _UNEXPECTED_SUCCESS, _FAILURE, _ERROR = FAILED_OUTCOMES
 _FIXTURE_SKIPPED = "fixture skipped"
 _BLOCKED = "blocked"
-FIXTURE_OUTCOMES = {_FIXTURE_SKIPPED: _SKIPPED, _BLOCKED: _ERROR}
+FIXTURE_OUTCOMES = {_FIXTURE_SKIPPED: SKIPPED, _BLOCKED: _ERROR}
 
 type ReportRecord = list[JsonValue]
 
@@ -450,7 +450,7 @@ class _ShardResult(_TextTestResult):
     @override
     def addSkip(self, test: unittest.TestCase, reason: str) -> None:
         super().addSkip(test, reason)
-        self.fixture_event(test, _SKIPPED, reason)
+        self.fixture_event(test, SKIPPED, reason)
 
     @override
     def addError(self, test: unittest.TestCase, err: ExceptionInfo) -> None:
@@ -557,7 +557,7 @@ class _ShardResult(_TextTestResult):
 def _case_outcome(events: Iterable[Sequence[str]]) -> str | None:
     outcomes = {outcome for _, outcome, _ in events}
     if _PASSED in outcomes:
-        outcomes.discard(_SKIPPED)
+        outcomes.discard(SKIPPED)
     return max(outcomes, key=EVENT_OUTCOMES.index, default=None)
 
 
@@ -584,7 +584,7 @@ class _ShardSuite(unittest.TestSuite):
             return
         outcome = result.fixture_outcomes.get(fixture)
         if outcome is not None:
-            result.record(test, _FIXTURE_SKIPPED if outcome == _SKIPPED else _BLOCKED, [], fixture)
+            result.record(test, _FIXTURE_SKIPPED if outcome == SKIPPED else _BLOCKED, [], fixture)
 
 
 _shard_suite_class_setup = "_handleClassSetUp"
@@ -1385,7 +1385,7 @@ def _event_rows[Value](value: Value) -> Iterator[CaseEvent]:
 def _summary_status(counts: Counter[str]) -> tuple[bool, str]:
     fields = {
         "failures": counts[_FAILURE] + counts[_LEAK], "errors": counts[_ERROR],
-        _SKIPPED: counts[_SKIPPED],
+        SKIPPED: counts[SKIPPED],
         "expected failures": counts[_EXPECTED_FAILURE],
         "unexpected successes": counts[_UNEXPECTED_SUCCESS],
     }
@@ -1407,7 +1407,7 @@ def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
     _print_details(events)
     outcomes = [record[2] for record in records]
     ran = len(records) - outcomes.count(_BLOCKED) - outcomes.count(_FIXTURE_SKIPPED)
-    completed = ran - outcomes.count(_SKIPPED)
+    completed = ran - outcomes.count(SKIPPED)
     counts = Counter(event[1] for event in events)
     failed, status = _summary_status(counts)
     if ran == 0 and not counts["skipped"]:
@@ -1773,10 +1773,10 @@ def _unittest_replay_outcomes[Value](records: Sequence[Sequence[Value]]) -> dict
         _EXPECTED_FAILURE: _PASSED,
         _FAILURE: "failed",
         _LEAK: "failed",
-        _FIXTURE_SKIPPED: _SKIPPED,
+        _FIXTURE_SKIPPED: SKIPPED,
         _UNEXPECTED_SUCCESS: "failed",
     }
-    priority = {"failed": 0, "errored": 0, "not run": 1, _SKIPPED: 1, _PASSED: 2}
+    priority = {"failed": 0, "errored": 0, "not run": 1, SKIPPED: 1, _PASSED: 2}
     outcomes: dict[str, str] = {}
     for _, name, native, *_ in records:
         assert isinstance(name, str) and isinstance(native, str)

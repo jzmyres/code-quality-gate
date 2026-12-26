@@ -39,6 +39,16 @@ class Outcome(StrEnum):
     ERRORED = "errored"
     NOT_RUN = "not run"
 
+    @classmethod
+    def failed(cls, outcome: Outcome | None) -> bool:
+        """Include errors in the failures of a completed replay or suite."""
+        return outcome in (cls.FAILED, cls.ERRORED)
+
+    @classmethod
+    def unexecuted(cls, outcome: str) -> bool:
+        """Identify records with neither an executed source nor a measurable cost."""
+        return outcome in (cls.SKIPPED, cls.NOT_RUN)
+
 
 @dataclass(frozen=True)
 class SuiteEvidence:
@@ -184,15 +194,14 @@ def count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
 
 def _executed_sources(records: Sequence[TestRecord]) -> frozenset[str] | None:
     """Name the files defining an executed test, or None when an executed record carries no source."""
-    unexecuted = (Outcome.SKIPPED, Outcome.NOT_RUN)
-    sources = [record.source for record in records if record.outcome not in unexecuted]
+    sources = [record.source for record in records if not Outcome.unexecuted(record.outcome)]
     if None in sources:
         return None
     return frozenset(source[0] for source in sources if source is not None)
 
 
 def _failures(records: Sequence[TestRecord]) -> list[TestRecord]:
-    return [record for record in records if record.outcome in (Outcome.FAILED, Outcome.ERRORED)]
+    return [record for record in records if Outcome.failed(record.outcome)]
 
 
 class _TestFindingMeasurement(TypedDict, total=False):

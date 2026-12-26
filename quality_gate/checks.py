@@ -57,7 +57,9 @@ from .gate_result import (
     CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload, ResultField, tail_diagnostics,
 )
 from .graph_evidence import DependencyGraph, Direction
-from .guidance import advice_lines, fix_lines, general_lines, load_guidance, run_guidance, validate_advice
+from .guidance import (
+    BUILTIN_CHECKS, advice_lines, fix_lines, general_lines, load_guidance, run_guidance, validate_advice,
+)
 from .identity import RunIdentity
 from .json_input import JsonObject, array, field as json_field, load_json, mapping
 from .policy import (
@@ -93,20 +95,10 @@ _FILES_MEASURED = "files"
 _RUN_ERROR_FIELD: Final = "error"
 _PARTIAL: Final = "partial"
 _PREFLIGHT: Final = "preflight"
-Builtin.INVENTORY.rules = CatalogRule.catalog((), *Inventory.RULES)
-Builtin.HYGIENE.rules = CatalogRule.catalog((), *Inventory.HYGIENE_RULES)
-
-
-def _builtin_rules() -> dict[str, tuple[CatalogRule, ...]]:
-    rules: dict[str, tuple[CatalogRule, ...]] = {
-        str(builtin): tuple(rule for rule in builtin.rules if isinstance(rule, CatalogRule))
-        for builtin in Builtin
-    }
-    rules["profile"] = CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL)
-    return rules
-
-
-BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = _builtin_rules()
+BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
+    **{check.name: CatalogRule.catalog((), *check.rules) for check in BUILTIN_CHECKS},
+    "profile": CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL),
+}
 
 
 class _RunCleanupError(UsageError):

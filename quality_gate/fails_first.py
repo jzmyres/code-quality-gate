@@ -286,7 +286,7 @@ class _BaseResult:
     failures: tuple[Failure, ...] = ()
 
     def failed(self) -> bool:
-        return self.startup_failure is not None or self.outcome in (Outcome.FAILED, Outcome.ERRORED)
+        return self.startup_failure is not None or Outcome.failed(self.outcome)
 
     def failed_by_assertion(self) -> bool:
         return self.startup_failure is None and Failure(FailureKind.ASSERTION) in self.failures

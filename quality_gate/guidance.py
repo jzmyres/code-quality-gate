@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol, TypedDict
 
+from .files import Inventory
 from .json_input import JsonObject, array, field, mapping
 from .policy import Builtin, ConfigError, PolicyTable, RawTable
 from .runner import ExecutionOutcome
@@ -89,31 +90,45 @@ _GENERAL_GUIDANCE = _GeneralGuidance(
     ),
 )
 
-Builtin.INVENTORY.principle = (
-    "Every repository file belongs to exactly one class; code the gate cannot read fails, "
-    "while an ordinary file that is not code is recorded without stopping the run."
-)
-Builtin.INVENTORY.fixes = (
-    "Delete files the repository does not need.",
-    "Place the file under an existing rule that accurately describes its role.",
-    "Add a precise rule for a genuinely new kind of code and resolve any overlap.",
-)
-Builtin.INVENTORY.refused = (
-    "Using the ordinary-file class to conceal code the gate cannot read.",
-    "Classifying executable source as documentation or data to avoid its checks.",
-)
-Builtin.HYGIENE.principle = (
-    "Keep only required, appropriately sized source and inputs in the repository's "
-    "declared file scope."
-)
-Builtin.HYGIENE.fixes = (
-    "Delete accidental, obsolete or generated files that can be reproduced.",
-    "Keep required generated outputs in their designated publication location and make "
-    "required inputs as small as their purpose permits.",
-)
-Builtin.HYGIENE.refused = (
-    "Raising the size limit to admit a file that does not belong.",
-    "Renaming or relocating a file only to bypass its scope rule.",
+
+@dataclass(frozen=True)
+class _BuiltinCheck:
+    name: Builtin
+    rules: tuple[str, ...]
+    guidance: AdapterGuidance
+
+
+BUILTIN_CHECKS = (
+    _BuiltinCheck(Builtin.INVENTORY, Inventory.RULES, AdapterGuidance(
+        principle=(
+            "Every repository file belongs to exactly one class; code the gate cannot read fails, "
+            "while an ordinary file that is not code is recorded without stopping the run."
+        ),
+        fixes=(
+            "Delete files the repository does not need.",
+            "Place the file under an existing rule that accurately describes its role.",
+            "Add a precise rule for a genuinely new kind of code and resolve any overlap.",
+        ),
+        refused=(
+            "Using the ordinary-file class to conceal code the gate cannot read.",
+            "Classifying executable source as documentation or data to avoid its checks.",
+        ),
+    )),
+    _BuiltinCheck(Builtin.HYGIENE, Inventory.HYGIENE_RULES, AdapterGuidance(
+        principle=(
+            "Keep only required, appropriately sized source and inputs in the repository's "
+            "declared file scope."
+        ),
+        fixes=(
+            "Delete accidental, obsolete or generated files that can be reproduced.",
+            "Keep required generated outputs in their designated publication location and make "
+            "required inputs as small as their purpose permits.",
+        ),
+        refused=(
+            "Raising the size limit to admit a file that does not belong.",
+            "Renaming or relocating a file only to bypass its scope rule.",
+        ),
+    )),
 )
 
 
@@ -169,26 +184,15 @@ def _validate_general(guidance: _GeneralGuidance) -> None:
 
 
 _validate_general(_GENERAL_GUIDANCE)
-
-
-def _builtin_guidance() -> dict[str, AdapterGuidance]:
-    entries: dict[str, AdapterGuidance] = {}
-    for builtin in Builtin:
-        advice = AdapterGuidance(
-            principle=builtin.principle, fixes=builtin.fixes, refused=builtin.refused,
-        )
-        validate_advice(advice, f"built-in check {builtin!r}")
-        entries[builtin] = advice
-    return entries
-
-
-_BUILTIN_GUIDANCE = _builtin_guidance()
+for _check in BUILTIN_CHECKS:
+    validate_advice(_check.guidance, f"built-in check {_check.name!r}")
 
 
 def load_guidance(adapters: Mapping[str, _GuidanceSource]) -> Guidance:
     """Read each registered adapter's guidance, followed by the built-in checks' guidance."""
     entries = {name: descriptor.guidance for name, descriptor in adapters.items()}
-    return Guidance(general=_GENERAL_GUIDANCE, adapters=entries | _BUILTIN_GUIDANCE)
+    entries.update((check.name, check.guidance) for check in BUILTIN_CHECKS)
+    return Guidance(general=_GENERAL_GUIDANCE, adapters=entries)
 
 
 def run_guidance(catalog: Guidance, adapters: Iterable[str]) -> Guidance:

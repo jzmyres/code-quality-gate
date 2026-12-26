@@ -32,6 +32,9 @@ class SummaryPatterns(Protocol):
         ...
 
 
+SKIPPED = "skipped"
+
+
 type PatternMatches = dict[str, list[list[str | None]]]
 
 
@@ -69,7 +72,7 @@ def test_patterns(table: PolicyTable) -> tuple[
 def command_patterns(spec: SummaryPatterns) -> dict[str, str]:
     """Collect the compiled output predicates used to judge a command result."""
     patterns: dict[str, str] = {}
-    for name, value in (("tests", spec.tests_pattern), ("skipped", spec.skipped_pattern)):
+    for name, value in (("tests", spec.tests_pattern), (SKIPPED, spec.skipped_pattern)):
         if value is not None:
             patterns[name] = value
     return patterns
@@ -104,7 +107,7 @@ def match_summary(
     if matches is None:
         detail = "no matching result" if evaluation is None else evaluation.error or evaluation.execution
         return None, None, f"could not match the configured test summary: {detail}"
-    ran, skipped, reason = summarize_matches(spec, matches.get("tests", []), matches.get("skipped", []))
+    ran, skipped, reason = summarize_matches(spec, matches.get("tests", []), matches.get(SKIPPED, []))
     return ran, skipped, capture_reason(result, reason)
 
 
@@ -190,7 +193,7 @@ def _skipped_from_matches(
         )
     assert spec.skipped_pattern is not None
     return _capture_count(
-        matches[0][0], spec.skipped_pattern, "skipped"
+        matches[0][0], spec.skipped_pattern, SKIPPED
     )
 
 

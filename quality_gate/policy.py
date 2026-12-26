@@ -56,40 +56,8 @@ class _LanguageRecord(Protocol):
 type LanguageRegistry = Mapping[str, _LanguageRecord]
 
 
-class _RuleRecord(Protocol):
-    @property
-    def id(self) -> str:
-        ...
-
-    @property
-    def languages(self) -> tuple[str, ...]:
-        ...
-
-    @property
-    def delegated(self) -> bool:
-        ...
-
-    @property
-    def kind(self) -> str:
-        ...
-
-
 class Builtin(StrEnum):
     """Name the checks every run includes without a policy entry."""
-    rules: tuple[_RuleRecord, ...]
-    principle: str
-    fixes: tuple[str, ...]
-    refused: tuple[str, ...]
-
-    def __new__(cls, name: str) -> Builtin:
-        """Attach the metadata fields to the member that equals NAME."""
-        member = str.__new__(cls, name)
-        member._value_ = name
-        member.rules = ()
-        member.principle = ""
-        member.fixes = ()
-        member.refused = ()
-        return member
 
     INVENTORY = "inventory"
     HYGIENE = "hygiene"
