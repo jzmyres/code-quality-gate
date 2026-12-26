@@ -95,10 +95,10 @@ which files are code: a file is code when its language, name or shebang names a 
 language; the fixed convention table places it in a code class and never hides code in another
 class. A file that is not code, including an ordinary file of no known kind, is recorded without
 failing inventory. The decision uses the file's content, mode, interpreter line and known language
-suffixes; a text file whose suffix belongs to a programming language without a gate reader fails
-inventory as unclassified and names the suffix, a suffix a language the gate reads shares with that
-list selects its reader, and a TeX suffix shared with programming selects TeX only for recognized
-TeX content, so content that cannot be told is code and fails by name. An unknown interpreter or
+suffixes. An unambiguous suffix for a supported language selects its reader. A TeX suffix shared with
+a programming language selects TeX only when the opening content identifies a document.
+Inventory names the file and suffix when it cannot classify text with a programming suffix.
+An unknown interpreter or
 malformed shebang, or an executable non-binary file, without a known code language fails as
 unclassified and names its kind. The programming-language suffixes are the `programming` entries of
 github-linguist's `languages.yml`, taken 2026-12-25, in lower case under the MIT licence, kept once
@@ -117,10 +117,11 @@ The adapter descriptor determines which languages a check reads. By default, the
 the languages of its selected files. The `tests` and `crap` adapters use their policy
 sub-table language, `fails_first` uses the runner languages of the tests checks it replays,
 and `module_depth` uses the languages of the production files.
-Inventory assigns `make` to `Makefile`, `GNUmakefile`, and `*.mk`, `toml` to `*.toml`,
+Inventory assigns `make` to `Makefile`, `GNUmakefile`, `*.mk`, `*.mak`, `*.make`, `*.makefile` and
+`*.mkfile`, `toml` to `*.toml`,
 `yaml` to `*.yaml` and `*.yml`, `lisp-data` to Emacs Lisp data files with suffix `.eld`,
 `plain-data` to plain data files with suffixes `.txt`, `.patch`, `.diff`, `.env` and `.conf`, and
-`tex` to TeX documents when a configured interpreter or the content rule does not supply the language.
+`tex` to recognized TeX documents. A recognized interpreter takes precedence.
 For each language the check reads that lacks the named driver, the runner prints
 `{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with
 `language`, `driver`, and `paths` to `measurement.missing_readers`. The `paths` array

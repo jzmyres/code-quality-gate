@@ -184,6 +184,59 @@ adapter = "path_scope"
             ],
         )
 
+    def test_public_tex_suffixes_are_documents(self) -> None:
+        for suffix in ("aux", "cbx", "dtx", "ins", "lbx", "ltx", "mkii", "mkiv", "mkvi", "toc"):
+            with self.subTest(suffix=suffix):
+                path = f"article.{suffix}"
+                source = files.Source.of_blob(path, b"")
+                self.assertEqual(source.file_class(path, discovery=()), "doc")
+                self.assertEqual(source.language, "tex")
+
+    def test_only_a_document_preamble_identifies_a_shared_suffix(self) -> None:
+        notice = b"\n" * 4097 + b"% licence\n"
+        samples = {
+            "article.cls": (notice + b"\\ProvidesClass{article}\n", "doc"),
+            "author.bst": (b"\xef\xbb\xbfentry % fields\n{ author } {} {}\n", "doc"),
+            "Apex.cls": (b"public class Apex {\n/*\n% done\n\\ProvidesClass{demo}\n*/\n}\n", None),
+            "Basic.cls": (b"VERSION 1.0 CLASS\nSub Count()\n    READ = 1\nEnd Sub\n", None),
+            "unknown.cls": (b"% comment alone\n", None),
+            "unknown.bst": (b"FUNCTION missing braces\n", None),
+        }
+        for path, (content, expected) in samples.items():
+            with self.subTest(path=path):
+                source = files.Source.of_file(self.add_file(path, content))
+                self.assertEqual(source, files.Source.of_blob(path, content))
+                self.assertEqual(source.file_class(path, discovery=()), expected)
+                if expected is None:
+                    self.assertEqual(source.programming_suffix, (self.repo / path).suffix)
+
+    def test_executable_and_unknown_interpreter_override_document_recognition(self) -> None:
+        self.add_file("launch.cls", "\\ProvidesClass{launch}\n").chmod(0o755)
+        self.add_file("script.bst", "#!/usr/bin/unknown\nENTRY {} {} {}\n")
+        _, classes, violations = self.classified()
+        self.assertTrue(classes.keys().isdisjoint({"launch.cls", "script.bst"}))
+        self.assertEqual([row.subject for row in violations], ["launch.cls", "script.bst"])
+        self.assertIn("executable file of no known code language", violations[0].message)
+        self.assertIn("unknown interpreter 'unknown'", violations[1].message)
+
+    def test_public_programming_suffixes_select_the_registered_reader(self) -> None:
+        groups = {
+            "bash": ("bats", "command", "ksh", "pacscript", "sh.in", "tmux", "tool"),
+            "lisp": ("emacs", "emacs.desktop"),
+            "python": (
+                "gyp", "gypi", "lmi", "py3", "pyde", "pyp", "pyt", "spec", "tac", "vpy", "wsgi", "xpy",
+            ),
+            "make": ("mak", "make", "makefile", "mkfile"),
+        }
+        expected = {
+            f"script.{suffix}": language for language, suffixes in groups.items() for suffix in suffixes
+        }
+        for path in expected:
+            self.add_file(path, "")
+        _, classes, violations = self.classified()
+        self.assertEqual({path: classes.languages[path] for path in expected}, expected)
+        self.assertEqual(violations, [])
+
     def test_shared_shell_suffixes_select_shell_and_shebang_still_wins(self) -> None:
         jobs = {
             "job.sbatch": "echo job\n",

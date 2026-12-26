@@ -10,8 +10,9 @@ Use the `comments` check to reject comments in every selected file. It judges ev
 selects every inventoried file its language drivers read. Inventory records the language once for the comments, module graph,
 and clone adapters. A recognized shebang takes precedence over the suffix.
 The shell family includes `sh`, `bash`,
-`rbash`, `dash`, `ksh`, `mksh`, and `posh`, and the shell suffixes are
-`.sh`, `.bash`, `.sbatch` and `.slurm`. Python's tokenizer reads Python files, and batch Emacs
+`rbash`, `dash`, `ksh`, `mksh`, and `posh`.
+Shell suffixes include `.sh`, `.bash`, `.sbatch`, `.slurm` and `.sh.in`.
+Python's tokenizer reads Python files, and batch Emacs
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
 sends source bytes to the pinned shfmt from the gate's tools directory
 and validates the caller's JSON fields within the remaining check deadline.
@@ -82,7 +83,8 @@ language dispatch and caches the result for the rest of the run. Inventory
 leaves unselected symlink targets unopened. Language precedence is
 independent of check selection.
 
-Inventory assigns `make` to `Makefile`, `GNUmakefile`, and `*.mk`, `toml` to `*.toml`,
+Inventory assigns `make` to `Makefile`, `GNUmakefile`, `*.mk`, `*.mak`, `*.make`, `*.makefile` and
+`*.mkfile`, `toml` to `*.toml`,
 and `yaml` to `*.yaml` and `*.yml`. The Makefile driver inventories Make
 comments outside recipes and literal shell comments in recipes, including
 recipes following a target's semicolon. It reads source without expanding Make

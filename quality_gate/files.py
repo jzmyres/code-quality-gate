@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
+import io
 import os
 import re
 import shlex
@@ -19,8 +20,9 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
+from itertools import islice
 from pathlib import Path, PurePath, PurePosixPath
-from typing import ClassVar, Final, NamedTuple, TypedDict
+from typing import BinaryIO, ClassVar, Final, NamedTuple, TypedDict
 
 from .policy import (
     Builtin,
@@ -86,13 +88,22 @@ def _hygiene_violation(rule: str, path: str, message: str) -> Violation:
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
 
 _TEX_SUFFIXES: Final = (
-    ".tex", ".sty", ".cls", ".bib", ".bbx", ".bst", ".cbx", ".dtx", ".ins",
-    ".lbx", ".ltx", ".mkii", ".mkiv", ".mkvi", ".toc",
+    ".tex", ".aux", ".bbx", ".cbx", ".cls", ".dtx", ".ins", ".lbx", ".ltx", ".mkii",
+    ".mkiv", ".mkvi", ".sty", ".toc", ".bib", ".bst",
 )
-_TEX_DOCUMENT = re.compile(
-    r"(?m)^[ \t]*(?:%|\\(?:[A-Za-z@]+|[^A-Za-z@\s])"
-    r"|(?:ENTRY|FUNCTION|MACRO|READ|EXECUTE|ITERATE|SORT|REVERSE|INTEGERS|STRINGS)\b)"
+_TEX_OPENING = re.compile(
+    rb"\\[A-Za-z@]+|(?i:ENTRY|FUNCTION|MACRO|EXECUTE|ITERATE|REVERSE|INTEGERS|STRINGS)\s*\{"
 )
+
+
+def _tex_document(content: BinaryIO) -> bool:
+    """Recognize a control word or a braced style command before any other material."""
+    lines = (line.removeprefix(b"\xef\xbb\xbf").partition(b"%")[0].strip() for line in content)
+    opening = b" ".join(islice(filter(None, lines), 2))
+    return _TEX_OPENING.match(opening) is not None
+
+
+_DOCUMENT_READERS: Final = dict.fromkeys(_TEX_SUFFIXES, _tex_document)
 
 
 class SourceLanguage(StrEnum):
@@ -122,18 +133,24 @@ class SourceLanguage(StrEnum):
 
     __repr__ = str.__repr__
 
-    PYTHON = "python", (".py", ".pyi", ".pyw"), "module", "module", (
+    PYTHON = "python", (
+        ".py", ".pyi", ".pyw", ".gyp", ".gypi", ".lmi", ".py3", ".pyde", ".pyp", ".pyt",
+        ".spec", ".tac", ".vpy", ".wsgi", ".xpy",
+    ), "module", "module", (
         "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy", "mypy_extensions",
         "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff", "typing_extensions",
     )
-    BASH = "bash", (".sh", ".bash", ".sbatch", ".slurm"), "function", "variable", ("shfmt",)
-    LISP = "lisp", (".el", ".lisp"), "function", "value"
+    BASH = "bash", (
+        ".sh", ".bash", ".bats", ".command", ".ksh", ".pacscript", ".sbatch", ".sh.in",
+        ".slurm", ".tmux", ".tool",
+    ), "function", "variable", ("shfmt",)
+    LISP = "lisp", (".el", ".lisp", ".emacs", ".emacs.desktop"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
     PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")
     MARKDOWN = "markdown", (".md",)
     TEX = "tex", _TEX_SUFFIXES
     JSON = "json", (".json",)
-    MAKE = "make", (".mk",)
+    MAKE = "make", (".mk", ".mak", ".make", ".makefile", ".mkfile")
     TOML = "toml", (".toml",)
     YAML = "yaml", (".yaml", ".yml")
 
@@ -141,11 +158,6 @@ class SourceLanguage(StrEnum):
     def suffix(self) -> str:
         """Give the suffix that files of the language usually carry."""
         return self.suffixes[0]
-
-    @classmethod
-    def of_suffix(cls, suffix: str) -> str | None:
-        """Name the language a file suffix selects."""
-        return _LANGUAGE_BY_SUFFIX.get(suffix)
 
     @classmethod
     def of_interpreter(cls, command: str) -> str | None:
@@ -253,8 +265,17 @@ class _ProgrammingSuffixes:
     ".zep", ".zig", ".zig.zon", ".zil", ".zimpl", ".zmpl", ".zpl", ".zs", ".zsh", ".zsh-theme",
 })
 
-_AMBIGUOUS_TEX_SUFFIXES: Final = frozenset(_TEX_SUFFIXES) & _ProgrammingSuffixes.SUFFIXES
-_REFUSED_SUFFIXES: Final = _ProgrammingSuffixes.SUFFIXES.difference(_LANGUAGE_BY_SUFFIX)
+    @classmethod
+    def suffix(cls, path: PurePath) -> str:
+        """Keep a compound programming suffix intact for both selection and refusal."""
+        name = path.name.lower()
+        position = name.find(".")
+        while position >= 0:
+            suffix = name[position:]
+            if suffix in cls.SUFFIXES:
+                return suffix
+            position = name.find(".", position + 1)
+        return path.suffix.lower()
 
 
 def _is_data_language(language: str | None) -> bool:
@@ -1083,28 +1104,19 @@ class Source:
     @classmethod
     def of_blob(cls, relative: str, content: bytes) -> Source:
         """Classify a regular Git blob by the decision of_file makes for a regular file."""
-        head = content[:_SHEBANG_LIMIT]
-        return cls._of_regular(
-            cls.first_line(head), PurePosixPath(relative), content=head,
-            binary=b"\x00" in head,
-        )
+        return cls._of_regular(cls.first_line(content), PurePosixPath(relative), io.BytesIO(content))
 
     @classmethod
     def of_file(cls, path: Path) -> Source:
         """Classify a file by its interpreter, basename, suffix and content, reading link targets."""
-        fallback = cls._of_path(path)
         mode = path.lstat().st_mode
         linked_file = stat.S_ISLNK(mode) and path.is_file()
         if stat.S_ISREG(mode) or linked_file:
             target_mode = mode if stat.S_ISREG(mode) else path.stat().st_mode
             first_line = _shebang_line(path)
-            content = _read_head(path)
-            return cls._of_regular(
-                first_line, path, content=content,
-                executable=bool(target_mode & 0o111),
-                binary=b"\x00" in content,
-            )
-        return fallback
+            with path.open("rb") as content:
+                return cls._of_regular(first_line, path, content, executable=bool(target_mode & 0o111))
+        return cls(cls._path_language(path, path.suffix.lower()))
 
     @classmethod
     def for_file(cls, root: Path, path: str) -> Source:
@@ -1131,9 +1143,9 @@ class Source:
             return None
         return _non_code_class(name, self.language)
 
-    @classmethod
-    def _of_path(cls, path: PurePosixPath | Path) -> Source:
-        return cls(_LANGUAGE_BY_NAME.get(path.name.lower(), SourceLanguage.of_suffix(path.suffix.lower())))
+    @staticmethod
+    def _path_language(path: PurePath, suffix: str) -> str | None:
+        return _LANGUAGE_BY_NAME.get(path.name.lower(), _LANGUAGE_BY_SUFFIX.get(suffix))
 
     @staticmethod
     def _interpret(first_line: str, path: PurePosixPath | Path) -> tuple[str | None, str | None]:
@@ -1148,47 +1160,36 @@ class Source:
 
     @classmethod
     def _of_regular(
-        cls, first_line: str, path: PurePosixPath | Path, *,
-        content: bytes, executable: bool = False, binary: bool = False,
+        cls, first_line: str, path: PurePosixPath | Path, content: BinaryIO, *, executable: bool = False,
     ) -> Source:
         language, unknown = cls._interpret(first_line, path)
-        suffix_language = cls._of_path(path).language
-        suffix = None if binary else cls._programming_suffix(path, content)
+        binary = b"\x00" in content.read(_SHEBANG_LIMIT)
         if language is not None:
             return cls(language, executable=executable, binary=binary)
-        if suffix is not None:
+        suffix = _ProgrammingSuffixes.suffix(path)
+        suffix_language = cls._path_language(path, suffix)
+        if unknown is not None and _is_data_language(suffix_language):
+            return cls(None, interpreter=unknown, executable=executable, binary=binary)
+        if not binary and _refused_suffix(suffix, content):
             return cls(
                 None, interpreter=unknown, executable=executable, binary=binary,
                 programming_suffix=suffix,
             )
-        if unknown is not None and not _is_code_language(suffix_language):
-            return cls(None, interpreter=unknown, executable=executable, binary=binary)
         return cls(suffix_language, interpreter=unknown, executable=executable, binary=binary)
 
-    @staticmethod
-    def _programming_suffix(
-        path: PurePosixPath | Path, content: bytes,
-    ) -> str | None:
-        name = path.name.lower()
-        position = name.find(".")
-        while position >= 0:
-            suffix = name[position:]
-            if suffix in _REFUSED_SUFFIXES or (
-                suffix in _AMBIGUOUS_TEX_SUFFIXES
-                and _TEX_DOCUMENT.search(content.decode("utf-8-sig", "replace")) is None
-            ):
-                return suffix
-            position = name.find(".", position + 1)
-        return None
 
-
-def _read_head(path: Path) -> bytes:
-    with path.open("rb") as stream:
-        return stream.read(_SHEBANG_LIMIT)
+def _refused_suffix(suffix: str, content: BinaryIO) -> bool:
+    if suffix not in _ProgrammingSuffixes.SUFFIXES:
+        return False
+    if recognize := _DOCUMENT_READERS.get(suffix):
+        content.seek(0)
+        return not recognize(content)
+    return suffix not in _LANGUAGE_BY_SUFFIX
 
 
 def _shebang_line(path: Path) -> str:
-    return Source.first_line(_read_head(path))
+    with path.open("rb") as stream:
+        return Source.first_line(stream.read(_SHEBANG_LIMIT))
 
 
 _TEST_SUFFIX: Final = "-test"
@@ -1215,7 +1216,7 @@ class _FileClass:
         return self.language is not None
 
 
-_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc"}) | frozenset(_TEX_SUFFIXES)
+_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc", *_DOCUMENT_READERS})
 _DOCUMENT_NAMES: Final = frozenset({"README", "LICENSE", "LICENCE", "COPYING", "NOTICE"})
 _CI_DIRECTORY: Final = (".github", "workflows")
 

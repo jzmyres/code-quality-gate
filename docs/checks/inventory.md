@@ -26,7 +26,7 @@ The first matching row places a file. No policy key changes the table.
 | `<language>` | Any other code. |
 | `fixture` | A file that is not code, in a `test` or `tests` directory. |
 | `ci` | A file under `.github/workflows`. |
-| `doc` | A file with suffix `.md`, `.rst`, `.org`, `.adoc` or a TeX document suffix (`.tex`, `.sty`, `.cls`, `.bib`, `.bst`, `.bbx`), or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
+| `doc` | A TeX document, a file with suffix `.md`, `.rst`, `.org` or `.adoc`, or a `README`, `LICENSE`, `LICENCE`, `COPYING` or `NOTICE` file, with or without `.txt`. |
 | `config` | A JSON, TOML, YAML, Make, Emacs Lisp data (`.eld`, `.dir-locals.el`, `.dir-locals-2.el`) or plain data (`.txt`, `.patch`, `.diff`, `.env`, `.conf`) file, or a file whose name starts with a dot. |
 | `other` | A file that is not code and matches no earlier row. |
 
@@ -38,8 +38,9 @@ Python files outside test directories follow the start directory and filename pa
 unittest discovery command or bundled sharder. When no such runner is declared, the Python
 discovery names are `test*.py`, `*_test.py` and `conftest.py`.
 
-A programming language suffix or a recognized shebang places a file in a code class. Emacs Lisp code
-uses `.el` or `.lisp`; `.eld` and the directory-local variable files `.dir-locals.el` and
+A known code suffix or a recognized shebang places a file in a code class. Emacs Lisp code
+uses `.el`, `.lisp`, `.emacs` or `.emacs.desktop`. Files with suffix `.eld` and the directory-local
+variable files `.dir-locals.el` and
 `.dir-locals-2.el` are Emacs Lisp data, so the convention table places them in a data class
 and no check compiles, lints or measures them as code. Plain data formats with suffixes `.txt`,
 `.patch`, `.diff`, `.env` and `.conf` are `plain-data`, so the convention table places them in
@@ -50,18 +51,24 @@ in `doc`, and a data file in a `test` or `tests` directory stays in `fixture`.
 
 A file with no known language suffix or name, no interpreter line, and no executable mode is an
 ordinary file of no known kind, even when its content is binary such as an image or compiled object.
-The programming-language suffixes are the `programming` entries of github-linguist's `languages.yml`,
-taken 2026-12-25, in lower case under the MIT licence, kept once in
-`quality_gate/files.py`; a suffix the gate already classes keeps that class. A file whose lower-case suffix is one of those programming-language suffixes and has no gate reader
-is unclassified: inventory fails and its message names the file and the suffix. A suffix that a
-language the gate reads shares with that list selects the language's reader, including the Shell
-suffixes `.sbatch` and `.slurm`. The TeX family is one document language with its declared suffixes
-(`.tex`, `.sty`, `.cls`, `.bib`, `.bst`, `.bbx` and the remaining TeX suffixes). Where a
-TeX suffix is also a programming-language suffix, its content decides through one TeX recognition;
-content that cannot be told is code and fails by name, so an Apex or Visual Basic `.cls` file stays
-unclassified. Binary content is never code, so a binary file passes. A file with an unknown
+The gate keeps the suffixes from the `programming` entries of github-linguist's `languages.yml`
+in `quality_gate/files.py`, taken 2026-12-25 in lower case under the MIT licence.
+The longest listed suffix wins, so `.sh.in` selects Shell and `.coffee.md` remains unclassified.
+Unambiguous suffixes for supported languages select their readers, including `.sbatch` and
+`.slurm` for Shell. A suffix shared by multiple programming languages without a clear reader
+still needs a recognized interpreter. Inventory names the file and suffix when it cannot
+classify text with a programming suffix.
+
+TeX documents use the TeX extensions from [Linguist](https://github.com/github-linguist/linguist/blob/main/lib/linguist/languages.yml)
+(`.tex`, `.aux`, `.bbx`, `.cbx`, `.cls`, `.dtx`, `.ins`, `.lbx`, `.ltx`, `.mkii`, `.mkiv`, `.mkvi`,
+`.sty`, `.toc`), plus BibTeX databases (`.bib`) and styles (`.bst`). For suffixes also on the
+programming list (`.cls` and `.bst`), the first material after whitespace and percent comments
+must be a TeX control word or a BibTeX style command with an opening brace. Comments alone
+and markers later in an Apex or Visual Basic class cannot identify a document.
+
+Binary content does not trigger a programming suffix refusal. A file with an unknown
 interpreter line or a malformed shebang is unclassified unless the filename identifies a known code
-language; an executable non-binary file without a known code language is unclassified too.
+language. An executable non-binary file without a known code language is unclassified too.
 Inventory fails in either case and its message names the interpreter, the suffix or the executable
 kind. The decision uses the file's content, mode, interpreter line and known language suffixes,
 never a list of harmless names.
