@@ -1924,7 +1924,8 @@ def _shell_positional_dispatch(body: JsonObject, fields: _ShellFields) -> int | 
         command = _simple_shell_command(statement, fields)
         if command is None:
             return None
-        if command.get("Type") == _SHELL_DECLARATION and fields.read(command, "Variant.Value", str) == "local":
+        if (command.get("Type") == _SHELL_DECLARATION
+                and fields.read(command, "Variant.Value", str) == "local"):
             continue
         args = _shell_dispatch_args(command, fields)
         if not args:
