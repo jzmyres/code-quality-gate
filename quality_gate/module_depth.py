@@ -303,6 +303,7 @@ ADAPTER = AdapterDescriptor(
             "owner 12-18: the 90th percentile, 18.5, of the resolved used module-level names of each "
             "of the 116 production files of the gate at 93aabf7 and the harness at b3058fe, rounded down"
         ),
+        spread_rules={"threshold": "module_depth/move"},
     ),
     read_languages=_read_languages,
     can_skip_empty_selection=lambda _context: False,

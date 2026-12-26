@@ -326,7 +326,7 @@ class CatalogBoundTests(_CatalogCase):
             name for adapter in adapters.ADAPTERS.keys() & {*_CODE_SHAPE, *_ANALYSER_AND_POLICY}
             for name, _standard in adapters.ADAPTERS[adapter].profile_rule.limits
         }
-        self.assertEqual(limits | {"threshold"}, set(cases))
+        self.assertEqual(limits | {"threshold"}, set(cases) | {"pylint.max-args"})
         for name, (module, default, raised, prefix) in cases.items():
             with self.subTest(bound=name):
                 shutil.rmtree(self.cases())
@@ -513,6 +513,7 @@ class CatalogCommandTests(_CatalogCase):
             required=False, repository_wide=True, threshold=3,
             limits=(("ceiling", 0), ("floor_tokens", 2)),
         )
+        vars(profile)["spread_rules"] = {}
         vars(descriptor)["profile_rule"] = profile
         try:
             self.assertEqual(
@@ -528,14 +529,20 @@ class CatalogCommandTests(_CatalogCase):
                 [
                     "adapter 'standard-fixture': no bound text for threshold 3",
                     "adapter 'standard-fixture': no bound text for floor_tokens",
+                    "adapter 'standard-fixture': limit threshold names no rule for the same "
+                    "work spread over more parts",
                 ],
             )
             vars(descriptor)["profile_rule"] = replace(
                 profile, threshold_reason="exercise a stated bound",
                 limit_reasons={"floor_tokens": "exercise a stated limit"},
+                spread_rules={
+                    "threshold": "source_chars/character", "floor_tokens": "source_chars/decode",
+                },
             )
             self.assertIsNone(checks._threshold_gap(descriptor))
             self.assertIsNone(checks._limits_gap(descriptor))
+            self.assertIsNone(checks._spread_gap(descriptor))
             self.assertEqual(checks._standard_gaps({descriptor.name: descriptor}), [])
         except NotImplementedError as error:
             self.fail(f"the catalog does not name a bound without reason text: {error}")

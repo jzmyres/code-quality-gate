@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import time
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
@@ -156,6 +157,8 @@ def _finding(row: _Cost, limits: _CostLimits) -> Finding:
 class _ChangedScope:
     ids: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     new_ids: dict[tuple[str, str], set[str]] = field(default_factory=dict)
+    removed: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    new_files: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
     commit: str | None = None
     reason: str | None = None
 
@@ -176,7 +179,10 @@ def _changed_scope(context: AdapterContext, changed_ceiling: float | None) -> _C
         changes = discover_changed_tests(context, base.commit, names=context.check.required)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         return _ChangedScope(commit=base.commit, reason=str(error))
-    return _ChangedScope(commit=base.commit, ids=changes.ids, new_ids=changes.new_ids())
+    return _ChangedScope(
+        commit=base.commit, ids=changes.ids, new_ids=changes.new_ids(),
+        removed=changes.removed, new_files=changes.new_files,
+    )
 
 
 def _check_median(check: CheckDef, suites: list[_SuiteCosts]) -> tuple[float | None, str | None]:
@@ -370,6 +376,48 @@ class _CostEvidence:
                 rows.append(row)
         return rows, frozenset(changed_subjects)
 
+    def _spread_groups(self, rows: list[_Cost]) -> dict[tuple[str, str, str], list[_Cost]]:
+        by_subject = {row["subject"]: row for row in rows}
+        grouped: dict[tuple[str, str, str], list[_Cost]] = defaultdict(list)
+        for (suite, language), files in sorted(self.scope.new_files.items()):
+            for name, path in files.items():
+                row = by_subject.get(f"{suite}:{name}")
+                if row is not None:
+                    grouped[(suite, language, path)].append(row)
+        return grouped
+
+    def _spread_case(
+        self, key: tuple[str, str, str], group: list[_Cost], gone: int, threshold: float,
+    ) -> list[Finding]:
+        suite, _language, path = key
+        total = sum(row["cost_medians"] for row in group)
+        if total <= threshold:
+            return []
+        return [Finding(
+            f"{suite}:{path}", total, f"suite {suite}",
+            {
+                "file": path, "removed_tests": gone,
+                "new_tests": [row["id"] for row in sorted(group, key=lambda item: item["id"])],
+                "cost_medians": total, "cpu_seconds": sum(
+                    row["cpu_seconds"] for row in group
+                ),
+            },
+            threshold=threshold, rule=f"{ADAPTER.name}/test-cost",
+        )]
+
+    def spread_findings(self, check: CheckDef, rows: list[_Cost]) -> list[Finding]:
+        """Report a removed test replaced by several new tests totaling over the ceiling."""
+        threshold = self.changed_ceiling
+        if threshold is None:
+            threshold = check.threshold
+        assert threshold is not None
+        findings: list[Finding] = []
+        for key, group in sorted(self._spread_groups(rows).items()):
+            gone = Counter(self.scope.removed.get(key[:2], {}).values()).get(key[2], 0)
+            if gone and len(group) > gone:
+                findings.extend(self._spread_case(key, group, gone, threshold))
+        return findings
+
     def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
         ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
         return {
@@ -409,7 +457,10 @@ def _confirmed_costs(
     confirmation.report(context.prefix)
     evidence.leftovers.extend(confirmation.leftovers)
     return (
-        [_finding(row, limits) for row in costs if "alone" not in row],
+        [
+            *(_finding(row, limits) for row in costs if "alone" not in row),
+            *evidence.spread_findings(context.check, costs),
+        ],
         measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
         confirmation.reasons,
     )
@@ -468,6 +519,10 @@ ADAPTER = AdapterDescriptor(
                 "1320096 (owner 12-03 via Fable review); new, assertion-altered and setup-changed tests "
                 "are confirmed alone against this ceiling"
             ),
+        },
+        spread_rules={
+            "threshold": "test_cost/test-cost",
+            _CHANGED_CEILING_FIELD: "test_cost/test-cost",
         },
     ),
     can_skip_empty_selection=lambda _context: True,

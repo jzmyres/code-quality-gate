@@ -1,0 +1,9 @@
+rule = "shape/RFB"
+language = "python"
+expect = "pass"
+
+[files]
+"README.md" = "# fixture\n"
+".gitignore" = "__pycache__/\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
+"src/mod.py" = "def alpha(value):\n    return value + 1\n\n\ndef beta(value):\n    return value * 2\n\n\nalpha(1)\nbeta(2)\n"

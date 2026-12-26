@@ -253,7 +253,14 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
-    profile_rule=ProfileRule(0, "lint", required=True, coverage_priority=10),
+    profile_rule=ProfileRule(
+        0, "lint", required=True, coverage_priority=10,
+        limits=((RUFF_MAX_ARGS, RUFF_FLOOR_LIMITS[RUFF_MAX_ARGS]),),
+        limit_reasons={
+            RUFF_MAX_ARGS: "Ruff PLR0913 bounds a function's parameters at the standard floor",
+        },
+        spread_rules={RUFF_MAX_ARGS: "shape/CPF"},
+    ),
     layer=Layer.DETAIL,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
     configuration_inputs=_judged_configuration,

@@ -1981,6 +1981,11 @@ ADAPTER = AdapterDescriptor(
             "clone_min_tokens": _SHAPE_REASON,
             "clone_similarity": _SHAPE_REASON,
         },
+        spread_rules={
+            "max_chain": "shape/CPF",
+            "clone_min_tokens": "shape/CPF",
+            "clone_similarity": "shape/CPF",
+        },
     ),
     layer=Layer.SHAPE,
     guidance=AdapterGuidance(

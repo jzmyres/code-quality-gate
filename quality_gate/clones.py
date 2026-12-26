@@ -777,6 +777,7 @@ ADAPTER = AdapterDescriptor(
                 "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"
             ),
         },
+        spread_rules={"min_tokens": "shape/RFB"},
     ),
     layer=Layer.INTERFACE,
     reports_clone_groups=True,

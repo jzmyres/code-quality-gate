@@ -199,6 +199,7 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         6, "crap", required=True, coverage_priority=6,
         threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
+        spread_rules={"threshold": "shape/RC"},
     ),
     read_languages=_read_languages,
     layer=Layer.DETAIL,

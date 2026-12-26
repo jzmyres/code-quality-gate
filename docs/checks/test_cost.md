@@ -137,6 +137,9 @@ median CPU time of all measured tests in the original run. For a repeated native
 suite, its highest measured CPU time counts once. Both ceilings must be finite and nonnegative.
 `max_changed_test_cost_medians` is optional and must be at most `max_test_cost_medians`.
 The check reports violations of the applicable ceiling.
+A removed base test replaced by several new tests in the same file whose combined in-run cost exceeds
+the applicable ceiling is a `test_cost/test-cost` finding for the file; the comparison uses this run's
+readings and median and never a stored time.
 A finding's subject is `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its
 native case ID.
 

@@ -21,6 +21,29 @@ has no reader for is refused by the inventory alone, not at policy load.
 The standard profile owns the banned names and minimum length in
 [names](names.md#source-names).
 
+## Part limits and spread rules
+
+Each standard limit above zero on a part names the catalog rule that rejects the same work spread over
+more parts. No policy entry enables or changes these rules.
+
+| Limit | Rule |
+| --- | --- |
+| `crap` function threshold | `shape/RC` |
+| `module_depth` per-file bound | `module_depth/move` |
+| `test_cost` unchanged and changed ceilings | `test_cost/test-cost` |
+| lint `pylint.max-args` | `shape/CPF` |
+| shape `max_chain` | `shape/CPF` |
+| shape `clone_min_tokens` | `shape/CPF` |
+| shape `clone_similarity` | `shape/CPF` |
+| clones `min_tokens` | `shape/RFB` |
+
+Registration refuses an adapter whose positive threshold or limit names no rule. Every registered limit
+has an over-limit, spread and reduced catalog fixture pair under
+`tests/fixtures/catalog/spread-ADAPTER-KEY-{over,spread,reduced}.toml`; the gate's suite runs every
+registered pair so a new limit cannot arrive without one. The over fixture reports the limit rule, the
+spread fixture reports the named rule while the parts meet the limit, and the reduced fixture reports
+nothing.
+
 The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
 `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
 configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and

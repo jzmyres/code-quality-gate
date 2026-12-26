@@ -1,0 +1,9 @@
+rule = "shape/CPF"
+language = "python"
+expect = "flag"
+
+[files]
+"README.md" = "# fixture\n"
+".gitignore" = "__pycache__/\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
+"src/mod.py" = "def first(value):\n    return first_b(first_a(value))\n\n\ndef first_a(value):\n    total = value + 0\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    return total\n\n\ndef first_b(value):\n    total = value * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    return total\n\n\ndef second(item):\n    return second_b(second_a(item))\n\n\ndef second_a(item):\n    total = item - 0\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    total = total + 1\n    return total\n\n\ndef second_b(item):\n    total = item + item\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    total = total * 2\n    return total\n\n\nfirst(1)\nsecond(2)\n"

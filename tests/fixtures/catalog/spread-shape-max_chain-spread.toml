@@ -1,0 +1,9 @@
+rule = "shape/CPF"
+language = "python"
+expect = "flag"
+
+[files]
+"README.md" = "# fixture\n"
+".gitignore" = "__pycache__/\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
+"src/mod.py" = "def hub():\n    return left_one(1) + right_one(1)\n\n\ndef left_one(value):\n    return left_two(value) + 1\n\n\ndef left_two(value):\n    return left_three(value) + 1\n\n\ndef left_three(value):\n    return value + 1\n\n\ndef right_one(value):\n    return right_two(value) + 1\n\n\ndef right_two(value):\n    return right_three(value) + 1\n\n\ndef right_three(value):\n    return value + 2\n\n\nhub()\n"

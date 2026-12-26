@@ -676,6 +676,8 @@ def _changed_tests(
 class _DiscoveredChanges:
     ids: dict[tuple[str, str], set[str]]
     groups: list[_Replay]
+    removed: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    new_files: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
 
     def new_ids(self) -> dict[tuple[str, str], set[str]]:
         ids: dict[tuple[str, str], set[str]] = {}
@@ -686,11 +688,21 @@ class _DiscoveredChanges:
         return ids
 
 
+def _suite_file_changes(
+    known: dict[str, _TestDefinition], candidate: SuiteEvidence, tests: dict[str, _JudgedTest],
+) -> tuple[dict[str, str], dict[str, str]]:
+    removed = {name: known[name].file for name in known.keys() - candidate.tests.keys()}
+    new_files = {test.name: test.file for test in tests.values() if test.kind == "new"}
+    return removed, new_files
+
+
 def _discover_changed(
     root: Path, candidate: Iterable[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
 ) -> _DiscoveredChanges:
     groups = []
     changed: dict[tuple[str, str], set[str]] = {}
+    removed: dict[tuple[str, str], dict[str, str]] = {}
+    new_files: dict[tuple[str, str], dict[str, str]] = {}
     counts: Counter[_TestKind] = Counter()
     for suite in candidate:
         try:
@@ -702,7 +714,9 @@ def _discover_changed(
             raise MeasurementUnavailableError(
                 f"suite {suite.name} on the candidate could not collect {detail}"
             )
-        tests, setup = _changed_tests(candidate_evidence, historic.seen.get(suite.key, {}))
+        known = historic.seen.get(suite.key, {})
+        tests, setup = _changed_tests(candidate_evidence, known)
+        removed[suite.key], new_files[suite.key] = _suite_file_changes(known, candidate_evidence, tests)
         changed_ids = changed.setdefault(suite.key, set())
         changed_ids.update(tests)
         changed_ids.update(row["subject"] for row in setup)
@@ -710,7 +724,7 @@ def _discover_changed(
         evidence.findings.extend(setup)
         groups.append(_Replay(suite, tests, historic.started.get(suite.key)))
     evidence.counts = counts
-    return _DiscoveredChanges(changed, groups)
+    return _DiscoveredChanges(changed, groups, removed, new_files)
 
 
 def _exempt_characterizations(

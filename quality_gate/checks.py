@@ -2087,11 +2087,19 @@ def _limits_gap(descriptor: AdapterDescriptor) -> str | None:
     return None
 
 
+def _spread_gap(descriptor: AdapterDescriptor) -> str | None:
+    """Name the first positive limit in DESCRIPTOR without a named spread rule, or nothing."""
+    profile = vars(descriptor).get("profile_rule")
+    if not isinstance(profile, ProfileRule):
+        return None
+    return profile.spread_gap(f"adapter {descriptor.name!r}")
+
+
 def _adapter_standard_gaps(descriptor: AdapterDescriptor) -> list[str]:
     """Name every missing standard text in DESCRIPTOR."""
     gaps = (
         _guidance_gap(descriptor), _measured_gap(descriptor),
-        _threshold_gap(descriptor), _limits_gap(descriptor),
+        _threshold_gap(descriptor), _limits_gap(descriptor), _spread_gap(descriptor),
     )
     return [gap for gap in gaps if gap is not None]
 
