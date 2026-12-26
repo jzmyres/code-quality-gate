@@ -42,7 +42,6 @@ from typing import (
     TypedDict,
     runtime_checkable,
 )
-from unittest.mock import AsyncMock
 
 if not __package__:
     __package__ = "_qg_shard_support"
@@ -246,13 +245,6 @@ def _assert_offsets(code: CodeType, spans: tuple[_AssertSpan, ...]) -> frozenset
     )
 
 
-def _assertion_methods(cls: type) -> set[CodeType]:
-    return {
-        method.__code__ for name, method in vars(cls).items()
-        if isinstance(method, FunctionType) and name == method.__name__ and name.startswith("assert")
-    }
-
-
 class _AssertionCounter:
     """Observe entry to assertion statements and assertion implementations."""
 
@@ -272,11 +264,12 @@ class _AssertionCounter:
             "assertLogs": case.assertLogs(),
             "assertNoLogs": case.assertNoLogs(),
         }
-        self._methods = _assertion_methods(unittest.TestCase)
-        self._methods.difference_update(vars(unittest.TestCase)[name].__code__ for name in contexts)
-        for cls in AsyncMock.__mro__:
-            self._methods.update(_assertion_methods(cls))
-        self._methods.update(vars(type(context))["__exit__"].__code__ for context in contexts.values())
+        self._context_factories = {
+            vars(unittest.TestCase)[name].__code__ for name in contexts
+        }
+        self._methods = {
+            vars(type(context))["__exit__"].__code__ for context in contexts.values()
+        }
 
     def observe_method(self, method: FunctionType) -> None:
         """Observe the implementation of a runner's assertion method."""
@@ -338,21 +331,38 @@ class _AssertionCounter:
             if filename not in self._spans:
                 self._spans[filename] = self._read_spans(filename)
             self._offsets[code] = (
-                frozenset(offset for offset, _ in dis.findlinestarts(code)) if code in self._methods
+                frozenset(offset for offset, _ in dis.findlinestarts(code))
+                if self._assertion_implementation(code)
                 else _assert_offsets(code, self._spans[filename])
             )
         return self._offsets[code]
 
-    def _read_spans(self, filename: str) -> tuple[_AssertSpan, ...]:
+    def _assertion_implementation(self, code: CodeType) -> bool:
+        if code in self._context_factories:
+            return False
+        if code in self._methods:
+            return True
+        if not code.co_name.lower().startswith("assert"):
+            return False
+        path = self._source_path(code.co_filename)
+        return path is not None and not path.is_relative_to(self._root)
+
+    def _source_path(self, filename: str) -> Path | None:
         if filename.startswith("<"):
+            return None
+        try:
+            return (self._root / filename).resolve()
+        except (OSError, RuntimeError):
+            return None
+
+    def _read_spans(self, filename: str) -> tuple[_AssertSpan, ...]:
+        path = self._source_path(filename)
+        if path is None or not path.is_relative_to(self._root):
             return ()
         try:
-            path = (self._root / filename).resolve()
-            if path.is_relative_to(self._root):
-                return _assert_spans(read_python(str(path), path).tree)
+            return _assert_spans(read_python(str(path), path).tree)
         except (OSError, RuntimeError, SourceReadError):
             return ()
-        return ()
 
 
 _ASSERTION_COUNTER: _AssertionCounter | None = None

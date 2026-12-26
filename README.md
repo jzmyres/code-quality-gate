@@ -23,6 +23,9 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 
 Test runs and per-function CRAP scores are measured evidence. Each [CRAP check](docs/checks/crap.md)
 uses `adapter = "crap"` and names one language sub-table.
+A passing test must execute an assertion: Python counts `assert` statements, calls to assertion
+functions outside the repository whose own name starts with `assert` in any case, and context
+checks that run on exit. An assertion implemented in C and called directly is not seen.
 
 | Language | CRAP sub-table | Coverage evidence |
 | --- | --- | --- |

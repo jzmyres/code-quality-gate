@@ -29,14 +29,16 @@ or supplies missing or malformed test evidence. An aggregate count cannot overri
 failures. A timeout or signal fails the suite. A command that cannot start gives an execution
 error. The report retains native outcomes and ERT expectedness and conditions.
 A passing test must execute an assertion. Python workers observe instructions at
-`assert` statements, unittest assertion methods, and pytest's exception and
-warning checks. The ERT child reads the `should` forms recorded in the test's
+`assert` statements, entry to assertion functions outside the judged repository whose
+own name starts with `assert` in any case, and context checks that run on exit, such as
+pytest's exception and warning checks. The ERT child reads the `should` forms recorded in the test's
 result. Both include assertions reached through helpers. A passing test with
 zero evidence fails with a `test executed no assertion` finding naming that
 test. When per-test assertion measurement is unavailable, the result names the
 language and the driver `test assertions`, and the runner reports that reader gap
 like any other: it prints `check: tests: python: not measured (no test assertions
 reader)` and records the row in `measurement.missing_readers` with empty `paths`.
+An assertion implemented in C and called directly is not observed.
 Each Python unittest case compares `sys.argv`, `sys.path` and `os.environ` before and after it
 runs. `sys.argv` and `sys.path` are compared as lists and `os.environ` as a mapping. A case that
 leaves any of them changed fails with a `tests/leak` finding naming the changed variable and entries.
