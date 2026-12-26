@@ -19,7 +19,7 @@ from quality_gate.comments import CommentSource, ReadError
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
 from quality_gate.files import SourceLanguage
-from quality_gate.languages import NativeFunction, ShapeSources, VariantShapes
+from quality_gate.languages import Languages, NativeFunction, ShapeSources, VariantShapes
 from quality_gate.lint import LintSpec
 from quality_gate.policy import GateError, UnsupportedError
 from quality_gate.runner import RunLimits, RunResult, read_child, run
@@ -122,7 +122,7 @@ from quality_gate.comments import CommentSource
 from quality_gate.elisp_rules import DEFAULT_RULES
 from quality_gate.graph_evidence import DependencyEvidence, GraphSource, SourceReadError
 from quality_gate.files import SourceLanguage
-from quality_gate.languages import ShapeSources
+from quality_gate.languages import Languages, ShapeSources
 from quality_gate.lint import LintSpec
 from quality_gate.runner import RunLimits, run
 
@@ -174,6 +174,7 @@ def graph_reader():
     graph = GraphSource(
         root, files, {item: item for item in files},
         DependencyEvidence(python_import_roots=()), None, 30,
+        Languages({}).reader("launch_contract"),
     )
     edges = [[edge.source, edge.target, edge.line, edge.kind]
              for edge in elisp_lang.measure_edges(graph, files, None)]
@@ -314,6 +315,7 @@ class BindingReaderTests(FixtureCase):
         generality = speculative_generality.Measurement()
         graph = GraphSource(
             self.repo, files, {path: path}, DependencyEvidence(python_import_roots=()), None, 30,
+            Languages(adapters.language_drivers()).reader("launch_contract"),
         )
 
         error_readers: dict[str, Callable[[], object]] = {
@@ -518,6 +520,7 @@ class BindingReaderTests(FixtureCase):
         graph = GraphSource(
             self.repo, files, {path: path for path in files},
             DependencyEvidence(python_import_roots=()), None, 30,
+            Languages(adapters.language_drivers()).reader("launch_contract"),
         )
 
         def generality_failure() -> list[tuple[str, int | None]]:
@@ -639,7 +642,10 @@ class BindingReaderTests(FixtureCase):
         self.assertEqual(errors, [])
         self.assertEqual({(row.path, row.target) for row in aliases}, expected)
         evidence = DependencyEvidence(python_import_roots=())
-        graph = GraphSource(self.repo, files, {path: path for path in files}, evidence, None, 30)
+        graph = GraphSource(
+            self.repo, files, {path: path for path in files}, evidence, None, 30,
+            Languages(adapters.language_drivers()).reader("launch_contract"),
+        )
         self.assertEqual(list(elisp_lang.measure_edges(graph, files, None)), [])
         self.assertEqual({row["file"] for row in evidence.providers if row["line"] == 4}, set(files))
         reads, failures = elisp_facts.measure_env_surface(self.repo, files, budget=30)

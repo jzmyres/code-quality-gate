@@ -18,7 +18,7 @@ from .files import (
     Repository,
 )
 from .gate_result import RESULT_SCHEMA, RunDocument
-from .interface import TABLE as INTERFACE
+from .interface import table
 from .policy import Config, ConfigDocument, GateError, UsageError
 from .survey import command_survey
 from .tools import (
@@ -30,6 +30,10 @@ from .tools import (
     tool_cache_override,
 )
 
+INTERFACE = table(
+    name for name, driver in language_drivers().items()
+    if driver.suite is not None or driver.crap is not None
+)
 _CHECK_COMMAND = "check"
 _MUTATE_COMMAND = "mutate"
 _SURVEY_COMMAND = "survey"

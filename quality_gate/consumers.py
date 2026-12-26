@@ -23,24 +23,24 @@ def _language_launches(
             yield from driver(context.root, paths, contracts)
 
 
-def _form_names(
+def _read_forms(
     context: AdapterContext, forms: Mapping[str, list[tuple[Launch, str]]],
-) -> tuple[dict[str, set[str]], list[Launch]]:
-    """Name what the launched forms refer to, and the launches whose form cannot be read."""
+    functions: defaultdict[str, set[str]],
+) -> list[Launch]:
+    """Collect function names from launched forms and return unreadable launches."""
     driver_for: Callable[[str | None], languages.FormDriver] = languages.Languages(
         context.language_drivers,
     ).reader("forms")
-    named: dict[str, set[str]] = {}
     unread: list[Launch] = []
     for language, entries in forms.items():
         launches, texts = zip(*entries, strict=True)
         read = driver_for(language)(context.root, list(texts))
-        named[language] = set[str]().union(*read)
+        functions[language].update(*read)
         unread.extend(
             launch for launch, found in zip(launches, read, strict=True)
             if COMPUTED in "".join(found)
         )
-    return named, unread
+    return unread
 
 
 def _packaging_definitions(
@@ -91,9 +91,7 @@ def measure_consumers(
                 functions[language].add(value)
             case Launch(entry=Entry.FORM, language=str(language), value=str(value)):
                 forms[language].append((launch, value))
-    referred, refused = _form_names(context, forms)
-    for language, names in referred.items():
-        functions[language].update(names)
+    refused = _read_forms(context, forms, functions)
     unread = sorted([*unresolved, *refused], key=lambda launch: (launch.path, launch.line, launch.entry))
     packaged = frozenset(_packaging_definitions(context, classified))
     return partial(_consumed, context, functions, packaged), unread

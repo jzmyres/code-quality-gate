@@ -222,7 +222,7 @@ class CrapLanguageStepTests(unittest.TestCase):
                         crap=driver_type(
                             measure=lambda _context, _selected, _facts=facts,
                             _records=records, _type=facts_type: _type(_records, **_facts),
-                            metric_version="fixture/1",
+                            check_id=f"crap-{language}", metric_version="fixture/1",
                         ),
                     )
                     effective = dict(drivers)

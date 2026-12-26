@@ -1,11 +1,9 @@
 """The gate's offered interface: commands, options, optional checks and policy keys."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
-
-from .files import InventoryClasses
 
 
 @dataclass(frozen=True)
@@ -18,7 +16,7 @@ class _Entry:
     purpose: str
 
 
-TABLE: Mapping[str, _Entry] = MappingProxyType({
+_ENTRIES = MappingProxyType({
     "check": _Entry(
         "command",
         "what does the gate find in a tree, or in the named change from its base?",
@@ -397,12 +395,17 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
         "maintainer",
         "set a check's numeric threshold; the standard fixes it",
     ),
-} | {
-    name: _Entry(
-        "policy",
-        f"which suite or CRAP coverage table measures {name} code?",
-        "person",
-        f"declare the {name} suite or coverage table a check reads",
-    )
-    for name, kind in InventoryClasses.TABLE.items() if kind.code and not kind.test
 })
+
+
+def table(languages: Iterable[str]) -> Mapping[str, _Entry]:
+    """Include a policy key for each registered suite or coverage language."""
+    return MappingProxyType(_ENTRIES | {
+        name: _Entry(
+            "policy",
+            f"which suite or CRAP coverage table measures {name} code?",
+            "person",
+            f"declare the {name} suite or coverage table a check reads",
+        )
+        for name in languages
+    })

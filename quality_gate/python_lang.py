@@ -2427,8 +2427,6 @@ def measure_edges(
             heads.add(module_files[path.name])
         for head in heads:
             shadow_modules.setdefault(head, module)
-    if graph.commands is None:
-        raise ValueError("Python module graph requires launch contracts")
     return _python_edges(
         imports,
         graph.evidence.reader_refusals,

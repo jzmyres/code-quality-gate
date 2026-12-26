@@ -414,11 +414,7 @@ def launch_violations(path: str, text: str, tracked: set[str]) -> list[tuple[str
 
 class InterfaceTests(TestCase):
     def table(self) -> Mapping[str, _EntryView]:
-        try:
-            from quality_gate import interface
-        except ImportError as error:
-            raise AssertionError(f"the gate interface table is missing: {error}") from error
-        values = interface.TABLE
+        values = cli.INTERFACE
         assert isinstance(values, Mapping), "the gate interface table is not a mapping"
         return values
 

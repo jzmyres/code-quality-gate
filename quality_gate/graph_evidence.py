@@ -231,7 +231,7 @@ class GraphSource:
     evidence: DependencyEvidence
     evidence_dir: Path | None
     budget: int
-    commands: ContractLookup | None = None
+    commands: ContractLookup
 
 
 GraphRows = dict[str, list[JsonObject]]
