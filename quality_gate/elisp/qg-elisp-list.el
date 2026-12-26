@@ -159,12 +159,9 @@ A pattern such as (let NAME VALUE) has no binding list."
   (condition-case failure
       (with-temp-buffer
         (insert text)
-        (goto-char (point-min))
-        (let ((read-circle nil)
-              (count 0))
-          (while (progn (forward-comment (point-max)) (not (eobp)))
-            (setq count (+ count (qg-elisp-list--definition-count (read (current-buffer))))))
-          count))
+        (qg-elisp-mask-labels)
+        (cl-loop for entry in (qg-elisp-mask-entries (point-min) (point-max))
+                 sum (qg-elisp-list--definition-count (car entry))))
     ((invalid-read-syntax end-of-file) (and failure nil))))
 
 (defun qg-elisp-list--string-values ()
@@ -218,7 +215,6 @@ A pattern such as (let NAME VALUE) has no binding list."
              (lambda (buffer _filename)
                (setq error-stage "reader")
                (with-current-buffer buffer
-                 (qg-elisp-mask-labels)
                  (setq forms (qg-elisp-mask-read))
                  (setq content (buffer-string)))))
             (list content forms)))

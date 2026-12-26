@@ -2279,24 +2279,29 @@ source "$(dirname "$0")/sibling.sh"
             "  (require #3#)\n"
             "  '#4=[(require 'fixture) #4#]\n"
             "  '#5=(require 'fixture)\n"
-            "  #5#)\n",
+            "  #5#\n"
+            '  (require \'fixture "fixture"))\n',
             [
                 _outside_row("a.el", 5, "computed require feature"),
                 _outside_row("a.el", 6, "computed require filename"), _labelled_code("a.el", 6),
                 _outside_row("a.el", 7, "computed require feature"), _labelled_code("a.el", 7),
                 _labelled_code("a.el", 10),
             ],
+            [edge("a.el", "fixture.el", 11, "require")],
         )
 
-    def assert_labelled_require_located(self, source: str, outside: list[_Row]) -> None:
+    def assert_labelled_require_located(
+        self, source: str, outside: list[_Row], edges: Sequence[_Row] = (),
+    ) -> None:
         self.configure_graph(elisp=True)
         self.add_file("a.el", source)
         self.add_file("fixture.el", "(provide 'fixture)\n")
         context = self.graph_context(["a.el", "fixture.el"], ("fixture.el",))
         result = module_graph._run_module_graph(context)
-        self.assert_elisp_outcomes(_measurement(result), [], outside)
-        self.assertEqual(result.outcome, "pass")
-        self.assertEqual(result.findings, [])
+        self.assert_elisp_outcomes(_measurement(result), list(edges), outside)
+        self.assertEqual(result.outcome, "fail" if edges else "pass")
+        measured = [row.measurement for row in _ratchet_rows(result)]
+        self.assertEqual(measured, [{"edge": item} for item in edges])
 
     def test_module_graph_elisp_compile_time_bare_list_reader_label(self) -> None:
         self.assert_labels_read((

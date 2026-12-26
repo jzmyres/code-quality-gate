@@ -311,10 +311,16 @@ class ElispCrapTests(FixtureCase):
     def test_shared_structure_and_character_literals_are_covered(self) -> None:
         self.add_file("src/core.el", "(progn (defun shared () (list ?\" ?) '(#1=(a) #1#))))\n")
         self.add_file("tests/suite.el", simple_suite("(should (equal (nth 2 (shared)) '((a) (a))))"))
-        self.write_config(crap_config(threshold=100))
         _result, _document, check = self.run_crap()
         values = {name: row["value"] for name, row in by_subject(check).items()}
         self.assertEqual(values, {"src/core.el:shared": 1})
+
+    def test_coverage_keeps_reader_labels_in_scope_across_a_progn(self) -> None:
+        self.add_file("src/core.el", "(progn (defconst value '#1=(a)) (defun shared () '#1#))\n")
+        self.add_file("tests/suite.el", simple_suite("(should (eq value (shared)))"))
+        _result, document, check = self.run_crap()
+        self.assertEqual(self.check_by_id(document, "legacy-tests")["outcome"], "pass")
+        self.assertEqual(by_subject(check)["src/core.el:shared"]["value"], 1)
 
     def test_nested_functions_begin_unexecuted(self) -> None:
         self.add_file("src/core.el", NESTED_SOURCE)

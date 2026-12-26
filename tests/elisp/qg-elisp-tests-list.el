@@ -12,48 +12,48 @@
 (require 'qg-elisp-list)
 (require 'qg-elisp-complexity)
 
-(defun qg-elisp-tests--walked (form)
+(defvar qg-elisp-tests-list--level nil
+  "Level that a walked form sees.")
+
+(defun qg-elisp-tests-list--walked (form)
   "Return each atom of the tree FORM with the level it is seen at."
   (if (atom form)
-      (list (cons (symbol-name form) qg-elisp-tests--level))
-    (let ((qg-elisp-tests--level (1+ qg-elisp-tests--level)))
-      (mapcan (lambda (part) (qg-elisp-walk-later #'qg-elisp-tests--walked part)) form))))
+      (list (cons (symbol-name form) qg-elisp-tests-list--level))
+    (let ((qg-elisp-tests-list--level (1+ qg-elisp-tests-list--level)))
+      (mapcan (lambda (part) (qg-elisp-walk-later #'qg-elisp-tests-list--walked part)) form))))
 
-(defun qg-elisp-tests--nested (depth)
+(defun qg-elisp-tests-list--nested (depth)
   "Return a list nested DEPTH levels deep."
   (let (form)
     (dotimes (_ depth form)
       (setq form (list form)))))
 
-(defvar qg-elisp-tests--level nil
-  "Level that a walked form sees.")
-
 (ert-deftest qg-elisp-walk-keeps-order-and-scope-at-any-depth ()
   "Return rows in source order with the bindings of the form that postponed them."
   (let ((qg-elisp-walk--scope nil)
-        (qg-elisp-tests--level 0))
-    (qg-elisp-tests--outcome #'qg-elisp-walk-keep 'qg-elisp-tests--level)
+        (qg-elisp-tests-list--level 0))
+    (qg-elisp-tests--outcome #'qg-elisp-walk-keep 'qg-elisp-tests-list--level)
     (should (equal (qg-elisp-tests--outcome
-                    #'qg-elisp-walk-rows #'qg-elisp-tests--walked '(a (b (c) d) e))
+                    #'qg-elisp-walk-rows #'qg-elisp-tests-list--walked '(a (b (c) d) e))
                    '(("a" . 1) ("b" . 2) ("c" . 3) ("d" . 2) ("e" . 1))))
     (should (equal (qg-elisp-tests--outcome
-                    #'qg-elisp-walk-rows #'qg-elisp-tests--walked (qg-elisp-tests--nested 5000))
+                    #'qg-elisp-walk-rows #'qg-elisp-tests-list--walked (qg-elisp-tests-list--nested 5000))
                    '(("nil" . 5000))))
-    (should (= qg-elisp-tests--level 0))))
+    (should (= qg-elisp-tests-list--level 0))))
 
-(defun qg-elisp-tests--sum (form)
+(defun qg-elisp-tests-list--sum (form)
   "Return the sum of the numbers in the tree FORM as one row."
   (if (numberp form)
       (list form)
     (qg-elisp-walk-gather
-     (mapcar (lambda (part) (qg-elisp-walk-later #'qg-elisp-tests--sum part)) form)
+     (mapcar (lambda (part) (qg-elisp-walk-later #'qg-elisp-tests-list--sum part)) form)
      (lambda (groups) (list (apply #'+ (apply #'append groups)))))))
 
 (ert-deftest qg-elisp-walk-gathers-parts-and-contains-odd-shapes ()
   "Combine finished parts, drop a form of the wrong shape and raise other errors."
-  (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-rows #'qg-elisp-tests--sum '(1 (2 (3)) 4))
+  (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-rows #'qg-elisp-tests-list--sum '(1 (2 (3)) 4))
                  '(10)))
-  (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-rows #'qg-elisp-tests--sum '(1 (2 . odd) 4))
+  (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-rows #'qg-elisp-tests-list--sum '(1 (2 . odd) 4))
                  '(5)))
   (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-rows (lambda () (error "Broken reader")))
                  "Broken reader")))
@@ -63,10 +63,10 @@
   (dolist (form (list 'plain "te\nxt" nil [] '[a "" (b . c)] '(a . b) '(quote . b) '(quote a b)
                       '('a #'b `(c ,d ,@e (f . ,g)) \, (\, a)) (record 'sample 1 '(two))))
     (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-print form) (prin1-to-string form))))
-  (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-print (qg-elisp-tests--nested 2000))
+  (should (equal (qg-elisp-tests--outcome #'qg-elisp-walk-print (qg-elisp-tests-list--nested 2000))
                  (concat (make-string 1999 ?\() "(nil)" (make-string 1999 ?\))))))
 
-(defun qg-elisp-tests--source-read (text)
+(defun qg-elisp-tests-list--source-read (text)
   "Return the decoded text and the bare forms of the source TEXT."
   (let ((directory (qg-elisp-tests--temporary-directory)))
     (unwind-protect
@@ -78,14 +78,14 @@
 (ert-deftest qg-elisp-list-reads-shared-structure-and-character-literals ()
   "Read labels as plain data of the same width and locate an undefined label."
   (let ((print-symbols-bare t))
-    (should (equal (qg-elisp-tests--source-read "(use '(#1=(a b) #1#))\n")
-                   '("(use '(   (a b) \\#1))\n" ("(use '((a b) \\#1))"))))
-    (should (equal (qg-elisp-tests--source-read "(progn (use ?\" ?) ?() (use))\n")
+    (should (equal (qg-elisp-tests-list--source-read "(use '(#1=(a b) #1#))\n")
+                   '("(use '(   (a b) \\# ))\n" ("(use '((a b) \\#))"))))
+    (should (equal (qg-elisp-tests-list--source-read "(progn (use ?\" ?) ?() (use))\n")
                    (list "       (use ?\" ?) ?() (use) \n"
                          (list (format "(use %d %d %d)" ?\" ?\) ?\() "(use)"))))
-    (should (equal (qg-elisp-tests--source-read "#!/usr/bin/emacs --script\n(progn (use))\n")
+    (should (equal (qg-elisp-tests-list--source-read "#!/usr/bin/emacs --script\n(progn (use))\n")
                    '("#!/usr/bin/emacs --script\n       (use) \n" ("(use)"))))
-    (should (equal (qg-elisp-tests--source-read "(use)\n'(#1=(a) #2#)\n") '(2 "reader")))))
+    (should (equal (qg-elisp-tests-list--source-read "(use)\n'(#1=(a) #2#)\n") '(2 "reader")))))
 
 (ert-deftest qg-elisp-list-reports-source-error-line ()
   "Report malformed and missing sources with their line through the batch reader."
@@ -179,7 +179,7 @@
   (should (= (qg-elisp-list--definition-count '(a . b)) 0))
   (should (= (qg-elisp-list--program-definitions "(defun sample () nil)") 1))
   (should-not (qg-elisp-list--program-definitions "not (valid"))
-  (should-not (qg-elisp-list--program-definitions "#1=(defun sample () #1#)"))
+  (should (equal (qg-elisp-list--program-definitions "#1=(defun sample () #1#)") 1))
   (should (= (qg-elisp-list--program-definitions "prose without definitions") 0))
   (with-temp-buffer
     (delay-mode-hooks (emacs-lisp-mode))

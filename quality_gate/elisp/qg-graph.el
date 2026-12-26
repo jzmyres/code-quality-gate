@@ -63,7 +63,7 @@
   (and (eq (proper-list-p form) 2)
        (eq (car form) 'quote)
        (symbolp (cadr form))
-       (not (qg-elisp-mask-label-p (cadr form)))))
+       (not (qg-elisp-mask-label (cadr form)))))
 
 (defun qg-graph--outside (line head operand reason &optional lookup)
   "Build an outside-extractor row at LINE for HEAD, OPERAND and REASON.
@@ -587,6 +587,7 @@ ARITY supplies the proper list length of the declaration form."
 (defun qg-graph--callable-name-p (name)
   "Return whether NAME names a callable symbol outside local functions."
   (and (symbolp name)
+       (not (qg-elisp-mask-label name))
        (not (memq (bare-symbol name) qg-graph--local-functions))))
 
 (defun qg-graph--call-rows (form)
@@ -725,16 +726,16 @@ ARITY supplies the proper list length of the declaration form."
 
 (defun qg-graph--label-rows (form)
   "Return a refusal when shared structure stands for FORM or its function."
-  (let ((label (if (consp form) (car form) form)))
-    (when (qg-elisp-mask-label-p label)
-      (list (qg-graph--outside (line-number-at-pos (symbol-with-pos-pos label))
-                               'load (symbol-name label) "code in shared structure")))))
+  (when-let* ((head (if (consp form) (car form) form))
+              (label (qg-elisp-mask-label head)))
+    (list (qg-graph--outside (line-number-at-pos (symbol-with-pos-pos head))
+                             'load label "code in shared structure"))))
 
 (defun qg-graph--visit-fallback (form role)
   "Visit FORM with ROLE when no head handler matches."
   (if (eq (car-safe form) (intern "`"))
-      (qg-graph--walk-template (car-safe (cdr form)) 1 #'qg-graph--visit
-                               (qg-graph--deferred-role role))
+      (qg-elisp-walk-later #'qg-graph--walk-template (car-safe (cdr form)) 1
+                           #'qg-graph--visit (qg-graph--deferred-role role))
     (nconc (unless (eq role 'calls) (qg-graph--label-rows form))
            (when (consp form) (qg-graph--visit-call form)))))
 
@@ -784,11 +785,14 @@ DEFINITIONS and PROVIDERS receive the load base and provider tables."
   (let ((input (qg-elisp-list-read-file path)))
     (puthash path input results)
     (when (stringp (car input))
-      (let ((forms (cadr input)) (symbols-with-pos-enabled t))
-        (puthash path (qg-graph--load-bases forms (butlast (split-string path "/" t)))
-                 definitions)
-        (qg-graph--base-providers forms path providers)
-        (qg-graph--base-provider-progns forms path providers)))))
+      (qg-elisp-list-at-source
+       (car input)
+       (lambda ()
+         (let ((forms (cadr input)))
+           (puthash path (qg-graph--load-bases forms (butlast (split-string path "/" t)))
+                    definitions)
+           (qg-graph--base-providers forms path providers)
+           (qg-graph--base-provider-progns forms path providers)))))))
 
 (defun qg-graph--walk-source (path input definitions providers)
   "Walk source PATH using INPUT, DEFINITIONS and PROVIDERS."

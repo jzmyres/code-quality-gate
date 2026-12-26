@@ -11,19 +11,18 @@
 (require 'qg-graph)
 
 (ert-deftest qg-elisp-tests-graph-locates-code-behind-labels ()
-  "Refuse a label that stands for a form or its function, and no other form."
-  (should (require 'qg-graph nil t))
-  (with-temp-buffer
-    (insert "(\n\\#1 a)\n\\#2 (plain \\#3) plain")
-    (goto-char (point-min))
-    (let ((symbols-with-pos-enabled t) rows)
-      (dotimes (_ 4)
-        (push (mapcar (lambda (row) (if (consp row) (list (alist-get 'line row) (alist-get 'operand row)) row))
-                      (ensure-list (qg-elisp-tests--outcome
-                                    #'qg-graph--label-rows
-                                    (read-positioning-symbols (current-buffer)))))
-              rows))
-      (should (equal (nreverse rows) '(((2 "#1")) ((3 "#2")) nil nil))))))
+  "Distinguish reader references from ordinary symbols with escaped names."
+  (let ((directory (qg-elisp-tests--temporary-directory)))
+    (unwind-protect
+        (progn
+          (qg-elisp-tests--write directory "sample.el"
+                                 "(progn '#1=(work)\n (#1# a)\n #1##1#\n (\\#1 a)\n \\#1)\n")
+          (let* ((report (qg-elisp-tests--graph-report directory '("sample.el")))
+                 (rows (gethash "sample.el" (json-parse-string report))))
+            (should (equal (mapcar (lambda (row) (list (gethash "kind" row) (gethash "line" row)))
+                                   rows)
+                           '(("outside" 2) ("outside" 3) ("outside" 3) ("call" 4))))))
+      (qg-elisp-tests--delete directory))))
 
 (ert-deftest qg-elisp-tests-graph-reader ()
   "Walk graph declarations and collect kinds, launches and outside rows."
@@ -140,5 +139,15 @@
             (should (string-match-p "graph-feature" text))
             (should (string-match-p "reader-error" text))))
       (qg-elisp-tests--delete directory)))))
+(ert-deftest qg-elisp-tests-graph-deep-template ()
+  "Locate an evaluated dependency across nested templates and unquotes."
+  (with-temp-buffer
+    (insert (apply #'concat (make-list 400 "`,")) "\n(require 'target)")
+    (goto-char (point-min))
+    (let* ((symbols-with-pos-enabled t)
+           (form (read-positioning-symbols (current-buffer)))
+           (rows (qg-elisp-tests--outcome #'qg-graph--walk (list form) "sample.el")))
+      (should (equal (and (listp rows) (alist-get 'line (car rows))) 2)))))
+
 (provide 'qg-elisp-tests-graph)
 ;;; qg-elisp-tests-graph.el ends here

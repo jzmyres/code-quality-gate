@@ -55,47 +55,47 @@ only the dot of a dotted list is not a form."
   "Return whether ENTRY is the dot before the tail of a dotted list."
   (eq (car entry) qg-elisp-mask--dot))
 
-(defun qg-elisp-mask-label-p (form)
-  "Return whether FORM stands for a reference to shared structure."
-  (and (symbolp form) (string-match-p "\\`#[0-9]+\\'" (symbol-name form))))
+(defun qg-elisp-mask-label (form)
+  "Return the original reader label of a positioned reference FORM."
+  (when (symbol-with-pos-p form)
+    (get-text-property (symbol-with-pos-pos form) 'qg-elisp-mask-label)))
 
 (defun qg-elisp-mask-labels ()
-  "Replace the labels of shared structure in the current buffer by plain data.
-The text keeps its width.  A definition #N= becomes blank and a reference
-#N# becomes a symbol named #N, so that each part of a form reads by itself.
-Signal the reader's error for a buffer that Emacs cannot read."
+  "Validate the buffer and make each part independently readable.
+Keep label positions and reference identities as text properties."
   (qg-elisp-mask-entries (point-min) (point-max))
   (let ((read-circle nil))
-    (eval-region (point-min) (point-max) nil
-                 (lambda (stream)
-                   (condition-case nil
-                       (ignore (read stream))
-                     (invalid-read-syntax
-                      (when (looking-back "#\\([0-9]+\\)\\([=#]\\)" (line-beginning-position))
-                        (replace-match (if (equal (match-string 2) "=")
-                                           (make-string (length (match-string 0)) ?\s)
-                                         "\\\\#\\1")))
-                      nil))))))
+    (eval-region
+     (point-min) (point-max) nil
+     (lambda (stream)
+       (condition-case nil
+           (ignore (read stream))
+         (invalid-read-syntax
+          (when (looking-back "#\\([0-9]+\\)\\([=#]\\)" (line-beginning-position))
+            (let ((digits (match-string 1)))
+              (replace-match
+               (if (equal (match-string 2) "=")
+                   (make-string (+ 2 (length digits)) ?\s)
+                 (propertize (concat "\\#" (make-string (length digits) ?\s))
+                             'qg-elisp-mask-label (concat "#" digits)))
+               t t)))))
+       nil))))
 
 (defun qg-elisp-mask-read ()
   "Return positioned top-level forms and blank their grouping delimiters."
-  (let ((source (current-buffer))
-        (symbols-with-pos-enabled t)
-        flat)
-    (with-temp-buffer
-      (insert-buffer-substring-no-properties source)
-      (qg-elisp-mask-labels)
-      (let ((pending (qg-elisp-mask-entries (point-min) (point-max))))
-        (while pending
-          (pcase-let* ((`(,form ,start . ,end) (pop pending))
-                       (members (when (eq (car-safe form) 'progn) (qg-elisp-mask-members start))))
-            (if (or (null members) (seq-some #'qg-elisp-mask-dot-p members))
-                (push form flat)
-              (with-current-buffer source
-                (qg-elisp-mask-text start (1+ start))
-                (qg-elisp-mask-text (cadar members) (cddar members))
-                (qg-elisp-mask-text (1- end) end))
-              (setq pending (append (cdr members) pending)))))))
+  (qg-elisp-mask-labels)
+  (let* ((symbols-with-pos-enabled t)
+         (pending (qg-elisp-mask-entries (point-min) (point-max)))
+         flat)
+    (while pending
+      (pcase-let* ((`(,form ,start . ,end) (pop pending))
+                   (members (when (eq (car-safe form) 'progn) (qg-elisp-mask-members start))))
+        (if (or (null members) (seq-some #'qg-elisp-mask-dot-p members))
+            (push form flat)
+          (qg-elisp-mask-text start (1+ start))
+          (qg-elisp-mask-text (cadar members) (cddar members))
+          (qg-elisp-mask-text (1- end) end)
+          (setq pending (append (cdr members) pending)))))
     (nreverse flat)))
 
 (provide 'qg-elisp-mask)

@@ -271,7 +271,6 @@
 
 (declare-function qg-variant-rows "qg-variant" (&rest arguments))
 
-(declare-function qg-graph--label-rows "qg-graph" (&rest arguments))
 (declare-function qg-elisp-walk-rows "qg-elisp-walk" (function &rest arguments))
 (declare-function qg-elisp-walk-gather "qg-elisp-walk" (groups function &rest arguments))
 (declare-function qg-elisp-walk-keep "qg-elisp-walk" (&rest variables))

@@ -283,7 +283,8 @@ It is quoted first in ARGUMENTS.  SPREAD means that the last argument is
 a list of further arguments."
   (let ((function (caar arguments)))
     (when (memq (car-safe function) '(quote function))
-      (qg-elisp-surface-owner--call source (cadr function) (cdr arguments) spread))))
+      (qg-elisp-walk-later #'qg-elisp-surface-owner--call
+                           source (cadr function) (cdr arguments) spread))))
 
 (defun qg-elisp-surface-owner--call (source head arguments &optional spread)
   "Report the surfaces in the HEAD call at SOURCE with ARGUMENTS.

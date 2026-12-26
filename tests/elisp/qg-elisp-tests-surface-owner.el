@@ -116,5 +116,18 @@
                            '(("command" nil))))))
       (delete-file source)
       (delete-file manifest))))
+(ert-deftest qg-elisp-surface-owner-follows-long-indirect-launch ()
+  "Locate a launch after a sequence of indirect calls."
+  (let ((source (make-temp-file "qg-indirect-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "(funcall " (apply #'concat (make-list 500 "#'funcall "))
+                    "#'call-process \"tool\")"))
+          (should (equal (qg-elisp-tests--batch-report
+                          (list source) #'qg-elisp-surface-owner--main)
+                         (vector (vector source [[1 "command" "tool" ["tool"]]] nil)))))
+      (delete-file source))))
+
 (provide 'qg-elisp-tests-surface-owner)
 ;;; qg-elisp-tests-surface-owner.el ends here

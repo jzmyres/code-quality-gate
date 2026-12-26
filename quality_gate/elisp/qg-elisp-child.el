@@ -93,8 +93,10 @@ CROSS evaluates the files on the measured side."
         (condition-case failure
             (let ((absolute (expand-file-name file root)))
               (with-current-buffer (find-file-noselect absolute)
-                (save-excursion (qg-elisp-mask-read))
-                (let ((load-file-name absolute)
+                (let ((edebug-all-forms
+                       (seq-some (lambda (entry) (eq (car-safe (car entry)) 'progn))
+                                 (qg-elisp-mask-entries (point-min) (point-max))))
+                      (load-file-name absolute)
                       (load-true-file-name (file-truename absolute)))
                   (funcall cross (lambda () (eval-buffer nil nil absolute))))))
           (error (error "Instrumenting %s: %s" file (error-message-string failure))))))
