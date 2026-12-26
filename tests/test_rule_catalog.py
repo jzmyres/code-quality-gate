@@ -163,6 +163,34 @@ def first(kind: str) -> int:
     if kind == "beta":
         return 2
     return 3
+
+
+def shared_step(value: object) -> object:
+    """Return the shared step value."""
+    return value
+
+
+def dispatch_first(value: object) -> object:
+    """Run the first variant."""
+    return shared_step(value)
+
+
+def dispatch_second(value: object) -> object:
+    """Run the second variant."""
+    return shared_step(value)
+
+
+HANDLERS = {"first": dispatch_first, "second": dispatch_second}
+
+
+def dispatch(kind: str, value: object) -> object:
+    """Run a variant through the table."""
+    return HANDLERS[kind](value)
+
+
+def direct(value: object) -> object:
+    """Run one variant directly."""
+    return dispatch_first(value)
 '''
 _OTHER = '''"""Share every surface with the first module."""
 import subprocess

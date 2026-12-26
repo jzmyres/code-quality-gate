@@ -174,13 +174,287 @@ SETS holds the vocabulary groups for the row."
           ((memq (car form) qg-variant--table-heads)
            (list (qg-variant--table-row form))))))
 
+(defun qg-variant--line (form)
+  "Return the source line of FORM."
+  (let ((head (if (consp form) (car form) form)))
+    (if (symbol-with-pos-p head)
+        (line-number-at-pos (symbol-with-pos-pos head))
+      (line-number-at-pos))))
+
+(defun qg-variant--function-symbol (value)
+  "Return the function symbol named by VALUE, or nil."
+  (let ((item (pcase value
+                (`(function ,name) name)
+                (`(quote ,name) name)
+                (_ value))))
+    (and (qg-variant--named-p item) (symbol-name item))))
+
+(defun qg-variant--table-value (tail)
+  "Return the single value in table row TAIL, or nil."
+  (cond ((symbolp tail) tail)
+        ((and (proper-list-p tail) (= (length tail) 1)) (car tail))))
+
+(defun qg-variant--table-entry (row)
+  "Return an entry row from table ROW, or nil."
+  (when (consp row)
+    (let* ((key (qg-variant--key-name (car row)))
+           (value (qg-variant--table-value (cdr row)))
+           (name (and value (qg-variant--function-symbol value))))
+      (when (and key name)
+        (vector key (vector name) (qg-variant--line row))))))
+
+(defun qg-variant--table-entries (datum)
+  "Return entry rows from table DATUM."
+  (when (proper-list-p datum)
+    (delq nil (mapcar #'qg-variant--table-entry datum))))
+
+(defun qg-variant--key-name (key)
+  "Return the literal text of table KEY, or nil."
+  (cond ((stringp key) key)
+        ((qg-variant--named-p key) (symbol-name key))))
+
+(defun qg-variant--variant-definition-row (form)
+  "Return a definition row for FORM, or nil."
+  (when (and (memq (car-safe form) qg-variant--function-heads)
+             (symbolp (cadr form)))
+    (let ((span (qg-variant--row form (cadr form) "function" (vector))))
+      (vector "variant-definition" (symbol-name (cadr form)) (aref span 2) (aref span 3)))))
+
+(defun qg-variant--variant-table-row (form)
+  "Return a function table row for FORM, or nil."
+  (when (and (memq (car-safe form) qg-variant--table-heads)
+             (symbolp (cadr form)))
+    (let* ((span (qg-variant--row form (cadr form) "table" (vector)))
+           (quoted (caddr form))
+           (entries (and (eq (car-safe quoted) 'quote)
+                         (qg-variant--table-entries (cadr quoted)))))
+      (when entries
+        (vector "variant-table" (symbol-name (cadr form))
+                (aref span 2) (aref span 3) (vconcat entries))))))
+
+(defun qg-variant--add-row (state row)
+  "Prepend ROW to the row list held by STATE."
+  (setcar state (cons row (car state))))
+
+(defun qg-variant--emit-reference (state line name owner called)
+  "Prepend a reference row for NAME at LINE under OWNER to STATE, marked CALLED."
+  (qg-variant--add-row
+   state
+   (vector "variant-reference" line name
+           (and owner (symbol-name owner))
+           (if called t :json-false))))
+
+(defun qg-variant--walk-sequence (form owner state)
+  "Walk the list elements and dotted tail of FORM under OWNER into STATE."
+  (let (items tail)
+    (while (consp form)
+      (push (car form) items)
+      (setq form (cdr form)))
+    (setq tail form)
+    (dolist (item (nreverse items))
+      (qg-variant--walk-reference item owner state))
+    (when tail (qg-variant--walk-reference tail owner state))))
+
+(defun qg-variant--walk-forms (forms owner state)
+  "Walk each form in FORMS under OWNER into STATE."
+  (dolist (part forms)
+    (unless (stringp part)
+      (qg-variant--walk-reference part owner state))))
+
+(defun qg-variant--reference-skip (form owner state)
+  "Record no references from quoted FORM under OWNER into STATE."
+  (ignore form owner state)
+  nil)
+
+(defun qg-variant--reference-function (form owner state)
+  "Record the function named by FORM under OWNER into STATE."
+  (when-let ((name (qg-variant--function-symbol (cadr form))))
+    (qg-variant--emit-reference state (qg-variant--line form) name owner nil)))
+
+(defun qg-variant--reference-definition (form owner state)
+  "Walk the body of definition FORM under OWNER into STATE."
+  (ignore owner)
+  (qg-variant--walk-forms (cdddr form) (cadr form) state))
+
+(defun qg-variant--reference-body (form owner state)
+  "Walk the evaluated body of FORM of OWNER into STATE."
+  (qg-variant--walk-forms (qg-elisp-list-children form (car form)) owner state))
+
+(defun qg-variant--reference-setq (form owner state)
+  "Walk assignment FORM of OWNER into STATE."
+  (let ((items (cdr form)))
+    (while (consp items)
+      (let ((name (pop items)))
+        (when (symbolp name)
+          (qg-variant--emit-reference
+           state (qg-variant--line name) (symbol-name name) owner nil)))
+      (when (consp items)
+        (qg-variant--walk-reference (pop items) owner state)))))
+
+(defconst qg-variant--reference-forms
+  `((quote . qg-variant--reference-skip)
+    (\` . qg-variant--reference-skip)
+    (function . qg-variant--reference-function)
+    (setq . qg-variant--reference-setq)
+    (setq-default . qg-variant--reference-setq)
+    (setq-local . qg-variant--reference-setq)
+    ,@(mapcar (lambda (head) (cons head #'qg-variant--reference-definition))
+              qg-variant--function-heads))
+  "Handlers that walk references in special forms.")
+
+(defun qg-variant--walk-cons (form owner state)
+  "Walk reference FORM under OWNER into STATE."
+  (let* ((head (car form))
+         (handler (or (cdr (assq head qg-variant--reference-forms))
+                      (and (qg-elisp-list-body-reader head)
+                           #'qg-variant--reference-body))))
+    (if handler
+        (funcall handler form owner state)
+      (when (qg-variant--named-p head)
+        (qg-variant--emit-reference
+         state (qg-variant--line form) (symbol-name head) owner t))
+      (qg-variant--walk-sequence (cdr form) owner state))))
+
+(defun qg-variant--walk-reference (form owner state)
+  "Collect references from FORM under OWNER into STATE."
+  (cond
+   ((null form) nil)
+   ((symbolp form)
+    (when (qg-variant--named-p form)
+      (qg-variant--emit-reference
+       state (qg-variant--line form) (symbol-name form) owner nil)))
+   ((consp form)
+    (qg-variant--walk-cons form owner state))))
+
+(defun qg-variant--lookup-form-p (form)
+  "Return whether FORM is a table lookup operation."
+  (and (consp form)
+       (memq (car form) '(assq assoc alist-get gethash))
+       (>= (length form) 3)))
+
+(defun qg-variant--lookup-symbol (form tables)
+  "Return the table argument of lookup FORM in TABLES, or nil."
+  (when (and (qg-variant--lookup-form-p form)
+             (memq (nth 2 form) tables))
+    (nth 2 form)))
+
+(defun qg-variant--lookup-table (form tables)
+  "Look up the table symbol named by FORM in TABLES, or return nil."
+  (cond
+   ((not (consp form)) nil)
+   ((memq (car form) '(quote \` function)) nil)
+   (t (or (qg-variant--lookup-symbol form tables)
+          (seq-some (lambda (part) (qg-variant--lookup-table part tables))
+                    (qg-elisp-walk-elements form))))))
+
+(defun qg-variant--binding-table (binding tables)
+  "Return the table looked up by let BINDING in TABLES, or nil."
+  (and (consp binding) (symbolp (car binding))
+       (qg-variant--lookup-table (cadr binding) tables)))
+
+(defun qg-variant--walk-lookup-children (items tables aliases state)
+  "Walk lookup ITEMS with TABLES and ALIASES into STATE."
+  (dolist (part items)
+    (qg-variant--walk-lookups part tables aliases state)))
+
+(defun qg-variant--lookup-skip (form tables aliases state)
+  "Record no lookup rows from quoted FORM in TABLES with ALIASES into STATE."
+  (ignore form tables aliases state)
+  nil)
+
+(defun qg-variant--lookup-binding (form tables aliases state)
+  "Walk binding FORM for lookup rows with TABLES and ALIASES into STATE."
+  (let ((inner (copy-hash-table aliases))
+        (bindings (cadr form)))
+    (when (listp bindings)
+      (dolist (binding bindings)
+        (when-let ((table (qg-variant--binding-table binding tables)))
+          (puthash (car binding) table inner))))
+    (qg-variant--walk-lookup-children
+     (qg-elisp-list-children form (car form)) tables inner state)))
+
+(defun qg-variant--call-table (form tables aliases)
+  "Return the table called by FORM in TABLES and ALIASES, or nil."
+  (or (and (symbolp form) (gethash form aliases))
+      (qg-variant--lookup-table form tables)))
+
+(defun qg-variant--lookup-call (form tables aliases state)
+  "Record lookup call FORM with TABLES and ALIASES into STATE."
+  (let ((target (qg-variant--call-table (cadr form) tables aliases)))
+    (when target
+      (qg-variant--add-row
+       state (vector "variant-lookup" (qg-variant--line form) (symbol-name target)))))
+  (qg-variant--walk-lookup-children (cddr form) tables aliases state))
+
+(defun qg-variant--lookup-setq (form tables aliases state)
+  "Walk assignment FORM for lookup rows with TABLES and ALIASES into STATE."
+  (let ((items (cdr form)))
+    (while (consp items)
+      (let ((name (pop items)))
+        (when (consp items)
+          (let* ((value (pop items))
+                 (table (qg-variant--lookup-table value tables)))
+            (when (and (symbolp name) table)
+              (puthash name table aliases))
+            (qg-variant--walk-lookups value tables aliases state)))))))
+
+(defconst qg-variant--lookup-forms
+  `((quote . qg-variant--lookup-skip)
+    (\` . qg-variant--lookup-skip)
+    (function . qg-variant--lookup-skip)
+    (funcall . qg-variant--lookup-call)
+    (apply . qg-variant--lookup-call)
+    (setq . qg-variant--lookup-setq)
+    (setq-default . qg-variant--lookup-setq)
+    (setq-local . qg-variant--lookup-setq))
+  "Handlers that walk lookup calls in special forms.")
+
+(defun qg-variant--lookup-body (form tables aliases state)
+  "Walk evaluated body of FORM for lookup rows with TABLES and ALIASES into STATE."
+  (qg-variant--walk-lookup-children
+   (qg-elisp-list-children form (car form)) tables aliases state))
+
+(defun qg-variant--lookup-handler (head)
+  "Return the lookup handler for HEAD, or nil."
+  (cond
+   ((cdr (assq head qg-variant--lookup-forms)))
+   ((qg-elisp-list-binding-order head) #'qg-variant--lookup-binding)
+   ((qg-elisp-list-body-reader head) #'qg-variant--lookup-body)))
+
+(defun qg-variant--walk-lookup-cons (form tables aliases state)
+  "Walk lookup FORM with TABLES and ALIASES into STATE."
+  (let* ((head (car form))
+         (handler (qg-variant--lookup-handler head)))
+    (if handler
+        (funcall handler form tables aliases state)
+      (qg-variant--walk-lookup-children
+       (qg-elisp-walk-elements form) tables aliases state))))
+
+(defun qg-variant--walk-lookups (form tables aliases state)
+  "Collect table lookup call rows from FORM using TABLES and ALIASES into STATE."
+  (cond
+   ((atom form) nil)
+   ((consp form)
+    (qg-variant--walk-lookup-cons form tables aliases state))))
+
 (defun qg-variant-rows (forms)
-  "Return vocabulary owner and use rows for Lisp FORMS."
-  (vconcat (delq nil (mapcan (lambda (form) (qg-elisp-walk-rows #'qg-variant--rows-form form)) forms))))
+  "Return vocabulary owner and variant rows for Lisp FORMS."
+  (let* ((owners (delq nil (mapcan (lambda (form) (qg-elisp-walk-rows #'qg-variant--rows-form form)) forms)))
+         (definitions (delq nil (mapcar #'qg-variant--variant-definition-row forms)))
+         (tables (delq nil (mapcar #'qg-variant--variant-table-row forms)))
+         (names (mapcar (lambda (row) (intern (aref row 1))) tables))
+         (state (list nil))
+         (aliases (make-hash-table :test 'eq)))
+    (dolist (form forms)
+      (qg-variant--walk-reference form nil state))
+    (dolist (form forms)
+      (qg-variant--walk-lookups form names aliases state))
+    (vconcat owners definitions tables (nreverse (car state)))))
 
 (defun qg-variant--main ()
   "Write vocabulary literals and dispatch shapes for the batch manifest."
-  (qg-elisp-list-report (lambda (forms) (qg-variant-rows forms))))
+  (let ((max-lisp-eval-depth 100000))
+    (qg-elisp-list-report (lambda (forms) (qg-variant-rows forms)))))
 
 
 (provide 'qg-variant)

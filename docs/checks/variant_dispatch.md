@@ -1,7 +1,7 @@
 # variant_dispatch
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
-Rules: `variant_dispatch/VSD` (python, lisp, bash); `variant_dispatch/TRIAL` (python, lisp, bash); `variant_dispatch/vocabulary-literal` (python, lisp, bash).
+Rules: `variant_dispatch/VSD` (python, lisp, bash); `variant_dispatch/TRIAL` (python, lisp, bash); `variant_dispatch/vocabulary-literal` (python, lisp, bash); `variant_dispatch/variant-use` (python, lisp, bash); `variant_dispatch/shared-steps` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Variant dispatch
@@ -182,3 +182,30 @@ lines. The message format is:
 The subject binds the use path, finding code, literal, and table path and name.
 Its value counts matching occurrences and its message names the first one.
 Ownership of a shared spelling follows the using language's `sourced_tables`, as described above.
+
+
+## Variant tables
+
+A declared table whose entries name project functions or classes is a dispatch table when the
+repository's own code looks an entry up and calls its result. Bindings handed to another component,
+such as an editor key map, menu, hook list or callback registry, declare no variants. Tables, their
+entries, and the project definitions come from the parsed source; no policy key declares them.
+
+Each table entry is a variant. A table can group entries into slots, as a record per key does.
+The `variant-use` rule blocks a production reference to a variant outside the table declaration, the
+variant's own definition span, and, for a structured table, the code of the same slot row. The
+finding names the table and the variant:
+
+    variant-use variant-dispatch: FILE:LINE uses variant NAME outside its table TABLE_FILE:TABLE_LINE TABLE. Reach every variant through TABLE.
+
+Its measurement carries the table and variant locations and names, the entry key, and `message`.
+
+The `shared-steps` rule compares the project functions and classes that two variants of one slot call.
+A function or class both variants reach through their calls is a shared step. Each finding names the
+slot, the variants and the shared steps and asks for the common steps to move to the caller:
+
+    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move them to the caller.
+
+Its measurement carries the table, the slot, the variants, each shared step's path, line, name and
+kind, and `message`. This rule reports a non-blocking finding until a bound is agreed across the
+measured repositories; its value and threshold are the number of shared steps.
