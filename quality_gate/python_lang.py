@@ -331,7 +331,7 @@ def _annotation_expression(annotation: ast.expr) -> ast.expr:
     return annotation
 
 
-_SCALAR_CONVERSIONS = frozenset({"bool", "bytes", "float", "int", "str"})
+_SCALAR_CONVERSIONS = frozenset({"bool", "bytes", "float", "int", str.__name__})
 _FROZENSET_NAME = builtins.frozenset.__name__
 _ALIAS_NAMES = frozenset({"TypeAlias"})
 _TYPE_MODULES = frozenset({
@@ -4351,7 +4351,7 @@ def _variable_word(word: ast.expr) -> str:
     match word:
         case ast.Name(id=name) | ast.Starred(value=ast.Name(id=name)):
             return name
-        case ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[]):
+        case ast.Call(func=ast.Name(id=str.__name__), args=[ast.Name(id=name)], keywords=[]):
             return name
     return ""
 

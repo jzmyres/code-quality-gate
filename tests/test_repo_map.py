@@ -603,7 +603,7 @@ class RepoMapTests(FixtureCase):
         checkout = self.base / "gate"
         clone = self.git("clone", "--quiet", "--shared", str(GATE), str(checkout))
         self.assertEqual(clone.returncode, 0, output(clone))
-        for arguments in (("rm", "-q", "tests/test_*.py"), ("commit", "-q", "-m", "keep the sources")):
+        for arguments in (("rm", "-qr", "tests"), ("commit", "-q", "-m", "keep the sources")):
             result = self.git("-C", str(checkout), *arguments)
             self.assertEqual(result.returncode, 0, output(result))
         path = self.base / "gate-survey.json"

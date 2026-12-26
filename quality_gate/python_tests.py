@@ -95,7 +95,7 @@ def parse_spec(
     assert pattern_text is not None
     budget = table.budget_seconds()
     arguments = run[python_argument_start(run, 1):]
-    shards = arguments[1:] if _shard_script(path.parent, arguments) else None
+    shards = _shard_arguments(path.parent, arguments)
     runner = _python_runner(arguments, shards)
     return _PythonTestsSpec(
         run,
@@ -151,15 +151,15 @@ def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> lis
 
 
 def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
-    return command[:1] == ("{python}",) and _shard_script(root, command[1:])
+    return command[:1] == ("{python}",) and _shard_arguments(root, command[1:]) is not None
 
 
-def _shard_script(root: Path, arguments: tuple[str, ...]) -> bool:
+def _shard_arguments(root: Path, arguments: tuple[str, ...]) -> tuple[str, ...] | None:
     """Only the bundled executable provides the shard discovery and reporting protocol."""
     if not arguments:
-        return False
+        return None
     script = root / arguments[0]
-    return script.is_file() and script.samefile(test_shards.__file__)
+    return arguments[1:] if script.is_file() and script.samefile(test_shards.__file__) else None
 
 
 def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
