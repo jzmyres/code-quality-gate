@@ -600,7 +600,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             expected = compared.get(name, set())
             with self.subTest(adapter=name):
                 compares = vars(descriptor).get("compares")
-                self.assertTrue(compares is None or bool(str(compares).strip()))
+                self.assertEqual(bool(compares), bool(expected))
                 for rule in descriptor.rules:
                     value = vars(rule).get("compares")
                     with self.subTest(rule=f"{name}/{rule.id}"):
@@ -609,6 +609,14 @@ class AdapterRegistrationTests(unittest.TestCase):
                             self.assertTrue(str(value).strip())
                         else:
                             self.assertIsNone(value)
+
+    def test_registration_rejects_an_undeclared_base_comparison(self) -> None:
+        descriptor = dataclasses.replace(adapters.ADAPTERS["shape"], name="comparison-fixture")
+        with mock.patch.dict(adapters.ADAPTERS):
+            comparison = next(rule for rule in descriptor.rules if rule.id == "RC")
+            for subject in (descriptor, comparison):
+                with self.subTest(subject=subject), mock.patch.dict(vars(subject), compares=None):
+                    self.assert_rejected(descriptor, "compares")
 
     def test_descriptors_declare_their_full_measurement_reason(self) -> None:
         expected_phrases = {

@@ -435,6 +435,9 @@ def _run(context: AdapterContext) -> CheckResult:
     )
 
 
+_COMPARISON = "test definitions against the base to select the changed-test ceiling for costs and reruns"
+
+
 ADAPTER = AdapterDescriptor(
     "test_cost",
     (_CEILING_FIELD, _CHANGED_CEILING_FIELD, "requires"),
@@ -447,7 +450,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
-    compares="the new, altered and setup-changed tests of the base",
+    compares=_COMPARISON,
     profile_rule=ProfileRule(
         STANDARD_CEILING, required=False, repository_wide=True,
         limits=((_CHANGED_CEILING_FIELD, STANDARD_CHANGED_CEILING),),
@@ -484,6 +487,6 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         (), "test-cost", Scratch.LEFTOVER,
-        compares="the new, altered and setup-changed tests of the base",
+        compares=_COMPARISON,
     ),
 )

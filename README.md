@@ -128,8 +128,10 @@ The registry is the only list of supported adapters, and it is also the rule cat
 descriptor names its rules: a rule id unique within the adapter plus the exact languages its evidence
 drivers read. Every distinct kind of finding is its own rule, and the built-in `inventory` and
 `hygiene` checks are catalog entries in the same form. A rule or check whose verdict needs the base
-declares what it compares in its registration; a rule whose verdict is a fact of the tree declares
-none and reports its finding on the whole tree with or without a diff base. A rule id is `<adapter>/<rule>`. For a
+declares what it compares in its registration. Only rules marked `comparison_only` require a
+change to produce a finding. The catalog tests judge each broken tree against both the earlier
+commit and the tree itself. Both runs must report every tree rule, including the tree conditions
+of mixed rules such as CPF and test cost. A rule id is `<adapter>/<rule>`. For a
 delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
 ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
 `module_depth` and `test_cost` run only when a consumer's policy enables them.

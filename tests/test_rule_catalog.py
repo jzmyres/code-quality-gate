@@ -400,7 +400,26 @@ class Sample(unittest.TestCase):
 class RuleCatalogTests(FixtureCase):
     """Run the gate over trees that together break every catalog rule."""
 
+    def _prepare_repo(self) -> None:
+        super()._prepare_repo()
+        self.git("commit", "--allow-empty", "-q", "-m", "empty base")
+
     def reported_rules(self, *args: str) -> dict[str, set[object]]:
+        """Require every tree finding both when introduced and when already in the base."""
+        change = args if "--diff-base" in args else (*args, "--diff-base", "HEAD^")
+        selection = change[:change.index("--diff-base")]
+        introduced = self.measure_rules(*change)
+        existing = self.measure_rules(*selection, "--diff-base", "HEAD")
+        for adapter, rules in introduced.items():
+            comparisons = {
+                f"{adapter}/{rule.id}" for rule in CATALOG[adapter]
+                if vars(rule).get("comparison_only") and vars(rule).get("compares")
+            }
+            with self.subTest(adapter=adapter, base="HEAD"):
+                self.assertEqual(existing.get(adapter), rules - comparisons)
+        return introduced
+
+    def measure_rules(self, *args: str) -> dict[str, set[object]]:
         """Run the gate and collect the rule every finding names, by the adapter of its check."""
         with DrivenClock().driving(mutation_clock=DrivenClock(step=1.0)):
             result, document = self.run_json(*args, env=self.default_tool_env())
@@ -460,10 +479,12 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("pipe.md", "regular\n")
         self.commit_all("tree")
         self.add_file(".gitignore", "kept.md\n")
+        self.commit_all("ignore a tracked file")
         reported = self.reported_rules()
         self.add_file(".gitignore", "")
         self.write_config(BASE_CONFIG + '\n[hygiene]\nmax_bytes = 2000\nforbidden_paths = ["drop.md"]\n')
         self.add_file("big.md", "x" * 2001)
+        self.commit_all("oversized and forbidden files")
         (self.repo / "pipe.md").unlink()
         os.mkfifo(self.repo / "pipe.md")
         entries = files.Repository.entries
@@ -516,6 +537,7 @@ class RuleCatalogTests(FixtureCase):
             "    def test_leak(self):\n        os.environ['LEAKED_FIXTURE'] = '1'\n"
             "        self.assertTrue(True)\n"
         ))
+        self.commit_all("add failing cases")
         reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 

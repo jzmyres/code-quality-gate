@@ -957,6 +957,9 @@ def _run(
 
 _fails_first_spec = partial(occurrence_spec, metric_version="fails-first/1")
 
+_COMPARISON = "changed tests, their results and public names against the base"
+
+
 ADAPTER = AdapterDescriptor(
     "fails_first",
     (),
@@ -967,7 +970,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
-    compares="changed tests, their results and public names against the base",
+    compares=_COMPARISON,
     profile_rule=ProfileRule(0, "suite", required=True, coverage_priority=9),
     read_languages=_read_languages,
     location_coverage="partial",
@@ -997,6 +1000,6 @@ ADAPTER = AdapterDescriptor(
     rules=CatalogRule.catalog(
         ("python", "lisp"),
         _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED, Scratch.LEFTOVER,
-        compares="changed tests, their results and public names against the base",
+        compares=_COMPARISON, comparison_only=True,
     ),
 )

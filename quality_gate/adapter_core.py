@@ -44,15 +44,16 @@ class CatalogRule:
     delegated: bool = field(default=False, kw_only=True)
     kind: str = field(default=FINDING, kw_only=True)
     compares: str | None = field(default=None, kw_only=True)
+    comparison_only: bool = field(default=False, kw_only=True)
 
     @staticmethod
     def catalog(
         languages: tuple[str, ...], *identifiers: str, kind: str = FINDING,
-        compares: str | None = None,
+        compares: str | None = None, comparison_only: bool = False,
     ) -> tuple["CatalogRule", ...]:
         """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
         return tuple(
-            CatalogRule(identifier, languages, kind=kind, compares=compares)
+            CatalogRule(identifier, languages, kind=kind, compares=compares, comparison_only=comparison_only)
             for identifier in identifiers
         )
 
@@ -312,14 +313,13 @@ def _valid_comparison(value: str | None) -> bool:
 
 
 def _rule_comparisons(descriptor: AdapterDescriptor) -> bool:
-    rules = vars(descriptor).get("rules")
-    if not isinstance(rules, tuple):
-        return True
-    if not _valid_comparison(vars(descriptor).get("compares")):
+    if not _valid_comparison(descriptor.compares):
+        return False
+    if bool(descriptor.compares) != any(rule.compares for rule in descriptor.rules):
         return False
     return all(
-        isinstance(rule, CatalogRule) and _valid_comparison(rule.compares)
-        for rule in rules
+        _valid_comparison(rule.compares) and (rule.compares is not None or not rule.comparison_only)
+        for rule in descriptor.rules
     )
 
 
@@ -332,7 +332,7 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
         (lambda: _names_rules(descriptor), "rules must be a non-empty tuple of CatalogRule with unique ids"),
         (
             lambda: _rule_comparisons(descriptor),
-            "a check's or rule's compares must be a non-empty string when given",
+            "compares must describe each base comparison on both the check and its rules",
         ),
         (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
         (lambda: descriptor.budget is None or callable(descriptor.budget), "budget must be callable"),

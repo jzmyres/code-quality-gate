@@ -480,7 +480,7 @@ Top-level keys:
   file-local, affected `shape` and suite-evidence checks measured on
   the changed paths alone, with suite-evidence checks judging the selected tests, and `shape`
   judging only findings the change can alter, or `[]`. `widened`
-  lists one `{id, reason}` object per file-local check that ran on every file, or `[]`. Its reason
+  lists one `{id, reason}` object per file-local or affected check that ran on every file, or `[]`. Its reason
   joins with `; ` one clause per cause:
   `the policy file PATH changed`, `the tool lock PATH changed`, `the gate source PATH changed`,
   or `the gate checkout PATH changed`. Both keys describe the plan. A check that an inventory

@@ -293,6 +293,9 @@ def _run(context: AdapterContext) -> CheckResult:
     return result
 
 
+_COMPARISON = "names moved from a base file to another file and still used by other files"
+
+
 ADAPTER = AdapterDescriptor(
     "module_depth",
     ("threshold",),
@@ -302,7 +305,7 @@ ADAPTER = AdapterDescriptor(
     judges_tests=False,
     judges_non_code=False,
     measures="tree",
-    compares="names the base tree held that the change moved into another file",
+    compares=_COMPARISON,
     profile_rule=ProfileRule(
         _STANDARD_BOUND, "shape_facts", required=False,
         threshold_reason=(
@@ -329,7 +332,7 @@ ADAPTER = AdapterDescriptor(
         *CatalogRule.catalog(("python", "lisp", "bash"), _BOUND_RULE),
         *CatalogRule.catalog(
             ("python", "lisp", "bash"), _MOVE_RULE,
-            compares="names the base tree held that the change moved into another file",
+            compares=_COMPARISON, comparison_only=True,
         ),
     ),
 )
