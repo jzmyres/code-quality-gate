@@ -312,7 +312,7 @@ class _CostLimits:
         return [
             *(_finding(row, self) for row in rows if "alone" not in row),
             *(split.finding(ceiling) for split in self.splits
-              if not any("alone" in row for row in split.parts)),
+              if all("alone_cost_medians" in row for row in split.parts)),
         ]
 
     def violations(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
@@ -418,17 +418,20 @@ class _CostEvidence:
                 rows.append(row)
         return rows, frozenset(changed_subjects)
 
-    def splits(self, rows: list[_Cost]) -> list[_Split]:
-        """Gather the measured parts of each base test whose source now lies in new tests."""
+    def splits(self, rows: list[_Cost]) -> tuple[list[_Split], list[str]]:
+        """Keep complete groups and identify any split whose cost cannot be measured."""
         by_subject = {row["subject"]: row for row in rows}
-        return [
-            _Split(suite, origin, [
-                by_subject[subject] for part in sorted(parts)
-                if (subject := f"{suite}:{part}") in by_subject
-            ])
-            for (suite, _language), origins in sorted(self.scope.splits.items())
-            for origin, parts in sorted(origins.items())
-        ]
+        groups = []
+        reasons = []
+        for (suite, _language), origins in sorted(self.scope.splits.items()):
+            for origin, parts in sorted(origins.items()):
+                try:
+                    readings = [by_subject[f"{suite}:{part}"] for part in sorted(parts)]
+                except KeyError as missing:
+                    reasons.append(f"split of {suite}:{origin}: no CPU reading for {missing}")
+                else:
+                    groups.append(_Split(suite, origin, readings))
+        return groups, reasons
 
     def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
         ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
@@ -464,16 +467,15 @@ def _confirmed_costs(
     changed = sorted(
         (row for row in costs if row["subject"] in changed_subjects), key=lambda row: row["subject"],
     )
-    limits = _CostLimits(
-        evidence.median_cpu, evidence.changed_ceiling, changed_subjects, evidence.splits(costs),
-    )
+    splits, missing = evidence.splits(costs) if costs else ([], [])
+    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, changed_subjects, splits)
     confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
     confirmation.report(context.prefix)
     evidence.leftovers.extend(confirmation.leftovers)
     return (
         limits.judged(context, costs),
         measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
-        confirmation.reasons,
+        [*missing, *confirmation.reasons],
     )
 
 

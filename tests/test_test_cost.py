@@ -290,6 +290,50 @@ class TestCostTests(FixtureCase):
         self.assertEqual(report_value(cost, "measurement", "confirmation"),
                          {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0})
 
+    def test_overlapping_splits_never_mix_alone_and_in_run_costs(self) -> None:
+        """Only the first group crosses the general ceiling before confirmation."""
+        self._configure(ceiling=test_cost.STANDARD_CEILING, run=_UNITTEST_RUN)
+        path = "tests/test_sample.py"
+        self._add_timed_cases(1, 1, 1, 1, 120, 90, 80)
+        header = self.read_file(path).partition("    def test_case_4")[0]
+        self.add_file(path, header + """
+    def test_case_4(self):
+        self.assertEqual(1 + 1, 2)
+        self.assertEqual(2 + 2, 4)
+    def test_case_5(self):
+        self.assertEqual(3 + 3, 6)
+        self.assertEqual(4 + 4, 8)
+""")
+        self.commit_all()
+        self.add_file(path, header + """
+    def test_case_4(self):
+        self.readings["test_case_6"] = 40
+        self.assertEqual(1 + 1, 2)
+    def test_case_5(self):
+        self.assertEqual(3 + 3, 6)
+    def test_case_6(self):
+        self.assertEqual(2 + 2, 4)
+        self.assertEqual(4 + 4, 8)
+""")
+        cost = self._measure(1, "--diff-base", "HEAD")
+        blocking = [row for row in report_rows(cost, "findings") if row["blocking"]]
+        self.assertEqual([(row["rule"], row["threshold"], row["value"]) for row in blocking],
+                         [("test_cost/split", 153, 200)])
+        self.assertEqual(report_value(blocking[0], "measurement", "origin"), "test_sample.Sample.test_case_4")
+
+    def test_a_split_without_a_reading_for_every_part_is_not_measured(self) -> None:
+        """Name the skipped part so a partial CPU total cannot pass as the whole test."""
+        self._configure(ceiling=test_cost.STANDARD_CEILING, run=_UNITTEST_RUN)
+        first = "    self.assertEqual(1 + 1, 2)\n"
+        second = "    self.assertEqual(2 + 2, 4)\n"
+        self._add_cases(("test_whole", first + second))
+        self.commit_all()
+        unavailable = "    self.skipTest('no CPU reading')\n" + second
+        self._add_cases(("test_left", first), ("test_right", unavailable))
+        cost = self._measure(1, "--diff-base", "HEAD")
+        self.assertEqual(cost["outcome"], "unsupported")
+        self.assertIn("test_sample.Sample.test_right", report_text(cost, "reason"))
+
     def test_parts_of_a_split_test_answer_to_the_ceiling_together_when_run_alone(self) -> None:
         """Join the parts by their alone readings, and leave parts that cost less alone unreported."""
         self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
