@@ -560,6 +560,17 @@ trap trap_handler EXIT
             {"self_named", "self_array", "self_assign", "test_named", "untouched"},
         )
 
+    def test_only_whole_shell_words_in_value_positions_name_definitions(self) -> None:
+        self.add_file("src/sample.sh", """\
+item() { :; }
+prefix() { :; }
+slot() { :; }
+output() { :; }
+items[slot]=item
+"$runner" prefix"$suffix" > output
+""")
+        self.assertEqual(self.names(), {"prefix", "slot", "output"})
+
     def test_elisp_string_reference_from_production_keeps_definition_alive(self) -> None:
         self.add_file("src/sample.el", "(defun sample-forgotten () 1)\n")
         self.add_file("tests/shape-suite.el", "")

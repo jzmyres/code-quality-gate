@@ -426,9 +426,9 @@ def _dotted_names(text: str) -> Iterator[str]:
 
 
 def _production_indexes[Function: FunctionShape](
-    indexes: Mapping[str, FileIndex[Function]],
+    *groups: Mapping[str, FileIndex[Function]],
 ) -> Iterator[tuple[str, FileIndex[Function]]]:
-    return ((path, index) for path, index in indexes.items() if not index.is_test)
+    return ((path, index) for group in groups for path, index in group.items() if not index.is_test)
 
 
 def _string_targets(
@@ -466,13 +466,14 @@ def _with_string_references(
     corpus: Mapping[str, _ShapeIndexes[FunctionShape]],
     *,
     targets: _ShapeIndexes[FunctionShape] | None = None,
+    include_words: bool = False,
 ) -> _ShapeIndexes[FunctionShape]:
-    files = dict(itertools.chain.from_iterable(group.items() for group in corpus.values()))
     names = _string_targets(indexes if targets is None else targets)
     punctuated = _punctuated_names(names)
     references = []
-    for path, index in _production_indexes(files):
-        for value, line in index.strings:
+    for path, index in _production_indexes(*corpus.values()):
+        literals = dict.fromkeys(index.strings + index.literal_words) if include_words else index.strings
+        for value, line in literals:
             matches = _literal_targets(value, names, punctuated)
             for identity, name in sorted(matches.items()):
                 references.append(CallSite.from_string(name, path, line, identity))
@@ -565,7 +566,7 @@ def _current_shape_indexes(
     current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     for _language, indexes in sorted(current.items()):
         if subjects := selected.intersection(indexes):
-            yield subjects, _with_string_references(indexes, current)
+            yield subjects, _with_string_references(indexes, current, include_words=True)
 
 
 def _shape_drivers(
@@ -723,6 +724,7 @@ def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterat
 
 def _test_call_keys(index: FileIndex[FunctionShape]) -> Iterator[str]:
     yield from index.tests
+    yield from (word for word, _line in index.literal_words)
     for site in index.calls:
         if (key := site.use_key) is not None:
             yield key

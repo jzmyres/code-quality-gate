@@ -87,7 +87,8 @@ Each language supplies function spans, complexity, calls, bodies and direct-test
   Complexity counts branches, loops, conditional command operators and non-default case arms.
   A one-command wrapper can forward `"$@"` or consecutive quoted positional parameters.
   Shell direct-test references come from test-flagged shell files (Bash has no suite runner).
-  Shell literal words, quoted or not, are value references rather than calls.
+  A literal argument alone adds no call or direct test. A `trap` handler with a signal is a
+  callback, and a test file's `run` command names the function it tests.
 
 A file is a test for shape when its convention class is a test class, in any language, whether or not a
 tests check is configured. The Python and ERT suites, and verification's not-run rule, use only the

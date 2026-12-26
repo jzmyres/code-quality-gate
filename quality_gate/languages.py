@@ -456,6 +456,7 @@ class FileIndex(Generic[_ShapeFunction]):
     module_names: frozenset[str] = frozenset()
     values: tuple[tuple[str, str], ...] = ()
     origins: frozenset[tuple[str, str]] | None = None
+    literal_words: tuple[tuple[str, int], ...] = ()
 
     def bindings(self, namespaces: SourceLanguage) -> set[tuple[str, str, str]]:
         """Name each definition outside a function body by its namespace, scope and name."""
