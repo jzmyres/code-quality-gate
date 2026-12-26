@@ -1321,16 +1321,18 @@ class ModuleGraphTests(_GraphFixture):
         ))
         located = [(line, outcome) for line, (_, outcome) in enumerate(statements, 1) if outcome is not None]
         self.assert_edge_rows(
-            [row for row in report_rows(measurement, "edges") if row["kind"] == "launch"],
-            [
+            report_rows(measurement, "edges"),
+            [edge("launches.py", "helpers.py", line) for line in (4, 4, 5)] + [
                 edge("launches.py", "target.py", line, "launch")
                 for line, outcome in located if outcome == "target.py"
             ],
         )
-        unresolved = [row for row in report_rows(measurement, "unresolved") if row["file"] == "launches.py"]
+        unresolved = report_rows(measurement, "unresolved")
         self.assertEqual(
-            [(row["line"], row["reason"]) for row in unresolved],
-            [row for row in located if row[1] != "target.py"],
+            [(row["file"], row["line"], row["reason"]) for row in unresolved],
+            [("helpers.py", 3, computed), ("helpers.py", 8, computed)] + [
+                ("launches.py", line, reason) for line, reason in located if reason != "target.py"
+            ],
         )
         for row in unresolved:
             self.assertEqual((row["kind"], row["possible_targets"]), ("launch", []))
@@ -1380,7 +1382,7 @@ class ModuleGraphTests(_GraphFixture):
                 "fixed('target.py')\n"
                 "wrapped(['python', 'target.py'])\n"
                 "rebound(['python', 'target.py'])\n"
-                "pair('target.py', 'missing.py')\n"
+                "pair(Path(__file__).with_name('target.py'), 'missing.py')\n"
                 "python(find_script())\n"
             ),
         })
@@ -1485,14 +1487,15 @@ class ModuleGraphTests(_GraphFixture):
         )
 
     def test_module_graph_measures_the_gates_own_launch_edges(self) -> None:
-        helpers = {
-            "qg-api.el", "qg-elisp-child.el", "qg-elisp-comments.el", "qg-definitions.el",
-            "qg-elisp-complexity.el", "qg-env-surface.el", "qg-elisp-generality.el", "qg-graph.el",
-            "qg-elisp-lint.el",
-            "qg-elisp-list.el", "qg-elisp-mutation.el", "qg-names.el", "qg-shape.el",
-            "qg-elisp-shims.el", "qg-elisp-surface-owner.el", "qg-elisp-swallowed.el",
-            "qg-variant.el",
-        }
+        commands = [
+            elisp.api_command(), elisp.comments_command(), elisp.definitions_command(),
+            elisp.graph_command(), elisp.mutation_command(), elisp.names_command(),
+            elisp.shape_command(), elisp.complexity_command("(form)"), elisp.env_surface_command("(form)"),
+            elisp.generality_command(), elisp.lint_command("(form)", ()), elisp.list_command("(form)"),
+            elisp.shims_command(), elisp.suite_command("(form)", ()), elisp.surface_owner_command(),
+            elisp.swallowed_command("(form)"), elisp.variant_command("(form)"),
+        ]
+        helpers = [Path(command[command.index("-l") + 1]).name for command in commands]
         expected = {
             *(("elisp/__init__.py", f"elisp/{helper}") for helper in helpers),
             ("elisp_tests.py", "elisp_shards.py"),
@@ -1503,39 +1506,24 @@ class ModuleGraphTests(_GraphFixture):
             ("python_tests.py", "test_shards.py"),
         }
         sources = {
-            f"quality_gate/{path}": "lisp" if path.endswith(".el") else "python"
+            path: "lisp" if path.endswith(".el") else "python"
             for pair in expected for path in pair
         }
-        sources["quality_gate/runner.py"] = "python"
+        sources["runner.py"] = "python"
+        for path in sources:
+            content = (GATE / "quality_gate" / path).read_bytes()
+            self.add_file(f"package/{path}", content.replace(b"from quality_gate", b"from package"))
         extraction = module_graph._dependencies(
-            GATE, sources, selection=module_graph._DependencyInputs(import_roots=(".",)),
+            self.repo, {f"package/{path}": language for path, language in sources.items()},
+            selection=module_graph._DependencyInputs(import_roots=(".",)),
             execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
         )
         launches = [row for row in extraction.edges if row.kind == "launch"]
         self.assertEqual(
             {(row.source, row.target) for row in launches},
-            {(f"quality_gate/{source}", f"quality_gate/{target}") for source, target in expected},
+            {(f"package/{source}", f"package/{target}") for source, target in expected},
         )
         self.assertTrue(all(not row.uses_names for row in launches))
-
-    def test_batch_commands_launch_their_helpers_from_a_package_of_any_name(self) -> None:
-        commands = [
-            elisp.api_command(), elisp.comments_command(), elisp.definitions_command(),
-            elisp.graph_command(), elisp.mutation_command(), elisp.names_command(),
-            elisp.shape_command(), elisp.complexity_command("(form)"), elisp.env_surface_command("(form)"),
-            elisp.generality_command(), elisp.lint_command("(form)", ()), elisp.list_command("(form)"),
-            elisp.shims_command(), elisp.suite_command("(form)", ()), elisp.surface_owner_command(),
-            elisp.swallowed_command("(form)"), elisp.variant_command("(form)"),
-        ]
-        helpers = [Path(command[command.index("-l") + 1]).name for command in commands]
-        self.configure_graph(elisp=True)
-        self.add_file("batch/__init__.py", Path(elisp.__file__).read_bytes())
-        for helper in helpers:
-            self.add_file(f"batch/{helper}", "")
-        self.assertEqual(
-            [(row["source"], row["target"]) for row in report_rows(self.graph(0), "measurement", "edges")],
-            sorted(("batch/__init__.py", f"batch/{helper}") for helper in helpers),
-        )
 
     def test_staged_elisp_worker_launch_has_no_guessed_target(self) -> None:
         launcher, runner = "quality_gate/elisp_shards.py", "quality_gate/runner.py"

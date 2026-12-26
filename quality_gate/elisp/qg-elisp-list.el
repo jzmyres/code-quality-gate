@@ -156,12 +156,14 @@ A pattern such as (let NAME VALUE) has no binding list."
 
 (defun qg-elisp-list--program-definitions (text)
   "Return the definition count when TEXT is Emacs Lisp, else nil."
-  (condition-case failure
-      (with-temp-buffer
-        (insert text)
-        (cl-loop for entry in (qg-elisp-mask-read t)
-                 sum (qg-elisp-list--definition-count entry)))
-    (error (and failure nil))))
+  (with-temp-buffer
+    (insert text)
+    (condition-case result
+        (qg-elisp-mask-read t)
+      (error
+       (unless (memq (car result) '(invalid-read-syntax end-of-file error))
+         (signal (car result) (cdr result))))
+      (:success (cl-loop for entry in result sum (qg-elisp-list--definition-count entry))))))
 
 (defun qg-elisp-list--string-values ()
   "Return rows of line and text for string literals in the current buffer."

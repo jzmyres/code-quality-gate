@@ -68,11 +68,14 @@ that owns the concern; tests execute the real command on disposable fixture repo
 * Every rule works for any repository. No rule names a module, function, file or project of this
   repository or of a consumer; what a project's launch helpers do is read from their code or reported
   as not known. Every check that reads code finishes on code nobody wrote for the gate, and a small
-  policy is enough for an application. `tests/test_universal.py` holds the first two:
-  `RuleInvariantTests` reads the rules' own strings, and `OutsideCodeTests` runs the checks on every
-  10th file of the Python standard library and every 50th Emacs Lisp file of the installed Emacs, in
-  path order, of the files of at most 64 KiB outside folders of tests. `tests/test_acceptance.py`
-  holds the last with a Python, an Emacs Lisp and a shell suite.
+  policy is enough for an application. In `tests/test_universal.py`, `RuleInvariantTests` inspects rule
+  literals and `OutsideCodeTests` runs the source checks and reports file counts for findings, errors
+  and missing measurements. Starting with the first regular source in path order, take every tenth
+  Python standard library file and every fiftieth installed Emacs Lisp file of at most 64 KiB,
+  outside test and third-party package directories. Include the installed reader regressions
+  `leim/quail/PY-b5.el` and `language/ethio-util.el`. Only read the samples. Run lint on Python
+  because Lisp lint compiles, and supply verification with a fixture suite in the other language.
+  `tests/test_acceptance.py` checks small application policies with Python, Lisp and shell suites.
 
 ## Rules
 

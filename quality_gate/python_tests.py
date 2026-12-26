@@ -54,6 +54,7 @@ class _PythonTestsSpec(SuiteSpec):
     skipped_pattern: str | None
     skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
+    shard_arguments: tuple[str, ...] | None = None
 
     @property
     def declared_paths(self) -> tuple[str, ...]:
@@ -93,7 +94,9 @@ def parse_spec(
         raise table.mismatch("tests_pattern", "a regular expression with one capture group")
     assert pattern_text is not None
     budget = table.budget_seconds()
-    runner = _python_runner(run)
+    arguments = run[python_argument_start(run, 1):]
+    shards = arguments[1:] if _shard_script(path.parent, arguments) else None
+    runner = _python_runner(arguments, shards)
     return _PythonTestsSpec(
         run,
         pattern_text,
@@ -101,17 +104,19 @@ def parse_spec(
         skipped_pattern_text,
         skipped_pattern,
         budget,
+        shard_arguments=shards,
         discovery=test_shards.discovery_start(*runner) if runner else None,
     )
 
 
-def _python_runner(run: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
+def _python_runner(
+    arguments: tuple[str, ...], shards: tuple[str, ...] | None,
+) -> tuple[str, tuple[str, ...]] | None:
     """Identify the module or bundled sharder and the arguments its discovery parser receives."""
-    arguments = run[python_argument_start(run, 1):]
     if arguments[:2] in _MODULE_PROBE_PREFIXES:
         return arguments[1], arguments[2:]
-    if arguments and Path(arguments[0]).parts[-2:] == Path(test_shards.__file__).parts[-2:]:
-        return "shards", arguments[1:]
+    if shards is not None:
+        return "shards", shards
     return None
 
 
@@ -146,12 +151,15 @@ def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> lis
 
 
 def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
-    if len(command) < 2 or command[0] != "{python}":
+    return command[:1] == ("{python}",) and _shard_script(root, command[1:])
+
+
+def _shard_script(root: Path, arguments: tuple[str, ...]) -> bool:
+    """Only the bundled executable provides the shard discovery and reporting protocol."""
+    if not arguments:
         return False
-    try:
-        return (root / command[1]).samefile(Path(__file__).with_name("test_shards.py"))
-    except OSError:
-        return False
+    script = root / arguments[0]
+    return script.is_file() and script.samefile(test_shards.__file__)
 
 
 def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
@@ -736,7 +744,9 @@ _PROBE_KINDS = {
 }
 
 
-def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[str, ...]]:
+def _probe_command(
+    root: Path, argv: tuple[str, ...], *, shards: tuple[str, ...] | None = None,
+) -> tuple[str, str, tuple[str, ...]]:
     launcher = argv[0]
     if Path(launcher).name in {suite_probe.PYTEST, "py.test"}:
         return _pytest_executable(root, launcher), suite_probe.PYTEST, argv[1:]
@@ -746,7 +756,7 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
         executable = launcher
     else:
         raise _unsupported_probe(argv)
-    runner = _python_runner(argv)
+    runner = _python_runner(argv[python_argument_start(argv, 1):], shards)
     if runner:
         return executable, *runner
     raise _unsupported_probe(argv)
@@ -768,7 +778,7 @@ def probe_suite(
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
-    executable, kind, arguments = _probe_command(root, spec.run)
+    executable, kind, arguments = _probe_command(root, spec.run, shards=spec.shard_arguments)
     arguments = PolicyTable.expand_workers(arguments, Workers.default)
     if historical and _missing_suite_input(root, kind, arguments):
         return test_results.SuiteEvidence.missing_input()

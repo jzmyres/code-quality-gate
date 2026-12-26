@@ -4290,17 +4290,17 @@ def _launch_bindings(
     return scopes
 
 
-def _module_constants(body: Iterable[ast.stmt]) -> dict[str, list[ast.expr]]:
-    """Hold the text or the words of the sequence that each constant of a module names."""
-    constants: dict[str, list[ast.expr]] = {}
+def _module_constants(body: Iterable[ast.stmt]) -> dict[tuple[str, bool], list[ast.expr]]:
+    """Expand scalar command words and starred sequences, never flatten a nested list."""
+    constants: dict[tuple[str, bool], list[ast.expr]] = {}
     for statement in body:
         match statement:
             case ast.Assign(targets=[ast.Name(id=name)], value=ast.List(elts=words) | ast.Tuple(elts=words)):
-                constants[name] = [
-                    item for word in words for item in constants.get(_variable_word(word), [word])
+                constants[name, True] = [
+                    constants.get((_variable_word(word), False), [word])[0] for word in words
                 ]
             case ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant() as word):
-                constants[name] = [word]
+                constants[name, False] = [word]
     return constants
 
 
@@ -4310,7 +4310,7 @@ class _LaunchModule:
     def __init__(self, source: str, facts: _PythonSource) -> None:
         self.nodes = facts.bindings.nodes
         self.sole_imports = facts.sole_imports
-        self.body = facts.bindings.tree.body
+        self.constants = _module_constants(facts.bindings.tree.body)
         self._source = source
         self._parents = _syntax_parents(self.nodes)
         self._scopes = _launch_bindings(source, facts.bindings, self._parents)
@@ -4351,8 +4351,8 @@ def _variable_word(word: ast.expr) -> str:
     match word:
         case ast.Name(id=name) | ast.Starred(value=ast.Name(id=name)):
             return name
-        case ast.Call(func=ast.Name(id=conversion), args=[ast.Name(id=name)], keywords=[]):
-            return name if conversion in _SCALAR_CONVERSIONS else ""
+        case ast.Call(func=ast.Name(id="str"), args=[ast.Name(id=name)], keywords=[]):
+            return name
     return ""
 
 
@@ -4388,8 +4388,8 @@ class _HelperCommand:
 
     def supplied(self, call: ast.Call, operand: ast.expr | None, sole_imports: Mapping[str, str]) -> bool:
         """Tell an operand that CALL supplies from one the function fixes; a returned one must name a file."""
-        if self.returned and not _sibling_name(operand, sole_imports):
-            return False
+        if self.returned:
+            return not isinstance(self.words[0], ast.Name) and bool(_sibling_name(operand, sole_imports))
         return operand is None or len(self.words) == 1 or operand in ast.walk(call)
 
 
@@ -4414,9 +4414,10 @@ def _spelled_words(
 ) -> Iterator[ast.expr]:
     """Put a constant of the file or the interpreter in place of each word of NODE that it fixes."""
     names = module.names(node)
-    constants = {name: held for name, held in _module_constants(module.body).items() if name not in bound}
     for word in words:
-        for item in constants.get(_variable_word(word), [word]):
+        name = _variable_word(word)
+        key = (name, isinstance(word, ast.Starred))
+        for item in [word] if name in bound else module.constants.get(key, [word]):
             literal = _launch_word(item, names=names)
             yield item if literal is None else ast.Constant(literal)
 

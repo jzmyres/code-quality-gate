@@ -280,13 +280,17 @@ class PytestRealTests(FixtureCase):
              "the suite command '{python} -m doctest a.py' (doctest) cannot select files"),
             ("opaque", '["{python}", "run_suite.py"]', "the suite command cannot select files: "),
             ("sharder", '["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
-             "'{python} quality_gate/test_shards.py -s tests' (shards) cannot select files"),
+             "the suite command cannot select files: expected unittest, test_shards.py, pytest or doctest: "
+             "<argv>"),
         ):
             with self.subTest(runner=label):
                 self.write_config(pytest_config(run=run))
                 (self.repo / SHARD_RUNNER).unlink(missing_ok=True)
                 context = self._tests_context(label, ["tests/test_a.py"])
-                self.assertIn(reason, str(run_selection(context, frozenset())))
+                self.assertIn(
+                    reason.replace("<argv>", repr(tuple(json.loads(run)))),
+                    str(run_selection(context, frozenset())),
+                )
                 with self.assertRaises(MeasurementUnavailableError):
                     run_alone(context, "test_a.Case.test_it")
 
