@@ -612,10 +612,10 @@ class AdapterRegistrationTests(unittest.TestCase):
 
     def test_registration_rejects_an_undeclared_base_comparison(self) -> None:
         descriptor = dataclasses.replace(adapters.ADAPTERS["shape"], name="comparison-fixture")
-        with mock.patch.dict(adapters.ADAPTERS):
-            comparison = next(rule for rule in descriptor.rules if rule.id == "RC")
-            for subject in (descriptor, comparison):
-                with self.subTest(subject=subject), mock.patch.dict(vars(subject), compares=None):
+        comparison = next(rule for rule in descriptor.rules if rule.id == "RC")
+        for subject in (descriptor, comparison):
+            with self.subTest(subject=subject), mock.patch.dict(adapters.ADAPTERS):
+                with mock.patch.dict(vars(subject), compares=None):
                     self.assert_rejected(descriptor, "compares")
 
     def test_descriptors_declare_their_full_measurement_reason(self) -> None:

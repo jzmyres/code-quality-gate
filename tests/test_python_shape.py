@@ -1278,16 +1278,14 @@ class ScopeTests(ShapeCase):
             ),
         })
         self.commit({"notes.md": "# the helper is untouched\n"})
-        finding = self.rejected()
-        self.assertIn("CPF pkg/app.py:helper", report_text(finding, "subject"))
-        result, _document = self.run_json("--only", "shape")
-        check = self.check_by_id(_document, "shape")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertTrue(
-            any("CPF pkg/app.py:helper" in str(item["subject"])
-                for item in report_rows(check, "findings")),
-            check["findings"],
-        )
+        for options in ((), ("--diff-base", "HEAD^")):
+            with self.subTest(options=options):
+                result, document = self.run_json("--only", "shape", *options)
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertEqual(document["decision"], "rejected")
+                check = self.check_by_id(document, "shape")
+                finding, = report_rows(check, "findings")
+                self.assertIn("CPF pkg/app.py:helper", report_text(finding, "subject"))
 
     def test_removing_a_second_caller_rejects_the_untouched_helper(self) -> None:
         self.base_commit({

@@ -385,10 +385,10 @@ class Sample(unittest.TestCase):
     def test_separate(self):
         if not hasattr(self, "ready"):
             tempfile.mkdtemp()
-        self.assertEqual(sum(range(1000000)) % 2, 0)
+        self.assertEqual(sum(range(200000)) % 2, 0)
 
     def test_slow(self):
-        self.assertEqual(sum(range(3000000)) % 2, 0)
+        self.assertEqual(sum(range(400000)) % 2, 0)
 
     @unittest.skip("never runs")
     def test_skipped(self):
@@ -403,10 +403,18 @@ class RuleCatalogTests(FixtureCase):
     def _prepare_repo(self) -> None:
         super()._prepare_repo()
         self.git("commit", "--allow-empty", "-q", "-m", "empty base")
+        self.empty_base = self.git("rev-parse", "HEAD").stdout.strip()
 
     def reported_rules(self, *args: str) -> dict[str, set[object]]:
         """Require every tree finding both when introduced and when already in the base."""
-        change = args if "--diff-base" in args else (*args, "--diff-base", "HEAD^")
+        pending = self.git("ls-files", "-mo", "--exclude-standard", "-z").stdout.split("\0")
+        files_to_commit = [
+            path for path in pending if (self.repo / path).is_file() and os.access(self.repo / path, os.R_OK)
+        ]
+        if files_to_commit:
+            self.git("add", "--", *files_to_commit)
+            self.git("commit", "-q", "-m", "record fixture inputs")
+        change = args if "--diff-base" in args else (*args, "--diff-base", self.empty_base)
         selection = change[:change.index("--diff-base")]
         introduced = self.measure_rules(*change)
         existing = self.measure_rules(*selection, "--diff-base", "HEAD")
@@ -479,12 +487,10 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("pipe.md", "regular\n")
         self.commit_all("tree")
         self.add_file(".gitignore", "kept.md\n")
-        self.commit_all("ignore a tracked file")
         reported = self.reported_rules()
         self.add_file(".gitignore", "")
         self.write_config(BASE_CONFIG + '\n[hygiene]\nmax_bytes = 2000\nforbidden_paths = ["drop.md"]\n')
         self.add_file("big.md", "x" * 2001)
-        self.commit_all("oversized and forbidden files")
         (self.repo / "pipe.md").unlink()
         os.mkfifo(self.repo / "pipe.md")
         entries = files.Repository.entries
@@ -537,7 +543,6 @@ class RuleCatalogTests(FixtureCase):
             "    def test_leak(self):\n        os.environ['LEAKED_FIXTURE'] = '1'\n"
             "        self.assertTrue(True)\n"
         ))
-        self.commit_all("add failing cases")
         reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 
