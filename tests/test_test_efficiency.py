@@ -29,7 +29,7 @@ from support import (
 )
 from support_python_tests import PRODUCTION_SOURCE, tests_config
 
-from quality_gate import python_tests, runner, shell_syntax
+from quality_gate import python_tests, runner, shell_syntax, test_results
 from quality_gate.runner import RunResult
 
 __all__ = ()
@@ -273,9 +273,9 @@ class TestEvidenceTests(FixtureCase):
         name = "test_other.Repeated.test_pass"
         for defect in ("absent", "missing", "duplicated", "wrong-id", "duration"):
             with self.subTest(defect=defect):
-                run = python_tests.run
+                run = test_results.run
                 with mock.patch.object(
-                    python_tests, "run",
+                    test_results, "run",
                     side_effect=functools.partial(self.replace_python_report, run, defect),
                 ):
                     check = self.gate_rows("tests", status=1)
@@ -290,7 +290,7 @@ class TestEvidenceTests(FixtureCase):
         self.setup_python()
         failing = PYTHON_CASES.replace("        self.assertTrue(True)", "        self.fail('native')")
         self.add_file("tests/test_other.py", failing)
-        run = python_tests.run
+        run = test_results.run
 
         def force_exit_zero(command: list[str], **kwargs: Unpack[RunOptions]) -> RunResult:
             child = run(command, **kwargs)
@@ -299,7 +299,7 @@ class TestEvidenceTests(FixtureCase):
                 child.returncode = 0
             return child
 
-        with mock.patch.object(python_tests, "run", side_effect=force_exit_zero):
+        with mock.patch.object(test_results, "run", side_effect=force_exit_zero):
             check = self.gate_rows("tests", status=1)
         name = "test_other.Repeated.test_pass"
         self.assertIn("command exited 0 with failing unittest evidence", report_text(check, "reason"))
@@ -384,7 +384,7 @@ class TestEvidenceTests(FixtureCase):
     def test_partial_base_preserves_the_configured_workers(self) -> None:
         self.setup_python()
         with (
-            mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch,
+            mock.patch.object(test_results, "run", wraps=test_results.run) as launch,
             mock.patch.object(shell_syntax, "run", wraps=shell_syntax.run) as adapter_launch,
         ):
             check = self.gate_rows("tests", "--diff-base", "HEAD")

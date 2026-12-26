@@ -154,10 +154,10 @@ class PytestRealTests(FixtureCase):
             "    raise AssertionError('sibling test must not run')\n",
         )
         context = self._tests_context("alone", [path])
-        run_alone = python_tests.run_alone
-        assert run_alone is not None
+        driver = adapters.language_drivers()["python"].suite
+        assert driver is not None and driver.run_alone is not None
         with mock.patch.object(sys, "executable", str(self.pytest_python)):
-            return run_alone(context, name)
+            return driver.run_alone(context, name)
 
     def _tests_context(self, label: str, files: list[str]) -> AdapterContext:
         config = adapters.load_config(self.repo)
@@ -273,7 +273,8 @@ class PytestRealTests(FixtureCase):
     def test_runners_that_cannot_select_files_name_why(self) -> None:
         """Name the command and kind, or the probe failure, when the command cannot carry a selection."""
         run_selection = test_results.run_selection
-        run_alone = python_tests.run_alone
+        driver = adapters.language_drivers()["python"].suite
+        run_alone = driver.run_alone if driver is not None else None
         assert run_selection is not None and run_alone is not None
         for label, run, reason in (
             ("doctest", '["{python}", "-m", "doctest", "a.py"]',

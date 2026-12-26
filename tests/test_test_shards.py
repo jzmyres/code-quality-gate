@@ -18,7 +18,6 @@ import tomllib
 import types
 import unittest
 from collections.abc import Callable
-from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -382,43 +381,6 @@ class UnittestSelectionTests(unittest.TestCase):
         self.assertIn("--files: expected at least one argument", output)
         self.assertFalse(self.report.exists())
 
-    def test_status_five_is_an_empty_selection_only_without_a_discovered_id(self) -> None:
-        (self.root / "tests" / "test_d.py").write_text(
-            "import unittest\n"
-            "def setUpModule():\n"
-            "    raise RuntimeError('module fixture failed')\n"
-            "class Blocked(unittest.TestCase):\n"
-            "    def test_blocked(self):\n"
-            "        pass\n",
-            encoding="utf-8",
-        )
-        for name, files, empty in (
-            ("no discovered ID", "tests/__init__.py", True),
-            ("blocked by a fixture", "tests/test_d.py", False),
-        ):
-            with self.subTest(case=name):
-                (self.root / "tests" / "__init__.py").touch()
-                status, output, _ = self.run_selection(
-                    "-s", ".", "-j", "1", "--result-report", str(self.report), "--files", files,
-                )
-                self.assertEqual(status, 5, output)
-                child = runner.RunResult(("python",), "completed", status)
-                records, error = python_tests._result_report(self.report)
-                self.assertIsNone(error)
-                report_files = test_results.PythonReportFiles(
-                    report=self.report, file_selection=True,
-                )
-                collected_no_test = test_results._selection_collected_no_test
-                self.assertIs(collected_no_test(child, records, report_files), empty)
-                for other in (
-                    replace(report_files, file_selection=False),
-                    replace(report_files, temporary=self.root),
-                ):
-                    self.assertFalse(collected_no_test(child, records, other))
-        for status, records in ((5, None), (1, [])):
-            child = runner.RunResult(("python",), "completed", status)
-            self.assertFalse(test_results._selection_collected_no_test(child, records, report_files))
-
     def test_policy_runs_cannot_select_files(self) -> None:
         for option, run in (
             ("--files", ("{python}", str(SCRIPT), "-s", "tests", "--files", "tests/test_b.py")),
@@ -537,7 +499,7 @@ class ShardsTests(unittest.TestCase):
                 stderr=result.stderr.encode(),
             ),
             math.inf,
-            status=python_tests._PythonTestStatus(run=python_tests.CheckRun(None, "tests"), spec=spec),
+            spec,
         )
         self.assertIsNone(error)
         self.assertIsNone(failure)

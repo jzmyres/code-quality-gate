@@ -20,9 +20,12 @@ suite settings, regardless of the adapter declared on the base. A missing suite 
 load directory, or test discovery root gives that check an empty base suite.
 
 Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
-`quality_gate/test_results.py` owns outcome classes, counts, verdicts, findings and report fields
-for both runners. A suite with zero executed tests fails, including when every selected
-test is skipped. The report retains native outcomes and ERT expectedness and conditions.
+`quality_gate/test_results.py` owns the shared run around every suite, its private temporary
+directory, leftovers, single-test execution, outcome classes, counts, verdicts, findings and report
+fields for both runners. A language supplies only its command, its reader from the runner's report
+to test records and coverage evidence, and what its runner cannot measure. A suite with zero
+executed tests fails, including when every selected test is skipped; a selected test left unfinished
+the same way. Malformed or missing test evidence fails the check like an abnormal runner exit. The report retains native outcomes and ERT expectedness and conditions.
 A passing test must execute an assertion. Python workers observe instructions at
 `assert` statements, unittest assertion methods, and pytest's exception and
 warning checks. The ERT child reads the `should` forms recorded in the test's
@@ -44,8 +47,9 @@ also fails, errors or unexpectedly succeeds keeps that outcome, and its failure 
 The suite's temporary directory is owned by the gate's runner. After a passing run, every entry
 left in it is a `tests/leak` finding naming the entry and the test run, with bound zero. A run that
 failed reports its failure only, and its leftovers are removed with the directory.
-Each suite runner resolves its language through its own driver. Both depend on
-core for shared test evidence. The `tests` adapter dispatches the runner through the language driver.
+Each suite runner resolves its language through its own driver. Language suite files supply their
+command and report reader; the shared suite runner executes the command and decides the verdict.
+The `tests` adapter dispatches the runner through the language driver.
 
 The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
 `/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
@@ -314,7 +318,7 @@ results fail the check.
 The adapter reads the selected tests, native outcomes, expectedness, and durations from the
 children's ERT statistics, along with the worker PID and start and end Unix timestamps. Each
 result row also carries the number of `should` forms ERT recorded for that test, including
-forms executed by helpers. The adapter reports `unsupported` and names the child and the difference if the
+forms executed by helpers. The adapter fails the check and names the child and the difference if the
 ordered selections or instrumented definitions disagree, a position is missing or duplicated, or
 a child's result count differs from its assigned share. The gate writes one `result.json` with the
 results in the suite's original selection order, summed test totals, and coverage computed by
@@ -337,10 +341,10 @@ still fails is a decision error naming the directory and the operating-system er
 
 A failed test names the test and its printed ERT condition. Zero executed tests, a missing or repeated
 batch call, errors instrumenting a file or loading the suite, and an expired budget fail the check.
-A timeout reports `execution = "budget"`. A child that exits nonzero or writes an error document
-fails the check. A missing Emacs command, a child terminated by a signal, or an invalid or absent
-measurement after a zero exit is `unsupported`. Child errors identify the child and the input.
-Invalid-result messages state what was expected and found.
+A timeout reports `execution = "budget"`. A child that exits nonzero, writes an error document,
+terminates by a signal, or leaves an invalid or absent measurement fails the check. A missing Emacs
+command or an invalid version probe is `unsupported`. Child errors identify the child and the
+input. Invalid-result messages state what was expected and found.
 
 The check reports `tool` (`{"name": "Emacs", "version": "30.1"}`), its executed and skipped counts
 for verification, and `definitions` in JSON; the human report includes the Emacs version. Each

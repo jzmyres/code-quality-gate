@@ -1,11 +1,17 @@
 """Exercise the common suite judge with translated records."""
 import contextlib
 import io
+import json
+import os
 import tempfile
 import unittest
+from collections.abc import Callable, Sequence
+from dataclasses import replace
 from pathlib import Path
+from typing import Unpack
+from unittest import mock
 
-from support import GATE, fixture_context
+from support import GATE, FixtureCase, RunOptions, caller_environment, fixture_context
 from support_python_tests import tests_config
 
 from quality_gate import adapters, elisp_tests, python_tests, resources, runner, test_results
@@ -27,17 +33,9 @@ class SuiteResultsTests(unittest.TestCase):
             spec=elisp_tests.ElispTestsSpec("suite.el", (), 60), threshold=None,
         )
         child = RunResult(argv=(), execution="completed", returncode=0)
+        read = test_results.SuiteRead(records=records, location="suite.el", leaks_measured=False)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return test_results.finish_ert(
-                CheckRun(check, "check: tests"),
-                child,
-                evidence=test_results.ErtEvidence(
-                    records=records,
-                    evidence=Path("result.json"),
-                    definitions=[],
-                    version="30.1",
-                ),
-            )
+            return test_results._finish_suite(CheckRun(check, "check: tests"), child, read)
 
     def test_counts_every_outcome(self) -> None:
         records = [TestRecord(outcome.value, outcome, 0.1, None, "native") for outcome in Outcome]
@@ -57,15 +55,6 @@ class SuiteResultsTests(unittest.TestCase):
                 self.assertEqual(result.measurement, {"tests": 0})
                 self.assertEqual((result.tests_ran, result.tests_skipped), (total, total))
                 self.assertEqual(result.findings, [])
-
-    def test_passed_and_not_run_have_distinct_verdicts(self) -> None:
-        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
-        unfinished = TestRecord("unfinished", Outcome.NOT_RUN, 0.2, None, "native-quit", 1, expected=True)
-        self.assertEqual(self.judge([passed]).outcome, "pass")
-        result = self.judge([passed, unfinished])
-        self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.reason, "ERT did not complete all selected tests")
-        self.assertEqual(result.findings, [])
 
     def test_passed_test_without_assertions_fails_with_a_finding(self) -> None:
         record = TestRecord(
@@ -104,8 +93,6 @@ class SuiteResultsTests(unittest.TestCase):
         })
 
     def test_python_leak_evidence_is_named_only_for_an_unmeasured_passing_suite(self) -> None:
-        from dataclasses import replace
-
         check = adapters.load_config(GATE).checks["tests"]
         passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "passed", 0, assertions=1)
         failed = replace(
@@ -113,21 +100,20 @@ class SuiteResultsTests(unittest.TestCase):
         )
 
         def gaps(driver: str, record: TestRecord | None) -> tuple[tuple[str, str], ...]:
+            child = RunResult(
+                argv=(), execution="completed",
+                returncode=record is not None and record.outcome is not Outcome.PASSED,
+            )
+            read = test_results.SuiteRead(
+                records=None if record is None else [record],
+                location=driver,
+                report=Path(f"{driver}-results.json"),
+                require_failure_exit=True,
+                leaks_measured=driver == "unittest" and record is not None,
+            )
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                result = test_results.finish_python(
-                    CheckRun(check, "check: tests"),
-                    RunResult(
-                        argv=(), execution="completed",
-                        returncode=record is not None and record.outcome is not Outcome.PASSED,
-                    ),
-                    report_tools=test_results.PythonReportTools(
-                        translator=lambda _report: (None if record is None else [record], None),
-                        read_summary=lambda: (1, 0, None, None),
-                        collect_coverage=None,
-                    ),
-                    report_files=test_results.PythonReportFiles(
-                        report=Path(f"{driver}-results.json"), driver=driver,
-                    ),
+                result = test_results._finish_suite(
+                    CheckRun(check, "check: tests"), child, read,
                 )
             return result.reader_gaps
 
@@ -190,35 +176,6 @@ class SuiteResultsTests(unittest.TestCase):
              "expected": False, "condition": "interrupted"},
         ])
 
-    def test_verdict_before_summary_decides_only_summary_free_verdicts(self) -> None:
-        check = adapters.load_config(GATE).checks["tests"]
-        check_run = CheckRun(check, "check: tests")
-        completed = RunResult(argv=(), execution="completed", returncode=0)
-        empty = RunResult(argv=(), execution="completed", returncode=5)
-        budget = RunResult(argv=(), execution=runner.ExecutionOutcome.BUDGET, returncode=None)
-        record = TestRecord("t", Outcome.PASSED, 0.1, None, "native")
-
-        selection = test_results.PythonReportFiles(report=None, file_selection=True)
-        whole = test_results.PythonReportFiles(report=None)
-        for name, child, translator, files, expected in (
-            ("execution failure", budget, lambda _report: ([record], None), whole,
-             ("fail", "second budget")),
-            ("empty file selection", empty, lambda _report: ([], None), selection,
-             ("pass", "no test file imports the change: no test ran")),
-            ("summary needed", completed, lambda _report: ([record], None), selection, None),
-        ):
-            with self.subTest(case=name):
-                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                    verdict = test_results._verdict_before_summary(
-                        check_run, child, translator=translator, report_files=files,
-                    )
-                if expected is None:
-                    self.assertEqual(verdict, ([record], None))
-                    continue
-                assert isinstance(verdict, CheckResult)
-                self.assertEqual(verdict.outcome, expected[0])
-                self.assertIn(expected[1], verdict.reason or "")
-
     def printed(self, result: CheckResult) -> tuple[str, str]:
         check = adapters.load_config(GATE).checks["tests"]
         stdout = io.StringIO()
@@ -226,7 +183,7 @@ class SuiteResultsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as evidence:
             context = fixture_context(root=Path(evidence), check=check, prefix="check: tests")
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                test_results.report_resources(context, result, resources.Sampler())
+                test_results._report_resources(context, result, resources.Sampler())
         return stdout.getvalue(), stderr.getvalue()
 
     def test_failed_suite_without_failing_test_prints_its_output_tail(self) -> None:
@@ -284,8 +241,10 @@ class SuiteResultsTests(unittest.TestCase):
             )
             config = adapters.load_config(root)
             context = fixture_context(root=root, check=config.checks["tests"], config=config)
+            driver = adapters.language_drivers()["python"].suite
+            assert driver is not None
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                littered = python_tests.run_python_tests(context)
+                littered = driver.run(context)
         self.assertEqual(littered.outcome, "fail")
         self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
         self.assertEqual(
@@ -305,18 +264,13 @@ class SuiteResultsTests(unittest.TestCase):
                 "test_case", outcome, 0.1, None, outcome.value, 0, expected=outcome is Outcome.PASSED,
                 assertions=assertions, source=("tests/test_sample.py", 1),
             )
+            read = test_results.SuiteRead(
+                records=[record], location="unittest", report=Path("report.json"),
+                require_failure_exit=True, coverage=lambda: coverage, leaks_measured=True,
+            )
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                return test_results.finish_python(
-                    check_run,
-                    RunResult(argv=(), execution="completed", returncode=returncode),
-                    report_tools=test_results.PythonReportTools(
-                        translator=lambda _report: ([record], None),
-                        read_summary=lambda: (1, 0, None, None),
-                        collect_coverage=lambda: coverage,
-                    ),
-                    report_files=test_results.PythonReportFiles(
-                        report=Path("report.json"),
-                    ),
+                return test_results._finish_suite(
+                    check_run, RunResult(argv=(), execution="completed", returncode=returncode), read,
                 )
 
         passed = finish(Outcome.PASSED, 0)
@@ -363,3 +317,244 @@ class SuiteResultsTests(unittest.TestCase):
             test_results._suite_failures({"failures": {"case": []}}, "failures")
         with self.assertRaisesRegex(ValueError, "invalid suite failure"):
             test_results._suite_failures({"failures": {"case": [["bad"]]}}, "failures")
+
+class CrossLanguageSuiteVerdictTests(FixtureCase):
+    _CASES = ("failed", "skipped", "missing", "none", "leftover", "timeout", "signal", "cannot_start")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.default_tool_env()
+
+    def policy(self, cases: tuple[str, ...]) -> str:
+        lines = ["schema = 2"]
+        settings = (
+            "budget_seconds = 1",
+            'reasons.budget_seconds = "exercise the configured timeout"',
+        ) if "timeout" in cases else ()
+        for case in cases:
+            py_command = ["missing-runner"] if case == "cannot_start" else [
+                "{python}", "-m", "unittest", "discover", "-s", f"tests/{case}",
+            ]
+            python = f"checks.py-{case}"
+            lines.extend([
+                f"[{python}]", 'adapter = "tests"', f"[{python}.python]",
+                f"run = {json.dumps(py_command)}", 'tests_pattern = "^Ran (\\\\d+) tests? in"',
+                *(settings if case == "timeout" else ()),
+            ])
+            lisp = f"checks.lisp-{case}"
+            lines.extend([
+                f"[{lisp}]", 'adapter = "tests"',
+                f"[{lisp}.lisp]", f'suite = "tests/{case}/suite.el"',
+                *(settings if case == "timeout" else ()),
+            ])
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def verdict_key(verdict: dict[str, object]) -> tuple[object, ...]:
+        rules = verdict["rules"]
+        assert isinstance(rules, list)
+        return (verdict["outcome"], verdict["execution"], verdict["tests"], tuple(rules))
+
+    @staticmethod
+    def verdict(result: CheckResult) -> dict[str, object]:
+        measurement = result.measurement or {}
+        rules = sorted(
+            str(item.rule) for item in result.findings
+            if isinstance(item, FindingResult) and item.blocking
+        )
+        return {
+            "outcome": result.outcome,
+            "execution": result.execution,
+            "tests": measurement.get("tests"),
+            "rules": rules,
+            "reason": result.reason,
+        }
+
+    @staticmethod
+    def python_document(case: str) -> tuple[dict[str, object], int, bytes]:
+        name = "case.Sample.test_case"
+        source = f"tests/{case}/test_case.py"
+        native = {"failed": "failure", "skipped": "skipped"}.get(case, "passed")
+        text = "assertion failed" if case == "failed" else ""
+        assertions = 0 if case == "skipped" else 1
+        record = [
+            0, name, native, [[name, native, text]], 0.0, None, os.getpid(),
+            0.0, 0.0, 0.0, source, assertions,
+        ]
+        document: dict[str, object] = {
+            "ids": [name], "records": [record], "fixtures": [],
+        }
+        if case == "none":
+            document = {"ids": [], "records": [], "fixtures": []}
+        returncode = {"failed": 1, "skipped": 0, "none": 5}.get(case, 0)
+        if case == "none":
+            output = b"Ran 0 tests in 0.000s\n\nNO TESTS RAN\n"
+        elif case == "skipped":
+            output = b"Ran 1 test in 0.00s\n\nOK (skipped=1)\n"
+        elif case == "failed":
+            output = b"Ran 1 test in 0.00s\n\nFAILED (failures=1)\n"
+        else:
+            output = b"Ran 1 test in 0.00s\n\nOK\n"
+        return document, returncode, output
+
+    @staticmethod
+    def lisp_document(case: str) -> dict[str, object]:
+        name = "case-test"
+        native = {"failed": "ert-test-failed", "skipped": "ert-test-skipped"}.get(
+            case, "ert-test-passed",
+        )
+        row: dict[str, object] = {
+            "position": 0, "id": name, "outcome": native, "expected": native != "ert-test-failed",
+            "duration_seconds": 0.0, "file": f"tests/{case}/suite.el",
+            "worker_pid": os.getpid(), "started_at": 0.0, "ended_at": 0.0,
+            "assertions": 0 if native == "ert-test-skipped" else 1,
+        }
+        if native == "ert-test-failed":
+            row["condition"] = "assertion failed"
+        if case == "none":
+            return {
+                "emacs_version": "30.1", "selected": 0, "passed": 0, "failed": 0, "skipped": 0,
+                "selected_ids": [], "test_results": [], "definitions": [],
+            }
+        return {
+            "emacs_version": "30.1", "selected": 1,
+            "passed": int(native == "ert-test-passed"),
+            "failed": int(native == "ert-test-failed"),
+            "skipped": int(native == "ert-test-skipped"),
+            "selected_ids": [name], "test_results": [row], "definitions": [],
+        }
+
+    def fake_worker(self) -> tuple[list[str], Callable[..., RunResult]]:
+        current = ["python", "failed"]
+
+        def fake_run(argv: Sequence[str], **options: Unpack[RunOptions]) -> RunResult:
+            language, case = current
+            command = tuple(str(argument) for argument in argv)
+            if case == "cannot_start":
+                return RunResult(
+                    argv=command, execution=runner.ExecutionOutcome.RUN_ERROR, returncode=None,
+                    error="cannot run command: [Errno 2] No such file or directory: 'runner'",
+                )
+            if language == "lisp":
+                if "(princ emacs-version)" in command:
+                    return RunResult(
+                        argv=command, execution=runner.ExecutionOutcome.COMPLETED,
+                        returncode=0, stdout=b"30.1",
+                    )
+                if case == "timeout":
+                    return RunResult(
+                        argv=command, execution=runner.ExecutionOutcome.BUDGET,
+                        returncode=-15, timed_out=True,
+                    )
+                stdin = options.get("stdin")
+                assert stdin is not None
+                directory, temporary, _commands = json.loads(stdin)
+                workdir = Path(directory) / "child-0"
+                workdir.mkdir(parents=True)
+                (Path(directory) / "workers.json").write_text("1", encoding="utf-8")
+                if case == "signal":
+                    (workdir / "exit.json").write_text("-9", encoding="utf-8")
+                    return RunResult(
+                        argv=command, execution=runner.ExecutionOutcome.COMPLETED, returncode=0,
+                    )
+                (workdir / "exit.json").write_text("0", encoding="utf-8")
+                if case == "missing":
+                    (workdir / "result.json").write_text("broken json", encoding="utf-8")
+                else:
+                    (workdir / "result.json").write_text(
+                        json.dumps(self.lisp_document(case)), encoding="utf-8",
+                    )
+                if case == "leftover":
+                    child_temp = Path(temporary) / "qg-t-0"
+                    child_temp.mkdir()
+                    (child_temp / "left-file").write_text("left", encoding="utf-8")
+                return RunResult(
+                    argv=command, execution=runner.ExecutionOutcome.COMPLETED, returncode=0,
+                )
+            if case == "timeout":
+                return RunResult(
+                    argv=command, execution=runner.ExecutionOutcome.BUDGET,
+                    returncode=-15, timed_out=True,
+                )
+            if case == "signal":
+                return RunResult(
+                    argv=command, execution=runner.ExecutionOutcome.SIGNAL, returncode=-9,
+                )
+            if case == "missing":
+                return RunResult(
+                    argv=command, execution=runner.ExecutionOutcome.COMPLETED, returncode=1,
+                )
+            report_index = command.index("--_qg-unittest-run")
+            document, returncode, output = self.python_document(case)
+            Path(command[report_index + 1]).write_text(json.dumps(document), encoding="utf-8")
+            if case == "leftover":
+                environment = options.get("env")
+                assert environment is not None
+                Path(environment["TMPDIR"]).joinpath("left-file").write_text("left", encoding="utf-8")
+            return RunResult(
+                argv=command, execution=runner.ExecutionOutcome.COMPLETED,
+                returncode=returncode, stdout=output, output_bytes=len(output),
+            )
+
+        return current, fake_run
+
+    def verdicts(self, repo: Path, cases: tuple[str, ...]) -> dict[str, dict[str, dict[str, object]]]:
+        config = adapters.load_config(repo)
+        drivers = adapters.language_drivers()
+        current, fake_run = self.fake_worker()
+        patchers = [
+            mock.patch.object(python_tests, "run", side_effect=fake_run),
+            mock.patch.object(elisp_tests, "run", side_effect=fake_run),
+        ]
+        try:
+            patchers.append(mock.patch.object(test_results, "run", side_effect=fake_run))
+        except AttributeError:
+            pass
+        results: dict[str, dict[str, dict[str, object]]] = {}
+        with (
+            contextlib.ExitStack() as stack,
+            caller_environment(self.env()),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            for patcher in patchers:
+                stack.enter_context(patcher)
+            for case in cases:
+                results[case] = {}
+                for language, prefix in (("python", "py"), ("lisp", "lisp")):
+                    current[:] = [language, case]
+                    check_id = f"{prefix}-{case}"
+                    check = config.checks[check_id]
+                    driver = drivers[language].suite
+                    assert driver is not None
+                    evidence = repo.parent / "evidence" / check_id
+                    evidence.mkdir(parents=True, exist_ok=True)
+                    context = replace(
+                        fixture_context(root=repo, check=check, config=config, prefix=f"check: {check_id}"),
+                        evidence_dir=evidence,
+                    )
+                    results[case][language] = self.verdict(driver.run(context))
+        return results
+
+    def test_each_outcome_has_the_same_verdict_in_every_suite_language(self) -> None:
+        languages = sorted(
+            name for name, record in adapters.language_drivers().items() if record.suite is not None
+        )
+        self.assertEqual(languages, ["lisp", "python"])
+        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="qg-cross-", dir=self.base)))
+        repo = root / "repo"
+        repo.mkdir()
+        for case in self._CASES:
+            suite = repo / "tests" / case / "suite.el"
+            suite.parent.mkdir(parents=True)
+            suite.write_text("(require 'ert)\\n", encoding="utf-8")
+        (repo / "quality-gate.toml").write_text(self.policy(self._CASES), encoding="utf-8")
+        verdicts = self.verdicts(repo, self._CASES)
+        mismatches = []
+        for case in self._CASES:
+            keys: set[tuple[object, ...]] = {
+                self.verdict_key(verdict) for verdict in verdicts[case].values()
+            }
+            if len(keys) != 1:
+                mismatches.append((case, verdicts[case]))
+        self.assertEqual(mismatches, [])

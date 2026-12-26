@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from functools import partial
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -34,7 +35,7 @@ from support import (
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
     copy_tree_writable,
-    fixture_config,
+    fixture_context,
     long_temporary_directory,
     output,
     report_array,
@@ -47,7 +48,7 @@ from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
 
 from quality_gate import (
-    output_patterns, pytest_cost, python_tests, regexrun, suite_probe, test_results,
+    adapters, output_patterns, pytest_cost, python_tests, regexrun, runner, suite_probe, test_results,
 )
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
@@ -61,7 +62,6 @@ coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 covrun = importlib.import_module("quality_gate.covrun")
 gate_tools = importlib.import_module("quality_gate.tools")
 policy = importlib.import_module("quality_gate.policy")
-runner = importlib.import_module("quality_gate.runner")
 
 
 def assert_tests_pass(
@@ -321,7 +321,7 @@ class PythonTestsTests(FixtureCase):
             "        self.assertTrue(True)\n",
         )
         reported_rows: list[dict[str, object]] = []
-        publish = test_results.report_resources
+        publish = test_results._report_resources
 
         def capture(
             context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
@@ -331,7 +331,7 @@ class PythonTestsTests(FixtureCase):
             reported_rows.extend(report_rows(json.loads(path.read_text(encoding="utf-8"))))
             return result
 
-        with mock.patch.object(test_results, "report_resources", side_effect=capture):
+        with mock.patch.object(test_results, "_report_resources", side_effect=capture):
             result, document = self.run_json("--full", env=self.default_tool_env())
         check = assert_tests_pass(self, result, document, 1)
         self.assertEqual(reported_rows, check["test_results"])
@@ -346,7 +346,7 @@ class PythonTestsTests(FixtureCase):
     def test_resource_evidence_write_failure_fails_the_check(self) -> None:
         self.use_shard_runner()
         self.add_test("test_sample", "    def test_pass(self):\n        pass\n")
-        publish = test_results.report_resources
+        publish = test_results._report_resources
         paths: list[Path] = []
 
         def block_write(
@@ -357,7 +357,7 @@ class PythonTestsTests(FixtureCase):
             paths.append(path)
             return publish(context, result, sampler, sharded=sharded)
 
-        with mock.patch.object(test_results, "report_resources", side_effect=block_write):
+        with mock.patch.object(test_results, "_report_resources", side_effect=block_write):
             result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "tests")
@@ -1685,23 +1685,49 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             threshold=None,
         )
 
-    def finish_suite(self, combined: str, root: Path, data_dir: Path) -> CheckResult:
-        context = mock.Mock(root=root, evidence_dir=data_dir.parent)
-        child = runner.RunResult(argv=(), execution="completed", returncode=0, stdout=combined.encode())
-        return python_tests._finish_python_tests(
-            CheckRun(self.check, "check: tests"),
-            child,
-            context,
-            evidence=python_tests._CollectedTestEvidence(
-                deadline=math.inf, data_dir=data_dir, report=None
-            ),
+    def finish_suite(
+        self, combined: str, data_dir: Path, *,
+        report: Path | None = None, child: runner.RunResult | None = None,
+    ) -> CheckResult:
+        if child is None:
+            child = runner.RunResult(
+                argv=(), execution="completed", returncode=0, stdout=combined.encode(),
+            )
+        if report is not None and report.name == "unittest-results.json":
+            records, error = python_tests._read_unittest_run(
+                report, child, partial(python_tests._result_report),
+            )
+        elif report is not None:
+            records, error = python_tests._result_report(report)
+        else:
+            records, error = None, None
+        ran, skipped, count_error, summary_failure = python_tests._tests_summary(
+            child, math.inf, self.spec,
         )
+        read = test_results.SuiteRead(
+            records=records,
+            location="unittest",
+            summary=(ran, skipped),
+            count_error=count_error,
+            summary_failure=summary_failure,
+            report_error=error,
+            report=report,
+            require_failure_exit=True,
+            coverage=lambda: python_tests._tests_evidence(
+                data_dir.parent, data_dir, data_dir, child.diagnostics(),
+            ),
+            leaks_measured=records is not None,
+        )
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return test_results._finish_suite(
+                CheckRun(self.check, "check: tests"), child, read,
+            )
 
     def counts(self, combined: str) -> CheckResult:
         data_dir = self.result_report_path().parent
         evidence = test_results.CoverageEvidence(data_dir / ".coverage", data_dir / "coverage.ini", "")
         with mock.patch.object(python_tests, "_tests_evidence", return_value=evidence):
-            return self.finish_suite(combined, data_dir, data_dir)
+            return self.finish_suite(combined, data_dir)
 
     def result_report_path(self) -> Path:
         return Path(self.enterContext(tempfile.TemporaryDirectory())) / "failed.json"
@@ -2084,61 +2110,22 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             self.assertIn("coverage.ini", unreadable)
             self.assertIn("denied", unreadable)
 
-    def test_setup_returns_the_data_directory_and_prefix(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        evidence_dir = Path(temporary.name)
-        with mock.patch.object(
-            python_tests, "_coverage_prefix", return_value=["prefix"]
-        ) as prefix:
-            setup = python_tests._tests_setup(
-                Path("/repo"),
-                evidence_dir,
-                status=python_tests._PythonTestStatus(
-                    run=CheckRun(self.check, "check: tests"), spec=self.spec,
-                ),
-            )
-        assert not isinstance(setup, CheckResult)
-        data_dir, python_prefix = setup
-        self.assertTrue(data_dir.is_dir())
-        self.assertEqual(data_dir, evidence_dir / "data")
-        self.assertEqual(python_prefix, ["prefix"])
-        prefix.assert_called_once_with(Path("/repo"), data_dir)
-
-    def test_setup_without_coverage_skips_the_coverage_prefix(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        evidence_dir = Path(temporary.name)
-        with mock.patch.object(python_tests, "_coverage_prefix") as prefix:
-            setup = python_tests._tests_setup(
-                Path("/repo"),
-                evidence_dir,
-                status=python_tests._PythonTestStatus(
-                    run=CheckRun(self.check, "check: tests"), spec=self.spec,
-                ),
-                coverage=False,
-            )
-        assert not isinstance(setup, CheckResult)
-        data_dir, python_prefix = setup
-        self.assertTrue(data_dir.is_dir())
-        self.assertEqual(python_prefix[:4], [sys.executable, "-I", "-B", "-X"])
-        prefix.assert_not_called()
-
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
+        run = CheckRun(self.check, "check: tests")
         with mock.patch.object(
             python_tests, "_coverage_prefix", side_effect=error
         ), contextlib.redirect_stderr(io.StringIO()):
-            setup = python_tests._tests_setup(
-                Path("/repo"),
-                Path(temporary.name),
-                status=python_tests._PythonTestStatus(
-                    run=CheckRun(self.check, "check: tests"), spec=self.spec,
-                ),
-            )
-        assert isinstance(setup, CheckResult)
-        return setup
+            try:
+                python_tests._tests_setup(Path("/repo"), Path(temporary.name))
+            except test_results.SuiteUnavailableError as failure:
+                return test_results._unavailable_result(run, failure)
+            except test_results.SuiteConfigurationError as failure:
+                return test_results._configuration_result(run, failure)
+            except test_results.SuiteExecutionError as failure:
+                return test_results._failure_result(run, failure)
+        raise AssertionError("suite setup accepted an invalid coverage prefix")
 
     def test_setup_reports_an_unsupported_coverage_install(self) -> None:
         setup = self.setup_failure(
@@ -2190,20 +2177,20 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             ),
         )
         report_path = self.result_report_path()
-        context = mock.Mock(
-            root=GATE, check=self.check, prefix="check: tests", evidence_dir=report_path.parent,
-            config=fixture_config(GATE), inventory_files=[], classes={}, language_drivers={},
+        config = adapters.load_config(GATE)
+        context = fixture_context(
+            root=GATE, check=self.check, config=config, prefix="check: tests",
         )
         for run_result, outcome, execution, reason in cases:
             with self.subTest(execution=run_result.execution):
                 with (
                     mock.patch.object(python_tests, "_tests_setup", return_value=(report_path.parent, [])),
                     mock.patch.object(python_tests, "_test_command", return_value=((), report_path)),
-                    mock.patch.object(python_tests, "run", return_value=run_result),
-                    mock.patch.object(python_tests, "_read_result_report") as read_report,
+                    mock.patch.object(test_results, "run", return_value=run_result),
+                    mock.patch.object(python_tests, "_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = python_tests.run_python_tests(context)
+                    result = test_results.run_tests(context)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)
@@ -2213,14 +2200,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             if execution == "budget":
                 self.assertIn("deadline:", result.reason or "")
                 self.assertIn("elapsed:", result.reason or "")
-
-    def test_execution_failure_ignores_a_completed_run(self) -> None:
-        run_result = runner.RunResult(
-            argv=(), execution="completed", returncode=1
-        )
-        self.assertIsNone(
-            test_results._python_execution_failure(CheckRun(self.check, "check: tests"), run_result)
-        )
 
     def test_counts_returns_a_matching_failure(self) -> None:
         with mock.patch.object(
@@ -2245,15 +2224,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             argv=(), execution="completed", returncode=1,
             stdout=b"Ran 1 test in 0.1s\nRan 2 tests in 0.2s\n",
         )
-        with contextlib.redirect_stderr(io.StringIO()):
-            result = python_tests._finish_python_tests(
-                CheckRun(self.check, "check: tests"),
-                child,
-                mock.Mock(),
-                evidence=python_tests._CollectedTestEvidence(
-                    deadline=math.inf, data_dir=report.parent, report=report
-                ),
-            )
+        result = self.finish_suite("", report.parent, report=report, child=child)
         self.assertEqual(result.outcome, "unsupported")
         self.assertTrue(
             (result.reason or "").startswith("command exited 1; ambiguous test summary"), result.reason
@@ -2290,7 +2261,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         data_dir.mkdir()
         coverage_tool.write_coverage_config(data_dir, data_dir)
         with mock.patch.object(python_tests, "combine_coverage", return_value=None):
-            result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir, data_dir)
+            result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir)
         self.assertEqual(result.outcome, "pass")
         self.assertEqual(result.measurement, {"tests": 2})
         self.assertEqual(result.reader_gaps, (("python", "test assertions"), ("python", "test leaks")))

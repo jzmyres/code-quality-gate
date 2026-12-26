@@ -1,16 +1,9 @@
 """Exercise the unused-definition check through the shared language readers."""
 from __future__ import annotations
 
-from dataclasses import replace
-from unittest import mock
-
 from support import (
-    BASE_CONFIG, FixtureCase, _FixtureSources, fixture_check, fixture_config, fixture_context,
-    output, report_rows, report_text, report_value,
+    BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value,
 )
-
-from quality_gate import python_tests, test_results
-from quality_gate.adapter_core import SelectedRun
 
 __all__ = ()
 
@@ -93,49 +86,6 @@ class BehaviorTests(unittest.TestCase):
              for row in findings],
             [("test_consumer_only", "cases/verify_callbacks.py")],
         )
-
-    def test_affected_runner_uses_the_same_declared_test_files(self) -> None:
-        test_path = "tests/verify_sample.py"
-        source_path = "sample.py"
-        self.add_file(test_path, "")
-        inventory = [test_path, source_path]
-        spec = python_tests.parse_spec(
-            {
-                "run": ["{python}", "-m", "unittest", "discover", "-s", "tests"],
-                "tests_pattern": "^Ran ([0-9]+) tests? in",
-            },
-            self.repo / "quality-gate.toml", "checks.suite",
-        )
-        check = fixture_check("suite", "tests", spec)
-        config = fixture_config(self.repo)
-        context = fixture_context(
-            root=self.repo, check=check, config=config,
-            sources=_FixtureSources(files=inventory, inventory_files=inventory,
-                                    classes={test_path: "python-test", source_path: "python"}),
-        )
-        with mock.patch.object(python_tests, "run_python_tests") as run:
-            outcome = test_results.run_selection(context, frozenset(inventory))
-            self.assertIsInstance(outcome, SelectedRun)
-            assert isinstance(outcome, SelectedRun)
-            self.assertEqual(outcome.files, [test_path])
-            run.assert_called_once_with(context, selection=("--files", test_path))
-
-        empty = test_results.run_selection(context, frozenset({source_path}))
-        self.assertIsInstance(empty, SelectedRun)
-        assert isinstance(empty, SelectedRun)
-        self.assertEqual(empty.files, [])
-
-        for command, reason in (
-            (("custom-runner",), "expected unittest"),
-            (("{python}", "-m", "doctest"), "(doctest) cannot select files"),
-            (("{python}", "-m", "unittest"), "is not discovery with -s"),
-        ):
-            with self.subTest(command=command):
-                variant = replace(context, check=replace(check, spec=replace(spec, run=command)))
-                diagnostic = test_results.run_selection(variant, frozenset(inventory))
-                self.assertIsInstance(diagnostic, str)
-                assert isinstance(diagnostic, str)
-                self.assertIn(reason, diagnostic)
 
     def test_dispatch_registration_counts_as_a_use(self) -> None:
         self.add_file("sample.py", """\

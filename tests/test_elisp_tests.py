@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
+from types import ModuleType
 from typing import Unpack
 from unittest import mock
 
@@ -28,7 +29,6 @@ from support import (
     assert_temporary_listing_error,
     assert_unreadable_cgroup,
     caller_environment,
-    fixture_context,
     long_temporary_directory,
     output,
     report_field,
@@ -45,7 +45,7 @@ from support_adapters import STUB_ADAPTER
 from support_elisp_tests import MODULE, SUITE, config
 from support_runner import interruptible
 
-from quality_gate import adapters, policy
+from quality_gate import adapters, policy, test_results
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.adapter_core import AdapterContext
@@ -139,7 +139,13 @@ class ElispTests(FixtureCase):
         return result, check
 
     def use_workers(self, count: int, *, edit_reports: Callable[[Path], None] | None = None) -> None:
-        run = collector.run
+        target: ModuleType
+        try:
+            run = test_results.run
+            target = test_results
+        except AttributeError:
+            run = collector.run
+            target = collector
 
         def run_with_coverage(argv: list[str], **options: Unpack[RunOptions]) -> gate_runner.RunResult:
             if argv[-1] == str(Path(collector.__file__).with_name("elisp_shards.py")):
@@ -153,7 +159,7 @@ class ElispTests(FixtureCase):
             return run(argv, **options)
 
         self.enterContext(mock.patch.object(gate_runner.Workers, "default", return_value=count))
-        self.enterContext(mock.patch.object(collector, "run", side_effect=run_with_coverage))
+        self.enterContext(mock.patch.object(target, "run", side_effect=run_with_coverage))
 
     def add_shard_suite(
         self, names: Sequence[str], *, bodies: Mapping[str, str] | None = None, selector: str | None = None,
@@ -179,18 +185,6 @@ class ElispTests(FixtureCase):
         rows = [line.split(maxsplit=2) for path in (self.base / "runs").iterdir()
                 for line in path.read_text().splitlines()]
         return [(name, pid, Path(directory)) for name, pid, directory in rows]
-
-    def test_suite_collision_treats_unstatable_files_as_distinct(self) -> None:
-        files = ["src/core.el"]
-        policy_config = adapters.load_config(self.repo)
-        context = fixture_context(
-            root=self.repo, config=policy_config, check=policy_config.checks["legacy-tests"],
-            prefix="fixture",
-        )
-        with mock.patch.object(os.path, "samefile", side_effect=OSError("gone")):
-            self.assertIsNone(collector._suite_collision(
-                CheckRun(context.check, context.prefix), context, files,
-            ))
 
     def test_missing_child_status_distinguishes_incomplete_and_completed_children(self) -> None:
         path = Path("result.json")
@@ -287,7 +281,7 @@ class ElispTests(FixtureCase):
         selector = (f"(if (file-exists-p {marker}) '(member case-one) "
                     f"(with-temp-file {marker} (insert \"selected\")) '(member case-one case-two))")
         self.add_shard_suite(["case-one", "case-two"], selector=selector)
-        _result, check = self.assert_outcome("unsupported", "child 1", "position 1", "case-two")
+        _result, check = self.assert_outcome("fail", "child 1", "position 1", "case-two")
         self.assertNotIn("test_results", check)
 
     def test_child_result_count_must_match_its_share(self) -> None:
@@ -298,7 +292,7 @@ class ElispTests(FixtureCase):
             path.write_text(json.dumps(report), encoding="utf-8")
 
         self.use_workers(2, edit_reports=edit_reports)
-        _result, check = self.assert_outcome("unsupported")
+        _result, check = self.assert_outcome("fail")
         self.assertIn("child 1: result.json: expected a valid result, got "
                       "ERT result counts disagree with native totals", report_text(check, "reason"))
 
@@ -310,7 +304,7 @@ class ElispTests(FixtureCase):
             path.write_text(json.dumps(report), encoding="utf-8")
 
         self.use_workers(2, edit_reports=edit_reports)
-        _result, check = self.assert_outcome("unsupported")
+        _result, check = self.assert_outcome("fail")
         self.assertIn("child 1: result.json: expected a valid result, got "
                       "ERT selection position 1 ('sample-two'): missing result", report_text(check, "reason"))
 
@@ -324,7 +318,7 @@ class ElispTests(FixtureCase):
             (directory / "workers.json").write_text("1", encoding="utf-8")
 
         self.use_workers(2, edit_reports=edit_reports)
-        _result, check = self.assert_outcome("unsupported")
+        _result, check = self.assert_outcome("fail")
         self.assertIn(
             "child 0: expected child 0 to report a worker count of 2, got 1", report_text(check, "reason")
         )
@@ -337,7 +331,7 @@ class ElispTests(FixtureCase):
             path.write_text(json.dumps(report), encoding="utf-8")
 
         self.use_workers(2, edit_reports=edit_reports)
-        _result, check = self.assert_outcome("unsupported")
+        _result, check = self.assert_outcome("fail")
         self.assertIn("child 1: result.json: expected a valid result, got "
                       "instrumented definitions differ", report_text(check, "reason"))
 
@@ -644,7 +638,7 @@ requires = "legacy-tests"
         self.add_file("tests/suite.el", "(require 'ert)\n"
                       "(ert-deftest interrupted () (signal-process (emacs-pid) 'SIGKILL))\n"
                       "(ert-run-tests-batch-and-exit t)\n")
-        _result, check = self.assert_outcome("unsupported", "Emacs terminated by signal 9")
+        _result, check = self.assert_outcome("fail", "command terminated by signal 9")
         self.assertEqual(check["execution"], "signal")
         self.assertEqual(report_value(check, "diagnostics", "signal"), 9)
         self.assertNotIn("test_results", check)
@@ -924,7 +918,7 @@ adapter = "lint"
         for version, exit_code in (("29.3", 0), ("29.3", 7), ("9" * 45000, 0)):
             with self.subTest(version=version[:32], exit_code=exit_code):
                 self.report_version(version, exit_code=exit_code)
-                result, check = self.assert_outcome("unsupported")
+                result, check = self.assert_outcome("fail")
                 reason = report_text(check, "reason")
                 self.assertIn("expected Emacs version 30.1 from preflight", reason)
                 assert_report_version_mismatch(self, reason, version)
@@ -957,7 +951,7 @@ adapter = "lint"
         self.report_version("30.1")
         self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
         self.assert_outcome(
-            "unsupported", "result.json: expected a valid result",
+            "fail", "result.json: expected a valid result",
             "ERT selection position 0 ('passing'): started_at: expected a finite time >= 0, got -1",
         )
 
@@ -967,7 +961,7 @@ adapter = "lint"
                       SUITE + '(defun json-encode (_object) "broken json")\n'):
             with self.subTest(suite=suite):
                 self.add_file("tests/suite.el", suite)
-                self.assert_outcome("unsupported", "expected", "got")
+                self.assert_outcome("fail", "expected", "got")
 
     def test_invalid_json_measurements_are_unsupported(self) -> None:
         valid: collector._ErtReport = {"emacs_version": "30.1", "selected": 1, "passed": 1, "failed": 0,
@@ -1016,7 +1010,7 @@ adapter = "lint"
             with self.subTest(document=document):
                 encoded = json.dumps(json.dumps(document))
                 self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {encoded})\n")
-                _result, check = self.assert_outcome("unsupported", "result.json", "expected", "got")
+                _result, check = self.assert_outcome("fail", "result.json", "expected", "got")
                 self.assertNotIn("test_results", check)
                 self.assertEqual(report_value(check, "diagnostics", "exit_code"), 0)
 
@@ -1032,7 +1026,7 @@ adapter = "lint"
                   '"skipped":0,"selected_ids":[],"test_results":[],"definitions":[]}')
         self.report_version("30.1")
         self.add_file("tests/suite.el", SUITE + f"(defun json-encode (_object) {json.dumps(report)})\n")
-        _result, check = self.assert_outcome("unsupported", "JSON result document", "duplicate name 'failed'")
+        _result, check = self.assert_outcome("fail", "JSON result document", "duplicate name 'failed'")
 
     def test_budget_kills_emacs_and_its_process_group(self) -> None:
         marker = self.base / "emacs-pid"

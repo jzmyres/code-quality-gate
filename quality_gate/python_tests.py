@@ -27,7 +27,7 @@ from .coverage_tool import (
     write_unexecuted_coverage,
 )
 from .files import MeasurementUnavailableError, SourceLanguage, select_files, source_languages
-from .gate_result import CheckResult, CheckRun, ResultField
+from .gate_result import ResultField
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
     AdapterSpec,
@@ -263,23 +263,6 @@ class _TestOccurrence:
 _DEFAULT_TEST_OCCURRENCE = _TestOccurrence()
 
 
-@dataclass(frozen=True, kw_only=True)
-class _PythonTestStatus:
-    run: CheckRun
-    spec: _PythonTestsSpec
-
-
-@dataclass(frozen=True, kw_only=True)
-class _CollectedTestEvidence:
-    deadline: float
-    data_dir: Path
-    report: Path | None
-    temporary: Path | None = None
-    sampler: resources.Sampler | None = None
-    file_selection: bool = False
-    coverage: bool = True
-
-
 def _unittest_record(
     name: str,
     native: str,
@@ -354,7 +337,10 @@ def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.
                ))
 
 
-def _result_report(path: Path | None, *, only: str | None = None) -> test_results.UnittestEvidence:
+type _Report = tuple[list[test_results.TestRecord] | None, str | None]
+
+
+def _result_report(path: Path | None, *, only: str | None = None) -> _Report:
     """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
         return None, None
@@ -423,7 +409,7 @@ def _pytest_selection_error(path: Path, only: str, rows: str) -> str:
 
 def _pytest_selected_result(
     path: Path, only: str, records: list[test_results.TestRecord],
-) -> test_results.UnittestEvidence:
+) -> _Report:
     ran = [
         record for record in records
         if (record.outcome, record.cpu_seconds) != (test_results.Outcome.NOT_RUN, None)
@@ -449,7 +435,7 @@ def _workers_without_coverage(
 
 def _pytest_result_report(
     path: Path | None, *, only: str | None = None, coverage: bool = True
-) -> test_results.UnittestEvidence:
+) -> _Report:
     assert path is not None
     document: JsonValue = None
     try:
@@ -471,20 +457,16 @@ def _pytest_result_report(
 
 
 def _read_unittest_run(
-    path: Path | None, child: RunResult, driver: _Translator,
-) -> test_results.UnittestEvidence:
+    path: Path | None, child: RunResult, driver: Callable[[Path | None], _Report],
+) -> _Report:
     if child.returncode and path is not None and not path.exists():
         return None, None
     return driver(path)
 
 
 def _tests_summary(
-    child: RunResult,
-    deadline: float,
-    *,
-    status: _PythonTestStatus,
-) -> test_results.PythonSummary:
-    spec = status.spec
+    child: RunResult, deadline: float, spec: _PythonTestsSpec,
+) -> tuple[int | None, int | None, str | None, test_results.SuiteExecutionError | None]:
     diagnostics = child.diagnostics()
     matches, evaluation = output_patterns.pattern_matches(
         output_patterns.command_patterns(spec),
@@ -494,25 +476,12 @@ def _tests_summary(
     if matches is None:
         if evaluation is not None and ExecutionOutcome.from_execution(evaluation.execution).budget:
             reason = "test summary matching exceeded the remaining budget"
-            return (
-                None,
-                None,
-                reason,
-                status.run.stopped(
-                    reason,
-                    execution=evaluation.execution, diagnostics=diagnostics, report=False,
-                ),
+            return None, None, reason, test_results.SuiteExecutionError(
+                reason, execution=evaluation.execution, diagnostics=diagnostics,
             )
         reason = "test summary matching failed"
-        return (
-            None,
-            None,
-            reason,
-            status.run.stopped(
-                reason,
-                outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
-                diagnostics=diagnostics, report=False,
-            ),
+        return None, None, reason, test_results.SuiteExecutionError(
+            reason, execution=ExecutionOutcome.RUN_ERROR, diagnostics=diagnostics,
         )
     CheckDeadline.mark("test count analysis")
     ran, skipped, error = output_patterns.summarize_matches(
@@ -522,14 +491,8 @@ def _tests_summary(
 
 
 def _tests_setup(
-    root: Path,
-    evidence_dir: Path,
-    *,
-    status: _PythonTestStatus,
-    trace_shell: bool = False,
-    coverage: bool = True,
-) -> tuple[Path, list[str]] | CheckResult:
-    check_run = status.run
+    root: Path, evidence_dir: Path, *, trace_shell: bool = False, coverage: bool = True,
+) -> tuple[Path, list[str]]:
     data_dir = evidence_dir / "data"
     operation = "create coverage data directory"
     try:
@@ -543,47 +506,32 @@ def _tests_setup(
             shutil.copyfile(startup, evidence_dir / startup.name)
             (evidence_dir / shell_syntax.TRACE_LOG).touch()
     except UnsupportedError as error:
-        return check_run.stopped(
-            str(error),
-            outcome="unsupported", execution=ExecutionOutcome.RUN_ERROR,
-            diagnostics=Diagnostics(error=str(error)),
-        )
+        raise test_results.SuiteUnavailableError(
+            str(error), execution=ExecutionOutcome.RUN_ERROR, diagnostics=Diagnostics(error=str(error)),
+        ) from error
     except UsageError as error:
-        return check_run.stopped(
-            str(error),
-            configuration_error=True,
-            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
-            diagnostics=Diagnostics(error=str(error)),
-        )
+        raise test_results.SuiteConfigurationError(
+            str(error), diagnostics=Diagnostics(error=str(error)),
+        ) from error
     except OSError as error:
         message = f"cannot {operation}: {error}"
-        return check_run.stopped(
-            message,
-            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
-            diagnostics=Diagnostics(error=message),
-        )
+        raise test_results.SuiteExecutionError(
+            message, execution=ExecutionOutcome.RUN_ERROR, diagnostics=Diagnostics(error=message),
+        ) from error
     return data_dir, python_prefix
 
 
 def _tests_evidence(
-    evidence_dir: Path,
-    root: Path,
-    data_dir: Path,
-    diagnostics: Diagnostics,
-    *,
-    status: _PythonTestStatus,
-) -> test_results.CoverageEvidence | CheckResult:
+    evidence_dir: Path, root: Path, data_dir: Path, diagnostics: Diagnostics,
+) -> test_results.CoverageEvidence:
     from .coverage_tool import coverage_config_problem
 
     settings = coverage_config_text(root)
     CheckDeadline.mark("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
-        return status.run.stopped(
-            problem,
-            configuration_error=True,
-            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
-            diagnostics=Diagnostics(error=problem), report=False,
+        raise test_results.SuiteConfigurationError(
+            problem, diagnostics=Diagnostics(error=problem),
         )
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
@@ -591,21 +539,10 @@ def _tests_evidence(
         CheckDeadline.mark("coverage combination")
         combine_coverage(data_dir, combined_file, settings)
     except (UnsupportedError, GateError) as error:
-        return status.run.stopped(
-            f"coverage combination failed: {error}",
-            outcome="unsupported", diagnostics=diagnostics, report=False,
-        )
+        raise test_results.SuiteUnavailableError(
+            f"coverage combination failed: {error}", diagnostics=diagnostics,
+        ) from error
     return test_results.CoverageEvidence(combined_file, config_file, settings)
-
-
-type _Translator = Callable[[Path | None], test_results.UnittestEvidence]
-
-
-def run_python_tests(context: AdapterContext, *, selection: tuple[str, ...] = ()) -> CheckResult:
-    """Execute the configured suite, or the runner arguments' selection, with coverage and case totals."""
-    sampler = resources.Sampler()
-    result = _run_suite(context, sampler, selection=selection)
-    return test_results.report_resources(context, result, sampler)
 
 
 def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | str:
@@ -618,41 +555,6 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     if kind in (test_shards.UNITTEST_KIND, suite_probe.PYTEST):
         return kind, arguments
     return f"{' '.join(spec.run)!r} ({kind})"
-
-
-def run_alone(context: AdapterContext, name: str) -> CheckResult:
-    """Measure one native Python test with the configured suite runner."""
-    runner = _selection_runner(context)
-    if not isinstance(runner, str):
-        return run_python_tests(context, selection=("--only", name))
-    raise MeasurementUnavailableError(
-        f"expected a suite that can run one test alone, got tests with python runner using {runner}"
-    )
-
-
-def run_no_test(context: AdapterContext, reached: frozenset[str]) -> CheckResult:
-    """Pass a selection without test files, recording evidence that no line of REACHED was executed."""
-    spec = context.check.spec
-    assert isinstance(spec, _PythonTestsSpec)
-    check_run = CheckRun(context.check, context.prefix)
-    scored = context.config.scored_languages(context.check)
-    coverage = SourceLanguage.PYTHON in scored
-    setup = _tests_setup(
-        context.root, context.evidence_dir, status=_PythonTestStatus(run=check_run, spec=spec),
-        trace_shell=SourceLanguage.BASH in scored, coverage=coverage,
-    )
-    if isinstance(setup, CheckResult):
-        return setup
-    result = check_run.no_selected_test()
-    if coverage:
-        configuration = coverage_config_path(setup[0])
-        settings = coverage_config_text(context.root)
-        combined = context.evidence_dir / "combined" / ".coverage"
-        unexecuted = [str(context.root / path) for path in sorted(reached)]
-        write_unexecuted_coverage(combined, unexecuted)
-        result.evidence_path = combined
-        result.adapter_data = test_results.CoverageEvidence(combined, configuration, settings)
-    return result
 
 
 def selection_refusal(context: AdapterContext, chosen: tuple[str, ...]) -> str | None:
@@ -673,138 +575,188 @@ def selection_refusal(context: AdapterContext, chosen: tuple[str, ...]) -> str |
     return None if reason is None else f"the suite command {' '.join(spec.run)!r} {reason}"
 
 
-def run_selected(context: AdapterContext, chosen: tuple[str, ...]) -> CheckResult:
-    """Run the chosen Python test files through the configured suite command."""
-    return run_python_tests(context, selection=("--files", *chosen))
+def _selection_arguments(
+    context: AdapterContext, request: test_results.SuiteRequest,
+) -> tuple[str, ...]:
+    if request.only is not None:
+        runner = _selection_runner(context)
+        if isinstance(runner, str):
+            raise MeasurementUnavailableError(
+                f"expected a suite that can run one test alone, got tests with python runner using {runner}"
+            )
+        return "--only", request.only
+    if request.files is not None:
+        return "--files", *request.files
+    return ()
 
 
-def _run_suite(
-    context: AdapterContext, sampler: resources.Sampler, *, selection: tuple[str, ...] = (),
-) -> CheckResult:
+def _suite_command_argv(
+    context: AdapterContext, data_dir: Path, selection: tuple[str, ...],
+) -> tuple[tuple[str, ...], Path | None]:
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    try:
+        argv, result_report = _test_command(
+            context.root, spec.run, data_dir, selection=selection,
+        )
+        return tuple(PolicyTable.expand_workers(argv, Workers.default)), result_report
+    except (OSError, UsageError) as error:
+        reason = f"checks.{context.check.id}.{spec.runner_language}.run: {error}"
+        raise test_results.SuiteConfigurationError(
+            reason, diagnostics=Diagnostics(error=reason),
+        ) from error
+
+
+def _coverage_enabled(context: AdapterContext, root: Path) -> bool:
+    check = context.check
+    if SourceLanguage.PYTHON in context.config.scored_languages(check):
+        return True
+    selected, _names = select_files(
+        context.config, check, context.inventory_files, context.classes,
+        context.language_drivers,
+    )
+    kinds = source_languages(root, selected, context.classes)
+    return SourceLanguage.PYTHON in kinds.values()
+
+
+def _no_test_launch(
+    context: AdapterContext, request: test_results.SuiteRequest,
+) -> test_results.SuiteLaunch:
+    spec = context.check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    scored = context.config.scored_languages(context.check)
+    coverage = SourceLanguage.PYTHON in scored
+    data_dir, _prefix = _tests_setup(
+        context.root, context.evidence_dir,
+        trace_shell=SourceLanguage.BASH in scored, coverage=coverage,
+    )
+    evidence_path: Path | None = None
+    adapter_data: test_results.CoverageEvidence | None = None
+    if coverage:
+        settings = coverage_config_text(context.root)
+        combined = context.evidence_dir / "combined" / ".coverage"
+        unexecuted = [str(context.root / path) for path in sorted(request.reached)]
+        write_unexecuted_coverage(combined, unexecuted)
+        evidence_path = combined
+        adapter_data = test_results.CoverageEvidence(
+            combined, coverage_config_path(data_dir), settings,
+        )
+    return test_results.SuiteLaunch(
+        command=None,
+        read=test_results.SuiteRead(
+            records=None, location="unittest", selection_empty=True,
+            evidence_path=evidence_path, adapter_data=adapter_data,
+        ),
+    )
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PythonReadState:
+    report: Path | None
+    translate: Callable[[Path | None], _Report]
+    file_selection: bool
+    temporary: Path
+    spec: _PythonTestsSpec
+    coverage: bool
+    evidence_dir: Path
+    root: Path
+    data_dir: Path
+    location: str
+
+
+def _empty_file_selection(
+    child: RunResult, records: list[test_results.TestRecord] | None, state: _PythonReadState,
+) -> bool:
+    if not state.file_selection or child.returncode != 5 or records != []:
+        return False
+    return not any(state.temporary.iterdir())
+
+
+def _read_python_suite(
+    state: _PythonReadState, child: RunResult, deadline: float,
+) -> test_results.SuiteRead:
+    if state.report is not None and state.report.name == "unittest-results.json":
+        records, error = _read_unittest_run(state.report, child, state.translate)
+    else:
+        records, error = state.translate(state.report)
+    if _empty_file_selection(child, records, state):
+        return test_results.SuiteRead(
+            records=[], location=state.location, selection_empty=True,
+        )
+    ran, skipped, count_error, summary_failure = _tests_summary(child, deadline, state.spec)
+    coverage: Callable[[], test_results.CoverageEvidence] | None = None
+    if state.coverage:
+        coverage = partial(
+            _tests_evidence, state.evidence_dir, state.root, state.data_dir, child.diagnostics(),
+        )
+    return test_results.SuiteRead(
+        records=records,
+        location=state.location,
+        summary=(ran, skipped),
+        count_error=count_error,
+        summary_failure=summary_failure,
+        report_error=error,
+        report=state.report,
+        require_failure_exit=True,
+        coverage=coverage,
+        leaks_measured=records is not None and state.location == "unittest",
+        leftovers=(("", state.temporary),),
+    )
+
+
+def prepare_suite(
+    context: AdapterContext, request: test_results.SuiteRequest,
+) -> test_results.SuiteLaunch:
+    """Prepare the configured Python suite command and the reader of its evidence."""
+    if request.no_test:
+        return _no_test_launch(context, request)
     root, check = context.root, context.check
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
-    check_run = CheckRun(check, context.prefix)
-    deadline = check_run.start + spec.budget_seconds
-    evidence_dir = context.evidence_dir
-    try:
-        argv, result_report = _test_command(root, spec.run, evidence_dir / "data", selection=selection)
-        argv = PolicyTable.expand_workers(argv, Workers.default)
-    except (OSError, UsageError) as error:
-        reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
-        return check_run.stopped(
-            reason,
-            configuration_error=True,
-            outcome=ExecutionOutcome.RUN_ERROR, execution=ExecutionOutcome.RUN_ERROR,
-            diagnostics=Diagnostics(error=reason),
-        )
-    shards = result_report == evidence_dir / "data" / "test-results.json"
-    if shards:
-        sampler.worker_argument = b"--worker"
-    coverage = SourceLanguage.PYTHON in context.config.scored_languages(check)
-    if not coverage:
-        selected, _names = select_files(
-            context.config, check, context.inventory_files, context.classes,
-            context.language_drivers,
-        )
-        kinds = source_languages(root, selected, context.classes)
-        coverage = SourceLanguage.PYTHON in kinds.values()
+    data_dir = context.evidence_dir / "data"
+    argv, result_report = _suite_command_argv(
+        context, data_dir, _selection_arguments(context, request),
+    )
+    shards = result_report == data_dir / "test-results.json"
+    coverage = _coverage_enabled(context, root)
     trace_shell = SourceLanguage.BASH in context.config.scored_languages(check)
-    setup = _tests_setup(
-                root,
-                evidence_dir,
-                status=_PythonTestStatus(run=check_run, spec=spec),
-                trace_shell=trace_shell, coverage=coverage)
-    if isinstance(setup, CheckResult):
-        return setup
-    data_dir, python_prefix = setup
-    environment = explicit_environment()
-    if trace_shell:
-        environment["BASH_ENV"] = str(evidence_dir / shell_syntax.TRACE_STARTUP)
-    with Scratch.suite_directory() as temporary:
-        environment["TMPDIR"] = str(temporary)
-        command = bind_environment(_expand_run(argv, python_prefix, shards=shards), environment)
-        CheckDeadline.mark("test command")
-        with sampler:
-            run_result = run(
-                command,
-                cwd=root,
-                env=environment,
-                limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
-            )
-        return _finish_python_tests(
-            check_run,
-            run_result,
-            context,
-            translate=_suite_translator(result_report, selection=selection, coverage=coverage),
-            evidence=_CollectedTestEvidence(
-                deadline=deadline,
-                data_dir=data_dir,
-                report=result_report,
-                temporary=temporary,
-                sampler=sampler,
-                file_selection=selection[:1] == ("--files",),
-                coverage=coverage,
-            ),
-        )
+    data_dir, python_prefix = _tests_setup(
+        root, context.evidence_dir, trace_shell=trace_shell, coverage=coverage,
+    )
+    pytest_report = _is_pytest_report(result_report)
+    location = "pytest" if pytest_report else "unittest"
+    translate = (
+        partial(_pytest_result_report, only=request.only, coverage=coverage)
+        if pytest_report
+        else partial(_result_report, only=request.only)
+    )
+    state = _PythonReadState(
+        report=result_report,
+        translate=translate,
+        file_selection=request.files is not None,
+        temporary=request.temporary,
+        spec=spec,
+        coverage=coverage,
+        evidence_dir=context.evidence_dir,
+        root=root,
+        data_dir=data_dir,
+        location=location,
+    )
+    environment = (
+        {"BASH_ENV": str(context.evidence_dir / shell_syntax.TRACE_STARTUP)}
+        if trace_shell
+        else {}
+    )
+    return test_results.SuiteLaunch(
+        command=tuple(_expand_run(argv, python_prefix, shards=shards)),
+        read=partial(_read_python_suite, state),
+        environment=environment,
+        worker_argument=b"--worker" if shards else None,
+    )
 
 
 def _is_pytest_report(report: Path | None) -> bool:
     return report is not None and report.name == "pytest-results.json"
-
-
-def _suite_translator(
-    report: Path | None, *, selection: tuple[str, ...] = (), coverage: bool = True,
-) -> _Translator:
-    only = selection[1] if selection[:1] == ("--only",) else None
-    if _is_pytest_report(report):
-        return partial(_pytest_result_report, only=only, coverage=coverage)
-    return partial(_result_report, only=only)
-
-
-def _finish_python_tests(
-    check_run: CheckRun,
-    child: RunResult,
-    context: AdapterContext,
-    *,
-    translate: _Translator = _result_report,
-    evidence: _CollectedTestEvidence,
-) -> CheckResult:
-    spec = check_run.check.spec
-    assert isinstance(spec, _PythonTestsSpec)
-    diagnostics = child.diagnostics()
-    return test_results.finish_python(
-        check_run,
-        child,
-        report_tools=test_results.PythonReportTools(
-            translator=(
-                partial(_read_unittest_run, child=child, driver=translate)
-                if evidence.report is not None and evidence.report.name == "unittest-results.json"
-                else translate
-            ),
-            read_summary=partial(
-                _tests_summary,
-                child,
-                evidence.deadline,
-                status=_PythonTestStatus(run=check_run, spec=spec),
-            ),
-            collect_coverage=(
-                lambda: _tests_evidence(
-                    context.evidence_dir,
-                    context.root,
-                    evidence.data_dir,
-                    diagnostics,
-                    status=_PythonTestStatus(run=check_run, spec=spec),
-                )
-            ) if evidence.coverage else None,
-            sampler=evidence.sampler,
-        ),
-        report_files=test_results.PythonReportFiles(
-            report=evidence.report, temporary=evidence.temporary,
-            driver="pytest" if _is_pytest_report(evidence.report) else "unittest",
-            file_selection=evidence.file_selection,
-        ),
-    )
 
 
 def _python_executable(argv: tuple[str, ...]) -> str:

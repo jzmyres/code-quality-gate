@@ -5,11 +5,11 @@ import json
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, NamedTuple, Protocol, TypedDict, runtime_checkable
+from typing import Literal, NamedTuple, Protocol, TypedDict
 
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
@@ -20,11 +20,15 @@ from .gate_result import (
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
-from .policy import AdapterSpec, RULE_FIELD, RawTable, SuiteSpec
+from .policy import AdapterSpec, GateError, RULE_FIELD, RawTable, SuiteSpec
 from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
-from .runner import ExecutionOutcome, RunLimits, RunResult, Scratch
+from .runner import (
+    CheckDeadline, Diagnostics, ExecutionOutcome, RunLimits, RunResult, Scratch,
+    bind_environment, explicit_environment,
+)
+from .runner import run as run
 
 
 class Outcome(StrEnum):
@@ -250,7 +254,7 @@ def _assertion_findings(
 def _assertions_unmeasured(records: Sequence[TestRecord] | None, result: CheckResult) -> bool:
     """Identify unavailable assertion evidence for completed, otherwise passing cases."""
     if records is None:
-        return result.outcome == "pass"
+        return result.outcome == CheckOutcome.PASS
     return any(record.outcome is Outcome.PASSED and record.assertions is None for record in records)
 
 
@@ -262,15 +266,15 @@ def _apply_assertion_evidence(
     result.findings = [*result.findings, *findings]
     if _assertions_unmeasured(records, result):
         result.add_reader_gap(language, "test assertions")
-    if result.outcome == "pass" and findings:
-        result.outcome = "fail"
+    if result.outcome == CheckOutcome.PASS and findings:
+        result.outcome = CheckOutcome.FAIL
         result.reason = "test executed no assertion: " + ", ".join(
             finding.subject for finding in findings
         )
 
 
 def _apply_leak_evidence(language: str, result: CheckResult, *, measured: bool) -> None:
-    if not measured and result.outcome == "pass":
+    if not measured and result.outcome == CheckOutcome.PASS:
         result.add_reader_gap(language, "test leaks")
 
 
@@ -333,7 +337,7 @@ def _names_failing_test(result: CheckResult) -> bool:
 
 
 def _print_output_tail(prefix: str, result: CheckResult) -> None:
-    if result.outcome == "pass" or _names_failing_test(result):
+    if result.outcome == CheckOutcome.PASS or _names_failing_test(result):
         return
     diagnostics = result.diagnostics
     tail = diagnostics.output_tail.rstrip()
@@ -354,8 +358,9 @@ def _finding_lines(result: CheckResult) -> list[str]:
 
 
 def _print_resources(prefix: str, result: CheckResult, memory: str, costliest: _CostliestTests) -> None:
-    stream = sys.stdout if result.outcome == "pass" else sys.stderr
-    outcome = {"pass": "passed", "fail": "failed"}.get(result.outcome, result.outcome)
+    stream = sys.stdout if result.outcome == CheckOutcome.PASS else sys.stderr
+    labels: dict[str, str] = {CheckOutcome.PASS: "passed", CheckOutcome.FAIL: "failed"}
+    outcome = labels.get(result.outcome, result.outcome)
     print(
         f"{prefix}: {outcome} ({_suite_summary_text(result)}, {memory})",
         file=stream, flush=True,
@@ -384,7 +389,7 @@ def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
     return result.report_fields.get("test_results", [])
 
 
-def report_resources(
+def _report_resources(
     context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
 ) -> CheckResult:
     """Attach the sampler's run summary and highest-cost tests to the result."""
@@ -392,9 +397,8 @@ def report_resources(
     cpu_reason = None
     if not any(row.get("cpu_seconds") is not None for row in rows):
         runner = SuiteDriver.declared(context.language_drivers, context.check.suite_language)
-        cpu_reason = runner.missing_test_cpu_reason if runner is not None else None
-        if cpu_reason is None:
-            cpu_reason = "suite driver provided no per-test CPU evidence"
+        reason = runner.missing_test_cpu_reason if runner is not None else None
+        cpu_reason = reason or "suite driver provided no per-test CPU evidence"
     summary = sampler.summary(_sampled_workers(rows, sampler, sharded=sharded))
     costliest: _CostliestTests = {
         "slowest_tests": _top_tests(rows, "duration_seconds"),
@@ -416,15 +420,6 @@ def _zero_tests_reason(counts: _Counts) -> str | None:
     if counts.executed == 0:
         return f"no test executed: {counts.ran} ran, {counts.skipped} skipped; zero tests is not a pass"
     return None
-
-
-def _selection_collected_no_test(
-    child: RunResult, records: list[TestRecord] | None, report_files: PythonReportFiles,
-) -> bool:
-    return (
-        report_files.file_selection and child.returncode == 5 and records == []
-        and (report_files.temporary is None or not any(report_files.temporary.iterdir()))
-    )
 
 
 def _apply_leftovers(
@@ -458,109 +453,79 @@ def _record_memory_failures(
             result.outcome = CheckOutcome.FAIL
 
 
-def _ert_reason(counts: _Counts, outcomes: Counter[Outcome], failures: list[TestRecord]) -> str | None:
-    if failures:
-        details = "; ".join(
-            f"{record.name}: {record.failure_text or record.native_outcome}" for record in failures
-        )
-        return f"unexpected test results: {details}"
-    zero_reason = _zero_tests_reason(counts)
-    if zero_reason is not None:
-        return zero_reason
-    if outcomes[Outcome.NOT_RUN]:
-        return "ERT did not complete all selected tests"
-    return None
+@dataclass(frozen=True, kw_only=True)
+class SuiteRequest:
+    """Describe one request to a language suite command."""
+    temporary: Path
+    files: tuple[str, ...] | None = None
+    only: str | None = None
+    no_test: bool = False
+    reached: frozenset[str] = frozenset()
 
 
-@runtime_checkable
-class _ElispSuite(Protocol):
-    @property
-    def suite(self) -> str:
-        ...
+class SuiteExecutionError(GateError):
+    """Report a suite execution or evidence failure without choosing the check verdict."""
+
+    def __init__(
+        self, reason: str, *, execution: str = ExecutionOutcome.COMPLETED,
+        diagnostics: Diagnostics | None = None,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.execution = execution
+        self.diagnostics = diagnostics or Diagnostics()
+
+
+class SuiteUnavailableError(GateError):
+    """Name why a suite language cannot supply its measurement."""
+
+    def __init__(
+        self, reason: str, *, execution: str = ExecutionOutcome.COMPLETED,
+        diagnostics: Diagnostics | None = None,
+    ) -> None:
+        GateError.__init__(self, reason)
+        self.reason = reason
+        self.execution = execution
+        self.diagnostics = diagnostics
+
+
+class SuiteConfigurationError(GateError):
+    """Name a misconfigured suite command or evidence setup."""
+
+    def __init__(self, reason: str, *, diagnostics: Diagnostics | None = None) -> None:
+        super().__init__(reason)
+        self.diagnostics = diagnostics
 
 
 @dataclass(frozen=True, kw_only=True)
-class ErtEvidence:
-    """Carry validated ERT cases, instrumented definitions and measurement metadata."""
-    records: list[TestRecord]
-    evidence: Path
-    definitions: Sequence[EdebugDefinition]
-    version: str
-    children: tuple[tuple[str, Path], ...] = ()
-    sampler: Sampler | None = None
-    selection_empty: bool = False
-
-
-@dataclass(frozen=True, kw_only=True)
-class _UnittestEvidence:
+class SuiteRead:
+    """Carry the records and measurement facts a language reader found in one run."""
     records: list[TestRecord] | None
-    findings: list[FindingResult]
-    error: str | None
-    sampler: Sampler | None
+    location: str
+    summary: tuple[int | None, int | None] | None = None
+    count_error: str | None = None
+    summary_failure: SuiteExecutionError | None = None
+    report_error: str | None = None
+    report: Path | None = None
+    require_failure_exit: bool = False
+    coverage: Callable[[], CoverageEvidence] | None = None
+    evidence_path: Path | None = None
+    adapter_data: CoverageEvidence | Sequence[EdebugDefinition] | None = None
+    tool: dict[str, str] | None = None
+    definitions: Sequence[EdebugDefinition] | None = None
+    leaks_measured: bool = False
+    selection_empty: bool = False
+    leftovers: tuple[tuple[str, Path], ...] = ()
 
 
 @dataclass(frozen=True, kw_only=True)
-class PythonReportTools:
-    """Supply the callbacks needed to translate Python test evidence and collect coverage."""
-    translator: Callable[[Path | None], UnittestEvidence]
-    read_summary: Callable[[], PythonSummary]
-    collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None
-    sampler: Sampler | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class PythonReportFiles:
-    """Identify a shard receipt, any leftovers from its temporary tree and whether it ran a file selection."""
-    report: Path | None
-    temporary: Path | None = None
-    driver: str = "unittest"
-    file_selection: bool = False
-
-
-def finish_ert(
-    run: CheckRun,
-    child: RunResult,
-    *,
-    evidence: ErtEvidence,
-) -> CheckResult:
-    """Convert validated ERT evidence into the suite result and attach resource observations."""
-    if evidence.selection_empty:
-        result = run.no_selected_test()
-        result.evidence_path = evidence.evidence
-        result.adapter_data = evidence.definitions
-        return result
-    records = evidence.records
-    evidence_path = evidence.evidence
-    definitions = evidence.definitions
-    version = evidence.version
-    sampler = evidence.sampler
-    outcomes = _count_outcomes(records)
-    counts = _Counts(len(records), outcomes[Outcome.SKIPPED])
-    failures = _failures(records)
-    reason = _ert_reason(counts, outcomes, failures)
-    spec = run.check.spec
-    assert isinstance(spec, _ElispSuite)
-    result = run.result(
-        "fail" if reason else "pass", reason=reason,
-        diagnostics=child.diagnostics(), budget_seconds=run.budget_seconds, evidence_path=evidence_path,
-        tool={ResultField.NAME: "Emacs", "version": version}, adapter_data=definitions,
-        report_fields={"definitions": definitions, "test_results": _native_rows(records, sampler)},
-        findings=[*_findings(failures, spec.suite)],
-        test_sources=_executed_sources(records), test_records=True, **counts.fields(),
-    )
-    _apply_assertion_evidence("lisp", records, spec.suite, result)
-    _apply_leak_evidence("lisp", result, measured=False)
-    _record_memory_failures(result, records, child.memory_bound_text)
-    if result.outcome == "pass":
-        for label, directory in evidence.children:
-            _apply_leftovers(result, directory, reference=f"{run.check.id}: {spec.suite}", label=label)
-    if result.reason is not None:
-        print(f"{run.prefix}: {result.reason} (Emacs {version})", file=sys.stderr)
-    return result
-
-
-type PythonSummary = tuple[int | None, int | None, str | None, CheckResult | None]
-type UnittestEvidence = tuple[list[TestRecord] | None, str | None]
+class SuiteLaunch:
+    """Bind one language command to the reader of its report."""
+    command: tuple[str, ...] | None
+    read: Callable[[RunResult, float], SuiteRead | SuiteExecutionError] | SuiteRead
+    stdin: bytes | None = None
+    environment: Mapping[str, str] = field(default_factory=dict)
+    worker_argument: bytes | None = None
 
 
 class _SuiteProbe(Protocol):
@@ -585,13 +550,12 @@ class Definition(NamedTuple):
 
 @dataclass(frozen=True, kw_only=True)
 class SuiteDriver:
-    """Supply policy parsing, execution and discovery for one native suite runner."""
+    """Supply policy parsing, command preparation and discovery for one native suite runner."""
     keys: tuple[str, ...]
     parse: Callable[[RawTable, Path | None, Path, str], SuiteSpec]
+    command: Callable[[AdapterContext, SuiteRequest], SuiteLaunch]
     run: Callable[[AdapterContext], CheckResult]
     run_alone: Callable[[AdapterContext, str], CheckResult] | None
-    run_selected: Callable[[AdapterContext, tuple[str, ...]], CheckResult]
-    run_no_test: Callable[[AdapterContext, frozenset[str]], CheckResult]
     instrumented_languages: frozenset[str]
     missing_test_cpu_reason: str
     probe: _SuiteProbe
@@ -601,6 +565,7 @@ class SuiteDriver:
     selection_refusal: Callable[[AdapterContext, tuple[str, ...]], str | None] = (
         lambda _context, _chosen: None
     )
+    sharded_sampling: bool = False
 
     @staticmethod
     def declared(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
@@ -620,149 +585,49 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     if reason is not None:
         return reason
     if not chosen:
-        return SelectedRun(driver.run_no_test(context, reached), chosen)
-    return SelectedRun(driver.run_selected(context, tuple(chosen)), chosen)
-
-
-def _python_summary_reason(
-    returncode: int | None, count_error: str | None, counts: _Counts | None,
-) -> tuple[str | None, str]:
-    if count_error and (returncode == 0 or "ambiguous test summary" in count_error):
-        return count_error, "unsupported"
-    return _python_exit_reason(returncode, counts), "fail"
-
-
-def _python_exit_reason(returncode: int | None, counts: _Counts | None) -> str | None:
-    reason = _zero_tests_reason(counts) if counts is not None else None
-    if returncode == 0:
-        return reason
-    exit_reason = f"command exited {returncode}"
-    return f"{exit_reason} and {reason}" if reason else exit_reason
-
-
-def _python_summary_result(run: CheckRun, child: RunResult, summary: PythonSummary) -> CheckResult:
-    ran, skipped, count_error, failure = summary
-    if failure is not None:
-        return failure
-    counts = _Counts(ran, skipped) if ran is not None and skipped is not None else None
-    reason, outcome = _python_summary_reason(child.returncode, count_error, counts)
-    fields: _CountFields = counts.fields() if counts is not None else {}
-    if reason is not None:
-        return run.stopped(
-            reason, outcome=outcome, report=False, diagnostics=child.diagnostics(), **fields,
+        request = SuiteRequest(
+            temporary=context.evidence_dir, no_test=True, reached=reached,
         )
-    return run.result(
-        "pass", budget_seconds=run.budget_seconds, diagnostics=child.diagnostics(), **fields,
+        return SelectedRun(_run_suite(context, request, always_report=False), chosen)
+    request = SuiteRequest(temporary=context.evidence_dir, files=tuple(chosen))
+    return SelectedRun(_run_suite(context, request, always_report=True), chosen)
+
+
+def _execution_outcome(execution: str) -> str:
+    if ExecutionOutcome.from_execution(execution).error:
+        return ExecutionOutcome.RUN_ERROR
+    return CheckOutcome.FAIL
+
+
+def _failure_result(run: CheckRun, failure: SuiteExecutionError) -> CheckResult:
+    result = run.stopped(
+        failure.reason, outcome=_execution_outcome(failure.execution),
+        execution=failure.execution, diagnostics=failure.diagnostics, report=False,
     )
+    return run.finish(result, None, None)
 
 
-def _unittest_report_error(
-    report: Path | None, child: RunResult, failures: list[FindingResult], error: str | None,
-    *,
-    driver: str,
-) -> str | None:
-    if child.returncode == 0 and failures:
-        subjects = ", ".join(finding.subject for finding in failures)
-        return f"{report}: command exited 0 with failing {driver} evidence: {subjects}"
-    return error
-
-
-def _attach_unittest_report(
-    result: CheckResult,
-    child: RunResult,
-    report: Path | None,
-    *,
-    report_evidence: _UnittestEvidence,
-) -> None:
-    if report_evidence.records is not None:
-        result.report_fields["test_results"] = _native_rows(report_evidence.records, report_evidence.sampler)
-        result.test_sources = _executed_sources(report_evidence.records)
-        result.test_records = True
-    result.findings = report_evidence.findings
-    reason = result.reason or ""
-    if report is not None and child.returncode and not reason.startswith("command exited"):
-        result.reason = f"command exited {child.returncode}; {reason}"
-    result.add_failure(report_evidence.error)
-
-
-def _with_coverage(
-    result: CheckResult, run: CheckRun, report_error: str | None,
-    collect_coverage: Callable[[], CoverageEvidence | CheckResult] | None,
-) -> CheckResult:
-    if collect_coverage is None or result.outcome != "pass" or report_error is not None:
-        return result
-    coverage = collect_coverage()
-    if not isinstance(coverage, CoverageEvidence):
-        return coverage
-    result.evidence_path = coverage.path
-    result.adapter_data = coverage
-    result.duration_seconds = time.monotonic() - run.start
-    return result
-
-
-def _verdict_before_summary(
-    run: CheckRun,
-    child: RunResult,
-    *,
-    translator: Callable[[Path | None], UnittestEvidence],
-    report_files: PythonReportFiles,
-) -> CheckResult | UnittestEvidence:
-    """Decide a Python suite verdict that needs no summary, or return the translated case evidence."""
-    failure = _python_execution_failure(run, child)
-    if failure is not None:
-        return run.finish(failure, None, child.combined_text)
-    records, error = translator(report_files.report)
-    if _selection_collected_no_test(child, records, report_files):
-        return run.no_selected_test()
-    return records, error
-
-
-def finish_python(
-    run: CheckRun,
-    child: RunResult,
-    *,
-    report_tools: PythonReportTools,
-    report_files: PythonReportFiles,
-) -> CheckResult:
-    """Complete Python suite reporting from child execution, case records and coverage evidence."""
-    report = report_files.report
-    combined = child.combined_text
-    verdict = _verdict_before_summary(
-        run, child, translator=report_tools.translator, report_files=report_files,
+def _unavailable_result(run: CheckRun, error: SuiteUnavailableError) -> CheckResult:
+    outcome = CheckOutcome.FAIL if ExecutionOutcome.from_execution(error.execution).budget else "unsupported"
+    result = run.stopped(
+        str(error), outcome=outcome, execution=error.execution,
+        diagnostics=error.diagnostics or Diagnostics(error=str(error)), report=False,
     )
-    if isinstance(verdict, CheckResult):
-        return _with_coverage(verdict, run, None, report_tools.collect_coverage)
-    records, error = verdict
-    failure_findings = _findings(_failures(records or []), report_files.driver)
-    error = _unittest_report_error(report, child, failure_findings, error, driver=report_files.driver)
-    result = _python_summary_result(run, child, report_tools.read_summary())
-    result = _with_coverage(result, run, error, report_tools.collect_coverage)
-    _attach_unittest_report(
-        result,
-        child,
-        report,
-        report_evidence=_UnittestEvidence(
-            records=records, findings=failure_findings,
-            error=error, sampler=report_tools.sampler
-        ),
-    )
-    _record_memory_failures(result, records, child.memory_bound_text)
-    _apply_assertion_evidence("python", records, report_files.driver, result)
-    _apply_leak_evidence(
-        "python", result, measured=records is not None and report_files.driver == "unittest",
-    )
-    if result.outcome == "pass":
-        _apply_leftovers(
-            result, report_files.temporary, reference=f"{run.check.id}: {report_files.driver}", label="",
-        )
-    if result.outcome != "pass":
-        return run.finish(result, None, combined)
-    return result
+    return run.finish(result, None, None)
 
 
-def _python_execution_failure(run: CheckRun, child: RunResult) -> CheckResult | None:
+def _configuration_result(run: CheckRun, error: SuiteConfigurationError) -> CheckResult:
+    result = run.stopped(
+        str(error), configuration_error=True, outcome=ExecutionOutcome.RUN_ERROR,
+        execution=ExecutionOutcome.RUN_ERROR,
+        diagnostics=error.diagnostics or Diagnostics(error=str(error)), report=False,
+    )
+    return run.finish(result, None, None)
+
+
+def _execution_failure(run: CheckRun, child: RunResult) -> CheckResult | None:
     execution = ExecutionOutcome.from_execution(child.execution)
-    outcome = "fail"
+    outcome: str = CheckOutcome.FAIL
     if execution.error:
         reason, outcome = child.error or "cannot run command", ExecutionOutcome.RUN_ERROR
     elif execution.budget:
@@ -775,6 +640,300 @@ def _python_execution_failure(run: CheckRun, child: RunResult) -> CheckResult | 
         )
     else:
         return None
-    return run.stopped(
-        reason, outcome=outcome, execution=execution.name, diagnostics=child.diagnostics(), report=False,
+    result = run.stopped(
+        reason, outcome=outcome, execution=execution.name,
+        diagnostics=child.diagnostics(), report=False,
+    )
+    return run.finish(result, None, child.combined_text)
+
+
+def _counts_from(
+    records: list[TestRecord] | None, summary: tuple[int | None, int | None] | None,
+) -> _Counts | None:
+    if records is not None:
+        outcomes = _count_outcomes(records)
+        return _Counts(len(records), outcomes[Outcome.SKIPPED])
+    if summary is not None:
+        ran, skipped = summary
+        if ran is not None and skipped is not None:
+            return _Counts(ran, skipped)
+    return None
+
+
+def _with_exit(reason: str, returncode: int | None) -> str:
+    if not returncode:
+        return reason
+    return f"command exited {returncode} and {reason}"
+
+
+def _exit_reason(returncode: int | None, counts: _Counts | None) -> str | None:
+    zero = _zero_tests_reason(counts) if counts is not None else None
+    if returncode == 0:
+        return zero
+    exit_reason = f"command exited {returncode}"
+    return f"{exit_reason} and {zero}" if zero else exit_reason
+
+
+def _unfinished(records: list[TestRecord] | None) -> bool:
+    return records is not None and any(record.outcome is Outcome.NOT_RUN for record in records)
+
+
+def _failure_verdict(
+    child: RunResult, failures: Sequence[TestRecord], error: str | None,
+) -> tuple[str, str]:
+    if child.returncode:
+        return _exit_reason(child.returncode, None) or "", CheckOutcome.FAIL
+    if error is not None:
+        return error, CheckOutcome.FAIL
+    details = "; ".join(
+        f"{record.name}: {record.failure_text or record.native_outcome}" for record in failures
+    )
+    return f"unexpected test results: {details}", CheckOutcome.FAIL
+
+
+def _exit_verdict(
+    child: RunResult, count_error: str | None, counts: _Counts | None,
+) -> tuple[str | None, str]:
+    if count_error is not None:
+        return _exit_reason(child.returncode, counts), CheckOutcome.FAIL
+    if child.returncode:
+        return _exit_reason(child.returncode, None), CheckOutcome.FAIL
+    return None, CheckOutcome.PASS
+
+
+def _nonfailure_verdict(
+    child: RunResult, read: SuiteRead, counts: _Counts | None,
+) -> tuple[str | None, str]:
+    if counts is not None and counts.executed == 0:
+        return _with_exit(_zero_tests_reason(counts) or "", child.returncode), CheckOutcome.FAIL
+    if _unfinished(read.records):
+        return _with_exit("did not complete all selected tests", child.returncode), CheckOutcome.FAIL
+    return _exit_verdict(child, read.count_error, counts)
+
+
+def _suite_verdict(
+    child: RunResult, read: SuiteRead, counts: _Counts | None,
+    failures: Sequence[TestRecord], error: str | None,
+) -> tuple[str | None, str]:
+    if read.count_error is not None:
+        if child.returncode == 0 or "ambiguous test summary" in read.count_error:
+            return read.count_error, "unsupported"
+    if failures:
+        return _failure_verdict(child, failures, error)
+    return _nonfailure_verdict(child, read, counts)
+
+
+def _report_error(
+    child: RunResult, read: SuiteRead, failures: Sequence[TestRecord],
+    findings: Sequence[FindingResult],
+) -> str | None:
+    if read.require_failure_exit and child.returncode == 0 and failures and read.report is not None:
+        subjects = ", ".join(finding.subject for finding in findings)
+        return (
+            f"{read.report}: command exited 0 with failing {read.location} evidence: {subjects}"
+        )
+    return read.report_error
+
+
+def _apply_coverage_error(
+    result: CheckResult, error: SuiteUnavailableError | SuiteConfigurationError | SuiteExecutionError,
+) -> None:
+    if isinstance(error, SuiteConfigurationError):
+        result.outcome = CheckOutcome.ERROR
+        result.execution = ExecutionOutcome.RUN_ERROR
+        result.configuration_error = True
+    elif isinstance(error, SuiteUnavailableError):
+        result.outcome = (
+            CheckOutcome.FAIL
+            if ExecutionOutcome.from_execution(error.execution).budget
+            else "unsupported"
+        )
+        result.execution = error.execution
+    else:
+        result.outcome = _execution_outcome(error.execution)
+        result.execution = error.execution
+    result.reason = str(error)
+    result.diagnostics = error.diagnostics or Diagnostics(error=str(error))
+    result.adapter_data = None
+    result.evidence_path = None
+
+
+def _base_suite_result(
+    run: CheckRun, child: RunResult, read: SuiteRead, sampler: Sampler | None,
+) -> tuple[CheckResult, list[TestRecord], str | None]:
+    records = read.records
+    counts = _counts_from(records, read.summary)
+    failures = _failures(records or [])
+    findings = _findings(failures, read.location)
+    error = _report_error(child, read, failures, findings)
+    if read.summary_failure is not None:
+        failure = read.summary_failure
+        result = run.stopped(
+            failure.reason, outcome=_execution_outcome(failure.execution),
+            execution=failure.execution, diagnostics=failure.diagnostics, report=False,
+        )
+        result.findings = findings
+    else:
+        reason, outcome = _suite_verdict(child, read, counts, failures, error)
+        fields = counts.fields() if counts is not None else {}
+        result = run.result(
+            outcome, reason=reason, budget_seconds=run.budget_seconds,
+            diagnostics=child.diagnostics(), findings=findings, **fields,
+        )
+    result.evidence_path = read.evidence_path
+    result.adapter_data = read.adapter_data
+    result.tool = read.tool
+    if read.definitions is not None:
+        result.report_fields["definitions"] = list(read.definitions)
+    if records is not None:
+        result.report_fields["test_results"] = _native_rows(records, sampler)
+        result.test_sources = _executed_sources(records)
+        result.test_records = True
+    return result, failures, error
+
+
+def _prefix_exit_reason(
+    result: CheckResult, child: RunResult, read: SuiteRead, failures: Sequence[TestRecord],
+) -> None:
+    if failures or read.report is None or not child.returncode or result.reason is None:
+        return
+    if result.reason.startswith("command exited"):
+        return
+    result.reason = f"command exited {child.returncode}; {result.reason}"
+
+
+def _apply_suite_error(
+    result: CheckResult, child: RunResult, read: SuiteRead,
+    failures: Sequence[TestRecord], error: str | None,
+) -> None:
+    if error is not None and result.reason != error:
+        result.add_failure(error)
+        if result.reason is None:
+            result.reason = error
+        if result.outcome not in (CheckOutcome.ERROR, CheckOutcome.FAIL):
+            result.outcome = CheckOutcome.FAIL
+    _prefix_exit_reason(result, child, read, failures)
+
+
+def _with_suite_coverage(
+    run: CheckRun, result: CheckResult, read: SuiteRead, error: str | None,
+) -> None:
+    if result.outcome != CheckOutcome.PASS or error is not None or read.coverage is None:
+        return
+    reader = read.coverage
+    try:
+        coverage = reader()
+    except (SuiteUnavailableError, SuiteConfigurationError, SuiteExecutionError) as failure:
+        _apply_coverage_error(result, failure)
+        return
+    assert coverage is not None
+    result.evidence_path = coverage.path
+    result.adapter_data = coverage
+    result.duration_seconds = time.monotonic() - run.start
+
+
+def _finish_suite(
+    run: CheckRun, child: RunResult, read: SuiteRead | SuiteExecutionError,
+    *, sampler: Sampler | None = None,
+) -> CheckResult:
+    """Judge one suite's translated facts with the common verdict and evidence order."""
+    if isinstance(read, SuiteExecutionError):
+        return _failure_result(run, read)
+    if read.selection_empty:
+        result = run.no_selected_test()
+        result.evidence_path = read.evidence_path
+        result.adapter_data = read.adapter_data if read.adapter_data is not None else read.definitions
+        return result
+    result, failures, error = _base_suite_result(run, child, read, sampler)
+    _apply_suite_error(result, child, read, failures, error)
+    _with_suite_coverage(run, result, read, error)
+    _record_memory_failures(result, read.records, child.memory_bound_text)
+    language = run.check.suite_language
+    assert language is not None
+    _apply_assertion_evidence(language, read.records, read.location, result)
+    _apply_leak_evidence(language, result, measured=read.leaks_measured)
+    if result.outcome != CheckOutcome.PASS:
+        return run.finish(result, None, child.combined_text)
+    _apply_suite_leftovers(run, read, result)
+    if result.outcome != CheckOutcome.PASS:
+        return run.finish(result, None, child.combined_text)
+    return result
+
+
+def _apply_suite_leftovers(run: CheckRun, read: SuiteRead, result: CheckResult) -> None:
+    for label, directory in read.leftovers:
+        _apply_leftovers(
+            result, directory, reference=f"{run.check.id}: {read.location}", label=label,
+        )
+
+
+def _read_launch(launch: SuiteLaunch, child: RunResult, deadline: float) -> SuiteRead | SuiteExecutionError:
+    read = launch.read
+    return read if isinstance(read, SuiteRead) else read(child, deadline)
+
+
+def _execute_suite(
+    context: AdapterContext, driver: SuiteDriver, sampler: Sampler, request: SuiteRequest,
+) -> tuple[CheckResult, bool]:
+    check_run = CheckRun(context.check, context.prefix)
+    deadline = check_run.start + check_run.budget_seconds
+    with Scratch.suite_directory() as temporary:
+        request = replace(request, temporary=temporary)
+        try:
+            launch = driver.command(context, request)
+        except SuiteConfigurationError as error:
+            return _configuration_result(check_run, error), False
+        except SuiteUnavailableError as error:
+            return _unavailable_result(check_run, error), False
+        except SuiteExecutionError as error:
+            return _failure_result(check_run, error), False
+        if launch.command is None:
+            child = RunResult(argv=(), execution=ExecutionOutcome.COMPLETED, returncode=0)
+            read = _read_launch(launch, child, deadline)
+            return _finish_suite(check_run, child, read, sampler=sampler), False
+        environment = explicit_environment() | dict(launch.environment) | {
+            "TMPDIR": str(temporary),
+        }
+        sampler.worker_argument = launch.worker_argument
+        CheckDeadline.mark("suite command")
+        with sampler:
+            child = run(
+                bind_environment(launch.command, environment),
+                cwd=context.root,
+                env=environment,
+                stdin=launch.stdin,
+                limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
+            )
+        failure = _execution_failure(check_run, child)
+        if failure is not None:
+            return failure, True
+        read = _read_launch(launch, child, deadline)
+        return _finish_suite(check_run, child, read, sampler=sampler), True
+
+
+def _run_suite(
+    context: AdapterContext, request: SuiteRequest, *, always_report: bool,
+) -> CheckResult:
+    language = context.check.suite_language
+    driver = SuiteDriver.declared(context.language_drivers, language) if language is not None else None
+    if driver is None:
+        raise GateError(f"check {context.check.id}: no suite driver for {language}")
+    sampler = Sampler()
+    result, launched = _execute_suite(context, driver, sampler, request)
+    if launched or always_report:
+        result = _report_resources(context, result, sampler, sharded=driver.sharded_sampling)
+    return result
+
+
+def run_tests(context: AdapterContext) -> CheckResult:
+    """Run the configured suite of the check's language and return its judged evidence."""
+    return _run_suite(
+        context, SuiteRequest(temporary=context.evidence_dir), always_report=True,
+    )
+
+
+def run_alone(context: AdapterContext, name: str) -> CheckResult:
+    """Measure one named test alone with the configured suite of the check's language."""
+    return _run_suite(
+        context, SuiteRequest(temporary=context.evidence_dir, only=name), always_report=True,
     )
