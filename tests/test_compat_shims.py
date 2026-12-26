@@ -6,7 +6,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_strings, report_text, report_value
+from support import (
+    BASE_CONFIG, FixtureCase, output, report_rows, report_strings, report_text, report_value,
+    search_path,
+)
 
 from quality_gate import (
     adapters, compat_shims, elisp_lang, python_lang, python_syntax, shell_lang, shell_syntax,
@@ -124,6 +127,41 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample.el", "(defalias 'qg-new #'message)\n(defvaralias 'qg-dir 'default-directory)")
         self.add_file("sample.sh", 'new() { printf "$@"; }\n')
         self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
+
+    def run_ignored_check(
+        self, *, extra_paths: tuple[Path, ...] = (), environment: dict[str, str] | None = None,
+    ) -> dict[str, object]:
+        self.git("add", "-A")
+        with mock.patch.object(
+            sys, "path", [*map(str, extra_paths), str(self.external), *sys.path],
+        ):
+            result, report = self.run_json(
+                "--only", CHECK, env=environment or self.default_tool_env(),
+            )
+        self.assertEqual(result.returncode, 0, output(result))
+        return self.check_by_id(report, CHECK)
+
+    def test_library_inside_an_ignored_folder_is_external(self) -> None:
+        """Import a symbol from a library below the root that the inventory excludes."""
+        self.add_file(".gitignore", ".venv/\n__pycache__/\nquality_gate/test_shards.py\n")
+        site = self.repo / ".venv/lib/python3/site-packages"
+        self.add_file(".venv/lib/python3/site-packages/qg_ext.py", "class Target:\n    pass\n")
+        self.add_file("sample.py", 'from qg_ext import Target as Other\n__all__ = ["Other"]\n')
+        check = self.run_ignored_check(extra_paths=(site,))
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_value(check, "measurement", "findings"), [])
+
+    def test_external_command_inside_an_ignored_folder_passes(self) -> None:
+        """Recognize an executable below the root that the inventory excludes as external."""
+        self.add_file(".gitignore", ".venv/\n__pycache__/\nquality_gate/test_shards.py\n")
+        binary = self.add_file(".venv/bin/qg-tool", "#!/bin/sh\nexit 0\n")
+        binary.chmod(0o755)
+        self.add_file("sample.sh", 'new() { qg-tool "$@"; }\n')
+        environment = self.default_tool_env()
+        environment["PATH"] = search_path(binary.parent)
+        check = self.run_ignored_check(environment=environment)
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_value(check, "measurement", "findings"), [])
 
     def test_unresolvable_targets_fail(self) -> None:
         fixtures = {

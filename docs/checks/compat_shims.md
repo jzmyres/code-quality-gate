@@ -19,8 +19,8 @@ It uses the inventory language and the shared language registry.
 A name bound to a computed value is a value, and a second name for it passes.
 Only a name, a lambda, or an expression that chooses among definitions can denote
 a definition; every other expression is a value. A conditional or boolean choice
-is judged by the names it can yield. A name imported from outside the repository,
-or an attribute of one, is a value. For Python `type` statements, unions,
+is judged by the names it can yield. A name imported from a file the inventory
+does not list, or an attribute of one, is a value. For Python `type` statements, unions,
 subscripted generics, and literals build types and pass. Resolved external
 symbols pass. A target whose name binding cannot be read is listed in
 `measurement.not_measured` and named there; when no finding exists the check is
@@ -51,7 +51,7 @@ pass. Emacs Lisp matches function and variable names in their respective
 namespaces, reads conditional choices by their names, and recognizes external
 bindings visible in clean batch Emacs. The shell driver uses the shared shfmt
 parser, treats a computed target as a value, and recognizes external Bash
-builtins and executables. A target whose name binding cannot be read yields a
+builtins and executables the inventory does not list. A target whose name binding cannot be read yields a
 `not measured` diagnostic naming it, with its path, line, alias and target.
 
 The adapter has no inline suppression syntax.

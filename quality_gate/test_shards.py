@@ -53,7 +53,10 @@ from .graph_evidence import SourceReadError
 from .files import InventoryClasses
 from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
-from .run_state import Failure, FailureKind, read_selection
+from .run_state import (
+    Failure, FailureKind, current_inventory, read_repository_files, read_selection,
+    inventory_scope, relative_source, repository_file, take_repository_option,
+)
 from .runner import ProcessSupervisor, RunLimits, Scratch, explicit_environment
 from .suite_probe import describe_failure, split_selection
 
@@ -244,6 +247,7 @@ class _AssertionCounter:
         self._marks: list[int] = []
         self._count = 0
         self._root = Path.cwd().resolve()
+        self._files: frozenset[str] | None = None
         self._offsets: dict[tuple[str, CodeType], frozenset[int]] = {}
         self._spans: dict[str, tuple[_AssertSpan, ...]] = {}
         self._external: set[str] = set()
@@ -338,24 +342,35 @@ class _AssertionCounter:
         """Index external files by origin and repository files by assertion spans."""
         if filename.startswith("<"):
             return ()
+        if self._files is None:
+            inventory = current_inventory()
+            self._root, self._files = inventory.root, inventory.files
+        if not repository_file(self._root, self._files, filename):
+            self._external.add(filename)
+            return ()
         try:
             path = (self._root / filename).resolve()
-            if path.is_relative_to(self._root):
-                return _assert_spans(read_python(str(path), path).tree)
-            self._external.add(filename)
+            return _assert_spans(read_python(str(path), path).tree)
         except (OSError, RuntimeError, SourceReadError):
             return ()
-        return ()
 
 
 _ASSERTION_COUNTER: _AssertionCounter | None = None
 
 
-def assertion_counter() -> _AssertionCounter:
+def assertion_counter(
+    root: Path | None = None, files: Iterable[str] | None = None,
+) -> _AssertionCounter:
     """Return the process-wide assertion counter shared by sequential runners."""
     global _ASSERTION_COUNTER
     if _ASSERTION_COUNTER is None:
         _ASSERTION_COUNTER = _AssertionCounter()
+    if root is not None and files is not None:
+        _ASSERTION_COUNTER._root = root.resolve()
+        _ASSERTION_COUNTER._files = frozenset(files)
+        _ASSERTION_COUNTER._spans.clear()
+        _ASSERTION_COUNTER._offsets.clear()
+        _ASSERTION_COUNTER._external.clear()
     return _ASSERTION_COUNTER
 
 
@@ -1325,9 +1340,13 @@ def _spawn_worker(
 def _worker_command(options: _ShardOptions, environment: dict[str, str]) -> list[str]:
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     selection = ["--files", *options.files] if options.files else []
+    repository = (
+        ["--repository-files", str(options.repository_files)]
+        if options.repository_files is not None else []
+    )
     return [
         *prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern, *selection,
-        "--environment", json.dumps(environment),
+        "--environment", json.dumps(environment), *repository,
     ]
 
 
@@ -1449,6 +1468,7 @@ def _build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--files", nargs="+", default=[], metavar="PATH")
     parser.add_argument("--result-report", type=Path, metavar="PATH")
+    parser.add_argument("--repository-files", type=Path, metavar="PATH")
     parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
     parser.add_argument("--environment", type=_environment, metavar="JSON")
     return parser
@@ -1463,6 +1483,7 @@ class _ShardOptions:
     worker: list[str] | None
     files: list[str]
     result_report: Path | None
+    repository_files: Path | None
     python_prefix: list[str] | None
     environment: dict[str, str] | None
 
@@ -1485,6 +1506,7 @@ def _read_options(
             start=str() as start, pattern=str() as pattern,
             workers=int() | None as workers, only=str() | None as only,
             worker=worker, files=files, result_report=Path() | None as result_report,
+            repository_files=Path() | None as repository_files,
             python_prefix=python_prefix, environment=environment,
         ) if (
             _optional_texts(worker) and valid_ids(files) and _optional_texts(python_prefix)
@@ -1493,6 +1515,7 @@ def _read_options(
             return _ShardOptions(
                 start=start, pattern=pattern, workers=workers, only=only,
                 worker=worker, files=files, result_report=result_report,
+                repository_files=repository_files,
                 python_prefix=python_prefix, environment=environment,
             )
     raise ValueError("invalid shard options")
@@ -1540,18 +1563,25 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     return ids, _parallel(options, tests, ids, blocks=blocks)
 
 
+def _repository_files(path: Path | None) -> frozenset[str]:
+    if path is None:
+        return current_inventory().files
+    return read_repository_files(path)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Discover and execute the requested unittest suite, optionally writing a shard receipt."""
     options = None
     try:
         options = _options(argv)
-        _ENVIRONMENT.begin(options.environment)
-        start = time.monotonic()
-        if options.worker:
-            _worker(options)
-            return 0
-        ids, reports = _run(options)
-        _validate_reports(ids, reports, only=options.only)
+        with inventory_scope(Path.cwd(), _repository_files(options.repository_files)):
+            _ENVIRONMENT.begin(options.environment)
+            start = time.monotonic()
+            if options.worker:
+                _worker(options)
+                return 0
+            ids, reports = _run(options)
+            _validate_reports(ids, reports, only=options.only)
     except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
         if options is not None and options.result_report is not None:
@@ -1596,6 +1626,7 @@ def _run_unittest_selection(
 
 def _run_unittest(argv: list[str]) -> int:
     sys.path.insert(0, str(Path.cwd()))
+    argv, repository_path = take_repository_option(argv)
     report, _option, environment, *command = argv
     _ENVIRONMENT.begin(_environment(environment))
     arguments, selection = split_selection(command)
@@ -1606,19 +1637,21 @@ def _run_unittest(argv: list[str]) -> int:
         group.add_argument("--files", nargs="+", default=[], metavar="PATH")
         match parser.parse_args(selection):
             case argparse.Namespace(only=str() | None as only, files=files) if valid_ids(files):
-                return _run_unittest_selection(Path(report), arguments, only=only, files=files)
+                with inventory_scope(Path.cwd(), _repository_files(repository_path)):
+                    return _run_unittest_selection(Path(report), arguments, only=only, files=files)
         raise ValueError("invalid unittest selection")
-    program = unittest.TestProgram(
-        module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
-    )
-    result = program.result
-    assert isinstance(result, _ShardResult)
-    status = int(not result.wasSuccessful()) if result.testsRun or result.skipped else 5
-    return _write_result_report(
-        Path(report), result.ids,
-        [{"ids": result.ids, "records": result.records, "fixtures": result.fixtures}],
-        status,
-    )
+    with inventory_scope(Path.cwd(), _repository_files(repository_path)):
+        program = unittest.TestProgram(
+            module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
+        )
+        result = program.result
+        assert isinstance(result, _ShardResult)
+        status = int(not result.wasSuccessful()) if result.testsRun or result.skipped else 5
+        return _write_result_report(
+            Path(report), result.ids,
+            [{"ids": result.ids, "records": result.records, "fixtures": result.fixtures}],
+            status,
+        )
 
 
 def _named_test_source(name: str) -> tuple[str, Path] | None:
@@ -1691,7 +1724,7 @@ class _ReplayLoader(_FileSelection, unittest.TestLoader):
         return self.loadTestsFromName(name, module) if name else self.loadTestsFromModule(module)
 
     def _record_load_error(self, path: Path, error: JsonValue | BaseException | None) -> None:
-        source = _relative_source(path)
+        source = relative_source(path)
         self.failures[source] = str(error)
         self.failure_details[source] = [describe_failure(error if isinstance(error, BaseException) else None)]
 
@@ -1714,10 +1747,6 @@ def _unittest_discovery(
     return list(_flatten(program.test))
 
 
-def _relative_source(path: str | Path) -> str:
-    return Path(path).resolve().relative_to(Path.cwd()).as_posix()
-
-
 def _case_source(case: unittest.TestCase) -> str | None:
     owner = vars(case).get("_testFunc") if isinstance(case, unittest.FunctionTestCase) else type(case)
     assert callable(owner)
@@ -1725,9 +1754,12 @@ def _case_source(case: unittest.TestCase) -> str | None:
         source = inspect.getsourcefile(inspect.unwrap(owner))
     except (TypeError, OSError):
         return None
-    if source is None or not Path(source).resolve().is_relative_to(Path.cwd()):
+    if source is None:
         return None
-    return _relative_source(source)
+    inventory = current_inventory()
+    if not repository_file(inventory.root, inventory.files, source):
+        return None
+    return relative_source(source, inventory.root)
 
 
 def _unittest_source(case: unittest.TestCase) -> str:
@@ -1738,12 +1770,13 @@ def _unittest_source(case: unittest.TestCase) -> str:
 
 
 def _failed_module_path(name: str) -> str:
+    inventory = current_inventory()
     parts = name.split(".")
     for directory in sys.path:
         path = Path(directory).joinpath(*parts)
         for source in (path.with_suffix(".py"), path / "__init__.py"):
-            if source.is_file() and source.resolve().is_relative_to(Path.cwd()):
-                return _relative_source(source)
+            if source.is_file() and repository_file(inventory.root, inventory.files, source):
+                return relative_source(source, inventory.root)
     return name
 
 
@@ -1836,9 +1869,11 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
 
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
+    argv, repository_path = take_repository_option(argv)
     _option, environment, kind, request, report, *arguments = argv
     _ENVIRONMENT.begin(_environment(environment))
-    evidence = _unittest_probe(kind, arguments, read_selection(Path(request)))
+    with inventory_scope(Path.cwd(), _repository_files(repository_path)):
+        evidence = _unittest_probe(kind, arguments, read_selection(Path(request)))
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 
 

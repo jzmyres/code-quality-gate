@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
+files_module = importlib.import_module("quality_gate.files")
 python_tests = importlib.import_module("quality_gate.python_tests")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 runner = importlib.import_module("quality_gate.runner")
@@ -52,6 +53,8 @@ EXPECTED = {
 class UnittestSelectionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
+        self.inventory = Path(self.enterContext(tempfile.TemporaryDirectory())) / "inventory"
         tests = self.root / "tests"
         tests.mkdir()
         for name in ("test_a", "test_c"):
@@ -74,9 +77,17 @@ class UnittestSelectionTests(unittest.TestCase):
         self.test_id = "test_b.Target.test_selected"
         self.report = self.root / "results.json"
 
+    def repository_arguments(self) -> list[str]:
+        entries = files_module.Repository(self.root).entries()
+        self.inventory.write_text(
+            json.dumps(sorted(entry.path for entry in entries)), encoding="utf-8",
+        )
+        return ["--repository-files", str(self.inventory)]
+
     def run_selection(self, *arguments: str) -> tuple[int, str, int]:
         environment = runner.explicit_environment()
         command = [*arguments[:2], "--environment", json.dumps(environment), *arguments[2:]]
+        command.extend(self.repository_arguments())
         with subprocess.Popen(
             [sys.executable, "-B", str(SCRIPT), *command],
             cwd=self.root, env=environment, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -171,7 +182,10 @@ class UnittestSelectionTests(unittest.TestCase):
 
     def test_shards_select_with_no_worker_limit(self) -> None:
         stderr = self.enter_runner_process()
-        arguments = ["-s", "tests", "--environment", "{}", "--result-report", str(self.report), "--only"]
+        arguments = [
+            "-s", "tests", "--environment", "{}", "--result-report", str(self.report),
+            *self.repository_arguments(), "--only",
+        ]
         self.assertEqual(shards.main([*arguments, self.test_id]), 0)
         self.assert_selected_records(os.getpid(), [1])
         self.report.unlink()
@@ -181,7 +195,10 @@ class UnittestSelectionTests(unittest.TestCase):
 
     def test_a_selected_id_with_no_given_environment_runs_in_its_own_process(self) -> None:
         self.enter_runner_process()
-        arguments = ["-s", "tests", "--result-report", str(self.report), "--only", self.test_id]
+        arguments = [
+            "-s", "tests", "--result-report", str(self.report), "--only", self.test_id,
+            *self.repository_arguments(),
+        ]
         self.assertEqual(shards.main(arguments), 0)
         records = json.loads(self.report.read_text(encoding="utf-8"))["records"]
         self.assertEqual([record[:3] for record in records], [[1, self.test_id, "passed"]])
@@ -252,7 +269,8 @@ class UnittestSelectionTests(unittest.TestCase):
         with self.subTest(entry="in process"):
             stderr = self.enter_runner_process()
             arguments = ["-s", "tests", "-j", "1", "--environment", "{}",
-                         "--result-report", str(self.report), "--files", *files]
+                         "--result-report", str(self.report), *self.repository_arguments(),
+                         "--files", *files]
             self.assertEqual(shards.main(arguments), 0, stderr.getvalue())
             self.assert_selected_files_ran()
 
@@ -458,6 +476,8 @@ class CoverageRestartTests(unittest.TestCase):
         root = temporary / "fixture"
         tests = root / "tests"
         tests.mkdir(parents=True)
+        inventory = temporary / "inventory"
+        inventory.write_text(json.dumps(["tests/test_restart.py"]), encoding="utf-8")
         (tests / "test_restart.py").write_text(
             "import subprocess\n"
             "import unittest\n\n\n"
@@ -475,6 +495,7 @@ class CoverageRestartTests(unittest.TestCase):
         result = subprocess.run(
             [
                 *prefix, str(SCRIPT), "--_qg-unittest-run", str(temporary / "report.json"),
+                "--repository-files", str(inventory),
                 "--environment", json.dumps(environment), "discover", "-s", "tests",
             ],
             cwd=root, env=environment, capture_output=True, text=True,
@@ -496,6 +517,8 @@ class ShardsTests(unittest.TestCase):
     def setUp(self) -> None:
         temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = temporary / "fixture"
+        self.root.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True, capture_output=True)
         tests = self.root / "tests"
         tests.mkdir(parents=True)
         modules = tomllib.loads(FIXTURE.read_text(encoding="utf-8"))
@@ -505,6 +528,14 @@ class ShardsTests(unittest.TestCase):
         self.script.parent.mkdir(parents=True)
         self.script.symlink_to(SCRIPT)
         self.temporary = temporary
+        self.inventory_path = temporary / "inventory"
+
+    def repository_arguments(self) -> list[str]:
+        entries = files_module.Repository(self.root).entries()
+        self.inventory_path.write_text(
+            json.dumps(sorted(entry.path for entry in entries)), encoding="utf-8",
+        )
+        return ["--repository-files", str(self.inventory_path)]
 
     def _covered_run(
         self, name: str, command: list[str], invocations: int,
@@ -514,7 +545,8 @@ class ShardsTests(unittest.TestCase):
         environment = runner.explicit_environment()
         if command[0] == str(self.script):
             command = [
-                *command, "--python-prefix", json.dumps(prefix), "--environment", json.dumps(environment),
+                *command, *self.repository_arguments(),
+                "--python-prefix", json.dumps(prefix), "--environment", json.dumps(environment),
             ]
         result = subprocess.run(
             [*prefix, *command], cwd=self.root,
@@ -614,7 +646,8 @@ class ShardsTests(unittest.TestCase):
                 mock.patch.object(shards, "_summary", return_value=1) as summary,
             ):
                 argv = ["-s", str(start), "-j", str(workers),
-                        "--python-prefix", json.dumps([sys.executable, "-I", "-B"])]
+                        "--python-prefix", json.dumps([sys.executable, "-I", "-B"]),
+                        *self.repository_arguments()]
                 self.assertEqual(shards.main(argv), 1)
                 reports, _ = summary.call_args.args
                 self.assertEqual(reports[0]["ids"], ids)
@@ -660,9 +693,11 @@ class ShardsTests(unittest.TestCase):
         counter = shards._AssertionCounter()
         source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "helper.py"
         source.write_text("def check():\n    assert True\n", encoding="utf-8")
+        counter._root = source.parent
+        counter._files = frozenset({"other.py"})
         self.assertEqual(counter._read_spans(str(source)), ())
         self.assertEqual(counter._read_spans("<memory>"), ())
-        counter._root = source.parent
+        counter._files = frozenset({"helper.py"})
         self.assertEqual(counter._read_spans(str(source)), (((2, 4), (2, 15)),))
         source.write_text("def broken(:\n", encoding="utf-8")
         self.assertEqual(counter._read_spans(str(source)), ())
@@ -678,6 +713,7 @@ class ShardsTests(unittest.TestCase):
         check, plain = [code for code in module.co_consts if isinstance(code, types.CodeType)]
         counter = shards._AssertionCounter()
         counter._root = root
+        counter._files = frozenset({"helper.py"})
         tool = sys.monitoring.DEBUGGER_ID
         counter._tool = tool
         sys.monitoring.use_tool_id(tool, "isolated assertion events")
@@ -763,7 +799,7 @@ class ShardsTests(unittest.TestCase):
         ):
             status = shards.main([
                 "-s", str(self.root / "tests"), "-p", "test_parameters.py", "--workers", "4",
-                "--environment", "{}",
+                "--environment", "{}", *self.repository_arguments(),
             ])
         self.assertEqual(status, 0, output.getvalue())
         self.assertIn("Ran 4 tests in", output.getvalue())
@@ -782,7 +818,7 @@ class ShardsTests(unittest.TestCase):
                 self.subTest(workers=workers),
                 mock.patch.object(shards, "_read_worker", wraps=shards._read_worker) as read_worker,
             ):
-                options = shards._options(["-s", start, "-j", str(workers)])
+                options = shards._options(["-s", start, "-j", str(workers), *self.repository_arguments()])
                 shards._parallel(options, tests, ids)
                 claimed = [block for call in read_worker.call_args_list for block in call.args[3]]
                 self.assertEqual(sorted(pos for block in claimed for pos in block), list(range(len(tests))))
@@ -954,7 +990,7 @@ class Releasing(unittest.TestCase):
         ):
             status = shards.main([
                 "-s", str(self.root / "tests"), "-p", "test_skips.py", "-j", "1",
-                "--result-report", str(path),
+                "--result-report", str(path), *self.repository_arguments(),
             ])
         assert isinstance(status, int)
         return status, stdout.getvalue(), stderr.getvalue()
@@ -1016,7 +1052,10 @@ class Releasing(unittest.TestCase):
     def test_shards_success_and_refusals(self) -> None:
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
-        argv = ["-s", str(self.root / "tests"), "-p", "test_skips.py", "-j", "1"]
+        argv = [
+            "-s", str(self.root / "tests"), "-p", "test_skips.py", "-j", "1",
+            *self.repository_arguments(),
+        ]
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(shards.main(argv), 0)
         self.assertIn("OK (skipped=2)", output.getvalue())
@@ -1049,7 +1088,7 @@ class Releasing(unittest.TestCase):
         )
         result = subprocess.run(
             [sys.executable, "-I", "-B", str(self.script), "-s", "tests", "-j", "1",
-             "-p", "review_environment.py"],
+             "-p", "review_environment.py", *self.repository_arguments()],
             cwd=self.root, env={"PATH": os.defpath, "CALLER_ONLY": "1"}, capture_output=True, text=True,
         )
         report = result.stdout + result.stderr
@@ -1199,7 +1238,10 @@ class Releasing(unittest.TestCase):
         if workers is None:
             argv.extend(["-m", "unittest", "discover"])
         else:
-            argv.extend([str(self.script), "-j", str(workers), "--environment", json.dumps(environment)])
+            argv.extend([
+                str(self.script), "-j", str(workers), "--environment", json.dumps(environment),
+                *self.repository_arguments(),
+            ])
         return subprocess.run(
             [*argv, "-s", "tests", "-p", pattern, *report_args],
             cwd=self.root, env=environment, text=True, capture_output=True,
@@ -1329,7 +1371,10 @@ class Releasing(unittest.TestCase):
 
     def test_shards_empty_discovery_matches_serial(self) -> None:
         self.enterContext(mock.patch.object(sys, "path", sys.path.copy()))
-        argv = ["-s", str(self.root / "tests"), "-p", "no_matches_*.py", "-j", "1"]
+        argv = [
+            "-s", str(self.root / "tests"), "-p", "no_matches_*.py", "-j", "1",
+            *self.repository_arguments(),
+        ]
         with contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(shards.main(argv), 5)
         self.assertTrue(output.getvalue().rstrip().endswith("NO TESTS RAN"))
@@ -1349,12 +1394,16 @@ class UnittestShardEntryTests(unittest.TestCase):
         self.enterContext(mock.patch.dict(sys.modules))
         self.enterContext(contextlib.chdir(self.root))
         self.request = write_probe_suite(self.root)
+        self.inventory = self.root / "inventory"
+        self.inventory.write_text(json.dumps(["tests/test_probe.py"]), encoding="utf-8")
+        self.enterContext(shards.inventory_scope(self.root, ["tests/test_probe.py"]))
 
     def test_probe_main_writes_the_unittest_collection_report(self) -> None:
         report = self.root / "report.json"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             shards._probe_main([
-                "--environment", "{}", "unittest", str(self.request), str(report), "discover", "-s", "tests",
+                "--environment", "{}", "--repository-files", str(self.inventory),
+                "unittest", str(self.request), str(report), "discover", "-s", "tests",
             ])
         tests = json.loads(report.read_text(encoding="utf-8"))["tests"]
         self.assertEqual(tests, {
@@ -1552,6 +1601,46 @@ class ShardHelperContractTests(unittest.TestCase):
             "duplicated position 1 ('case.a')",
         )
         self.assertEqual(shards._record_problem_detail(ids, [0, 1], [[0], [1]]), "")
+
+    def test_case_source_rejects_a_library_below_the_root_not_in_the_inventory(self) -> None:
+        """Treat a test case defined in an uninventoried library below the root as external."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        library = root / ".venv/lib/python3/site-packages/library.py"
+        library.parent.mkdir(parents=True)
+        library.write_text(
+            "import unittest\nclass Library(unittest.TestCase):\n"
+            "    def test_library(self):\n        pass\n",
+            encoding="utf-8",
+        )
+        module = types.ModuleType("library")
+        module.__file__ = str(library)
+        case = type(
+            "Library", (unittest.TestCase,),
+            {"__module__": "library", "test_library": lambda self: None},
+        )("test_library")
+        inventory = root / "inventory"
+        inventory.write_text(json.dumps(["tests/test_sample.py"]), encoding="utf-8")
+        with (
+            mock.patch.dict(sys.modules, {"library": module}),
+            mock.patch.object(sys, "argv", [*sys.argv, "--repository-files", str(inventory)]),
+            contextlib.chdir(root),
+        ):
+            self.assertIsNone(shards._case_source(case))
+
+    def test_failed_module_path_rejects_a_library_below_the_root_not_in_the_inventory(self) -> None:
+        """Keep a module name when a matching file below the root is not inventoried."""
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        site = root / ".venv/lib/python3/site-packages"
+        site.mkdir(parents=True)
+        (site / "library.py").write_text("value = 1\n", encoding="utf-8")
+        inventory = root / "inventory"
+        inventory.write_text(json.dumps(["tests/test_sample.py"]), encoding="utf-8")
+        with (
+            mock.patch.object(sys, "path", [str(site), *sys.path]),
+            mock.patch.object(sys, "argv", [*sys.argv, "--repository-files", str(inventory)]),
+            contextlib.chdir(root),
+        ):
+            self.assertEqual(shards._failed_module_path("library"), "library")
 
     def test_unittest_source_names_the_defining_file_and_rejects_unlocatable_case(self) -> None:
         case = unittest.FunctionTestCase(lambda: None)

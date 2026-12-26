@@ -24,7 +24,7 @@ The gate is deliberately narrow. It owns the orchestration no maintained tool ow
 Test runs and per-function CRAP scores are measured evidence. Each [CRAP check](docs/checks/crap.md)
 uses `adapter = "crap"` and names one language sub-table.
 A passing test must execute an assertion: Python counts `assert` statements, calls to assertion
-functions outside the repository whose own name starts with `assert` in any case, and context
+functions the inventory does not list whose own name starts with `assert` in any case, and context
 checks that run on exit. An assertion implemented in C and called directly is not seen.
 
 | Language | CRAP sub-table | Coverage evidence |
@@ -269,9 +269,10 @@ For a TeX suffix on the programming list, the opening content must identify the 
 An Apex or Visual Basic `.cls` file therefore remains unclassified. Inventory fails and names
 the file and suffix for unrecognized text with a programming suffix and no reader.
 A file whose content is code is placed in a code class and nowhere else, so a classification cannot
-hide code. A file with an unknown interpreter or malformed shebang, or an executable non-binary
-file, without a known code language is reported as unclassified, naming its kind, and fails
-inventory.
+hide code. A file is the repository's own when the inventory lists it, including a new file that
+Git does not track yet while no ignore rule excludes it. A file with an unknown interpreter or
+malformed shebang, or an executable non-binary file, without a known code language is reported as
+unclassified, naming its kind, and fails inventory.
 
 Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
@@ -786,8 +787,8 @@ CRAP's module subject uses the span from its first to last outside-function node
 span can include intervening functions. Verification supplies every inline and file-wide suppression
 line, one location per directive, but its test-count metrics have no source location. Python test
 checks report partial location coverage. Findings for failed or errored pytest items name the
-defining file and line, or line 1 of the item's collecting test file when the definition lies
-outside the repository. Inventory and hygiene have no complete source locations.
+defining file and line, or line 1 of the item's collecting test file when the inventory does not
+list the defining file. Inventory and hygiene have no complete source locations.
 
 Each result's `location_coverage` is `complete`, `partial` or `none`. A finding's `locations` is an
 array of `{path, start_line, end_line}` ranges, or null when its locations are incomplete.

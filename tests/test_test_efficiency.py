@@ -193,11 +193,16 @@ class TestEvidenceTests(FixtureCase):
         self.setup_python()
         expected = self.native_unittest()
         report_path = self.base / "result.json"
+        inventory = self.base / "inventory.json"
+        inventory.write_text(
+            json.dumps(["tests/test_repeat.py", "tests/test_other.py"]), encoding="utf-8",
+        )
         for workers in ("1", "2"):
             with self.subTest(workers=workers):
                 environment = self.env()
                 subprocess.run([sys.executable, "-I", "-B", str(SHARDS), "-s", "tests", "-j", workers,
                                 "--environment", json.dumps(environment),
+                                "--repository-files", str(inventory),
                                 "--result-report", str(report_path)], cwd=self.repo, check=True,
                                env=environment, capture_output=True, text=True)
                 report = json.loads(report_path.read_text(encoding="utf-8"))
@@ -358,10 +363,12 @@ class TestEvidenceTests(FixtureCase):
     def test_unittest_empty_discovery_writes_receipt_with_no_tests_exit(self) -> None:
         (self.repo / "tests").mkdir()
         report = self.base / "unittest-results.json"
+        inventory = self.base / "inventory.json"
+        inventory.write_text("[]", encoding="utf-8")
         environment = self.env()
         arguments = [
             "--_qg-unittest-run", str(report), "--environment", json.dumps(environment),
-            "discover", "-s", "tests",
+            "--repository-files", str(inventory), "discover", "-s", "tests",
         ]
         result = subprocess.run(
             [*self.python_prefix(), str(SHARDS), *arguments],

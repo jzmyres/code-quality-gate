@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
 from .coverage_tool import coverage_config_path
+from .run_state import RepositoryInventory, RunState, read_repository_files, repository_file
 from .test_shards import assertion_counter, cpu_time
 
 
@@ -108,6 +109,17 @@ class _WorkerOutput(TypedDict, total=False):
 _LOCAL_WORKER = re.compile(r"(?:[1-9][0-9]*\*)?popen")
 
 
+def _inventory_for(config: _Config) -> RepositoryInventory | None:
+    workerinput = vars(config).get("workerinput")
+    report = workerinput.get("qg_cost_report") if isinstance(workerinput, dict) else None
+    if not isinstance(report, str):
+        report = config.getoption("--qg-cost-report")
+    if not isinstance(report, str):
+        return None
+    path = RunState(Path(report).parent).repository_files
+    return RepositoryInventory(Path.cwd().resolve(), read_repository_files(path))
+
+
 class _Recorder:
     def __init__(self, config: _Config) -> None:
         self.config = config
@@ -119,6 +131,7 @@ class _Recorder:
         self.outcome = "not run"
         self.condition: str | None = None
         self.memory_exhausted = False
+        self._repository: RepositoryInventory | None = None
 
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
@@ -143,7 +156,13 @@ class _Recorder:
             recorder.worker = workerinput["workerid"]
             if (expected := workerinput.get("qg_coverage")) is not None:
                 recorder._start_worker_coverage(expected, Path(workerinput["qg_coverage_data"]))
-        counter = assertion_counter()
+        if (repository := _inventory_for(config)) is not None:
+            recorder._repository = repository
+        inventory = recorder._repository
+        counter = (
+            assertion_counter(inventory.root, inventory.files)
+            if inventory is not None else assertion_counter()
+        )
         counter.observe_method(type(pytest.raises(Exception)).__exit__)
         counter.observe_method(type(pytest.warns(Warning)).__exit__)
         config.pluginmanager.register(recorder)
@@ -175,6 +194,7 @@ class _Recorder:
         report = self.config.getoption("--qg-cost-report")
         assert isinstance(report, str)
         data_dir = Path(report).parent
+        node.workerinput["qg_cost_report"] = report
         if coverage_config_path(data_dir).is_file():
             node.workerinput["qg_coverage"] = vars(import_module("coverage"))["__file__"]
             node.workerinput["qg_coverage_data"] = str(data_dir)
@@ -234,6 +254,14 @@ class _Recorder:
     def _repo_relative(self, target: Path) -> str:
         return Path(os.path.relpath(target, self.root)).as_posix()
 
+    def _inventory(self) -> RepositoryInventory:
+        if self._repository is None:
+            if (repository := _inventory_for(self.config)) is not None:
+                self._repository = repository
+            else:
+                raise ValueError("pytest cost: --qg-cost-report PATH is required for inventory")
+        return self._repository
+
     def source(self, item: _Item) -> tuple[str, int]:
         """Resolve pytest's defining location relative to the adapter's repository-root invocation.
 
@@ -241,9 +269,11 @@ class _Recorder:
         item's collecting file.
         """
         path, line, _ = item.location
-        defined = self._repo_relative(self.config.rootpath / path)
-        if not {"", ".", ".."}.intersection(defined.split("/")):
-            return defined, 1 if line is None else line + 1
+        defined = self.config.rootpath / path
+        inventory = self._inventory()
+        if repository_file(inventory.root, inventory.files, defined):
+            relative = Path(os.path.relpath(defined, inventory.root)).as_posix()
+            return relative, 1 if line is None else line + 1
         return self._repo_relative(item.path), 1
 
     def pytest_deselected(self, items: list[_Item]) -> None:

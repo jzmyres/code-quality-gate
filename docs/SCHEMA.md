@@ -753,7 +753,7 @@ suite without this measurement, an ERT, pytest or opaque Python suite, names the
 `test leaks`. A case that fails otherwise keeps its own outcome.
 The Python runner reports `location_coverage = "partial"`. Failed or errored pytest
 items supply a `locations` range at their definition in the repository, or at line 1 of the
-item's collecting test file when the defining file lies outside the repository. A pytest row that
+item's collecting test file when the inventory does not list the defining file. A pytest row that
 ran without a valid `path` and `line` makes the report invalid.
 Each row of the pytest recorder's `data/pytest-results.json` carries `xdist_worker`: the
 pytest-xdist worker ID that ran the test, or null when the controller ran it or it did not run.

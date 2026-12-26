@@ -278,6 +278,29 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["findings"], [])
         self.assertIn("passed (2 tests", result.stderr)
 
+    def test_an_assertion_of_a_library_below_the_ignored_root_counts(self) -> None:
+        """Count an assertion through a library whose ignored file is not inventoried."""
+        self.write_config(tests_config(run=json.dumps(["{python}", SHARD_RUNNER, "-s", "tests"])))
+        self.add_file(".gitignore", ".venv/\n__pycache__/\nquality_gate/test_shards.py\n")
+        self.add_file(".venv/lib/python3/site-packages/library.py", (
+            "def assert_equal(left, right):\n"
+            "    if left != right:\n"
+            "        raise AssertionError\n"
+        ))
+        self.add_file("tests/test_sample.py", PYTHON_TEST_HEADER + (
+            "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "
+            "'.venv/lib/python3/site-packages'))\n"
+            "from library import assert_equal\n\n"
+            "class Sample(unittest.TestCase):\n"
+            "    def test_library(self):\n"
+            "        assert_equal(1, 1)\n"
+        ))
+        result, document = self.run_tests()
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "tests")
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(check["measurement"], {"tests": 1})
+
     def test_an_assertion_free_passing_test_fails_but_a_helper_assertion_passes(self) -> None:
         self.add_test(
             "test_assertions",
@@ -1764,7 +1787,9 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(pytest_command[:1], ("{python}",))
         self.assertEqual(pytest_command[1], str(Path(suite_probe.__file__).resolve()))
         self.assertEqual(pytest_command[2], "--_qg-pytest-run")
-        self.assertEqual(pytest_command[4:], ("tests",))
+        self.assertEqual(pytest_command[4:], (
+            "--repository-files", str(data_dir / "repository-files.json"), "tests",
+        ))
         self.assertEqual(pytest_report, data_dir / "pytest-results.json")
         unittest_command, unittest_report = python_tests._instrumented_command(
             Path("/repo"), ("python3", "-m", "unittest", "tests"), data_dir
@@ -1772,6 +1797,9 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(unittest_command[:1], ("python3",))
         self.assertEqual(unittest_command[1], str(Path(python_tests.test_shards.__file__).resolve()))
         self.assertEqual(unittest_command[2], "--_qg-unittest-run")
+        self.assertEqual(unittest_command[4:6], (
+            "--repository-files", str(data_dir / "repository-files.json"),
+        ))
         self.assertEqual(unittest_report, data_dir / "unittest-results.json")
         doctest_command = ("{python}", "-m", "doctest", "sample.py")
         self.assertEqual(
@@ -2118,7 +2146,8 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(report, coverage_bytes / "test-results.json")
         self.assertEqual(command, (
             "{python}", "quality_gate/test_shards.py", "-s", "tests", "--result-report", str(report),
-            "--workers", "4", "--environment", "{environment}",
+            "--workers", "4", "--repository-files", str(coverage_bytes / "repository-files.json"),
+            "--environment", "{environment}",
         ))
 
     def test_missing_or_unreadable_coverage_configuration_is_reported(self) -> None:
@@ -2413,9 +2442,14 @@ class SuiteProbeEntryTests(unittest.TestCase):
 
     def test_pytest_run_writes_the_cost_report_for_the_selected_test(self) -> None:
         report = self.root / "cost.json"
+        inventory = self.root / "repository-files.json"
+        inventory.write_text(json.dumps(["tests/test_probe.py"]), encoding="utf-8")
         selected = "tests/test_probe.py::PassingTest::test_passes"
         with contextlib.redirect_stdout(io.StringIO()):
-            status = suite_probe._pytest_run([str(report), "--capture=no", "tests", "--only", selected])
+            status = suite_probe._pytest_run([
+                str(report), "--repository-files", str(inventory),
+                "--capture=no", "tests", "--only", selected,
+            ])
         self.assertEqual(status, 0)
         records = json.loads(report.read_text(encoding="utf-8"))
         outcomes = {record["id"]: record["outcome"] for record in records}

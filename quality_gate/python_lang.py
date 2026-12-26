@@ -42,6 +42,7 @@ from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
+from .run_state import current_inventory, repository_file
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
 from .languages import (
@@ -2679,10 +2680,11 @@ def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
 
 
 def _repository_shim_module(spec: ModuleSpec, root: Path) -> bool:
+    files = current_inventory().files
     if spec.has_location and spec.origin is not None:
-        return Path(spec.origin).resolve().is_relative_to(root)
+        return repository_file(root, files, spec.origin)
     locations = spec.submodule_search_locations or ()
-    return any(Path(directory).is_relative_to(root) for directory in locations)
+    return any(repository_file(root, files, directory) for directory in locations)
 
 
 def _external_shim_target(module: str, spec: ModuleSpec, target: str) -> bool | None:

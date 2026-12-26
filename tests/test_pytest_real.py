@@ -111,6 +111,42 @@ class PytestRealTests(FixtureCase):
             self.assertIsInstance(row["cpu_seconds"], (int, float))
             self.assertIsInstance(row["worker_pid"], int)
 
+    def test_library_below_ignored_root_points_to_collecting_file(self) -> None:
+        """Use the collecting file for a pytest definition in an uninventoried ignored library."""
+        self.write_config(pytest_config(run=PYTEST_RUN))
+        self.add_file(".gitignore", ".venv/\n__pycache__/\n")
+        self.add_file(
+            ".venv/lib/python3/site-packages/external_cases.py",
+            "def assert_equal(left, right):\n"
+            "    if left != right:\n"
+            "        raise AssertionError\n\n"
+            "class ExternalCases:\n"
+            "    def test_failure(self) -> None:\n"
+            "        assert False\n",
+        )
+        self.add_file(
+            "tests/test_library.py",
+            "import pathlib\nimport sys\n"
+            "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "
+            "'.venv/lib/python3/site-packages'))\n"
+            "from external_cases import ExternalCases, assert_equal\n\n"
+            "def test_assert_equal() -> None:\n"
+            "    assert_equal(1, 1)\n\n"
+            "class TestImported(ExternalCases):\n"
+            "    pass\n",
+        )
+        _, document = self.run_pytest_json("--full")
+        check = self.check_by_id(document, "tests")
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            [finding["subject"] for finding in findings],
+            ["tests/test_library.py::TestImported::test_failure"],
+        )
+        self.assertEqual(
+            findings[0]["locations"],
+            [{"path": "tests/test_library.py", "start_line": 1, "end_line": 1}],
+        )
+
     def test_pytest_requires_assertions_to_run(self) -> None:
         self.write_config(pytest_config(run=PYTEST_RUN))
         self.add_file(

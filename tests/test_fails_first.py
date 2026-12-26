@@ -3,6 +3,7 @@
 import contextlib
 import doctest
 import json
+import subprocess
 import sys
 import tempfile
 from collections.abc import Generator
@@ -103,6 +104,10 @@ PYTEST_NEW = "import a\n\n\ndef test_new() -> None:\n    assert a.value() == 1\n
 
 
 class FailsFirstTests(FixtureCase):
+    def discovery_scope(self) -> contextlib.AbstractContextManager[None]:
+        from quality_gate.run_state import inventory_scope
+        return inventory_scope(self.repo, [entry.path for entry in Repository(self.repo).entries()])
+
     def setUp(self) -> None:
         super().setUp()
         config = BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first"]')
@@ -1049,7 +1054,7 @@ class Feature(unittest.TestCase):
             "test_broken.Feature.test_new": "test_broken.py",
         }
         with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", [str(self.repo), *sys.path]),
-              mock.patch.dict(sys.modules)):
+              mock.patch.dict(sys.modules), self.discovery_scope()):
             replay = test_shards._unittest_probe("unittest", args, selection)
         self.assertEqual(replay["outcomes"], {name: "passed"})
         errors = replay["collection_errors"]
@@ -1071,7 +1076,7 @@ class Feature(unittest.TestCase):
             "    return a.moved_definition\n"
         ))
         with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", sys.path.copy()),
-              mock.patch.dict(sys.modules)):
+              mock.patch.dict(sys.modules), self.discovery_scope()):
             report = test_shards._unittest_probe(
                 "unittest", ["discover", "-s", "tests"], {TEST_ID: TEST_FILE},
             )
@@ -1948,13 +1953,13 @@ new_value = 2
         from quality_gate import test_shards
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.add_file("tests/test_broken.py", "import absent_module\n")
         args = ["discover", "-s", "tests"]
         with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", sys.path.copy()),
-              mock.patch.dict(sys.modules)):
+              mock.patch.dict(sys.modules), self.discovery_scope()):
             program = test_shards._UnittestProgram(module=None, argv=["unittest", *args], exit=False)
             program.runTests()
             replay = test_shards._unittest_probe("unittest", args, {TEST_ID: TEST_FILE})
-            self.add_file("tests/test_broken.py", "import absent_module\n")
             discovery = test_shards._unittest_probe("shards", ["-s", "tests"], None)
         self.assertEqual(replay["outcomes"], {TEST_ID: "failed"})
         self.assertEqual(replay["definitions"], {})
@@ -2206,6 +2211,7 @@ literal""", str(value))
         failing_id = f"{sample}::test_failing"
         historical = self.base / "historical"
         historical.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=historical, check=True, capture_output=True)
         missing = python_tests.probe_suite(historical, spec, directory, None, historical=True)
         self.assertTrue(missing.input_missing)
         self.assertEqual(missing.tests, {})

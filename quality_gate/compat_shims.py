@@ -22,6 +22,7 @@ from .comments import CommentDriver, CommentSource, ReadError
 from .gate_result import CheckResult
 from .runner import CheckDeadline
 from .guidance import AdapterGuidance
+from .run_state import inventory_scope
 
 
 @dataclass(frozen=True)
@@ -87,7 +88,8 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
     source = Source(
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots,
     )
-    findings, errors = _measure(source, languages, driver_for=driver_for)
+    with inventory_scope(context.root, context.inventory_files):
+        findings, errors = _measure(source, languages, driver_for=driver_for)
     not_measured = _texts(errors, unresolved=True)
     measurement: JsonObject = {
         "findings": [row.report() for row in findings],

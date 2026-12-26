@@ -5,7 +5,8 @@ Each finding carries its catalog rule id in the `rule` field.
 
 Every gate run starts with this built-in check. It has no policy table of its own, so it has no
 standard profile rule: it judges every tracked or stageable file against the gate's convention table
-and the policy's `module_dirs`. See the [inventory section](../../README.md#inventory).
+and the policy's `module_dirs`. Every reader that asks whether a file is the repository's own
+answers from this inventory list. See the [inventory section](../../README.md#inventory).
 
 | Rule | Finding |
 | --- | --- |

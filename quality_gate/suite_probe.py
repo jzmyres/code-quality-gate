@@ -29,11 +29,10 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
-from .run_state import Failure, FailureKind, read_selection
-
-
-def _relative_source(path: str | Path) -> str:
-    return Path(path).resolve().relative_to(Path.cwd()).as_posix()
+from .run_state import (
+    Failure, FailureKind, current_inventory, inventory_scope, read_repository_files,
+    read_selection, relative_source, repository_file, take_repository_option,
+)
 
 
 class _ProbeReport(TypedDict):
@@ -214,7 +213,7 @@ class _PytestProbe:
         return None
 
     def pytest_collection_finish(self, session: _PytestSession) -> None:
-        self.files = {item.nodeid: _relative_source(item.path) for item in session.items}
+        self.files = {item.nodeid: relative_source(item.path) for item in session.items}
         if len(self.files) != len(session.items):
             raise ValueError("duplicate pytest IDs")
         selection = self.selection
@@ -253,7 +252,10 @@ class _PytestProbe:
 
     def collection_source(self, nodeid: str) -> str:
         path = (self.root / nodeid).resolve()
-        return _relative_source(path) if path.is_relative_to(Path.cwd()) else nodeid
+        inventory = current_inventory()
+        if repository_file(inventory.root, inventory.files, path):
+            return relative_source(path, inventory.root)
+        return nodeid
 
     def pytest_exception_interact(self, node: _PytestNode, call: _PytestCall) -> None:
         if call.excinfo is None:
@@ -410,7 +412,7 @@ def _record_doctests(
 
 def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
     filenames, options = doctest_arguments(arguments)
-    paths = {_relative_source(file): Path(file) for file in filenames}
+    paths = {relative_source(file): Path(file) for file in filenames}
     selected: Container[str] = ()
     if selection is not None:
         selected = selection.keys()
@@ -450,8 +452,14 @@ class _ProbeRequest:
 
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
+    argv, repository_path = take_repository_option(argv)
     request = _ProbeRequest.parse(argv)
-    evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
+    files = read_repository_files(repository_path) if repository_path is not None else None
+    if files is None:
+        evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
+    else:
+        with inventory_scope(Path.cwd(), files):
+            evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 
@@ -478,6 +486,7 @@ def plugin_spelling(option: str) -> str:
 
 
 def _pytest_run(argv: list[str]) -> int:
+    argv, _ = take_repository_option(argv)
     report, *command = argv
     own, selection = split_selection(command)
     arguments = [*(f"{plugin_spelling(selection[0])}={value}" for value in selection[1:]), *own]
@@ -485,8 +494,8 @@ def _pytest_run(argv: list[str]) -> int:
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")
     basetemp = f"--basetemp={Path(report).parent / 'pytest-basetemp'}"
-    options = ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, basetemp, *arguments]
-    return int(pytest.main(options))
+    options = ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, basetemp]
+    return int(pytest.main([*options, *arguments]))
 
 
 if __name__ == "__main__":

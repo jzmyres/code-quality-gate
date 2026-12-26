@@ -31,8 +31,8 @@ error. A command that fails before it names a test gives its last error output a
 memory bound it ran under in its reason. The report retains native outcomes and ERT expectedness
 and conditions.
 A passing test must execute an assertion. Python workers observe instructions at
-`assert` statements, entry to assertion functions outside the judged repository whose
-own name starts with `assert` in any case, and context checks that run on exit, such as
+`assert` statements, entry to assertion functions whose file the inventory does not
+list and whose own name starts with `assert` in any case, and context checks that run on exit, such as
 pytest's exception and warning checks. The ERT child reads the `should` forms recorded in the test's
 result. Both include assertions reached through helpers. A passing test with
 zero evidence fails with a `test executed no assertion` finding naming that
@@ -122,8 +122,8 @@ fixture-skipped case has a null duration. An invoked case, including a skip, mea
 elapsed time between unittest's start and stop callbacks, excluding shared fixtures. The row
 continues with the worker PID and the start and end Unix timestamps, and ends with the case's CPU
 seconds and the repository-relative file that defines its test case class. Fixture-blocked and
-fixture-skipped rows have null timestamps and CPU seconds. The file is null when the class is not
-defined in a file under the working directory. A twelfth field carries assertion
+fixture-skipped rows have null timestamps and CPU seconds. The file is null when the inventory does
+not list the file that defines the class. A twelfth field carries assertion
 evidence (zero or one), or null when measurement is unavailable.
 Duplicate IDs have distinct discovery positions. With `--only`, `ids` still lists all discovered
 IDs and `records` contains only the selected occurrences. The runner exits nonzero and names
@@ -188,7 +188,7 @@ confirmation, the existing pytest entry point passes the selected node ID to the
 for the requested node ID and reports an error for an unknown ID or unexpected evidence.
 Custom Python suites use their configured summary patterns.
 Pytest rows that ran carry the item's repository-relative defining file and one-based line.
-When a test's defining file lies outside the repository, the row uses line 1 of the item's
+When the inventory does not list a test's defining file, the row uses line 1 of the item's
 collecting test file. Findings for failed or errored items use those locations. A pytest row that
 ran without a valid `path` and `line` makes the report invalid; a `not run` row carries neither.
 
