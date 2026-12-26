@@ -247,7 +247,9 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
                 "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
             ),
             probe=elisp_tests.probe_suite,
-            statements=lambda source: {form for form in source.split("\n") if form.startswith("(")},
+            statements=lambda source: (
+                {form for form in source.split("\n") if form.startswith("(")}
+            ),
             definitions=_elisp_suite_definitions,
             full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
             sharded_sampling=True,
