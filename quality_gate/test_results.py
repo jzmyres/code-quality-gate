@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sys
 import time
 from collections import Counter
@@ -29,6 +30,8 @@ from .runner import (
     bind_environment, explicit_environment,
 )
 from .runner import run as run
+
+_MEMORY_ERROR = re.compile(r"^[ \t]*MemoryError(?::|[ \t]*$)", re.MULTILINE)
 
 
 class Outcome(StrEnum):
@@ -472,6 +475,13 @@ class SuiteRequest:
             raise SuiteConfigurationError(str(error)) from error
 
 
+def _command_exit_reason(child: RunResult, *, has_failing_test: bool = False) -> str:
+    reason = f"command exited {child.returncode}"
+    if not has_failing_test and _MEMORY_ERROR.search(child.combined_text):
+        return f"{reason} after reporting MemoryError (process memory bound {child.memory_bound_text})"
+    return reason
+
+
 @dataclass
 class SuiteExecutionError(GateError):
     """Report a suite execution or evidence failure without choosing the check verdict."""
@@ -483,7 +493,7 @@ class SuiteExecutionError(GateError):
     @classmethod
     def invalid_report(cls, child: RunResult, detail: str) -> SuiteExecutionError:
         """Retain a failing command's exit status alongside its evidence problem."""
-        reason = f"command exited {child.returncode}; {detail}" if child.returncode else detail
+        reason = f"{_command_exit_reason(child)}; {detail}" if child.returncode else detail
         return cls(reason, diagnostics=child.diagnostics())
 
     @classmethod
@@ -700,7 +710,7 @@ def _case_problem(counts: _Counts | None, failures: Sequence[TestRecord]) -> str
 
 def _command_problem(child: RunResult, read: SuiteRead, findings: Sequence[FindingResult]) -> str | None:
     if child.returncode:
-        return f"command exited {child.returncode}"
+        return _command_exit_reason(child, has_failing_test=bool(findings))
     if findings and read.report is not None:
         subjects = ", ".join(finding.subject for finding in findings)
         return f"{read.report}: command exited 0 with failing {read.location} evidence: {subjects}"

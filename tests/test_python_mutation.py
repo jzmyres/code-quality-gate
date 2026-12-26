@@ -1126,8 +1126,9 @@ class ContractTests(unittest.TestCase):
                 )
             self.assertEqual(set(environment), {
                 "PATH", "LANG", "LC_ALL",
-                "PYTHONDONTWRITEBYTECODE", "PWD", "HOME", "TMPDIR",
+                "PYTHONDONTWRITEBYTECODE", "PWD", "HOME", "TMPDIR", "OMP_NUM_THREADS",
             })
+            self.assertEqual(environment["OMP_NUM_THREADS"], "1")
             self.assertEqual(
                 environment["PATH"],
                 f"{copy_root / 'bin'}{os.pathsep}{os.path.realpath('/bin')}",
