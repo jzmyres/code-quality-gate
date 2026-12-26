@@ -308,17 +308,18 @@ def _names_rules(descriptor: AdapterDescriptor) -> bool:
     return bool(rules) and len(identifiers) == len(rules)
 
 
-def _valid_comparison(value: str | None) -> bool:
-    return value is None or isinstance(value, str) and bool(value.strip())
+def _valid_comparison(value: str | None, *, required: bool) -> bool:
+    if value is None:
+        return not required
+    return isinstance(value, str) and bool(value.strip())
 
 
 def _rule_comparisons(descriptor: AdapterDescriptor) -> bool:
-    if not _valid_comparison(descriptor.compares):
+    declared = any(rule.compares is not None for rule in descriptor.rules)
+    if not _valid_comparison(descriptor.compares, required=declared):
         return False
-    if bool(descriptor.compares) != any(rule.compares for rule in descriptor.rules):
-        return False
-    return all(
-        _valid_comparison(rule.compares) and (rule.compares is not None or not rule.comparison_only)
+    return declared == bool(descriptor.compares) and all(
+        _valid_comparison(rule.compares, required=rule.comparison_only)
         for rule in descriptor.rules
     )
 

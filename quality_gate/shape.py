@@ -380,7 +380,6 @@ class _ShapeReader:
 @dataclass(frozen=True, kw_only=True)
 class _ShapeCorpus:
     production: list[str]
-    inputs: set[str]
     current: _ShapeIndexes[FunctionShape]
     historical: _ShapeIndexes[FunctionShape]
     diff: _Diff
@@ -395,7 +394,7 @@ def _shape_input(
 ) -> _ShapeInput:
     """Build the current and historical indexes shared by the rules."""
     diff = corpus.diff
-    scoped = [path for path in corpus.production if path in corpus.inputs]
+    scoped = corpus.production
     previous = corpus.historical
     indexes = corpus.current
     selected = {path: indexes[path] for path in scoped if not indexes[path].is_test}
@@ -483,19 +482,24 @@ def _with_string_references(
 type _Evidence = tuple[str, str | None, str | None, str, bool, bool]
 
 
+def _site_evidence(kind: str, sites: Iterable[CallSite]) -> Iterator[_Evidence]:
+    for site in sites:
+        yield kind, site.use_key, site.caller, site.namespace, site.direct_callee, site.unresolved
+
+
 def _evidence(
     indexes: _ShapeIndexes[FunctionShape], paths: AbstractSet[str],
 ) -> Counter[_Evidence]:
     """Match uses by resolved target and caller, independently of line shifts."""
-    files = {path: indexes[path] for path in paths & indexes.keys()}
-    calls = (site for _, index in _production_indexes(files) for site in index.calls)
-    references = (site for site in indexes.references if site.path in paths)
     counts: Counter[_Evidence] = Counter()
-    for kind, sites in (("call", calls), ("reference", references)):
-        for site in sites:
-            counts[kind, site.use_key, site.caller, site.namespace, site.direct_callee, site.unresolved] += 1
-    for index in files.values():
-        counts.update(("test", key, None, "", False, False) for key in index.tests)
+    for path in paths & indexes.keys():
+        index = indexes[path]
+        if index.is_test:
+            counts.update(("test", key, None, "", False, False) for key in index.tests)
+        else:
+            counts.update(_site_evidence("call", index.calls))
+    references = (site for site in indexes.references if site.path in paths)
+    counts.update(_site_evidence("reference", references))
     return counts
 
 
@@ -526,10 +530,12 @@ def _affected_identities(
     """Select changed definitions, their callees and targets of changed uses."""
     paths = corpus.diff.paths
     changed = _changed_identities(functions, defined, corpus.diff)
-    current = _evidence(corpus.current, paths)
-    previous = _evidence(corpus.historical, paths)
-    keys = {entry[1] for entry in current.keys() | previous.keys() if current[entry] != previous[entry]}
-    keys.update(target for kind, target, caller, *_ in current if kind == "call" and caller in changed)
+    changes = _evidence(corpus.current, paths)
+    changes.subtract(_evidence(corpus.historical, paths))
+    keys = {
+        target for (_, target, caller, *_), delta in changes.items()
+        if delta or caller in changed
+    }
     return frozenset(changed.union(
         function.identity for function in functions
         if not keys.isdisjoint((function.identity, function.final_name))
@@ -583,7 +589,10 @@ def _shape_readers(context: AdapterContext, drivers: Mapping[str, ShapeDriver]) 
 def _read_shape_revision(
     root: Path, readers: Mapping[str, _ShapeReader],
     sources: Mapping[str, Mapping[str, bytes | None]],
+    *, suites: frozenset[str] | None = None,
 ) -> dict[str, _ShapeIndexes[FunctionShape]]:
+    if suites is not None:
+        readers = {language: replace(reader, suites=suites) for language, reader in readers.items()}
     return {language: reader.read(root, sources.get(language, {})) for language, reader in readers.items()}
 
 
@@ -605,8 +614,7 @@ def _historical_indexes(
         path for files in groups.values() for path, blob in files.items()
         if _blob_kind(context, path, blob)[0] == "test"
     )
-    base_readers = {language: replace(reader, suites=tests) for language, reader in readers.items()}
-    previous = _read_shape_revision(context.root, base_readers, groups)
+    previous = _read_shape_revision(context.root, readers, groups, suites=tests)
     return {
         language: _with_string_references(indexes, previous, targets=current[language])
         for language, indexes in previous.items()
@@ -624,7 +632,7 @@ def _shape_inputs(
     assert isinstance(spec, _ShapeSpec)
     diff = _diff_lines(context.root, base.commit)
     selected, _ = select_files(
-        context.config, context.check, context.inventory_files, context.classes,
+        context.config, context.check, context.files, context.classes,
         context.language_drivers,
     )
     kinds = context.registered_languages(context.inventory_files)
@@ -649,7 +657,6 @@ def _shape_inputs(
             spec, limit,
             corpus=_ShapeCorpus(
                 production=selected_paths.get(language, []),
-                inputs=set(context.files),
                 current=_with_string_references(current[language], current),
                 historical=previous[language],
                 diff=diff,
@@ -1082,10 +1089,9 @@ def _scc_findings(shape: _ShapeInput) -> list[Finding]:
                 CHAIN_FIELD: list(chain),
                 "limit": limit,
             }
-            members = [candidates[identity] for identity in chain]
             findings.append(Finding(
-                subject, 1, _span(members[0]), measurement,
-                tuple(_location(member) for member in members), rule=f"{ADAPTER.name}/SCC",
+                subject, 1, _span(candidates[head]), measurement,
+                tuple(_location(candidates[key]) for key in chain), rule=f"{ADAPTER.name}/SCC",
             ))
     return findings
 
