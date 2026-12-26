@@ -343,7 +343,7 @@ class BindingReaderTests(FixtureCase):
                          consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
         function = NativeFunction(
             path, "bindings-sample", 10, 18, 0, "", (),
-            namespace=SourceLanguage.LISP.call_namespace,
+            namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
         )
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
@@ -580,7 +580,7 @@ class BindingReaderTests(FixtureCase):
                 lambda: elisp_lang.measure_mutants(
                     NativeFunction(
                         broken, "broken-sample", 3, 5, 0, "", (),
-                        namespace=SourceLanguage.LISP.call_namespace,
+                        namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
                     ),
                     (self.repo / broken).read_bytes(),
                 ),
@@ -596,7 +596,7 @@ class BindingReaderTests(FixtureCase):
         self.add_file(path, "(defun sample (x) x)\n")
         function = NativeFunction(
             path, "sample", 1, 1, 0, "", (),
-            namespace=SourceLanguage.LISP.call_namespace,
+            namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
         )
         missing = RunResult((), "error", None, error="emacs missing")
         content = (self.repo / path).read_bytes()
@@ -668,7 +668,8 @@ class BindingReaderTests(FixtureCase):
         findings = api.findings(frozenset(files), frozenset())
         self.assertTrue(expected.issubset((row.path, row.name) for row in findings))
         function = NativeFunction(
-            "deep.el", "deep-sample", 1, 1, 0, "", (), namespace=SourceLanguage.LISP.call_namespace,
+            "deep.el", "deep-sample", 1, 1, 0, "", (),
+            namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
         )
         mutants = elisp_lang.measure_mutants(function, (self.repo / function.path).read_bytes())
         self.assertEqual([change.replacement for change in mutants.changes], ["2"])

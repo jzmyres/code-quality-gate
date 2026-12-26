@@ -289,7 +289,7 @@ def _record_rebindings(
             invalid.add(child.id)
 
 
-def _boolean_tables(
+def boolean_tables(
     source: ast.AST | Sequence[ast.AST], *, scoped: bool = False
 ) -> dict[str, int]:
     """The names bound in one scope to a dict display keyed by booleans."""
@@ -424,7 +424,7 @@ def cyclomatic_complexity(
 ) -> int:
     """Score the decisions in a Python definition using the available binding evidence."""
     if tables is None:
-        tables = _boolean_tables(node)
+        tables = boolean_tables(node)
     return _count_rules(ast.walk(node), tables)
 
 
@@ -629,6 +629,19 @@ def start_line(
     return node.lineno
 
 
+def function_tables(
+    node: ast.FunctionDef | ast.AsyncFunctionDef, module_tables: dict[str, int] | None,
+) -> dict[str, int]:
+    """Resolve boolean table decisions for a whole body or its individual statements."""
+    tables = boolean_tables(node.body)
+    for name, count in boolean_tables(node.body, scoped=True).items():
+        tables[name] = max(tables.get(name, 0), count)
+    if module_tables:
+        for name, count in module_tables.items():
+            tables[name] = max(tables.get(name, 0), count)
+    return tables
+
+
 def _function_complexity(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     module_tables: dict[str, int] | None = None,
@@ -638,14 +651,8 @@ def _function_complexity(
     Defaults, decorators and annotations run at definition time and belong
     to the enclosing owner.
     """
-    tables = _boolean_tables(node.body)
-    for name, count in _boolean_tables(node.body, scoped=True).items():
-        tables[name] = max(tables.get(name, 0), count)
-    if module_tables:
-        for name, count in module_tables.items():
-            tables[name] = max(tables.get(name, 0), count)
     return cyclomatic_complexity(
-        ast.Module(body=node.body, type_ignores=[]), tables
+        ast.Module(body=node.body, type_ignores=[]), function_tables(node, module_tables),
     )
 
 
@@ -807,7 +814,7 @@ def _lambda_lines(node: ast.Lambda) -> tuple[int, ...]:
 def _lambda_subject(
     node: ast.Lambda, relative: str, module_tables: dict[str, int], *, outside: bool,
 ) -> _MeasuredFunction | None:
-    tables = _boolean_tables(node)
+    tables = boolean_tables(node)
     for name, count in module_tables.items():
         tables[name] = max(tables.get(name, 0), count)
     cc = cyclomatic_complexity(node, tables)
@@ -830,7 +837,7 @@ def _collect_all_functions(
 ) -> list[_MeasuredFunction]:
     tree = read_python(relative, source).tree if isinstance(source, str) else source
     overload_names, typing_modules = overload_bindings(tree)
-    module_tables = _boolean_tables(tree.body, scoped=True)
+    module_tables = boolean_tables(tree.body, scoped=True)
     found: list[_MeasuredFunction] = []
     _collect_functions(
         [tree],

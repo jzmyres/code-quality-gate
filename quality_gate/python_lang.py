@@ -88,8 +88,10 @@ from .policy import CheckDef, GateError, PolicyTable, RawTable, UnsupportedError
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
+    boolean_tables,
     called_name,
     cyclomatic_complexity,
+    function_tables,
     function_identity,
     is_docstring,
     is_overload,
@@ -5005,15 +5007,21 @@ class _PythonFunction:
     start_line: int
     end_line: int
     final_name: str
+    module_tables: dict[str, int] = field(compare=False, repr=False)
     is_method: bool = False
     has_external_base: bool = False
     namespace: str = SourceLanguage.PYTHON.call_namespace
     binding_scope: str | None = ""
 
     @cached_property
+    def tables(self) -> dict[str, int]:
+        """Share the definition's decision bindings across statement and total measurements."""
+        return function_tables(self.node, self.module_tables)
+
+    @cached_property
     def cc(self) -> int:
         """Score the executable body only when the comparison needs this definition."""
-        return cyclomatic_complexity(ast.Module(body=self.node.body, type_ignores=[]))
+        return cyclomatic_complexity(ast.Module(body=self.node.body, type_ignores=[]), self.tables)
 
     @property
     def signature_line(self) -> int:
@@ -5049,7 +5057,7 @@ class _PythonFunction:
         return tuple(
             _normalised_tokens(statement)
             for statement in ast.walk(ast.Module(body=self.node.body, type_ignores=[]))
-            if isinstance(statement, ast.stmt) and cyclomatic_complexity(statement) > 1
+            if isinstance(statement, ast.stmt) and cyclomatic_complexity(statement, self.tables) > 1
         )
 
 
@@ -5267,11 +5275,12 @@ def _file_index(
             for node, scope in _collect_definitions(tree.body, _DefinitionScope(), overload_bindings(tree))
         }
         definitions = distinguish(list(entries.values()))
+        tables = boolean_tables(tree.body, scoped=True)
         functions = tuple(
             _PythonFunction(
                 identity=item.identity, path=relative, name=item.name, node=node,
                 start_line=item.start_line, end_line=node.end_lineno or node.lineno,
-                final_name=node.name, is_method=scope.in_class,
+                final_name=node.name, module_tables=tables, is_method=scope.in_class,
                 binding_scope=scope.prefix if scope.file_scope else None,
             )
             for (node, scope), item in zip(entries, definitions, strict=True)
@@ -5885,20 +5894,31 @@ def _lexical_bindings(
     return bindings
 
 
+def _spelled_calls(
+    indexes: dict[str, FileIndex[_PythonFunction]], trees: Mapping[str, ast.Module],
+) -> None:
+    """Read calls and value references by their spelling, without resolving imports or receivers."""
+    for path, index in indexes.items():
+        with _indexing_shape(path):
+            sites = _PythonShapeSites(path, {id(item.node): item.identity for item in index.functions})
+            sites.walk(trees[path])
+        indexes[path] = replace(index, calls=tuple(sites.calls), references=tuple(sites.references))
+
+
 def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFunction]]:
     """Index each live or historical Python file using the supplied revision bytes."""
     trees = {
         path: read_python(path, sources.root / path if content is None else content).tree
         for path, content in sources.contents.items()
     }
-    if sources.local:
-        return {path: _file_index(path, tree) for path, tree in trees.items()}
-    bindings = _lexical_bindings(sources, trees)
     indexes = {
         path: _file_index(path, tree, is_test=path in sources.suites)
         for path, tree in trees.items()
     }
-    _shape_bindings(bindings, indexes, trees)
+    if sources.history is None:
+        _shape_bindings(_lexical_bindings(sources, trees), indexes, trees)
+    elif sources.history == "calls":
+        _spelled_calls(indexes, trees)
     return indexes
 
 

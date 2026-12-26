@@ -7,7 +7,7 @@ from dataclasses import dataclass, field, fields
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
+from typing import TYPE_CHECKING, ClassVar, Generic, Literal, Protocol, TypeVar
 
 from . import comments
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
@@ -419,7 +419,7 @@ class NativeFunction(Definition):
     is_method: bool = False
     namespace: str = field(kw_only=True)
     binding_scope: str | None = ""
-    decision_statements: tuple[tuple[str, ...], ...] = field(default=(), kw_only=True)
+    decision_statements: tuple[tuple[str, ...], ...] = field(kw_only=True)
 
     @property
     def final_name(self) -> str:
@@ -533,7 +533,7 @@ class ShapeSources:
     contents: Mapping[str, bytes | None]
     python_import_roots: tuple[str, ...] = field(kw_only=True)
     suites: frozenset[str] = frozenset()
-    local: bool = field(default=False, kw_only=True)
+    history: Literal["definitions", "calls"] | None = field(default=None, kw_only=True)
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]

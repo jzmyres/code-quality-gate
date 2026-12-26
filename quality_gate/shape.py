@@ -54,7 +54,7 @@ from .policy import (
 )
 from .consumers import measure_consumers
 from .thresholds import Finding, Location
-from .runner import CheckDeadline, Scratch, Workers
+from .runner import CheckDeadline, RunResult, Scratch, Workers
 
 METRIC_VERSION = "python-shape/1"
 DEFAULT_BASE = "HEAD"
@@ -152,6 +152,7 @@ class _ShapeInput:
     unresolved_calls: tuple[CallSite, ...] = ()
     affected: frozenset[str] | None = None
     language: str = ""
+    test_paths: frozenset[str] = frozenset()
 
     def judges(self, identities: Iterable[str]) -> bool:
         """Select a tree predicate when any of its inputs changed in preflight."""
@@ -333,8 +334,8 @@ def _sites_by_name(
 
 def _uses[Function: FunctionShape](indexes: _ShapeIndexes[Function], names: set[str] | None) -> _ShapeUses:
     """Group production calls, direct-test names and function value references by name."""
-    calls = []
-    unresolved = []
+    calls: list[CallSite] = []
+    unresolved: list[CallSite] = []
     tests: set[str] = set()
     for index in indexes.values():
         tests.update(index.tests)
@@ -666,7 +667,7 @@ def _shape_inputs(
                 diff=diff,
                 changed_only=context.changed_only,
             ),
-        ), language=language)
+        ), language=language, test_paths=context.test_paths)
         for language in sorted(active)
     ]
 
@@ -1296,7 +1297,7 @@ class _TreeRead:
             refusals: dict[str, str] = {}
             indexes = read_shapes(driver, ShapeSources(
                 env.context.root, contents, suites=frozenset(sources.tests.intersection(contents)),
-                python_import_roots=env.context.config.python_import_roots,
+                python_import_roots=env.context.config.python_import_roots, history="definitions",
             ), refusals)
             for name, reason in refusals.items():
                 path, _line = sources.origins[name]
@@ -1857,9 +1858,9 @@ class _History:
         self.splits.extend(other.splits)
         self.missing.extend(other.missing)
 
-    def attribute(self, text: str, wanted: dict[int, list[_Trace]]) -> None:
+    def attribute(self, result: RunResult, wanted: dict[int, list[_Trace]]) -> None:
         """Translate requested declaration lines through the ranges in incremental blame."""
-        for match in _BLAME_BLOCK.finditer(text):
+        for match in _BLAME_BLOCK.finditer(result.stdout_text):
             commit, original, start, length, source = match.groups()
             first = int(start)
             for line in wanted.keys() & range(first, first + int(length)):
@@ -1867,6 +1868,8 @@ class _History:
                     self.origins[commit].append(replace(
                         trace, path=source, line=int(original) + line - first,
                     ))
+        if wanted or result.output_truncated:
+            raise MeasurementUnavailableError(f"incomplete blame for lines {sorted(wanted)}")
 
     def trace(self, repository: Repository, revision: str, traces: Iterable[_Trace]) -> None:
         """Follow declaration lines to their last edit, including across file renames."""
@@ -1875,14 +1878,14 @@ class _History:
             files[trace.path][trace.line].append(trace)
         for path, wanted in files.items():
             lines = [f"-L{line},{line}" for line in sorted(wanted)]
-            result = repository.run(
-                ["blame", "--incremental", *lines, revision, "--", path], f"GSPLIT blame {revision}:{path}",
-            )
-            self.attribute(result.stdout_text, wanted)
-            if wanted or result.output_truncated:
-                self.missing.append(_RefactorUnmeasured(
-                    path, revision, ("commit",), f"incomplete blame for lines {sorted(wanted)}",
-                ))
+            try:
+                result = repository.run(
+                    ["blame", "--incremental", *lines, revision, "--", path],
+                    f"GSPLIT blame {revision}:{path}",
+                )
+                self.attribute(result, wanted)
+            except (GitInspectionError, MeasurementUnavailableError) as error:
+                self.missing.append(_RefactorUnmeasured(path, revision, ("commit",), str(error)))
 
 
 _BLAME_BLOCK = re.compile(
@@ -1891,12 +1894,16 @@ _BLAME_BLOCK = re.compile(
 )
 
 
-def _sole_caller(function: FunctionShape, uses: _ShapeUses) -> str | None:
+def _sole_caller(function: FunctionShape, uses: _ShapeUses, tests: frozenset[str]) -> str | None:
     """Count distinct callers, including repeated calls from the same body."""
     name = function.final_name
     sites = _outside_sites(uses.calls.get(name, ()), function)
     callers = {site.caller for site in sites}
-    return callers.pop() if len(callers) == 1 else None
+    if len(callers) != 1:
+        return None
+    references = _outside_sites(uses.references.get(name, ()), function)
+    owners = {site.caller for site in references if site.path not in tests}
+    return callers.pop() if owners <= callers else None
 
 
 @dataclass(frozen=True)
@@ -1942,7 +1949,7 @@ class _SplitTrees:
         child = target
         while child.identity not in helpers:
             helpers[child.identity] = child.cc
-            owner = _sole_caller(child, self.uses)
+            owner = _sole_caller(child, self.uses, frozenset())
             if owner is None or owner not in self.after:
                 break
             child = self.after[owner]
@@ -1963,7 +1970,7 @@ class _SplitReader:
     fresh: set[str]
 
     def indexes(
-        self, revision: str, paths: Iterable[str], reasons: dict[str, str],
+        self, revision: str, paths: Iterable[str], reasons: dict[str, str], *, calls: bool,
     ) -> _ShapeIndexes[FunctionShape]:
         """Only production files of the helper's language can supply callers."""
         contents = {}
@@ -1973,7 +1980,7 @@ class _SplitReader:
                 contents[path] = blob
         files = read_shapes(self.driver, ShapeSources(
             self.context.root, contents, python_import_roots=self.context.config.python_import_roots,
-            local=True,
+            history="calls" if calls else "definitions",
         ), reasons)
         return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
 
@@ -2006,18 +2013,22 @@ class _SplitReader:
 
     def judge(self, commit: str, traces: list[_Trace], result: _History) -> None:
         """Release both source indexes before inspecting another commit."""
-        lineage = self.repository.run(
-            ["rev-list", "--parents", "-1", commit], f"GSPLIT parent of {commit}",
-        ).stdout_text.split()
-        if len(lineage) == 1:
+        source = self.repository.run(
+            ["cat-file", "commit", commit], f"GSPLIT parent of {commit}",
+        )
+        header, separator, _message = source.stdout_text.partition("\n\n")
+        if not separator:
+            raise MeasurementUnavailableError(f"incomplete commit header at {commit}")
+        parents = tuple(re.findall(r"^parent (\S+)$", header, re.MULTILINE))
+        record = _CommitRecord(commit, parents, "")
+        parent = record.parent
+        if parent is None:
             return
-        parent = lineage[1]
         old_paths, paths = self.comparison(commit, parent, traces)
         old_errors: dict[str, str] = {}
         new_errors: dict[str, str] = {}
-        after = self.indexes(commit, paths, new_errors)
-        before = self.indexes(parent, old_paths, old_errors)
-        record = _CommitRecord(commit, (parent,), "")
+        after = self.indexes(commit, paths, new_errors, calls=True)
+        before = self.indexes(parent, old_paths, old_errors, calls=False)
         result.missing.extend(_unmeasured_records(record, old_errors, new_errors))
         trees = _SplitTrees(
             ChainMap(*_index_definitions(before, list(before)).values()),
@@ -2030,7 +2041,11 @@ class _SplitReader:
         result = _History()
         for commit, traces in batch:
             if not self.context.preflight or commit in self.fresh:
-                self.judge(commit, traces, result)
+                try:
+                    self.judge(commit, traces, result)
+                except GateError as error:
+                    reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
+                    result.missing.extend(_unmeasured_records(_CommitRecord(commit, (), ""), {}, reasons))
         return result
 
     def history(self, head: str, traces: list[_Trace]) -> _History:
@@ -2061,7 +2076,7 @@ class _Standing:
         functions = {item.identity: item for item in shape.functions}
         callers = {
             item.identity: caller for item in shape.functions
-            if (caller := _sole_caller(item, shape.uses)) is not None
+            if (caller := _sole_caller(item, shape.uses, shape.test_paths)) is not None
             and caller in functions
         }
         return cls(functions, callers, fresh)
@@ -2180,7 +2195,9 @@ def _splits(
             dirty = _dirty_paths(repository, head)
             source = BaseSources(context.root, head)
             reasons: dict[str, str] = {}
-            previous = reader.indexes(head, dirty & set(shape.paths) & source.regular_paths, reasons)
+            previous = reader.indexes(
+                head, dirty & set(shape.paths) & source.regular_paths, reasons, calls=False,
+            )
             missing.extend(_unmeasured_records(_CommitRecord(head, (), ""), {}, reasons))
             traces = standing.committed(traces, dirty, previous)
         history = reader.history(head, traces)

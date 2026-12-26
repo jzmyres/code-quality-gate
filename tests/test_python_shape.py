@@ -2706,6 +2706,14 @@ class SplitTests(ShapeCase):
         finding = self.rejected()
         self.assertEqual(report_value(finding, "measurement", "helpers"), ["pkg/app.py:step"])
 
+    def test_a_lookup_in_a_module_boolean_table_moves_a_crap_decision(self) -> None:
+        table = "TABLE = {True: 1, False: 0}\n"
+        original = "def target(value):\n    return TABLE[value]\n"
+        helper = "def step(flag):\n    return TABLE[flag]\n"
+        self.base_commit({self.path: table + original})
+        self.commit({self.path: table + self.caller + helper})
+        self.assertIn("2 -> 3", report_text(self.rejected(), "subject"))
+
     def test_preflight_judges_only_new_splits_even_when_old_callers_change(self) -> None:
         self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
         untouched = self.original.replace("target", "next_target")
@@ -2728,20 +2736,25 @@ class SplitTests(ShapeCase):
         self.commit({self.path: (caller + self.moved).replace("step", "renamed")})
         self.assertEqual(report_value(self.rejected(), "measurement", "commit"), origin)
 
-    def test_incomplete_blame_never_reports_a_clean_history(self) -> None:
+    def test_incomplete_history_never_reports_a_clean_split_measurement(self) -> None:
         self.base_commit({self.path: self.original})
         self.commit({self.path: self.caller + self.moved})
         run = files.Repository.run
-        with mock.patch.object(
-            files.Repository, "run",
-            lambda repo, args, what, expected=(0,): (
-                SimpleNamespace(stdout_text="", output_truncated=True)
-                if args[0] == "blame" else run(repo, args, what, expected=expected)
-            ),
+        for command, reply, reason in (
+            ("blame", SimpleNamespace(stdout_text="", output_truncated=True), "incomplete blame"),
+            ("blame", files.GitInspectionError("missing object", ["blame"]), "missing object"),
+            ("cat-file", SimpleNamespace(stdout_text=""), "incomplete commit header"),
         ):
-            result, _document, check = self.run_shape()
-        self.assertEqual(check["outcome"], "unsupported", output(result))
-        self.assertIn("pkg/app.py: not measured (incomplete blame", report_text(check, "reason"))
+            inspect = mock.Mock(side_effect=[reply])
+            with self.subTest(reason=reason), mock.patch.object(
+                files.Repository, "run",
+                lambda repo, args, what, expected=(0,), inspect=inspect, command=command: (
+                    inspect() if args[0] == command else run(repo, args, what, expected=expected)
+                ),
+            ):
+                result, _document, check = self.run_shape()
+                self.assertEqual(check["outcome"], "unsupported", output(result))
+                self.assertIn(f"pkg/app.py: not measured ({reason}", report_text(check, "reason"))
 
     def historical_reads(self) -> tuple[int, int]:
         from weakref import WeakSet
