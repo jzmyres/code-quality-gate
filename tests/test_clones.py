@@ -473,10 +473,15 @@ class CloneGateTests(FixtureCase):
         env: dict[str, str] = {}
         self.clone_failure(env, "tools fetch")
 
-    def test_no_code_files_is_not_a_pass(self) -> None:
+    def test_no_code_files_is_not_applicable(self) -> None:
         self.write_config(with_clones())
         (self.repo / "a.py").unlink()
-        self.clone_failure({}, "no files selected")
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "clones")
+        self.assertEqual(check["outcome"], "not_applicable")
+        self.assertIn("no files selected", result.stderr)
+        self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
 
     def test_clone_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
         self.write_config(with_clones())

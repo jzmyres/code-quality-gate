@@ -2828,7 +2828,13 @@ class RefactorComplexityTests(ShapeCase):
         self.assert_pass_row(check)
 
     def test_untouched_host_counts_its_other_language_program_in_both_trees(self) -> None:
-        self.base_commit({"pkg/app.py": RC_BASE, "pkg/host.py": 'CODE = "(defun answer () 42)"\n'})
+        self.base_commit({
+            "pkg/app.py": RC_BASE,
+            "pkg/host.py": (
+                'import subprocess\nCODE = "(defun answer () 42)"\n'
+                'subprocess.run(["emacs", "--eval", CODE])\n'
+            ),
+        })
         self.refactor_commit({"pkg/app.py": RC_RENAMED})
         _result, _document, check = self.run_shape()
         self.assert_pass_row(check)
@@ -2844,7 +2850,13 @@ class RefactorComplexityTests(ShapeCase):
 
     def test_unencodable_program_reports_its_host(self) -> None:
         self.base_commit({"pkg/host.py": "CODE = ''\n"})
-        self.refactor_commit({"pkg/host.py": """CODE = '(defun answer () "\\ud800")'\n"""})
+        self.refactor_commit({
+            "pkg/host.py": (
+                "import subprocess\n"
+                """CODE = '(defun answer () "\\ud800")'\n"""
+                'subprocess.run(["emacs", "--eval", CODE])\n'
+            ),
+        })
         _result, _document, check = self.run_shape()
         row = self.assert_unmeasured_row(check)
         self.assertEqual(report_rows(row, "unmeasured")[0]["path"], "pkg/host.py")
@@ -2994,6 +3006,10 @@ class RefactorComplexityTests(ShapeCase):
         base_context = replace(
             base_context, base_override=DiffBaseOverride(base=DiffBase(base, "--diff-base")),
         )
+        env = shape._build_refactor_env(
+            base_context, files.Repository(self.repo), shape._shape_driver(base_context.language_drivers),
+        )
+        self.assertEqual(env.used_languages, frozenset({"python"}))
         error_drivers = {
             **drivers,
             "python": replace(

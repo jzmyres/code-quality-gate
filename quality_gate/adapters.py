@@ -217,6 +217,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         env_surface=elisp_facts.measure_env_surface,
         embedded_programs=elisp_lang.measure_embedded_programs,
         program_definitions=elisp_lang.measure_program_definitions,
+        programs=("emacs",),
         definitions=_elisp_definitions,
         outgoing_edges=elisp_lang.measure_outgoing_edges,
         environment_reads=_elisp_environment_reads,
@@ -285,6 +286,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         env_surface=shell_lang.measure_env_surface,
         embedded_programs=shell_lang.measure_embedded_programs,
         program_definitions=shell_lang.measure_program_definitions,
+        programs=("bash", "shellcheck", *SourceLanguage.BASH.tool_pins),
         outgoing_edges=_shell_outgoing_edges,
         environment_reads=_shell_environment_reads,
         variant_shapes=partial(shell_lang.measure_variant_shapes, parse_shell=GRAPH_SHELL_PARSER),
@@ -319,6 +321,8 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         env_surface=python_env.measure_env_surface,
         embedded_programs=python_programs.measure_embedded_programs,
         program_definitions=python_programs.measure_program_definitions,
+        programs=SourceLanguage.PYTHON.tool_pins,
+        required_policy_tables=("api_shape",),
         definitions=_python_definitions,
         outgoing_edges=python_lang.measure_outgoing_edges,
         environment_reads=_python_environment_reads,
@@ -510,7 +514,8 @@ def empty_class_selection(context: AdapterContext) -> tuple[list[str], str | Non
     drivers = languages.Languages(
         LANGUAGE_DRIVERS if language is None else {language: LANGUAGE_DRIVERS[language]},
     ).profiled()
-    return names, rule.empty_selection_reason(context.inventory_files, context.classes, drivers)
+    files = selected if rule.repository_wide else context.inventory_files
+    return names, rule.empty_selection_reason(files, context.classes, drivers)
 
 
 def candidate_policy(root: Path) -> policy.ConfigDocument:

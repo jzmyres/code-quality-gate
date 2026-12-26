@@ -46,7 +46,6 @@ def _collect(
     context: AdapterContext, selected: list[str], driver_for: Callable[[str | None], ApiDriver],
 ) -> tuple[list[ApiFinding], list[Launch]]:
     config = context.config
-    assert config.error_root is not None
     files = source_languages(context.root, context.inventory_files, context.classes)
     consumed_by, unresolved = consumers.measure_consumers(context)
     active = frozenset(selected)
@@ -127,7 +126,6 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "api_shape", required=True, coverage_priority=1),
     layer=Layer.INTERFACE,
     full_measurement_reason="interface dependencies require the full source corpus",
-    required_policy_table="api_shape",
     guidance=AdapterGuidance(
         principle="Expose only the contract production callers need and keep implementation details private.",
         fixes=(

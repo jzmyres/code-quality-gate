@@ -10,10 +10,15 @@ Each finding carries its catalog rule id in the `rule` field and names the progr
     adapter = "embedded_programs"
 
 The check rejects a production string literal, plain or formatted, whose text is a program that defines a
-function or a class in any language the gate can parse. A language driver supplies two separate things:
+function or a class in a language in use that the gate can parse. A language is in use when a
+judged file of the repository is written in it or when the repository's code launches its
+interpreter; a program in a string of a language the repository neither holds nor visibly launches
+is not looked for. A language driver supplies two separate things:
 the string literals its source files contain, and a separate program parser for text in that language.
-The check asks every registered program parser about all extracted literals in one batch, then reports one
-finding per literal, choosing the language whose parser sees the most function and class definitions. No
+The check asks the program parser of each language in use about all extracted literals in one batch,
+then reports one finding per literal, choosing the language whose parser sees the most function and
+class definitions. A missing tool of a language in use fails the check naming the tool and the
+language. No
 driver knows another language, and no name list, marker or size threshold decides what is a program.
 Prose, regular expressions, templates, data and one-line commands are not findings, and string literals in
 test and fixture files are not measured. A finding names the file, line, program language and definition

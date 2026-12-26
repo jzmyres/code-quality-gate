@@ -527,6 +527,120 @@ class LanguageRegistryTests(unittest.TestCase):
         ):
             shell_lang.measure_mutants(missing, source, parse_shell=driver)
 
+    def test_language_use_reads_file_classification_and_launches(self) -> None:
+        try:
+            from quality_gate import launches, usage
+        except ImportError as error:
+            self.fail(f"language-use reader missing: {error}")
+        surface = languages.Surface("a.py", 2, languages.Surface.COMMAND, "bash", ())
+        other = languages.Surface("a.py", 3, languages.Surface.STATE_PATH, "value")
+        launch = launches.Launch("a.py", 4, launches.Entry.SCRIPT, "tool.sh", language="bash")
+        try:
+            surface_language = usage._surface_language(surface)
+        except NotImplementedError as error:
+            self.fail(f"language-use surface reader missing: {error}")
+        self.assertEqual(surface_language, "bash")
+        self.assertIsNone(usage._surface_language(other))
+        self.assertEqual(list(usage._row_languages([surface, launch])), ["bash", "bash"])
+        self.assertEqual(
+            usage._direct_languages(
+                {"a.py": "python", "b.md": "markdown", "c.unknown": None}, self.drivers,
+            ),
+            frozenset({"python"}),
+        )
+        self.assertTrue(usage._is_launch_source("a.py", "python", {}, self.drivers))
+        inventory = files.InventoryClasses(
+            {"a.py": "python-test"}, {"a.py": files.Source("python")}, set(), gitlinks=set(),
+        )
+        self.assertFalse(usage._is_launch_source("a.py", "python", inventory, self.drivers))
+        mixed = files.InventoryClasses(
+            {"a.py": "python", "b.py": "python-test"},
+            {"a.py": files.Source("python"), "b.py": files.Source("python")},
+            set(), gitlinks=set(),
+        )
+        self.assertEqual(
+            usage._launch_sources(
+                {"a.py": "python", "b.py": "python-test", "c.md": "markdown"},
+                mixed, self.drivers,
+            ),
+            {"a.py": "python"},
+        )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "a.py"
+            source.write_text("print('a')\n", encoding="utf-8")
+            self.assertIsNotNone(usage._file_state(root, "a.py"))
+            self.assertIsNone(usage._file_state(root, "missing.py"))
+            key = usage._signature(root, ["a.py"], {"a.py": "python"}, self.drivers)
+            self.assertEqual(key.root, str(root.resolve()))
+
+            def surface_reader(_root: Path, _paths: list[str]) -> list[languages.Surface]:
+                return [surface]
+
+            def broken_reader(_root: Path, _paths: list[str]) -> list[languages.Surface]:
+                raise ValueError("broken reader")
+
+            def fallback_launch(
+                _root: Path, _paths: list[str], _contracts: launches.ContractLookup,
+            ) -> list[launches.Launch]:
+                return [launch]
+
+            python_record = self.drivers[SourceLanguage.PYTHON]
+            registry: dict[str, languages.Language] = {
+                "python": replace(python_record, surfaces=surface_reader),
+            }
+            found, unread = usage._launch_languages(root, {"a.py": "python"}, registry)
+            self.assertEqual((found, unread), (["bash"], []))
+            broken: dict[str, languages.Language] = {
+                "python": replace(python_record, surfaces=broken_reader),
+            }
+            self.assertEqual(
+                usage._launch_languages(root, {"a.py": "python"}, broken),
+                ([], [("python", "broken reader")]),
+            )
+            self.assertEqual(
+                usage._measured_use(root, {"a.py": "python"}, {}, registry, frozenset({"python"})).languages,
+                frozenset({"python", "bash"}),
+            )
+            fallback: dict[str, languages.Language] = {
+                "python": replace(python_record, surfaces=None, launches=fallback_launch),
+            }
+            reader = usage._launch_reader(fallback, "python")
+            self.assertEqual(
+                [row.language for row in reader(root, ["a.py"]) if isinstance(row, launches.Launch)],
+                ["bash"],
+            )
+            contracts = languages.Languages(self.drivers).reader("launch_contract")
+            self.assertEqual(
+                [row.language for row in usage._program_reader(
+                    fallback_launch, contracts, root, ["a.py"],
+                )],
+                ["bash"],
+            )
+            with self.assertRaisesRegex(MeasurementUnavailableError, "no language record"):
+                usage._launch_reader({}, "python")
+            absent: dict[str, languages.Language] = {
+                "python": replace(python_record, surfaces=None, launches=None),
+            }
+            with self.assertRaisesRegex(MeasurementUnavailableError, "launches not measured"):
+                usage._launch_reader(absent, "python")
+            first = usage.languages_in_use(root, ["a.py"], {"a.py": "python"}, self.drivers)
+            second = usage.languages_in_use(root, ["a.py"], {"a.py": "python"}, self.drivers)
+            self.assertEqual((first.languages, first.unread), (frozenset({"python"}), ()))
+            self.assertEqual(second, first)
+            usage._CACHE.clear()
+            result = usage._LanguageUse(frozenset({"python"}))
+            usage._remember(key, result)
+            self.assertEqual(usage._CACHE, {key: result})
+            usage._remember(key, usage._LanguageUse(frozenset(), (("python", "failed"),)))
+            self.assertEqual(usage._CACHE, {key: result})
+            for index in range(usage._CACHE_ENTRIES + 1):
+                usage._remember(
+                    usage._CacheKey("root", (), (("driver", index),), (), "tools"), result,
+                )
+            self.assertNotIn(key, usage._CACHE)
+            self.assertLessEqual(len(usage._CACHE), usage._CACHE_ENTRIES)
+
     def test_suite_parser_preserves_spec_and_metric(self) -> None:
         suites = importlib.import_module("quality_gate.suites")
         spec = elisp_tests.ElispTestsSpec("suite.el", (), 60)

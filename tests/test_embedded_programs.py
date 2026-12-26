@@ -13,7 +13,8 @@ from unittest import mock
 
 from quality_gate.json_input import JsonValue
 from support import (
-    BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object, report_rows, report_value,
+    BASE_CONFIG, GATE, FixtureCase, fixture_context, only_finding, output, report_object,
+    report_rows, report_value,
 )
 
 __all__ = ()
@@ -50,6 +51,24 @@ class EmbeddedProgramsTests(FixtureCase):
                    for measurement in measurements),
             expected,
         )
+
+    def test_language_use_errors_are_located_read_errors(self) -> None:
+        from quality_gate import embedded_programs
+        from quality_gate.comments import CommentSource
+
+        try:
+            errors = embedded_programs._unread_errors([("lisp", "missing emacs")])
+        except NotImplementedError as error:
+            self.fail(f"embedded program language-use helpers are missing: {error}")
+        self.assertEqual(
+            [(row.path, row.text) for row in errors],
+            [("lisp", "lisp: missing emacs")],
+        )
+        context = fixture_context(root=self.repo)
+        rows, errors = embedded_programs._measure_used(
+            context, CommentSource(self.repo, lambda value: value, 30), {"a.py": "python"},
+        )
+        self.assertEqual((rows, errors), ([], []))
 
     def test_plain_string_program_names_file_line_definitions_and_fix(self) -> None:
         self.add_file(
@@ -143,6 +162,76 @@ class EmbeddedProgramsTests(FixtureCase):
             ("sample.sh", 1, "bash", 2),
             ("sample.sh", 4, "python", 1),
         ])
+
+    def test_languages_not_present_or_launched_are_not_parsed(self) -> None:
+        self.add_file(
+            "sample.py",
+            'BASH = "first() { echo hi; }\\nsecond() { echo hi; }"\n'
+            'LISP = "(defun hidden () nil)\\n(defclass Hidden () ())"\n',
+        )
+        self.git("add", "-A")
+        env = {**self.default_tool_env(), "PATH": self.restricted_path("git", "python3")}
+        result, report = self.run_json("--only", CHECK, env=env)
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(report, CHECK)
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_rows(check, "findings"), [])
+
+    def test_a_launched_language_still_finds_its_string_program(self) -> None:
+        bash = "first() { echo hi; }\nsecond() { echo hi; }"
+        lisp = "(defun hidden () nil)\n(defclass Hidden () ())"
+        cases = (
+            ("bash", bash, lisp, 'subprocess.run(["bash", "-c", LAUNCHED], check=True)'),
+            ("lisp", lisp, bash,
+             'subprocess.run(["emacs", "-Q", "--batch", "--eval", LAUNCHED], check=True)'),
+        )
+        env = {
+            **self.default_tool_env(),
+            "PATH": self.restricted_path("git", "python3", "bash", "emacs"),
+        }
+        for language, launched, hidden, call in cases:
+            with self.subTest(language=language):
+                self.add_file(
+                    "sample.py",
+                    'import subprocess\n\n'
+                    f'LAUNCHED = {launched!r}\n'
+                    f'HIDDEN = {hidden!r}\n\n'
+                    'def run() -> None:\n'
+                    '    """Run the launched program held in a string."""\n'
+                    f'    {call}\n',
+                )
+                self.git("add", "-A")
+                result, report = self.run_json("--only", CHECK, env=env)
+                self.assertEqual(result.returncode, 1, output(result))
+                check = self.check_by_id(report, CHECK)
+                self.assertEqual(
+                    sorted((
+                        report_value(row, "measurement", "language"),
+                        report_value(row, "measurement", "definitions"),
+                    ) for row in report_rows(check, "findings")),
+                    [(language, 2)],
+                )
+
+    def test_a_missing_tool_for_a_launched_language_is_a_named_gap(self) -> None:
+        self.add_file(
+            "sample.py",
+            'import subprocess\n\n'
+            'LISP = "(defun hidden () nil)\\n(defclass Hidden () ())"\n\n'
+            'def run() -> None:\n'
+            '    """Run the Emacs program held in a string."""\n'
+            '    subprocess.run(["emacs", "-Q", "--batch", "--eval", LISP], check=True)\n',
+        )
+        self.git("add", "-A")
+        env = {**self.default_tool_env(), "PATH": self.restricted_path("git", "python3")}
+        result, report = self.run_json("--only", CHECK, env=env)
+        check = self.check_by_id(report, CHECK)
+        self.assert_missing_tool(result, check, language="lisp", tool="emacs")
+        self.assertNotIn("Traceback", result.stderr)
+        self.add_file("sample.el", "(defun hidden () nil)\n")
+        result, report = self.run_json("--only", CHECK, env=env)
+        check = self.check_by_id(report, CHECK)
+        self.assert_missing_tool(result, check, language="lisp", tool="emacs")
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_refused_shell_text_is_no_program(self) -> None:
         self.add_file(

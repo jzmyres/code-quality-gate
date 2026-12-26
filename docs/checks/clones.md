@@ -11,7 +11,9 @@ Each finding carries its catalog rule id in the `rule` field.
 `check` runs every configured check, including those whose adapter is `clones`. The shape check's
 `RFB` rule compares the meaning of a function body, while this check compares text anywhere. The
 inventory alone decides which files are code: a file is code when its detected language is a programming language, or
-when it sits in a code class of the inventory's convention table. Each clone check takes every code file from the inventory,
+when it sits in a code class of the inventory's convention table. A repository with no code files
+reports the clone check not applicable and runs no detector; a clone check that selects no file
+while code files exist fails as before. Each clone check takes every code file from the inventory,
 including test files, whatever class the convention gives them; no policy setting or pattern
 excludes a code file from a clone check, and giving
 a `classes` key is refused as an unknown key. Each clone check runs jscpd with its JSON and SARIF reporters

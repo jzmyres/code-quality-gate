@@ -286,6 +286,7 @@ def _interface_references(
 
 def measure(sources: ApiSources) -> list[ApiFinding]:
     """Find private imports, unused exports, placeholder text and exception ancestry from the AST."""
+    assert sources.error_root is not None
     providers, modules = _production_modules(sources)
     root = _target(providers, tuple(sources.error_root.split(".")))
     rows, used = _interface_references(modules, providers, sources.selected, root)

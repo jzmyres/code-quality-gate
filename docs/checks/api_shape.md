@@ -36,8 +36,9 @@ Both collect evidence from production files and report findings in the check's s
 
 ## Policy
 
-* `api_shape` supplies static evidence in the interface layer at threshold 0. Every policy
-  must declare a fully qualified Python class name in `[api_shape].error_root`. The shipped policy uses `quality_gate.policy.GateError`.
+* `api_shape` supplies static evidence in the interface layer at threshold 0. A policy for a
+  repository with Python in use must declare a fully qualified Python class name in
+  `[api_shape].error_root`; a repository with no Python is not asked for it. The shipped policy uses `quality_gate.policy.GateError`.
   Bash has no `api_shape` reader, so the standard leaves shell files out of this check.
 * Interface findings use the rules `cross-file-private`, `unused-public`,
   `placeholder-docstring`, and `foreign-exception`. Each measurement finding has `path`,

@@ -182,7 +182,6 @@ class AdapterDescriptor:
     declaration_evidence: str | None = None
     declared_after: tuple[str, ...] = ()
     declaration_order_reason: str = ""
-    required_policy_table: str | None = None
     selects_inventory_code: bool = False
     reports_clone_groups: bool = False
     file_local: bool = False

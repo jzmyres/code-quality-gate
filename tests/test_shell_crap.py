@@ -205,7 +205,7 @@ class SuiteUnionTests(FixtureCase):
             "#!/bin/bash\none() {\n    printf 'one\\n'\n}\n"
             "two() {\n    printf 'two\\n'\n}\n\"$1\"\n"
         )).chmod(0o755)
-        policy = "schema = 2\n"
+        policy = 'schema = 2\n\n[api_shape]\nerror_root = "errors.PackageError"\n'
         for name in ("one", "two"):
             self.add_file(f"tests/test_{name}.py", (
                 "import subprocess\nimport unittest\n\n\nclass RunScript(unittest.TestCase):\n"

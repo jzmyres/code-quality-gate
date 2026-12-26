@@ -48,6 +48,16 @@ class _LanguageRecord(Protocol):
         """Report whether this language's reader consumes the configured settings files."""
         ...
 
+    @property
+    def programs(self) -> tuple[str, ...]:
+        """Name the programs this language needs, pinned or on PATH."""
+        ...
+
+    @property
+    def required_policy_tables(self) -> tuple[str, ...]:
+        """Name the policy tables required when this language is in use."""
+        ...
+
     def measurement[Reader](self, kind: str) -> Reader | None:
         """Return the reader declared for KIND, or None when the language declares none."""
         ...
@@ -622,11 +632,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def required_policy_table(self) -> str | None:
-        """Name the top-level table required when this adapter is configured."""
-        ...
-
-    @property
     def selects_inventory_code(self) -> bool:
         """Indicate whether the adapter selects every inventory code file itself."""
         ...
@@ -874,15 +879,9 @@ def _qualified_error_root(table: PolicyTable) -> str:
     return root
 
 
-def _parse_error_root(document: PolicyTable, required_tables: set[str]) -> str | None:
+def _parse_error_root(document: PolicyTable) -> str | None:
     table = document.optional_table(_API_SHAPE_KEY)
-    if table is not None:
-        return _qualified_error_root(table)
-    if _API_SHAPE_KEY in required_tables:
-        raise document.error(
-            f"{_API_SHAPE_KEY}.error_root", "a fully qualified Python class name", "missing",
-        )
-    return None
+    return None if table is None else _qualified_error_root(table)
 
 
 def _is_raw_value[Value](value: Value) -> TypeGuard[RawValue]:
@@ -968,11 +967,6 @@ class ConfigDocument:
         declared = _configured_checks(document, adapters)
         checks = declared.parse_checks(path.parent, adapters)
         module_dirs = _parse_module_dirs(document)
-        required_tables = {
-            descriptor.required_policy_table
-            for check in checks.values()
-            if (descriptor := check.descriptor) is not None and descriptor.required_policy_table is not None
-        }
         return Config(
             path=path,
             root=path.parent,
@@ -985,7 +979,7 @@ class ConfigDocument:
                 frozenset(names.strings(banned_key, ())),
                 names.integer(min_length_key, 1, minimum=1),
             ),
-            error_root=_parse_error_root(document, required_tables),
+            error_root=_parse_error_root(document),
             module_dirs=module_dirs,
             python_import_roots=_parse_python_import_roots(document),
             declared=document.fields,
