@@ -7,6 +7,7 @@ import re
 import shlex
 import shutil
 from .module_graph import UnresolvedReference
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -1874,12 +1875,15 @@ class _ShellInvocation:
     name: bytes
     arguments: tuple[_ShellArgument, ...]
     line: int
+    offset: int
     assignments: bool
 
-    def targets(self, callbacks: Mapping[bytes, int]) -> Iterator[str]:
+    def targets(self, callbacks: Mapping[bytes, int], forwarded: int | None) -> Iterator[str]:
         yield self.name.decode("utf-8", "replace")
         if (required := callbacks.get(self.name)) is not None and len(self.arguments) >= required:
-            literal = self.arguments[0].literal
+            forwarded = 0
+        if forwarded is not None and forwarded < len(self.arguments):
+            literal = self.arguments[forwarded].literal
             if literal is not None and _SHELL_NAME.fullmatch(name := literal.decode("utf-8", "replace")):
                 yield name
 
@@ -1895,12 +1899,47 @@ class _ShellInvocation:
 
 def _shell_call_sites(
     invocation: _ShellInvocation, source: str, enclosing: tuple[str, ...], callbacks: Mapping[bytes, int],
+    forwarded: int | None,
 ) -> Iterator[CallSite]:
     """Bind function calls and proved callbacks to their declaring shell scope."""
     caller = next(iter(enclosing), None)
-    for target in invocation.targets(callbacks):
+    for target in invocation.targets(callbacks, forwarded):
         yield CallSite(target, target, source, invocation.line, caller,
                        enclosing=enclosing, namespace=SourceLanguage.BASH.call_namespace)
+
+
+def _shell_dispatch_args(command: JsonObject, fields: _ShellFields) -> list[JsonObject]:
+    if command.get("Type") == _SHELL_BINARY_COMMAND and fields.read(command, "Op", str) == "||":
+        command = _simple_shell_command(fields.node(command, "X"), fields) or {}
+    return _shell_call_args(command, fields)
+
+
+def _shell_positional_dispatch(body: JsonObject, fields: _ShellFields) -> int | None:
+    """Read a straight-line prefix that runs the remaining arguments as a command."""
+    block = _simple_shell_command(body, fields)
+    if block is None or block.get("Type") != _SHELL_BLOCK:
+        return None
+    shifted = 0
+    for statement in fields.nodes(block, "Stmts", _SHELL_BLOCK):
+        command = _simple_shell_command(statement, fields)
+        if command is None:
+            return None
+        if command.get("Type") == _SHELL_DECLARATION and fields.read(command, "Variant.Value", str) == "local":
+            continue
+        args = _shell_dispatch_args(command, fields)
+        if not args:
+            return None
+        word = _shell_word(args[0], fields)
+        if word[1] == b'"$@"':
+            return shifted
+        name = _source_word(word, fields, head=True)
+        if command.get("Type") != _SHELL_CALL:
+            return None
+        if name == b"shift" and len(args) == 1:
+            shifted += 1
+        elif name not in (b"echo", b"printf"):
+            return None
+    return None
 
 
 def _shell_shape_argument(node: JsonObject, fields: _ShellFields) -> _ShellArgument:
@@ -1922,7 +1961,8 @@ def _shell_shape_invocation(node: JsonObject, fields: _ShellFields) -> _ShellInv
         return None
     return _ShellInvocation(
         name, tuple(_shell_shape_argument(arg, fields) for arg in args[1:]),
-        fields.read(node, "Pos.Line", int), bool(fields.nodes(node, "Assigns", _SHELL_CALL)),
+        fields.read(node, "Pos.Line", int), fields.read(node, "Pos.Offset", int),
+        bool(fields.nodes(node, "Assigns", _SHELL_CALL)),
     )
 
 
@@ -1937,9 +1977,8 @@ class _ShellShape:
     fields: _ShellFields
     callbacks: Mapping[bytes, int]
     functions: list[NativeFunction] = field(default_factory=list)
-    calls: list[CallSite] = field(default_factory=list)
     strings: list[tuple[str, int]] = field(default_factory=list)
-    invocations: dict[int, _ShellInvocation] = field(default_factory=dict)
+    invocations: dict[int, tuple[_ShellInvocation, tuple[str, ...]]] = field(default_factory=dict)
     values: list[tuple[str, str]] = field(default_factory=list)
     references: list[CallSite] = field(default_factory=list)
 
@@ -1979,8 +2018,7 @@ class _ShellShape:
             function = self.function(node, enclosing, top=top)
             return _ShellBody(0, (*syntax.prefix, *function.tokens))
         if (invocation := syntax.invocation) is not None:
-            self.invocations[id(node)] = invocation
-            self.calls.extend(_shell_call_sites(invocation, self.fields.source, enclosing, self.callbacks))
+            self.invocations[id(node)] = invocation, enclosing
         decisions = syntax.decisions
         tokens = list(syntax.prefix)
         child_top = top and not syntax.child_shell
@@ -2013,17 +2051,42 @@ class _ShellShape:
             body_node, "Stmt", (f"{self.fields.source}:{name}", *enclosing), top=False,
         )
         forwarding = _shell_forward_call(body_node, self.fields)
-        invocation = self.invocations.get(id(forwarding))
+        call = self.invocations.get(id(forwarding))
         function = NativeFunction(
             self.fields.source, name, self.fields.read(node, "Pos.Line", int),
             self.fields.read(node, "End.Line", int), 1 + body.decisions,
             json.dumps(_shell_structure(node), sort_keys=True), body.tokens,
-            invocation.wrapper() if invocation is not None else None,
+            call[0].wrapper() if call is not None else None,
             namespace=SourceLanguage.BASH.call_namespace,
             binding_scope="" if top else None,
         )
         self.functions.append(function)
         return function
+
+
+def _shell_dispatchers(tree: JsonObject, shell: _ShellShape) -> dict[bytes, tuple[int, int]]:
+    definitions = Counter(function.name for function in shell.functions)
+    dispatchers = {}
+    fields = shell.fields
+    for statement in fields.nodes(tree, "Stmts", _SHELL_FILE):
+        command = _simple_shell_command(statement, fields)
+        if command is None or command.get("Type") != "FuncDecl":
+            continue
+        name = fields.read(command, "Name.Value", str)
+        if definitions[name] != 1:
+            continue
+        position = _shell_positional_dispatch(fields.node(command, "Body"), fields)
+        if position is not None and (position == 0 or "shift" not in definitions):
+            dispatchers[name.encode()] = (fields.read(command, "End.Offset", int), position)
+    return dispatchers
+
+
+def _shell_shape_calls(tree: JsonObject, shell: _ShellShape) -> Iterator[CallSite]:
+    dispatchers = _shell_dispatchers(tree, shell)
+    for invocation, enclosing in shell.invocations.values():
+        dispatcher = dispatchers.get(invocation.name)
+        position = dispatcher[1] if dispatcher is not None and dispatcher[0] <= invocation.offset else None
+        yield from _shell_call_sites(invocation, shell.fields.source, enclosing, shell.callbacks, position)
 
 
 def measure_shape_facts(
@@ -2037,10 +2100,12 @@ def measure_shape_facts(
         is_suite = path in sources.suites
         callbacks = _SHELL_SUITE_CALLBACKS if is_suite else _SHELL_CALLBACKS
         shell = _ShellShape(_ShellFields(path, content), callbacks)
-        shell.walk(parse_shell(content, path), _SHELL_FILE)
-        tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
+        tree = parse_shell(content, path)
+        shell.walk(tree, _SHELL_FILE)
+        calls = tuple(_shell_shape_calls(tree, shell))
+        tests = frozenset(site.name for site in calls) if is_suite else frozenset()
         indexes[path] = FileIndex(
-            tuple(shell.functions), tuple(shell.calls), tests, is_suite,
+            tuple(shell.functions), calls, tests, is_suite,
             references=tuple(shell.references), strings=tuple(shell.strings), values=tuple(shell.values),
         )
     return indexes

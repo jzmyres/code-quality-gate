@@ -5,6 +5,7 @@ import json
 from unittest import mock
 
 from support import (
+    BASE_CONFIG,
     FixtureCase,
     _FixtureSources,
     caller_environment,
@@ -382,6 +383,36 @@ class SharedShapeTests(FixtureCase):
             "src/scc.sh": "SCC",
             "src/rfb.sh": "RFB",
         }, 11)
+
+    def test_unused_distinguishes_forwarded_shell_commands_from_data_arguments(self) -> None:
+        self.write_config(BASE_CONFIG + '\n[checks.unused]\nadapter = "unused"\n')
+        self.add_file("script.sh", """#!/bin/bash
+download() { echo unused; }
+download_raw() { echo downloaded; }
+direct_callback() { echo called; }
+ignored_callback() { echo ignored; }
+run_step() {
+    local name="$1"; shift
+    echo "running $name"
+    local rc=0
+    "$@" || rc=$?
+    if (( rc != 0 )); then exit "$rc"; fi
+}
+run_direct() { "$@"; }
+log_args() { echo "$@"; }
+run_step download download_raw
+run_direct direct_callback
+log_args ignored_callback
+""")
+        result, document = self.run_json("--only", "unused", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        check = self.check_by_id(document, "unused")
+        self.assertEqual(check["outcome"], "fail")
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            {report_text(finding, "measurement", "name") for finding in findings},
+            {"download", "ignored_callback"},
+        )
 
     def test_shell_shape_records_top_level_values_and_expansions(self) -> None:
         fields = shell_lang._ShellFields("src/sample.sh", b"")

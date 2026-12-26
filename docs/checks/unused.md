@@ -37,7 +37,10 @@ element, references each method of its class. Direct calls and attribute receive
 call and attribute rules. A production string literal in Python, Emacs Lisp or shell references any
 definition named in it, including definitions reached through a module's import name. String
 references can cross language boundaries. Calls inside `ert-deftest` bodies are test uses, not
-production uses. Shell direct-test references come from test-flagged shell files.
+production uses. A call to a shell function defined earlier in the same file can also reach a
+literal command argument when the function runs `"$@"`, including after an unconditional `shift`.
+Arguments used as labels or printed as data do not create these call references.
+Shell direct-test references come from test-flagged shell files.
 
 The standard profile requires this check: an unused definition fails the gate. The metric version is
 `unused/1` and the measurement reports the number of `definitions` found.
