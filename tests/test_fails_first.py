@@ -3,7 +3,6 @@
 import contextlib
 import doctest
 import json
-import subprocess
 import sys
 import tempfile
 from collections.abc import Generator
@@ -17,12 +16,14 @@ from unittest import mock
 from support_pytest import create_pytest_venv
 
 from quality_gate import checks, fails_first
+from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.files import MeasurementUnavailableError, Repository
 from quality_gate.gate_result import project_repository_map, write_repository_map
 from quality_gate.runner import RunResult
 from support import (
     BASE_CONFIG,
+    _FixtureSources,
     GATE,
     PYTHON_TEST_HEADER,
     SHARD_COMMAND,
@@ -104,6 +105,14 @@ PYTEST_NEW = "import a\n\n\ndef test_new() -> None:\n    assert a.value() == 1\n
 
 
 class FailsFirstTests(FixtureCase):
+    def candidate_context(self) -> AdapterContext:
+        config = load_config(self.repo)
+        files = [entry.path for entry in Repository(self.repo).entries()]
+        return fixture_context(
+            root=self.repo, config=config, check=config.checks["fails-first"],
+            sources=_FixtureSources(inventory_files=files),
+        )
+
     def discovery_scope(self) -> contextlib.AbstractContextManager[None]:
         from quality_gate.run_state import inventory_scope
         return inventory_scope(self.repo, [entry.path for entry in Repository(self.repo).entries()])
@@ -517,8 +526,7 @@ class FailsFirstTests(FixtureCase):
         self, suite: str, base: str, expected: dict[tuple[str, str], dict[str, set[str]]],
     ) -> None:
         """Compare the current suite with the tests in BASE."""
-        config = load_config(self.repo)
-        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        context = self.candidate_context()
         changes = fails_first.discover_changed_tests(context, base, names=(suite,))
         self.assertEqual(vars(changes).get("splits"), expected)
 
@@ -613,8 +621,7 @@ class FailsFirstTests(FixtureCase):
             "    def test_other(self):\n"
             "        self.assertEqual(a.answer, 2)\n"
         ))
-        config = load_config(self.repo)
-        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        context = self.candidate_context()
         changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
         moved_id = "test_moved.Feature.test_old"
         first_id = "test_first.Feature.test_same"
@@ -657,8 +664,7 @@ class FailsFirstTests(FixtureCase):
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
         (self.repo / "tests/test_a.py").unlink()
         self.add_file("tests/test_b.py", "import a\nimport pytest\n\n" + other)
-        config = load_config(self.repo)
-        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        context = self.candidate_context()
         changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
         self.assertEqual(changes.new_ids(), {("unit", "python"): {"tests/test_b.py::test_other[b::x]"}})
         self.add_file("a.py", "def parse(spec):\n    return 2\n")
@@ -817,16 +823,34 @@ class Feature(unittest.TestCase):
             SHARD_COMMAND, run,
         ))
         spec = load_config(self.repo).checks["unit"].spec
+        (self.base / "repository-files.json").write_text(json.dumps([test_file]), encoding="utf-8")
         evidence = python_tests.probe_suite(self.repo, spec, self.base, None, historical=True)
         self.assertFalse(evidence.input_missing)
         self.assertEqual(evidence.tests, {OLD_TEST_ID: test_file})
+
+    def test_candidate_discovery_rejects_a_case_created_after_inventory(self) -> None:
+        context = self.candidate_context()
+        self.add_file("tests/test_late.py", PYTHON_TEST_HEADER + OLD_TEST)
+        with self.assertRaisesRegex(MeasurementUnavailableError, "no defining source file.*test_late"):
+            fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
+
+    def test_unlisted_module_import_failure_keeps_its_module_name(self) -> None:
+        from quality_gate import python_tests
+
+        self.add_file(".gitignore", "tests/test_external.py\n")
+        self.add_file("tests/test_external.py", "raise RuntimeError('broken import')\n")
+        context = self.candidate_context()
+        inventory = self.base / "repository-files.json"
+        inventory.write_text(json.dumps(context.inventory_files), encoding="utf-8")
+        spec = context.config.checks["unit"].spec
+        discovery = python_tests.probe_suite(self.repo, spec, self.base, None)
+        self.assertEqual(list(discovery.collection_errors), ["test_external"])
 
     def test_changed_test_discovery_distinguishes_setup_changes_from_new_ids(self) -> None:
         """Give test-cost both sets of IDs under the check and runner that produced them."""
         setup = OLD_TEST.replace("a.answer = 2", 'a.answer = int("2")')
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + setup + NEW_TEST)
-        config = load_config(self.repo)
-        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        context = self.candidate_context()
 
         changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
 
@@ -944,6 +968,7 @@ class Feature(unittest.TestCase):
                 base = self.git("rev-parse", "HEAD").stdout.strip()
                 config = load_config(self.repo)
                 spec = config.checks["unit"].spec
+                (self.base / "repository-files.json").write_text(json.dumps([source]), encoding="utf-8")
                 original = python_tests.probe_suite(self.repo, spec, self.base, None)
                 deleted, first_id, second_id = original.tests
 
@@ -1101,6 +1126,7 @@ class Feature(unittest.TestCase):
         directory = self.base / "probe"
         directory.mkdir()
 
+        (directory / "repository-files.json").write_text(json.dumps([TEST_FILE]), encoding="utf-8")
         discovery = python_tests.probe_suite(self.repo, spec, directory, None)
         self.assertEqual(discovery.tests, {TEST_ID: TEST_FILE, "test_feature.Feature.test_old": TEST_FILE})
         self.assertEqual(discovery.outcomes, {})
@@ -2126,7 +2152,8 @@ literal""", str(value))
             main=pytest_main, hookimpl=lambda **_: lambda function: function,
             Collector=SimpleNamespace(CollectError=CollectError), fail=SimpleNamespace(Exception=Failed),
         )
-        with contextlib.chdir(self.repo), mock.patch.dict(sys.modules, {"pytest": pytest_module}):
+        with (contextlib.chdir(self.repo), mock.patch.dict(sys.modules, {"pytest": pytest_module}),
+              self.discovery_scope()):
             discovery = suite_probe._pytest_probe([], None)
             evidence = suite_probe._pytest_probe([], {name: TEST_FILE})
         self.assertEqual(discovery["definitions"], dict.fromkeys(
@@ -2211,12 +2238,14 @@ literal""", str(value))
         failing_id = f"{sample}::test_failing"
         historical = self.base / "historical"
         historical.mkdir()
-        subprocess.run(["git", "init", "-q"], cwd=historical, check=True, capture_output=True)
+        inventory = directory / "repository-files.json"
+        inventory.write_text("[]", encoding="utf-8")
         missing = python_tests.probe_suite(historical, spec, directory, None, historical=True)
         self.assertTrue(missing.input_missing)
         self.assertEqual(missing.tests, {})
         self.assertEqual(missing.collection_errors, {})
 
+        inventory.write_text(json.dumps([sample]), encoding="utf-8")
         discovery = python_tests.probe_suite(self.repo, spec, directory, None)
         self.assertEqual(discovery.collection_errors, {})
         self.assertEqual(discovery.tests, {passing_id: sample, failing_id: sample})
@@ -2366,17 +2395,17 @@ class FailsFirstHelperTests(unittest.TestCase):
         assert language is not None
         drivers = Languages(language_drivers()).suites()
         suite = fails_first._Suite("tests", language, check.spec, drivers[language])
-        root = Path("/fixture")
+        context = fixture_context(root=Path("/fixture"))
         historic = fails_first._HistoricDiscovery()
         with mock.patch.object(fails_first, "_probe_suite", side_effect=OSError("probe failed")):
             with self.assertRaisesRegex(MeasurementUnavailableError, "suite tests on the candidate"):
-                fails_first._discover_changed(root, [suite], historic, fails_first._Evidence())
+                fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
         malformed = SuiteEvidence({}, {}, {"tests/test_feature.py": "bad receipt"}, {})
         with mock.patch.object(fails_first, "_probe_suite", return_value=malformed):
             with self.assertRaisesRegex(MeasurementUnavailableError, "could not collect"):
-                fails_first._discover_changed(root, [suite], historic, fails_first._Evidence())
+                fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
         with mock.patch.object(fails_first, "_probe_suite", return_value=SuiteEvidence({}, {}, {}, {})):
-            changes = fails_first._discover_changed(root, [suite], historic, fails_first._Evidence())
+            changes = fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
         self.assertEqual(changes.groups[0].tests, {})
 
 

@@ -33,7 +33,7 @@ from .policy import (
     GateError as GateError,
 )
 from .runner import CheckDeadline, Scratch, explicit_environment
-from .run_state import Failure, FailureKind
+from .run_state import Failure, FailureKind, RepositoryInventory, RunState
 from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
 
@@ -79,18 +79,25 @@ class _Suite:
             name: self.driver.statements(source) for name, source in sources if source is not None
         }
 
-    def replay(self, root: Path, tests: dict[str, str]) -> SuiteEvidence:
+    def replay(self, inventory: RepositoryInventory, tests: dict[str, str]) -> SuiteEvidence:
         CheckDeadline.mark(f"fails-first {self.name}: replay")
-        return _probe_suite(self, root, tests, historical=False)
+        return _probe_suite(self, inventory, tests, historical=False)
+
+
+def _checkout_inventory(root: Path) -> RepositoryInventory:
+    return RepositoryInventory(root, frozenset(entry.path for entry in Repository(root).entries()))
 
 
 def _probe_suite(
-    suite: _Suite, root: Path, selection: dict[str, str] | None, *, historical: bool,
+    suite: _Suite, inventory: RepositoryInventory, selection: dict[str, str] | None, *, historical: bool,
 ) -> SuiteEvidence:
     if selection is None:
         CheckDeadline.mark(f"fails-first {suite.name}: discovery")
     with Scratch.directory(prefix="qg-test-probe-") as work:
-        evidence = suite.driver.probe(root, suite.spec, Path(work), selection, historical=historical)
+        RunState(Path(work)).write_repository_files(inventory.files)
+        evidence = suite.driver.probe(
+            inventory.root, suite.spec, Path(work), selection, historical=historical,
+        )
     if not isinstance(evidence, SuiteEvidence):
         raise ValueError("expected native suite evidence")
     return evidence
@@ -377,9 +384,9 @@ class _Evidence:
         location = " on the base" if self.preserving else ""
         self.errors.append(f"{test.kind} test {test.name}{location}: {result.detail()}")
 
-    def replay(self, group: _Replay, root: Path) -> None:
+    def replay(self, group: _Replay, inventory: RepositoryInventory) -> None:
         try:
-            evidence = group.suite.replay(root, group.files)
+            evidence = group.suite.replay(inventory, group.files)
         except (OSError, GateError, ValueError) as error:
             self.errors.append(f"suite {group.suite.name} overlay replay: {error}")
             return
@@ -729,15 +736,16 @@ def _split_tests(
 
 
 def _discover_changed(
-    root: Path, candidate: Iterable[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
+    context: AdapterContext, candidate: Iterable[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
 ) -> _DiscoveredChanges:
     groups = []
     changed: dict[tuple[str, str], set[str]] = {}
     splits: dict[tuple[str, str], dict[str, set[str]]] = {}
     counts: Counter[_TestKind] = Counter()
+    inventory = RepositoryInventory(context.root, frozenset(context.inventory_files))
     for suite in candidate:
         try:
-            candidate_evidence = _probe_suite(suite, root, None, historical=False)
+            candidate_evidence = _probe_suite(suite, inventory, None, historical=False)
         except (OSError, GateError, ValueError) as error:
             raise MeasurementUnavailableError(f"suite {suite.name} on the candidate: {error}") from error
         if candidate_evidence.collection_errors:
@@ -774,11 +782,12 @@ def _discover_base(
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base check declarations")
     discovery = _HistoricDiscovery()
+    inventory = _checkout_inventory(root)
     for name, suite in candidate.items():
         if name not in checks:
             continue
         try:
-            discovery.record(suite, _probe_suite(suite, root, None, historical=True))
+            discovery.record(suite, _probe_suite(suite, inventory, None, historical=True))
         except (OSError, GateError, ValueError) as error:
             discovery.failed(suite.key, str(error))
     return discovery
@@ -822,8 +831,9 @@ def _replay_changed(
     _checkout(context.root, sha, replay)
     _overlay(context, replay)
     _install_stubs(replay, pending)
+    inventory = _checkout_inventory(replay)
     for group in pending:
-        evidence.replay(group, replay)
+        evidence.replay(group, inventory)
 
 
 def _with_definitions(
@@ -861,7 +871,7 @@ def discover_changed_tests(
         historic = _discover_base(checkout, _base_policy(path), suites)
         if historic.errors:
             raise MeasurementUnavailableError("; ".join(historic.errors))
-        return _discover_changed(context.root, suites.values(), historic, _Evidence())
+        return _discover_changed(context, suites.values(), historic, _Evidence())
 
 
 def _public_names(
@@ -931,7 +941,7 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
                 evidence.errors.extend(errors)
             historic = _discover_base(base, base_policy, suites)
             evidence.errors.extend(historic.errors)
-            groups = _discover_changed(context.root, suites.values(), historic, evidence).groups
+            groups = _discover_changed(context, suites.values(), historic, evidence).groups
             if evidence.requires_replay():
                 groups = _with_definitions(
                     context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,

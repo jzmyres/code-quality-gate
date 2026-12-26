@@ -27,9 +27,7 @@ from .coverage_tool import (
     write_coverage_config,
     write_unexecuted_coverage,
 )
-from .files import (
-    MeasurementUnavailableError, Repository, SourceLanguage, select_files, source_languages,
-)
+from .files import MeasurementUnavailableError, SourceLanguage, select_files, source_languages
 from .json_input import JsonObject, JsonValue, array, field, load_json, mapping, optional_field
 from .policy import (
     AdapterSpec,
@@ -228,20 +226,18 @@ def _instrumented_command(
         python = argv[:python_argument_start(argv, 1)]
     else:
         python = (executable,)
-    repository = str(RunState(data_dir).repository_files)
     if kind == test_shards.UNITTEST_KIND:
         report = data_dir / "unittest-results.json"
         command = ProcessSupervisor.script_command(
             Path(__file__).with_name("test_shards.py"),
-            ["--_qg-unittest-run", str(report), "--repository-files", repository,
-             *environment_option(), *arguments, *selection],
+            ["--_qg-unittest-run", str(report), *environment_option(), *arguments, *selection],
             prefix=python,
         )
     elif kind == suite_probe.PYTEST:
         report = data_dir / "pytest-results.json"
         command = ProcessSupervisor.script_command(
             Path(__file__).with_name("suite_probe.py"),
-            ["--_qg-pytest-run", str(report), "--repository-files", repository, *arguments, *selection],
+            ["--_qg-pytest-run", str(report), *arguments, *selection],
             prefix=python,
         )
     else:
@@ -810,20 +806,18 @@ def probe_suite(
     state = RunState(directory)
     report = state.result
     request = state.write_request(selection)
-    inventory = state.write_repository_files(entry.path for entry in Repository(root).entries())
     python = [executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
     if kind in suite_probe.PROBES:
         probe_kind = _PROBE_KINDS[kind, historical]
         command = ProcessSupervisor.script_command(
             Path(__file__).with_name("suite_probe.py"),
-            [probe_kind, str(request), str(report), "--repository-files", str(inventory), *arguments],
+            [probe_kind, str(request), str(report), *arguments],
             prefix=python,
         )
     else:
         command = ProcessSupervisor.script_command(
             Path(__file__).with_name("test_shards.py"),
-            ["--_qg-unittest-probe", *environment_option(), "--repository-files", str(inventory),
-             kind, str(request), str(report), *arguments],
+            ["--_qg-unittest-probe", *environment_option(), kind, str(request), str(report), *arguments],
             prefix=python,
         )
     with Scratch.suite_directory() as temporary:

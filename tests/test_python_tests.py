@@ -785,6 +785,7 @@ class PackageOrigin(unittest.TestCase):
         directory.mkdir()
         selected = {"test_origin.PackageOrigin.test_origin": source}
 
+        (directory / "repository-files.json").write_text(json.dumps([source]), encoding="utf-8")
         replay = probe_suite(self.repo, spec, directory, selected)
 
         self.assertEqual(replay.tests, selected)
@@ -802,6 +803,7 @@ class PackageOrigin(unittest.TestCase):
         directory = self.base / "probe"
         directory.mkdir()
 
+        (directory / "repository-files.json").write_text(json.dumps(["tests/test_worker_probe.py"]))
         with mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch:
             evidence = python_tests.probe_suite(self.repo, spec, directory, None)
 
@@ -1787,9 +1789,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(pytest_command[:1], ("{python}",))
         self.assertEqual(pytest_command[1], str(Path(suite_probe.__file__).resolve()))
         self.assertEqual(pytest_command[2], "--_qg-pytest-run")
-        self.assertEqual(pytest_command[4:], (
-            "--repository-files", str(data_dir / "repository-files.json"), "tests",
-        ))
+        self.assertEqual(pytest_command[4:], ("tests",))
         self.assertEqual(pytest_report, data_dir / "pytest-results.json")
         unittest_command, unittest_report = python_tests._instrumented_command(
             Path("/repo"), ("python3", "-m", "unittest", "tests"), data_dir
@@ -1797,9 +1797,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertEqual(unittest_command[:1], ("python3",))
         self.assertEqual(unittest_command[1], str(Path(python_tests.test_shards.__file__).resolve()))
         self.assertEqual(unittest_command[2], "--_qg-unittest-run")
-        self.assertEqual(unittest_command[4:6], (
-            "--repository-files", str(data_dir / "repository-files.json"),
-        ))
         self.assertEqual(unittest_report, data_dir / "unittest-results.json")
         doctest_command = ("{python}", "-m", "doctest", "sample.py")
         self.assertEqual(
@@ -1968,7 +1965,10 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             raises=contextlib.nullcontext, warns=contextlib.nullcontext,
         )
         option = SimpleNamespace(tx=["popen", "2*popen", "ssh=host"], px=["id=proxy"])
-        config = mock.Mock(option=option)
+        report = self.result_report_path()
+        (report.parent / "repository-files.json").write_text("[]", encoding="utf-8")
+        config = mock.Mock(option=option, invocation_params=SimpleNamespace(dir=Path.cwd()))
+        config.getoption.return_value = str(report)
         with mock.patch.object(pytest_cost, "import_module", return_value=pytest):
             with self.assertRaises(UsageError) as raised:
                 pytest_cost.pytest_configure(config)
@@ -1986,6 +1986,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             pass
 
         data_dir = self.result_report_path().parent
+        (data_dir / "repository-files.json").write_text("[]", encoding="utf-8")
         pinned = data_dir / "pinned" / "coverage" / "__init__.py"
         session = mock.Mock()
         session.get_data.return_value.data_filename.return_value = "stray.coverage"
@@ -1996,7 +1997,11 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         )
         modules = {"pytest": pytest, "coverage": package}
         config = mock.Mock(
-            workerinput={"workerid": "gw1", "qg_coverage": str(pinned), "qg_coverage_data": str(data_dir)},
+            workerinput={
+                "workerid": "gw1", "qg_coverage": str(pinned), "qg_coverage_data": str(data_dir),
+                "qg_cost_report": str(data_dir / "cost.json"),
+            },
+            invocation_params=SimpleNamespace(dir=Path.cwd()),
             workeroutput={},
         )
         cases: tuple[tuple[str, object, object, str], ...] = (
@@ -2430,6 +2435,17 @@ class SuiteProbeEntryTests(unittest.TestCase):
             self.addCleanup(signal.signal, number, signal.getsignal(number))
         self.request = write_probe_suite(self.root)
 
+    def test_unlisted_pytest_collection_failure_keeps_its_node_id(self) -> None:
+        report = self.root / "report.json"
+        (self.root / "tests/test_external.py").write_text("raise RuntimeError('broken import')\n")
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            suite_probe._probe_main([
+                suite_probe.PYTEST, str(self.request), str(report), "--rootdir=tests", "tests",
+            ])
+        evidence = json.loads(report.read_text(encoding="utf-8"))
+        self.assertEqual(list(evidence["collection_errors"]), ["test_external.py"])
+        self.assertEqual(list(evidence["collection_failures"]), ["test_external.py"])
+
     def test_probe_main_writes_the_pytest_collection_report(self) -> None:
         report = self.root / "report.json"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -2440,16 +2456,30 @@ class SuiteProbeEntryTests(unittest.TestCase):
             "tests/test_probe.py::PassingTest::test_passes": "tests/test_probe.py",
         })
 
+    def test_reused_assertion_function_follows_each_runs_inventory(self) -> None:
+        report = self.root / "cost.json"
+        helper = "equality.py"
+        source = "tests/test_equal.py"
+        (self.root / helper).write_text(
+            "def assert_equal(left, right):\n    if left != right: raise AssertionError\n", encoding="utf-8",
+        )
+        (self.root / source).write_text(
+            "from equality import assert_equal\ndef test_equal(): assert_equal(1, 1)\n", encoding="utf-8",
+        )
+        inventory = self.root / "repository-files.json"
+        for files, expected in (([source, helper], 0), ([source], 1)):
+            inventory.write_text(json.dumps(files), encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                status = suite_probe._pytest_run([str(report), source])
+            self.assertEqual(status, 0, output.getvalue())
+            record, = json.loads(report.read_text(encoding="utf-8"))
+            self.assertEqual(record["assertions"], expected)
+
     def test_pytest_run_writes_the_cost_report_for_the_selected_test(self) -> None:
         report = self.root / "cost.json"
-        inventory = self.root / "repository-files.json"
-        inventory.write_text(json.dumps(["tests/test_probe.py"]), encoding="utf-8")
         selected = "tests/test_probe.py::PassingTest::test_passes"
         with contextlib.redirect_stdout(io.StringIO()):
-            status = suite_probe._pytest_run([
-                str(report), "--repository-files", str(inventory),
-                "--capture=no", "tests", "--only", selected,
-            ])
+            status = suite_probe._pytest_run([str(report), "--capture=no", "tests", "--only", selected])
         self.assertEqual(status, 0)
         records = json.loads(report.read_text(encoding="utf-8"))
         outcomes = {record["id"]: record["outcome"] for record in records}

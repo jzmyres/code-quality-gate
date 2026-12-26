@@ -21,7 +21,7 @@ from .crap_evidence import EXECUTED, STATEMENTS
 from .comments import Finding, shebang_words
 from .make_lang import make_recipes
 from .files import DynamicEvaluation, SourceLanguage
-from .run_state import current_inventory, repository_file
+from .run_state import current_inventory
 from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
@@ -1477,7 +1477,7 @@ def _external_shell_target(root: Path, name: str) -> bool:
     if name in _BASH_BUILTINS:
         return True
     command = shutil.which(str(root / name) if "/" in name else name)
-    return command is not None and not repository_file(root, current_inventory().files, command)
+    return command is not None and current_inventory.get().source(Path(command).absolute()) is None
 
 
 def _variant_shell_text(word: JsonObject, fields: _ShellFields) -> str | None:

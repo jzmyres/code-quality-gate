@@ -363,12 +363,12 @@ class TestEvidenceTests(FixtureCase):
     def test_unittest_empty_discovery_writes_receipt_with_no_tests_exit(self) -> None:
         (self.repo / "tests").mkdir()
         report = self.base / "unittest-results.json"
-        inventory = self.base / "inventory.json"
+        inventory = self.base / "repository-files.json"
         inventory.write_text("[]", encoding="utf-8")
         environment = self.env()
         arguments = [
             "--_qg-unittest-run", str(report), "--environment", json.dumps(environment),
-            "--repository-files", str(inventory), "discover", "-s", "tests",
+            "discover", "-s", "tests",
         ]
         result = subprocess.run(
             [*self.python_prefix(), str(SHARDS), *arguments],
@@ -432,6 +432,7 @@ class CallbackTimingTests(unittest.TestCase):
             yield from native_events(result, test)
 
         with (
+            shards.inventory_scope(GATE, ["tests/test_test_efficiency.py"]),
             mock.patch.object(shards, "time", SimpleNamespace(monotonic=lambda: current_time)),
             mock.patch.object(shards, "wall_time", lambda: 100.0 + current_time),
             mock.patch.object(shards, "cpu_time", lambda: current_time / 2),

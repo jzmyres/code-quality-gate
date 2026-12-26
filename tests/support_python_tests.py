@@ -23,6 +23,7 @@ def write_probe_suite(root: Path) -> Path:
     """Write PROBE_SUITE under ROOT/tests and return the request file that selects every test."""
     (root / "tests").mkdir()
     (root / "tests" / "test_probe.py").write_text(PROBE_SUITE, encoding="utf-8")
+    (root / "repository-files.json").write_text(json.dumps(["tests/test_probe.py"]), encoding="utf-8")
     request = root / "request.json"
     request.write_text("null", encoding="utf-8")
     return request

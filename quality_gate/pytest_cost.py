@@ -8,12 +8,13 @@ import sys
 import time
 from argparse import Namespace
 from collections.abc import Iterator
+from functools import cached_property
 from importlib import import_module
 from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
 from .coverage_tool import coverage_config_path
-from .run_state import RepositoryInventory, RunState, read_repository_files, repository_file
+from .run_state import RepositoryInventory, RunState, read_repository_files
 from .test_shards import assertion_counter, cpu_time
 
 
@@ -109,17 +110,6 @@ class _WorkerOutput(TypedDict, total=False):
 _LOCAL_WORKER = re.compile(r"(?:[1-9][0-9]*\*)?popen")
 
 
-def _inventory_for(config: _Config) -> RepositoryInventory | None:
-    workerinput = vars(config).get("workerinput")
-    report = workerinput.get("qg_cost_report") if isinstance(workerinput, dict) else None
-    if not isinstance(report, str):
-        report = config.getoption("--qg-cost-report")
-    if not isinstance(report, str):
-        return None
-    path = RunState(Path(report).parent).repository_files
-    return RepositoryInventory(Path.cwd().resolve(), read_repository_files(path))
-
-
 class _Recorder:
     def __init__(self, config: _Config) -> None:
         self.config = config
@@ -131,7 +121,6 @@ class _Recorder:
         self.outcome = "not run"
         self.condition: str | None = None
         self.memory_exhausted = False
-        self._repository: RepositoryInventory | None = None
 
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
@@ -156,13 +145,7 @@ class _Recorder:
             recorder.worker = workerinput["workerid"]
             if (expected := workerinput.get("qg_coverage")) is not None:
                 recorder._start_worker_coverage(expected, Path(workerinput["qg_coverage_data"]))
-        if (repository := _inventory_for(config)) is not None:
-            recorder._repository = repository
-        inventory = recorder._repository
-        counter = (
-            assertion_counter(inventory.root, inventory.files)
-            if inventory is not None else assertion_counter()
-        )
+        counter = assertion_counter(recorder.inventory)
         counter.observe_method(type(pytest.raises(Exception)).__exit__)
         counter.observe_method(type(pytest.warns(Warning)).__exit__)
         config.pluginmanager.register(recorder)
@@ -216,7 +199,7 @@ class _Recorder:
         self.condition = None
         self.memory_exhausted = False
         path, line = self.source(item)
-        counter = assertion_counter()
+        counter = assertion_counter(self.inventory)
         counter.start()
         started_at = time.time()
         start = time.monotonic()
@@ -254,25 +237,25 @@ class _Recorder:
     def _repo_relative(self, target: Path) -> str:
         return Path(os.path.relpath(target, self.root)).as_posix()
 
-    def _inventory(self) -> RepositoryInventory:
-        if self._repository is None:
-            if (repository := _inventory_for(self.config)) is not None:
-                self._repository = repository
-            else:
-                raise ValueError("pytest cost: --qg-cost-report PATH is required for inventory")
-        return self._repository
+    @cached_property
+    def inventory(self) -> RepositoryInventory:
+        """Use the controller's report directory even when a worker runs without coverage."""
+        worker = vars(self.config).get("workerinput")
+        report = worker["qg_cost_report"] if worker is not None else self.config.getoption("--qg-cost-report")
+        if not isinstance(report, str):
+            raise ValueError("pytest cost: --qg-cost-report PATH is required for inventory")
+        path = RunState(Path(report).parent).repository_files
+        return RepositoryInventory(self.root.resolve(), read_repository_files(path))
 
     def source(self, item: _Item) -> tuple[str, int]:
         """Resolve pytest's defining location relative to the adapter's repository-root invocation.
 
-        When the defining file lies outside the repository, use line 1 of the
+        When the inventory omits the defining file, use line 1 of the
         item's collecting file.
         """
         path, line, _ = item.location
         defined = self.config.rootpath / path
-        inventory = self._inventory()
-        if repository_file(inventory.root, inventory.files, defined):
-            relative = Path(os.path.relpath(defined, inventory.root)).as_posix()
+        if (relative := self.inventory.source(defined)) is not None:
             return relative, 1 if line is None else line + 1
         return self._repo_relative(item.path), 1
 

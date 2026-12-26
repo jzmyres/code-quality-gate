@@ -55,7 +55,7 @@ from .json_input import JsonValue, array, load_json
 from .python_syntax import read_python
 from .run_state import (
     Failure, FailureKind, current_inventory, read_repository_files, read_selection,
-    inventory_scope, relative_source, repository_file, take_repository_option,
+    inventory_scope, relative_source, RepositoryInventory, RunState,
 )
 from .runner import ProcessSupervisor, RunLimits, Scratch, explicit_environment
 from .suite_probe import describe_failure, split_selection
@@ -242,12 +242,11 @@ def _starts_in_assertion(position: dis.Positions | None, spans: tuple[_AssertSpa
 class _AssertionCounter:
     """Observe entry to assertion statements and assertion implementations."""
 
-    def __init__(self) -> None:
+    def __init__(self, inventory: RepositoryInventory) -> None:
         self._tool: int | None = None
         self._marks: list[int] = []
         self._count = 0
-        self._root = Path.cwd().resolve()
-        self._files: frozenset[str] | None = None
+        self.inventory = inventory
         self._offsets: dict[tuple[str, CodeType], frozenset[int]] = {}
         self._spans: dict[str, tuple[_AssertSpan, ...]] = {}
         self._external: set[str] = set()
@@ -342,14 +341,12 @@ class _AssertionCounter:
         """Index external files by origin and repository files by assertion spans."""
         if filename.startswith("<"):
             return ()
-        if self._files is None:
-            inventory = current_inventory()
-            self._root, self._files = inventory.root, inventory.files
-        if not repository_file(self._root, self._files, filename):
+        source = self.inventory.source(filename)
+        if source is None:
             self._external.add(filename)
             return ()
         try:
-            path = (self._root / filename).resolve()
+            path = self.inventory.root / source
             return _assert_spans(read_python(str(path), path).tree)
         except (OSError, RuntimeError, SourceReadError):
             return ()
@@ -358,20 +355,19 @@ class _AssertionCounter:
 _ASSERTION_COUNTER: _AssertionCounter | None = None
 
 
-def assertion_counter(
-    root: Path | None = None, files: Iterable[str] | None = None,
-) -> _AssertionCounter:
-    """Return the process-wide assertion counter shared by sequential runners."""
+def assertion_counter(inventory: RepositoryInventory) -> _AssertionCounter:
+    """Share monitoring callbacks while keeping code classifications local to one run."""
     global _ASSERTION_COUNTER
     if _ASSERTION_COUNTER is None:
-        _ASSERTION_COUNTER = _AssertionCounter()
-    if root is not None and files is not None:
-        _ASSERTION_COUNTER._root = root.resolve()
-        _ASSERTION_COUNTER._files = frozenset(files)
-        _ASSERTION_COUNTER._spans.clear()
-        _ASSERTION_COUNTER._offsets.clear()
-        _ASSERTION_COUNTER._external.clear()
-    return _ASSERTION_COUNTER
+        _ASSERTION_COUNTER = _AssertionCounter(inventory)
+    counter = _ASSERTION_COUNTER
+    if counter.inventory is not inventory:
+        counter.inventory = inventory
+        counter._spans.clear()
+        counter._offsets.clear()
+        counter._external.clear()
+        sys.monitoring.restart_events()
+    return counter
 
 
 def cpu_time() -> float:
@@ -430,7 +426,7 @@ class _ShardResult(_TextTestResult):
         self.offsets = dict.fromkeys((field for _, field in self.event_fields), 0)
         self.scheduled_test: unittest.TestCase | None = None
         self.active_test: unittest.TestCase | None = None
-        self.counter = assertion_counter()
+        self.counter = assertion_counter(current_inventory.get())
 
     @override
     def startTest(self, test: unittest.TestCase) -> None:
@@ -1340,13 +1336,10 @@ def _spawn_worker(
 def _worker_command(options: _ShardOptions, environment: dict[str, str]) -> list[str]:
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     selection = ["--files", *options.files] if options.files else []
-    repository = (
-        ["--repository-files", str(options.repository_files)]
-        if options.repository_files is not None else []
-    )
+    assert options.repository_files is not None
     return [
         *prefix, str(Path(__file__).resolve()), "-s", options.start, "-p", options.pattern, *selection,
-        "--environment", json.dumps(environment), *repository,
+        "--environment", json.dumps(environment), "--repository-files", str(options.repository_files),
     ]
 
 
@@ -1565,7 +1558,7 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
 
 def _repository_files(path: Path | None) -> frozenset[str]:
     if path is None:
-        return current_inventory().files
+        raise ValueError("expected --repository-files PATH")
     return read_repository_files(path)
 
 
@@ -1626,8 +1619,8 @@ def _run_unittest_selection(
 
 def _run_unittest(argv: list[str]) -> int:
     sys.path.insert(0, str(Path.cwd()))
-    argv, repository_path = take_repository_option(argv)
     report, _option, environment, *command = argv
+    repository_path = RunState(Path(report).parent).repository_files
     _ENVIRONMENT.begin(_environment(environment))
     arguments, selection = split_selection(command)
     if selection:
@@ -1637,10 +1630,10 @@ def _run_unittest(argv: list[str]) -> int:
         group.add_argument("--files", nargs="+", default=[], metavar="PATH")
         match parser.parse_args(selection):
             case argparse.Namespace(only=str() | None as only, files=files) if valid_ids(files):
-                with inventory_scope(Path.cwd(), _repository_files(repository_path)):
+                with inventory_scope(Path.cwd(), read_repository_files(repository_path)):
                     return _run_unittest_selection(Path(report), arguments, only=only, files=files)
         raise ValueError("invalid unittest selection")
-    with inventory_scope(Path.cwd(), _repository_files(repository_path)):
+    with inventory_scope(Path.cwd(), read_repository_files(repository_path)):
         program = unittest.TestProgram(
             module=None, argv=["python -m unittest", *arguments], testRunner=_TimedUnittestRunner, exit=False,
         )
@@ -1756,10 +1749,7 @@ def _case_source(case: unittest.TestCase) -> str | None:
         return None
     if source is None:
         return None
-    inventory = current_inventory()
-    if not repository_file(inventory.root, inventory.files, source):
-        return None
-    return relative_source(source, inventory.root)
+    return current_inventory.get().source(source)
 
 
 def _unittest_source(case: unittest.TestCase) -> str:
@@ -1770,13 +1760,13 @@ def _unittest_source(case: unittest.TestCase) -> str:
 
 
 def _failed_module_path(name: str) -> str:
-    inventory = current_inventory()
+    inventory = current_inventory.get()
     parts = name.split(".")
     for directory in sys.path:
         path = Path(directory).joinpath(*parts)
         for source in (path.with_suffix(".py"), path / "__init__.py"):
-            if source.is_file() and repository_file(inventory.root, inventory.files, source):
-                return relative_source(source, inventory.root)
+            if source.is_file() and (relative := inventory.source(source)) is not None:
+                return relative
     return name
 
 
@@ -1869,10 +1859,10 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
 
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
-    argv, repository_path = take_repository_option(argv)
     _option, environment, kind, request, report, *arguments = argv
+    repository_path = RunState(Path(report).parent).repository_files
     _ENVIRONMENT.begin(_environment(environment))
-    with inventory_scope(Path.cwd(), _repository_files(repository_path)):
+    with inventory_scope(Path.cwd(), read_repository_files(repository_path)):
         evidence = _unittest_probe(kind, arguments, read_selection(Path(request)))
     Path(report).write_text(json.dumps(evidence), encoding="utf-8")
 

@@ -31,7 +31,7 @@ if not __package__:
 
 from .run_state import (
     Failure, FailureKind, current_inventory, inventory_scope, read_repository_files,
-    read_selection, relative_source, repository_file, take_repository_option,
+    read_selection, relative_source, RunState,
 )
 
 
@@ -252,10 +252,7 @@ class _PytestProbe:
 
     def collection_source(self, nodeid: str) -> str:
         path = (self.root / nodeid).resolve()
-        inventory = current_inventory()
-        if repository_file(inventory.root, inventory.files, path):
-            return relative_source(path, inventory.root)
-        return nodeid
+        return current_inventory.get().source(path) or nodeid
 
     def pytest_exception_interact(self, node: _PytestNode, call: _PytestCall) -> None:
         if call.excinfo is None:
@@ -452,14 +449,10 @@ class _ProbeRequest:
 
 def _probe_main(argv: list[str]) -> None:
     sys.path.insert(0, str(Path.cwd()))
-    argv, repository_path = take_repository_option(argv)
     request = _ProbeRequest.parse(argv)
-    files = read_repository_files(repository_path) if repository_path is not None else None
-    if files is None:
+    files = read_repository_files(RunState(request.report.parent).repository_files)
+    with inventory_scope(Path.cwd(), files):
         evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
-    else:
-        with inventory_scope(Path.cwd(), files):
-            evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
     request.report.write_text(json.dumps(evidence), encoding="utf-8")
 
 
@@ -486,7 +479,6 @@ def plugin_spelling(option: str) -> str:
 
 
 def _pytest_run(argv: list[str]) -> int:
-    argv, _ = take_repository_option(argv)
     report, *command = argv
     own, selection = split_selection(command)
     arguments = [*(f"{plugin_spelling(selection[0])}={value}" for value in selection[1:]), *own]
@@ -494,8 +486,8 @@ def _pytest_run(argv: list[str]) -> int:
     sys.path.insert(1, str(Path.cwd()))
     pytest = import_module("pytest")
     basetemp = f"--basetemp={Path(report).parent / 'pytest-basetemp'}"
-    options = ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, basetemp]
-    return int(pytest.main([*options, *arguments]))
+    options = ["-p", "quality_gate.pytest_cost", "--qg-cost-report", report, basetemp, *arguments]
+    return int(pytest.main(options))
 
 
 if __name__ == "__main__":

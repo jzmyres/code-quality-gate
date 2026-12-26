@@ -42,7 +42,7 @@ from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
-from .run_state import current_inventory, repository_file
+from .run_state import current_inventory
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
 from .languages import (
@@ -2679,12 +2679,12 @@ def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
     return False if bindings.get(target) is not None else None
 
 
-def _repository_shim_module(spec: ModuleSpec, root: Path) -> bool:
-    files = current_inventory().files
+def _repository_shim_module(spec: ModuleSpec) -> bool:
+    inventory = current_inventory.get()
     if spec.has_location and spec.origin is not None:
-        return repository_file(root, files, spec.origin)
+        return inventory.source(spec.origin) is not None
     locations = spec.submodule_search_locations or ()
-    return any(repository_file(root, files, directory) for directory in locations)
+    return any(inventory.source(directory) is not None for directory in locations)
 
 
 def _external_shim_target(module: str, spec: ModuleSpec, target: str) -> bool | None:
@@ -2718,7 +2718,7 @@ def _shim_reference_target(
     module, spec = _shim_module_spec(discovery, binding)
     if spec is None:
         return None
-    if _repository_shim_module(spec, discovery.imports.root):
+    if _repository_shim_module(spec):
         return _shim_package_target(spec, binding.members, discovery, modules)
     if isinstance(binding.statement, str):
         return False
