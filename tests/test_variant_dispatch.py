@@ -711,7 +711,7 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_enum_vsd(("TABLE", "table"), ("OTHER", "table"))
 
-    def test_a_string_table_owns_the_imported_members_of_its_vocabulary(self) -> None:
+    def test_a_string_table_does_not_own_an_enum_with_matching_values(self) -> None:
         self.add_file("pkg/modes.py", ENUM_MODES)
         self.add_file(
             "pkg/app.py",
@@ -720,7 +720,7 @@ class EnumDispatchTests(VariantCase):
             "    from .modes import Mode as Kind\n"
             "    return mode in (Kind.ALPHA.value, Kind.BETA)\n",
         )
-        self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
+        self.accepted()
 
     def test_a_member_use_is_distinct_from_a_shadowing_parameter(self) -> None:
         self.add_file(
@@ -744,17 +744,105 @@ class EnumDispatchTests(VariantCase):
             "    ALPHA = Labels.FIRST\n"
             "    BETA = Labels.SECOND\n"
             + ENUM_TABLE + "\n"
-            'SECOND = {"alpha": 1, "beta": 2}\n',
+            'SECOND = {"alpha": 1, "beta": 2}\n'
+            "def dispatch(mode):\n"
+            "    if mode == Mode.ALPHA:\n"
+            "        return 1\n"
+            '    if mode in ("beta",):\n'
+            "        return 2\n"
+            "    return 0\n",
         )
-        self.assert_enum_vsd(("TABLE", "table"), ("SECOND", "table"))
+        self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
 
-    def test_a_string_proxy_and_an_enum_table_share_their_keys(self) -> None:
+    def test_plain_string_table_joins_an_enum_by_lookup(self) -> None:
+        source = (
+            ENUM_MODES
+            + "class Kind(StrEnum):\n"
+            "    GAMMA = 'gamma'\n"
+            "    DELTA = 'delta'\n"
+            'TABLE = {"alpha": 1, "gamma": 2}\n'
+            "OTHER_TABLE = {Kind.GAMMA: 1, Kind.DELTA: 2}\n"
+            "def dispatch(mode):\n"
+            "    return mode == Mode.ALPHA\n"
+            "first = TABLE[Mode.ALPHA]\n"
+            "second = TABLE.get(Mode.ALPHA)\n"
+            'third = OTHER_TABLE["gamma"]\n'
+            'direct = {"alpha": Mode.BETA}["alpha"]\n'
+            'missing = UNKNOWN_TABLE["alpha"]\n'
+            "VALUE = 1\n"
+            "def contains(mode: Mode):\n"
+            "    return mode in TABLE\n"
+            "def local():\n"
+            "    value: Mode = Mode.ALPHA\n"
+            '    return value == "alpha"\n'
+        )
+        self.add_file("pkg/app.py", source)
+        lines = source.splitlines()
+        self.assert_vocabulary_literals(
+            "pkg/app.py",
+            [lines.index("    return mode == Mode.ALPHA") + 1,
+             lines.index('    return value == "alpha"') + 1],
+            "TABLE",
+            owner_line=lines.index('TABLE = {"alpha": 1, "gamma": 2}') + 1,
+        )
+
+    def test_sequence_enum_tables_keep_true_findings(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES
+            + "LEFT = (Mode.ALPHA, Mode.BETA, 1)\n"
+            "RIGHT = frozenset((Mode.ALPHA, Mode.BETA))\n"
+            'COINCIDENT = {"alpha": 1, "beta": 2}\n'
+            "VALUE = 1\n"
+            "def dispatch(mode):\n"
+            '    if ("alpha", Mode.BETA) in mode:\n'
+            "        return 1\n"
+            "    if mode == Mode.ALPHA:\n"
+            "        return 2\n"
+            "    return 0\n",
+        )
+        self.assert_enum_vsd(
+            ("LEFT", "table"), ("RIGHT", "table"), ("dispatch", "function"),
+        )
+
+    def test_a_string_proxy_table_is_not_an_enum_table(self) -> None:
         self.add_file(
             "pkg/app.py",
             ENUM_MODES + "import types\n" + ENUM_TABLE + "\n"
             'SECOND = types.MappingProxyType({"alpha": 1, "beta": 2})\n',
         )
-        self.assert_enum_vsd(("TABLE", "table"), ("SECOND", "table"))
+        self.accepted()
+
+    def test_members_of_two_enums_are_never_the_same_name(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "from enum import StrEnum\n"
+            "class Ending(StrEnum):\n"
+            '    FAILED = "failed"\n'
+            '    DONE = "done"\n'
+            "class Outcome(StrEnum):\n"
+            '    FAILED = "failed"\n'
+            '    DONE = "done"\n'
+            "ANSWERS = {Ending.FAILED: 1, Ending.DONE: 2}\n"
+            "def check(outcome):\n"
+            "    return outcome == Outcome.FAILED\n",
+        )
+        self.accepted()
+
+    def test_two_tables_of_different_enums_are_not_one_vocabulary(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "from enum import StrEnum\n"
+            "class First(StrEnum):\n"
+            '    ALPHA = "alpha"\n'
+            '    BETA = "beta"\n'
+            "class Second(StrEnum):\n"
+            '    ALPHA = "alpha"\n'
+            '    BETA = "beta"\n'
+            "LEFT = {First.ALPHA: 1, First.BETA: 2}\n"
+            "RIGHT = {Second.ALPHA: 1, Second.BETA: 2}\n",
+        )
+        self.accepted()
 
     def test_a_dispatch_by_member_identity_uses_the_enum_table(self) -> None:
         self.add_file(
@@ -897,16 +985,19 @@ class DeclaredTableTests(VariantCase):
             '    send(f"unknown alpha: {kind}", "unknown alpha")\n',
         )
         self.add_file("test_use.py", 'send("alpha")\n')
-        self.assert_vocabulary_literals("use.py", [2, 3, 4, 5, 6, 8, 9], "TABLE", owner_path="owner.py")
+        self.assert_vocabulary_literals("use.py", [3, 5, 8, 9], "TABLE", owner_path="owner.py")
 
 
 
 class VocabularyLiteralTests(VariantCase):
     def test_repeated_literal_uses_are_counted_with_a_source_witness(self) -> None:
         self.add_file("owner.py", TABLE_DICT_ONE)
-        self.add_file("use.py", 'import owner\n\nsend("alpha", "alpha")\nsend("alpha")\n')
+        self.add_file(
+            "use.py",
+            'import owner\n\n("alpha" == first) or ("alpha" == second)\nsend("alpha")\n("alpha" == third)\n',
+        )
         findings = self.rejected()
-        self.assertEqual({row["location"]: row["value"] for row in findings}, {"use.py:3": 2, "use.py:4": 1})
+        self.assertEqual({row["location"]: row["value"] for row in findings}, {"use.py:3": 2, "use.py:5": 1})
         for row in findings:
             witness = report_text(row, "measurement", "message")
             self.assertIn(
@@ -970,9 +1061,10 @@ class VocabularyLiteralTests(VariantCase):
         self.accepted()
         self.add_file(
             "use.py",
-            'from owner import lookup as choose, forward\nchoose("alpha")\nforward("alpha")\n',
+            'from owner import lookup as choose, forward\n'
+            'choose("alpha")\nforward("alpha")\nvalue == "alpha"\n',
         )
-        self.assert_vocabulary_literals("use.py", [3], "TABLE", owner_path="owner.py")
+        self.assert_vocabulary_literals("use.py", [4], "TABLE", owner_path="owner.py")
 
     def test_a_dependent_python_comparison_reports_the_reachable_owner(self) -> None:
         self.add_file("owner.py", TABLE_DICT_ONE)
@@ -988,41 +1080,76 @@ class VocabularyLiteralTests(VariantCase):
         self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
 
 
-class FixedPythonPositionsTests(VariantCase):
-    """Check fixed Python operand roles through the normal adapter."""
+class EnumAssociationTests(VariantCase):
+    def test_enum_parameter_and_constructor_arguments_name_variants(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES
+            + ENUM_TABLE + "\n"
+            "def dispatch(mode: Mode):\n"
+            "    return TABLE[mode]\n"
+            "def plain(value: int):\n"
+            "    return value\n"
+            "def plain_untyped(value):\n"
+            "    return value\n"
+            "class Other:\n"
+            "    pass\n"
+            "def run():\n"
+            '    dispatch("alpha")\n'
+            '    dispatch(mode="beta")\n'
+            '    dispatch("alpha", "extra")\n'
+            "    dispatch(*values)\n"
+            "    dispatch(**options)\n"
+            '    dispatch(unknown="alpha")\n'
+            '    plain("alpha")\n'
+            '    plain_untyped("alpha")\n'
+            '    Other("alpha")\n'
+            '    Mode("alpha")\n',
+        )
+        self.accepted()
 
-    def test_fixed_arguments_preserve_a_dependent_comparison(self) -> None:
-        self.add_file("alpha.py", TABLE_DICT_ONE)
-        for expression in (
-            "import alpha",
-            'raise ValueError("alpha")',
-            'class BuildFailure(Exception): pass\nBuildFailure("alpha")',
-            'print("alpha")',
-            'log.warning("alpha")',
-            'log.getLogger(__name__).info("alpha")',
-            'logger = log.getLogger(__name__)\nlogger.error("alpha")',
-            'process.run("alpha")',
-            'process.run(args="alpha")',
-            'process.run(["alpha"])',
-        ):
-            with self.subTest(expression=expression):
-                self.add_file(
-                    "use.py",
-                    "import alpha\nimport logging as log\nimport subprocess as process\n"
-                    f"{expression}\n"
-                    'print(value == "alpha")\n',
-                )
-                self.assert_vocabulary_literals(
-                    "use.py", [5 + expression.count("\n")], "TABLE", owner_path="alpha.py",
-                )
 
-    def test_unknown_calls_preserve_literals_even_in_a_raise(self) -> None:
+class NamingVariantTests(VariantCase):
+    def test_python_naming_positions_are_not_dispatch(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "from enum import StrEnum\n"
+            "class Mode(StrEnum):\n"
+            '    ALPHA = "alpha"\n'
+            '    BETA = "beta"\n'
+            "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n"
+            "class Config:\n"
+            "    mode: Mode = Mode.ALPHA\n"
+            "def dispatch(mode: Mode = Mode.ALPHA):\n"
+            "    return Mode.BETA\n"
+            "def run():\n"
+            "    execute(Mode.ALPHA)\n"
+            '    send("alpha")\n',
+        )
+        self.accepted()
+
+    def test_unknown_calls_and_defaults_are_not_dispatch(self) -> None:
         self.add_file("owner.py", TABLE_DICT_ONE)
         self.add_file(
             "use.py",
-            'import owner\nraise factory("alpha")\nclient.info("alpha")\nprint("alpha")\n',
+            'import owner\n'
+            'def run(kind="alpha"):\n'
+            '    raise factory("alpha")\n'
+            '    client.info("alpha")\n'
+            '    print("alpha")\n',
         )
-        self.assert_vocabulary_literals("use.py", [2, 3], "TABLE", owner_path="owner.py")
+        self.accepted()
+
+
+class ExportListTests(VariantCase):
+    def test_exported_names_are_not_a_table_of_variants(self) -> None:
+        self.add_file("pkg/program.py", 'COMMANDS = {"run": 1, "build": 2}\n')
+        self.add_file(
+            "pkg/__init__.py",
+            "from .program import COMMANDS\n"
+            '__all__ = ("run", "build")\n',
+        )
+        self.accepted()
 
 
 class DriverLanguageTests(VariantCase):
@@ -1047,21 +1174,13 @@ class DriverLanguageTests(VariantCase):
             result = variant_dispatch._run_variant_dispatch(context)
         return report_rows(result.to_json(), "findings")
 
-    def test_a_language_declares_its_fixed_positions_through_its_driver(self) -> None:
-        record = replace(
-            adapters.language_drivers()[SourceLanguage.PYTHON], module_edges=None,
-            fixed_positions={"message": frozenset({"report"})},
-        )
-        source = TABLE_DICT_ONE + 'report("alpha")\nprint("alpha")\n'
-        findings = self.run_language(record, {"use.lua": source})
-        self.assertEqual([report_text(row, "location") for row in findings], ["use.lua:3"])
-        undeclared = self.run_language(replace(record, fixed_positions=None), {"use.lua": source})
-        self.assertEqual([report_text(row, "location") for row in undeclared], ["use.lua:2", "use.lua:3"])
-
     def test_a_file_without_bindings_resolves_the_whole_qualified_name(self) -> None:
         reader = 'def lookup(kind):\n    return TABLE[kind]\n'
-        self.add_file("use.py", TABLE_DICT_ONE + reader + 'lookup("alpha")\nlookup.other("alpha")\n')
-        self.assert_vocabulary_literals("use.py", [5], "TABLE")
+        self.add_file(
+            "use.py",
+            TABLE_DICT_ONE + reader + 'lookup("alpha")\nlookup.other("alpha")\nvalue == "alpha"\n',
+        )
+        self.assert_vocabulary_literals("use.py", [6], "TABLE")
 
     def test_a_sourced_scope_language_resolves_tables_through_its_closure(self) -> None:
         def sourced(_graph: GraphSource, sources: list[str], _prepared: object) -> list[Edge]:
@@ -1070,7 +1189,7 @@ class DriverLanguageTests(VariantCase):
         files = {
             "far.lua": 'FAR = {"alpha": 1, "beta": 2}\n',
             "near.lua": 'NEAR = {"alpha": 1, "gamma": 2}\n',
-            "use.lua": 'send("alpha")\n',
+            "use.lua": 'send("alpha")\nvalue == "alpha"\n',
         }
         record = replace(
             adapters.language_drivers()[SourceLanguage.PYTHON], module_edges=sourced,
@@ -1078,7 +1197,7 @@ class DriverLanguageTests(VariantCase):
         )
         findings = self.run_language(record, files)
         owners = [report_text(row, "measurement", "owner", "path") for row in findings]
-        self.assertEqual([report_text(row, "location") for row in findings], ["use.lua:1"])
+        self.assertEqual([report_text(row, "location") for row in findings], ["use.lua:2"])
         self.assertEqual(owners, ["near.lua"])
         repository = replace(record, sourced_tables=False)
         self.assertEqual(self.run_language(repository, files), [])

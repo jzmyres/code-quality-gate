@@ -24,17 +24,22 @@ An owner's vocabulary is the union of the literal sets found by its reader.
   against a non-constant; a `match` statement's literal case patterns; a dict display with at
   least two string-literal keys, other keys ignored, that is subscripted, or read with `.get`,
   by a non-constant.
-* A Python enum joins a table's vocabulary when a member keys the table or at least two of its
-  string values occur in that table. A lone coincidental string does not make an enum a
-  vocabulary. The reader follows Python import bindings and treats a member, its `.value`
-  and its string value as one name. It reads identity comparisons with members, the default
-  lowercase values of `auto()` in a `StrEnum`, and enum-keyed dictionaries wrapped in
-  `MappingProxyType`. A member with no statically known string value is identified by the
-  declaring file, class and member name.
+* A Python enum member belongs to its own enum: members of two different enums are never the
+  same name, whatever their string values. A plain string is a member of an enum only where the
+  code puts them together by comparing them, looking the string up in the same table, or passing
+  it for a parameter annotated with that enum. The reader follows Python import bindings and
+  treats a member, its `.value` and its associated string value as one name. It reads identity
+  comparisons with members, the default lowercase values of `auto()` in a `StrEnum`, declared
+  constructor values, and enum-keyed dictionaries wrapped in `MappingProxyType`. A member with
+  no statically known string value is identified by the declaring file, class and member name.
+  An enum joins a table's vocabulary when a member keys the table or when a string in the table
+  is put together with that enum by one of the uses above; a coincidental matching value does
+  not make an enum a vocabulary.
 * A Python table is a module-level assignment (or annotated assignment) to a name whose value is a
-  dict display with all string keys, or a tuple, list, set or `frozenset(...)` display of string
-  elements, with at least two literals; its set is its keys or elements, and a nested tuple, list or
-  set element contributes its string literals.
+  dict display with all string keys or enum-member keys, or a tuple, list, set or
+  `frozenset(...)` display of string or enum-member elements, with at least two literals; its set
+  is its keys or elements, and a nested tuple, list or set element contributes its string
+  literals. The module export list `__all__` is not a table of variants.
 * Emacs Lisp uses the batch Emacs reader to read `cond` predicates and `if` and `when` tests.
   It groups equality comparisons on the same subject and reads literal `pcase` and `cl-case`
   patterns. Top-level `defconst`, `defvar` and `defcustom` forms can declare quoted literal
@@ -68,26 +73,31 @@ The owners appear in file and line order. The JSON `measurement` carries `litera
 each owner with its `path`, `line`, qualified `name`, `kind` and own sorted `literals`.
 
 The `vocabulary-literal` finding also catches a single member of a declared table written
-outside the expression that declares it. It covers comparison operands, literal match and case
-patterns, parameter and `defcustom` defaults, `.get` defaults, dict and alist keys, and call
-arguments. Bash parameter expansion defaults and associative array keys count too. Across files,
-the using module must reach the table's module through dependencies resolved by `module_graph`.
-These are Python imports, Emacs Lisp `require` forms, and Bash `source` or `.` commands. A literal
-passed directly to a function whose own body reads the owning table by name is exempt. A called
-name resolves through the import bindings an edge reader supplies with its edges (Python's does);
-in a file without bindings it resolves locally, then among the files it reaches. Test files,
-docstrings, and occurrences inside a larger string or f-string are excluded.
+outside the expression that declares it. In Python it covers comparison operands, literal match
+and case patterns, and dict keys; naming a variant as an argument, a field, a parameter or
+`.get` default, or a returned value is not dispatch and not a finding. That position rule is the
+same for string literals and enum members. In Emacs Lisp it covers comparison operands, literal
+match and case patterns, parameter and `defcustom` defaults, alist keys, and call arguments.
+In Bash it covers comparison operands, case patterns, parameter expansion defaults, associative
+array keys, and call arguments. Across files, the using module must reach the table's module
+through dependencies resolved by `module_graph`. These are Python imports, Emacs Lisp `require`
+forms, and Bash `source` or `.` commands. A literal passed directly to a function whose own body
+reads the owning table by name is exempt where call arguments are read. A called name resolves
+through the import bindings an edge reader supplies with its edges (Python's does); in a file
+without bindings it resolves locally, then among the files it reaches. Test files, docstrings,
+and occurrences inside a larger string or f-string are excluded.
 
-Each language's driver record declares its `fixed_positions`; the shipped records exempt the following literals. Comparisons and match patterns
-inside computed arguments still count, as do arguments in ordinary calls.
+The Emacs Lisp and Bash driver records declare `fixed_positions`; they exempt the following
+literals in those readers. Comparisons and match patterns inside computed arguments still count,
+as do arguments in ordinary calls.
 
-| Position | Emacs Lisp | Python | Bash |
-| --- | --- | --- | --- |
-| Module or feature | Library in `declare-function`, feature in `require`, `featurep`, and `provide` | Module names in `import` and `from … import` | File in `source` or `.` |
-| Message data | Arguments to `message`, `error`, `user-error`, `format`, and `warn`, and the data argument to `signal` | Arguments to `print`, exception constructors, and standard-library logging methods | Arguments to `echo`, `printf`, and `logger` |
-| Command program | Program in `executable-find`, `call-process`, `call-process-region`, `process-file`, `start-process`, `start-file-process`, and `make-process` | Program in supported `subprocess` and `os.exec*` calls | Bare command name and program after `command` or `exec` |
-| Process options | Keyword values in `make-process`, `make-network-process`, and `start-process` | | |
-| Tabulated list | Column labels in `tabulated-list-format` and the label in `tabulated-list-sort-key` | | |
+| Position | Emacs Lisp | Bash |
+| --- | --- | --- |
+| Module or feature | Library in `declare-function`, feature in `require`, `featurep`, and `provide` | File in `source` or `.` |
+| Message data | Arguments to `message`, `error`, `user-error`, `format`, and `warn`, and the data argument to `signal` | Arguments to `echo`, `printf`, and `logger` |
+| Command program | Program in `executable-find`, `call-process`, `call-process-region`, `process-file`, `start-process`, `start-file-process`, and `make-process` | Bare command name and program after `command` or `exec` |
+| Process options | Keyword values in `make-process`, `make-network-process`, and `start-process` | |
+| Tabulated list | Column labels in `tabulated-list-format` and the label in `tabulated-list-sort-key` | |
 
 The finding uses this format.
 
@@ -143,24 +153,29 @@ any of these languages. Its `measurement.literals` lists the shared literals and
 and sorted `literals`. `locations` contains each owner's span. `TRIAL` remains Python-only and
 gives the `caller`, `first` and `second` reader, and `argument` in its measurement.
 The Emacs Lisp reader treats non-symbol binding names as data and continues through the
-initializers and body. The Python reader also reads enum member references as their string
-values when the enum keys a declared table, and leaves an enum that keys no table as ordinary
-member comparisons.
+initializers and body. The Python reader reads enum member references as their own enum's name
+and leaves an enum that keys no table as ordinary member comparisons. Each member keeps its
+enum identity even when two enums have the same string values. A plain string joins an enum only
+where the code compares it with that enum, looks it up in one of its tables, or passes it for a
+parameter of that enum.
 
-A `vocabulary-literal` finding reports a declared member used outside its table as a
-comparison operand, match or case pattern, parameter, `defcustom` or `.get` default, dict
-or alist key, or call argument. Shell also checks parameter expansion defaults and associative
-array keys. A literal must contain at least two characters and a letter to form or match a
-vocabulary. Emacs Lisp keyword symbols and the symbols `t` and `nil` are excluded. Cross-file
-uses require a path from the using module to the table's module through the import, `require`,
-or sourcing dependencies resolved by `module_graph`. Direct call arguments are exempt when
-the called function's own body reads the owning table by name. Test files, docstrings, and
-text inside a larger string or f-string are excluded. The [fixed operand positions](#variant-dispatch)
-also exempt module and feature names, message arguments, command programs, Emacs Lisp process
-keyword values, and Emacs Lisp tabulated-list labels. The readers still inspect computed
-expressions in those positions for independent vocabulary uses. Its measurement contains `code`
-(`vocabulary-literal`), `literal` (string), `owner` (`path`, `line`, `name`), and `message`
-(string). Its locations are the use lines. The message format is:
+A `vocabulary-literal` finding reports a declared member used outside its table in Python as a
+comparison operand, match pattern, or dict key; arguments, fields, defaults and returned values
+name a variant and are not findings, for strings and enum members alike. In Emacs Lisp it covers
+comparison operands, match or case patterns, parameter and `defcustom` defaults, alist keys, and
+call arguments. In Bash it covers comparison operands, case patterns, parameter expansion
+defaults, associative array keys, and call arguments. A literal must contain at least two
+characters and a letter to form or match a vocabulary. Emacs Lisp keyword symbols and the symbols
+`t` and `nil` are excluded. Cross-file uses require a path from the using module to the table's
+module through the import, `require`, or sourcing dependencies resolved by `module_graph`.
+Direct call arguments are exempt when the called function's own body reads the owning table by
+name. Test files, docstrings, and text inside a larger string or f-string are excluded. The
+[fixed operand positions](#variant-dispatch) also exempt Emacs Lisp and Bash module and feature
+names, message arguments, command programs, Emacs Lisp process keyword values, and Emacs Lisp
+tabulated-list labels. The readers still inspect computed expressions in those positions for
+independent vocabulary uses. Its measurement contains `code` (`vocabulary-literal`), `literal`
+(string), `owner` (`path`, `line`, `name`), and `message` (string). Its locations are the use
+lines. The message format is:
 
     vocabulary-literal variant-dispatch: FILE:LINE uses "a" outside its owning table TABLE_FILE:TABLE_LINE TABLE_NAME. Read this value through its owning table.
 

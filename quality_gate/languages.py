@@ -238,11 +238,16 @@ class VariantShapes:
     trials: list[_Trial] = field(default_factory=list)
     uses: list[_LiteralUse] = field(default_factory=list)
     readers: dict[tuple[str, str], frozenset[tuple[str, ...]]] = field(default_factory=dict)
+    labels: dict[str, str] = field(default_factory=dict)
 
     @staticmethod
     def vocabulary(values: Iterable[str]) -> frozenset[str]:
         """Keep the values that can name a variant: at least two characters, one of them a letter."""
         return frozenset(value for value in values if len(value) >= 2 and any(map(str.isalpha, value)))
+
+    def label(self, value: str) -> str:
+        """Name VALUE as the literal or member spelling that callers read."""
+        return self.labels.get(value, value)
 
     def add_owner(self, owner: Owner) -> None:
         """Record OWNER when it declares any vocabulary."""
@@ -255,7 +260,8 @@ class VariantShapes:
 
     def add_use(self, path: str, line: int, literal: str, callee: tuple[str, ...]) -> None:
         """Record a vocabulary literal used in an operand or an argument of CALLEE."""
-        self.uses.extend(_LiteralUse(path, line, value, callee) for value in self.vocabulary((literal,)))
+        if self.vocabulary((self.label(literal),)):
+            self.uses.append(_LiteralUse(path, line, literal, callee))
 
     class Paths(list[str]):
         """Selected files and the repository context for resolving their imports."""
@@ -275,6 +281,7 @@ class VariantShapes:
         self.trials.extend(other.trials)
         self.uses.extend(other.uses)
         self.readers.update(other.readers)
+        self.labels.update(other.labels)
 
 
 type FixedPositions = Mapping[str, frozenset[str]]

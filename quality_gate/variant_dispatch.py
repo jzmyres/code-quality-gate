@@ -13,11 +13,12 @@ from __future__ import annotations
 import itertools
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import Final
 
 from . import languages, module_graph, policy, static_findings
@@ -45,6 +46,7 @@ _VSD_HEADER = (
 _VOCABULARY_LITERAL = "vocabulary-literal"
 OWNER_FIELD: Final = "owner"
 LITERALS_FIELD: Final = "literals"
+_NO_LABELS: Mapping[str, str] = MappingProxyType({})
 
 _VariantLanguages = Callable[[str], tuple[VariantDriver, languages.Language]]
 _DependencyEdges = Callable[[AdapterContext], tuple[list[Edge], list[ImportBinding]]]
@@ -87,17 +89,23 @@ def _groups(owners: list[Owner]) -> list[list[Owner]]:
     return [group for group in grouped.values() if len(group) > 1]
 
 
-def _shared_literals(group: list[Owner]) -> list[str]:
+def _owner_literals(literals: Iterable[str], labels: Mapping[str, str]) -> list[str]:
+    return sorted({labels.get(literal, literal) for literal in literals})
+
+
+def _shared_literals(
+    group: list[Owner], labels: Mapping[str, str] = _NO_LABELS,
+) -> list[str]:
     counts = Counter(
         literal for owner in group for literal in owner.literals
     )
-    return sorted(
-        literal for literal, count in counts.items() if count >= 2
+    return _owner_literals(
+        (literal for literal, count in counts.items() if count >= 2), labels,
     )
 
 
-def _vsd_finding(group: list[Owner]) -> Finding:
-    shared = _shared_literals(group)
+def _vsd_finding(group: list[Owner], labels: Mapping[str, str] = _NO_LABELS) -> Finding:
+    shared = _shared_literals(group, labels)
     ordered = sorted(
         group, key=lambda owner: (owner.path, owner.start_line, owner.name)
     )
@@ -120,7 +128,7 @@ def _vsd_finding(group: list[Owner]) -> Finding:
                 ResultField.LINE: owner.start_line,
                 ResultField.NAME: owner.name,
                 ResultField.KIND: owner.kind,
-                LITERALS_FIELD: sorted(owner.literals),
+                LITERALS_FIELD: _owner_literals(owner.literals, labels),
             }
             for owner in ordered
         ]},
@@ -228,8 +236,9 @@ def _literal_candidates(
         owner = tables.owner(use.path, use.literal)
         if owner is not None and not tables.read_through(use.path, use.callee, owner):
             location = Location(use.path, use.line, use.line)
+            literal = shapes.label(use.literal)
             message = (
-                f"{_VOCABULARY_LITERAL} variant-dispatch: {location} uses {json.dumps(use.literal)} "
+                f"{_VOCABULARY_LITERAL} variant-dispatch: {location} uses {json.dumps(literal)} "
                 f"outside its owning table {owner.path}:{owner.start_line} {owner.name}. "
                 "Read this value through its owning table."
             )
@@ -237,7 +246,7 @@ def _literal_candidates(
                 message, 1, str(location),
                 {
                     static_findings.DIAGNOSTIC_CODE_FIELD: _VOCABULARY_LITERAL,
-                    "literal": use.literal,
+                    "literal": literal,
                     OWNER_FIELD: {
                         ResultField.PATH: owner.path, ResultField.LINE: owner.start_line,
                         ResultField.NAME: owner.name,
@@ -252,7 +261,7 @@ def _literal_candidates(
 
 
 def _candidate_findings(shapes: VariantShapes) -> list[Finding]:
-    candidates = [_vsd_finding(group) for group in _groups(shapes.owners)]
+    candidates = [_vsd_finding(group, shapes.labels) for group in _groups(shapes.owners)]
     for trial in shapes.trials:
         span = trial.owner
         first, second, argument_text = trial.first, trial.second, trial.argument
