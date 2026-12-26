@@ -191,7 +191,7 @@ adapter = "secrets"
 BASE_FILES = {
     "a.py": "print('a')\n",
     "README.md": "# fixture\n",
-    ".gitignore": "__pycache__/\nquality_gate/test_shards.py\n",
+    ".gitignore": f"__pycache__/\n{SHARD_RUNNER}\n",
 }
 
 PYTHON_TEST_HEADER = (
@@ -403,10 +403,6 @@ class FixtureCase(unittest.TestCase):
         if isinstance(content, bytes):
             path.write_bytes(content)
         else:
-            if relative == ".gitignore" and SHARD_RUNNER not in content.splitlines():
-                if content and not content.endswith("\n"):
-                    content += "\n"
-                content += f"{SHARD_RUNNER}\n"
             path.write_text(content, encoding="utf-8")
         return path
 

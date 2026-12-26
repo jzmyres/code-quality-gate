@@ -607,10 +607,7 @@ class RepoMapTests(FixtureCase):
             result = self.git("-C", str(checkout), *arguments)
             self.assertEqual(result.returncode, 0, output(result))
         path = self.base / "gate-survey.json"
-        with (
-            mock.patch.object(python_crap, "_function_complexity", new=lambda node, module_tables: 1),
-            mock.patch("quality_gate.survey.public_definition_names", return_value=None),
-        ):
+        with mock.patch.object(python_crap, "_function_complexity", new=lambda node, module_tables: 1):
             result = self.run_qg("survey", "--map", str(path), repo=checkout, env={"TMPDIR": str(self.base)})
         self.assertEqual(result.returncode, 0, output(result))
         survey = report_object(json.loads(path.read_text(encoding="utf-8")))

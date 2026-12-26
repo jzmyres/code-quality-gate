@@ -11,7 +11,7 @@ from unittest import mock
 
 import support
 from support import (
-    GATE, PYTHON_TEST_HEADER, SHARD_COMMAND, TOOLS_LOCK, fixture_mapping, output, report_rows,
+    BASE_FILES, GATE, PYTHON_TEST_HEADER, SHARD_COMMAND, TOOLS_LOCK, fixture_mapping, output, report_rows,
     report_value,
 )
 
@@ -20,7 +20,6 @@ from quality_gate.json_input import array
 from quality_gate.json_input import field as json_field
 
 __all__ = ()
-
 
 
 CONFIG = r"""
@@ -477,7 +476,7 @@ class GateDeltaFixture:
 
     def seed_runtime_data_reads(self) -> Callable[..., _CheckRun]:
         self.test.write_config(RUNTIME_CONFIG)
-        self.test.add_file(".gitignore", "__pycache__/\nstate.txt\n")
+        self.test.add_file(".gitignore", BASE_FILES[".gitignore"] + "state.txt\n")
         self.test.add_file("state.txt", "ok")
         self.test.add_file(
             "tests/runtime_check.py",

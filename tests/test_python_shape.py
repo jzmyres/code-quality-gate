@@ -1932,7 +1932,6 @@ SHIPPED_FILES = {
     "tests/fixtures/example/input.toml": 'message = "test input"\n',
     "tools.lock.toml": (GATE / "tools.lock.toml").read_text(encoding="utf-8"),
     "LICENSE": "AGPL-3.0\n",
-    ".gitignore": "__pycache__/\n",
 }
 SHIPPED_WRAPPER = """\
 def build(value):
