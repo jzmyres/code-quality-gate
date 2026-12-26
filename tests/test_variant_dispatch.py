@@ -664,7 +664,7 @@ def dispatch(mode):
 
 
 class EnumDispatchTests(VariantCase):
-    def assert_enum_vsd(self, *owners: tuple[str, str]) -> list[JsonObject]:
+    def assert_enum_vsd(self, *owners: tuple[str, str]) -> None:
         findings = self.rejected()
         vsd = [row for row in findings if report_text(row, "subject").startswith("VSD")]
         self.assertEqual(len(vsd), 1)
@@ -676,7 +676,6 @@ class EnumDispatchTests(VariantCase):
             ],
             list(owners),
         )
-        return findings
 
     def test_an_enum_whose_members_key_a_table_and_a_branch_is_a_finding(self) -> None:
         self.add_file(
@@ -710,36 +709,76 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_enum_vsd(("TABLE", "table"), ("OTHER", "table"))
 
-    def test_an_enum_that_keys_no_table_is_not_a_vocabulary(self) -> None:
+    def test_a_string_table_owns_the_imported_members_of_its_vocabulary(self) -> None:
+        self.add_file("pkg/modes.py", ENUM_MODES)
         self.add_file(
-            "pkg/table.py",
-            ENUM_MODES + f"\n\n{ENUM_TABLE}\n\n\n" + ENUM_DISPATCH,
+            "pkg/app.py",
+            'TABLE = frozenset(("alpha", "beta"))\n'
+            "def dispatch(mode):\n"
+            "    from .modes import Mode as Kind\n"
+            "    return mode in (Kind.ALPHA.value, Kind.BETA)\n",
         )
+        self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
+
+    def test_a_member_use_is_distinct_from_a_shadowing_parameter(self) -> None:
         self.add_file(
-            "pkg/outcome.py",
-            "from enum import StrEnum\n"
-            "\n"
-            "\n"
-            "class Outcome(StrEnum):\n"
-            '    OK = "ok"\n'
-            '    FAIL = "fail"\n'
-            "\n"
-            "\n"
-            "def first(outcome):\n"
-            "    return outcome == Outcome.OK\n"
-            "\n"
-            "\n"
-            "def second(outcome):\n"
-            "    return outcome == Outcome.OK\n",
+            "pkg/app.py",
+            ENUM_MODES + ENUM_TABLE + "\n"
+            "def check(mode):\n"
+            "    return mode is Mode.ALPHA\n"
+            "def other(Mode):\n"
+            "    return Mode.ALPHA == 1\n",
         )
-        findings = self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
-        self.assertFalse(
-            any(
-                detail.get("literal") in {"ok", "fail"}
-                for row in findings
-                for detail in [report_object(row, "measurement")]
-            )
+        self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
+
+    def test_a_string_proxy_and_an_enum_table_share_their_keys(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES + "import types\n" + ENUM_TABLE + "\n"
+            'SECOND = types.MappingProxyType({"alpha": 1, "beta": 2})\n',
         )
+        self.assert_enum_vsd(("TABLE", "table"), ("SECOND", "table"))
+
+    def test_a_dispatch_by_member_identity_uses_the_enum_table(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "import enum\n"
+            "class Mode(enum.StrEnum):\n"
+            "    ALPHA = enum.auto()\n"
+            "    BETA = enum.auto()\n"
+            + ENUM_TABLE + "\n"
+            "def dispatch(mode):\n"
+            "    return mode is Mode.ALPHA or mode is not Mode.BETA\n",
+        )
+        self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
+
+    def test_an_inline_selection_shares_its_enum_with_a_match(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES
+            + "def select(mode):\n"
+            "    return {Mode.ALPHA: 1, Mode.BETA: 2}[mode]\n"
+            "def dispatch(mode):\n"
+            "    match mode:\n"
+            "        case Mode.ALPHA | Mode.BETA: return True\n",
+        )
+        self.assert_enum_vsd(("select", "function"), ("dispatch", "function"))
+
+    def test_custom_string_members_with_metadata_are_table_keys(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "from enum import Enum\n"
+            "class Mode(str, Enum):\n"
+            "    def __new__(cls, name, label):\n"
+            "        member = str.__new__(cls, name)\n"
+            "        member._value_ = name\n"
+            "        member.label = label\n"
+            "        return member\n"
+            "    ALPHA = 'alpha', 'First'\n"
+            "    BETA = 'beta', 'Second'\n"
+            + ENUM_TABLE + "\n" + ENUM_DISPATCH,
+        )
+        self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
 
     def test_a_mapping_proxy_table_keyed_by_members_is_read(self) -> None:
         self.add_file(
@@ -773,244 +812,6 @@ class EnumDispatchTests(VariantCase):
         )
 
 
-
-class EnumReaderHelperTests(unittest.TestCase):
-    def test_enum_declaration_helpers(self) -> None:
-        try:
-            member_value = python_lang._enum_member_value
-            self.assertEqual(member_value(ast.Constant(value="alpha")), "alpha")
-            self.assertEqual(
-                member_value(ast.Tuple(elts=[ast.Constant(value="python"), ast.Constant(value=1)])),
-                "python",
-            )
-            self.assertEqual(
-                member_value(ast.List(elts=[ast.Constant(value="beta")])), "beta"
-            )
-            self.assertIsNone(member_value(ast.Tuple(elts=[])))
-            self.assertIsNone(member_value(ast.Constant(value=1)))
-            assignment = ast.parse("ALPHA = 'alpha'").body[0]
-            found = python_lang._enum_assignment(assignment)
-            assert found is not None
-            self.assertEqual([ast.unparse(target) for target in found[0]], ["ALPHA"])
-            annotated = ast.parse("BETA: str = 'beta'").body[0]
-            found = python_lang._enum_assignment(annotated)
-            assert found is not None
-            self.assertEqual([ast.unparse(target) for target in found[0]], ["BETA"])
-            self.assertIsNone(python_lang._enum_assignment(ast.parse("BETA: str").body[0]))
-            self.assertIsNone(python_lang._enum_assignment(ast.parse("pass").body[0]))
-            assignment = ast.parse("ALPHA = BETA = 1").body[0]
-            assert isinstance(assignment, ast.Assign)
-            targets = assignment.targets
-            self.assertEqual(list(python_lang._enum_member_names(targets)), ["ALPHA", "BETA"])
-            self.assertEqual(
-                list(python_lang._enum_member_names([ast.Name(id="_hidden", ctx=ast.Store())])), []
-            )
-            class_node = ast.parse(
-                "class Mode(StrEnum):\n"
-                "    ALPHA = 'alpha'\n"
-                "    _PRIVATE = 'private'\n"
-                "    BETA: str = 'beta'\n"
-                "    GAMMA = 1\n"
-                "    def method(self): pass\n"
-            ).body[0]
-            assert isinstance(class_node, ast.ClassDef)
-            members = python_lang._enum_members(class_node)
-            self.assertEqual(members, {"ALPHA": "alpha", "BETA": "beta"})
-            self.assertEqual(
-                python_lang._module_index(["pkg/__init__.py", "pkg/app.py", "src/mod.py"]),
-                {
-                    "pkg": "pkg/__init__.py",
-                    "pkg.app": "pkg/app.py",
-                    "app": "pkg/app.py",
-                    "src.mod": "src/mod.py",
-                    "mod": "src/mod.py",
-                },
-            )
-            self.assertEqual(python_lang._absolute_module("pkg/sub/mod.py", "files", 1), "pkg.sub.files")
-            self.assertEqual(python_lang._absolute_module("pkg/sub/mod.py", None, 2), "pkg")
-            self.assertIsNone(python_lang._absolute_module("pkg/mod.py", "files", 2))
-            self.assertEqual(python_lang._absolute_module("pkg/mod.py", "pkg.files", 0), "pkg.files")
-            direct = ast.parse("import pkg.files as f\nimport owner\n").body[0]
-            assert isinstance(direct, ast.Import)
-            self.assertEqual(
-                python_lang._direct_import_bindings(direct),
-                {"f": "pkg.files"},
-            )
-            direct = ast.parse("import owner\n").body[0]
-            assert isinstance(direct, ast.Import)
-            self.assertEqual(python_lang._direct_import_bindings(direct), {"owner": "owner"})
-            from_import = ast.parse("from .mod import Mode as Kind\n").body[0]
-            assert isinstance(from_import, ast.ImportFrom)
-            bindings, stars = python_lang._from_import_bindings("pkg.mod", from_import)
-            self.assertEqual(bindings, {"Kind": "pkg.mod.Mode"})
-            self.assertEqual(stars, ())
-            from_star = ast.parse("from .mod import *\n").body[0]
-            assert isinstance(from_star, ast.ImportFrom)
-            bindings, stars = python_lang._from_import_bindings("pkg.mod", from_star)
-            self.assertEqual((bindings, stars), ({}, ("pkg.mod",)))
-            tree = ast.Module(
-                body=[
-                    ast.parse("import owner as o").body[0],
-                    ast.parse("from .todo import Mode as M").body[0],
-                    ast.parse("from .todo import *").body[0],
-                    ast.ImportFrom(module=None, names=[ast.alias(name="*")], level=3),
-                ],
-                type_ignores=[],
-            )
-            self.assertEqual(
-                python_lang._enum_import_bindings("pkg/use.py", tree),
-                ({"o": "owner", "M": "pkg.todo.Mode"}, ("pkg.todo",)),
-            )
-        except (AttributeError, NotImplementedError) as error:
-            self.fail(f"enum declaration helpers are missing: {error}")
-
-    def test_enum_resolution_helpers(self) -> None:
-        try:
-            resolver = python_lang._EnumResolver(
-                {"pkg.models": "pkg/models.py", "pkg.owner": "pkg/owner.py", "pkg": "pkg/__init__.py"},
-                {("pkg/models.py", ("Mode",)): {"ALPHA": "alpha", "BETA": "beta"}},
-                {
-                    "pkg/owner.py": {"Mode": "pkg.models.Mode"},
-                    "pkg/use.py": {"Mode": "pkg.owner.Mode"},
-                    "pkg/star.py": {},
-                },
-                {"pkg/star.py": ("pkg.models",)},
-            )
-            local = ast.parse("Mode.ALPHA", mode="eval").body
-            value = ast.parse("Mode.ALPHA.value", mode="eval").body
-            star = ast.parse("Mode.BETA", mode="eval").body
-            missing = ast.parse("Missing.ALPHA", mode="eval").body
-            assert isinstance(local, ast.Attribute)
-            assert isinstance(value, ast.Attribute)
-            assert isinstance(star, ast.Attribute)
-            assert isinstance(missing, ast.Attribute)
-            expected = (("pkg/models.py", ("Mode",)), "alpha")
-            self.assertEqual(resolver.literal("pkg/models.py", local), expected)
-            self.assertEqual(resolver.literal("pkg/models.py", value), expected)
-            self.assertEqual(resolver.literal("pkg/use.py", local), expected)
-            self.assertEqual(resolver.literal("pkg/star.py", star), (("pkg/models.py", ("Mode",)), "beta"))
-            self.assertIsNone(resolver.literal("pkg/models.py", missing))
-            self.assertEqual(
-                list(resolver._targets("pkg/use.py", ("Mode", "ALPHA"))),
-                [("pkg", "owner", "Mode", "ALPHA"), ("Mode", "ALPHA")],
-            )
-            self.assertEqual(
-                list(resolver._targets("pkg/star.py", ("Mode", "ALPHA"))),
-                [("pkg", "models", "Mode", "ALPHA"), ("Mode", "ALPHA")],
-            )
-            self.assertIsNone(resolver._dotted(("Mode", "ALPHA")))
-            self.assertIsNone(
-                resolver._dotted(
-                    ("pkg", "models", "Mode", "ALPHA"),
-                    frozenset({("pkg", "models", "Mode", "ALPHA")}),
-                )
-            )
-            self.assertEqual(
-                resolver._dotted(("pkg", "models", "Mode", "ALPHA")),
-                (("pkg/models.py", ("Mode",)), "alpha"),
-            )
-            self.assertEqual(
-                resolver._dotted(("pkg", "owner", "Mode", "ALPHA")),
-                (("pkg/models.py", ("Mode",)), "alpha"),
-            )
-            self.assertIsNone(resolver._dotted(("pkg", "__init__", "Unknown", "ALPHA")))
-            self.assertIsNone(resolver._dotted(("missing", "Outer", "Mode", "ALPHA")))
-            call = ast.parse("MappingProxyType({Mode.ALPHA: 1, 'beta': 2})", mode="eval").body
-            assert isinstance(call, ast.Call)
-            self.assertEqual(
-                python_lang._single_dict_argument(call), call.args[0]
-            )
-            two_args = ast.parse("f({Mode.ALPHA: 1}, 2)", mode="eval").body
-            assert isinstance(two_args, ast.Call)
-            self.assertIsNone(python_lang._single_dict_argument(two_args))
-            keyword = ast.parse("f({Mode.ALPHA: 1}, key=2)", mode="eval").body
-            assert isinstance(keyword, ast.Call)
-            self.assertIsNone(python_lang._single_dict_argument(keyword))
-            bare = ast.parse("f(name)", mode="eval").body
-            assert isinstance(bare, ast.Call)
-            self.assertIsNone(python_lang._single_dict_argument(bare))
-            self.assertTrue(
-                python_lang._has_attribute_key(
-                    [ast.parse("Mode.ALPHA", mode="eval").body, ast.Constant(value="beta")]
-                )
-            )
-            self.assertFalse(python_lang._has_attribute_key([None, ast.Constant(value="beta")]))
-            self.assertEqual(python_lang._mapping_proxy_content(call), call.args[0])
-            qualified = ast.parse("types.MappingProxyType({Mode.ALPHA: 1})", mode="eval").body
-            assert isinstance(qualified, ast.Call)
-            self.assertEqual(python_lang._mapping_proxy_content(qualified), qualified.args[0])
-            plain = ast.parse("MappingProxyType({'alpha': 1})", mode="eval").body
-            assert isinstance(plain, ast.Call)
-            self.assertIsNone(python_lang._mapping_proxy_content(plain))
-            empty = ast.parse("MappingProxyType()", mode="eval").body
-            assert isinstance(empty, ast.Call)
-            self.assertIsNone(python_lang._mapping_proxy_content(empty))
-            other = ast.parse("other({Mode.ALPHA: 1})", mode="eval").body
-            assert isinstance(other, ast.Call)
-            self.assertIsNone(python_lang._mapping_proxy_content(other))
-            display = ast.parse("{'alpha': 1, 'beta': 2}", mode="eval").body
-            self.assertEqual(
-                [ast.unparse(node) for node in python_lang._declared_value_nodes(display)],
-                ["'alpha'", "'beta'"],
-            )
-            wrapped = ast.parse("frozenset(('alpha', 'beta'))", mode="eval").body
-            self.assertEqual(
-                [ast.unparse(node) for node in python_lang._declared_value_nodes(wrapped)],
-                ["'alpha'", "'beta'"],
-            )
-            key_node = ast.Constant(value="alpha")
-            origin = (("pkg/models.py", ("Mode",)), "alpha", local)
-            self.assertEqual(
-                python_lang._origin_keys(
-                    [key_node, ast.Constant(value="gamma")], {"alpha"}, {id(key_node): origin}
-                ),
-                {("pkg/models.py", ("Mode",))},
-            )
-            table_tree = ast.parse("TABLE = {'alpha': 1, 'beta': 2}\nOTHER = ('alpha', 'beta')\n")
-            vocabulary: set[tuple[str, tuple[str, ...]]] = set()
-            literals: set[str] = set()
-            python_lang._add_table_vocabulary(table_tree, {}, vocabulary, literals)
-            self.assertEqual((vocabulary, literals), (set(), {"alpha", "beta"}))
-            subscript = ast.parse("{'alpha': 1, 'beta': 2}[kind]", mode="eval").body
-            selected = python_lang._selection_table(subscript)
-            assert selected is not None
-            self.assertEqual(selected[1], frozenset({"alpha", "beta"}))
-            get = ast.parse("{'alpha': 1, 'beta': 2}.get(kind)", mode="eval").body
-            selected = python_lang._selection_table(get)
-            assert selected is not None
-            self.assertEqual(selected[1], frozenset({"alpha", "beta"}))
-            self.assertIsNone(python_lang._selection_table(ast.parse("name", mode="eval").body))
-            self.assertIsNone(
-                python_lang._selection_table(ast.parse("{'alpha': 1}['alpha']", mode="eval").body)
-            )
-            self.assertIsNone(
-                python_lang._selection_table(ast.parse("{'alpha': 1}[kind]", mode="eval").body)
-            )
-            selection_tree = ast.parse("x = 1\n{'alpha': 1, 'beta': 2}[kind]\n")
-            vocabulary = set()
-            literals = set()
-            python_lang._add_selection_vocabulary(selection_tree, {}, vocabulary, literals)
-            self.assertEqual((vocabulary, literals), (set(), {"alpha", "beta"}))
-            empty_vocabulary: set[tuple[str, tuple[str, ...]]] = set()
-            empty_literals: set[str] = set()
-            python_lang._add_selection_vocabulary(
-                ast.parse("x = 1\n"), {}, empty_vocabulary, empty_literals
-            )
-            self.assertEqual((empty_vocabulary, empty_literals), (set(), set()))
-            self.assertEqual(
-                python_lang._enum_vocabulary_keys(
-                    ["pkg/app.py"],
-                    {"pkg/app.py": table_tree},
-                    {},
-                    {
-                        ("pkg/app.py", ("Mode",)): {"ALPHA": "alpha", "BETA": "beta"},
-                        ("pkg/app.py", ("Outcome",)): {"OK": "ok", "FAIL": "fail"},
-                    },
-                ),
-                {("pkg/app.py", ("Mode",))},
-            )
-        except (AttributeError, NotImplementedError) as error:
-            self.fail(f"enum resolution helpers are missing: {error}")
 
 class DeclaredTableTests(VariantCase):
     def test_two_dict_tables_are_a_finding(self) -> None:

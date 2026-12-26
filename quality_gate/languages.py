@@ -16,7 +16,7 @@ from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
 from .launches import InterpreterContract, LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef
+from .policy import CheckDef, Config
 from .runner import RunResult, Scratch
 from .test_results import SuiteDriver
 from .type_check import TypesSpec
@@ -263,8 +263,16 @@ class VariantShapes:
         self.readers.update(other.readers)
 
 
+class VariantPaths(list[str]):
+    """Carry the selected files and their import context together for name resolution."""
+
+    def __init__(self, paths: Iterable[str], config: Config) -> None:
+        super().__init__(paths)
+        self.config = config
+
+
 type FixedPositions = Mapping[str, frozenset[str]]
-type VariantDriver = Callable[[Path, list[str], FixedPositions], VariantShapes]
+type VariantDriver = Callable[[Path, VariantPaths, FixedPositions], VariantShapes]
 
 
 class FunctionShape(Protocol):

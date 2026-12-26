@@ -285,7 +285,8 @@ def _read_shapes(
     production: _Production = {}
     for language, paths in partition_languages(context.registered_languages(selected)).items():
         read, record = language_for(language)
-        shapes.extend(read(context.root, paths, defaultdict(frozenset, record.fixed_positions or {})))
+        files = languages.VariantPaths(paths, context.config)
+        shapes.extend(read(context.root, files, defaultdict(frozenset, record.fixed_positions or {})))
         production.update(dict.fromkeys(paths, record.sourced_tables))
     shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     return shapes, production

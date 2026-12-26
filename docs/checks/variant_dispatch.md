@@ -23,11 +23,12 @@ An owner's vocabulary is the union of the literal sets found by its reader.
   operand is not a constant; a literal tuple, list or set display used with `in` or `not in`
   against a non-constant; a `match` statement's literal case patterns; a dict display with at
   least two string-literal keys, other keys ignored, that is subscripted, or read with `.get`,
-  by a non-constant. An enum whose string-valued members key a declared table is a vocabulary of
-  that table: a member reference and its string value are the same name, so a set written with
-  either spelling, or both, is one vocabulary. An enum whose members key no table is not a
-  vocabulary, so comparing its members stays allowed. Member references resolve across imports
-  and through a member's `.value`.
+  by a non-constant.
+* A Python enum joins a table's vocabulary when a member keys the table or at least two of its
+  string values occur in that table. A lone coincidental string does not make an enum a
+  vocabulary. The reader follows Python import bindings and treats a member, its `.value`
+  and its string value as one name. It reads identity comparisons with members, the default
+  lowercase values of `auto()` in a `StrEnum`, and enum-keyed dictionaries wrapped in `MappingProxyType`.
 * A Python table is a module-level assignment (or annotated assignment) to a name whose value is a
   dict display with all string keys, or a tuple, list, set or `frozenset(...)` display of string
   elements, with at least two literals; its set is its keys or elements, and a nested tuple, list or
