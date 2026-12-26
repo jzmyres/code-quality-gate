@@ -13,7 +13,7 @@ import itertools
 import os
 import re
 import sys
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
@@ -1128,32 +1128,84 @@ class _CodeFunction:
     category: str
     language: str
     function: FunctionShape
+    literal_line: int | None
+
+    @property
+    def location(self) -> Location:
+        if self.literal_line is not None:
+            return Location(self.path, self.literal_line, self.literal_line)
+        return Location(self.path, self.function.start_line, self.function.end_line)
 
 
-@dataclass(frozen=True)
+@dataclass
+class _RefactorSources:
+    contents: dict[str, dict[str, bytes]] = field(default_factory=lambda: defaultdict(dict))
+    origins: dict[str, tuple[str, int | None]] = field(default_factory=dict)
+    tests: set[str] = field(default_factory=set)
+
+    def add(
+        self, language: str, name: str, content: bytes, category: str, path: str, line: int | None,
+    ) -> None:
+        self.contents[language][name] = content
+        self.origins[name] = path, line
+        if category == "test":
+            self.tests.add(name)
+
+    def write_hosts(
+        self, root: Path, languages: frozenset[str], refused: Mapping[str, str],
+    ) -> dict[str, str]:
+        """Materialize readable historical hosts for the embedded program reader."""
+        hosts: dict[str, str] = {}
+        for language in sorted(self.contents.keys() & languages):
+            for path, blob in self.contents[language].items():
+                if path not in refused:
+                    target = root / path
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(blob)
+                    hosts[path] = language
+        return hosts
+
+
+@dataclass
 class _TreeRead:
-    production: dict[str, tuple[_CodeFunction, ...] | None]
-    reasons: dict[str, str]
-    other: tuple[_CodeFunction, ...] = ()
+    functions: list[_CodeFunction] = field(default_factory=list)
+    reasons: dict[str, str] = field(default_factory=dict)
+
+    def read(self, env: _RefactorEnv, sources: _RefactorSources) -> None:
+        """Read each language and attribute each definition to its containing file."""
+        for language, contents in sorted(sources.contents.items()):
+            refusals: dict[str, str] = {}
+            indexes = env.measure(language, contents, sources.tests, refusals)
+            for name, reason in refusals.items():
+                path, _line = sources.origins[name]
+                self.reasons[path] = reason.removeprefix(f"{name}: ")
+            for name, index in indexes.items():
+                path, line = sources.origins[name]
+                category = "test" if index.is_test else "production"
+                self.functions.extend(
+                    _CodeFunction(path, category, language, function, line)
+                    for function in index.functions
+                )
 
 
 @dataclass
 class _RefactorState:
-    production: dict[str, tuple[_CodeFunction, ...] | None] = field(default_factory=dict)
+    totals: Counter[str] = field(default_factory=Counter)
     reasons: dict[str, str] = field(default_factory=dict)
 
     def copy(self) -> _RefactorState:
         """Keep both maps independent from the running history state."""
-        return _RefactorState(dict(self.production), dict(self.reasons))
+        return _RefactorState(self.totals.copy(), self.reasons.copy())
 
-
-@dataclass(frozen=True)
-class _BlobPlacement:
-    path: str
-    blob: bytes
-    category: str | None
-    language: str | None
-    reason: str | None
+    def apply(self, paths: Iterable[str], tree: _TreeRead) -> None:
+        """Replace the touched paths with their production complexity and read failures."""
+        for path in paths:
+            self.totals.pop(path, None)
+            self.reasons.pop(path, None)
+        self.reasons.update(tree.reasons)
+        for item in tree.functions:
+            if item.category == "production":
+                self.totals[item.path] += item.function.cc
 
 
 @dataclass(frozen=True)
@@ -1243,29 +1295,6 @@ def _blob_kind(context: AdapterContext, path: str, blob: bytes) -> tuple[str | N
     return ("test" if InventoryClasses.is_test(kind) else "production"), source.language
 
 
-def _classify_blob(
-    context: AdapterContext, path: str, blob: bytes, readers: Mapping[str, _ShapeReader],
-) -> _BlobPlacement:
-    """Place one blob by class and measurement availability."""
-    category, language = _blob_kind(context, path, blob)
-    if category is None or language in readers:
-        return _BlobPlacement(path, blob, category, language, None)
-    reason = (
-        f"{language or 'unknown language'}: shape facts not measured"
-        if category == "production" else None
-    )
-    return _BlobPlacement(path, blob, category, None, reason)
-
-
-def _functions_of(
-    values: Mapping[str, tuple[_CodeFunction, ...] | None],
-) -> list[_CodeFunction]:
-    """Keep the measured functions from a group read."""
-    return [
-        item for functions in values.values() if functions is not None for item in functions
-    ]
-
-
 @dataclass(frozen=True)
 class _RefactorEnv:
     """Shared context, repository handle and reader tables for one refactor range walk."""
@@ -1274,6 +1303,19 @@ class _RefactorEnv:
     repository: Repository
     readers: Mapping[str, _ShapeReader]
     embedded_languages: frozenset[str]
+
+    def measure(
+        self, language: str, contents: Mapping[str, bytes], tests: set[str], refusals: dict[str, str],
+    ) -> Mapping[str, FileIndex[FunctionShape]]:
+        """Collect shape evidence or a refusal for each source of one language."""
+        if language not in self.readers:
+            refusals.update(dict.fromkeys(contents, f"{language}: shape facts not measured"))
+            return {}
+        request = ShapeSources(
+            self.context.root, contents, suites=frozenset(tests.intersection(contents)),
+            python_import_roots=self.context.config.python_import_roots,
+        )
+        return read_shapes(self.readers[language].driver, request, refusals)
 
 
 def _build_refactor_env(
@@ -1289,205 +1331,52 @@ def _build_refactor_env(
     return _RefactorEnv(context, repository, readers, embedded_languages)
 
 
-def _read_group(
-    env: _RefactorEnv, language: str, contents: Mapping[str, bytes], category: str,
-) -> tuple[dict[str, tuple[_CodeFunction, ...] | None], dict[str, str]]:
-    request = ShapeSources(
-        env.context.root, dict(contents),
-        suites=frozenset(contents) if category == "test" else frozenset(),
-        python_import_roots=env.context.config.python_import_roots,
-    )
-    refusals: dict[str, str] = {}
-    indexes = read_shapes(env.readers[language].driver, request, refusals)
-    values: dict[str, tuple[_CodeFunction, ...] | None] = {}
-    reasons: dict[str, str] = {}
-    for path in sorted(contents):
-        if path in refusals:
-            values[path] = None
-            reasons[path] = refusals[path].removeprefix(f"{path}: ")
-        else:
-            values[path] = tuple(
-                _CodeFunction(path, category, language, function)
-                for function in indexes[path].functions
-            )
-    return values, reasons
-
-
-def _production_functions(
-    env: _RefactorEnv, placements: Sequence[_BlobPlacement],
-) -> tuple[dict[str, tuple[_CodeFunction, ...] | None], dict[str, str]]:
-    production: dict[str, tuple[_CodeFunction, ...] | None] = {}
-    reasons: dict[str, str] = {}
-    groups: dict[str, dict[str, bytes]] = defaultdict(dict)
-    for item in placements:
-        if item.category != "production":
-            continue
-        if item.language is None:
-            production[item.path] = None
-            reasons[item.path] = item.reason or "shape facts not measured"
-        else:
-            groups[item.language][item.path] = item.blob
-    for language, contents in sorted(groups.items()):
-        values, group_reasons = _read_group(env, language, contents, "production")
-        production.update(values)
-        reasons.update(group_reasons)
-    return production, reasons
-
-
-def _test_functions(env: _RefactorEnv, placements: Sequence[_BlobPlacement]) -> list[_CodeFunction]:
-    groups: dict[str, dict[str, bytes]] = defaultdict(dict)
-    for item in placements:
-        if item.category == "test" and item.language in env.readers:
-            assert item.language is not None
-            groups[item.language][item.path] = item.blob
-    functions: list[_CodeFunction] = []
-    for language, contents in sorted(groups.items()):
-        values, _reasons = _read_group(env, language, contents, "test")
-        functions.extend(_functions_of(values))
-    return functions
-
-
-def _embedded_hosts(
-    env: _RefactorEnv,
-    placements: Sequence[_BlobPlacement],
-    production: Mapping[str, tuple[_CodeFunction, ...] | None],
-    categories: tuple[str, ...],
-) -> dict[str, tuple[bytes, str, str]]:
-    hosts: dict[str, tuple[bytes, str, str]] = {}
-    for item in placements:
-        category = item.category
-        if category not in categories or item.language not in env.embedded_languages:
-            continue
-        if category == "production" and production.get(item.path) is None:
-            continue
-        assert item.language is not None
-        assert category is not None
-        hosts[item.path] = (item.blob, item.language, category)
-    return hosts
-
-
-def _measure_embedded_group(
-    env: _RefactorEnv,
-    language: str,
-    contents: Mapping[str, bytes],
-    origins: Mapping[str, tuple[str, str]],
-) -> tuple[list[_CodeFunction], dict[str, str]]:
-    request = ShapeSources(
-        env.context.root, dict(contents), suites=frozenset(),
-        python_import_roots=env.context.config.python_import_roots,
-    )
-    refusals: dict[str, str] = {}
-    indexes = read_shapes(env.readers[language].driver, request, refusals)
-    functions: list[_CodeFunction] = []
-    for virtual, index in indexes.items():
-        path, category = origins[virtual]
-        functions.extend(
-            _CodeFunction(path, category, language, function)
-            for function in index.functions
-        )
-    unmeasured: dict[str, str] = {}
-    for virtual, reason in refusals.items():
-        path, _category = origins[virtual]
-        unmeasured[path] = reason.removeprefix(f"{virtual}: ")
-    return functions, unmeasured
-
-
-def _measure_embedded(
-    env: _RefactorEnv,
-    categories: Mapping[str, str],
-    selected: Sequence[tuple[str, int, embedded_programs.SourceText]],
-    errors: Sequence[comments.ReadError],
-) -> tuple[list[_CodeFunction], dict[str, str]]:
-    unmeasured = {
-        error.path: error.text.removeprefix(f"{error.path}: ") for error in errors
-    }
-    grouped: dict[str, dict[str, bytes]] = defaultdict(dict)
-    origins: dict[str, tuple[str, str]] = {}
-    for index, (language, _count, text) in enumerate(selected):
-        category = categories[text.path]
-        if language not in env.readers:
-            unmeasured[text.path] = f"{language}: shape facts not measured"
-            continue
+def _read_programs(
+    env: _RefactorEnv, root: Path, hosts: Mapping[str, str], tests: AbstractSet[str], tree: _TreeRead,
+) -> None:
+    if not hosts:
+        return
+    source = comments.CommentSource(root, CheckDeadline.remaining, 30)
+    programs, errors = embedded_programs.measure_programs(source, hosts, env.context.language_drivers)
+    for error in errors:
+        tree.reasons[error.path] = error.text.removeprefix(f"{error.path}: ")
+    sources = _RefactorSources()
+    for index, (language, _count, text) in enumerate(programs):
         virtual = f"{text.path}.__embedded_{text.line}_{index}"
-        grouped[language][virtual] = text.text.encode("utf-8", "replace")
-        origins[virtual] = (text.path, category)
-    functions: list[_CodeFunction] = []
-    for language, contents in sorted(grouped.items()):
-        found, group_unmeasured = _measure_embedded_group(env, language, contents, origins)
-        functions.extend(found)
-        unmeasured.update(group_unmeasured)
-    return functions, unmeasured
-
-
-def _embedded_functions(
-    env: _RefactorEnv, hosts: Mapping[str, tuple[bytes, str, str]],
-) -> tuple[list[_CodeFunction], dict[str, str]]:
-    with Scratch.directory(prefix="qg-shape-embedded-") as directory:
-        root = Path(directory)
-        for path, (blob, _language, _category) in sorted(hosts.items()):
-            target = root / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(blob)
-        source = comments.CommentSource(root, CheckDeadline.remaining, 30)
-        selected, errors = embedded_programs.measure_programs(
-            source, {path: language for path, (_blob, language, _category) in hosts.items()},
-            env.context.language_drivers,
-        )
-    categories = {path: category for path, (_blob, _language, category) in hosts.items()}
-    return _measure_embedded(env, categories, selected, errors)
-
-
-def _merge_embedded(
-    env: _RefactorEnv,
-    placements: Sequence[_BlobPlacement],
-    production: dict[str, tuple[_CodeFunction, ...] | None],
-    reasons: dict[str, str],
-    *,
-    include_tests: bool,
-) -> list[_CodeFunction]:
-    categories: tuple[str, ...] = ("production", "test") if include_tests else ("production",)
-    hosts = _embedded_hosts(env, placements, production, categories)
-    embedded, unmeasured = _embedded_functions(env, hosts) if hosts else ([], {})
-    for item in embedded:
-        if item.category == "production":
-            current = production.get(item.path)
-            assert current is not None
-            production[item.path] = (*current, item)
-    for path, reason in unmeasured.items():
-        production[path] = None
-        reasons[path] = reason
-    return embedded
+        category = "test" if text.path in tests else "production"
+        sources.add(language, virtual, text.text.encode("utf-8"), category, text.path, text.line)
+    tree.read(env, sources)
 
 
 def _read_tree(
     env: _RefactorEnv, blobs: Mapping[str, bytes], *, all_categories: bool,
 ) -> _TreeRead:
     """Classify and measure every supplied blob of one commit tree."""
-    placements = [
-        _classify_blob(env.context, path, blobs[path], env.readers)
-        for path in sorted(blobs)
-    ]
-    production, reasons = _production_functions(env, placements)
-    embedded = _merge_embedded(
-        env, placements, production, reasons, include_tests=all_categories,
-    )
-    if not all_categories:
-        return _TreeRead(production, reasons)
-    other = _test_functions(env, placements)
-    other.extend(item for item in embedded if item.category == "test")
-    return _TreeRead(production, reasons, tuple(other))
+    sources = _RefactorSources()
+    categories = {"production", "test"} if all_categories else {"production"}
+    for path, blob in sorted(blobs.items()):
+        category, language = _blob_kind(env.context, path, blob)
+        if category in categories:
+            assert category is not None
+            sources.add(language or "unknown language", path, blob, category, path, None)
+    tree = _TreeRead()
+    tree.read(env, sources)
+    with Scratch.directory(prefix="qg-shape-embedded-") as directory:
+        root = Path(directory)
+        hosts = sources.write_hosts(root, env.embedded_languages, tree.reasons)
+        _read_programs(env, root, hosts, sources.tests, tree)
+    for path in sources.tests:
+        tree.reasons.pop(path, None)
+    return tree
 
 
 def _adjust_head_state(env: _RefactorEnv, state: _RefactorState, head: str) -> None:
     dirty = _dirty_paths(env.repository, head)
-    for path in dirty:
-        state.production.pop(path, None)
-        state.reasons.pop(path, None)
     sources = BaseSources(env.context.root, head)
     blobs = {
         path: sources.blob(path) for path in sorted(dirty) if path in sources.regular_paths
     }
-    _apply_tree(state, dirty, _read_tree(env, blobs, all_categories=False))
+    state.apply(dirty, _read_tree(env, blobs, all_categories=False))
 
 
 def _propagate_parents(
@@ -1498,8 +1387,8 @@ def _propagate_parents(
         branch = state if index == len(parents) - 1 else state.copy()
         entries = _diff_entries(env.repository, parent, commit_sha)
         blobs = _blobs_at(env.repository, parent, entries, old=True)
-        _apply_tree(
-            branch, [entry.path for entry in entries],
+        branch.apply(
+            [entry.path for entry in entries],
             _read_tree(env, blobs, all_categories=False),
         )
         states[parent] = branch
@@ -1517,11 +1406,11 @@ def _visit_refactor(
         env, _blobs_at(env.repository, commit.sha, entries, old=False), all_categories=True,
     )
     commit_state = current.copy()
-    _apply_tree(commit_state, paths, commit_read)
+    commit_state.apply(paths, commit_read)
     parent_read = _read_tree(
         env, _blobs_at(env.repository, commit.parent, entries, old=True), all_categories=True,
     )
-    _apply_tree(current, paths, parent_read)
+    current.apply(paths, parent_read)
     outcome = _evaluate_refactor(commit, current, commit_state, parent_read, commit_read)
     if _unvisited_needed(commit.parents[:1], needed, states):
         assert commit.parent is not None
@@ -1559,59 +1448,21 @@ def _judge_commits(
 
 
 def _head_state(env: _RefactorEnv, shapes: Sequence[_ShapeInput]) -> _RefactorState:
-    """Reduce the current tree to its production function map, including embedded programs."""
-    grouped: dict[str, list[_CodeFunction]] = defaultdict(list)
-    production: dict[str, tuple[_CodeFunction, ...] | None] = {}
-    placements: list[_BlobPlacement] = []
+    """Sum production complexity by path, including programs in unchanged files."""
+    state = _RefactorState()
+    paths: list[str] = []
     for shape in shapes:
+        paths.extend(shape.paths)
         for function in shape.functions:
-            grouped[function.path].append(
-                _CodeFunction(function.path, "production", "", function),
-            )
-        for path in shape.paths:
-            production[path] = tuple(grouped.get(path, ()))
-            blob = (env.context.root / path).read_bytes()
-            language = Source.of_blob(path, blob).language
-            if language in env.embedded_languages:
-                placements.append(_BlobPlacement(path, blob, "production", language, None))
-    assert grouped.keys() <= production.keys()
-    reasons: dict[str, str] = {}
-    _merge_embedded(env, placements, production, reasons, include_tests=False)
-    return _RefactorState(production, reasons)
-
-
-def _state_total(state: _RefactorState) -> int:
-    """Sum complexity of the measured production functions of one tree."""
-    return sum(
-        item.function.cc for value in state.production.values()
-        if value is not None for item in value
-    )
-
-
-def _apply_tree(state: _RefactorState, paths: Iterable[str], tree: _TreeRead) -> None:
-    """Replace the touched paths of the running state with one tree's results."""
-    for path in paths:
-        if path in tree.production:
-            value = tree.production[path]
-            if value is None:
-                state.production[path] = None
-                state.reasons[path] = tree.reasons.get(path, f"{path}: shape facts not measured")
-            else:
-                state.production[path] = value
-                state.reasons.pop(path, None)
-        else:
-            state.production.pop(path, None)
-            state.reasons.pop(path, None)
-
-
-def _tree_items(read: _TreeRead) -> list[_CodeFunction]:
-    """Collect production and test functions of one touched tree."""
-    items = [
-        item for functions in read.production.values() if functions is not None
-        for item in functions
-    ]
-    items.extend(read.other)
-    return items
+            state.totals[function.path] += function.cc
+    hosts = {
+        path: language for path, language in env.context.registered_languages(paths).items()
+        if language in env.embedded_languages
+    }
+    tree = _TreeRead()
+    _read_programs(env, env.context.root, hosts, set(), tree)
+    state.apply((), tree)
+    return state
 
 
 def _match_functions(
@@ -1707,12 +1558,12 @@ def _unmeasured_record(
     """Name one production file that either tree could not measure."""
     trees: list[str] = []
     reasons: list[str] = []
-    if parent_state.production.get(path) is None and path in parent_state.production:
+    if path in parent_state.reasons:
         trees.append("parent")
-        reasons.append(parent_state.reasons.get(path, f"{path}: shape facts not measured"))
-    if commit_state.production.get(path) is None and path in commit_state.production:
+        reasons.append(parent_state.reasons[path])
+    if path in commit_state.reasons:
         trees.append("commit")
-        reasons.append(commit_state.reasons.get(path, f"{path}: shape facts not measured"))
+        reasons.append(commit_state.reasons[path])
     return _RefactorUnmeasured(path, commit.sha, tuple(trees), "; ".join(reasons))
 
 
@@ -1720,10 +1571,7 @@ def _unmeasured_records(
     commit: _CommitRecord, parent_state: _RefactorState, commit_state: _RefactorState,
 ) -> list[_RefactorUnmeasured]:
     """Deduplicate the unmeasured production files of one comparison."""
-    paths = {
-        path for state in (parent_state, commit_state)
-        for path, value in state.production.items() if value is None
-    }
+    paths = parent_state.reasons.keys() | commit_state.reasons.keys()
     return [
         _unmeasured_record(commit, path, parent_state, commit_state)
         for path in sorted(paths)
@@ -1754,10 +1602,7 @@ def _refactor_finding(
         "limit": before,
         "functions": functions,
     }
-    locations = tuple(
-        Location(item.path, item.function.start_line, item.function.end_line)
-        for _payload, _text, item in entries
-    )
+    locations = tuple(item.location for _payload, _text, item in entries)
     location = str(locations[0]) if locations else commit.sha
     return Finding(
         subject, 1, location, measurement, locations,
@@ -1773,8 +1618,8 @@ def _evaluate_refactor(
     commit_read: _TreeRead,
 ) -> tuple[Finding | None, list[_RefactorUnmeasured], JsonObject]:
     """Compare one refactor commit's totals with its parent."""
-    before = _state_total(parent_state)
-    after = _state_total(commit_state)
+    before = parent_state.totals.total()
+    after = commit_state.totals.total()
     unmeasured = _unmeasured_records(commit, parent_state, commit_state)
     if unmeasured:
         return None, unmeasured, {
@@ -1788,7 +1633,7 @@ def _evaluate_refactor(
             ],
         }
     pairs, parent_left, commit_left = _match_functions(
-        _tree_items(parent_read), _tree_items(commit_read), lambda item: item.function.identity,
+        parent_read.functions, commit_read.functions, lambda item: item.function.identity,
     )
     exact, parent_left, commit_left = _match_functions(
         parent_left, commit_left, lambda item: (item.language, item.function.definition),
@@ -1815,18 +1660,6 @@ def _evaluate_refactor(
     return _refactor_finding(commit, before, after, entries, functions), [], row
 
 
-def _missing_reader_reason(name: str | None, readers: Mapping[str, _ShapeReader]) -> str | None:
-    """Explain when a production class has no complexity reader."""
-    return (
-        f"{name.removesuffix('-test')}: shape facts not measured"
-        if name is not None
-        and InventoryClasses.is_code(name)
-        and not InventoryClasses.is_test(name)
-        and name.removesuffix("-test") not in readers
-        else None
-    )
-
-
 def _record_missing_readers(
     context: AdapterContext,
     readers: Mapping[str, _ShapeReader],
@@ -1834,12 +1667,11 @@ def _record_missing_readers(
 ) -> None:
     """Mark production files whose language cannot supply complexity in the baseline."""
     for path in context.files:
-        if path in state.production:
+        name = context.classes.get(path)
+        if not InventoryClasses.is_code(name) or InventoryClasses.is_test(name):
             continue
-        reason = _missing_reader_reason(context.classes.get(path), readers)
-        if reason is not None:
-            state.production[path] = None
-            state.reasons[path] = reason
+        if name not in readers:
+            state.reasons[path] = f"{name}: shape facts not measured"
 
 
 def _dirty_paths(repository: Repository, head: str) -> set[str]:
