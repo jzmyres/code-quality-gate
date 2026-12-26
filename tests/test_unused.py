@@ -529,6 +529,37 @@ echo "$shell_forgotten"
             {"sample-forgotten", "forgotten", "shell_forgotten", "self_value", "self_recursive"},
         )
 
+    def test_shell_literal_words_keep_definitions_like_quoted_words(self) -> None:
+        self.add_file("src/sample.sh", """\
+quoted_arg() { :; }
+bare_arg() { :; }
+quoted_array() { :; }
+array_item() { :; }
+quoted_assign() { :; }
+assigned_value() { :; }
+trap_handler() { :; }
+other_file() { :; }
+self_named() { :; run_step self_named; }
+self_array() { :; arr=(self_array); }
+self_assign() { :; value=self_assign; }
+test_named() { :; }
+untouched() { :; }
+run_step two "quoted_arg"
+run_step one bare_arg
+quoted_array_value=("quoted_array")
+arr=(array_item)
+quoted_assign_value="quoted_assign"
+value=assigned_value
+trap trap_handler EXIT
+""")
+        self.add_file("src/other.sh", "run_step bare_other other_file\n")
+        self.add_file("tests/shape-suite.sh", "run_step test_named\n")
+        self.add_file("tests/shape-suite.el", "")
+        self.assertEqual(
+            self.names(),
+            {"self_named", "self_array", "self_assign", "test_named", "untouched"},
+        )
+
     def test_elisp_string_reference_from_production_keeps_definition_alive(self) -> None:
         self.add_file("src/sample.el", "(defun sample-forgotten () 1)\n")
         self.add_file("tests/shape-suite.el", "")

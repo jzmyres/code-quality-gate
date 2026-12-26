@@ -1830,6 +1830,7 @@ class _ShellShapeSyntax:
     invocation: _ShellInvocation | None
     operator: str
     background: bool
+    head: JsonObject | None
 
     @property
     def child_shell(self) -> bool:
@@ -1845,11 +1846,12 @@ def _shell_shape_syntax(node: JsonObject, kind: str, fields: _ShellFields) -> _S
     operator = fields.read(node, "Op", str) if "Op" in node else ""
     prefix, suffix = _SHELL_TOKEN_MARKERS.get(kind, ((kind,), ()))
     prefix = _shell_token_head(node, kind, operator, fields, prefix)
+    invocation = _shell_shape_invocation(node, fields) if kind == _SHELL_CALL else None
+    head = invocation.head if invocation is not None else None
     return _ShellShapeSyntax(
         kind, tuple(_shell_children(node, kind, schema, fields)), prefix, suffix,
-        _shell_decisions(node, kind, operator, fields),
-        _shell_shape_invocation(node, fields) if kind == _SHELL_CALL else None,
-        operator, bool(node.get("Background") or node.get("Coprocess")),
+        _shell_decisions(node, kind, operator, fields), invocation,
+        operator, bool(node.get("Background") or node.get("Coprocess")), head,
     )
 
 
@@ -1865,8 +1867,6 @@ def _shell_all_forwarded(positional: tuple[str, ...]) -> bool:
 
 
 _SHELL_UNKNOWN_ARGUMENT = _ShellArgument(None, None)
-_SHELL_CALLBACKS = {b"trap": 2}
-_SHELL_SUITE_CALLBACKS = {**_SHELL_CALLBACKS, b"run": 1}
 
 
 @dataclass(frozen=True)
@@ -1875,13 +1875,7 @@ class _ShellInvocation:
     arguments: tuple[_ShellArgument, ...]
     line: int
     assignments: bool
-
-    def targets(self, callbacks: Mapping[bytes, int]) -> Iterator[str]:
-        yield self.name.decode("utf-8", "replace")
-        if (required := callbacks.get(self.name)) is not None and len(self.arguments) >= required:
-            literal = self.arguments[0].literal
-            if literal is not None and _SHELL_NAME.fullmatch(name := literal.decode("utf-8", "replace")):
-                yield name
+    head: JsonObject
 
     def wrapper(self) -> Wrapper | None:
         if self.assignments or _SHELL_UNKNOWN_ARGUMENT in self.arguments:
@@ -1891,16 +1885,6 @@ class _ShellInvocation:
             constants = len(self.arguments) - len(positional)
             return Wrapper(self.name.decode("utf-8", "replace"), positional, constants)
         return None
-
-
-def _shell_call_sites(
-    invocation: _ShellInvocation, source: str, enclosing: tuple[str, ...], callbacks: Mapping[bytes, int],
-) -> Iterator[CallSite]:
-    """Bind function calls and proved callbacks to their declaring shell scope."""
-    caller = next(iter(enclosing), None)
-    for target in invocation.targets(callbacks):
-        yield CallSite(target, target, source, invocation.line, caller,
-                       enclosing=enclosing, namespace=SourceLanguage.BASH.call_namespace)
 
 
 def _shell_shape_argument(node: JsonObject, fields: _ShellFields) -> _ShellArgument:
@@ -1923,7 +1907,45 @@ def _shell_shape_invocation(node: JsonObject, fields: _ShellFields) -> _ShellInv
     return _ShellInvocation(
         name, tuple(_shell_shape_argument(arg, fields) for arg in args[1:]),
         fields.read(node, "Pos.Line", int), bool(fields.nodes(node, "Assigns", _SHELL_CALL)),
+        args[0],
     )
+
+
+def _shell_bare_literal(
+    part: JsonObject, fields: _ShellFields,
+) -> Iterator[tuple[str, int]]:
+    yield fields.read(part, "Value", str), fields.read(part, "Pos.Line", int)
+
+
+def _shell_quoted_single(
+    part: JsonObject, fields: _ShellFields,
+) -> Iterator[tuple[str, int]]:
+    yield (
+        fields.read(part, "Value", str, _SHELL_SINGLE_QUOTE),
+        fields.read(part, "Pos.Line", int),
+    )
+
+
+def _shell_quoted_double(
+    part: JsonObject, fields: _ShellFields,
+) -> Iterator[tuple[str, int]]:
+    yield from (
+        (fields.read(inner, "Value", str), fields.read(inner, "Pos.Line", int))
+        for inner in fields.nodes(part, "Parts", _SHELL_DOUBLE_QUOTE)
+        if fields.read(inner, "Type", str) == _SHELL_LITERAL
+    )
+
+
+_SHELL_QUOTED_PARTS: dict[
+    str, Callable[[JsonObject, _ShellFields], Iterator[tuple[str, int]]],
+] = {
+    _SHELL_SINGLE_QUOTE: _shell_quoted_single,
+    _SHELL_DOUBLE_QUOTE: _shell_quoted_double,
+}
+_SHELL_LITERAL_PARTS = {
+    **_SHELL_QUOTED_PARTS,
+    _SHELL_LITERAL: _shell_bare_literal,
+}
 
 
 @dataclass(frozen=True)
@@ -1935,7 +1957,6 @@ class _ShellBody:
 @dataclass
 class _ShellShape:
     fields: _ShellFields
-    callbacks: Mapping[bytes, int]
     functions: list[NativeFunction] = field(default_factory=list)
     calls: list[CallSite] = field(default_factory=list)
     strings: list[tuple[str, int]] = field(default_factory=list)
@@ -1969,10 +1990,10 @@ class _ShellShape:
 
     def walk(
         self, node: JsonObject, kind: str, enclosing: tuple[str, ...] = (), *,
-        top: bool = True,
+        top: bool = True, bare: bool = True,
     ) -> _ShellBody:
         syntax = _shell_shape_syntax(node, kind, self.fields)
-        self.strings.extend(self.literals(node, syntax))
+        self.strings.extend(self.literals(node, syntax, bare=bare))
         self.record_values(node, syntax.kind, top=top)
         self.record_expansion(node, syntax.kind, enclosing)
         if syntax.kind == "FuncDecl":
@@ -1980,29 +2001,35 @@ class _ShellShape:
             return _ShellBody(0, (*syntax.prefix, *function.tokens))
         if (invocation := syntax.invocation) is not None:
             self.invocations[id(node)] = invocation
-            self.calls.extend(_shell_call_sites(invocation, self.fields.source, enclosing, self.callbacks))
+            name = invocation.name.decode("utf-8", "replace")
+            self.calls.append(CallSite(
+                name, name, self.fields.source, invocation.line, next(iter(enclosing), None),
+                enclosing=enclosing, namespace=SourceLanguage.BASH.call_namespace,
+            ))
         decisions = syntax.decisions
         tokens = list(syntax.prefix)
         child_top = top and not syntax.child_shell
         for child, role in syntax.children:
-            part = self.walk(child, role, enclosing, top=child_top)
+            part = self.walk(
+                child, role, enclosing, top=child_top, bare=child is not syntax.head,
+            )
             decisions += part.decisions
             tokens.extend(part.tokens)
         tokens.extend(syntax.suffix)
         return _ShellBody(decisions, tuple(tokens))
 
-    def literals(self, node: JsonObject, syntax: _ShellShapeSyntax) -> Iterator[tuple[str, int]]:
-        """Read the literal portions of shell quotes from the parsed syntax."""
-        if syntax.kind == _SHELL_SINGLE_QUOTE:
-            yield (
-                self.fields.read(node, "Value", str, _SHELL_SINGLE_QUOTE),
-                self.fields.read(node, "Pos.Line", int),
-            )
-        elif syntax.kind == _SHELL_DOUBLE_QUOTE:
-            yield from (
-                (self.fields.read(part, "Value", str), self.fields.read(part, "Pos.Line", int))
-                for part, _ in syntax.children if self.fields.read(part, "Type", str) == _SHELL_LITERAL
-            )
+    def literals(
+        self, node: JsonObject, syntax: _ShellShapeSyntax, *, bare: bool,
+    ) -> Iterator[tuple[str, int]]:
+        """Read the literal words and quoted literal portions of a shell word."""
+        if syntax.kind != "Word":
+            return
+        readers = _SHELL_LITERAL_PARTS if bare else _SHELL_QUOTED_PARTS
+        for part in self.fields.nodes(node, "Parts", "Word"):
+            kind = self.fields.read(part, "Type", str)
+            reader = readers.get(kind)
+            if reader is not None:
+                yield from reader(part, self.fields)
 
     def function(
         self, node: JsonObject, enclosing: tuple[str, ...], *, top: bool,
@@ -2035,10 +2062,13 @@ def measure_shape_facts(
         if content is None:
             content = (sources.root / path).read_bytes()
         is_suite = path in sources.suites
-        callbacks = _SHELL_SUITE_CALLBACKS if is_suite else _SHELL_CALLBACKS
-        shell = _ShellShape(_ShellFields(path, content), callbacks)
+        shell = _ShellShape(_ShellFields(path, content))
         shell.walk(parse_shell(content, path), _SHELL_FILE)
-        tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
+        tests = (
+            frozenset(site.name for site in shell.calls)
+            | frozenset(value for value, _line in shell.strings)
+            if is_suite else frozenset()
+        )
         indexes[path] = FileIndex(
             tuple(shell.functions), tuple(shell.calls), tests, is_suite,
             references=tuple(shell.references), strings=tuple(shell.strings), values=tuple(shell.values),

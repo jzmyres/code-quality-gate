@@ -35,9 +35,11 @@ decorators of the form `@dispatcher.register` or `@dispatcher.register(T)` refer
 function. Using a class or an instance as a value, such as an argument, keyword argument or container
 element, references each method of its class. Direct calls and attribute receivers use the ordinary
 call and attribute rules. A production string literal in Python, Emacs Lisp or shell references any
-definition named in it, including definitions reached through a module's import name. String
-references can cross language boundaries. Calls inside `ert-deftest` bodies are test uses, not
-production uses. Shell direct-test references come from test-flagged shell files.
+definition named in it, including definitions reached through a module's import name. In shell a
+literal word that is an argument, an array element or an assigned value is the same use whether it
+is quoted or not. String references can cross language boundaries. Calls inside `ert-deftest`
+bodies are test uses, not production uses. Shell direct-test references come from test-flagged shell
+files.
 
 The standard profile requires this check: an unused definition fails the gate. The metric version is
 `unused/1` and the measurement reports the number of `definitions` found.

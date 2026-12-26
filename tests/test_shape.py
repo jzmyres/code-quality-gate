@@ -385,7 +385,7 @@ class SharedShapeTests(FixtureCase):
 
     def test_shell_shape_records_top_level_values_and_expansions(self) -> None:
         fields = shell_lang._ShellFields("src/sample.sh", b"")
-        reader = shell_lang._ShellShape(fields, {})
+        reader = shell_lang._ShellShape(fields)
         call: JsonObject = {
             "Assigns": [{"Naked": False, "Name": {"Value": "sample"}, "Pos": {"Line": 2}}],
             "Args": [],
@@ -417,6 +417,21 @@ class SharedShapeTests(FixtureCase):
         self.assertTrue(registered[path].is_test)
         function: languages.FunctionShape = registered[path].functions[0]
         self.assertFalse(function.is_method)
+
+    def test_shell_literal_words_are_strings_not_calls(self) -> None:
+        path = "sample.sh"
+        source = b'run_step two "quoted" bare\narr=(item)\nvalue=assigned\n'
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
+        with caller_environment(self.default_tool_env()):
+            index = driver(languages.ShapeSources(self.repo, {path: source}, python_import_roots=()))[path]
+        self.assertEqual(
+            [(site.name, site.line) for site in index.calls],
+            [("run_step", 1)],
+        )
+        self.assertEqual(
+            index.strings,
+            (("two", 1), ("quoted", 1), ("bare", 1), ("item", 2), ("assigned", 3)),
+        )
 
     def test_shell_complexity_excludes_a_nonfinal_catch_all(self) -> None:
         path = "sample.sh"
