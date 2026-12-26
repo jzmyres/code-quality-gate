@@ -1749,6 +1749,31 @@ sh
             for command, kind, operand, dependency, reason, head in declarations
         ], targets=targets)
 
+    def test_shell_test_command_is_no_computed_path(self) -> None:
+        computed = "path word is computed or cannot be verified"
+        commands = (
+            '[ "$1" = y ] && echo y',
+            'if [ -e "$2" ]; then echo y; fi',
+            '[ -f "$3" ]',
+            '[',
+            'foo*',
+            'x?',
+            '[ab]c',
+            '"$@"',
+        )
+        report = self.shell_fixture_report(list(commands), [])
+        self.assertEqual(report_rows(report, "edges"), [])
+        self.assertEqual(
+            [
+                (row["line"], row["kind"], row["operand"], row["reason"])
+                for row in report_rows(report, "unresolved")
+            ],
+            [
+                (line, "execute", operand, computed)
+                for line, operand in ((5, "foo*"), (6, "x?"), (7, "[ab]c"), (8, '"$@"'))
+            ],
+        )
+
     def test_module_graph_shell_uses_shared_parser_for_inventory_shell_files(self) -> None:
         self.configure_graph(shell=True)
         content = "#!/bin/sh\n  true\n"
