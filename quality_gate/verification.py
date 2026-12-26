@@ -81,8 +81,6 @@ def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
 
 def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[str]:
     """Return the executed files and every suite file they reach through dependency edges."""
-    if not files:
-        return set()
     sources = context.registered_languages(files)
     extraction = module_graph.read_graph(context, sources, module_graph.GraphExecution(
         evidence_dir=context.evidence_dir, drivers=context.language_drivers,
@@ -90,19 +88,14 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
     return DependencyGraph(extraction.edges).reachable(seeds, Direction.FORWARD)
 
 
-def _not_run_findings(
-    test_check: CheckDef, files: list[str], selection: frozenset[str] | None,
-    reached: set[str], set_aside: set[str],
-) -> list[Finding]:
-    """Name each suite file that no executed test, dependency edge or suite declaration accounts for."""
-    chosen = files if selection is None else [path for path in files if path in selection]
-    candidates = set(chosen).difference(reached, set_aside)
+def _not_run_findings(test_check: CheckDef, files: list[str], excused: set[str]) -> list[Finding]:
+    """Name each suite file that no suite accounts for or sets aside."""
     return [
         Finding(
             f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run",
             rule=f"{ADAPTER.name}/not-run",
         )
-        for path in sorted(candidates)
+        for path in files if path not in excused
     ]
 
 
@@ -117,15 +110,26 @@ def _measured_suites(context: AdapterContext) -> list[tuple[CheckDef, list[str],
     return measured
 
 
+def _set_aside(context: AdapterContext) -> set[str]:
+    """Collect the files each passing suite left out of its selection, whether or not it is measured."""
+    return {
+        path
+        for identifier, result in _passing_suites(context).items()
+        if result.test_selection is not None
+        for path in _suite_files(context, context.config.checks[identifier])
+        if path not in result.test_selection
+    }
+
+
 def _suite_not_run_findings(context: AdapterContext) -> list[Finding]:
-    """Report every suite file that no passing suite executes, reaches or declares."""
+    """Report every suite file that no passing suite executes, reaches, declares or sets aside."""
     measured = _measured_suites(context)
+    if not measured:
+        return []
     inventory = context.inventory_files
     seeds: set[str] = set()
     declared: set[str] = set()
     files: set[str] = set()
-    selected: set[str] = set()
-    set_aside: set[str] = set()
     for test_check, suite_files, result in measured:
         sources = result.test_sources if result.test_sources is not None else frozenset()
         seeds.update(sources.intersection(inventory))
@@ -133,18 +137,12 @@ def _suite_not_run_findings(context: AdapterContext) -> list[Finding]:
         assert isinstance(spec, DeclaredSuite)
         declared.update(set(spec.declared_paths).intersection(inventory))
         files.update(suite_files)
-        if result.test_selection is not None:
-            selected.update(result.test_selection)
-            set_aside.update(set(suite_files) - result.test_selection)
     accounted = seeds | declared
-    reached = _reached(context, sorted(accounted | files), accounted)
-    aside = set_aside - selected
+    excused = _reached(context, sorted(accounted | files), accounted) | _set_aside(context)
     return [
         finding
-        for test_check, suite_files, result in measured
-        for finding in _not_run_findings(
-            test_check, suite_files, result.test_selection, reached, aside,
-        )
+        for test_check, suite_files, _result in measured
+        for finding in _not_run_findings(test_check, suite_files, excused)
     ]
 
 

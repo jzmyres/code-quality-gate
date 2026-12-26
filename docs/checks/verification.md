@@ -39,11 +39,10 @@ satisfied when any passing measured suite accounts for it:
 Every other test file is a finding `tests:CHECK:not-run:FILE` with value 1.
 Threshold 0 enforces it. In `check --preflight`, a suite that runs a selection
 sets aside every other file among its suite files because it does not reach the
-change. A file set aside by a suite and selected by no suite is not a not-run
-finding for any suite. A file that no suite would run in a full check is still
-a finding in a full check and in a preflight whose selection includes it. A
-suite that runs whole without a selection reports only its suite files that
-were not set aside. A test that ran from a file
+change. A file that a passing suite sets aside is not a not-run finding for any
+suite, even when the selecting suite is not measured. A file that no suite would
+run in a full check is still a finding in a full check and in a preflight whose
+selection includes it. A test that ran from a file
 outside the suite's test files is not a finding, so generated tests are
 allowed. Each runner records the repository-relative file that defines a test:
 unittest the file of its test case class, pytest the file of its item, and ERT

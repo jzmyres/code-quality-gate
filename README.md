@@ -513,7 +513,7 @@ These fields describe the plan. If inventory failed, the check's own row records
 The suite-evidence checks `fails-first`, each CRAP check, `test-cost` and `verification` consume
 the suite run the preflight already selects. They judge only the changed files and the selected
 tests, and the result lists each in `preflight.changed_only`. In verification, a test file that a
-suite's selection sets aside is not reported as not run by any suite that runs whole, and a test
+suite's selection sets aside is not reported as not run for any suite, and a test
 file that the selection includes is still reported when no executed test accounts for it. A CRAP
 check whose files did not change is not applicable. When no test runs, changed Python or Emacs Lisp
 code scores as unexecuted, and test-cost
