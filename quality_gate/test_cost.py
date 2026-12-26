@@ -500,7 +500,7 @@ def _run(context: AdapterContext) -> CheckResult:
 
 
 _COMPARISON = "test definitions against the base to select the changed-test ceiling for costs and reruns"
-_SPLIT_COMPARISON = "source lines that moved from a base test to new tests, whose costs are added up"
+_SPLIT_COMPARISON = "statements that moved from a base test to new tests, whose costs are added up"
 
 
 ADAPTER = AdapterDescriptor(

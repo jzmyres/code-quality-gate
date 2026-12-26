@@ -688,32 +688,29 @@ class _DiscoveredChanges:
         return ids
 
 
-def _source_lines(source: str | None) -> set[str]:
-    return {line.strip() for line in (source or "").splitlines()} - {""}
-
-
-def _moved_lines(
-    known: dict[str, _TestDefinition], definitions: Mapping[str, str],
+def _moved_statements(
+    before: dict[str, set[str]], after: dict[str, set[str]],
 ) -> dict[str, str]:
-    """Map each line that one base test alone held, and no longer holds, to that test."""
-    lines = {name: _source_lines(test.source) for name, test in known.items()}
-    holders = Counter(chain.from_iterable(lines.values()))
+    """Map each statement that one base test alone held, and no longer holds, to that test."""
+    holders = Counter(chain.from_iterable(before.values()))
     return {
-        line: name for name, held in lines.items()
-        for line in held - _source_lines(definitions.get(name)) if holders[line] == 1
+        statement: name for name, held in before.items()
+        for statement in held - after.get(name, set()) if holders[statement] == 1
     }
 
 
 def _split_tests(
-    known: dict[str, _TestDefinition], definitions: Mapping[str, str],
+    known: dict[str, _TestDefinition], definitions: Mapping[str, str], driver: SuiteDriver,
 ) -> dict[str, set[str]]:
-    """Map each base test whose lines moved to tests absent from the base to all tests it lies in now."""
-    moved = _moved_lines(known, definitions)
+    """Find the new tests carrying work from a single test and any part that stayed in place."""
+    before = {name: driver.statements(test.source) for name, test in known.items() if test.source}
+    after = {name: driver.statements(source) for name, source in definitions.items()}
+    moved = _moved_statements(before, after)
     parts: dict[str, set[str]] = {}
-    for name in definitions.keys() - known.keys():
-        for line in _source_lines(definitions[name]) & moved.keys():
-            origin = moved[line]
-            parts.setdefault(origin, {origin} & definitions.keys()).add(name)
+    for name in after.keys() - known.keys():
+        for statement in after[name] & moved.keys():
+            origin = moved[statement]
+            parts.setdefault(origin, {origin} & after.keys()).add(name)
     return {origin: names for origin, names in parts.items() if len(names) > 1}
 
 
@@ -736,7 +733,7 @@ def _discover_changed(
             )
         known = historic.seen.get(suite.key, {})
         tests, setup = _changed_tests(candidate_evidence, known)
-        splits[suite.key] = _split_tests(known, candidate_evidence.definitions)
+        splits[suite.key] = _split_tests(known, candidate_evidence.definitions, suite.driver)
         changed_ids = changed.setdefault(suite.key, set())
         changed_ids.update(tests)
         changed_ids.update(row["subject"] for row in setup)

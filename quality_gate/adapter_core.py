@@ -80,12 +80,12 @@ class ProfileRule:
         if self.driver is not None and self.repository_wide:
             raise ValueError("ProfileRule cannot have both a driver and repository_wide=True")
 
-    def spread_gaps(self, names_rule: Callable[[str], bool]) -> list[str]:
-        """List each limit above zero whose spread rule is missing or refused by NAMES_RULE."""
+    def spread_gaps(self, catalog: Collection[str]) -> list[str]:
+        """List each limit above zero whose spread rule is missing from CATALOG."""
         return [
             f"limit {key} names no rule for the same work spread over more parts"
             for key, bound in (("threshold", self.threshold or 0), *self.limits)
-            if bound > 0 and not names_rule(self.spread_rules.get(key, ""))
+            if bound > 0 and self.spread_rules.get(key) not in catalog
         ]
 
     def supports(self, language: str, drivers: LanguageRegistry) -> bool:
@@ -205,7 +205,7 @@ class AdapterDescriptor:
     @staticmethod
     def register_adapter(
         descriptor: AdapterDescriptor, *, capabilities: Collection[str],
-        language_drivers: LanguageRegistry,
+        language_drivers: LanguageRegistry, peers: Collection[AdapterDescriptor],
     ) -> AdapterDescriptor:
         """Validate and install a descriptor whose rules match the capabilities and language readers."""
         name = descriptor.name
@@ -213,6 +213,7 @@ class AdapterDescriptor:
         if name in ADAPTERS:
             raise ValueError(f"{label}: duplicate name")
         _validate_descriptor(descriptor, label)
+        _validate_spread(descriptor, peers, label)
         driver = descriptor.profile_rule.driver
         if driver is not None and driver not in capabilities:
             raise ValueError(
@@ -333,8 +334,11 @@ def _rule_comparisons(descriptor: AdapterDescriptor) -> bool:
     )
 
 
-def _validate_spread(rule: ProfileRule, label: str) -> None:
-    if gaps := rule.spread_gaps(bool):
+def _validate_spread(
+    descriptor: AdapterDescriptor, peers: Collection[AdapterDescriptor], label: str,
+) -> None:
+    catalog = {f"{owner.name}/{rule.id}" for owner in (*peers, descriptor) for rule in owner.rules}
+    if gaps := descriptor.profile_rule.spread_gaps(catalog):
         raise ValueError(f"{label}: {gaps[0]}")
 
 
@@ -360,7 +364,6 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
     for predicate, message in checks:
         if not predicate():
             raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
-    _validate_spread(descriptor.profile_rule, label)
     try:
         validate_advice(descriptor.guidance, label)
     except ConfigError as error:

@@ -47,7 +47,7 @@ rule, and `qg.py catalog` refuses a rule that no check reports. No policy entry 
 | --- | --- | --- |
 | `crap` threshold | one function's branches over several functions | `shape/RC` |
 | `module_depth` threshold | one file's used names over several files | `module_depth/move` |
-| `test_cost` threshold and `max_changed_test_cost_medians` | one test's source over several tests | `test_cost/split` |
+| `test_cost` threshold and `max_changed_test_cost_medians` | one test's statements over several tests | `test_cost/split` |
 | `lint` `pylint.max-args` | one function's parameters over several functions | `shape/CPF` |
 | `shape` `max_chain` | one call chain over several chains | `shape/CPF` |
 | `shape` `clone_min_tokens` and `clone_similarity` | one repeated body over several helpers | `shape/CPF` |
@@ -56,5 +56,5 @@ rule, and `qg.py catalog` refuses a rule that no check reports. No policy entry 
 A part that has a direct test or a second caller is not a fragment to CPF, and RC judges only `refactor (`
 commits. Three catalog fixtures hold the same work for each limit,
 `tests/fixtures/catalog/spread-ADAPTER-LIMIT-{over,spread,reduced}.toml`: one part over the limit, which
-the limit's check reports; parts that each meet the limit, which only the named rule reports; and
+the limit's check reports; parts that each meet the limit, which the named rule reports while the original limit passes; and
 the work reduced, on which neither check reports anything.

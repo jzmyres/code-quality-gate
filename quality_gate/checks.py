@@ -2092,7 +2092,7 @@ def _spread_gap(descriptor: AdapterDescriptor) -> str | None:
     profile = vars(descriptor).get("profile_rule")
     if not isinstance(profile, ProfileRule):
         return None
-    gaps = profile.spread_gaps(_catalog_entries().__contains__)
+    gaps = profile.spread_gaps(_catalog_entries())
     return f"adapter {descriptor.name!r}: {gaps[0]}" if gaps else None
 
 

@@ -592,6 +592,7 @@ class SuiteDriver:
     instrumented_languages: frozenset[str]
     missing_test_cpu_reason: str
     probe: _SuiteProbe
+    statements: Callable[[str], set[str]]
     definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[Definition]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None

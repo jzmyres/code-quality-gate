@@ -563,6 +563,7 @@ class RuleCatalogTests(FixtureCase):
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 
     def test_test_cost_names_every_rule(self) -> None:
+        (self.repo / "a.py").unlink()
         self.write_config(_COST_CONFIG)
         self.add_file("tests/test_app.py", _COSTLY_TESTS)
         self.commit_all("base")

@@ -51,6 +51,7 @@ from . import (
     source_chars,
     speculative_generality,
     surface_owner,
+    suite_probe,
     suites,
     swallowed_errors,
     test_cost,
@@ -247,6 +248,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
                 "no per-test CPU evidence from ERT (requires current-cpu-time and child CPU counters)"
             ),
             probe=elisp_tests.probe_suite,
+            statements=lambda source: {form for form in source.split("\n") if form.startswith("(")},
             definitions=_elisp_suite_definitions,
             full_measurement_reason="ERT suite runtime dependencies have no measurement contract",
             sharded_sampling=True,
@@ -339,6 +341,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
             instrumented_languages=frozenset({SourceLanguage.PYTHON, SourceLanguage.BASH}),
             missing_test_cpu_reason="suite driver provided no per-test CPU evidence",
             probe=python_tests.probe_suite,
+            statements=suite_probe.statements,
             definitions=_python_suite_definitions,
             location_coverage="partial",
             full_measurement_reason="Python suite runtime dependencies have no measurement contract",
@@ -379,6 +382,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
 _register_adapter = partial(
     AdapterDescriptor.register_adapter,
     capabilities=languages.Language.capabilities(), language_drivers=LANGUAGE_DRIVERS,
+    peers=ADAPTERS.values(),
 )
 
 
@@ -443,7 +447,7 @@ def measure_change_cost(root: Path, base: str, head: str | None) -> change_cost.
     return change_cost.measure(root, base, head, driver_for=_source_driver)
 
 
-for _descriptor in (
+_SHIPPED = (
     clones.ADAPTER,
     source_chars.ADAPTER,
     path_scope.ADAPTER,
@@ -470,8 +474,9 @@ for _descriptor in (
     names.ADAPTER,
     secrets.ADAPTER,
     embedded_programs.ADAPTER,
-):
-    _register_adapter(_descriptor)
+)
+for _descriptor in _SHIPPED:
+    _register_adapter(_descriptor, peers=_SHIPPED)
 
 
 def _selection_can_skip_adapter(

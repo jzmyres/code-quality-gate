@@ -15,30 +15,11 @@ __all__ = ()
 
 _CATALOG = GATE / "tests" / "fixtures" / "catalog"
 _CASES = ("over", "spread", "reduced")
-_SPREAD_RULES = {
-    ("clones", "min_tokens"): "shape/RFB",
-    ("crap", "threshold"): "shape/RC",
-    ("lint", "pylint.max-args"): "shape/CPF",
-    ("module_depth", "threshold"): "module_depth/move",
-    ("shape", "clone_min_tokens"): "shape/CPF",
-    ("shape", "clone_similarity"): "shape/CPF",
-    ("shape", "max_chain"): "shape/CPF",
-    ("test_cost", "max_changed_test_cost_medians"): "test_cost/split",
-    ("test_cost", "threshold"): "test_cost/split",
-}
 _GAP = "names no rule for the same work spread over more parts"
 
 
 def _slug(adapter: str, key: str) -> str:
     return f"{adapter}-{key.replace('.', '_').replace('-', '_')}"
-
-
-def _registered_rules() -> dict[tuple[str, str], str]:
-    return {
-        (adapter, key): rule
-        for adapter, descriptor in adapters.ADAPTERS.items()
-        for key, rule in vars(descriptor.profile_rule).get("spread_rules", {}).items()
-    }
 
 
 class SpreadFixtureTests(FixtureCase):
@@ -49,7 +30,7 @@ class SpreadFixtureTests(FixtureCase):
     def _reported(self, fixture: checks._CatalogFixture, rules: tuple[str, ...]) -> set[str]:
         """Name every blocking rule that the checks owning RULES report on the fixture."""
         catalog = checks._catalog_languages()
-        owners = {rule.partition("/")[0]: rule for rule in rules}
+        owners = {rule.partition("/")[0]: rule for rule in reversed(rules)}
         reported: set[str] = set()
         with (
             caller_environment(self.default_tool_env()),
@@ -62,8 +43,6 @@ class SpreadFixtureTests(FixtureCase):
         return reported
 
     def _prove(self, adapter: str, key: str) -> None:
-        spread_rule = _SPREAD_RULES[adapter, key]
-        self.assertEqual(_registered_rules().get((adapter, key)), spread_rule)
         directory = self.base / "cases"
         directory.mkdir()
         names = [f"spread-{_slug(adapter, key)}-{case}.toml" for case in _CASES]
@@ -71,13 +50,15 @@ class SpreadFixtureTests(FixtureCase):
             shutil.copy2(_CATALOG / name, directory / name)
         fixtures = checks._read_fixtures(str(directory))
         over, spread, reduced = (fixtures[name] for name in names)
-        self.assertEqual((over.rule.partition("/")[0], spread.rule), (adapter, spread_rule))
-        rules = (over.rule, spread_rule)
+        self.assertEqual(over.rule.partition("/")[0], adapter)
+        rules = (over.rule, spread.rule)
         self.assertIn(over.rule, self._reported(over, rules))
         found = self._reported(spread, rules)
-        self.assertIn(spread_rule, found)
+        self.assertIn(spread.rule, found)
         self.assertNotIn(over.rule, found)
         self.assertEqual(self._reported(reduced, rules), set())
+        profile = adapters.ADAPTERS[adapter].profile_rule
+        self.assertEqual(vars(profile).get("spread_rules", {}).get(key), spread.rule)
 
     def test_clones_min_tokens(self) -> None:
         self._prove("clones", "min_tokens")
@@ -112,14 +93,20 @@ class SpreadRegistrationTests(FixtureCase):
 
     def test_every_registered_limit_has_a_proven_rule(self) -> None:
         """Hold the registry, the proofs and the fixture files to one list of limits."""
-        self.assertEqual(_registered_rules(), _SPREAD_RULES)
+        limits = {
+            (adapter, key)
+            for adapter, descriptor in adapters.ADAPTERS.items()
+            for profile in (descriptor.profile_rule,)
+            for key, bound in (("threshold", profile.threshold or 0), *profile.limits)
+            if bound > 0
+        }
         self.assertEqual(
             {name for name in vars(SpreadFixtureTests) if name.startswith("test_")},
-            {f"test_{_slug(*limit).replace('-', '_')}" for limit in _SPREAD_RULES},
+            {f"test_{_slug(*limit).replace('-', '_')}" for limit in limits},
         )
         self.assertEqual(
             {path.name for path in _CATALOG.glob("spread-*.toml")},
-            {f"spread-{_slug(*limit)}-{case}.toml" for limit in _SPREAD_RULES for case in _CASES},
+            {f"spread-{_slug(*limit)}-{case}.toml" for limit in limits for case in _CASES},
         )
 
     def test_registration_refuses_a_limit_without_a_spread_rule(self) -> None:
@@ -134,6 +121,16 @@ class SpreadRegistrationTests(FixtureCase):
             with self.subTest(limit=key), mock.patch.dict(adapters.ADAPTERS):
                 with self.assertRaisesRegex(ValueError, f"unspread-{key}.*limit {key} {_GAP}"):
                     adapters._register_adapter(descriptor)
+                self.assertNotIn(descriptor.name, adapters.ADAPTERS)
+
+    def test_registration_refuses_an_unknown_spread_rule(self) -> None:
+        for name in (" ", "shape/missing"):
+            descriptor = replace(adapters.ADAPTERS["crap"], name="unknown-spread")
+            profile = replace(descriptor.profile_rule)
+            vars(profile)["spread_rules"] = {"threshold": name}
+            with self.subTest(rule=name), mock.patch.dict(adapters.ADAPTERS):
+                with self.assertRaisesRegex(ValueError, f"unknown-spread.*limit threshold {_GAP}"):
+                    adapters._register_adapter(replace(descriptor, profile_rule=profile))
                 self.assertNotIn(descriptor.name, adapters.ADAPTERS)
 
     def test_the_catalog_refuses_a_spread_rule_that_no_check_reports(self) -> None:

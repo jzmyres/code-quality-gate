@@ -501,36 +501,70 @@ class FailsFirstTests(FixtureCase):
         self.assertIn(OLD_TEST_ID, output)
         self.assertIn(moved_id, output)
 
-    def _discover_splits(self, before: dict[str, str], after: dict[str, str]) -> object:
-        """Give the parts of each split test when the case bodies BEFORE become those AFTER."""
+    def _assert_splits(
+        self, suite: str, base: str, expected: dict[tuple[str, str], dict[str, set[str]]],
+    ) -> None:
+        """Compare the current suite with the tests in BASE."""
+        config = load_config(self.repo)
+        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
+        changes = fails_first.discover_changed_tests(context, base, names=(suite,))
+        self.assertEqual(vars(changes).get("splits"), expected)
+
+    def test_a_split_test_is_joined_to_the_new_tests_that_hold_its_moved_work(self) -> None:
+        """Leave out copied and shared statements, renames and unrelated tests."""
         header = PYTHON_TEST_HEADER + "\nclass Feature(unittest.TestCase):\n"
-        for bodies in (before, after):
+        for bodies in (
+            {"gone": "a b both", "shrunk": "c d", "kept": "e both", "renamed": "f g", "grown": "h"},
+            {"first": "a both", "second": "b", "shrunk": "c", "third": "d", "kept": "e both",
+             "copy": "e", "named": "f g", "grown": "h i", "other": "j both"},
+        ):
             self.add_file(TEST_FILE, header + "".join(
                 f"    def test_{name}(self):\n" + "".join(
                     f"        self.assertTrue({word!r})\n" for word in words.split()
                 ) for name, words in bodies.items()
             ))
             self.commit_all()
-        base = self.git("rev-parse", "HEAD~1").stdout.strip()
-        config = load_config(self.repo)
-        context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
-        changes = fails_first.discover_changed_tests(context, base, names=("unit",))
-        return vars(changes).get("splits")
-
-    def test_a_split_test_is_joined_to_the_new_tests_that_hold_its_moved_lines(self) -> None:
-        """Leave out copied and shared lines, renamed tests and new tests with work of their own."""
-        splits = self._discover_splits(
-            {"gone": "a b both", "shrunk": "c d", "kept": "e both", "renamed": "f g", "grown": "h"},
-            {"first": "a both", "second": "b", "shrunk": "c", "third": "d", "kept": "e both",
-             "copy": "e", "named": "f g", "grown": "h i", "other": "j both"},
-        )
         prefix = "test_feature.Feature.test_"
-        self.assertEqual(splits, {("unit", "python"): {
+        self._assert_splits("unit", "HEAD~1", {("unit", "python"): {
             f"{prefix}{origin}": {f"{prefix}{part}" for part in parts}
             for origin, parts in (
                 ("gone", ("first", "second")), ("shrunk", ("shrunk", "third")),
             )
         }})
+
+    def test_a_split_follows_whole_statements_across_line_breaks(self) -> None:
+        header = PYTHON_TEST_HEADER + "\nclass Feature(unittest.TestCase):\n"
+        self.add_file(TEST_FILE, header + """
+    def test_origin(self):
+        self.assertEqual(
+            4, 2 + 2)
+        self.assertTrue(7)
+""")
+        self.commit_all()
+        self.add_file(TEST_FILE, header + """
+    def test_part(self):
+        self.assertEqual(4, 2+2)
+    def test_remainder(self):
+        self.assertTrue(7)
+    def test_unrelated(self):
+        self.assertEqual(
+            5, 2 + 3)
+""")
+        self._assert_splits("unit", "HEAD", {("unit", "python"): {
+            "test_feature.Feature.test_origin": {
+                "test_feature.Feature.test_part", "test_feature.Feature.test_remainder",
+            }
+        }})
+
+    def test_ert_split_uses_executable_forms_and_leaves_out_documentation(self) -> None:
+        self.use_ert()
+        self.add_file("tests/cases.el", '(ert-deftest whole () "Doc." (should 1) (should 2))\n')
+        self.commit_all()
+        self.add_file("tests/cases.el", (
+            '(ert-deftest left () (should 1))\n(ert-deftest right () (should 2))\n'
+            '(ert-deftest unrelated () "Doc." (should 3))\n'
+        ))
+        self._assert_splits("ert", "HEAD", {("ert", "lisp"): {"whole": {"left", "right"}}})
 
     def test_moved_match_requires_a_single_test_and_leaves_other_new_tests_new(self) -> None:
         ambiguous = PYTHON_TEST_HEADER + (
