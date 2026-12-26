@@ -99,7 +99,7 @@ SOURCES: dict[str, _Sources] = {
         programs=(SourceLanguage.BASH.value, shell_lint.SHELLCHECK, *SourceLanguage.BASH.tool_pins),
         files={
             "src/hail.sh": (
-                "#!/bin/bash\nset -euo pipefail\npython3 --version >/dev/null\n\n"
+                "#!/bin/bash\nset -euo pipefail\n\n"
                 "hail() {\n    local reader=\"$1\"\n    printf 'Hello, %s\\n' \"$reader\"\n}\n\n"
                 "hail reader\n"
             ),
@@ -216,6 +216,8 @@ class IsolatedLanguageTests(_AcceptanceCase):
                 '"""\n'
             )
             files["ruff.toml"] = "line-length = 110\n"
+        elif language == SourceLanguage.BASH:
+            files["src/hail.sh"] += "python3 --version >/dev/null\n"
         for name, content in files.items():
             self.add_file(name, content)
         self.write_config(policy)

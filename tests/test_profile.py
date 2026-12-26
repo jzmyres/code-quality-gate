@@ -618,23 +618,23 @@ tests_pattern = '(\\d+)'
         self.assertEqual(config.checks["shell-crap"].adapter, "crap")
         self.assertEqual(config.checks["shell-crap"].required, ("tests", "more-tests"))
 
-    def test_api_shape_reading_python_requires_the_error_root_without_a_launch(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.add_file("entry.sh", "#!/bin/bash\npython3 -c 'print(1)'\n")
+    def test_error_root_requirement_follows_api_shape_file_selection(self) -> None:
         self.write_config(self._minimal_policy().replace(
-            '[api_shape]\nerror_root = "errors.PackageError"\n', "",
+            '[api_shape]\nerror_root = "errors.PackageError"\n',
+            '[checks.api-shape]\nadapter = "api_shape"\n',
         ))
-        try:
-            config = load_config(self.repo)
-        except ConfigError as error:
-            self.fail(str(error))
-        self.assertIsNone(config.error_root)
-        self.add_file("a.py", "value = 1\n")
         with self.assertRaisesRegex(
             ConfigError,
             r"api_shape\.error_root: expected a fully qualified Python class name, got missing",
         ):
             load_config(self.repo)
+        (self.repo / "a.py").rename(self.repo / "test_a.py")
+        try:
+            config = load_config(self.repo)
+        except ConfigError as error:
+            self.fail(str(error))
+        self.assertIsNone(config.error_root)
+
     def test_language_with_code_and_no_measuring_suite_is_refused_by_name(self) -> None:
         self.write_config("""\
 schema = 2
