@@ -508,9 +508,10 @@ A preflight runs a `tests` check only on the files that reach the change, for Py
 alike. It selects the files the check selects that are changed paths or that transitively import a
 changed path through the edges the `module_graph` check measured first in the same run, whatever
 their names, and lists `{id, files}` in `preflight.selected`. A unittest command, or the shared
-unittest runner, loads each selected file that its discovery would load, under the `-s` start
-directory and matching the `-p` pattern, by module name with the standard unittest loader, so the
-file contributes exactly what unittest loads from that module. A pytest command collects as it does
+unittest runner, loads each selected file that its discovery would load under the `-s` start
+directory: a file matching the `-p` pattern, or a package `__init__.py` discovery visits. Standard
+unittest discovery loads it, so the file contributes exactly what unittest loads from that module
+or package initializer. A pytest command collects as it does
 in full and keeps the items whose collecting file is selected. For Emacs Lisp the configured suite
 entry point loads the whole suite in its own order, and only then are tests chosen: the ERT tests
 defined in the selected test files run, and no others. Selection is by file, never by single test.
@@ -536,8 +537,9 @@ Ownership is static: a literal launch is a measured dependency edge, so a test t
 changed code by a literal path is selected; a test that reaches code through a computed subprocess
 launch or a data file is not selected. The full gate is the final check.
 
-Gate-authored Git inspection suppresses optional Git writes, including index
-stat refreshes. This guarantee excludes policy checks and their
+Gate-authored Git inspection compares tracked files by content, mode and existence even when their
+recorded times are stale, and suppresses optional Git writes, including writes to the consumer's
+index. This guarantee excludes policy checks and their
 subprocesses, Git-configured external helpers, partial-clone lazy fetching, and concurrent writers.
 
 `check --json` writes exactly one JSON result to stdout and sends all human-readable lines to stderr.

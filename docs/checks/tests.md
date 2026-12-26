@@ -77,10 +77,10 @@ to run every occurrence of one exact discovered ID. The worker limit is optional
 of strings. With it, `-j 1` and `--only` run in-process. Without it, every case runs in a worker that
 starts with an explicit environment: `PATH`, `TMPDIR`, `LC_CTYPE` and `PYTHONDONTWRITEBYTECODE`. Use `--files PATH...` with at least one path to load,
 instead of discovering, each given repository-relative file that discovery would load: one under
-the start directory whose base name matches the pattern. The standard unittest loader loads it by
-module name, relative to the discovery top-level directory, so it contributes exactly the tests
-unittest loads from that module, including an imported test class and its own `load_tests`
-additions. Any other given file contributes no test. The adapter supplies `--only` and `--files`
+the start directory whose base name matches the pattern, or a package `__init__.py` whose package
+discovery visits. The standard unittest loader follows discovery, so each selected file contributes
+exactly the tests unittest loads from it, including tests a package initializer holds, an imported
+test class and its own `load_tests` additions. Any other given file contributes no test. The adapter supplies `--only` and `--files`
 itself, after the command's own arguments, so a `run` value that passes either, or the pytest
 plugin's `--qg-files`, is refused.
 The gate adapter supplies `--workers`, `--result-report` and `--environment` for the command above.
@@ -208,19 +208,18 @@ do not widen the selection; the result reports the incomplete graph and its unre
 changed code file that no test file reaches, or a changed suite entry point, makes the suite run
 whole with a reason naming it.
 The shared unittest runner and `unittest` receive `--files` and load each selected file that their
-discovery would load: the file under the command's `-s` start directory whose base name matches its
+discovery would load: a file under the command's `-s` start directory whose base name matches its
 `-p` pattern and whose stem is a Python identifier, the module name discovery requires, so
-`test_api.extra.py` is not one. Each is loaded by module name with the standard
-`unittest.TestLoader.loadTestsFromNames`. The name is the file's path relative to the discovery
-top-level directory, the command's `-t` or else its `-s`. A module therefore contributes exactly
-what unittest loads from it, including test classes it imports and what its own `load_tests` adds,
-and every other selected file contributes nothing.
-Loading by name cannot follow discovery in three cases, so the suite runs whole with the reason in
-`preflight.widened`: the command is not discovery with `-s`, for example because it names targets;
-a `unittest` discover command has a positional argument, which discover reads as its start, pattern
-or top directory (`-k NAME` and flags such as `-v` are not positional); and a package `__init__.py`
-at the start directory or between it and a selected file defines `load_tests`, which discovery runs
-and loading by name does not. That check reads each such `__init__.py` once, statically.
+`test_api.extra.py` is not one, or a package `__init__.py` whose package discovery visits. Standard
+unittest discovery loads each selected module or package initializer exactly as a full discovery
+would, including test classes it imports and what its own `load_tests` adds, and every other
+selected file contributes nothing.
+The suite runs whole with the reason in `preflight.widened` when the command is not discovery with
+`-s`, for example because it names targets; a `unittest` discover command has a positional
+argument, which discover reads as its start, pattern or top directory (`-k NAME` and flags such as
+`-v` are not positional); or a package `__init__.py` at the start directory or between it and a
+selected file defines `load_tests`, since only the package can say what it loads. That check reads
+each such `__init__.py` once, statically.
 Pytest receives `--qg-files`: it collects exactly as the command
 does, including the paths it names, and the gate's pytest plugin keeps only the items whose
 collecting file is in the selection. A selected file that defines no test contributes none. The run is listed as `{id, files}` in

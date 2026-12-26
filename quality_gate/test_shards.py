@@ -24,7 +24,6 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
-from fnmatch import fnmatch
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
@@ -646,27 +645,11 @@ class _DiscoveryScope:
     pattern: str
 
     def loaded(self, files: Iterable[str]) -> list[Path]:
-        """Keep the FILES under the start directory that match the pattern and name a module."""
+        """Keep the FILES under the start directory."""
         paths = ((self.root / name).resolve() for name in files)
-        return [
-            path for path in paths
-            if path.is_relative_to(self.start) and fnmatch(path.name, self.pattern)
-            if path.stem.isidentifier()
-        ]
+        return [path for path in paths if path.is_relative_to(self.start)]
 
-    def names(self, files: Iterable[str]) -> list[str]:
-        """Name each loaded file as a module relative to the top-level directory."""
-        return [".".join(path.relative_to(self.top).with_suffix("").parts) for path in self.loaded(files)]
-
-    def selected_package(self, files: Sequence[str]) -> str | None:
-        """Name the first selected package __init__.py under the start directory, or None."""
-        inits = sorted(
-            path for path in ((self.root / name).resolve() for name in files)
-            if path.name == "__init__.py" and path.is_relative_to(self.start)
-        )
-        return f"package {inits[0].relative_to(self.root)} is selected" if inits else None
-
-    def package_hook(self, files: Sequence[str]) -> str | None:
+    def package_hook(self, files: Iterable[str]) -> str | None:
         """Name the first package __init__.py above a loaded file that defines load_tests, or None."""
         inits = {
             self.start / directory / "__init__.py"
@@ -694,31 +677,39 @@ def _scope(root: Path, start: str, top: str | None, pattern: str) -> _DiscoveryS
     return _DiscoveryScope(base, first, (base / top).resolve() if top is not None else first, pattern)
 
 
-class _SelectingLoader(unittest.TestLoader):
-    """Load by module name the selected files that discovery would load, instead of discovering."""
+_find_test_path = attrgetter("_find_test_path")
 
-    def __init__(self, files: Sequence[str]) -> None:
+
+def _selected_files(files: Iterable[str]) -> tuple[set[Path], set[Path]]:
+    selected = {Path(name).resolve() for name in files}
+    return selected, {parent for file in selected for parent in file.parents}
+
+
+class _FileSelection:
+    """Follow discovery's walk while loading only the selected files and the packages they need."""
+
+    files: set[Path]
+    directories: set[Path]
+
+    def _find_test_path(
+        self, full_path: str, pattern: str, **options: bool,
+    ) -> tuple[unittest.TestSuite | None, bool]:
+        path = Path(full_path).resolve()
+        package = path / "__init__.py"
+        if path in self.files or package in self.files:
+            suite: tuple[unittest.TestSuite | None, bool] = _find_test_path(unittest.TestLoader)(
+                self, full_path, pattern, **options
+            )
+            return suite
+        return None, path in self.directories and (package.is_file() or options.get("namespace", False))
+
+
+class _SelectingLoader(_FileSelection, unittest.TestLoader):
+    """Load the selected files that discovery would load, by following discovery's package walk."""
+
+    def __init__(self, files: Iterable[str]) -> None:
         super().__init__()
-        self.files = files
-
-    @override
-    def discover(
-        self, start_dir: str, pattern: str = "test*.py", top_level_dir: str | None = None,
-    ) -> unittest.TestSuite:
-        scope = _scope(Path.cwd(), start_dir, top_level_dir, pattern)
-        if str(scope.top) not in sys.path:
-            sys.path.insert(0, str(scope.top))
-        suites: list[unittest.TestSuite] = []
-        for name in scope.names(self.files):
-            suite: unittest.TestSuite
-            try:
-                module: ModuleType = _get_module_from_name(self)(name)
-            except ImportError:
-                suite = self.loadTestsFromName(name)
-            else:
-                suite = self.loadTestsFromModule(module, pattern=pattern)
-            suites.append(suite)
-        return unittest.TestSuite(suites)
+        self.files, self.directories = _selected_files(files)
 
 
 def _loader(files: Sequence[str]) -> unittest.TestLoader:
@@ -783,7 +774,7 @@ def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: S
             f"has start {reading.start!r} that is not a directory under the root, "
             "so loading files by name cannot follow it"
         )
-    reason = scope.selected_package(files) or scope.package_hook(files)
+    reason = scope.package_hook(files)
     return None if reason is None else f"cannot load files by name: {reason}"
 
 
@@ -1642,15 +1633,13 @@ def _named_test_source(name: str) -> tuple[str, Path] | None:
     return (module_name, Path(source).resolve()) if source is not None else None
 
 
-_find_test_path = attrgetter("_find_test_path")
 _get_module_from_name = attrgetter("_get_module_from_name")
 
 
-class _ReplayLoader(unittest.TestLoader):
+class _ReplayLoader(_FileSelection, unittest.TestLoader):
     def __init__(self, files: Iterable[str]) -> None:
         super().__init__()
-        self.files = {Path(name).resolve() for name in files}
-        self.directories = {parent for file in self.files for parent in file.parents}
+        self.files, self.directories = _selected_files(files)
         self.failures: dict[str, str] = {}
         self.failure_details: dict[str, list[Failure]] = {}
         self.import_failures: dict[str, BaseException] = {}
@@ -1662,18 +1651,6 @@ class _ReplayLoader(unittest.TestLoader):
             self.import_failures[name] = error
             raise
         return module
-
-    def _find_test_path(
-        self, full_path: str, pattern: str, **options: bool,
-    ) -> tuple[unittest.TestSuite | None, bool]:
-        path = Path(full_path).resolve()
-        package = path / "__init__.py"
-        if path in self.files or package in self.files:
-            suite: tuple[unittest.TestSuite | None, bool] = _find_test_path(super())(
-                full_path, pattern, **options
-            )
-            return suite
-        return None, path in self.directories and (package.is_file() or options.get("namespace", False))
 
     @override
     def loadTestsFromNames(

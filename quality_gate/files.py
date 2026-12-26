@@ -11,6 +11,7 @@ import hashlib
 import os
 import re
 import shlex
+import shutil
 import stat
 import sys
 from collections import deque
@@ -380,8 +381,10 @@ class Repository:
             location = self._run_git(["rev-parse", "--absolute-git-dir"], "Git worktree directory")
             private = Path(os.fsdecode(location.stdout.removesuffix(b"\n")))
         (directory / "HEAD").write_bytes((private / "HEAD").read_bytes())
-        for entry in (private / "index", private / "config.worktree", *private.glob("sharedindex.*")):
-            (directory / entry.name).symlink_to(entry)
+        for entry in (private / "index", *private.glob("sharedindex.*")):
+            if entry.is_file():
+                shutil.copy2(entry, directory / entry.name)
+        (directory / "config.worktree").symlink_to(private / "config.worktree")
         for name in ("objects", "refs", "packed-refs", "shallow", "config", "reftable", "logs"):
             (directory / name).symlink_to(common / name)
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
@@ -400,7 +403,7 @@ class Repository:
             "-c",
             "core.fsmonitor=false",
             "-c",
-            "diff.autoRefreshIndex=false",
+            "diff.autoRefreshIndex=true",
             "-c",
             "core.excludesFile=/dev/null",
             "-c",

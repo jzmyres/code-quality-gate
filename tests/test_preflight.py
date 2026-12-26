@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -512,6 +513,55 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 ])
                 self.assertEqual(report_value(document, "preflight", "widened"), [])
                 self.assertNotIn("not_covered", report_object(document, "preflight"))
+
+    def test_reached_package_file_runs_its_tests_and_other_selected_files(self) -> None:
+        self.delta.seed_suite_selection(suite_policy())
+        package = self.repo / "tests" / "pipeline"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text(
+            "import pathlib\nimport sys\nimport unittest\n"
+            "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent.parent))\n"
+            "from pkg import a\n\n\n"
+            "class Package(unittest.TestCase):\n"
+            "    def test_package(self):\n"
+            "        self.assertEqual(a.value, 1)\n",
+            encoding="utf-8",
+        )
+        self.delta.commit_base()
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        result, document = self._preflight()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(_tests_widened_reason(document), "")
+        self.assertEqual(report_value(document, "preflight", "selected"), [
+            {"id": "tests", "files": ["tests/pipeline/__init__.py", "tests/test_through.py"]},
+        ])
+        self.assertEqual(
+            self._ran(document), ["pipeline.Package.test_package", THROUGH],
+        )
+
+    def test_tracked_file_with_a_new_time_and_same_content_is_not_changed(self) -> None:
+        self.delta.seed_suite_selection(suite_policy())
+        base = self.delta.revision
+        policy = self.repo / "quality-gate.toml"
+        info = policy.stat()
+        os.utime(policy, ns=(info.st_atime_ns, info.st_mtime_ns + 2_000_000_000))
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        for name, args in (
+            ("targeted", ("--diff-base", base)),
+            ("partial", ("--only", "chars", "--diff-base", base)),
+            ("preflight", ("--preflight", "--diff-base", base)),
+        ):
+            with self.subTest(run=name):
+                result, document = self.delta.run_gate(*args)
+                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(document["changed_paths"], ["pkg/a.py"])
+                if name != "preflight":
+                    continue
+                self.assertEqual(_tests_widened_reason(document), "")
+                self.assertEqual(report_value(document, "preflight", "selected"), [
+                    {"id": "tests", "files": ["tests/test_through.py"]},
+                ])
+                self.assertEqual(self._ran(document), [THROUGH])
 
     def test_unresolved_rows_do_not_widen_selection(self) -> None:
         self.delta.seed_suite_selection(suite_policy())

@@ -896,8 +896,6 @@ class SharedRepoCase(FixtureCase):
 
     def _prepare_repo(self) -> None:
         shutil.copytree(self._fixture_repo, self.repo, symlinks=True)
-        if (self.repo / ".git" / "index").is_file():
-            self.git("update-index", "--refresh")
 
 
 def mutation_attempt(

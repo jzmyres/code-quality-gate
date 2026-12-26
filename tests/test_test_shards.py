@@ -204,11 +204,12 @@ class UnittestSelectionTests(unittest.TestCase):
             self.assertEqual(shards.main(arguments), 0, stderr.getvalue())
             self.assert_selected_files_ran()
 
-    def selected_ids(self, files: str) -> dict[str, tuple[int, list[str]]]:
+    def selected_ids(self, files: str | tuple[str, ...]) -> dict[str, tuple[int, list[str]]]:
+        names = (files,) if isinstance(files, str) else files
         runs = {}
         for command in (
-            ("-s", "tests", "-j", "2", "--result-report", str(self.report), "--files", files),
-            ("--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "--files", files),
+            ("-s", "tests", "-j", "2", "--result-report", str(self.report), "--files", *names),
+            ("--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "--files", *names),
         ):
             status, output, _ = self.run_selection(*command)
             document = json.loads(self.report.read_text(encoding="utf-8"))
@@ -225,6 +226,29 @@ class UnittestSelectionTests(unittest.TestCase):
         ))
         self.assertEqual(self.selected_ids("tests/test_b.py"), dict.fromkeys(
             ("-s", "--_qg-unittest-run"), (0, ["test_b.Target.test_selected"]),
+        ))
+
+    def test_selected_package_loads_its_tests_and_other_selected_files(self) -> None:
+        package = self.root / "tests" / "pkg"
+        package.mkdir()
+        (package / "__init__.py").write_text(
+            "import unittest\n"
+            "class Package(unittest.TestCase):\n"
+            "    def test_package(self):\n"
+            "        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        (package / "test_one.py").write_text(
+            "import unittest\n"
+            "class One(unittest.TestCase):\n"
+            "    def test_one(self):\n"
+            "        self.assertTrue(True)\n",
+            encoding="utf-8",
+        )
+        files = ("tests/pkg/__init__.py", "tests/pkg/test_one.py", "tests/test_c.py")
+        self.assertEqual(self.selected_ids(files), dict.fromkeys(
+            ("-s", "--_qg-unittest-run"),
+            (0, ["pkg.Package.test_package", "pkg.test_one.One.test_one", "test_c.Other.test_other"]),
         ))
 
     def test_selected_files_run_what_their_module_load_tests_adds(self) -> None:
@@ -324,8 +348,7 @@ class UnittestSelectionTests(unittest.TestCase):
         (tests / "__init__.py").write_text("value = 1\n", encoding="utf-8")
         with self.subTest(case="selected package"):
             selected = [*files, "tests/__init__.py"]
-            widening = shards.selection_widening(self.root, "shards", ("-s", "tests"), selected)
-            self.assertIn("cannot load files by name: package tests/__init__.py is selected", widening or "")
+            self.assertIsNone(shards.selection_widening(self.root, "shards", ("-s", "tests"), selected))
         for label, text, expected in (
             ("latin-1", b"# -*- coding: latin-1 -*-\nvalue = '\xe9'\n", None),
             ("undecodable", b"value = '\xe9'\n", "package tests/__init__.py does not parse"),
@@ -1499,20 +1522,6 @@ class ShardHelperContractTests(unittest.TestCase):
         self.assertIn("package tests/pkg/__init__.py does not parse", scope.package_hook(files) or "")
         (package / "__init__.py").unlink()
         self.assertIsNone(scope.package_hook(files))
-
-    def test_discovery_scope_selected_package_names_selected_init_under_start(self) -> None:
-        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
-        (root / "tests" / "pkg").mkdir(parents=True)
-        (root / "tests" / "pkg" / "__init__.py").touch()
-        (root / "other").mkdir()
-        (root / "other" / "__init__.py").touch()
-        scope = shards._scope(root, "tests", None, "test*.py")
-        self.assertEqual(
-            scope.selected_package(["tests/pkg/__init__.py"]),
-            "package tests/pkg/__init__.py is selected",
-        )
-        self.assertIsNone(scope.selected_package(["tests/pkg/test_one.py"]))
-        self.assertIsNone(scope.selected_package(["other/__init__.py"]))
 
     def test_record_problem_detail_formats_missing_unexpected_and_duplicated(self) -> None:
         ids = ["case.a", "case.b"]
