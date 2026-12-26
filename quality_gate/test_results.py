@@ -479,6 +479,7 @@ class SuiteExecutionError(GateError):
     reason: str
     execution: str = ExecutionOutcome.COMPLETED
     diagnostics: Diagnostics | None = None
+    names_test: bool = False
 
     @classmethod
     def invalid_report(cls, child: RunResult, detail: str) -> SuiteExecutionError:
@@ -612,6 +613,7 @@ class SuiteDriver:
             request = SuiteRequest(temporary=temporary, only=only, files=files, reached=reached)
             deadline = check_run.start + check_run.budget_seconds
             output = None
+            child: RunResult | None = None
             try:
                 launch = self.command(context, request)
                 if isinstance(launch, SuiteRead):
@@ -631,10 +633,15 @@ class SuiteDriver:
                 SuiteExecutionError.require_completed(child, check_run.budget_seconds)
                 read = launch.read(child, deadline)
             except SuiteExecutionError as error:
-                result = check_run.finish(_failure_result(check_run, error), None, output)
+                result = _failure_result(check_run, error)
+                if child is not None:
+                    _annotate_command_failure(result, child, names_test=error.names_test)
+                result = check_run.finish(result, None, output)
             else:
+                assert child is not None
                 result = _finish_suite(check_run, child, read, sampler=sampler)
                 if result.outcome != CheckOutcome.PASS:
+                    _annotate_command_failure(result, child, names_test=False)
                     check_run.finish(result, None, output)
         return _report_resources(context, result, sampler, sharded=self.sharded_sampling)
 
@@ -672,6 +679,28 @@ def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckRes
         error.reason, outcome=outcome, execution=execution, configuration_error=configuration,
         diagnostics=error.diagnostics or Diagnostics(error=error.reason), report=False,
     )
+
+
+def _annotate_command_failure(result: CheckResult, child: RunResult, *, names_test: bool) -> None:
+    """Name the last output and memory bound when a failed command named no test."""
+    diagnostics = result.diagnostics
+    if (
+        (bool(result.report_fields.get("test_results")), names_test) == (False, False)
+        and (
+            child.execution,
+            child.returncode,
+            diagnostics.exit_code,
+            diagnostics.signal,
+            diagnostics.error,
+        ) != (ExecutionOutcome.COMPLETED, 0, 0, None, None)
+    ):
+        reason = result.reason or ""
+        tail = diagnostics.output_tail.strip()
+        bound = f"process memory bound {child.memory_bound_text}"
+        parts = [reason, tail]
+        if bound not in reason:
+            parts.append(bound)
+        result.reason = "; ".join(parts).replace("; ;", ";").strip("; ")
 
 
 def _counts_from(read: SuiteRead, child: RunResult) -> _Counts | None:

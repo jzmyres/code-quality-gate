@@ -81,6 +81,7 @@ _ENV_LAUNCHER = "/usr/bin/env"
 _ENVIRONMENT_TOKEN = "{environment}"
 _MUTATION_LANG = "C"
 _MUTATION_LC_ALL = "C.UTF-8"
+_SINGLE_THREAD_ENVIRONMENT = {"OMP_NUM_THREADS": "1"}
 _RUN_PREFIX = "qg-run-"
 _STALE_AFTER_SECONDS = 6 * 60 * 60
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -304,6 +305,7 @@ def copy_environment(source_root: Path, copy_root: Path) -> dict[str, str]:
         "LC_ALL": _MUTATION_LC_ALL,
         "PYTHONDONTWRITEBYTECODE": "1",
         "PWD": str(copy_root),
+        **_SINGLE_THREAD_ENVIRONMENT,
     }
     workspace = copy_root.with_name(f"{copy_root.name}-environment")
     environment["HOME"] = str(_copy_directory(workspace, "home"))
@@ -318,6 +320,7 @@ def explicit_environment() -> dict[str, str]:
         "TMPDIR": tempfile.gettempdir(),
         "LC_CTYPE": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
+        **_SINGLE_THREAD_ENVIRONMENT,
     }
 
 

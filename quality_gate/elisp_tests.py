@@ -639,9 +639,10 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObje
     try:
         validate_report_version(document, version)
     except ValueError as error:
+        names_test = bool(document.get("test_results")) if isinstance(document, dict) else False
         raise test_results.SuiteExecutionError(
             f"{path.name}: expected {error}",
-            execution=child.execution, diagnostics=child.diagnostics(),
+            execution=child.execution, diagnostics=child.diagnostics(), names_test=names_test,
         ) from error
     return document
 
@@ -748,6 +749,7 @@ def _read_shards(
         _, chosen = max(failures, key=lambda item: item[1].execution != ExecutionOutcome.COMPLETED)
         raise test_results.SuiteExecutionError(
             reason, execution=chosen.execution, diagnostics=chosen.diagnostics,
+            names_test=chosen.names_test,
         )
     document = _merge_documents(documents)
     selection_empty = shards.test_files is not None and (group.returncode, document["selected"]) == (0, 0)

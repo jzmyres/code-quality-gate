@@ -126,8 +126,9 @@ interruptible child with its own budget.
 A completed run records the parsed run and skipped counts for verification, which reports them in
 its `tests:ID:skipped` finding. It does not reconstruct individual test
 outcomes. A failing run has `outcome = "fail"`; its reason is `command exited N`, extended with the
-zero-test detail when no test executed. Unittest's own failure details, when the command printed any,
-are in `diagnostics.output_tail`.
+zero-test detail when no test executed, and with the last error output and process memory bound
+when the command failed before naming a test. Unittest's own failure details, when the command
+printed any, are in `diagnostics.output_tail`.
 
 ## Test cost
 

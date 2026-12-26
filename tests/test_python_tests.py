@@ -219,8 +219,40 @@ class PythonTestsTests(FixtureCase):
         check = self.check_by_id(document, "tests")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail", check)
+        reason = report_text(check, "reason")
+        self.assertIn("MemoryError", reason)
+        self.assertIn("process memory bound 64 MiB", reason)
         self.assertIn("MemoryError", result.stderr)
         self.assertIn("check: tests: process memory bound 64 MiB", result.stderr)
+
+    def test_suite_failing_before_tests_reports_last_error_and_memory_bound(self) -> None:
+        message = "Memory allocation still failed after 10 retries, giving up"
+        self.write_config(tests_config(run=json.dumps(["bash", "tests/suite.sh"])))
+        self.add_file("tests/suite.sh", f"#!/bin/bash\nprintf '%s\\n' '{message}' >&2\nexit 1\n")
+        _result, check = self.failed_tests(message)
+        reason = report_text(check, "reason")
+        self.assertIn(message, reason)
+        self.assertIn(f"process memory bound {runner.RunLimits.memory_bound()}", reason)
+
+    def test_suite_process_starts_with_one_openmp_thread_and_chooses_more_before_import(self) -> None:
+        self.add_file("tests/library.py", "import os\nTHREADS = os.environ['OMP_NUM_THREADS']\n")
+        self.add_file(
+            "tests/suite.py",
+            "import os, subprocess, sys\n"
+            "assert os.environ['OMP_NUM_THREADS'] == '1'\n"
+            "subprocess.run([sys.executable, '-I', '-c', "
+            "\"import os; assert os.environ['OMP_NUM_THREADS'] == '1'\"], check=True)\n"
+            "os.environ['OMP_NUM_THREADS'] = '4'\n"
+            "sys.path.insert(0, os.path.dirname(__file__))\n"
+            "import library\n"
+            "assert library.THREADS == '4'\n"
+            "print('Ran 1 test in 0.001s')\n",
+        )
+        self.write_config(tests_config(run='["{python}", "tests/suite.py"]'))
+        caller_env = self.default_tool_env()
+        caller_env["OMP_NUM_THREADS"] = "8"
+        result, document = self.run_tests(env=caller_env)
+        assert_tests_pass(self, result, document, 1, cases_unmeasured=True)
 
     def test_tests_pass_and_report_the_count(self) -> None:
         self.add_test(
@@ -394,7 +426,10 @@ class PythonTestsTests(FixtureCase):
             "    def test_crash(self):\n        import os\n        os._exit(3)\n",
         )
         _result, check = self.failed_tests("command exited 3")
-        self.assertEqual(check["reason"], "command exited 3")
+        self.assertEqual(
+            check["reason"],
+            f"command exited 3; process memory bound {runner.RunLimits.memory_bound()}",
+        )
 
     def test_a_temporary_file_left_by_the_suite_fails(self) -> None:
         self.add_test(

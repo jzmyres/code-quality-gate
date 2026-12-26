@@ -396,7 +396,10 @@ class ElispTests(FixtureCase):
             ["case-passing", "case-died"],
             bodies={"case-died": '(progn (message "fixture child died") (kill-emacs 1))'},
         )
-        self.assert_outcome("fail", "child 1: result.json", "fixture child died")
+        _result, check = self.assert_outcome("fail", "child 1: result.json", "fixture child died")
+        reason = report_text(check, "reason")
+        self.assertIn("fixture child died", reason)
+        self.assertIn(f"process memory bound {gate_runner.RunLimits.memory_bound()}", reason)
 
     def test_worker_count_is_capped_at_the_selection_size(self) -> None:
         self.use_workers(4)

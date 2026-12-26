@@ -1120,19 +1120,21 @@ class ContractTests(unittest.TestCase):
                 "PWD": "/src",
                 "MY_DIR": "/src/pkg",
                 "OTHER": "/tmp",
+                "OMP_NUM_THREADS": "8",
             }):
                 environment = runner.copy_environment(
                     source_root, copy_root
                 )
             self.assertEqual(set(environment), {
                 "PATH", "LANG", "LC_ALL",
-                "PYTHONDONTWRITEBYTECODE", "PWD", "HOME", "TMPDIR",
+                "PYTHONDONTWRITEBYTECODE", "PWD", "HOME", "TMPDIR", "OMP_NUM_THREADS",
             })
             self.assertEqual(
                 environment["PATH"],
                 f"{copy_root / 'bin'}{os.pathsep}{os.path.realpath('/bin')}",
             )
             self.assertEqual(environment["PYTHONDONTWRITEBYTECODE"], "1")
+            self.assertEqual(environment["OMP_NUM_THREADS"], "1")
             self.assertEqual(environment["PWD"], str(copy_root))
             for name in ("HOME", "TMPDIR"):
                 path = Path(environment[name])

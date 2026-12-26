@@ -242,8 +242,11 @@ environment variable changes the gate constant. The caller's control group bound
 processes, whether that is the agent sandbox, a jail scope's `MemoryMax`, or a CI container.
 
 An allocation failure reported by a program fails its check. The gate reports the effective
-bound and the running test when known. Linux returns allocation errors to the program. A program
-that handles the error internally and reports success gives the gate no failure to observe.
+bound and the running test when known; a suite command that fails before naming a test gives its
+last error output and the bound in its reason. Test processes and mutation copies start with
+`OMP_NUM_THREADS=1`, which a suite may change before loading its libraries. Linux returns
+allocation errors to the program. A program that handles the error internally and reports success
+gives the gate no failure to observe.
 
 The CLI reports the worker count and the check pool once on stderr at startup:
 `workers: <W> <unit> workers; checks run up to <P> at once`.

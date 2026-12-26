@@ -27,7 +27,8 @@ unreadable or inconsistent sibling masks.
 
 Every program the gate starts receives the gate constant 4 GiB data limit before it runs, and its
 descendants inherit the bound. The bound limits one process; the caller's control group limits the
-sum. A program that meets the bound fails its check.
+sum. A program that meets the bound fails its check. Test processes and mutation copies start with
+`OMP_NUM_THREADS=1`, which a suite may change before loading its libraries.
 
 The startup log on stderr contains one line,
 `workers: <W> <unit> workers; checks run up to <P> at once`.
