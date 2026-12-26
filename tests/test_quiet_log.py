@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from support import (
     BASE_CONFIG,
@@ -35,13 +36,14 @@ class QuietLogTests(FixtureCase):
         for index in range(2):
             self.add_file(f"tests/case_{index}.txt", "value\n")
         self.commit_all()
-        first, initial = self.run_json("--only", "path-scope", "comments", "smoke", env=self.default_tool_env())
+        checks = ("--only", "path-scope", "comments", "smoke")
+        first, initial = self.run_json(*checks, env=self.default_tool_env())
         self.assertEqual(first.returncode, 0, output(first))
         self.add_file("script.sh", "#!/bin/bash\nexit 0\n")
         for index in range(2, 40):
             self.add_file(f"tests/case_{index}.txt", "value\n")
         self.commit_all()
-        result, document = self.run_json("--only", "path-scope", "comments", "smoke", env=self.default_tool_env())
+        result, document = self.run_json(*checks, env=self.default_tool_env())
         self.assertGreater(len(report_rows(document, "ledger")), len(report_rows(initial, "ledger")))
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(len(result.stderr.splitlines()), len(first.stderr.splitlines()))
@@ -103,6 +105,19 @@ class QuietLogTests(FixtureCase):
             report_array(left_out, "class 'fixture' is not selected"),
         )
 
+    def test_threshold_error_keeps_the_rejected_subject_in_the_report(self) -> None:
+        from quality_gate import source_chars, thresholds
+
+        bad = thresholds.Finding("duplicate", 1, "a.py:2", rule="source_chars/character")
+        with mock.patch.object(source_chars, "_measure_source_chars", return_value=[bad, bad]):
+            result, document = self.run_json("--only", "smoke")
+        check = self.check_by_id(document, "smoke")
+        self.assertEqual(check["outcome"], "error", result.stderr)
+        message = "duplicate measured subject 'duplicate'"
+        self.assertIn(message, result.stderr)
+        self.assertIn("output", check)
+        self.assertIn(message, report_text(check, "output"))
+
     def test_failed_suite_keeps_name_condition_output_and_resources(self) -> None:
         self.add_file(
             "tests/test_failing.py",
@@ -124,6 +139,7 @@ class QuietLogTests(FixtureCase):
         self.assertIn("slowest tests:", result.stderr)
         self.assertIn("highest-memory tests:", result.stderr)
         check = self.check_by_id(document, "tests")
+        self.assertIn("output", check)
         self.assertIn("printed-output-marker", report_text(check, "output"))
         self.assertNotIn("printed-output-marker", report_text(check, "diagnostics", "output_tail"))
         finding, = report_rows(check, "findings")
@@ -186,6 +202,24 @@ class QuietLogTests(FixtureCase):
         check = self.check_by_id(document, "verification")
         self.assertEqual(check["outcome"], "fail", output(result))
         self.assertIn("tests/test_other.py", result.stderr)
+
+    def test_a_failing_suite_does_not_print_an_independent_suites_resources(self) -> None:
+        self.add_file("tests/test_ok.py", PYTHON_TEST_HEADER + """
+class Cases(unittest.TestCase):
+    def test_ok(self):
+        self.assertTrue(True)
+""")
+        self.add_file("tests/fail.py", "raise SystemExit(1)\n")
+        other = tests_config(run='["{python}", "tests/fail.py"]')
+        bad = other[other.index("[checks."):].replace("checks.tests", "checks.bad")
+        self.write_config(tests_config() + bad)
+        result, document = self.run_json(env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
+        self.assertEqual(self.check_by_id(document, "bad")["outcome"], "fail")
+        self.assertIn("check: bad: slowest tests:", result.stderr)
+        self.assertNotIn("check: tests: slowest tests:", result.stderr)
+        self.assertNotIn("check: tests: highest-memory tests:", result.stderr)
 
     def test_unresolved_places_are_a_counted_gap_not_lines(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.module-graph]\nadapter = "module_graph"\n')

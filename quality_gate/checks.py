@@ -780,6 +780,7 @@ class _ConfiguredDispatch:
                 workspace=self.workspace,
                 dependencies=self.dependencies,
             )
+            outcome.dependencies = self.closures[check.id]
             self.completed[check.id] = outcome
             yield outcome
 
@@ -1440,26 +1441,23 @@ def _suite_gaps(result: CheckResult, counts: dict[str, int]) -> None:
     if not isinstance(measurement, Mapping):
         return
     for row in _measurement_rows(measurement.get("suites"), "suite measurements"):
-        if row.get("status") == "not measured":
-            reason = (
-                _nonempty_text(row.get("reason"))
-                or _nonempty_text(row.get("suite"))
-                or "suite not measured"
-            )
-            _add_gap(counts, reason, 1)
+        missing = array(row["unmeasured_tests"], "unmeasured tests")
+        if row["status"] == ledger.NOT_MEASURED:
+            _add_gap(counts, json_field(row["reason"], str, "suite reason"), len(missing) or 1)
+        else:
+            _add_gap(counts, "no test timing", len(missing))
 
 
 def _scope_gaps(result: CheckResult, counts: dict[str, int]) -> None:
     measurement = result.measurement
-    if not isinstance(measurement, Mapping):
+    if measurement is None:
         return
     tree = measurement.get("working_tree")
-    if isinstance(tree, Mapping) and tree.get("judged") is False:
+    if isinstance(tree, Mapping):
         _add_gap(counts, str(tree["reason"]), 1)
     scope = measurement.get("changed_test_scope")
-    if isinstance(scope, Mapping) and scope.get("status") == "not measured":
-        reason = _nonempty_text(scope.get("reason")) or "changed test scope not measured"
-        _add_gap(counts, reason, 1)
+    if isinstance(scope, Mapping) and scope["status"] == ledger.NOT_MEASURED:
+        _add_gap(counts, json_field(scope["reason"], str, "changed test scope"), 1)
 
 
 def _unmeasured_suite_gaps(result: CheckResult, counts: dict[str, int]) -> None:
@@ -1552,29 +1550,20 @@ def _summary_line(result: CheckResult) -> str:
     )
 
 
-def _finding_location(finding: thresholds.FindingResult) -> str:
-    location = finding.location
-    spans = [str(span) for span in finding.locations or ()]
-    if spans and location == spans[0]:
-        return ", ".join(spans)
-    return ", ".join([location, *(span for span in spans if span not in location)])
-
-
 def _numeric_finding_line(result: CheckResult, finding: thresholds.FindingResult) -> str:
-    descriptor = ADAPTERS.get(result.adapter)
-    detail, limit = thresholds.failure_detail(finding, descriptor)
-    noun = descriptor.subject_noun if descriptor else ""
-    words = guidance.source_words(finding.to_json())
-    label = f"new {noun} {finding.subject}" if noun else ": ".join(words) or finding.subject
+    label, detail, limit = thresholds.failure_parts(finding, ADAPTERS.get(result.adapter))
     prefix = f"check: {result.id}: {finding.rule}: "
-    measurement = finding.measurement or {}
-    if "failure" in measurement:
+    document = finding.to_json()
+    message = finding.message
+    if result.resource_lines:
         prefix += f"{label}\n  "
+        message = _first_text(mapping(document["measurement"], "test finding"), ("failure",), message)
     else:
-        prefix += f"{finding.kind}: {label}: "
-    message = finding.message or _first_text(dict(measurement), ("failure",), "")
-    line = f"{prefix}{detail} (bound {limit}) at {_finding_location(finding)}"
-    return f"{line}: {_one_line(message)}".removesuffix(": ")
+        source = ": ".join(guidance.source_words(document))
+        prefix += f"{finding.kind}: {source or label}: "
+    line = f"{prefix}{detail} (bound {limit}) at {finding.location}: {_one_line(message)}".removesuffix(": ")
+    extra = (str(span) for span in finding.locations or () if str(span) not in finding.location)
+    return ", ".join((line, *extra))
 
 
 def _text_finding_line(result: CheckResult, doc: JsonObject) -> str:
@@ -1610,7 +1599,7 @@ def _finding_lines(result: CheckResult) -> list[str]:
 
 def _reason_needed(result: CheckResult, blocking: Sequence[str]) -> str | None:
     reason = result.reason
-    if reason is None:
+    if reason is None or reason in result.report_fields.get("output", ""):
         return None
     if reason == _GENERIC_THRESHOLD_REASON:
         return None
@@ -1628,25 +1617,13 @@ def _error_line(result: CheckResult) -> str | None:
     return f"check: {result.id}: error: {_one_line(error)}"
 
 
-def _memory_line(result: CheckResult) -> str | None:
-    if result.diagnostics.argv is None:
-        return None
-    return f"check: {result.id}: process memory bound {runner.RunLimits.memory_bound()}"
-
-
 def _reader_refusal_lines(result: CheckResult) -> list[str]:
     measurement = result.measurement
-    if not isinstance(measurement, Mapping):
+    if measurement is None:
         return []
     lines: list[str] = []
     for row in _measurement_rows(measurement.get("reader_refusals"), "reader refusals"):
-        file = _nonempty_text(row.get("file"))
-        line = _json_number(row.get("line"))
-        message = _nonempty_text(row.get("message"))
-        if file is not None and line is not None and message is not None:
-            lines.append(
-                f"check: {result.id}: {file}:{thresholds.format_number(line)}: {message}"
-            )
+        lines.append(f"check: {result.id}: {row['file']}:{row['line']}: {row['message']}")
     return lines
 
 
@@ -1670,22 +1647,12 @@ def _output_lines(result: CheckResult) -> list[str]:
 def _failure_notes(result: CheckResult, blocking: Sequence[str]) -> list[str]:
     lines: list[str] = []
     reason = None if result.kind in Builtin and blocking else _reason_needed(result, blocking)
-    for text in (reason, _error_line(result), _memory_line(result)):
-        if text is not None:
-            lines.append(text)
+    lines.extend(filter(None, (reason, _error_line(result))))
+    if result.diagnostics.argv:
+        lines.append(f"check: {result.id}: process memory bound {runner.RunLimits.memory_bound()}")
     lines.extend(_reader_refusal_lines(result))
     lines.extend(_output_lines(result))
     return lines
-
-
-def _needs_test_resources(results: Sequence[CheckResult]) -> bool:
-    for result in results:
-        if result.is_satisfied():
-            continue
-        descriptor = AdapterDescriptor.adapter_for(result.adapter)
-        if descriptor is not None and descriptor.needs_suite:
-            return True
-    return False
 
 
 def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
@@ -1708,30 +1675,28 @@ def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) 
     return [f"check: error: {document.get(ExecutionOutcome.RUN_ERROR)}", *chain.from_iterable(stopped)]
 
 
-def _publish_lines(lines: Sequence[str], *, error: bool = False) -> None:
-    if lines:
-        print(*lines, sep="\n", file=sys.stderr if error else sys.stdout, flush=True)
+def _print_results(results: list[CheckResult]) -> None:
+    affected: set[str] = set()
+    for result in results:
+        summary = _summary_line(result)
+        if result.is_satisfied():
+            print(summary, flush=True)
+        else:
+            affected.add(result.id)
+            affected.update(result.dependencies)
+            blocking = _finding_lines(result)
+            notes = _failure_notes(result, blocking)
+            print(summary, *blocking, *notes, sep="\n", file=sys.stderr, flush=True)
+    for result in results:
+        if result.id in affected:
+            for line in result.resource_lines:
+                print(f"check: {result.id}: {line}", file=sys.stderr, flush=True)
 
 
 def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
-    passed: list[str] = []
-    failed: list[str] = []
-    for result in results:
-        line = _summary_line(result)
-        if result.is_satisfied():
-            passed.append(line)
-            continue
-        failed.append(line)
-        blocking = _finding_lines(result)
-        failed.extend(blocking)
-        failed.extend(_failure_notes(result, blocking))
-    if _needs_test_resources(results):
-        failed.extend(f"check: {row.id}: {line}" for row in results for line in row.resource_lines)
-    _publish_lines(passed)
-    _publish_lines(failed, error=True)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
     elif decision == ExecutionOutcome.RUN_ERROR:
@@ -2121,6 +2086,7 @@ def _publish_check(
             if document["scope"] == "targeted" and document["widening_reasons"]:
                 reasons = ", ".join(document["widening_reasons"])
                 print(f"check: targeted widening ({reasons})", flush=True)
+            _print_results(results)
             _print_check_report(document, results, notices)
 
 

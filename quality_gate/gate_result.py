@@ -266,6 +266,7 @@ class CheckResult:
     summary: str | None = None
     memory: str | None = None
     resource_lines: tuple[str, ...] = ()
+    dependencies: set[str] = field(default_factory=set)
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""
@@ -572,6 +573,7 @@ class CheckRun:
     check: CheckDef
     prefix: str
     start: float = field(default_factory=lambda: time.monotonic())
+    _errors: list[str] = field(default_factory=list, init=False)
 
     @property
     def budget_seconds(self) -> int:
@@ -590,6 +592,8 @@ class CheckRun:
         """Record an outcome with the check's policy metadata and the evidence behind it."""
         check = self.check
         descriptor = check.descriptor
+        if self._errors:
+            fields.setdefault("report_fields", _CheckReportFields())["output"] = "\n".join(self._errors)
         return CheckResult(
             id=check.id,
             kind="check",
@@ -617,12 +621,10 @@ class CheckRun:
         )
         try:
             return evaluate(findings, criteria=criteria), None
-        except UnsupportedError as error:
-            self._print(error)
-            return None, "unsupported"
         except GateError as error:
+            self._errors.append(str(error))
             self._print(error)
-            return None, CheckOutcome.ERROR
+            return None, "unsupported" if isinstance(error, UnsupportedError) else CheckOutcome.ERROR
 
     def measured(self, outcome: str, **evidence: Unpack[_EvaluationFields]) -> CheckResult:
         """Record a threshold decision, or why in-process measurement reached none."""
@@ -663,6 +665,8 @@ class CheckRun:
         for message in messages:
             self._print(message)
         diagnostics = tail_diagnostics(messages, argv=None, exit_code=1)
+        if diagnostics.output_truncated:
+            self._errors.extend(messages)
         return self.measured(
             CheckOutcome.FAIL, measurement=measurement, diagnostics=diagnostics,
             reason=diagnostics.output_tail,
@@ -755,7 +759,8 @@ class CheckRun:
         if result.reason is not None:
             self._print(result.reason)
         if combined is not None and combined.strip():
-            result.report_fields["output"] = combined
+            if result.diagnostics.output_truncated or not result.diagnostics.output_tail:
+                result.report_fields["output"] = combined
             print(combined.rstrip(), file=sys.stderr)
         return result
 

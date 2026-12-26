@@ -120,7 +120,7 @@ def _display_number(value: float, descriptor: _ThresholdDescriptor | None) -> st
     return format_number(value)
 
 
-def failure_detail(
+def _failure_detail(
     finding: FindingResult, descriptor: _ThresholdDescriptor | None,
 ) -> tuple[str, str]:
     """Render a blocking measurement and its bound with the check's precision and units."""
@@ -134,15 +134,14 @@ def failure_detail(
     return f"value {value} exceeds threshold {limit}", limit
 
 
-def _format_failure(
-    prefix: str, finding: FindingResult, descriptor: _ThresholdDescriptor | None,
-) -> str:
+def failure_parts(
+    finding: FindingResult, descriptor: _ThresholdDescriptor | None,
+) -> tuple[str, str, str]:
+    """Name the subject, its comparison and the exact bound used in that comparison."""
     label = finding.subject
     if descriptor is not None and descriptor.subject_noun:
         label = f"new {descriptor.subject_noun} {label}"
-    detail, _ = failure_detail(finding, descriptor)
-    line = f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
-    return f"{line}: {finding.message}".removesuffix(": ")
+    return label, *_failure_detail(finding, descriptor)
 
 
 def _require_finite(value: float, message: str) -> None:
@@ -195,7 +194,9 @@ def _verdict(
     )
     failure = None
     if outside:
-        failure = _format_failure(prefix, result, descriptor)
+        label, detail, _ = failure_parts(result, descriptor)
+        line = f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
+        failure = f"{line}: {finding.message}".removesuffix(": ")
     return _Verdict(result=result, failure=failure)
 
 

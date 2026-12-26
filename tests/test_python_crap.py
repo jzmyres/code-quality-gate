@@ -527,6 +527,19 @@ class PythonCrapTests(FixtureCase):
             result.stderr,
         )
 
+    def test_all_unmeasured_bodies_survive_a_full_diagnostic_tail(self) -> None:
+        self.add_default_test()
+        names = [f"missing_{index}" for index in range(40)]
+        self.add_file("pkg/many.py", "".join(f"def {name}(): return 1\n" for name in names))
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertTrue(report_value(check, "diagnostics", "output_truncated"))
+        self.assertIn("output", check)
+        for name in names:
+            message = f"pkg/many.py:{name}: unmeasured"
+            self.assertIn(message, result.stderr)
+            self.assertIn(message, report_text(check, "output"))
+
     def test_one_line_body_is_unmeasured(self) -> None:
         self.add_default_test()
         self.add_file(

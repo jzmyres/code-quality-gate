@@ -1266,9 +1266,10 @@ class LispDispatchTests(VariantCase):
         failure = RunResult((), "error", None, error="Emacs could not start")
         with mock.patch.object(elisp_lang, "run", return_value=failure):
             result, _document, _check = self.run_variant()
-        self.assertEqual(result.stderr.splitlines()[-2:], [
+        self.assertEqual(result.stderr.splitlines()[-3:], [
             "variant-dispatch: error: Emacs could not start",
             "  Command: python3 -I qg.py check --only variant-dispatch",
+            "check: --json holds every detail this log leaves out",
         ])
 
 

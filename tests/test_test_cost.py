@@ -596,6 +596,17 @@ class TestCostTests(FixtureCase):
                     self.assertEqual(row["cpu_seconds"], cpu)
                     self.assertEqual(report_value(cost, "measurement", "median_cpu_seconds"), median_cpu)
 
+    def test_passing_cost_line_counts_tests_without_a_reading(self) -> None:
+        self._configure(run=_UNITTEST_RUN)
+        self._add_cases(("test_seen", "    self.assertTrue(True)\n"),
+                        ("test_absent", "    self.skipTest('fixture')\n"))
+        result, document = self.run_json("--only", "test-cost", env=self.default_tool_env())
+        cost = self.check_by_id(document, "test-cost")
+        self.assertEqual(cost["outcome"], "pass", result.stderr)
+        suite, = report_rows(cost, "measurement", "suites")
+        self.assertEqual(suite["unmeasured_tests"], ["test_sample.Sample.test_absent"])
+        self.assertRegex(result.stderr, r"check: test-cost .*passed .*not measured: 1 \(no test timing\)")
+
     def test_check_with_zero_median_is_not_measured(self) -> None:
         """Report a zero median even when some of the tests consumed CPU."""
         self._configure(ceiling=2.0, run=_UNITTEST_RUN)
