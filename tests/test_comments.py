@@ -5,8 +5,8 @@ import json
 import time
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
-from types import ModuleType, SimpleNamespace
 from importlib import import_module
+from types import SimpleNamespace
 from unittest import mock
 
 from support import (
@@ -23,32 +23,17 @@ from support import (
 )
 
 from quality_gate import (
-    adapters, comments, elisp_lang, languages, runner, shell_lang, shell_syntax,
+    adapters, comments, languages, runner, shell_lang, shell_syntax,
 )
-from quality_gate import comments as _comments_api
 from quality_gate import files as inventory
 from quality_gate.adapters import load_config
+from quality_gate.comments import Finding
 from quality_gate.gate_result import CheckResult
 from quality_gate.json_input import JsonObject
 from quality_gate.policy import Config, ConfigError
 from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
-
-
-def _make_lang() -> ModuleType:
-    from quality_gate import make_lang
-    return make_lang
-
-
-def _toml_lang() -> ModuleType:
-    from quality_gate import toml_lang
-    return toml_lang
-
-
-def _yaml_lang() -> ModuleType:
-    from quality_gate import yaml_lang
-    return yaml_lang
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "comments"
@@ -239,7 +224,7 @@ adapter = "comments"
         ])
 
     def test_comments_none_elisp_code_requires_exact_commentary(self) -> None:
-        comments = SimpleNamespace(elisp_exempt_lines=elisp_lang._elisp_exempt_lines)
+        from quality_gate import elisp_facts as comments
         rows = [(1, "Documentation:", ";;; Documentation:"), (2, "Code:", ";;; Code:")]
         self.assertEqual(comments.elisp_exempt_lines(rows, "sample.el", (3, 3, 1, 2), emacs_script=False),
                          set())
@@ -576,7 +561,8 @@ adapter = "comments"
         ])
 
     def test_yaml_plain_continuation_keeps_quotes_as_text(self) -> None:
-        scanner = _yaml_lang()._YamlComments(plain_parent=0)
+        from quality_gate import yaml_lang
+        scanner = yaml_lang._YamlComments(plain_parent=0)
         continuation = "  'plain text # trailing"
         self.assertTrue(scanner._continues_plain(continuation, 2))
         self.assertEqual(scanner._start(continuation, 2), continuation.index("#"))
@@ -585,9 +571,8 @@ adapter = "comments"
         self.assertFalse(scanner._continues_plain("next: value", 0))
 
     def test_yaml_flow_separator_allows_tight_mapping_entries(self) -> None:
-        yaml_lang = _yaml_lang()
-        comments = SimpleNamespace(_YamlComments=yaml_lang._YamlComments)
-        scanner = yaml_lang._YamlComments(flow_depth=1)
+        from quality_gate import yaml_lang as comments
+        scanner = comments._YamlComments(flow_depth=1)
         self.assertTrue(scanner._separator(':"value"', 0))
         self.assertFalse(comments._YamlComments()._separator(':"value"', 0))
         line = '  {"key":"# quoted"}] # trailing'
@@ -595,14 +580,15 @@ adapter = "comments"
         self.assertEqual(scanner.flow_depth, 0)
 
     def test_yaml_block_reader_uses_the_parent_indent(self) -> None:
-        scanner = _yaml_lang()._YamlComments()
+        from quality_gate import yaml_lang
+        scanner = yaml_lang._YamlComments()
         line = "    run: |+2 # header"
         start = line.index("|")
         self.assertEqual(scanner._node_end(line, start, 4), line.index(" #"))
         self.assertIsNone(scanner.scan("      # block text"))
         self.assertEqual(scanner.scan("     # dedented comment"), 5)
 
-        inferred = _yaml_lang()._YAML_BLOCK_HEADER.fullmatch(">-")
+        inferred = yaml_lang._YAML_BLOCK_HEADER.fullmatch(">-")
         assert inferred is not None
         scanner._set_block(inferred, 4)
         self.assertIsNone(scanner.scan(""))
@@ -631,7 +617,8 @@ adapter = "comments"
         self.assertEqual(result.measurement, {"findings": []})
 
     def test_make_recipe_prefix_can_reset_to_tab(self) -> None:
-        scanner = _make_lang()._MakeComments(prefix=">")
+        from quality_gate import make_lang
+        scanner = make_lang._MakeComments(prefix=">")
         scanner.update_rule(".RECIPEPREFIX :=", rule=False)
         self.assertEqual(scanner.prefix, "\t")
         scanner.update_rule("all:", rule=True)
@@ -639,6 +626,7 @@ adapter = "comments"
         self.assertEqual(scanner.scan("\t@# recipe"), 2)
 
     def test_make_recipes_read_as_the_shell_receives_them(self) -> None:
+        from quality_gate import make_lang
         text = (
             "TOOL ?= emacs\n"
             "TOOL ?= other\n"
@@ -658,7 +646,7 @@ adapter = "comments"
             ">$(UNSET) # trailing\n"
         )
         try:
-            recipes = list(_make_lang().make_recipes(text))
+            recipes = list(make_lang.make_recipes(text))
         except NotImplementedError as error:
             self.fail(f"the makefile reader cannot read recipes: {error}")
         computed = "\ue000"
@@ -670,8 +658,8 @@ adapter = "comments"
         ])
 
     def test_make_reader_tracks_a_comment_on_a_continued_recipe(self) -> None:
-        make_lang = _make_lang()
-        comments = SimpleNamespace(_make_comments=make_lang._make_comments, Finding=_comments_api.Finding)
+        from quality_gate import make_lang
+        comments = SimpleNamespace(_make_comments=make_lang._make_comments, Finding=Finding)
         path = "rules.mk"
         self.add_file(path, "all:\n\t@echo \\\n\t argument # real\n")
         self.assertEqual(comments._make_comments(self.repo / path, path), [
@@ -679,8 +667,8 @@ adapter = "comments"
         ])
 
     def test_make_reader_keeps_a_comment_on_a_trailing_continuation(self) -> None:
-        make_lang = _make_lang()
-        comments = SimpleNamespace(_make_comments=make_lang._make_comments, Finding=_comments_api.Finding)
+        from quality_gate import make_lang
+        comments = SimpleNamespace(_make_comments=make_lang._make_comments, Finding=Finding)
         path = "rules.mk"
         self.add_file(path, "all:\n\t# real \\")
         self.assertEqual(comments._make_comments(self.repo / path, path), [
@@ -688,8 +676,8 @@ adapter = "comments"
         ])
 
     def test_toml_reader_tracks_a_comment_after_a_multiline_string(self) -> None:
-        toml_lang = _toml_lang()
-        comments = SimpleNamespace(_toml_comments=toml_lang._toml_comments, Finding=_comments_api.Finding)
+        from quality_gate import toml_lang
+        comments = SimpleNamespace(_toml_comments=toml_lang._toml_comments, Finding=Finding)
         path = "settings.toml"
         self.add_file(path, 'value = """start\n# literal\nend""" # real\n')
         self.assertEqual(comments._toml_comments(self.repo / path, path), [
@@ -697,12 +685,13 @@ adapter = "comments"
         ])
 
     def test_config_comment_drivers_report_decode_errors_with_paths(self) -> None:
+        from quality_gate import make_lang, toml_lang
         source = comments.CommentSource(
             self.repo, runner.CheckDeadline.remaining, 30,
         )
         for path, measure in (
-            ("rules.mk", _make_lang().measure_comments),
-            ("settings.toml", _toml_lang().measure_comments),
+            ("rules.mk", make_lang.measure_comments),
+            ("settings.toml", toml_lang.measure_comments),
         ):
             with self.subTest(path=path):
                 (self.repo / path).write_bytes(b"\xff")

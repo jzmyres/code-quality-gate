@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 from . import languages, lint, names
 from .adapter_core import ADAPTERS, AdapterDescriptor
-from .files import Inventory, InventoryClasses, MeasurementUnavailableError, Repository
+from .files import Inventory, InventoryClasses, Repository
 from .policy import (
     CheckDef, Config, ConfigDocument, ConfigError, NamesPolicy, PolicyTable, RawTable, RawValue,
 )
@@ -49,18 +49,11 @@ def _standard_ids() -> dict[str, str]:
     }
 
 
-def _crap_check_id(drivers: Mapping[str, languages.Language], language: str) -> str:
-    check_id = drivers[language].crap_check_id
-    if check_id is None:
-        raise MeasurementUnavailableError(f"{language}: crap check id not declared")
-    return check_id
-
-
 def _crap_check_ids(drivers: Mapping[str, languages.Language]) -> dict[str, str]:
     return {
-        language: record.crap_check_id
+        language: record.crap.check_id
         for language, record in drivers.items()
-        if record.crap_check_id is not None
+        if record.crap is not None
     }
 
 
@@ -106,22 +99,20 @@ def _judged_languages(
 
 def _crap_suites(
     config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> tuple[dict[str, tuple[str, ...]], dict[str, str]]:
-    """Name every suite and CRAP check id for each language with production code to score."""
+) -> dict[str, tuple[str, ...]]:
+    """Name every suite for each language with production code to score."""
     scored = Counter(_judged_languages(ADAPTERS[_CRAP_ADAPTER], drivers, inventory))
     suites = {
         language: tuple(check.id for check in config.checks.values() if language in check.suite_coverage)
         for language in scored
     }
-    crap_ids: dict[str, str] = {}
     for language, measuring in suites.items():
         if not measuring:
             raise ConfigError(
                 f"{config.path}: checks: expected a tests check whose suite measures {language} code "
                 f"({scored[language]} files detected), got no suite that measures {language}"
             )
-        crap_ids[language] = _crap_check_id(drivers, language)
-    return suites, crap_ids
+    return suites
 
 
 def _standard_table(adapter: str, fields: RawTable) -> RawTable:
@@ -153,7 +144,8 @@ def _standard_checks(
     config: Config, declared: PolicyTable, drivers: Mapping[str, languages.Language],
     inventory: InventoryClasses,
 ) -> dict[str, CheckDef]:
-    suites, crap_ids = _crap_suites(config, drivers, inventory)
+    crap_ids = _crap_check_ids(drivers)
+    suites = _crap_suites(config, drivers, inventory)
     applied = [
         name for name, adapter in _standard_ids().items()
         if ADAPTERS[adapter].profile_rule.repository_wide

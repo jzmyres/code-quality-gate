@@ -1124,6 +1124,7 @@ def _measure_facts(context: AdapterContext, selected: list[str]) -> CrapFacts:
 
 
 DRIVER = CrapDriver(
+    check_id="crap",
     measure=_measure_facts,
     metric_version="python-lines/1",
     provides_suite_coverage=True,

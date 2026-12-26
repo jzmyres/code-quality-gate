@@ -16,7 +16,6 @@ from dataclasses import dataclass, replace
 from inspect import getsource
 from io import StringIO
 from pathlib import Path, PurePosixPath
-from types import SimpleNamespace
 from typing import NotRequired, TypedDict, Unpack
 from unittest import mock
 
@@ -4254,7 +4253,7 @@ class DefinesTestsTests(FixtureCase):
         self.assertIsNotNone(seam)
         assert seam is not None
         self.assertNotIn("not implemented", inspect.getsource(seam))
-        return seam(adapters.language_drivers(), self.repo, path, language)
+        return module_graph._defines_tests(adapters.language_drivers(), self.repo, path, language)
 
     def test_python_file_defining_a_test_function_is_a_suite(self) -> None:
         self.add_file("suite_sample.py", "def test_value():\n    pass\n")
@@ -4279,11 +4278,10 @@ class DefinesTestsTests(FixtureCase):
         self.assertTrue(self.defines_tests("absent.el", "lisp"))
 
     def test_a_unittest_method_without_an_underscore_makes_a_suite(self) -> None:
-        from quality_gate import python_facts
+        from quality_gate import python_facts as module_graph
         source = "class Camel:\n    def testValue(self):\n        pass\n"
         self.add_file("camel_sample.py", source)
         self.assertTrue(self.defines_tests("camel_sample.py", "python"))
-        module_graph = SimpleNamespace(_defines_python_tests=python_facts._defines_python_tests)
         self.assertTrue(module_graph._defines_python_tests(ast.parse(source)))
         self.assertFalse(module_graph._defines_python_tests(ast.parse("def tests_config():\n    pass\n")))
 

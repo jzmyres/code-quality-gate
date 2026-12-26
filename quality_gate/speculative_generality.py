@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from functools import partial
 from pathlib import Path
 
 from . import static_findings
@@ -114,9 +113,7 @@ class Measurement:
 
 
 def _measure(
-    source: Source, languages: Mapping[str, str | None], *,
-    driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]],
-    records: LanguageRegistry,
+    source: Source, languages: Mapping[str, str | None], records: LanguageRegistry,
 ) -> Measurement:
     """Dispatch reader work by source language and collect all observed generality evidence."""
     result = Measurement()
@@ -125,9 +122,11 @@ def _measure(
         batches.setdefault(settings_language, [])
     for language, paths in batches.items():
         try:
-            driver = driver_for(language)
+            driver: Callable[[Source, list[str], Measurement], None] = language_measurement(
+                records, ADAPTER.name, language,
+            )
         except MeasurementUnavailableError as error:
-            result.errors.extend(ReadError.for_paths(paths, str(error)))
+            result.errors.extend(ReadError.for_paths(paths or list(source.settings_files), str(error)))
         else:
             driver(source, paths, result)
     return result
@@ -186,16 +185,13 @@ def _speculative_generality_spec(raw: RawTable, _root: Path, path: Path, key: st
 
 
 def _run_speculative_generality(context: AdapterContext) -> CheckResult:
-    driver_for: Callable[[str | None], Callable[[Source, list[str], Measurement], None]] = partial(
-        language_measurement, context.language_drivers, ADAPTER.name,
-    )
     spec, run, selected, _classes = adapter_selection(context)
     assert isinstance(spec, _Policy)
     classified = source_languages(context.root, selected, context.classes)
     source = Source(
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots, spec.settings_files,
     )
-    result = _measure(source, classified, driver_for=driver_for, records=context.language_drivers)
+    result = _measure(source, classified, context.language_drivers)
     return static_findings.source_occurrences(
         run,
         dict(result.report()),

@@ -5,12 +5,11 @@ import ast
 import io
 import re
 import tokenize
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from . import comments
 from .adapter_core import AdapterContext
-from .files import SourceLanguage, partition_languages
 from .graph_evidence import SourceReadError
 from .launches import Entry, Words, operand_index
 from .python_graph import PythonImports
@@ -40,16 +39,12 @@ def interpreter_entries[Word](
     index = operand_index(arguments, words, _python_option_width)
     if index is None or index >= len(arguments):
         return ()
-    option = _PYTHON_MODULE_OPTION.fullmatch(_bytes_of(words.literal(arguments[index])))
+    option = _PYTHON_MODULE_OPTION.fullmatch(words.encoded(arguments[index]))
     if option is None:
         return ((Entry.SCRIPT, arguments[index]),)
     if option[1]:
         return ((Entry.MODULE, words.inline(option[1].decode(errors="surrogatepass"))),)
     return tuple((Entry.MODULE, word) for word in arguments[index + 1:index + 2])
-
-
-def _bytes_of(literal: str | None) -> bytes:
-    return (literal or "").encode(errors="surrogatepass")
 
 
 def _python_findings(source: Path, path: str) -> list[comments.Finding]:
@@ -94,12 +89,9 @@ def test_definitions(root: Path, path: str) -> bool:
 
 
 def module_paths(
-    context: AdapterContext, classified: Mapping[str, str], modules: set[str],
+    context: AdapterContext, paths: list[str], modules: set[str],
 ) -> set[str]:
     """Return the Python files that the module names, or their main modules, resolve to."""
-    if not modules:
-        return set()
     modules = modules | {f"{name}.__main__" for name in modules}
     imports = PythonImports.from_repository(context.root, context.config.python_import_roots)
-    python = partition_languages(classified).get(SourceLanguage.PYTHON, [])
-    return {path for path, names in imports.identities(python).items() if names & modules}
+    return {path for path, names in imports.identities(paths).items() if names & modules}

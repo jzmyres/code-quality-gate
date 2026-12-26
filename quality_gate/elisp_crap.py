@@ -308,6 +308,7 @@ def _measure_crap(context: AdapterContext, selected: list[str]) -> CrapFacts:
 
 
 DRIVER = CrapDriver(
+    check_id="elisp-crap",
     measure=_measure_crap,
     metric_version="elisp-edebug/1",
 )

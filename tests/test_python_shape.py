@@ -44,6 +44,7 @@ import subprocess
 import tokenize
 import unittest
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -73,12 +74,10 @@ from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import _SHEBANG_LIMIT, SourceLanguage
 from quality_gate.languages import (
-    CallSite,
     FileIndex,
     FunctionShape,
     ShapeSources,
 )
-
 from quality_gate.python_lang import (
     _PythonFunction,
     _arguments,
@@ -118,6 +117,8 @@ from quality_gate.shape import (
 )
 
 __all__ = ()
+
+CallSite = partial(languages.CallSite, namespace=SourceLanguage.PYTHON.call_namespace)
 
 
 SHAPE_TABLE = (
@@ -1474,14 +1475,8 @@ class HelperTests(unittest.TestCase):
         sites.record_literal_or_registration(function, owner, (owner,))
         sites.record_literal_or_registration(literal, identity, (identity, owner))
 
-        self.assertIs(
-            inspect.signature(CallSite).parameters["namespace"].default, inspect.Parameter.empty,
-        )
         self.assertEqual(sites.references, [
-            CallSite(
-                "callback", "callback", "sample.py", 1, owner, (owner,), definition=identity,
-                namespace=SourceLanguage.PYTHON.call_namespace,
-            ),
+            CallSite("callback", "callback", "sample.py", 1, owner, (owner,), definition=identity),
         ])
         self.assertEqual(sites.strings, [("callback", 3)])
 
@@ -1620,12 +1615,10 @@ class HelperTests(unittest.TestCase):
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(
-            "render_json", "pkg.helper.render_json", "pkg/helper.py", 3, "main",
-            namespace=SourceLanguage.PYTHON.call_namespace,
+            "render_json", "pkg.helper.render_json", "pkg/helper.py", 3, "main"
         )
         other = CallSite(
-            "other", "other", "pkg/helper.py", 4, "main",
-            namespace=SourceLanguage.PYTHON.call_namespace,
+            "other", "other", "pkg/helper.py", 4, "main"
         )
         indexes = _ShapeIndexes[FunctionShape]({
             "pkg/helper.py": FileIndex((), (site, other), frozenset({"render_json"})),
@@ -1657,14 +1650,12 @@ class HelperTests(unittest.TestCase):
             shape._ShapeUses(calls={
                 "tail": (
                     CallSite(
-                        "tail", "head.tail", "pkg/other.py", 1, head.identity,
-                        namespace=SourceLanguage.PYTHON.call_namespace,
+                        "tail", "head.tail", "pkg/other.py", 1, head.identity
                     ),
                 ),
                 "outside": (
                     CallSite(
-                        "outside", "x.outside", "pkg/other.py", 2, "elsewhere",
-                        namespace=SourceLanguage.PYTHON.call_namespace,
+                        "outside", "x.outside", "pkg/other.py", 2, "elsewhere"
                     ),
                 ),
             }),

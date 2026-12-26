@@ -1630,6 +1630,7 @@ class _ImportProvenance:
 
 @dataclass(frozen=True, kw_only=True)
 class _PythonGraphInputs:
+    contracts: ContractLookup
     python_modules: list[str]
     literal_paths: dict[str, str]
     shadow_modules: dict[str, str]
@@ -1735,28 +1736,27 @@ class _LaunchedEntry:
     line: int
     entry: Entry
     operand: ast.expr | None
-    language: str | None = None
+    language: str | None
 
 
 def _launch_edges(
-    source: str, root: Path, paths: dict[str, str],
-    facts: _PythonSource, outside: list[UnresolvedDiagnostic],
+    source: str, root: Path, facts: _PythonSource, inputs: _PythonGraphInputs,
 ) -> Iterator[Edge]:
     """Resolve each launched script as a path load resolves its operand."""
-    for script in facts.launches:
+    for script in _launched_entries(source, facts.bindings, inputs.contracts):
         if script.entry != Entry.SCRIPT:
             continue
         reason: str | None = "the launch command is not a literal argument list"
         if script.operand is not None:
             literal, reason = _path_operand(script.operand, facts.sole_imports)
             if literal is not None:
-                target = measured_path(root, source, paths, literal)
+                target = measured_path(root, source, inputs.literal_paths, literal)
                 if target is not None:
                     yield Edge(source, target, script.line, Edge.LAUNCH, uses_names=False)
                     continue
                 reason = _unmeasured_path(literal)
         assert reason is not None
-        outside.append(unresolved(
+        inputs.outside.append(unresolved(
             source, script.line, reason, f"unresolved launch {script.launcher}: {reason}",
             reference=UnresolvedReference(
                 kind=Edge.LAUNCH, operand=script.launcher, possible_targets=(),
@@ -2321,13 +2321,12 @@ class _PythonSource:
     references: list[_LoaderReference]
     dynamic_imports: list[_DynamicImport]
     sole_imports: dict[str, str]
-    launches: list[_LaunchedEntry]
+    bindings: _DynamicBindings
 
 
 def _extract_python(
     root: Path, source: str, *,
     discovery: _PythonDiscovery | None = None, providers: dict[str, str] | None = None,
-    contracts: ContractLookup | None = None,
 ) -> _PythonSource:
     """Read imports and dynamic loader references together with their source binding context."""
     tree, table = parse_source(root, source)
@@ -2341,7 +2340,7 @@ def _extract_python(
         list(_loader_references(tree)),
         list(bindings.calls(discovery, Path(source), providers)),
         _sole_imports(table, imports),
-        list(_launched_entries(source, bindings, contracts)) if contracts is not None else [],
+        bindings,
     )
 
 
@@ -2387,7 +2386,6 @@ def _python_edges(
     refusals: list[ReaderRefusal],
     *,
     inputs: _PythonGraphInputs,
-    graph_contracts: ContractLookup,
 ) -> Iterator[Edge]:
     python_modules = inputs.python_modules
     identities = imports.identities(python_modules)
@@ -2397,10 +2395,7 @@ def _python_edges(
     dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
     for source in sorted(python_modules):
         try:
-            facts = _extract_python(
-                imports.root, source, discovery=discovery, providers=paths,
-                contracts=graph_contracts,
-            )
+            facts = _extract_python(imports.root, source, discovery=discovery, providers=paths)
         except SourceReadError as error:
             refusals.append(error.refusal(source))
             continue
@@ -2415,7 +2410,7 @@ def _python_edges(
             facts,
             imports=_ImportProvenance(shadow_modules=inputs.shadow_modules, outside=inputs.outside),
         )
-        yield from _launch_edges(source, imports.root, inputs.literal_paths, facts, inputs.outside)
+        yield from _launch_edges(source, imports.root, facts, inputs)
 
 
 def measure_edges(
@@ -2423,16 +2418,13 @@ def measure_edges(
 ) -> Iterator[Edge]:
     """Resolve Python module references and retain diagnostics when a target remains unknown."""
     imports = PythonImports.from_repository(graph.root, graph.evidence.python_import_roots)
-    module_files = dict(map(
-        lambda pair: (pair[0] + pair[1], pair[0]),
-        itertools.product(_LOADER_HEADS, all_suffixes()),
-    ))
+    module_files = {head + suffix: head for head, suffix in itertools.product(_LOADER_HEADS, all_suffixes())}
     shadow_modules: dict[str, str] = {}
     for module in graph.modules:
         path = Path(module)
         heads = _LOADER_HEADS.intersection(path.parts[:-1])
-        heads.add(module_files.get(path.name, ""))
-        heads.discard("")
+        if path.name in module_files:
+            heads.add(module_files[path.name])
         for head in heads:
             shadow_modules.setdefault(head, module)
     if graph.commands is None:
@@ -2440,8 +2432,8 @@ def measure_edges(
     return _python_edges(
         imports,
         graph.evidence.reader_refusals,
-        graph_contracts=graph.commands,
         inputs=_PythonGraphInputs(
+            contracts=graph.commands,
             python_modules=sources,
             literal_paths=graph.paths,
             shadow_modules=shadow_modules,
@@ -4202,13 +4194,13 @@ def _launched_entries(
 
 
 def measure_launches(
-    root: Path, paths: list[str], *, contracts: ContractLookup,
+    root: Path, paths: list[str], contracts: ContractLookup,
 ) -> list[Launch]:
     """Read the entries of each process launch, with None where the source does not spell one."""
     launches = []
     for path in paths:
-        facts = _extract_python(root, path, contracts=contracts)
-        for found in facts.launches:
+        facts = _extract_python(root, path)
+        for found in _launched_entries(path, facts.bindings, contracts):
             if found.operand is None:
                 value = None
             elif found.entry == Entry.SCRIPT:
@@ -6104,7 +6096,6 @@ def _mutation_test_cohorts(
     return tests, _preferred_pytest_tests(functions, tests, module_names, references, exact)
 
 
-_DEFAULT_TEST_PATTERN = InventoryClasses.test_name_patterns()[0]
 _SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
 _COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
 _UNITTEST_SUMMARY = re.compile(
@@ -6140,7 +6131,7 @@ def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
     for check in _python_checks(context):
         spec = check.spec
         run: tuple[str, ...] = spec.run if isinstance(spec, _SuiteCommand) else ()
-        pattern = _DEFAULT_TEST_PATTERN
+        pattern = InventoryClasses.DISCOVERY_PATTERN
         for index, argument in enumerate(run[:-1]):
             if argument == "-p":
                 pattern = run[index + 1]
@@ -6189,7 +6180,7 @@ def _test_file_paths(context: AdapterContext) -> list[str]:
     ]
     if directory_rules:
         return _matching_test_paths(context.inventory_files, directory_rules, context.test_paths)
-    return _matching_test_paths(context.test_paths, discovery or [("", _DEFAULT_TEST_PATTERN)])
+    return _matching_test_paths(context.test_paths, discovery or [("", InventoryClasses.DISCOVERY_PATTERN)])
 
 
 def _mutation_test_files(context: AdapterContext, mode: str) -> list[str]:
@@ -6613,7 +6604,15 @@ def required_mutation_suite(context: AdapterContext, check: CheckDef) -> Mutatio
     )
 
 
+def _discovery_mode(checks: list[CheckDef]) -> str:
+    for check in checks:
+        if isinstance(check.spec, _SuiteCommand) and any("pytest" in word for word in check.spec.run):
+            return "pytest"
+    return "unittest"
+
+
 MUTATION_RUNNER = MutationRunner(
+    discovery_mode=_discovery_mode,
     modes=("unittest", "pytest"),
     freeze=lambda mode: mode == "pytest",
     run_cohort=_run_mutation_cohort,

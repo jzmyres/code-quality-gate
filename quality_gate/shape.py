@@ -357,7 +357,7 @@ def _tree_selection(
 class _ShapeReader:
     driver: ShapeDriver
     suites: frozenset[str]
-    python_import_roots: tuple[str, ...] = Config.python_import_roots
+    python_import_roots: tuple[str, ...]
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> _ShapeIndexes[FunctionShape]:
         request = ShapeSources(

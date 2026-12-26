@@ -27,6 +27,10 @@ class Words[Word]:
     spread: Callable[[Word], bool]
     inline: Callable[[str], Word]
 
+    def encoded(self, word: Word) -> bytes:
+        """Encode the literal portion of an argument for option parsing."""
+        return (self.literal(word) or "").encode(errors="surrogatepass")
+
     def spread_prefix(self, arguments: Sequence[Word]) -> int:
         """Count the leading arguments before a spread word."""
         for index, word in enumerate(arguments):
@@ -59,7 +63,7 @@ class Launch:
     language: str | None = field(default=None, kw_only=True)
 
 
-type LaunchDriver = Callable[[Path, list[str]], list[Launch]]
+type LaunchDriver = Callable[[Path, list[str], ContractLookup], list[Launch]]
 
 
 COMPUTED = "\ue000"
@@ -67,8 +71,22 @@ _TEXT_WORDS = Words[str | None](literal=lambda word: word, spread=lambda _word: 
 _VERSION_CHARACTERS = "-.0123456789"
 
 
-def _bytes(literal: str | None) -> bytes:
-    return (literal or "").encode(errors="surrogatepass")
+def script_index(
+    words: Sequence[bytes | None], advance: Callable[[bytes | None], int | None],
+) -> int | None:
+    """Return where an interpreter's script stands, past the last word if missing, or None for code.
+
+    ADVANCE gives the width of an option, 0 for the script, -1 after --, or None for code or stdin.
+    """
+    index = 0
+    while index < len(words):
+        width = advance(words[index])
+        if width is None:
+            return None
+        if width <= 0:
+            return index - width
+        index += width
+    return index
 
 
 def operand_index[Word](
@@ -76,15 +94,8 @@ def operand_index[Word](
 ) -> int | None:
     """Find the operand after an interpreter's options, or the spread argument that may hold it."""
     known = words.spread_prefix(arguments)
-    index = 0
-    while index < known:
-        width = advance(_bytes(words.literal(arguments[index])))
-        if width is None:
-            return None
-        if width <= 0:
-            return min(index - width, known)
-        index += width
-    return min(index, known)
+    index = script_index([words.encoded(word) for word in arguments[:known]], advance)
+    return None if index is None else min(index, known)
 
 
 def command_entries[Word](

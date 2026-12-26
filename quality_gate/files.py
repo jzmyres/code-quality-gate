@@ -94,9 +94,11 @@ class SourceLanguage(StrEnum):
     suffixes: tuple[str, ...]
     call_namespace: str
     value_namespace: str
+    tool_pins: tuple[str, ...]
 
     def __new__(
         cls, name: str, suffixes: tuple[str, ...] = (), call_namespace: str = "", value_namespace: str = "",
+        tool_pins: tuple[str, ...] = (),
     ) -> SourceLanguage:
         """Attach the suffixes and namespaces to the member that equals NAME."""
         member = str.__new__(cls, name)
@@ -104,12 +106,16 @@ class SourceLanguage(StrEnum):
         member.suffixes = suffixes
         member.call_namespace = call_namespace
         member.value_namespace = value_namespace
+        member.tool_pins = tool_pins
         return member
 
     __repr__ = str.__repr__
 
-    PYTHON = "python", (".py", ".pyi", ".pyw"), "module", "module"
-    BASH = "bash", (".sh", ".bash"), "function", "variable"
+    PYTHON = "python", (".py", ".pyi", ".pyw"), "module", "module", (
+        "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy", "mypy_extensions",
+        "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff", "typing_extensions",
+    )
+    BASH = "bash", (".sh", ".bash"), "function", "variable", ("shfmt",)
     LISP = "lisp", (".el", ".lisp"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
     PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")
@@ -135,6 +141,7 @@ class SourceLanguage(StrEnum):
         return _INTERPRETER_LANGUAGE.get(_INTERPRETER_VERSION.sub("", command))
 
 
+_DISCOVERY_SUFFIX = SourceLanguage.PYTHON.suffix
 _LANGUAGE_BY_SUFFIX = {suffix: language.value for language in SourceLanguage for suffix in language.suffixes}
 _LANGUAGE_BY_NAME = dict.fromkeys(("makefile", "gnumakefile"), SourceLanguage.MAKE.value) | dict.fromkeys(
     (".dir-locals.el", ".dir-locals-2.el"), SourceLanguage.LISP_DATA.value,
@@ -1172,7 +1179,6 @@ def _shebang_line(path: Path) -> str:
 
 
 _TEST_SUFFIX: Final = "-test"
-_TEST_NAMES: Final = ("test*.py", "*_test.py", "conftest.py", "*-test.el", "*-tests.el")
 _TEST_DIRECTORY = re.compile(r"^(?:test|tests)$")
 _DOCUMENT_CLASS: Final = "doc"
 _CONFIG_CLASS: Final = "config"
@@ -1226,12 +1232,12 @@ def _non_code_class(path: PurePosixPath, language: str | None) -> str | None:
 def _is_test_name(path: PurePosixPath, discovery: tuple[tuple[str, str], ...]) -> bool:
     if _in_test_directory(path):
         return True
-    if path.suffix == ".py" and discovery:
+    if path.suffix == _DISCOVERY_SUFFIX and discovery:
         return any(
             path.is_relative_to(root) and fnmatch.fnmatchcase(path.name, pattern)
             for root, pattern in discovery
         )
-    return _matches_patterns(path.name, _TEST_NAMES)
+    return _matches_patterns(path.name, InventoryClasses.TEST_NAMES)
 
 
 @dataclass(frozen=True, order=True)
@@ -1246,6 +1252,8 @@ class DynamicEvaluation:
 class InventoryClasses(dict[str, str]):
     """Inventory classes and the source languages decided alongside them."""
 
+    DISCOVERY_PATTERN: ClassVar[str] = "test*.py"
+    TEST_NAMES: ClassVar = (DISCOVERY_PATTERN, "*_test.py", "conftest.py", "*-test.el", "*-tests.el")
     TABLE: ClassVar[Mapping[str, _FileClass]] = {
         **{
             f"{language}{suffix}": _FileClass(f"{language} {noun}", language, test=bool(suffix))
@@ -1259,11 +1267,6 @@ class InventoryClasses(dict[str, str]):
         _OTHER_CLASS: _FileClass("Files of no known kind", selectable=False),
         _SUBMODULE_CLASS: _FileClass("Submodules", selectable=False),
     }
-
-    @classmethod
-    def test_name_patterns(cls) -> tuple[str, ...]:
-        """Name the file patterns that mark a source file as a test."""
-        return _TEST_NAMES
 
     @classmethod
     def is_test(cls, name: str | None) -> bool:

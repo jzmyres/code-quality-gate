@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import IO, Literal, NamedTuple, TypeVar
 
-from .files import Repository
+from .files import Repository, SourceLanguage
 from .json_input import load_json
 from .payload import PAYLOAD_SHA256_FIELD, payload_digest
 from .policy import ConfigDocument, GateError, PolicyTable, UnsupportedError, UsageError
@@ -52,15 +52,11 @@ LOCK_KEYS = (
     _BINARY_FIELD,
     _FORMAT_FIELD,
 )
-_PINS_BY_LANGUAGE = {
-    None: ("betterleaks", "jscpd"),
-    "bash": ("shfmt",),
-    "python": (
-        "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy", "mypy_extensions",
-        "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff", "typing_extensions",
-    ),
+PINNED_TOOL_LANGUAGES: dict[str, str | None] = {
+    "betterleaks": None,
+    "jscpd": None,
+    **{pin: language.value for language in SourceLanguage for pin in language.tool_pins},
 }
-PINNED_TOOL_LANGUAGES = {name: language for language, pins in _PINS_BY_LANGUAGE.items() for name in pins}
 
 
 @dataclass(frozen=True)

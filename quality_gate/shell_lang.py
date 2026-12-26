@@ -25,7 +25,7 @@ from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
 from .json_input import JsonObject, JsonValue
-from .launches import ContractLookup, Entry, Launch, command_launches
+from .launches import ContractLookup, Entry, Launch, command_launches, script_index
 from .languages import (
     CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction, Owner,
     ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
@@ -593,7 +593,7 @@ def _shell_execute_call(words: list[_ShellWord], fields: _ShellFields) -> _Shell
         return _direct_execute(command, fields)
     grammar = shell_syntax.SHELL_INTERPRETERS[command[1]]
     operands = words[1:]
-    index = shell_syntax.script_index([_source_word(word, fields) for word in operands], grammar.advance)
+    index = script_index([_source_word(word, fields) for word in operands], grammar.advance)
     if index is None or index >= len(operands):
         return None
     return _shell_path_operand("execute", operands[index], fields)
@@ -972,7 +972,7 @@ def _unread_launch(refusal: ReaderRefusal) -> Launch:
 
 
 def measure_launches(
-    root: Path, files: list[str], *, parse_shell: ShellParser, contracts: ContractLookup,
+    root: Path, files: list[str], contracts: ContractLookup, *, parse_shell: ShellParser,
 ) -> list[Launch]:
     """Read the entries that the commands of shell files name."""
     refusals: list[ReaderRefusal] = []
@@ -984,7 +984,7 @@ def measure_launches(
 
 
 def measure_make_launches(
-    root: Path, files: list[str], *, parse_shell: ShellParser, contracts: ContractLookup,
+    root: Path, files: list[str], contracts: ContractLookup, *, parse_shell: ShellParser,
 ) -> list[Launch]:
     """Read the entries that the recipe commands of makefiles name."""
     launches: list[Launch] = []

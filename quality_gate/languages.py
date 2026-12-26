@@ -1,7 +1,7 @@
 """Resolve language measurements from the records supplied by composition."""
 from __future__ import annotations
 
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from functools import partial
 from pathlib import Path
@@ -66,7 +66,7 @@ type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 type Suppressions = tuple[list[int], list[tuple[int, str]]]
 type SuppressionsReader = Callable[[Path, list[str]], Iterable[tuple[str, Suppressions]]]
 type TestDefinitionsDriver = Callable[[Path, str], bool]
-type ModulePathsDriver = Callable[[AdapterContext, Mapping[str, str], set[str]], set[str]]
+type ModulePathsDriver = Callable[[AdapterContext, list[str], set[str]], set[str]]
 
 
 _FACT: Mapping[str, bool] = MappingProxyType({"fact": True})
@@ -118,7 +118,6 @@ class Language:
     dynamic_evaluations: DynamicEvaluations | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
     suite_languages: tuple[str, ...] = field(default=(), metadata=_FACT)
-    crap_check_id: str | None = field(default=None, metadata=_FACT)
     profile: bool = field(default=True, kw_only=True, metadata=_FACT)
 
     @classmethod
@@ -575,8 +574,8 @@ class MutationRunner:
     """Supply discovery modes and cohort execution for one language."""
 
     modes: tuple[str, ...] = ()
+    discovery_mode: Callable[[list[CheckDef]], str] | None = None
     freeze: Callable[[str], bool] | None = None
-    required_suite: Callable[[AdapterContext, CheckDef], MutationSuite | None] | None = None
     run_cohort: Callable[[MutationAttempt], CohortResult] | None = None
     test_files: Callable[[AdapterContext, str], list[str]] | None = None
     cohorts: Callable[
@@ -584,19 +583,3 @@ class MutationRunner:
         tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]],
     ] | None = None
     required_message: str = ""
-
-    @property
-    def supports_discovery(self) -> bool:
-        """Report whether the runner supplies the evidence to execute discovery cohorts."""
-        return (
-            self.test_files is not None
-            and self.cohorts is not None
-            and self.run_cohort is not None
-        )
-
-    def mode_in_suite(self, words: Sequence[str]) -> str | None:
-        """Find the first discovery mode named by a suite command."""
-        for mode in self.modes:
-            if any(mode in word for word in words):
-                return mode
-        return None

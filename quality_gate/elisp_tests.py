@@ -184,7 +184,6 @@ def required_mutation_suite(_context: AdapterContext, check: CheckDef) -> Mutati
 
 
 MUTATION_RUNNER = MutationRunner(
-    required_suite=required_mutation_suite,
     required_message="Emacs Lisp mutation requires a tests check with a lisp runner",
 )
 

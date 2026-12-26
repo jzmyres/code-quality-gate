@@ -294,7 +294,8 @@ composition joins the two. Registration refuses a check whose profile rule names
 and the standard profile, file selection, and execution all look the reader up in the same record.
 [The adapter composition](quality_gate/adapters.py) owns the immutable driver table for Python (`python`),
 Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), TOML (`toml`), and YAML (`yaml`).
-The Makefile, TOML, and YAML records supply only comments, and `profile=False` keeps their files
+The Makefile record supplies comments and recipe launches. TOML and YAML supply comments.
+For these three records, `profile=False` keeps their files
 outside the standard profile. Emacs Lisp data (`.eld`, `.dir-locals.el` and `.dir-locals-2.el`) is `lisp-data`, and plain data files
 (`.txt`, `.patch`, `.diff`, `.env`, `.conf`) are `plain-data`: data languages with no driver, so
 checks read them only as data where they need it. A check that requests an unavailable

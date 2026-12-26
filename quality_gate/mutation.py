@@ -13,7 +13,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import ClassVar, Literal, Protocol, runtime_checkable
+from typing import ClassVar, Literal
 
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
 from .files import (
@@ -57,12 +57,6 @@ KILLED = "killed"
 SURVIVED = "survived"
 UNTESTED = "untested"
 NOT_REACHED = "not reached"
-
-
-@runtime_checkable
-class _SuiteRun(Protocol):
-    @property
-    def run(self) -> tuple[str, ...]: ...
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -495,15 +489,6 @@ def _tests_checks(config: Config) -> list[CheckDef]:
     return [check for check in config.checks.values() if check.adapter == "tests"]
 
 
-def _discovery_mode(checks: list[CheckDef], runner: MutationRunner) -> str:
-    for check in checks:
-        spec = check.spec
-        if isinstance(spec, _SuiteRun):
-            if (mode := runner.mode_in_suite(spec.run)) is not None:
-                return mode
-    return runner.modes[0] if runner.modes else ""
-
-
 def _suite_check(
     language: str, checks: list[CheckDef], record: Language,
 ) -> CheckDef | None:
@@ -518,6 +503,7 @@ def _suite_check(
 def _discovery_harness(
     state: _PlanState, language: str, runner: MutationRunner, checks: list[CheckDef],
 ) -> _Harness:
+    assert runner.discovery_mode is not None
     matching = [check for check in checks if check.suite_language == language]
     fallback = checks[0] if checks else CheckDef(
         id="mutate", adapter="tests", metric_version="test-count/1",
@@ -525,7 +511,7 @@ def _discovery_harness(
     )
     check = matching[0] if matching else fallback
     return _Harness(
-        kind="discovery", mode=_discovery_mode(matching, runner), runner=runner, suite=None,
+        kind="discovery", mode=runner.discovery_mode(matching), runner=runner, suite=None,
         context=_context(state, check),
     )
 
@@ -535,9 +521,9 @@ def _suite_harness(
 ) -> _Harness | None:
     if check is None:
         return None
-    builder = runner.required_suite
-    if builder is None:
-        return None
+    builder: Callable[[AdapterContext, CheckDef], MutationSuite | None] = language_measurement(
+        state.drivers, "required_mutation_suite", check.suite_language,
+    )
     context = _context(state, check)
     suite = builder(context, check)
     if suite is None:
@@ -553,7 +539,7 @@ def _harness_contexts(
         runner = record.mutation_runner
         if runner is None:
             continue
-        if runner.supports_discovery:
+        if runner.discovery_mode is not None:
             harnesses[language] = _discovery_harness(
                 state, language, runner, checks,
             )

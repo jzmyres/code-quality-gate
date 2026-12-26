@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -51,24 +51,6 @@ class InterpreterGrammar:
         if literal.startswith(b"--"):
             return self.long_options[literal] if literal in self.long_options else 1
         return 1 + int(not self.short_arguments.isdisjoint(literal[1:]))
-
-
-def script_index(
-    words: Sequence[bytes | None], advance: Callable[[bytes | None], int | None],
-) -> int | None:
-    """Return where an interpreter's script stands, past the last word if missing, or None for code.
-
-    ADVANCE gives the width of an option, 0 for the script, -1 after --, or None for code or stdin.
-    """
-    index = 0
-    while index < len(words):
-        width = advance(words[index])
-        if width is None:
-            return None
-        if width <= 0:
-            return index - width
-        index += width
-    return index
 
 
 _END_OPTIONS = {b"--": -1}

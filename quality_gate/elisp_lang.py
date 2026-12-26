@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Final, NamedTuple
+from typing import NamedTuple
 
 from . import compat_shims, embedded_programs, module_graph
 from . import swallowed_errors
@@ -17,6 +17,7 @@ from . import speculative_generality as generality
 from .api_contract import ApiFinding, InterfaceDeclarations
 from .api_shape import placeholder_docstring
 from .comments import CommentSource, Finding, ReadError, read_files, shebang_words
+from .elisp_facts import CommentPositions, CommentRow, elisp_exempt_lines
 from .elisp import (
     api_command,
     comments_command,
@@ -62,51 +63,7 @@ from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_
 
 _ELISP_SHAPE_READER_BUDGET_SECONDS = 30
 _ELISP_MUTATION_READER_BUDGET_SECONDS = 30
-_ELISP_HEADER: Final = "header"
-_ELISP_COMMENTARY: Final = "commentary"
-_ELISP_CODE: Final = "code"
-_ELISP_FOOTER: Final = "footer"
-_ELISP_ALLOWED_LINES = {
-    _ELISP_HEADER: r";;; {name} --- (?=\S)[^\r\n]*\S  -\*- lexical-binding: t; -\*-",
-    _ELISP_COMMENTARY: r";;; Commentary:",
-    _ELISP_CODE: r";;; Code:",
-    _ELISP_FOOTER: r";;; {name} ends here",
-}
 
-
-def _elisp_allowed(kind: str, text: str, name: str = "") -> bool:
-    return re.fullmatch(_ELISP_ALLOWED_LINES[kind].format(name=re.escape(name)), text) is not None
-
-
-def _elisp_sections(
-    physical_lines: dict[int, str], first_code: int, commentary: int | None, code: int | None,
-) -> dict[str, int]:
-    if commentary is None or commentary >= first_code:
-        return {}
-    if not _elisp_allowed(_ELISP_COMMENTARY, physical_lines.get(commentary, "")):
-        return {}
-    sections = {_ELISP_COMMENTARY: commentary}
-    if code is not None and commentary < code:
-        sections[_ELISP_CODE] = code
-    return sections
-
-
-type CommentRow = tuple[int, str, str]
-type CommentPositions = tuple[int, int, int | None, int | None]
-
-
-def _elisp_exempt_lines(
-    rows: list[CommentRow], name: str, positions: CommentPositions, *, emacs_script: bool
-) -> set[int]:
-    """Recognize conventional Elisp markers only at their reader-confirmed positions."""
-    last, first_code, commentary, code = positions
-    physical_lines = {line: physical for line, _, physical in rows}
-    eligible = {_ELISP_HEADER: 2 if emacs_script else 1, _ELISP_FOOTER: last}
-    eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
-    return {
-        line for kind, line in eligible.items()
-        if _elisp_allowed(kind, physical_lines.get(line, ""), name)
-    }
 
 @dataclass(frozen=True)
 class _CommentReport:
@@ -163,7 +120,7 @@ def _elisp_comment_report(report: JsonValue) -> _CommentReport | ReadError:
 def _elisp_rows(report: _CommentReport) -> list[Finding]:
     path, rows, shebang = report.path, report.comments, report.shebang
     emacs_script = _emacs_script(shebang or "")
-    exempt = _elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script=emacs_script)
+    exempt = elisp_exempt_lines(rows, Path(path).name, report.positions, emacs_script=emacs_script)
     findings = [Finding.from_text(path, line, text) for line, text, _ in rows if line not in exempt]
     if shebang and not emacs_script:
         findings.insert(0, Finding.from_text(path, 1, shebang.removeprefix("\ufeff")))

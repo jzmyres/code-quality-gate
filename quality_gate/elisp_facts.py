@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterator, Sequence
 from itertools import islice
 from pathlib import Path
+from typing import Final
 
 from .elisp import env_surface_command
 from .json_input import array, load_json, mapping, optional_field
@@ -88,3 +90,50 @@ def measure_env_surface(
         return findings, errors
     except (OSError, TypeError, ValueError, KeyError) as error:
         return [], [f"cannot read Emacs Lisp files {', '.join(files)}: {error}"]
+
+
+_ELISP_HEADER: Final = "header"
+_ELISP_COMMENTARY: Final = "commentary"
+_ELISP_CODE: Final = "code"
+_ELISP_FOOTER: Final = "footer"
+_ELISP_ALLOWED_LINES = {
+    _ELISP_HEADER: r";;; {name} --- (?=\S)[^\r\n]*\S  -\*- lexical-binding: t; -\*-",
+    _ELISP_COMMENTARY: r";;; Commentary:",
+    _ELISP_CODE: r";;; Code:",
+    _ELISP_FOOTER: r";;; {name} ends here",
+}
+
+
+def _elisp_allowed(kind: str, text: str, name: str = "") -> bool:
+    return re.fullmatch(_ELISP_ALLOWED_LINES[kind].format(name=re.escape(name)), text) is not None
+
+
+def _elisp_sections(
+    physical_lines: dict[int, str], first_code: int, commentary: int | None, code: int | None,
+) -> dict[str, int]:
+    if commentary is None or commentary >= first_code:
+        return {}
+    if not _elisp_allowed(_ELISP_COMMENTARY, physical_lines.get(commentary, "")):
+        return {}
+    sections = {_ELISP_COMMENTARY: commentary}
+    if code is not None and commentary < code:
+        sections[_ELISP_CODE] = code
+    return sections
+
+
+type CommentRow = tuple[int, str, str]
+type CommentPositions = tuple[int, int, int | None, int | None]
+
+
+def elisp_exempt_lines(
+    rows: list[CommentRow], name: str, positions: CommentPositions, *, emacs_script: bool
+) -> set[int]:
+    """Recognize conventional Elisp markers only at their reader-confirmed positions."""
+    last, first_code, commentary, code = positions
+    physical_lines = {line: physical for line, _, physical in rows}
+    eligible = {_ELISP_HEADER: 2 if emacs_script else 1, _ELISP_FOOTER: last}
+    eligible.update(_elisp_sections(physical_lines, first_code, commentary, code))
+    return {
+        line for kind, line in eligible.items()
+        if _elisp_allowed(kind, physical_lines.get(line, ""), name)
+    }

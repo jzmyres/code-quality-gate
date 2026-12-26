@@ -5,6 +5,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
+from .files import InventoryClasses
+
 
 @dataclass(frozen=True)
 class _Entry:
@@ -209,12 +211,6 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
         "maintainer",
         "declare forbidden names; the standard fixes the list",
     ),
-    "bash": _Entry(
-        "policy",
-        "which Bash CRAP coverage table belongs to a check?",
-        "person",
-        "declare the Bash suite or coverage table a check reads",
-    ),
     "budget_seconds": _Entry(
         "policy",
         "how long may a check or suite run?",
@@ -268,12 +264,6 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
         "which hygiene settings apply to tracked files?",
         "person",
         "set forbidden paths; the standard fixes the size bound",
-    ),
-    "lisp": _Entry(
-        "policy",
-        "which Emacs Lisp suite or CRAP coverage table belongs to a check?",
-        "person",
-        "declare the Emacs Lisp suite or coverage table a check reads",
     ),
     "load_path": _Entry(
         "policy",
@@ -334,12 +324,6 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
         "which path patterns name program modules?",
         "person",
         "declare modules whose dependencies the graph checks",
-    ),
-    "python": _Entry(
-        "policy",
-        "which Python suite or CRAP coverage table belongs to a check?",
-        "person",
-        "declare the Python suite or coverage table a check reads",
     ),
     "python_import_roots": _Entry(
         "policy",
@@ -413,4 +397,12 @@ TABLE: Mapping[str, _Entry] = MappingProxyType({
         "maintainer",
         "set a check's numeric threshold; the standard fixes it",
     ),
+} | {
+    name: _Entry(
+        "policy",
+        f"which suite or CRAP coverage table measures {name} code?",
+        "person",
+        f"declare the {name} suite or coverage table a check reads",
+    )
+    for name, kind in InventoryClasses.TABLE.items() if kind.code and not kind.test
 })

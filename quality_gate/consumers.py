@@ -13,14 +13,14 @@ from .launches import COMPUTED, ContractLookup, Entry, Launch, LaunchDriver, com
 
 
 def _language_launches(
-    context: AdapterContext, classified: Mapping[str, str],
-) -> Iterator[tuple[str, Launch]]:
+    context: AdapterContext, classified: Mapping[str, str], contracts: ContractLookup,
+) -> Iterator[Launch]:
     driver_for: Callable[[str | None], LaunchDriver] = languages.Languages(
         context.language_drivers,
     ).reader("launches")
     for language, paths in partition_languages(classified).items():
         if (driver := optional_driver(driver_for, language)) is not None:
-            yield from ((language, launch) for launch in driver(context.root, paths))
+            yield from driver(context.root, paths, contracts)
 
 
 def _form_names(
@@ -67,44 +67,6 @@ def _consumed(
     return frozenset(consumed)
 
 
-type _LaunchFunctionMap = defaultdict[str, set[str]]
-type _LaunchFormMap = defaultdict[str, list[tuple[Launch, str]]]
-type _LaunchConsumer = Callable[
-    [_LaunchFunctionMap, _LaunchFormMap, str | None, Launch, str], None,
-]
-
-
-def _consume_function(
-    functions: _LaunchFunctionMap, _forms: _LaunchFormMap,
-    source_language: str | None, launch: Launch, value: str,
-) -> None:
-    target = launch.language or source_language
-    if target is not None:
-        functions[target].add(value)
-
-
-def _consume_form(
-    _functions: _LaunchFunctionMap, forms: _LaunchFormMap,
-    source_language: str | None, launch: Launch, value: str,
-) -> None:
-    target = launch.language or source_language
-    if target is not None:
-        forms[target].append((launch, value))
-
-
-def _ignore_launch(
-    _functions: _LaunchFunctionMap, _forms: _LaunchFormMap,
-    _source_language: str | None, _launch: Launch, _value: str,
-) -> None:
-    return None
-
-
-_LAUNCH_CONSUMERS: Mapping[Entry, _LaunchConsumer] = {
-    Entry.FUNCTION: _consume_function,
-    Entry.FORM: _consume_form,
-}
-
-
 def measure_consumers(
     context: AdapterContext,
 ) -> tuple[Callable[[Iterable[str]], frozenset[tuple[str, str]]], list[Launch]]:
@@ -112,30 +74,26 @@ def measure_consumers(
     production = sorted(set(context.inventory_files) - context.test_paths)
     classified = context.registered_languages(production)
     contracts: ContractLookup = languages.Languages(context.language_drivers).reader("launch_contract")
-    functions: _LaunchFunctionMap = defaultdict(set)
-    forms: _LaunchFormMap = defaultdict(list)
+    forms: defaultdict[str, list[tuple[Launch, str]]] = defaultdict(list)
+    functions: defaultdict[str, set[str]] = defaultdict(set)
     unresolved: list[Launch] = []
     declared = map(
         partial(command_launches, context.config.path.name, 1, contracts=contracts),
         programs.policy_commands(context.config),
     )
-    launches = itertools.chain(
-        _language_launches(context, classified),
-        zip(itertools.repeat(None), itertools.chain.from_iterable(declared)),
-    )
-    for source_language, launch in launches:
-        value = launch.value
-        if value is None:
-            unresolved.append(launch)
-            continue
-        _LAUNCH_CONSUMERS.get(launch.entry, _ignore_launch)(
-            functions, forms, source_language, launch, value,
-        )
+    for launch in itertools.chain(
+        _language_launches(context, classified, contracts), itertools.chain.from_iterable(declared),
+    ):
+        match launch:
+            case Launch(value=None):
+                unresolved.append(launch)
+            case Launch(entry=Entry.FUNCTION, language=str(language), value=str(value)):
+                functions[language].add(value)
+            case Launch(entry=Entry.FORM, language=str(language), value=str(value)):
+                forms[language].append((launch, value))
     referred, refused = _form_names(context, forms)
-    launched = {
-        language: frozenset(functions.get(language, set()) | referred.get(language, set()))
-        for language in functions.keys() | referred.keys()
-    }
+    for language, names in referred.items():
+        functions[language].update(names)
     unread = sorted([*unresolved, *refused], key=lambda launch: (launch.path, launch.line, launch.entry))
     packaged = frozenset(_packaging_definitions(context, classified))
-    return partial(_consumed, context, launched, packaged), unread
+    return partial(_consumed, context, functions, packaged), unread

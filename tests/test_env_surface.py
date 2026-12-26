@@ -17,6 +17,7 @@ from support import (
     GATE,
     FixtureCase,
     caller_environment,
+    fixture_context,
     only_finding,
     output,
     report_text,
@@ -39,21 +40,7 @@ __all__ = ()
 
 
 def measure_env(root: Path, paths: list[str]) -> tuple[list[EnvironmentFinding], list[str]]:
-    classified = {path: files.Source.for_file(root, path).language for path in paths}
-    findings: list[EnvironmentFinding] = []
-    errors: list[str] = []
-    for language, group in files.partition_languages(classified).items():
-        try:
-            reader: EnvironmentDriver = language_measurement(
-                adapters.language_drivers(), "env_surface", language,
-            )
-        except files.MeasurementUnavailableError as error:
-            errors.extend(f"{path}: {error}" for path in group)
-            continue
-        rows, failures = reader(root, group)
-        findings.extend(rows)
-        errors.extend(failures)
-    return sorted(findings, key=lambda row: (row.path, row.line)), errors
+    return env_surface._measure_environment(fixture_context(root=root), paths)
 
 
 FIXTURES = GATE / "tests" / "fixtures" / "env_surface"
@@ -760,6 +747,33 @@ def local(argv):
         self.assertIn("field Param.Value", checked.reason or "")
 
 
+    def test_env_surface_unread_programming_file_fails_inventory_and_judges_known_file(self) -> None:
+        self.configure()
+        self.add_file("a.py", 'import os\nos.getenv("OTHER")\n')
+        self.add_file("a.js", "export const flag = true;\n")
+        self.git("add", "-A")
+        result, report = self.run_json("--only", "env_surface", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        inventory = self.check_by_id(report, "inventory")
+        self.assertEqual(inventory["outcome"], "fail")
+        self.assertIn(
+            "inventory/unclassified-file: a.js: unclassified "
+            "(programming language suffix .js has no reader; move or rename it)",
+            result.stderr,
+        )
+        check = self.check_by_id(report, "env_surface")
+        self.assertEqual(check["outcome"], "fail")
+        self.assertEqual(
+            [row["path"] for row in report_rows(check, "measurement", "findings")],
+            ["a.py"],
+        )
+        reader: EnvironmentDriver = language_measurement(
+            adapters.language_drivers(), "env_surface", files.SourceLanguage.PYTHON,
+        )
+        rows, errors = reader(self.repo, ["a.unknown"])
+        self.assertEqual(rows, [])
+        self.assertRegex(errors[0], r"^cannot read a\.unknown:")
+
     def test_env_surface_missing_emacs_fails_with_path(self) -> None:
         self.add_file("example.el", '(getenv "HOME")')
         with caller_environment(self.env({"PATH": ""})):
@@ -804,13 +818,6 @@ adapter = "env_surface"
                     policy.ConfigError, rf"checks\.environment\.{key}: unknown key",
                 ):
                     env_surface._env_surface_spec(raw, self.repo, self.config_path, "checks.environment")
-
-    def test_env_surface_measures_gate_package_without_policy(self) -> None:
-        files = [path.relative_to(GATE).as_posix() for path in (GATE / "quality_gate").rglob("*")
-                 if path.suffix in (".py", ".el")]
-        rows, errors = measure_env(GATE, files)
-        self.assertEqual(errors, [])
-        self.assertEqual([row for row in rows if row.read], [])
 
     def test_gate_modules_do_not_read_gate_environment_variables(self) -> None:
         files = ["qg.py", *(path.relative_to(GATE).as_posix()

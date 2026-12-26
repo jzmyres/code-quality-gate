@@ -11,7 +11,6 @@ from unittest import mock
 
 from support import FixtureCase
 
-from types import ModuleType
 from quality_gate import compat_shims, elisp_crap, elisp_lang, elisp_lint, speculative_generality
 from quality_gate import adapters
 from quality_gate.api_contract import ApiFinding
@@ -108,11 +107,6 @@ _SHAPES = {
     "deep": f"(defun deep-sample (value) {'(list ' * 250}1{')' * 250})",
     "long": f"(defun long-sample (value) (list{' value' * 900}))",
 }
-
-
-def _elisp_facts() -> ModuleType:
-    from quality_gate import elisp_facts
-    return elisp_facts
 
 
 _NO_DETECTOR_PROBE = """\
@@ -311,6 +305,7 @@ class BindingReaderTests(FixtureCase):
     """Run the source readers over a single valid Emacs Lisp file."""
 
     def test_all_elisp_readers_accept_binding_forms(self) -> None:
+        from quality_gate import elisp_facts
         path = "bindings.el"
         self.add_file(path, BINDINGS)
         files = [path]
@@ -329,7 +324,7 @@ class BindingReaderTests(FixtureCase):
             "module graph": lambda: elisp_lang._elisp_reader_errors(
                 elisp_lang._read_graph_elisp(graph, files),
             ),
-            "environment surface": lambda: _elisp_facts().measure_env_surface(
+            "environment surface": lambda: elisp_facts.measure_env_surface(
                 self.repo, files, budget=30,
             )[1],
             "complexity": partial(self.complexity_error, files),
@@ -497,6 +492,7 @@ class BindingReaderTests(FixtureCase):
         self.assertNotIn(23, [row[1] for row in document["mutation"]])
 
     def test_form_readers_report_the_same_malformed_source_and_line(self) -> None:
+        from quality_gate import elisp_facts
         """Attribute one malformed source to the same line alongside a valid file."""
         valid = "valid.el"
         broken = "broken.el"
@@ -554,7 +550,7 @@ class BindingReaderTests(FixtureCase):
                 )
             ],
             "environment surface": lambda: _text_failure_pairs(
-                _elisp_facts().measure_env_surface(self.repo, files, budget=30)[1],
+                elisp_facts.measure_env_surface(self.repo, files, budget=30)[1],
             ),
             "complexity": complexity_failure,
             "compile and checkdoc": lambda: _exception_failure_pairs(
@@ -614,6 +610,7 @@ class BindingReaderTests(FixtureCase):
         self.assertRegex(str(raised), r"sample\.el: emacs missing")
 
     def test_form_readers_read_every_shape_the_lisp_reader_accepts(self) -> None:
+        from quality_gate import elisp_facts
         """Locate code after deep, long, shared and oddly shaped forms."""
         for name, text in _SHAPES.items():
             self.add_file(f"{name}.el", (
@@ -645,7 +642,7 @@ class BindingReaderTests(FixtureCase):
         graph = GraphSource(self.repo, files, {path: path for path in files}, evidence, None, 30)
         self.assertEqual(list(elisp_lang.measure_edges(graph, files, None)), [])
         self.assertEqual({row["file"] for row in evidence.providers if row["line"] == 4}, set(files))
-        reads, failures = _elisp_facts().measure_env_surface(self.repo, files, budget=30)
+        reads, failures = elisp_facts.measure_env_surface(self.repo, files, budget=30)
         self.assertEqual(failures, [])
         self.assertEqual({row.path for row in reads if row.name == "VAR"}, set(files))
         self.assertIsNone(self.complexity_error(files))

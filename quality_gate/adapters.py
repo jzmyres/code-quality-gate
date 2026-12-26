@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -69,12 +68,11 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, InterfaceDeclarations
 from .crap_evidence import CrapDriver
-from .files import MeasurementUnavailableError, Repository, SourceLanguage, select_files
+from .files import Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
 from .languages import EnvironmentFinding
-from . import launches
-from .launches import Launch
+from .launches import ContractLookup, Launch
 from .mutation import MutationOptions as MutationOptions
 from .policy import Config
 from .policy import ConfigError as ConfigError
@@ -127,29 +125,6 @@ def _elisp_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, 
 
 def _shell_environment_reads(root: Path, path: str) -> Iterator[tuple[str, str, str | None]]:
     return _environment_occurrences(shell_lang.measure_env_surface(root, [path]))
-
-
-def _required_mutation_suite(
-    context: AdapterContext, check: policy.CheckDef,
-) -> languages.MutationSuite | None:
-    """Build the mutation suite that the required check's own producer supplies."""
-    language = check.suite_language
-    if language is None:
-        return None
-    record = languages.Languages(context.language_drivers).get(language)
-    if record is None or record.required_mutation_suite is None:
-        return None
-    return record.required_mutation_suite(context, check)
-
-
-def _launch_contracts(language: str | None) -> launches.InterpreterContract:
-    contract: launches.InterpreterContract | None = adapter_core.declared_reader(
-        LANGUAGE_DRIVERS, "launch_contract", language,
-    )
-    if contract is None:
-        name = language or "unknown language"
-        raise MeasurementUnavailableError(f"{name}: launch contract not measured")
-    return contract
 
 
 def _python_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, languages.Suppressions]]:
@@ -215,8 +190,8 @@ def _elisp_interfaces(root: Path, paths: list[str]) -> frozenset[tuple[str, str]
     return elisp_lang.measure_api(root, paths).interfaces(_ELISP_DECLARATIONS)
 
 
-def _elisp_launches(root: Path, paths: list[str]) -> list[Launch]:
-    return elisp_lang.measure_api(root, paths).launches(_launch_contracts)
+def _elisp_launches(root: Path, paths: list[str], contracts: ContractLookup) -> list[Launch]:
+    return elisp_lang.measure_api(root, paths).launches(contracts)
 
 
 def _elisp_forms(root: Path, forms: list[str]) -> list[frozenset[str]]:
@@ -279,7 +254,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         names=elisp_lang.measure_names,
         shape_facts=elisp_lang.measure_shape_facts,
         mutants=elisp_lang.measure_mutants,
-        mutation_runner=replace(elisp_tests.MUTATION_RUNNER, required_suite=_required_mutation_suite),
+        mutation_runner=elisp_tests.MUTATION_RUNNER,
         required_mutation_suite=elisp_tests.required_mutation_suite,
         api_shape=_elisp_api_shape,
         interfaces=_elisp_interfaces,
@@ -289,12 +264,12 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         suppressions=elisp_lang.measure_suppressions,
         dynamic_evaluations=elisp_lang.measure_dynamic_evaluations,
         private_name=elisp_lang.is_private_name,
-        crap_check_id="elisp-crap",
     ),
     SourceLanguage.BASH: languages.Language(
         shell_lang.measure_comments,
         shell_lang.measure_edges,
         CrapDriver(
+            check_id="shell-crap",
             measure=partial(
                 shell_crap.measure_crap,
                 measure=partial(shell_lang.measure_coverage, parse_shell=GRAPH_SHELL_PARSER),
@@ -318,15 +293,14 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         sourced_tables=True,
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
-        mutation_runner=languages.MutationRunner(required_suite=_required_mutation_suite),
+        mutation_runner=languages.MutationRunner(),
         launch_contract=shell_facts.interpreter_entries,
         suite_languages=("python", "lisp"),
-        crap_check_id="shell-crap",
         lint=shell_lint.measure,
         suppressions=partial(shell_lang.measure_suppressions, parse_shell=GRAPH_SHELL_PARSER),
         launches=partial(
             shell_lang.measure_launches,
-            parse_shell=GRAPH_SHELL_PARSER, contracts=_launch_contracts,
+            parse_shell=GRAPH_SHELL_PARSER,
         ),
         surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
@@ -372,25 +346,24 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         names=python_lang.measure_names,
         shape_facts=python_lang.measure_shape_facts,
         mutants=python_lang.measure_mutants,
-        mutation_runner=replace(python_lang.MUTATION_RUNNER, required_suite=_required_mutation_suite),
+        mutation_runner=python_lang.MUTATION_RUNNER,
         required_mutation_suite=python_lang.required_mutation_suite,
         types=python_types.measure,
         api_shape=python_api.measure,
         interfaces=partial(python_api.measure_interfaces, declarations=_PYTHON_DECLARATIONS),
-        launches=partial(python_lang.measure_launches, contracts=_launch_contracts),
+        launches=python_lang.measure_launches,
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
         suppressions=_python_suppressions,
         dynamic_evaluations=python_lang.measure_dynamic_evaluations,
         private_name=python_syntax.is_private_name,
-        crap_check_id="crap",
     ),
     SourceLanguage.MAKE: languages.Language(
         make_lang.measure_comments, None, None, None,
         launches=partial(
             shell_lang.measure_make_launches,
-            parse_shell=GRAPH_SHELL_PARSER, contracts=_launch_contracts,
+            parse_shell=GRAPH_SHELL_PARSER,
         ),
         profile=False,
     ),

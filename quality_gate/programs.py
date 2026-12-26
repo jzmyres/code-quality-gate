@@ -5,6 +5,7 @@ from collections.abc import Iterable, Iterator, Mapping
 
 from . import languages
 from .adapter_core import AdapterContext
+from .files import partition_languages
 from .policy import Config, ConfigDocument, DeclaredSuite, PolicyTable
 
 type _Launch = tuple[str, ...]
@@ -44,8 +45,8 @@ def module_paths(
         return set()
     found: set[str] = set()
     records = languages.Languages(context.language_drivers)
-    for language in sorted(set(classified.values())):
-        record = records.get(language)
-        if record is not None and record.module_paths is not None:
-            found |= record.module_paths(context, classified, modules)
+    for language, paths in partition_languages(classified).items():
+        reader = records[language].module_paths
+        if reader is not None:
+            found |= reader(context, paths, modules)
     return found
