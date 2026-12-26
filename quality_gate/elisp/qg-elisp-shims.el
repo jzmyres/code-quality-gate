@@ -3,6 +3,7 @@
 ;;; Code:
 
 (require 'json)
+(require 'seq)
 (require 'qg-elisp-list)
 (require 'qg-elisp-walk)
 
@@ -12,71 +13,36 @@
     (define-obsolete-variable-alias . variable) (make-obsolete-variable . variable))
   "Alias forms and their namespaces.")
 
-(defun qg-elisp-shims--quoted-name (operand)
-  "Return the literal symbol in OPERAND, if present."
-  (when (memq (car-safe operand) '(quote function))
-    (let ((name (cadr operand)))
-      (and (symbolp name) (bare-symbol name)))))
-
-(defun qg-elisp-shims--definition-outcome (form)
-  "Return the definition outcome for a function FORM."
-  (let ((head (car-safe form)))
-    (when (or (memq head '(lambda closure function))
-              (and (eq head 'quote)
-                   (memq (car-safe (cadr form)) '(lambda closure))))
-      '(:definition))))
-
-(defun qg-elisp-shims--union (groups)
-  "Return distinct outcomes from GROUPS."
-  (delete-dups (copy-sequence (apply #'append groups))))
-
-(defun qg-elisp-shims--choice-outcomes (form)
-  "Return the outcomes FORM can choose among its operands."
-  (let ((head (car-safe form)))
-    (cond
-     ((eq head 'if)
-      (qg-elisp-shims--union
-       (mapcar #'qg-elisp-shims--outcomes (cddr form))))
-     ((eq head 'cond)
-      (qg-elisp-shims--union
-       (mapcar (lambda (clause)
-                 (qg-elisp-shims--outcomes (car (last clause))))
-               (cdr form))))
-     ((memq head '(or and))
-      (qg-elisp-shims--union
-       (mapcar #'qg-elisp-shims--outcomes (cdr form))))
-     (t nil))))
+(defun qg-elisp-shims--choices (form)
+  "Return the operands whose values FORM can return."
+  (pcase (car-safe form)
+    ('if (list (nth 2 form) (car (last (cdddr form)))))
+    ('cond (mapcar (lambda (clause) (car (last clause))) (cdr form)))
+    ('or (cdr form))
+    ((or 'and 'progn) (last (cdr form)))
+    ((or 'when 'unless) (last (cddr form)))))
 
 (defun qg-elisp-shims--outcomes (form)
   "Return the names or value kinds that FORM can yield."
-  (or (when-let* ((name (qg-elisp-shims--quoted-name form)))
-        (list name))
-      (qg-elisp-shims--definition-outcome form)
-      (qg-elisp-shims--choice-outcomes form)
-      '(:value)))
-
-(defun qg-elisp-shims--symbol-outcomes (outcomes)
-  "Return the symbols among OUTCOMES."
-  (let (symbols)
-    (dolist (outcome outcomes)
-      (unless (keywordp outcome)
-        (push outcome symbols)))
-    (nreverse symbols)))
+  (let* ((quoted (memq (car-safe form) '(quote function)))
+         (value (if quoted (cadr form) form)))
+    (cond
+     ((and quoted value (symbolp value)) (list (bare-symbol value)))
+     ((memq (car-safe value) '(lambda closure)) (list "internal"))
+     (t (delete-dups
+         (mapcan #'qg-elisp-shims--outcomes (qg-elisp-shims--choices form)))))))
 
 (defun qg-elisp-shims--alias-rows (form head kind definitions)
   "Return alias rows for FORM headed by HEAD in namespace KIND using DEFINITIONS."
   (let* ((line (line-number-at-pos (symbol-with-pos-pos head)))
-         (aliases (qg-elisp-shims--symbol-outcomes
-                   (qg-elisp-shims--outcomes (cadr form))))
+         (aliases (seq-filter #'symbolp (qg-elisp-shims--outcomes (cadr form))))
          (outcomes (qg-elisp-shims--outcomes (nth 2 form)))
-         (targets (qg-elisp-shims--symbol-outcomes outcomes))
+         (targets (seq-filter #'symbolp outcomes))
          (obsolete (memq head '(make-obsolete make-obsolete-variable))))
-    (unless (or obsolete (null aliases))
+    (unless obsolete
       (dolist (alias aliases)
         (puthash (cons kind alias)
-                 (cond ((memq :definition outcomes) t)
-                       ((null targets) :value)
-                       (t targets))
+                 (or (car (member "internal" outcomes)) targets "external")
                  definitions)))
     (mapcan (lambda (alias)
               (mapcar (lambda (target) (list line alias target kind)) targets))
@@ -89,7 +55,7 @@
     (cond
      (definition
       (when (symbolp (cadr form))
-        (puthash (cons definition (bare-symbol (cadr form))) t definitions))
+        (puthash (cons definition (bare-symbol (cadr form))) "internal" definitions))
       nil)
      (kind
       (qg-elisp-shims--alias-rows form head kind definitions)))))
@@ -104,30 +70,27 @@
   (nconc (qg-elisp-walk-later #'qg-elisp-shims--row form (car-safe form) definitions)
          (qg-elisp-walk-later #'qg-elisp-shims--children form definitions)))
 
-(defun qg-elisp-shims--entry-status (entry)
-  "Return the resolved status of a stored definition ENTRY, if any."
-  (cond ((eq entry t) :internal)
-        ((eq entry :value) :external)))
+(defun qg-elisp-shims--binding (kind name definitions)
+  "Return the status or possible targets of NAME in KIND using DEFINITIONS."
+  (or (gethash (cons kind name) definitions)
+      (if (funcall (if (eq kind 'function) #'fboundp #'boundp) name)
+          "external"
+        "unresolved")))
 
-(defun qg-elisp-shims--resolve-alternatives (kind targets definitions seen)
-  "Return the combined status of TARGETS in namespace KIND."
-  (let ((results (mapcar (lambda (target)
-                           (qg-elisp-shims--resolve kind target definitions seen))
-                         targets)))
-    (cond ((memq :internal results) :internal)
-          ((memq :unresolved results) :unresolved)
-          (t :external))))
-
-(defun qg-elisp-shims--resolve (kind name definitions seen)
-  "Resolve NAME in namespace KIND through DEFINITIONS, tracking SEEN."
-  (let ((entry (gethash (cons kind name) definitions)))
-    (cond
-     ((memq name seen) :external)
-     ((consp entry)
-      (qg-elisp-shims--resolve-alternatives kind entry definitions (cons name seen)))
-     ((qg-elisp-shims--entry-status entry))
-     ((funcall (if (eq kind 'function) #'fboundp #'boundp) name) :external)
-     (t :unresolved))))
+(defun qg-elisp-shims--resolve (kind target definitions seen)
+  "Follow TARGET in namespace KIND through DEFINITIONS, ignoring SEEN names."
+  (let ((pending (list target))
+        (status "external"))
+    (while pending
+      (let ((name (pop pending)))
+        (unless (memq name seen)
+          (push name seen)
+          (let ((binding (qg-elisp-shims--binding kind name definitions)))
+            (pcase binding
+              ("internal" (setq status binding pending nil))
+              ("unresolved" (setq status binding))
+              ((pred consp) (setq pending (append binding pending))))))))
+    status))
 
 (defun qg-elisp-shims--main ()
   "Write one alias report for each path in the batch manifest."
@@ -157,13 +120,8 @@
                                        (pcase-let ((`(,line ,alias ,target ,kind) row))
                                          (vector line (symbol-name alias)
                                                  (symbol-name target)
-                                                 (if (eq alias target)
-                                                     "external"
-                                                   (pcase (qg-elisp-shims--resolve
-                                                           kind target definitions (list alias))
-                                                     (:internal "internal")
-                                                     (:external "external")
-                                                     (_ "unresolved"))))))
+                                                 (qg-elisp-shims--resolve
+                                                  kind target definitions (list alias)))))
                                      rows))
                             nil))))
               reports))))))
@@ -192,7 +150,7 @@
                                "internal" "external" "external" "internal"
                                "external" "internal" "internal" "external"
                                "external" "unresolved" "external" "external"
-                               "external" "external")))
+                               "external" "external" "internal" "internal")))
               (should (stringp (aref (aref report 1) 2)))))
         (delete-file source)
         (delete-file manifest)))))

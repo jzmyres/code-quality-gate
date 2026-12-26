@@ -244,6 +244,102 @@ class CompatShimsTests(FixtureCase):
         self.assertEqual(report_value(check, "measurement", "findings"), [])
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
 
+    def test_dotted_type_targets_follow_their_bindings(self) -> None:
+        self.add_file("source.py", "class Container:\n    size = 2 * 3\n    class Item: pass\n")
+        self.add_file("sample.py",
+            "import os\n"
+            "from pathlib import Path\n"
+            "import source as local\n"
+            "type Separator = os.sep\n"
+            "type Factory = Path.cwd\n"
+            "type Size = local.Container.size\n"
+            "type Missing = local.unknown\n"
+            "type Choice = local.Container.Item or os.sep\n"
+            "next_choice = Choice\n"
+            "namespace = local if flag else os\n"
+            "type Nested = namespace.Container.Item\n"
+            "type Unknown = absent.Item\n"
+            "type Real = local.Container.size.real\n")
+        check = self.check_shims(1)
+        self.assert_finding_pairs(check, {
+            ("sample.py", 8, "Choice", "local.Container.Item"),
+            ("sample.py", 9, "next_choice", "Choice"),
+            ("sample.py", 11, "Nested", "namespace.Container.Item"),
+        })
+        self.assertEqual(report_strings(check, "measurement", "not_measured"), [
+            "sample.py:7: Missing aliases local.unknown: target not measured (unresolved)",
+            "sample.py:12: Unknown aliases absent.Item: target not measured (unresolved)",
+        ])
+
+    def test_type_choices_resolve_later_bindings(self) -> None:
+        self.add_file("sample.py",
+            "type Choice = Item if flag else value\n"
+            "type Direct = Item\n"
+            "class Item: pass\n"
+            "value = 1 + 2\n")
+        check = self.check_shims(1)
+        self.assert_finding_pairs(check, {
+            ("sample.py", 1, "Choice", "Item"),
+            ("sample.py", 2, "Direct", "Item"),
+        })
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+
+    def test_dotted_package_targets_distinguish_definitions_from_values(self) -> None:
+        self.add_file("pkg/__init__.py", "")
+        self.add_file("pkg/sub.py", "class Item: pass\nsize = 2 * 3\n")
+        self.add_file("sample.py",
+            "import pkg.sub\n"
+            "from pkg import sub\n"
+            "type Item = pkg.sub.Item\n"
+            "type Size = sub.size\n"
+            "copy = sub\n")
+        check = self.check_shims(1)
+        self.assert_finding_pairs(check, {("sample.py", 3, "Item", "pkg.sub.Item")})
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+
+    def test_assignment_expression_binds_its_target(self) -> None:
+        self.add_file("sample.py",
+            "def old(): pass\n"
+            "wrapped = (holder := old)\n"
+            "again = holder\n"
+            "size = (limit := 1 + 2)\n"
+            "copy = limit\n")
+        check = self.check_shims(1)
+        self.assert_finding_pairs(check, {
+            ("sample.py", 2, "holder", "old"),
+            ("sample.py", 2, "wrapped", "old"),
+            ("sample.py", 3, "again", "holder"),
+        })
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+
+    def test_import_choice_follows_a_definition_out_of_a_cycle(self) -> None:
+        self.add_file("source.py", "def old(): pass\n")
+        self.add_file("first.py",
+            "from second import peer\n"
+            "from source import old\n"
+            "choice = peer if flag else old\n")
+        self.add_file("second.py", "from first import choice as peer\nwrapped = peer\n")
+        check = self.check_shims(1)
+        self.assert_finding_pairs(check, {
+            ("first.py", 3, "choice", "peer"),
+            ("first.py", 3, "choice", "old"),
+            ("second.py", 2, "wrapped", "peer"),
+        })
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+
+    def test_elisp_long_alias_chain_to_computed_value_passes(self) -> None:
+        chain = "".join(f"(defalias 'qg-step-{step} 'qg-step-{step - 1})\n" for step in range(1, 301))
+        self.add_file("sample.el", "(defalias 'qg-step-0 (choose-target))\n" + chain)
+        self.assertEqual(self.check_shims(0)["outcome"], "pass")
+
+    def test_elisp_choice_only_judges_returned_names(self) -> None:
+        self.add_file("sample.el",
+            "(defun qg-old () nil)\n"
+            "(defalias 'qg-if (if flag 'message 'qg-old 'car))\n"
+            "(defalias 'qg-and (and 'qg-old 'message))\n"
+            "(defalias 'qg-progn (progn (prepare) 'qg-old))\n")
+        self.assert_shim("sample.el", 4, "qg-progn", "qg-old")
+
     def test_conditional_expression_judges_definitions(self) -> None:
         self.add_file("sample_source.py", "def remote(): pass\n")
         (self.external / "qg_external_shim.py").write_text("class Target: pass\n", encoding="utf-8")
@@ -331,6 +427,7 @@ class CompatShimsTests(FixtureCase):
             ("sample.py", 8, "K2", "Klass"),
             ("sample.py", 9, "f", "factory"),
             ("sample.py", 10, "f2", "f"),
+            ("sample.py", 11, "holder", "old"),
             ("sample.py", 11, "wrapped", "old"),
             ("sample.el", 4, "qg-quoted-alias", "qg-quoted"),
             ("sample.el", 5, "qg-a", "qg-fn"),
@@ -374,7 +471,9 @@ class CompatShimReadersTests(unittest.TestCase):
         self.assertEqual([row.alias for row, _ in rows], ["renamed", "one", "two", "unavailable"])
         self.assertEqual([binding for _, binding in rows[1:]], [True, True, None])
         self.assertNotIn("two", bindings)
-        self.assertEqual([bindings[name] for name in ("a", "b", "one", "path")], [False, False, False, False])
+        self.assertEqual([bindings[name] for name in ("a", "b", "one", "path")], [
+            False, False, False, python_lang._ImportedSymbol("sample.py", "pathlib", ()),
+        ])
 
     def test_python_static_exports_in_concatenated_sequences(self) -> None:
         tree = ast.parse(

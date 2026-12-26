@@ -18,3 +18,5 @@
 (defalias 'external-choice (if (choose) 'message 'car))
 (defalias 'cycle-a 'cycle-b)
 (defalias 'cycle-b 'cycle-a)
+(defalias 'and-target (and 'message 'qg-example))
+(defalias 'when-target (when (choose) 'message 'qg-example))
