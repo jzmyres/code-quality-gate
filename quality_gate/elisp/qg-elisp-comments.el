@@ -113,7 +113,7 @@ Temporarily mask character literals during the syntax scan."
 
 (defun qg-elisp-comments--main ()
   "Write one comment scan report for every file in the batch manifest."
-  (princ (json-encode (vconcat (mapcar #'qg-elisp-comments--report (qg-elisp-list-manifest))))))
+  (princ (qg-elisp-mask-json-encode (vconcat (mapcar #'qg-elisp-comments--report (qg-elisp-list-manifest))))))
 
 (provide 'qg-elisp-comments)
 ;;; qg-elisp-comments.el ends here

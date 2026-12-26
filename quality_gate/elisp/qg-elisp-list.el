@@ -161,7 +161,7 @@ A pattern such as (let NAME VALUE) has no binding list."
         (insert text)
         (cl-loop for entry in (qg-elisp-mask-read t)
                  sum (qg-elisp-list--definition-count entry)))
-    ((invalid-read-syntax end-of-file) (and failure nil))))
+    (error (and failure nil))))
 
 (defun qg-elisp-list--string-values ()
   "Return rows of line and text for string literals in the current buffer."
@@ -175,7 +175,7 @@ A pattern such as (let NAME VALUE) has no binding list."
 (defun qg-elisp-list--program-counts-main ()
   "Write the program definition count for each text in the batch manifest."
   (let ((texts (qg-elisp-list-manifest)))
-    (princ (json-encode
+    (princ (qg-elisp-mask-json-encode
             (vconcat (mapcar (lambda (text)
                                (or (qg-elisp-list--program-definitions text) 0))
                              texts))))))
@@ -201,7 +201,9 @@ A pattern such as (let NAME VALUE) has no binding list."
                            (with-current-buffer shorthand-source-buffer
                              (1- (line-number-at-pos)))))
                        (t (line-number-at-pos)))))))
-          (let ((hack-read-symbol-shorthands-function
+          (let ((after-load-alist nil)
+                (after-load-functions nil)
+                (hack-read-symbol-shorthands-function
                  (when read-shorthands
                    (lambda ()
                      (setq shorthand-source-buffer (current-buffer))
@@ -250,7 +252,7 @@ A pattern such as (let NAME VALUE) has no binding list."
 
 (defun qg-elisp-list-report (reader)
   "Write one reader report for every path in the batch manifest using READER."
-  (princ (json-encode
+  (princ (qg-elisp-mask-json-encode
           (vconcat
            (mapcar
             (lambda (path)

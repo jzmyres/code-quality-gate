@@ -124,7 +124,7 @@ class CompatShimsTests(FixtureCase):
         for path, source in fixtures.items():
             self.add_file(path, source)
         check = self.check_shims(1)
-        self.assertEqual(check["outcome"], "error")
+        self.assertEqual(check["outcome"], "unsupported")
         reason = report_text(check, "reason")
         for path in fixtures:
             self.assertRegex(reason, rf"{path}:1: .*not measured")
@@ -142,7 +142,7 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
         check = self.check_shims(1)
         self.assertFalse(check["satisfied"])
-        self.assertEqual(check["outcome"], "error")
+        self.assertEqual(check["outcome"], "unsupported")
         for path in ("sample.py", "sample.el", "sample.sh"):
             self.assertRegex(report_text(check, "reason"), rf"{path}:1: .*not measured")
         self.assertIn("sample.py:4: other aliases dynamic: target not measured", report_text(check, "reason"))

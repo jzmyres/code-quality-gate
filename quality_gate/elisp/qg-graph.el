@@ -826,7 +826,7 @@ Store its rows back into RESULTS."
       (qg-graph--record-walk path results definitions providers))
     (let ((coding-system-for-write 'utf-8-unix))
       (with-temp-file report
-        (insert (json-encode results))))))
+        (insert (qg-elisp-mask-json-encode results))))))
 
 (provide 'qg-graph)
 ;;; qg-graph.el ends here

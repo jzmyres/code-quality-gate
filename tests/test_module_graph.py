@@ -232,6 +232,20 @@ def _labelled_code(path: str, line: int) -> _Row:
     return _outside_row(path, line, "code in shared structure")
 
 
+_LAUNCH_HELPERS = """import subprocess
+def run(argv):
+    subprocess.run(argv)
+def batch_command(helper, form, directories=()):
+    return ["emacs", "--batch", *directories, "-l", str(helper), "--eval", form]
+class Supervisor:
+    def start(self, argv):
+        subprocess.Popen(argv)
+    @staticmethod
+    def script_command(script, arguments, *, prefix):
+        return [*prefix, str(script), *arguments]
+"""
+
+
 class ModuleGraphTests(_GraphFixture):
     def test_module_graph_reports_singleton_self_import(self) -> None:
         self.configure_graph()
@@ -1240,8 +1254,8 @@ class ModuleGraphTests(_GraphFixture):
             ("import asyncio, os, subprocess, sys", None),
             ("import runner", None),
             ("from pathlib import Path", None),
-            ("from quality_gate.elisp import _batch_command", None),
-            ("from quality_gate.runner import ProcessSupervisor, run", None),
+            ("from helpers import batch_command, run", None),
+            ("from helpers import Supervisor", None),
             ("script = Path(__file__).with_name('target.py')", None),
             ("flags = command = []", None),
             ("subprocess.run([sys.executable, '-Xutf8', '-W', 'error', '-IB', 'target.py'])", "target.py"),
@@ -1268,10 +1282,10 @@ class ModuleGraphTests(_GraphFixture):
             ("asyncio.create_subprocess_exec(sys.executable, 'target.py')", "target.py"),
             ("asyncio.create_subprocess_exec(program='./target.py')", "target.py"),
             (
-                "run(ProcessSupervisor.script_command(Path(__file__).with_name('target.py'), [], prefix=()))",
+                "run(Supervisor.script_command(Path(__file__).with_name('target.py'), [], prefix=()))",
                 "target.py",
             ),
-            ("_batch_command(Path(__file__).with_name('target.py'), 'form')", "target.py"),
+            ("batch_command(Path(__file__).with_name('target.py'), 'form')", "target.py"),
             ("runner.run(command)", None),
             ("subprocess.run(['git', 'status', 'target.py'])", None),
             ("subprocess.run([sys.executable, '-Ic', 'target.py'])", None),
@@ -1298,24 +1312,99 @@ class ModuleGraphTests(_GraphFixture):
             ),
             ("os.system('./target.py')", computed),
             ("run(command)", computed),
-            ("ProcessSupervisor.start(script, command)", computed),
+            ("Supervisor.start(script, command)", computed),
         ]
         self.add_file("launches.py", "".join(f"{statement}\n" for statement, _ in statements))
+        self.add_file("helpers.py", _LAUNCH_HELPERS)
         measurement = _measurement(module_graph._run_module_graph(
-            self.graph_context(["launches.py", "target.py"]),
+            self.graph_context(["helpers.py", "launches.py", "target.py"]),
         ))
         located = [(line, outcome) for line, (_, outcome) in enumerate(statements, 1) if outcome is not None]
-        self.assert_edge_rows(report_rows(measurement, "edges"), [
-            edge("launches.py", "target.py", line, "launch")
-            for line, outcome in located if outcome == "target.py"
-        ])
-        unresolved = report_rows(measurement, "unresolved")
+        self.assert_edge_rows(
+            [row for row in report_rows(measurement, "edges") if row["kind"] == "launch"],
+            [
+                edge("launches.py", "target.py", line, "launch")
+                for line, outcome in located if outcome == "target.py"
+            ],
+        )
+        unresolved = [row for row in report_rows(measurement, "unresolved") if row["file"] == "launches.py"]
         self.assertEqual(
             [(row["line"], row["reason"]) for row in unresolved],
             [row for row in located if row[1] != "target.py"],
         )
         for row in unresolved:
             self.assertEqual((row["kind"], row["possible_targets"]), ("launch", []))
+
+    def launch_rows(self, files: dict[str, str]) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
+        """List the launch edges to target.py and the launches not known in these files."""
+        self.configure_graph()
+        for name, content in {**files, "target.py": ""}.items():
+            self.add_file(name, content)
+        measurement = _measurement(module_graph._run_module_graph(self.graph_context([*files, "target.py"])))
+        return (
+            [
+                (row["source"], row["line"]) for row in report_rows(measurement, "edges")
+                if (row["kind"], row["target"]) == ("launch", "target.py")
+            ],
+            [(row["file"], row["line"]) for row in report_rows(measurement, "unresolved")],
+        )
+
+    def test_a_launch_helper_is_read_from_its_own_code(self) -> None:
+        launches, unknown = self.launch_rows({
+            "tooling.py": (
+                "import subprocess, sys\n"
+                "SHELL = ('bash', '-e')\n"
+                "def python(script, *, flags=()):\n"
+                "    subprocess.run([sys.executable, *flags, str(script)])\n"
+                "def shell(script):\n"
+                "    return [*SHELL, script]\n"
+                "def git(command, path):\n"
+                "    subprocess.run(['git', command, path])\n"
+                "def fixed(name):\n"
+                "    subprocess.run([sys.executable, 'target.py', name])\n"
+                "def wrapped(argv):\n"
+                "    subprocess.run([find_wrapper(), *argv])\n"
+                "def rebound(argv):\n"
+                "    argv = prepare(argv)\n"
+                "    subprocess.run(argv)\n"
+                "def pair(first, second):\n"
+                "    return [first, second]\n"
+            ),
+            "caller.py": (
+                "from pathlib import Path\n"
+                "from tooling import fixed, git, pair, python, rebound, shell, wrapped\n"
+                "python('target.py')\n"
+                "python(Path(__file__).with_name('target.py'), flags=['-I'])\n"
+                "shell(Path(__file__).with_name('target.py'))\n"
+                "git('add', 'target.py')\n"
+                "fixed('target.py')\n"
+                "wrapped(['python', 'target.py'])\n"
+                "rebound(['python', 'target.py'])\n"
+                "pair('target.py', 'missing.py')\n"
+                "python(find_script())\n"
+            ),
+        })
+        self.assertEqual(launches, [
+            ("caller.py", 3), ("caller.py", 4), ("caller.py", 5), ("tooling.py", 10),
+        ])
+        self.assertEqual(unknown, [
+            ("caller.py", 11), ("tooling.py", 4), ("tooling.py", 12), ("tooling.py", 15),
+        ])
+
+    def test_a_helper_with_a_name_of_the_gate_launches_what_its_code_says(self) -> None:
+        self.assertEqual(self.launch_rows({
+            "quality_gate/runner.py": (
+                "def run(argv):\n    return argv\n"
+                "class ProcessSupervisor:\n"
+                "    @staticmethod\n"
+                "    def script_command(script):\n        return script.name\n"
+            ),
+            "caller.py": (
+                "from quality_gate.runner import ProcessSupervisor, run\n"
+                "run(['python', 'target.py'])\n"
+                "ProcessSupervisor.script_command('target.py')\n"
+            ),
+        }), ([], []))
 
     def test_launches_follow_the_import_in_the_callers_scope(self) -> None:
         self.configure_graph()
@@ -1417,6 +1506,7 @@ class ModuleGraphTests(_GraphFixture):
             f"quality_gate/{path}": "lisp" if path.endswith(".el") else "python"
             for pair in expected for path in pair
         }
+        sources["quality_gate/runner.py"] = "python"
         extraction = module_graph._dependencies(
             GATE, sources, selection=module_graph._DependencyInputs(import_roots=(".",)),
             execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
@@ -1428,18 +1518,37 @@ class ModuleGraphTests(_GraphFixture):
         )
         self.assertTrue(all(not row.uses_names for row in launches))
 
+    def test_batch_commands_launch_their_helpers_from_a_package_of_any_name(self) -> None:
+        commands = [
+            elisp.api_command(), elisp.comments_command(), elisp.definitions_command(),
+            elisp.graph_command(), elisp.mutation_command(), elisp.names_command(),
+            elisp.shape_command(), elisp.complexity_command("(form)"), elisp.env_surface_command("(form)"),
+            elisp.generality_command(), elisp.lint_command("(form)", ()), elisp.list_command("(form)"),
+            elisp.shims_command(), elisp.suite_command("(form)", ()), elisp.surface_owner_command(),
+            elisp.swallowed_command("(form)"), elisp.variant_command("(form)"),
+        ]
+        helpers = [Path(command[command.index("-l") + 1]).name for command in commands]
+        self.configure_graph(elisp=True)
+        self.add_file("batch/__init__.py", Path(elisp.__file__).read_bytes())
+        for helper in helpers:
+            self.add_file(f"batch/{helper}", "")
+        self.assertEqual(
+            [(row["source"], row["target"]) for row in report_rows(self.graph(0), "measurement", "edges")],
+            sorted(("batch/__init__.py", f"batch/{helper}") for helper in helpers),
+        )
+
     def test_staged_elisp_worker_launch_has_no_guessed_target(self) -> None:
-        launcher = "quality_gate/elisp_shards.py"
-        sources = {launcher: "python", "quality_gate/elisp/qg-elisp-child.el": "lisp"}
+        launcher, runner = "quality_gate/elisp_shards.py", "quality_gate/runner.py"
+        sources = {launcher: "python", runner: "python", "quality_gate/elisp/qg-elisp-child.el": "lisp"}
         extraction = module_graph._dependencies(
             GATE, sources, selection=module_graph._DependencyInputs(import_roots=(".",)),
             execution=module_graph.GraphExecution(drivers=adapters.language_drivers()),
         )
         self.assertEqual([row for row in extraction.edges if row.kind == "launch"], [])
         self.assertEqual(
-            [(row["operand"], row["possible_targets"]) for row in extraction.evidence.unresolved
-             if row["file"] == launcher and row["kind"] == "launch"],
-            [("quality_gate.runner.ProcessSupervisor.start", [])],
+            {(row["file"], row["operand"], *row["possible_targets"]) for row in extraction.evidence.unresolved
+             if row["kind"] == "launch"},
+            {(runner, "subprocess.Popen")},
         )
 
     def test_module_graph_syntax_error(self) -> None:

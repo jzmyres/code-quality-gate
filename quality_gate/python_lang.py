@@ -1741,9 +1741,10 @@ class _LaunchedEntry:
 
 def _launch_edges(
     source: str, root: Path, facts: _PythonSource, inputs: _PythonGraphInputs,
+    entries: Iterable[_LaunchedEntry],
 ) -> Iterator[Edge]:
     """Resolve each launched script as a path load resolves its operand."""
-    for script in _launched_entries(source, facts.bindings, inputs.contracts):
+    for script in entries:
         if script.entry != Entry.SCRIPT:
             continue
         reason: str | None = "the launch command is not a literal argument list"
@@ -2079,8 +2080,8 @@ def _scope_line(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> int:
     return 0 if isinstance(scope, ast.Module) else scope.lineno
 
 
-def _visible_scopes(call: ast.Call, parents: dict[ast.AST, ast.AST]) -> Iterator[int]:
-    scope = _import_scope(call, parents)
+def _visible_scopes(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> Iterator[int]:
+    scope = _import_scope(node, parents)
     while not isinstance(scope, ast.Module):
         yield scope.lineno
         scope = _import_scope(scope, parents)
@@ -2393,12 +2394,14 @@ def _python_edges(
     paths = {str(imports.root / module): module for module in python_modules}
     reexports = _PythonReexports(discovery, paths)
     dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
+    sources: dict[str, _PythonSource] = {}
     for source in sorted(python_modules):
         try:
-            facts = _extract_python(imports.root, source, discovery=discovery, providers=paths)
+            sources[source] = _extract_python(imports.root, source, discovery=discovery, providers=paths)
         except SourceReadError as error:
             refusals.append(error.refusal(source))
-            continue
+    launches = _ProjectLaunches(sources, identities, inputs.contracts)
+    for source, facts in sources.items():
         for node in facts.imports:
             yield from reexports.edges(source, node, inputs.bindings)
         yield from dynamic.edges(source, facts.dynamic_imports)
@@ -2410,7 +2413,7 @@ def _python_edges(
             facts,
             imports=_ImportProvenance(shadow_modules=inputs.shadow_modules, outside=inputs.outside),
         )
-        yield from _launch_edges(source, imports.root, facts, inputs)
+        yield from _launch_edges(source, imports.root, facts, inputs, launches.entries(source))
 
 
 def measure_edges(
@@ -4157,7 +4160,6 @@ class _Launch:
     argv: ast.expr | None = None
     executable: ast.expr | None = None
     spread: tuple[ast.expr, ...] = ()
-    script: ast.expr | None = None
     search_path: bool = True
 
     def command(self) -> tuple[ast.expr, ...]:
@@ -4232,14 +4234,6 @@ def _spread_launch(call: ast.Call) -> _Launch:
     return _Launch(spread=tuple(call.args))
 
 
-def _argv_launch(call: ast.Call, position: int) -> _Launch:
-    return _Launch(_surface_operand(call, position, "argv"))
-
-
-def _script_launch(call: ast.Call, parameter: str) -> _Launch:
-    return _Launch(script=_surface_operand(call, 0, parameter))
-
-
 type _LaunchReader = Callable[[ast.Call], _Launch | None]
 _POSIX_SPAWN_SIGNATURE = signature(lambda path, argv, env, /, **options: None)
 _PROGRAM_LAUNCHES: dict[str, _LaunchReader] = {
@@ -4259,11 +4253,6 @@ _SCRIPT_LAUNCHES: dict[str, _LaunchReader] = {
     **_PROGRAM_LAUNCHES,
     **dict.fromkeys(("os.system", "os.popen", "asyncio.create_subprocess_shell"), _shell_text_launch),
     "asyncio.create_subprocess_exec": _spread_launch,
-    "quality_gate.runner.run": partial(_argv_launch, position=0),
-    "quality_gate.runner.read_child": partial(_argv_launch, position=0),
-    "quality_gate.runner.ProcessSupervisor.start": partial(_argv_launch, position=1),
-    "quality_gate.runner.ProcessSupervisor.script_command": partial(_script_launch, parameter="script"),
-    "quality_gate.elisp._batch_command": partial(_script_launch, parameter="helper"),
 }
 
 
@@ -4273,53 +4262,10 @@ def _launch(call: ast.Call, target: str) -> _Launch | None:
     return None if reader is None else reader(call)
 
 
-def _module_names(source: str, body: list[ast.stmt]) -> dict[str, str]:
-    """Name the definitions of a module as another module imports them."""
+def _module_package(source: str) -> tuple[str, ...]:
+    """Split the dotted name that a module has from the repository root."""
     module = PurePosixPath(source).with_suffix("")
-    package = (module.parent if module.name == "__init__" else module).parts
-    return {
-        node.name: ".".join((*package, node.name)) for node in body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
-    }
-
-
-def _absolute_name(source: str, name: str) -> str:
-    """Name an imported object from the import root, resolving a relative import from SOURCE."""
-    member = name.lstrip(".")
-    level = len(name) - len(member)
-    package = PurePosixPath(source).parts[:-level] if level else ()
-    return ".".join((*package, member.removeprefix("None.")))
-
-
-def _script_launch_of(
-    source: str, call: ast.expr | None, names: dict[str, str],
-) -> tuple[str, _Launch] | None:
-    """Read the launch CALL makes through a launcher that is imported or defined in the file."""
-    if not isinstance(call, ast.Call) or (callee_parts(call.func) or ("",))[0] not in names:
-        return None
-    launcher = _absolute_name(source, _surface_name(call.func, names))
-    reader = _SCRIPT_LAUNCHES.get(launcher)
-    launch = None if reader is None else reader(call)
-    return None if launch is None else (launcher, launch)
-
-
-def _launch_entries(
-    source: str, launch: _Launch, names: dict[str, str], contracts: ContractLookup,
-) -> tuple[str | None, Sequence[tuple[Entry, ast.expr | None]]]:
-    """Find the entries a launch runs, with None for a command the source does not list."""
-    if launch.script is not None:
-        return None, ((Entry.SCRIPT, launch.script),)
-    built = _script_launch_of(source, launch.argv, names)
-    if built is not None and built[1].script is not None:
-        return None, ()
-    command = launch.command()
-    if not command or isinstance(command[0], ast.Starred):
-        return None, ((Entry.SCRIPT, None),)
-    words = Words[ast.expr](
-        literal=partial(_launch_word, names=names),
-        spread=lambda word: isinstance(word, ast.Starred), inline=ast.Constant,
-    )
-    return command_entries(command, words, search_path=launch.search_path, contracts=contracts)
+    return (module.parent if module.name == "__init__" else module).parts
 
 
 def _launch_word(word: ast.expr, *, names: dict[str, str]) -> str | None:
@@ -4331,47 +4277,236 @@ def _launch_word(word: ast.expr, *, names: dict[str, str]) -> str | None:
 def _launch_bindings(
     source: str, bindings: _DynamicBindings, parents: dict[ast.AST, ast.AST],
 ) -> dict[int, dict[str, str]]:
+    """Name what each scope of a module imports or binds, and its definitions as other modules import them."""
     scopes: dict[int, dict[str, str]] = defaultdict(dict)
     for node in bindings.imports:
         scopes[_scope_line(node, parents)].update(ScopedImports([node]).names)
     for name, lines in _assigned_loader_lines(bindings.table, set(_imported_heads(bindings.imports))).items():
         for line in lines:
             scopes[line][name] = ""
-    scopes[0].update(_module_names(source, bindings.tree.body))
+    for definition in bindings.tree.body:
+        if isinstance(definition, _Function | ast.ClassDef):
+            scopes[0][definition.name] = ".".join((*_module_package(source), definition.name))
     return scopes
 
 
-def _launched_entries(
-    source: str, bindings: _DynamicBindings, contracts: ContractLookup,
-) -> Iterator[_LaunchedEntry]:
-    """List the entries that the process launches of one file run."""
-    parents = _syntax_parents(bindings.nodes)
-    scopes = _launch_bindings(source, bindings, parents)
-    for node in bindings.nodes:
-        if not isinstance(node, ast.Call):
-            continue
+def _module_constants(body: Iterable[ast.stmt]) -> dict[str, list[ast.expr]]:
+    """Hold the text or the words of the sequence that each constant of a module names."""
+    constants: dict[str, list[ast.expr]] = {}
+    for statement in body:
+        match statement:
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.List(elts=words) | ast.Tuple(elts=words)):
+                constants[name] = [
+                    item for word in words for item in constants.get(_variable_word(word), [word])
+                ]
+            case ast.Assign(targets=[ast.Name(id=name)], value=ast.Constant() as word):
+                constants[name] = [word]
+    return constants
+
+
+class _LaunchModule:
+    """Resolve the names that each node of one measured file sees."""
+
+    def __init__(self, source: str, facts: _PythonSource) -> None:
+        self.nodes = facts.bindings.nodes
+        self.sole_imports = facts.sole_imports
+        self.body = facts.bindings.tree.body
+        self._source = source
+        self._parents = _syntax_parents(self.nodes)
+        self._scopes = _launch_bindings(source, facts.bindings, self._parents)
+        self.callees = {node: self.callee(node) for node in self.nodes if isinstance(node, ast.Call)}
+
+    def names(self, node: ast.AST) -> dict[str, str]:
+        """Give what each name in the scopes around NODE stands for, innermost last."""
         names: dict[str, str] = {}
-        for line in reversed(tuple(_visible_scopes(node, parents))):
-            names.update(scopes.get(line, {}))
-        found = _script_launch_of(source, node, names)
-        if found is not None:
-            launcher, launch = found
-            language, entries = _launch_entries(source, launch, names, contracts)
-            for entry, operand in entries:
-                yield _LaunchedEntry(launcher, node.lineno, entry, operand, language)
+        for line in reversed(tuple(_visible_scopes(node, self._parents))):
+            names.update(self._scopes.get(line, {}))
+        return names
+
+    def callee(self, call: ast.Call) -> str:
+        """Name the imported or local function CALL calls from the import root, or nothing for another."""
+        names = self.names(call)
+        if (callee_parts(call.func) or ("",))[0] not in names:
+            return ""
+        name = _surface_name(call.func, names)
+        member = name.lstrip(".")
+        level = len(name) - len(member)
+        package = PurePosixPath(self._source).parts[:-level] if level else ()
+        return ".".join((*package, member.removeprefix("None.")))
+
+    def function_around(self, node: ast.AST) -> tuple[str, _Function] | None:
+        """Find the function that runs NODE, with its name from the top of the file."""
+        function = _import_scope(node, self._parents)
+        if not isinstance(function, _Function):
+            return None
+        members, owner = [function.name], _import_scope(function, self._parents)
+        while isinstance(owner, _Function | ast.ClassDef):
+            members.append(owner.name)
+            owner = _import_scope(owner, self._parents)
+        return ".".join(reversed(members)), function
+
+
+def _variable_word(word: ast.expr) -> str:
+    """Name the variable that supplies WORD as itself, as text or as a spread, or nothing."""
+    match word:
+        case ast.Name(id=name) | ast.Starred(value=ast.Name(id=name)):
+            return name
+        case ast.Call(func=ast.Name(id=conversion), args=[ast.Name(id=name)], keywords=[]):
+            return name if conversion in _SCALAR_CONVERSIONS else ""
+    return ""
+
+
+def _filled_words(word: ast.expr, value: ast.expr | None) -> Iterator[ast.expr]:
+    """Put the argument VALUE in place of WORD; a computed spread holds only options."""
+    if not isinstance(word, ast.Starred):
+        yield value or word
+    elif isinstance(value, (ast.List, ast.Tuple)):
+        yield from (item for item in value.elts if not isinstance(item, ast.Starred))
+
+
+@dataclass(frozen=True)
+class _HelperCommand:
+    """Hold a command that a measured function spells from its parameters, to launch or to return."""
+
+    words: tuple[ast.expr, ...]
+    positions: Mapping[str, int]
+    search_path: bool
+    returned: bool
+
+    def read(self, call: ast.Call) -> _Launch:
+        """Read the command that the function spells for CALL, which may supply all of it."""
+        supplied = []
+        for word in self.words:
+            name = _variable_word(word)
+            position = self.positions.get(name)
+            supplied.append((word, None if position is None else _surface_operand(call, position, name)))
+        match supplied:
+            case [(ast.Starred(), command)]:
+                return _Launch(command, search_path=self.search_path)
+        filled = [item for word, value in supplied for item in _filled_words(word, value)]
+        return _Launch(ast.List(filled), search_path=self.search_path)
+
+    def supplied(self, call: ast.Call, operand: ast.expr | None, sole_imports: Mapping[str, str]) -> bool:
+        """Tell an operand that CALL supplies from one the function fixes; a returned one must name a file."""
+        if self.returned and not _sibling_name(operand, sole_imports):
+            return False
+        return operand is None or len(self.words) == 1 or operand in ast.walk(call)
+
+
+def _known_launch(launcher: str, call: ast.Call) -> _Launch | None:
+    """Read the launch CALL makes when LAUNCHER is a standard library function."""
+    reader = _SCRIPT_LAUNCHES.get(launcher)
+    return None if reader is None else reader(call)
+
+
+def _own_commands(module: _LaunchModule) -> Iterator[tuple[ast.AST, Sequence[ast.expr], bool]]:
+    """List the words that MODULE launches directly or returns, and whether the path finds the program."""
+    for node in module.nodes:
+        match node:
+            case ast.Call() if (found := _known_launch(module.callees[node], node)) is not None:
+                yield node, found.command(), found.search_path
+            case ast.Return(value=ast.List(elts=words) | ast.Tuple(elts=words)):
+                yield node, words, True
+
+
+def _spelled_words(
+    module: _LaunchModule, node: ast.AST, words: Iterable[ast.expr], bound: Collection[str],
+) -> Iterator[ast.expr]:
+    """Put a constant of the file or the interpreter in place of each word of NODE that it fixes."""
+    names = module.names(node)
+    constants = {name: held for name, held in _module_constants(module.body).items() if name not in bound}
+    for word in words:
+        for item in constants.get(_variable_word(word), [word]):
+            literal = _launch_word(item, names=names)
+            yield item if literal is None else ast.Constant(literal)
+
+
+def _bound_names(function: _Function) -> tuple[dict[str, int], set[str]]:
+    """Give the position of each parameter that FUNCTION never rebinds, and every name it binds."""
+    rebound = {
+        node.id for node in ast.walk(function)
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+    }
+    parameters = function.args
+    listed = [item.arg for item in (*parameters.posonlyargs, *parameters.args, *parameters.kwonlyargs)]
+    positions = dict(zip(listed, itertools.count()))
+    for name in rebound:
+        positions.pop(name, None)
+    return positions, rebound.union(listed)
+
+
+def _spelled_commands(module: _LaunchModule) -> Iterator[tuple[str, _HelperCommand]]:
+    """Name each function that spells a command from its parameters, with that command."""
+    for node, words, search_path in _own_commands(module):
+        if (found := module.function_around(node)) is None:
+            continue
+        name, function = found
+        positions, bound = _bound_names(function)
+        fixed = tuple(_spelled_words(module, node, words, bound))
+        if not positions.keys().isdisjoint(map(_variable_word, fixed)):
+            yield name, _HelperCommand(fixed, positions, search_path, returned=isinstance(node, ast.Return))
+
+
+class _ProjectLaunches:
+    """Read process launches, also through the measured functions that spell their commands."""
+
+    def __init__(
+        self, sources: Mapping[str, _PythonSource], identities: Mapping[str, Iterable[str]],
+        contracts: ContractLookup,
+    ) -> None:
+        self._contracts = contracts
+        self._modules = {source: _LaunchModule(source, facts) for source, facts in sources.items()}
+        self._helpers: dict[str, list[_HelperCommand]] = defaultdict(list)
+        for source, module in self._modules.items():
+            providers = {".".join(_module_package(source)), *identities.get(source, ())}
+            for name, command in _spelled_commands(module):
+                for provider in providers:
+                    self._helpers[f"{provider}.{name}"].append(command)
+
+    def _call_entries(self, module: _LaunchModule, call: ast.Call) -> Iterator[_LaunchedEntry]:
+        launcher = module.callees[call]
+        if (known := _known_launch(launcher, call)) is not None:
+            yield from self._read(module, call, known)
+        for command in self._helpers.get(launcher, ()):
+            for found in self._read(module, call, command.read(call)):
+                if command.supplied(call, found.operand, module.sole_imports):
+                    yield found
+
+    def _read(self, module: _LaunchModule, call: ast.Call, launch: _Launch) -> Iterator[_LaunchedEntry]:
+        """Name the entries of a launch, with None for a command the source does not list."""
+        if isinstance(launch.argv, ast.Call) and any(self._call_entries(module, launch.argv)):
+            return
+        launcher, command = module.callees[call], launch.command()
+        if not command or isinstance(command[0], ast.Starred):
+            yield _LaunchedEntry(launcher, call.lineno, Entry.SCRIPT, None, None)
+            return
+        words = Words[ast.expr](
+            literal=partial(_launch_word, names=module.names(call)),
+            spread=lambda word: isinstance(word, ast.Starred), inline=ast.Constant,
+        )
+        language, entries = command_entries(
+            command, words, search_path=launch.search_path, contracts=self._contracts,
+        )
+        for entry, operand in entries:
+            yield _LaunchedEntry(launcher, call.lineno, entry, operand, language)
+
+    def entries(self, source: str) -> Iterator[_LaunchedEntry]:
+        """List the entries that the process launches of one file run."""
+        module = self._modules[source]
+        for call in module.callees:
+            yield from self._call_entries(module, call)
 
 
 def measure_launches(
     root: Path, paths: list[str], contracts: ContractLookup,
 ) -> list[Launch]:
     """Read the entries of each process launch, with None where the source does not spell one."""
+    sources = {path: _extract_python(root, path) for path in paths}
+    project = _ProjectLaunches(sources, {}, contracts)
     launches = []
-    for path in paths:
-        facts = _extract_python(root, path)
-        for found in _launched_entries(path, facts.bindings, contracts):
-            if found.operand is None:
-                value = None
-            elif found.entry == Entry.SCRIPT:
+    for path, facts in sources.items():
+        for found in project.entries(path):
+            if found.entry == Entry.SCRIPT:
                 value = _path_operand(found.operand, facts.sole_imports)[0]
             else:
                 value = _string_literal(found.operand)

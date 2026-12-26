@@ -789,7 +789,7 @@ def _live_closure(
 
 
 def _live_definitions(
-    functions: list[FunctionShape], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
+    functions: Iterable[FunctionShape], caller_sets: Mapping[str, tuple[frozenset[str], ...]],
 ) -> frozenset[str]:
     """Close the definitions with a use outside reported code over their production callers."""
     rootless = {
@@ -820,7 +820,7 @@ def _reaching_test(
 
 
 def _direct_tests(
-    functions: list[FunctionShape], consumers: Mapping[str, set[str]],
+    functions: Iterable[FunctionShape], consumers: Mapping[str, set[str]],
 ) -> dict[str, str]:
     """Name a consuming test for each definition a test file reaches."""
     direct: dict[str, str] = {}
@@ -862,17 +862,17 @@ def _unused(
     test_paths = indexes.keys() - production.keys()
     consumers = _test_consumers(indexes, test_paths)
     uses = _production_uses(indexes, production)
-    functions = list(itertools.chain.from_iterable(
+    functions = {function.identity: function for function in itertools.chain.from_iterable(
         production[path].functions for path in sorted(production)
-    ))
-    caller_sets = {function.identity: _caller_sets(function, uses) for function in functions}
-    live = _live_definitions(functions, caller_sets)
+    )}
+    caller_sets = {identity: _caller_sets(function, uses) for identity, function in functions.items()}
+    live = _live_definitions(functions.values(), caller_sets)
     reported = frozenset(caller_sets.keys() - live)
-    direct = _direct_tests(functions, consumers)
+    direct = _direct_tests(functions.values(), consumers)
     predecessors = _predecessors(caller_sets)
-    for function in functions:
-        if function.path in subjects and function.identity in reported:
-            yield function, _reaching_test(function.identity, direct, reported, predecessors)
+    for identity in sorted(reported):
+        if functions[identity].path in subjects:
+            yield functions[identity], _reaching_test(identity, direct, reported, predecessors)
 
 
 def _has_direct_test(function: FunctionShape, uses: _ShapeUses) -> bool:

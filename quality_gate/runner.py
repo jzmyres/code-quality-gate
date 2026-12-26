@@ -251,7 +251,15 @@ class Scratch:
                 tempfile.tempdir = str(active.directory)
                 try:
                     signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-                    _collect_stale_roots(parent)
+                    cutoff = time.time() - _STALE_AFTER_SECONDS
+                    sizes = [
+                        size for path in parent.glob(f"{_RUN_PREFIX}*")
+                        if (size := _collect_root_or_report(path, cutoff)) is not None
+                    ]
+                    if sizes:
+                        noun = "root" if len(sizes) == 1 else "roots"
+                        count = f"{len(sizes)} stale scratch {noun} ({sum(sizes)} bytes)"
+                        print(f"check: removed {count}", file=sys.stderr)
                     yield
                 finally:
                     signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
@@ -369,19 +377,6 @@ def _collect_root_or_report(directory: Path, cutoff: float) -> int | None:
         message = f"check: cannot collect stale scratch root {directory}: {error}"
         print(message, *notes, sep="\n", file=sys.stderr)
     return None
-
-
-def _collect_stale_roots(parent: Path) -> None:
-    cutoff = time.time() - _STALE_AFTER_SECONDS
-    count = size = 0
-    for directory in parent.glob(f"{_RUN_PREFIX}*"):
-        removed_bytes = _collect_root_or_report(directory, cutoff)
-        if removed_bytes is not None:
-            count += 1
-            size += removed_bytes
-    if count:
-        noun = "root" if count == 1 else "roots"
-        print(f"check: removed {count} stale scratch {noun} ({size} bytes)", file=sys.stderr)
 
 
 def _terminate_run(signum: int, _frame: FrameType | None) -> None:

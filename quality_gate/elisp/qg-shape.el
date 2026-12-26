@@ -370,7 +370,7 @@ Include DIRECT references when set."
          (rules (mapcar (lambda (rule) (cons (intern (car rule)) (mapcar #'intern (cadr rule))))
                         (gethash "rules" manifest))))
     (qg-elisp-complexity-set-rules rules)
-    (princ (json-encode (vconcat (mapcar #'qg-shape--file (gethash "sources" manifest)))))))
+    (princ (qg-elisp-mask-json-encode (vconcat (mapcar #'qg-shape--file (gethash "sources" manifest)))))))
 
 (provide 'qg-shape)
 ;;; qg-shape.el ends here

@@ -18,9 +18,9 @@ It uses the inventory language and the shared language registry.
 
 For Python `type` statements, unions, subscripted generics, and literals build
 types and pass. For constructs that resolve a target, resolved external symbols
-pass and unresolved targets produce an `error` outcome with a `not measured`
-diagnostic. Parse failures and missing drivers also produce an `error` outcome
-and name the file.
+pass. Unresolved targets are listed in `measurement.not_measured` and leave a
+check without findings `unsupported`, which does not satisfy it. Parse failures
+and missing drivers produce an `error` outcome and name the file.
 Inline comments have no effect.
 See the [policy schema](#compatibility-shims-policy).
 

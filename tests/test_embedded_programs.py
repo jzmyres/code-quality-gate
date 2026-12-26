@@ -234,6 +234,10 @@ class EmbeddedProgramsTests(FixtureCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("usage: unittest_bootstrap.py", run.stdout)
 
+    def test_text_with_an_escape_that_lisp_refuses_is_no_program(self) -> None:
+        self.add_file("sample.el", '(defvar sample-text "\\"\\\\uses\\"")\n')
+        self.assertEqual(self.run_check(0)["outcome"], "pass")
+
     def test_language_parsers_count_definitions(self) -> None:
         try:
             from quality_gate.python_programs import _python_program_definitions

@@ -47,8 +47,12 @@ A Python process launch produces a `launch` edge from the launching module to ea
 script it runs. The script path is resolved as a path load resolves its path, by the same rules
 and from the same directory. The launches are the calls of an imported `subprocess` function,
 `os.exec*`, `os.spawn*`, `os.posix_spawn*`, `os.system`, `os.popen`,
-`asyncio.create_subprocess_exec` and `asyncio.create_subprocess_shell`, and of the gate's own
-`runner` functions and `_batch_command`. The script is the program itself when that is a path, the
+`asyncio.create_subprocess_exec` and `asyncio.create_subprocess_shell`, and of a measured function
+whose own code passes its parameters to one of these calls or returns them in a command list. Such a
+helper is read as the command its code spells, filled with the arguments of the call; a spread word
+that the call computes counts as options. A call of a helper that only returns the command leaves a
+row when the script is a path beside `__file__`; any other launch of a returned or computed command
+is unresolved where the program starts. The script is the program itself when that is a path, the
 first operand of a Python or shell interpreter, or each file that Emacs loads through `-l` or
 `--script`. A command that runs a program found by name, `-c` code or a `-m` module has no script
 and leaves no row. A computed command or a script path that does not resolve is one

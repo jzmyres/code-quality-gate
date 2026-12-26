@@ -206,7 +206,7 @@
                            (error "%s" (qg-elisp-list-error path input))))))
         (error (push (format "cannot read %s: %s" path (error-message-string failure)) errors))))
     (with-temp-file report
-      (insert (json-encode `((findings . ,(vconcat findings))
+      (insert (qg-elisp-mask-json-encode `((findings . ,(vconcat findings))
                             (errors . ,(vconcat (nreverse errors)))))))))
 
 (provide 'qg-env-surface)

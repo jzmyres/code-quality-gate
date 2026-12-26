@@ -332,6 +332,13 @@ def second():
         self.assertTrue(all("nothing uses it" in report_text(row, "subject") for row in rows))
         self.assertTrue(all(report_value(row, "measurement", "test") is None for row in rows))
 
+    def test_two_definitions_of_one_name_are_one_finding(self) -> None:
+        self.add_file("sample.py", (
+            "try:\n    import fast\nexcept ImportError:\n    def lonely():\n        return 1\n"
+            "else:\n    def lonely():\n        return fast\n"
+        ))
+        self.assertEqual([report_text(row, "measurement", "name") for row in self.findings()], ["lonely"])
+
     def test_a_dead_chain_reached_by_a_test_names_that_test(self) -> None:
         self.add_file("sample.py", """def first():
     return second()

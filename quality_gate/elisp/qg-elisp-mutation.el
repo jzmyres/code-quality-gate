@@ -217,7 +217,7 @@ The first edit marks where a call enters the body and changes nothing."
             (with-output-to-string
               (qg-shape-main)))
       (`[[,_ ,_ ,_ ,_ ,(and (pred stringp) failure) ,_ ,_]] (error "%s" failure)))
-    (princ (json-encode qg-elisp-mutation--report))))
+    (princ (qg-elisp-mask-json-encode qg-elisp-mutation--report))))
 
 (provide 'qg-elisp-mutation)
 ;;; qg-elisp-mutation.el ends here

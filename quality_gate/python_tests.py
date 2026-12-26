@@ -93,7 +93,7 @@ def parse_spec(
         raise table.mismatch("tests_pattern", "a regular expression with one capture group")
     assert pattern_text is not None
     budget = table.budget_seconds()
-    runner = _python_runner(path.parent, run)
+    runner = _python_runner(run)
     return _PythonTestsSpec(
         run,
         pattern_text,
@@ -105,15 +105,12 @@ def parse_spec(
     )
 
 
-def _python_runner(root: Path, run: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
+def _python_runner(run: tuple[str, ...]) -> tuple[str, tuple[str, ...]] | None:
     """Identify the module or bundled sharder and the arguments its discovery parser receives."""
     arguments = run[python_argument_start(run, 1):]
     if arguments[:2] in _MODULE_PROBE_PREFIXES:
         return arguments[1], arguments[2:]
-    if arguments and (
-        arguments[0] == "quality_gate/test_shards.py"
-        or (root / arguments[0]).resolve() == Path(test_shards.__file__).resolve()
-    ):
+    if arguments and Path(arguments[0]).parts[-2:] == Path(test_shards.__file__).parts[-2:]:
         return "shards", arguments[1:]
     return None
 
@@ -749,7 +746,7 @@ def _probe_command(root: Path, argv: tuple[str, ...]) -> tuple[str, str, tuple[s
         executable = launcher
     else:
         raise _unsupported_probe(argv)
-    runner = _python_runner(root, argv)
+    runner = _python_runner(argv)
     if runner:
         return executable, *runner
     raise _unsupported_probe(argv)

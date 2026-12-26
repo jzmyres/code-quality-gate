@@ -53,6 +53,7 @@ class ReadError:
     """Associate a source file with the reason its contents could not be inspected."""
     path: str
     text: str
+    unresolved: bool = field(default=False, compare=False, kw_only=True)
 
     @classmethod
     def for_path(cls, path: str, reason: str) -> ReadError:

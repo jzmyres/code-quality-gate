@@ -65,6 +65,14 @@ that owns the concern; tests execute the real command on disposable fixture repo
 * Tests execute the real command on disposable fixture repositories; no network, no real home.
 * Messages name what failed, the offending input, and expected versus actual.
 * Checks fail against their configured thresholds; there are no baseline exceptions to record.
+* Every rule works for any repository. No rule names a module, function, file or project of this
+  repository or of a consumer; what a project's launch helpers do is read from their code or reported
+  as not known. Every check that reads code finishes on code nobody wrote for the gate, and a small
+  policy is enough for an application. `tests/test_universal.py` holds the first two:
+  `RuleInvariantTests` reads the rules' own strings, and `OutsideCodeTests` runs the checks on every
+  10th file of the Python standard library and every 50th Emacs Lisp file of the installed Emacs, in
+  path order, of the files of at most 64 KiB outside folders of tests. `tests/test_acceptance.py`
+  holds the last with a Python, an Emacs Lisp and a shell suite.
 
 ## Rules
 

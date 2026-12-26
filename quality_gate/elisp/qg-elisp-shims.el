@@ -89,7 +89,7 @@
                           (maphash (lambda (key value) (puthash key value definitions)) local)
                           (nreverse rows)))))
                    (qg-elisp-list-manifest))))
-    (princ (json-encode
+    (princ (qg-elisp-mask-json-encode
             (vconcat
              (mapcar
               (lambda (report)

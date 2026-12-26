@@ -242,7 +242,7 @@ a test that runs ERT itself reaches the original `ert-run-test'."
   "Write DOCUMENT as JSON to FILE."
   (let ((create-lockfiles nil))
     (with-temp-file file
-      (insert (json-encode document)))))
+      (insert (qg-elisp-mask-json-encode document)))))
 
 (defun qg-elisp-child--worker-count (index limit selection ready)
   "Return the shard count SELECTION needs within LIMIT.

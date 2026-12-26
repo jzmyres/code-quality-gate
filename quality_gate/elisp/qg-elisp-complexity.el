@@ -204,10 +204,10 @@ Read the source without evaluating or instrumenting it."
                       (error "Cannot read %s: %s" file (qg-elisp-list-error file input)))))
                 files)))
           (with-temp-file result-file
-            (insert (json-encode `((definitions . ,(vconcat definitions)))))))
+            (insert (qg-elisp-mask-json-encode `((definitions . ,(vconcat definitions)))))))
       (error
        (with-temp-file result-file
-         (insert (json-encode `((error . ,(error-message-string failure))))))
+         (insert (qg-elisp-mask-json-encode `((error . ,(error-message-string failure))))))
        (kill-emacs 1)))))
 
 (provide 'qg-elisp-complexity)

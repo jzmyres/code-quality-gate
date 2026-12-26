@@ -2,6 +2,7 @@
 ;;; Commentary:
 ;;; Code:
 
+(require 'json)
 (require 'seq)
 
 (defconst qg-elisp-mask--dot (make-symbol "dot")
@@ -13,6 +14,10 @@
     (goto-char start)
     (delete-region start end)
     (insert (replace-regexp-in-string "[^\n]" " " text))))
+
+(defun qg-elisp-mask-json-encode (object)
+  "Return OBJECT as JSON, with U+FFFD for each character outside Unicode."
+  (replace-regexp-in-string "[\xd800-\xdfff\x110000-\x3fff7f]" "\ufffd" (json-encode object) t t))
 
 (defun qg-elisp-mask-entries (start end &optional nested)
   "Return (FORM START . END) for each form that Emacs can read from START to END.

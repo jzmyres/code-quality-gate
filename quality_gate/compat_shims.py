@@ -1,6 +1,7 @@
 """Collect second names for definitions from the registered language drivers."""
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from functools import partial
@@ -47,7 +48,9 @@ class Finding:
 
     def unmeasured(self) -> ReadError:
         """Represent an unresolved target without claiming the alias was verified."""
-        return ReadError(self.path, f"{self.diagnostic()}: target not measured (unresolved)")
+        return ReadError(
+            self.path, f"{self.diagnostic()}: target not measured (unresolved)", unresolved=True,
+        )
 
 
 def _measure(
@@ -72,6 +75,10 @@ def _shim_occurrence(row: Finding) -> static_findings.Occurrence:
     )
 
 
+def _texts(errors: list[ReadError], *, unresolved: bool) -> list[str]:
+    return [error.text for error in errors if error.unresolved == unresolved]
+
+
 def _run_compat_shims(context: AdapterContext) -> CheckResult:
     driver_for: Callable[[str | None], comments.CommentDriver[Source, Finding]] = partial(
         language_measurement, context.language_drivers, ADAPTER.name,
@@ -81,15 +88,26 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
         context.root, CheckDeadline.remaining, 30, context.config.python_import_roots,
     )
     findings, errors = _measure(source, languages, driver_for=driver_for)
-    measurement: JsonObject = {"findings": [row.report() for row in findings]}
-    return static_findings.source_occurrences(
+    not_measured = _texts(errors, unresolved=True)
+    measurement: JsonObject = {
+        "findings": [row.report() for row in findings],
+        "not_measured": not_measured,
+    }
+    result = static_findings.source_occurrences(
         run,
         measurement,
         "compat-shim",
         evidence=static_findings.SourceEvidence(
-            rows=map(_shim_occurrence, findings), errors=[error.text for error in errors],
+            rows=map(_shim_occurrence, findings), errors=_texts(errors, unresolved=False),
         ),
     )
+    for text in not_measured:
+        print(f"{context.prefix}: {text}", file=sys.stderr)
+    if not_measured and result.is_satisfied():
+        result.outcome = "unsupported"
+        result.satisfied = False
+        result.reason = "\n".join(not_measured)
+    return result
 
 
 _compat_shims_spec = partial(occurrence_spec, metric_version="compat-shims/1")
