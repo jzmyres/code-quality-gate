@@ -6,14 +6,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 
-from . import static_findings, usage
+from . import static_findings
 from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     CatalogRule,
     LanguageRegistry,
     ProfileRule,
-    declared_reader,
     language_measurement,
     run_readers,
     skip_language,
@@ -21,9 +20,11 @@ from .adapter_core import (
     source_selection,
 )
 from .comments import CommentSource, ReadError, measure_languages
+from .files import partition_languages, source_languages
 from .gate_result import CheckResult
 from .guidance import AdapterGuidance
 from .json_input import JsonObject
+from .launches import Entry, Launch, LaunchDriver
 from .policy import GateError, Layer
 from .runner import CheckDeadline
 
@@ -106,11 +107,32 @@ def _accepted_languages(
 def program_readers(context: AdapterContext) -> LanguageRegistry:
     """Limit program recognition to languages present in the inventory or launched by its code."""
     drivers = context.language_drivers
-    parsers = {
-        name for name in drivers if declared_reader(drivers, "program_definitions", name) is not None
-    }
-    used = usage.languages_in_use(context.root, context.inventory_files, context.classes, drivers, parsers)
-    return {name: drivers[name] for name in used}
+    parsers = set(run_readers(
+        dict.fromkeys(drivers),
+        partial(language_measurement, drivers, "program_definitions"),
+        lambda language, _driver, _paths: (language,),
+        missing=skip_language,
+    ))
+    root = context.root
+    groups = partition_languages(source_languages(root, context.inventory_files, context.classes))
+    direct = parsers.intersection(groups)
+    launched: frozenset[str] = frozenset()
+    if direct != parsers:
+        reader_for: Callable[[str | None], LaunchDriver] = partial(
+            language_measurement, drivers, "launches",
+        )
+
+        def interpreters(language: str | None, reader: LaunchDriver, paths: list[str]) -> list[Launch]:
+            try:
+                return reader(root, paths, Entry.INTERPRETER)
+            except (GateError, OSError, ValueError, SyntaxError, RecursionError) as error:
+                raise GateError(f"{language}: cannot read launches: {error}") from error
+
+        launches = run_readers(groups, reader_for, interpreters, missing=skip_language)
+        launched = frozenset(
+            parsers.intersection({launch.language for launch in launches})
+        )
+    return {name: drivers[name] for name in direct.union(launched)}
 
 
 def measure_programs(

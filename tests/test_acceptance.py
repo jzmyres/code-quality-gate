@@ -67,6 +67,7 @@ SOURCES: dict[str, _Sources] = {
                 ";;; Commentary:\n\n;;; Code:\n\n"
                 "(defun salute-reader ()\n"
                 '  "Show the salute for the current reader."\n'
+                '  (call-process "python3" nil nil nil "--version")\n'
                 '  (let ((name "reader")) (message "%s" (concat "Hello, " name))))\n\n'
                 "(provide 'salute)\n"
                 ";;; salute.el ends here\n"
@@ -98,7 +99,7 @@ SOURCES: dict[str, _Sources] = {
         programs=(SourceLanguage.BASH.value, shell_lint.SHELLCHECK, *SourceLanguage.BASH.tool_pins),
         files={
             "src/hail.sh": (
-                "#!/bin/bash\nset -euo pipefail\n\n"
+                "#!/bin/bash\nset -euo pipefail\npython3 --version >/dev/null\n\n"
                 "hail() {\n    local reader=\"$1\"\n    printf 'Hello, %s\\n' \"$reader\"\n}\n\n"
                 "hail reader\n"
             ),

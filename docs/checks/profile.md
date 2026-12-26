@@ -13,7 +13,7 @@ Policy loading refuses a fixed key or value: `[names]` banned names and minimum 
 thresholds and requires, clone `min_tokens`, `[hygiene].max_bytes`, the shape bounds and
 `crap_check`, the module-depth threshold, the test-cost ceilings, source-character `allow` and
 `deny`, and untyped-data sources the gate already knows. Loading also refuses a policy when a
-language with code has no suite that measures it, or when a repository uses Python and
+language with code has no suite that measures it, or when `api_shape` selects Python files and
 `[api_shape].error_root` is missing. The error names the language (`unknown language` when none is
 detected), one file and its class, or the setting and value. A programming-language file the gate
 has no reader for is refused by the inventory alone, not at policy load.

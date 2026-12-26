@@ -7,9 +7,9 @@ from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
-from . import languages, lint, names, usage
+from . import languages, lint, names
 from .adapter_core import ADAPTERS, AdapterDescriptor
-from .files import Inventory, InventoryClasses, Repository
+from .files import Inventory, InventoryClasses, Repository, select_files, source_languages
 from .policy import (
     CheckDef, Config, ConfigDocument, ConfigError, NamesPolicy, PolicyTable, RawTable, RawValue,
 )
@@ -163,12 +163,15 @@ def _apply_standard(
     files, inventory, _ = Inventory(root, config).classify()
     profiled = languages.Languages(drivers).profiled()
     standard = _standard_checks(config, declared, profiled, inventory)
-    roots = {name for name, record in drivers.items() if record.requires_error_root}
-    if config.error_root is None and usage.languages_in_use(root, files, inventory, drivers, roots):
-        raise ConfigError(
-            f"{config.path}: api_shape.error_root: expected a fully qualified Python class name, "
-            "got missing"
-        )
+    api_shape = standard.get("api-shape")
+    if config.error_root is None and api_shape is not None:
+        selected, _ = select_files(config, api_shape, files, inventory, drivers)
+        required = {name for name, record in drivers.items() if record.requires_error_root}
+        if required.intersection(source_languages(root, selected, inventory).values()):
+            raise ConfigError(
+                f"{config.path}: api_shape.error_root: expected a fully qualified Python class name, "
+                "got missing"
+            )
     return replace(
         config, checks=standard,
         names=NamesPolicy(frozenset(names.STANDARD_BANNED_NAMES), names.STANDARD_MIN_NAME_LENGTH),
