@@ -5,6 +5,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Final, Protocol, TypedDict
 
 from .files import Inventory
@@ -289,11 +290,15 @@ REMAINING: Final = "remaining"
 VALUE_ONLY: Final = "value_only"
 CHURN_REPORT: Final = "churn_report"
 _DISPLAY: Final = "display_location"
+_GROUP: Final = "group"
+_FILE: Final = "file"
+_LINE: Final = "line"
+_MEASUREMENT: Final = "measurement"
 _RANKABLE: Final = "rankable"
 _START: Final = "start_line"
 _END: Final = "end_line"
-_DISPLAY_SPACE: Final = "no source location"
 _UNLAYERED: Final = "unlayered"
+_ITEM_LIMIT: Final = 3
 
 
 class _RankedRow(TypedDict):
@@ -304,7 +309,8 @@ class _RankedRow(TypedDict):
     rule: str | None
     path: str | None
     location: str
-    display_location: str
+    display_location: str | None
+    group: tuple[str, ...]
     value: int | float | None
     threshold: int | float | None
     churn: int | None
@@ -336,6 +342,7 @@ class _Item:
     row: _RankedRow | None
     check: _CheckInfo
     rows: tuple[_RankedRow, ...]
+    by_value: bool = False
 
     def to_json(self) -> JsonObject:
         if self.row is None:
@@ -352,8 +359,8 @@ class _Item:
                 _CHURN: None,
                 _SCORE: None,
                 _REASON: self.check.reason,
-                _MESSAGE: self.check.reason,
-                _DETAIL: self.check.reason,
+                _MESSAGE: None,
+                _DETAIL: None,
                 _COMMAND: self.check.command,
                 _STANDING: self.check.standing,
             }
@@ -423,20 +430,61 @@ def _first_text(*values: str | None) -> str:
     return next((value for value in values if value), "")
 
 
+def _one_line(text: str) -> str:
+    """Keep the first line of TEXT and count the others, which the check printed in full."""
+    first, *others = [line.strip() for line in text.splitlines() if line.strip()] or [""]
+    return f"{first} (and {len(others)} more lines)" if others else first
+
+
 def _display_location(
-    finding: Mapping[str, JsonValue], locations: Sequence[Mapping[str, JsonValue]],
-    path: str | None, subject: str,
-) -> str:
+    finding: Mapping[str, JsonValue], locations: Sequence[Mapping[str, JsonValue]], path: str | None,
+) -> str | None:
+    """Name the file and lines, preferring a recorded span to a display text that omits its file."""
     display = _optional_text(finding, _LOCATION)
-    if display is not None:
+    first = [*locations, {}][0]
+    if display is not None and _first_text(_string_value(first.get(_PATH))) in display:
         return display
-    first = locations[0] if locations else {}
     start = _optional_number(first, _START)
-    if not isinstance(start, int):
-        return _first_text(path, subject, _DISPLAY_SPACE)
+    if start is None:
+        return _optional_text(finding, _FILE) if path is None else path
     end = _optional_number(first, _END)
     suffix = f"-{end}" if end not in (None, start) else ""
     return f"{path}:{start}{suffix}"
+
+
+def _evidence(finding: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
+    row = finding.get(_MEASUREMENT)
+    return row if isinstance(row, dict) else {}
+
+
+def _source_words(finding: Mapping[str, JsonValue]) -> list[str]:
+    """Read the words of the source row a finding measured, whose subject is only a stable key."""
+    row = _evidence(finding)
+    if not {_PATH, _LINE} <= row.keys():
+        return []
+    known = (row[_PATH], _first_text(_optional_text(finding, _RULE)).rpartition("/")[2])
+    return [text for value in row.values() if (text := _string_value(value)) and text not in known]
+
+
+def _subject_words(finding: Mapping[str, JsonValue], subject: str) -> list[str]:
+    """Name the subject and its message, once when the message already names the subject."""
+    message = _optional_text(finding, _MESSAGE)
+    if message is None:
+        return [subject]
+    return [message] if subject in message else [subject, message]
+
+
+def _group(
+    finding: Mapping[str, JsonValue], locations: Sequence[Mapping[str, JsonValue]],
+    path: str | None, subject: str,
+) -> tuple[str, ...]:
+    """Key the findings one fix resolves: the same diagnostic in the same file, or else the subject."""
+    has_lines = bool(locations) or path != finding.get(_LOCATION)
+    return (
+        _first_text(_optional_text(finding, _RULE)),
+        _first_text(_optional_text(_evidence(finding), _RULE)),
+        _first_text(_optional_text(finding, _FILE), path if has_lines else None, subject),
+    )
 
 
 def _check_reason(check: Mapping[str, JsonValue]) -> str:
@@ -560,7 +608,8 @@ def _check_base(
         _RULE: None,
         _PATH: None,
         _LOCATION: identifier,
-        _DISPLAY: identifier,
+        _DISPLAY: None,
+        _GROUP: (identifier,),
         _VALUE: None,
         _THRESHOLD: None,
         _CHURN: None,
@@ -578,23 +627,19 @@ def _locations(finding: Mapping[str, JsonValue]) -> list[JsonObject]:
     return [mapping(item, "finding location") for item in value]
 
 
-def _finding_detail(row: _RankedRow) -> str:
+def _finding_detail(row: _RankedRow) -> str | None:
     value = row[_VALUE]
     threshold = row[_THRESHOLD]
-    if value is not None:
-        if threshold is not None:
-            return (
-                f"value {format_number(value)} exceeds bound {format_number(threshold)}"
-            )
+    if value is None:
+        return None
+    if threshold is None:
         return f"value {format_number(value)}"
-    return _first_text(row[_MESSAGE], row[_SUBJECT], _FINDING)
+    return f"value {format_number(value)} exceeds bound {format_number(threshold)}"
 
 
 def _finding_score(value: int | float | None, churn: int | None, *, rankable: bool) -> int | float | None:
-    if not rankable or value is None:
+    if not rankable or value is None or churn is None:
         return None
-    if churn is None:
-        return value
     return churn * value
 
 
@@ -619,21 +664,20 @@ def _finding_row(
         churn_count = churn.get(path)
     rankable = _rankable_finding(finding, value, subject)
     label = subject if subject is not None else base[_CHECK_FIELD]
-    display = _display_location(finding, locations, path, label)
-    location = _first_text(_optional_text(finding, _LOCATION), path, display)
     return {
         **base,
         _SUBJECT: label,
         _RULE: _optional_text(finding, _RULE),
         _PATH: path,
-        _LOCATION: location,
-        _DISPLAY: display,
+        _LOCATION: _first_text(_optional_text(finding, _LOCATION), path, label),
+        _DISPLAY: _display_location(finding, locations, path),
+        _GROUP: _group(finding, locations, path, label),
         _VALUE: value,
         _THRESHOLD: threshold,
         _CHURN: churn_count,
         _SCORE: _finding_score(value, churn_count, rankable=rankable),
         _RANKABLE: rankable,
-        _MESSAGE: _optional_text(finding, _MESSAGE),
+        _MESSAGE: _one_line(": ".join(_source_words(finding) or _subject_words(finding, label))),
     }
 
 
@@ -652,6 +696,11 @@ def _check_rows(
     return tuple(rows)
 
 
+def _opaque_rows(standing: str, reason: str, base: _RankedRow) -> tuple[_RankedRow, ...]:
+    """Count a failure that lists no finding as one, as the layer ledger does."""
+    return ({**base, _MESSAGE: reason},) if standing == _FAIL else ()
+
+
 def _check_info(
     check: Mapping[str, JsonValue], index: int, churn: Mapping[str, int],
     owners: Mapping[str, str],
@@ -662,16 +711,17 @@ def _check_info(
     outcome = _optional_text(check, "outcome") or "not measured"
     execution = _optional_text(check, "execution") or _NOT_RUN
     base = _check_base(identifier, adapter, owners, index)
-    reason = _check_reason(check)
+    cause = _check_reason(check)
+    reason = _one_line(cause)
     standing = _standing(check)
     return _CheckInfo(
         identifier=identifier, adapter=adapter, kind=kind, outcome=outcome,
         execution=execution, order=index, layer=owners.get(identifier),
         unsatisfied=_check_unsatisfied(check, outcome),
         consequence=_consequence(check),
-        rows=_check_rows(check, index, outcome, churn, base),
+        rows=_check_rows(check, index, outcome, churn, base) or _opaque_rows(standing, reason, base),
         standing=standing, reason=reason,
-        command=_command(identifier, kind, standing, reason),
+        command=_command(identifier, kind, standing, cause),
     )
 
 
@@ -685,28 +735,30 @@ def _read_checks(
     return infos
 
 
-def _row_rank(row: _RankedRow) -> tuple[int, float, str, str]:
-    if row[_RANKABLE] and row[_SCORE] is not None:
-        return 0, -float(row[_SCORE]), row[_CHECK_FIELD], row[_SUBJECT]
+def _row_rank(row: _RankedRow, *, by_value: bool = False) -> tuple[int, float, str, str]:
+    score = row[_VALUE] if by_value else row[_SCORE]
+    if row[_RANKABLE] and score is not None:
+        return 0, -float(score), row[_CHECK_FIELD], row[_SUBJECT]
     return 1, 0.0, row[_CHECK_FIELD], row[_SUBJECT]
 
 
-def _row_key(row: _RankedRow) -> tuple[str, str, str | None]:
-    return row[_CHECK_FIELD], row[_RULE] or "", row[_PATH]
+def _row_key(row: _RankedRow) -> tuple[str, ...]:
+    return row[_CHECK_FIELD], *row[_GROUP]
 
 
 def _group_rows(
-    rows: Iterable[_RankedRow], checks: Mapping[str, _CheckInfo],
+    rows: Sequence[_RankedRow], checks: Mapping[str, _CheckInfo],
 ) -> list[_Item]:
-    groups: dict[tuple[str, str, str | None], list[_RankedRow]] = defaultdict(list)
-    for row in sorted(rows, key=_row_rank):
+    groups: dict[tuple[str, ...], list[_RankedRow]] = defaultdict(list)
+    by_value = any(row[_RANKABLE] and row[_CHURN] is None for row in rows)
+    for row in sorted(rows, key=partial(_row_rank, by_value=by_value)):
         groups[_row_key(row)].append(row)
     items: list[_Item] = []
     for members in groups.values():
         representative = members[0]
         items.append(_Item(
             row=representative, check=checks[representative[_CHECK_FIELD]],
-            rows=tuple(members),
+            rows=tuple(members), by_value=by_value and len(groups) > 1,
         ))
     return items
 
@@ -729,7 +781,7 @@ def _row_json(row: _RankedRow) -> JsonObject:
 def _unlayered_items(infos: Iterable[_CheckInfo], checks: Mapping[str, _CheckInfo]) -> list[_Item]:
     items: list[_Item] = []
     for info in infos:
-        if info.layer is None and info.unsatisfied:
+        if info.layer is None and info.unsatisfied and not info.consequence:
             items.extend(_group_rows(info.rows, checks) if info.rows else [_check_item(info)])
     return items
 
@@ -759,12 +811,12 @@ def _failure_items(
     )
 
 
-def _covered_keys(selected: Iterable[_Item]) -> set[tuple[str, str, str | None]]:
+def _covered_keys(selected: Iterable[_Item]) -> set[tuple[str, ...]]:
     return {_row_key(item.row) for item in selected if item.row is not None}
 
 
 def _remaining_rows(
-    infos: Iterable[_CheckInfo], covered: set[tuple[str, str, str | None]],
+    infos: Iterable[_CheckInfo], covered: set[tuple[str, ...]],
 ) -> list[_RankedRow]:
     return [
         row for info in infos for row in info.rows
@@ -784,7 +836,7 @@ def _remaining_counts(
 
 
 def _rankable_rows(rows: Iterable[_RankedRow]) -> list[_RankedRow]:
-    return sorted((row for row in rows if row[_RANKABLE]), key=_row_rank)
+    return sorted((row for row in rows if row[_SCORE] is not None), key=_row_rank)
 
 
 def _ranked_output(infos: Iterable[_CheckInfo]) -> tuple[JsonObject, list[JsonObject]]:
@@ -820,14 +872,7 @@ def _selected_items(
         *_failure_items(infos, layer_order, active_name),
         *_group_rows(_active_rows(infos, active_name), checks),
     ]
-    return items[:3]
-
-
-def _value_only(infos: Iterable[_CheckInfo]) -> bool:
-    return any(
-        row[_RANKABLE] and row[_CHURN] is None
-        for info in infos for row in info.rows
-    )
+    return items[:_ITEM_LIMIT]
 
 
 def ranked_items(document: Mapping[str, JsonValue]) -> JsonObject:
@@ -845,5 +890,7 @@ def ranked_items(document: Mapping[str, JsonValue]) -> JsonObject:
         ORDERED: ordered,
         CHURN_REPORT: churn_report,
         REMAINING: _remaining_counts(infos, selected, layer_order),
-        VALUE_ONLY: _value_only(infos),
+        VALUE_ONLY: list(dict.fromkeys(
+            item.check.layer or item.check.identifier for item in selected if item.by_value
+        )),
     }

@@ -108,7 +108,14 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(
             item_location({"subject": "s", "locations": [{"path": "a.py"}]}), "a.py",
         )
-        self.assertEqual(item_location({"subject": ""}), "check")
+        self.assertEqual(
+            item_location({"subject": "s", "location": "unittest", "locations": [
+                {"path": "a.py", "start_line": 2, "end_line": 2},
+            ]}),
+            "a.py:2",
+        )
+        self.assertEqual(item_location({"subject": "test_a", "file": "tests/test_a.py"}), "tests/test_a.py")
+        self.assertIsNone(item_location({"subject": ""}))
 
     @_implemented
     def test_ranked_items_orders_by_value_when_churn_is_missing(self) -> None:
@@ -126,8 +133,9 @@ class NextItemsUnitTests(unittest.TestCase):
         items = [mapping(row, "item") for row in array(computed["items"], "items")]
         self.assertEqual([item["subject"] for item in items], ["high", "low"])
         self.assertEqual([item["churn"] for item in items], [None, None])
-        self.assertEqual([item["churn_x_value"] for item in items], [3, 1])
-        self.assertTrue(computed["value_only"])
+        self.assertEqual([item["churn_x_value"] for item in items], [None, None])
+        self.assertEqual(computed["value_only"], ["detail"])
+        self.assertEqual((computed["ranked"], computed["ordered"]), ({}, []))
         self.assertEqual(computed["churn_report"], {
             "source": None, "reason": "no history measurement in result",
         })
@@ -153,7 +161,7 @@ class NextItemsUnitTests(unittest.TestCase):
         })
         item = mapping(array(computed["items"], "items")[0], "item")
         self.assertEqual((item["churn"], item["churn_x_value"]), (4, 4))
-        self.assertFalse(computed["value_only"])
+        self.assertEqual(computed["value_only"], [])
 
         measured: JsonObject = {
             **base,
@@ -176,7 +184,106 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(computed["churn_report"], {
             "source": None, "reason": "unborn",
         })
-        self.assertTrue(computed["value_only"])
+
+    @_implemented
+    def test_one_file_without_churn_orders_its_whole_layer_by_value(self) -> None:
+        from quality_gate import guidance as next_items
+
+        document: JsonObject = {
+            "checks": [
+                _check("secrets", "secrets", {"subject": "a.py:1:1", "blocking": True}),
+                _check(
+                    "check", "smoke",
+                    _finding("old", "old.py:1", 2, 0), _finding("new", "new.py:1", 3, 0),
+                ),
+            ],
+            "layers": _layers_five({"detail": ["check"]}),
+            "active_layer": "detail",
+            "worklist_churn": {"files": {"old.py": 9, "new.py": None}, "errors": {}},
+        }
+        computed = next_items.ranked_items(document)
+        self.assertEqual(
+            [mapping(row, "item")["subject"] for row in array(computed["items"], "items")],
+            ["a.py:1:1", "new", "old"],
+        )
+        self.assertEqual(computed["value_only"], ["detail"])
+        self.assertEqual(
+            [mapping(row, "row")["subject"] for row in array(computed["ordered"], "ordered")], ["old"],
+        )
+
+    @_implemented
+    def test_different_diagnostics_in_one_file_are_different_items(self) -> None:
+        from quality_gate import guidance as next_items
+
+        def diagnostic(key: str, code: str, message: str) -> JsonObject:
+            return _with(_finding(key, "a.py:1", 1, 0, rule="lint/ruff"), {"measurement": {
+                "path": "a.py", "line": 1, "rule": code, "message": message,
+            }})
+
+        document: JsonObject = {
+            "checks": [
+                _check(
+                    "lint", "lint", diagnostic("a", "D103", "Missing docstring"),
+                    diagnostic("b", "F401", "`os` unused"), diagnostic("c", "F401", "`re` unused"),
+                ),
+                _check(
+                    "tests", "tests", _finding("test_one", "unittest", 1, 0, rule="tests/failure"),
+                    _finding("test_two", "unittest", 1, 0, rule="tests/failure"),
+                ),
+            ],
+            "layers": _layers_five({"detail": ["lint"]}),
+            "active_layer": "detail",
+        }
+
+        def described() -> list[tuple[JsonValue, JsonValue]]:
+            items = array(next_items.ranked_items(document)["items"], "items")
+            return [(row["message"], row["count"]) for row in (mapping(item, "item") for item in items)]
+
+        self.assertEqual(
+            described(), [("test_one", 1), ("test_two", 1), ("D103: Missing docstring", 1)],
+        )
+        document["checks"] = array(document["checks"], "checks")[:1]
+        self.assertEqual(described(), [("D103: Missing docstring", 1), ("F401: `os` unused", 2)])
+
+    @_implemented
+    def test_a_consequence_yields_its_place_to_its_root(self) -> None:
+        from quality_gate import guidance as next_items
+
+        document: JsonObject = {
+            "checks": [
+                _check("tests", "tests", _finding("test_one", "unittest", 1, 0, rule="tests/failure")),
+                _with(
+                    _check("test-cost", "test_cost", outcome="unsupported"),
+                    {"execution": "not_run", "caused_by": ["tests"], "reason": "no test evidence"},
+                ),
+                _check("comments", "comments", _finding("note", "a.py:1", 1, 0)),
+            ],
+            "layers": _layers_five({"detail": ["comments"]}),
+            "active_layer": "detail",
+        }
+        self.assertEqual(
+            [mapping(row, "item")["check"] for row in array(
+                next_items.ranked_items(document)["items"], "items",
+            )],
+            ["tests", "comments"],
+        )
+
+    @_implemented
+    def test_a_failure_without_findings_is_one_waiting_finding_with_one_line(self) -> None:
+        from quality_gate import guidance as next_items
+
+        opaque = _with(_check("types", "types"), {"reason": "first line\n\nsecond line\nthird line\n"})
+        document: JsonObject = {
+            "checks": [_check("comments", "comments", _finding("note", "a.py:1", 1, 0)), opaque],
+            "layers": _layers_five({"elimination": ["comments"], "interface": ["types"]}),
+            "active_layer": "elimination",
+        }
+        computed = next_items.ranked_items(document)
+        self.assertEqual(computed["remaining"], [{"layer": "interface", "findings": 1}])
+        document["active_layer"] = "interface"
+        computed = next_items.ranked_items(document)
+        item, = array(computed["items"], "items")
+        self.assertEqual(mapping(item, "item")["message"], "first line (and 2 more lines)")
 
     @_implemented
     def test_unlayered_failures_rank_first_and_findings_in_one_file_are_one_item(self) -> None:
@@ -323,10 +430,10 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(checks._first_text({"a": "one"}, ("a",), "none"), "one")
         self.assertEqual(
             checks._item_lines(1, {
-                "check": "smoke", "kind": "finding", "location": "a.py:1",
-                "count": 2, "detail": "value 2 exceeds bound 1",
+                "check": "smoke", "kind": "finding", "location": "a.py:1", "rule": "crap/score",
+                "message": "choose", "count": 2, "detail": "value 2 exceeds bound 1",
             }),
-            ["  1. smoke a.py:1 (2 findings): value 2 exceeds bound 1"],
+            ["  1. smoke a.py:1 (2 findings): crap/score: choose: value 2 exceeds bound 1"],
         )
         self.assertEqual(
             checks._item_lines(2, {
@@ -340,13 +447,13 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertIsNone(checks._remaining_part({"layer": None, "findings": 1}))
         model: JsonObject = {
             "remaining": [{"layer": "detail", "findings": 2}],
-            "value_only": True,
+            "value_only": ["detail"],
             "items": [],
         }
         self.assertEqual(
             checks._later_line(model),
-            "check: later layers wait: detail 2 findings; "
-            "run the check again before working on them",
+            "check: later work waits: detail 2 findings; "
+            "run the check again before working on it",
         )
         self.assertIsNone(checks._later_line({"remaining": []}))
         self.assertIsNone(checks._later_line({}))
@@ -355,7 +462,7 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(consequences, ["later because smoke"])
         headers = checks._header_lines(model, checks._later_line(model), consequences)
         self.assertIn("check: standard: python3 -I qg.py standard", headers)
-        self.assertIn("check: churn not measured; items ordered by value alone", headers)
+        self.assertIn("check: churn not measured; detail ordered by value alone", headers)
         self.assertIn("check: consequences (later because smoke)", headers)
         lines = checks._rejection_lines({}, model, roots, headers)
         self.assertEqual(lines[-1], "check: failed (inventory, smoke)")
@@ -418,27 +525,16 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(next_items._optional_text(finding, "subject"), "item")
         self.assertEqual(next_items._optional_number(finding, "value"), 4)
         self.assertIsNone(next_items._optional_number({"value": True}, "value"))
-        self.assertEqual(
-            next_items._display_location(
-                {"subject": "s"}, [{"path": "a.py", "start_line": 2, "end_line": 4}],
-                "a.py", "s",
-            ),
-            "a.py:2-4",
-        )
-        self.assertEqual(
-            next_items._display_location({}, [{"path": "a.py", "start_line": 2}], "a.py", "s"),
-            "a.py:2",
-        )
-        self.assertEqual(
-            next_items._display_location({"location": "a.py:1"}, [], "a.py", "s"), "a.py:1",
-        )
-        self.assertEqual(next_items._display_location({}, [{"path": "a.py"}], "a.py", "s"), "a.py")
-        self.assertEqual(next_items._display_location({}, [], None, "subject"), "subject")
-        self.assertEqual(
-            next_items._display_location({}, [], None, ""), "no source location",
-        )
         self.assertEqual(next_items._first_text(None, "subject", "fallback"), "subject")
         self.assertEqual(next_items._first_text(None, None, "fallback"), "fallback")
+
+        self.assertEqual(next_items._subject_words({}, "a.py"), ["a.py"])
+        self.assertEqual(next_items._subject_words({"message": "a.py: too big"}, "a.py"), ["a.py: too big"])
+        self.assertEqual(next_items._subject_words({"message": "too big"}, "a.py"), ["a.py", "too big"])
+        opaque_base = next_items._check_base("types", "types", {}, 0)
+        opaque, = next_items._opaque_rows("fail", "boom", opaque_base)
+        self.assertEqual((opaque["subject"], opaque["message"]), ("types", "boom"))
+        self.assertEqual(next_items._opaque_rows("not measured", "boom", opaque_base), ())
 
         self.assertEqual(next_items._check_reason({"reason": "why"},), "why")
         self.assertEqual(
@@ -518,15 +614,13 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertFalse(next_items._rankable_finding({"error": "boom"}, 4, "item"))
         self.assertFalse(next_items._rankable_finding(finding, None, "item"))
         self.assertEqual(next_items._finding_score(4, 2, rankable=True), 8)
-        self.assertEqual(next_items._finding_score(4, None, rankable=True), 4)
+        self.assertIsNone(next_items._finding_score(4, None, rankable=True))
         self.assertIsNone(next_items._finding_score(None, None, rankable=True))
         self.assertEqual(next_items._finding_detail(row), "value 4 exceeds bound 1")
         self.assertEqual(
             next_items._finding_detail({**row, "value": 4, "threshold": None}), "value 4",
         )
-        self.assertEqual(
-            next_items._finding_detail({**row, "value": None, "message": "why"}), "why",
-        )
+        self.assertIsNone(next_items._finding_detail({**row, "value": None}))
 
         check = _check("check", "smoke", finding)
         rows = next_items._check_rows(check, 0, "fail", {"a.py": 2}, base)
@@ -559,12 +653,12 @@ class NextItemsUnitTests(unittest.TestCase):
         selected = next_items._selected_items(infos, ["elimination", "detail"], "detail")
         self.assertEqual([item.check.identifier for item in selected], ["tests", "check"])
         self.assertEqual(next_items._covered_keys(selected), {
-            ("check", "source_chars/character", "a.py"),
-            ("tests", "source_chars/character", "t.py"),
+            ("check", "source_chars/character", "", "a.py"),
+            ("tests", "source_chars/character", "", "t.py"),
         })
         self.assertEqual(
             [row["subject"] for row in next_items._remaining_rows(
-                infos, {("check", "source_chars/character", "a.py")},
+                infos, {("check", "source_chars/character", "", "a.py")},
             )],
             ["bad"],
         )
@@ -576,12 +670,11 @@ class NextItemsUnitTests(unittest.TestCase):
             [row["subject"] for row in next_items._rankable_rows(infos[0].rows)], ["item"],
         )
         ranked, ordered = next_items._ranked_output(infos)
-        self.assertEqual(list(mapping(ranked, "ranked")), ["check", "tests"])
-        self.assertEqual([row["subject"] for row in ordered], ["item", "bad"])
+        self.assertEqual(list(mapping(ranked, "ranked")), ["check"])
+        self.assertEqual([row["subject"] for row in ordered], ["item"])
         self.assertTrue(next_items._active_info(infos[0], "detail"))
         self.assertFalse(next_items._active_info(infos[1], "detail"))
         self.assertEqual([row["subject"] for row in next_items._active_rows(infos, "detail")], ["item"])
-        self.assertTrue(next_items._value_only(infos))
 
     @_implemented
     def test_ranked_rows_require_a_blocking_numeric_finding_without_an_error(self) -> None:

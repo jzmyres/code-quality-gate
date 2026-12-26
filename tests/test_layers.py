@@ -73,11 +73,13 @@ class LayerOrderTests(FixtureCase):
         self.break_detail_crap()
         completed, _report = self.check()
         self.assertIn(
-            "check: later layers wait: detail 1 finding; run the check again before working on them",
+            "check: later work waits: detail 1 finding; run the check again before working on it",
             completed.stderr,
         )
         self.assertIn(
-            "  1. tree left.py:1, right.py:1: value 1 exceeds bound 0", completed.stderr,
+            "  1. tree left.py:1, right.py:1: module_graph/cycle: Cyclic import "
+            "(left.py -> right.py -> left.py), component [left.py, right.py]: value 1 exceeds bound 0",
+            completed.stderr,
         )
         self.assertNotIn(adapters.ADAPTERS["crap"].guidance["principle"], completed.stderr)
 

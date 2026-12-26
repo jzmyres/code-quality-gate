@@ -212,7 +212,9 @@ class DebtAgreementTests(FixtureCase):
             ("ceiling", 5, 2, "pkg/beta.py:1"),
         )
         self.assertIn(
-            "  1. ceiling pkg/beta.py:1: value 5 exceeds bound 2", result.stderr,
+            "  1. ceiling pkg/beta.py:1: ceiling-stub/character: pkg/beta.py:ordinary: "
+            "value 5 exceeds bound 2",
+            result.stderr,
         )
         snapshot = report_object(json.loads(mapping.read_text(encoding="utf-8")))
         active = next(

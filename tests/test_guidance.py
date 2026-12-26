@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import subprocess
 from collections.abc import Mapping
 from unittest import mock
@@ -52,7 +53,10 @@ class GuidanceTests(FixtureCase):
         )
         self.assertIn("check: fix first:", lines)
         first = lines.index("check: fix first:") + 1
-        self.assertEqual(lines[first], "  1. smoke bad.py:1:1: value 1 exceeds bound 0")
+        self.assertEqual(
+            lines[first],
+            "  1. smoke bad.py:1:1: source_chars/character: U+0000: value 1 exceeds bound 0",
+        )
         self.assertIn(
             "smoke: Keep source text readable and use visible, deliberate representations "
             "of special characters.",
@@ -70,7 +74,7 @@ class GuidanceTests(FixtureCase):
         )
         self.assertIn("  Never:", lines)
         self.assertNotIn("  Never:", lines[0:first])
-        self.assertFalse(any("later layers" in line for line in lines))
+        self.assertFalse(any("later work" in line for line in lines))
         self.assertNotIn("Difference in", result.stderr)
 
     def test_report_lists_a_failed_unlayered_check_before_layer_items(self) -> None:
@@ -87,12 +91,13 @@ class GuidanceTests(FixtureCase):
             "    def test_fail(self):\n        self.assertTrue(False)\n",
         )
         self.add_file("bad.py", "\x00\n")
-        result = self.run_qg("check")
+        result = self.run_qg("check", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
         items = self.item_lines(result.stderr)
         self.assertEqual([line.split()[1].rstrip(":") for line in items], ["tests", "smoke"])
         self.assertEqual(items[0], lines[lines.index("check: fix first:") + 1])
+        self.assertIn("tests/failure: test_fail.Fail.test_fail: value 1 exceeds bound 0", items[0])
         self.assertIn("smoke", items[1])
 
     def test_findings_with_one_cause_in_one_file_share_one_item_with_their_number(self) -> None:
@@ -105,15 +110,20 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
         self.assertIn(
-            "  1. comments notes.py:1 (2 findings): value 1 exceeds bound 0", lines,
+            "  1. comments notes.py:1 (2 findings): comments/comment: # first note: "
+            "value 1 exceeds bound 0", lines,
         )
-        self.assertIn("  2. comments other.py:1: value 1 exceeds bound 0", lines)
+        self.assertIn(
+            "  2. comments other.py:1: comments/comment: # third note: value 1 exceeds bound 0", lines,
+        )
+        block = "\n".join(lines[lines.index("check: fix first:"):])
+        self.assertNotRegex(block, r"[0-9a-f]{40}")
         self.assertEqual(
             sum(line.startswith("  ") and "comments notes.py" in line for line in lines), 1,
         )
         principle = adapters.ADAPTERS["comments"].guidance["principle"]
         self.assertEqual(result.stderr.count(principle), 1)
-        self.assertNotIn("later layers", result.stderr)
+        self.assertNotIn("later work", result.stderr)
         self.assertNotIn("run the check again", result.stderr)
 
     def test_later_layers_wait_with_their_counts_and_omit_their_advice(self) -> None:
@@ -132,7 +142,7 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
         self.assertEqual(lines[-1], "check: failed (unused, arch, comments)")
-        matches = [line for line in lines if "later layers" in line]
+        matches = [line for line in lines if "later work" in line]
         self.assertEqual(len(matches), 1, result.stderr)
         later = matches[0]
         self.assertEqual(result.stderr.count("check: comments: comments/comment:"), 2)
@@ -140,12 +150,13 @@ class GuidanceTests(FixtureCase):
         self.assertIn("check: arch: module_graph/cycle:", result.stderr)
         self.assertIn("architecture 1 finding", later)
         self.assertIn("detail 2 findings", later)
-        self.assertIn("run the check again before working on them", later)
+        self.assertIn("run the check again before working on it", later)
         self.assertEqual(lines.count(later), 1)
-        self.assertIn("  1. unused app.py:1-2: value 1 exceeds bound 0", lines)
         self.assertEqual(
             self.item_lines(result.stderr),
-            ["  1. unused app.py:1-2: value 1 exceeds bound 0"],
+            ["  1. unused app.py:1-2: unused/definition: UNUSED app.py:never_used (nothing uses it; "
+             "expected live production code to use it, or delete the definition and the tests that exist "
+             "only for it): value 1 exceeds bound 0"],
         )
         unused_principle = adapters.ADAPTERS["unused"].guidance["principle"]
         comments_principle = adapters.ADAPTERS["comments"].guidance["principle"]
@@ -162,7 +173,7 @@ class GuidanceTests(FixtureCase):
         result = self.run_qg("check")
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
-        self.assertIn("check: churn not measured; items ordered by value alone", lines)
+        self.assertIn("check: churn not measured; detail ordered by value alone", lines)
         items = self.item_lines(result.stderr)
         self.assertEqual(len(items), 2, result.stderr)
         self.assertTrue(items[0].startswith("  1. smoke two.py:"), result.stderr)
@@ -195,6 +206,25 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(second.returncode, 1, output(second))
         self.assertEqual(block(second), first_block)
 
+    def test_report_block_does_not_grow_with_the_number_of_findings(self) -> None:
+        """Keep every line of the block but its counts when the findings multiply."""
+        self.write_config("""schema = 2\n\n[checks.comments]\nadapter = "comments"\n""")
+
+        def block(notes: int, files: int) -> list[str]:
+            for number in range(files):
+                self.add_file(f"note_{number:02}.py", "value = 1  # same note\n" * notes)
+            self.commit_all(f"{files} files")
+            result = self.run_qg("check")
+            self.assertEqual(result.returncode, 1, output(result))
+            lines = result.stderr.splitlines()
+            heading = "check: standard: python3 -I qg.py standard"
+            self.assertIn(heading, lines)
+            return [re.sub(r"\d+( findings?)?", "N", line) for line in lines[lines.index(heading):]]
+
+        few = block(2, 4)
+        self.assertEqual(len([line for line in few if line.startswith("  N. comments note_")]), 3)
+        self.assertEqual(block(9, 24), few)
+
     def test_standard_keeps_general_order_without_a_plan_reference(self) -> None:
         """Print the general standard without a sentence that refers to a plan it does not show."""
         result = self.run_qg("standard")
@@ -202,6 +232,7 @@ class GuidanceTests(FixtureCase):
         self.assertIn("Fix order:", result.stdout)
         self.assertIn("Principles:", result.stdout)
         self.assertNotIn("plan's top items", result.stdout)
+
     def test_standard_prints_general_measures_bound_and_guidance(self) -> None:
         """Print each enabled check's measures, bound and failure guidance without running checks."""
         result = self.run_qg("standard")

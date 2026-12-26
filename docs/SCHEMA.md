@@ -458,20 +458,21 @@ Top-level keys:
   `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
   `refused` array, regardless of the check’s outcome. A rejected report ends with up to three
   `next_items` before the final `check: failed` line. Each item names its check, file and
-  lines, value and bound; findings that share one cause in one file are one item with their
-  count. Failed or unmeasured checks without a layer precede layer items. For each check
+  lines, what is wrong, its value and bound; findings of the same diagnostic in one file are one
+  item with their count. Failed or unmeasured checks without a layer precede layer items. For each check
   among the items the report prints its principle, ordered fixes and refusals once. It prints
-  one line naming `qg.py standard` instead of the general block. Later layers wait on one line
-  with their finding counts and the instruction to run the check again before working on them;
-  their advice is not printed. Where churn is unavailable the order uses value alone and says
-  so. The final `check: failed` line names root failures in severity order; a consequence
+  one line naming `qg.py standard` instead of the general block. One line counts the findings
+  outside the items by layer, with the instruction to run the check again before working on them;
+  the advice of later layers is not printed. Where a ranked file has no churn, the value alone orders
+  its layer, or its check without a layer, and one line says so. The final `check: failed` line names root failures in severity order; a consequence
   follows every root. Finding lines and finding JSON name the `kind`, `rule` and `subject`.
 * `next_items` - present on a rejected result: the first fix items selected by the same ranking
   that fills the repository map's plan. Each item has `check`, `adapter`, `kind`, `subject`,
   `rule`, `location`, `value`, `threshold`, `count`, `churn`, `churn_x_value`, `reason`,
   `message`, `detail`, `command` and `standing`. A finding item covers `count` findings that share its
-  cause and file; a check item has kind `check`, with its reason and repeating command. The
-  first item is the one to start with.
+  diagnostic and file; `message` says what is wrong and `detail` gives the value and bound. Its
+  `churn_x_value` is null without churn. A check item has kind `check`, with its reason and repeating
+  command. A check with `caused_by` is no item. The first item is the one to start with.
 * `rules` - the catalog rule ids that ran and the ones that did not, in catalog order. `ran` lists
   each rule that reads a language some check of its adapter has a `measured` [ledger](#standard-profile)
   row for, and each repository-wide rule whose check completed with a `pass` or `fail` outcome.
@@ -1260,10 +1261,9 @@ For unavailable measurements the reason preserves the gate's diagnostic, which c
 name required inputs such as `--diff-base`.
 
 Ranked items give `check`, `subject`, `churn`, `value`, `churn_x_value` and `location`. They cover
-blocking findings with numeric values, sorted by descending churn × value. Where churn is
-unavailable, the item has null `churn`, `churn_x_value` equals its value, and the order uses
-value alone; the plan's `churn` evidence says why churn is unavailable. For older results,
-windowed churn supports ranking for paths in the saved history.
+blocking findings with numeric values and file churn, sorted by descending churn × value.
+Items whose value or churn is unavailable appear in the check’s reason counts. For older
+results, windowed churn supports ranking for paths in the saved history.
 
 ### Repository map rows
 

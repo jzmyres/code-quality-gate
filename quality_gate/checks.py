@@ -1071,16 +1071,13 @@ def _item_lines(rank: int, item: JsonObject) -> list[str]:
     if item.get("kind") == "check":
         standing = _first_text(item, ("standing",), ExecutionOutcome.RUN_ERROR)
         reason = _first_text(item, ("reason",), "")
-        lines = [f"  {rank}. {name}: {standing}: {reason}"]
         command = _first_text(item, ("command",), "")
-        if command:
-            lines.append(f"  Command: {command}")
-        return lines
-    location = _first_text(item, ("location", "subject"), name)
-    detail = _first_text(item, ("detail", "message", "subject"), "finding")
+        return [f"  {rank}. {name}: {standing}: {reason}", f"  Command: {command}"]
+    place = f"{name} {_first_text(item, ('location',), '')}".rstrip()
     count = item.get("count")
     count_text = f" ({count} findings)" if type(count) is int and count > 1 else ""
-    return [f"  {rank}. {name} {location}{count_text}: {detail}"]
+    problem = [text for key in ("rule", "message", "detail") if (text := _nonempty_text(item.get(key)))]
+    return [f"  {rank}. {place}{count_text}: {': '.join(problem)}"]
 
 
 def _item_advice_lines(document: gate_result.RunDocument, items: list[JsonObject]) -> list[str]:
@@ -1115,8 +1112,8 @@ def _later_line(model: JsonObject) -> str | None:
     if not parts:
         return None
     return (
-        f"check: later layers wait: {', '.join(parts)}; "
-        "run the check again before working on them"
+        f"check: later work waits: {', '.join(parts)}; "
+        "run the check again before working on it"
     )
 
 
@@ -1141,8 +1138,8 @@ def _header_lines(
     if consequences:
         lines.append(f"check: consequences ({'; '.join(consequences)})")
     lines.append("check: standard: python3 -I qg.py standard")
-    if model.get(guidance.VALUE_ONLY) is True:
-        lines.append("check: churn not measured; items ordered by value alone")
+    if ordered := array(model.get(guidance.VALUE_ONLY, []), "value_only"):
+        lines.append(f"check: churn not measured; {', '.join(map(str, ordered))} ordered by value alone")
     if later is not None:
         lines.append(later)
     return lines
