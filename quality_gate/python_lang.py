@@ -2451,7 +2451,10 @@ class _ImportedSymbol:
     name: str
 
 
-_ShimBinding = bool | _ImportedSymbol | None
+type _ShimBinding = bool | _ImportedSymbol | None
+type _ShimValue = _ShimBinding | tuple[_ShimBinding, ...]
+type _ShimOutcome = bool | str
+type _ShimOutcomePair = tuple[str | None, _ShimValue]
 _PYTHON_BUILTINS = dict.fromkeys(vars(builtins), False)
 
 
@@ -2472,39 +2475,58 @@ def _shim_assignment(
     return [], None
 
 
-def _shim_assigned_value(value: ast.expr | None) -> bool | str | None:
+def _shim_outcome_union(*groups: tuple[_ShimOutcome, ...]) -> tuple[_ShimOutcome, ...]:
+    return tuple(dict.fromkeys(itertools.chain.from_iterable(groups)))
+
+
+def _shim_compound_outcomes(value: ast.expr) -> tuple[_ShimOutcome, ...]:
+    match value:
+        case ast.IfExp(body=body, orelse=orelse):
+            return _shim_outcome_union(
+                _shim_expression_outcomes(body), _shim_expression_outcomes(orelse),
+            )
+        case ast.BoolOp(values=values):
+            return _shim_outcome_union(
+                *(_shim_expression_outcomes(item) for item in values),
+            )
+        case ast.NamedExpr(value=inner):
+            return _shim_expression_outcomes(inner)
+    return (False,)
+
+
+def _shim_expression_outcomes(value: ast.expr | None) -> tuple[_ShimOutcome, ...]:
     match value:
         case ast.Name(id=name):
-            return name
+            return (name,)
         case ast.Lambda():
-            return True
-        case ast.Constant() | ast.Tuple() | ast.List() | ast.Dict() | ast.Set():
-            return False
-    return None
+            return (True,)
+        case ast.expr():
+            return _shim_compound_outcomes(value)
+    return (False,)
 
 
-def _shim_assignments(statement: ast.stmt) -> Iterator[tuple[str, bool | str | None]]:
+def _shim_assignments(statement: ast.stmt) -> Iterator[tuple[str, tuple[_ShimOutcome, ...]]]:
     targets, value = _shim_assignment(statement)
-    binding = _shim_assigned_value(value)
+    outcomes = _shim_expression_outcomes(value)
     for target in targets:
         for name in assignment_names(target):
-            yield name, binding if isinstance(target, ast.Name) or binding is False else None
+            yield name, outcomes if isinstance(target, ast.Name) else (False,)
 
 
-def _shim_ordinary_bindings(statement: ast.stmt) -> Iterator[tuple[str, bool | str | None]]:
+def _shim_ordinary_bindings(statement: ast.stmt) -> Iterator[tuple[str, tuple[_ShimOutcome, ...]]]:
     match statement:
         case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
-            yield name, True
+            yield name, (True,)
         case ast.Import(names=imports):
             for item in imports:
-                yield item.asname or item.name.split(".")[0], False
+                yield item.asname or item.name.split(".")[0], (False,)
         case _:
             yield from _shim_assignments(statement)
 
 
 def _shim_import_bindings(
-    path: str, statement: ast.ImportFrom, exported: set[str], names: dict[str, _ShimBinding],
-) -> Iterator[tuple[compat_shims.Finding, _ShimBinding]]:
+    path: str, statement: ast.ImportFrom, exported: set[str], names: dict[str, _ShimValue],
+) -> Iterator[tuple[compat_shims.Finding, _ShimValue]]:
     for item in statement.names:
         name = item.asname or item.name
         binding = _ImportedSymbol(path, statement, item.name)
@@ -2515,9 +2537,9 @@ def _shim_import_bindings(
 
 def _shim_python_bindings(
     path: str, tree: ast.Module,
-) -> tuple[dict[str, _ShimBinding], list[tuple[compat_shims.Finding, _ShimBinding]]]:
-    names: dict[str, _ShimBinding] = {}
-    candidates: list[tuple[compat_shims.Finding, _ShimBinding]] = []
+) -> tuple[dict[str, _ShimValue], list[tuple[compat_shims.Finding, _ShimValue]]]:
+    names: dict[str, _ShimValue] = {}
+    candidates: list[tuple[compat_shims.Finding, _ShimValue]] = []
     exported = declared_exports(tree)
     for statement in tree.body:
         if isinstance(statement, ast.ImportFrom):
@@ -2531,23 +2553,76 @@ def _shim_python_bindings(
     return names, candidates
 
 
+def _shim_merge_bindings(bindings: Iterable[_ShimValue]) -> _ShimValue:
+    flat: list[_ShimBinding] = []
+    for binding in bindings:
+        if isinstance(binding, tuple):
+            flat.extend(binding)
+        else:
+            flat.append(binding)
+    unique = tuple(dict.fromkeys(flat))
+    if len(unique) == 1:
+        return unique[0]
+    if True in unique:
+        return True
+    if set(unique) <= {False, None}:
+        return None
+    return unique
+
+
+def _shim_resolve_outcomes(
+    outcomes: Sequence[_ShimOutcome], names: Mapping[str, _ShimValue],
+) -> list[_ShimOutcomePair]:
+    resolved: list[_ShimOutcomePair] = []
+    for outcome in outcomes:
+        if isinstance(outcome, str):
+            resolved.append((outcome, names.get(outcome, _PYTHON_BUILTINS.get(outcome))))
+        else:
+            resolved.append((None, outcome))
+    return resolved
+
+
+def _shim_type_targets(
+    value: ast.expr, names: Mapping[str, _ShimValue],
+) -> list[tuple[str, _ShimValue]]:
+    match value:
+        case ast.IfExp(body=body, orelse=orelse):
+            return _shim_type_targets(body, names) + _shim_type_targets(orelse, names)
+        case ast.Name(id=original):
+            return [(original, names.get(original, _PYTHON_BUILTINS.get(original)))]
+        case ast.Attribute():
+            target = ".".join(callee_parts(value))
+            return [(target, True)] if target else []
+    return []
+
+
+def _record_shim_type_alias(
+    path: str, statement: ast.TypeAlias, name: str, value: ast.expr, names: dict[str, _ShimValue],
+) -> Iterator[tuple[compat_shims.Finding, _ShimValue]]:
+    targets = _shim_type_targets(value, names)
+    bindings: list[_ShimValue] = []
+    for target, binding in targets:
+        if target != name:
+            yield compat_shims.Finding(path, statement.lineno, name, target), binding
+            bindings.append(binding)
+    names[name] = _shim_merge_bindings(bindings) if bindings else False
+
+
 def _record_shim_bindings(
-    path: str, statement: ast.stmt, names: dict[str, _ShimBinding],
-) -> Iterator[tuple[compat_shims.Finding, _ShimBinding]]:
+    path: str, statement: ast.stmt, names: dict[str, _ShimValue],
+) -> Iterator[tuple[compat_shims.Finding, _ShimValue]]:
     match statement:
         case ast.TypeAlias(name=ast.Name(id=name), value=value):
-            target = ".".join(callee_parts(value))
-            if target not in ("", name):
-                yield compat_shims.Finding(path, statement.lineno, name, target), True
+            yield from _record_shim_type_alias(path, statement, name, value, names)
             return
-    for name, original in _shim_ordinary_bindings(statement):
-        if isinstance(original, str):
-            binding = names.get(original, _PYTHON_BUILTINS.get(original))
-            if name != original:
+    for name, outcomes in _shim_ordinary_bindings(statement):
+        resolved = _shim_resolve_outcomes(outcomes, names)
+        bindings: list[_ShimValue] = []
+        for original, binding in resolved:
+            if original is not None and original != name:
                 yield compat_shims.Finding(path, statement.lineno, name, original), binding
-        else:
-            binding = original
-        names[name] = binding
+            bindings.append(binding)
+        names[name] = _shim_merge_bindings(bindings)
 
 
 def _shim_import_search(discovery: _PythonDiscovery, name: str, directories: list[str]) -> ModuleSpec | None:
@@ -2576,7 +2651,7 @@ def _external_shim_binding(spec: ModuleSpec, target: str) -> bool | None:
     except (OSError, SyntaxError, ValueError, RecursionError):
         return None
     bindings, _ = _shim_python_bindings(spec.origin, tree)
-    return False if isinstance(bindings.get(target), bool) else None
+    return False if bindings.get(target) is not None else None
 
 
 def _repository_shim_module(spec: ModuleSpec, root: Path) -> bool:
@@ -2597,8 +2672,18 @@ def _unmeasured_shim_import(
     return _external_shim_binding(spec, target)
 
 
+def _shim_alternatives_target(
+    bindings: tuple[_ShimBinding, ...], discovery: _PythonDiscovery,
+    modules: dict[str, dict[str, _ShimValue]],
+) -> bool | None:
+    return max(
+        (_shim_python_target(binding, discovery, modules) for binding in bindings),
+        key=lambda status: (status is True, status is None),
+    )
+
+
 def _shim_python_target(
-    binding: _ShimBinding, discovery: _PythonDiscovery, modules: dict[str, dict[str, _ShimBinding]],
+    binding: _ShimValue, discovery: _PythonDiscovery, modules: dict[str, dict[str, _ShimValue]],
 ) -> bool | None:
     seen = set()
     while isinstance(binding, _ImportedSymbol):
@@ -2612,6 +2697,8 @@ def _shim_python_target(
             return None
         seen.add(key)
         binding = modules[spec.origin].get(binding.name)
+    if isinstance(binding, tuple):
+        return _shim_alternatives_target(binding, discovery, modules)
     return binding
 
 
@@ -2637,7 +2724,6 @@ def measure_compat_shims(
             case None:
                 errors.append(row.unmeasured())
     return findings, errors
-
 
 type _GeneralityBinding = ast.stmt | ast.expr | ast.arg | _GeneralityImport | None
 type _GeneralityTarget = _GeneralityBinding | _GeneralityInstance

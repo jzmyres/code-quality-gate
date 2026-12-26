@@ -1464,7 +1464,7 @@ def _shell_target_status(
     root: Path, row: compat_shims.Finding, names: set[str], *, literal: bool,
 ) -> bool | None:
     if not literal:
-        return None
+        return False
     if row.target == row.alias:
         return False
     if row.target in names:

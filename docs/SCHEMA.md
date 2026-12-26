@@ -1014,8 +1014,8 @@ the language, construct and measured code. Their values count matching occurrenc
 A `compat_shims` check reports `measurement.findings` in path and line
 order. Each entry has a repository-relative `path`, one-based `line`,
 `alias`, and `target`. Subjects bind the path and a fingerprint of the two names. Values count
-matching pairs. Moving an alias within its file preserves its identity. An unresolved target
-produces an `error` outcome.
+matching pairs. Moving an alias within its file preserves its identity. A target whose name
+binding cannot be read is listed in `measurement.not_measured` and named there.
 
 A `path_scope` check groups violations in `findings` by repository-relative file
 path and a fingerprint of the offending literal under the `path-scope` family.

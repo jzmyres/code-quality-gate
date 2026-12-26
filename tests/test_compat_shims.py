@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value
+from support import BASE_CONFIG, FixtureCase, output, report_rows, report_strings, report_text, report_value
 
 from quality_gate import (
     adapters, compat_shims, elisp_lang, python_lang, python_syntax, shell_lang, shell_syntax,
@@ -50,6 +50,16 @@ class CompatShimsTests(FixtureCase):
         self.assertEqual([(row["location"], row["measurement"]) for row in findings], [
             (f"{path}:{line}", measurement),
         ])
+
+    def assert_finding_pairs(
+        self, check: dict[str, object], expected: set[tuple[str, int, str, str]],
+    ) -> None:
+        self.assertEqual(check["outcome"], "fail")
+        findings = report_rows(report_value(check, "measurement"), "findings")
+        self.assertEqual(
+            {(row["path"], row["line"], row["alias"], row["target"]) for row in findings},
+            expected,
+        )
 
     def test_python_function_assignment(self) -> None:
         self.add_file("sample.py", "def old(): pass\nnew = old\n")
@@ -129,7 +139,7 @@ class CompatShimsTests(FixtureCase):
         for path in fixtures:
             self.assertRegex(reason, rf"{path}:1: .*not measured")
 
-    def test_missing_external_symbol_and_computed_targets_fail(self) -> None:
+    def test_missing_external_symbols_fail_and_computed_values_pass(self) -> None:
         (self.external / "qg_external_shim.py").write_text("class Target: pass\n", encoding="utf-8")
         (self.external / "qg_external_namespace").mkdir()
         (self.external / "qg_invalid_external_shim.py").write_text("def incomplete(\n", encoding="utf-8")
@@ -138,17 +148,22 @@ class CompatShimsTests(FixtureCase):
                       'from qg_external_namespace import qg_missing as new_namespace\n'
                       '__all__.append("new_namespace")\n'
                       'from qg_invalid_external_shim import target as alias\n__all__.append("alias")\n')
-        self.add_file("sample.el", "(defalias 'qg-new (choose-target))\n")
-        self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
+        self.add_file("choices.py", "maybe = qg_missing if flag else 1\n")
+        self.add_file("cycle_a.py", 'from cycle_b import peer as ax\n__all__ = ["ax"]\ny = ax\n')
+        self.add_file("cycle_b.py", 'from cycle_a import y as peer\n__all__ = ["peer"]\n')
+        self.add_file("missing_import.py", "from qg_no_such_module import old as alias\n"
+                      '__all__ = ["alias"]\n')
         check = self.check_shims(1)
         self.assertFalse(check["satisfied"])
         self.assertEqual(check["outcome"], "unsupported")
-        for path in ("sample.py", "sample.el", "sample.sh"):
-            self.assertRegex(report_text(check, "reason"), rf"{path}:1: .*not measured")
-        self.assertIn("sample.py:4: other aliases dynamic: target not measured", report_text(check, "reason"))
         reason = report_text(check, "reason")
+        self.assertRegex(reason, r"sample\.py:1: .*not measured")
+        self.assertRegex(reason, r"choices\.py:1: maybe aliases qg_missing: target not measured")
         self.assertIn("sample.py:5: new_namespace aliases qg_missing: target not measured", reason)
         self.assertIn("sample.py:7: alias aliases target: target not measured", reason)
+        self.assertRegex(reason, r"cycle_a\.py:1: .*not measured")
+        self.assertIn("missing_import.py:1: alias aliases old: target not measured", reason)
+        self.assertNotIn("sample.py:4:", reason)
 
     def test_relative_import_uses_configured_import_root(self) -> None:
         config = CONFIG.replace("schema = 2", 'schema = 2\npython_import_roots = ["sample_src"]')
@@ -192,6 +207,139 @@ class CompatShimsTests(FixtureCase):
                       'seventh() { old "$@" & }\n')
         self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
 
+    def test_computed_values_pass_in_each_language(self) -> None:
+        self.add_file("sample.py",
+            "import os\n"
+            "MAX = 16 * 1024\n"
+            "ALIAS = MAX\n"
+            "NEGATIVE = -MAX\n"
+            "NEGATIVE_ALIAS = NEGATIVE\n"
+            'TEXT = f"{MAX}"\n'
+            "TEXT_ALIAS = TEXT\n"
+            "COMPARISON = MAX > 0\n"
+            "COMPARISON_ALIAS = COMPARISON\n"
+            "INVERTED = not MAX\n"
+            "INVERTED_ALIAS = INVERTED\n"
+            "ITEMS = [item for item in range(3)]\n"
+            "ITEMS_ALIAS = ITEMS\n"
+            "SUBSCRIPT = (1, 2)[0]\n"
+            "SUBSCRIPT_ALIAS = SUBSCRIPT\n"
+            'CALLED = len("value")\n'
+            "CALLED_ALIAS = CALLED\n"
+            "CONDITIONAL = MAX if MAX else 0\n"
+            "CONDITIONAL_ALIAS = CONDITIONAL\n"
+            "SEPARATOR = os.sep\n"
+            "SEPARATOR_ALIAS = SEPARATOR\n"
+            "type ValueAlias = MAX\n"
+            "type LiteralAlias = 16 * 1024\n"
+            'type StrangeAlias = "text".upper\n')
+        self.add_file("sample.el",
+            "(defalias 'qg-new (choose-target))\n"
+            "(defalias (choose-alias) 'message)\n"
+            "(defalias 'qg-other (+ 1 2))\n"
+            "(defalias 'qg-computed (if flag 1 2))\n")
+        self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
+        check = self.check_shims(0)
+        self.assertEqual(check["outcome"], "pass")
+        self.assertEqual(report_value(check, "measurement", "findings"), [])
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+
+    def test_conditional_expression_judges_definitions(self) -> None:
+        self.add_file("sample_source.py", "def remote(): pass\n")
+        (self.external / "qg_external_shim.py").write_text("class Target: pass\n", encoding="utf-8")
+        self.add_file("sample.py",
+            "def old(): pass\n"
+            "def other(): pass\n"
+            "value = 1\n"
+            "new = old if flag else value\n"
+            "both = old if flag else other\n"
+            "choice = value or old\n"
+            "type ChoiceAlias = old if flag else None\n"
+            "from sample_source import remote\n"
+            "from qg_external_shim import Target as ext\n"
+            "import pathlib\n"
+            "mixed = remote if flag else pathlib\n"
+            "later = mixed\n"
+            "external_mixed = ext if flag else pathlib\n"
+            "external_later = external_mixed\n"
+            "missing_mixed = ext if flag else qg_missing\n"
+            "missing_later = missing_mixed\n")
+        self.add_file("sample.el",
+            "(defun qg-fn () nil)\n"
+            "(defun qg-other () nil)\n"
+            "(defalias 'qg-new (if flag 'qg-fn 'message))\n"
+            "(defalias 'qg-both (if flag 'qg-fn 'qg-other))\n"
+            "(defalias 'qg-cond (cond (flag 'qg-fn) (t 'message)))\n"
+            "(defalias 'qg-or (or 'message 'qg-fn))\n")
+        check = self.check_shims(1)
+        self.assert_finding_pairs(check, {
+            ("sample.py", 4, "new", "old"),
+            ("sample.py", 5, "both", "old"),
+            ("sample.py", 5, "both", "other"),
+            ("sample.py", 6, "choice", "old"),
+            ("sample.py", 7, "ChoiceAlias", "old"),
+            ("sample.py", 11, "mixed", "remote"),
+            ("sample.py", 12, "later", "mixed"),
+            ("sample.el", 3, "qg-new", "qg-fn"),
+            ("sample.el", 4, "qg-both", "qg-fn"),
+            ("sample.el", 4, "qg-both", "qg-other"),
+            ("sample.el", 5, "qg-cond", "qg-fn"),
+            ("sample.el", 6, "qg-or", "qg-fn"),
+        })
+        not_measured = report_strings(check, "measurement", "not_measured")
+        for message in (
+            "sample.py:15: missing_mixed aliases qg_missing: target not measured (unresolved)",
+            "sample.py:16: missing_later aliases missing_mixed: target not measured (unresolved)",
+        ):
+            self.assertIn(message, not_measured)
+
+    def test_name_chains_keep_finding_definitions_and_pass_values(self) -> None:
+        self.add_file("sample.py",
+            "class Original: pass\n"
+            "def old(): pass\n"
+            "factory = lambda: None\n"
+            "a = old\n"
+            "b = a\n"
+            "c = b\n"
+            "Klass = Original\n"
+            "K2 = Klass\n"
+            "f = factory\n"
+            "f2 = f\n"
+            "wrapped = (holder := old)\n"
+            "computed = 1 + 2\n"
+            "value_chain = computed\n"
+            "value_alias = value_chain\n")
+        self.add_file("sample.el",
+            "(defun qg-fn () nil)\n"
+            "(defclass qg-class () nil)\n"
+            "(defalias 'qg-quoted '(lambda () nil))\n"
+            "(defalias 'qg-quoted-alias 'qg-quoted)\n"
+            "(defalias 'qg-a 'qg-fn)\n"
+            "(defalias 'qg-b 'qg-a)\n"
+            "(defalias 'qg-c 'qg-b)\n"
+            "(defalias 'qg-k 'qg-class)\n"
+            "(defalias 'qg-k2 'qg-k)\n"
+            "(defalias 'qg-computed (choose-target))\n"
+            "(defalias 'qg-value 'qg-computed)\n")
+        check = self.check_shims(1)
+        self.assertEqual(report_value(check, "measurement", "not_measured"), [])
+        self.assert_finding_pairs(check, {
+            ("sample.py", 4, "a", "old"),
+            ("sample.py", 5, "b", "a"),
+            ("sample.py", 6, "c", "b"),
+            ("sample.py", 7, "Klass", "Original"),
+            ("sample.py", 8, "K2", "Klass"),
+            ("sample.py", 9, "f", "factory"),
+            ("sample.py", 10, "f2", "f"),
+            ("sample.py", 11, "wrapped", "old"),
+            ("sample.el", 4, "qg-quoted-alias", "qg-quoted"),
+            ("sample.el", 5, "qg-a", "qg-fn"),
+            ("sample.el", 6, "qg-b", "qg-a"),
+            ("sample.el", 7, "qg-c", "qg-b"),
+            ("sample.el", 8, "qg-k", "qg-class"),
+            ("sample.el", 9, "qg-k2", "qg-k"),
+        })
+
     def test_adapter_runner_measures_selected_files(self) -> None:
         path = "sample.py"
         self.add_file(path, "def old(): pass\nnew = old\n")
@@ -226,7 +374,7 @@ class CompatShimReadersTests(unittest.TestCase):
         self.assertEqual([row.alias for row, _ in rows], ["renamed", "one", "two", "unavailable"])
         self.assertEqual([binding for _, binding in rows[1:]], [True, True, None])
         self.assertNotIn("two", bindings)
-        self.assertEqual([bindings[name] for name in ("a", "b", "one", "path")], [False, False, None, False])
+        self.assertEqual([bindings[name] for name in ("a", "b", "one", "path")], [False, False, False, False])
 
     def test_python_static_exports_in_concatenated_sequences(self) -> None:
         tree = ast.parse(
