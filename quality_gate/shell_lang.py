@@ -1897,17 +1897,6 @@ class _ShellInvocation:
         return None
 
 
-def _shell_call_sites(
-    invocation: _ShellInvocation, source: str, enclosing: tuple[str, ...], callbacks: Mapping[bytes, int],
-    forwarded: int | None,
-) -> Iterator[CallSite]:
-    """Bind function calls and proved callbacks to their declaring shell scope."""
-    caller = next(iter(enclosing), None)
-    for target in invocation.targets(callbacks, forwarded):
-        yield CallSite(target, target, source, invocation.line, caller,
-                       enclosing=enclosing, namespace=SourceLanguage.BASH.call_namespace)
-
-
 def _shell_dispatch_args(command: JsonObject, fields: _ShellFields) -> list[JsonObject]:
     if command.get("Type") == _SHELL_BINARY_COMMAND and fields.read(command, "Op", str) == "||":
         command = _simple_shell_command(fields.node(command, "X"), fields) or {}
@@ -2087,7 +2076,12 @@ def _shell_shape_calls(tree: JsonObject, shell: _ShellShape) -> Iterator[CallSit
     for invocation, enclosing in shell.invocations.values():
         dispatcher = dispatchers.get(invocation.name)
         position = dispatcher[1] if dispatcher is not None and dispatcher[0] <= invocation.offset else None
-        yield from _shell_call_sites(invocation, shell.fields.source, enclosing, shell.callbacks, position)
+        caller = next(iter(enclosing), None)
+        for target in invocation.targets(shell.callbacks, position):
+            yield CallSite(
+                target, target, shell.fields.source, invocation.line, caller,
+                enclosing=enclosing, namespace=SourceLanguage.BASH.call_namespace,
+            )
 
 
 def measure_shape_facts(
