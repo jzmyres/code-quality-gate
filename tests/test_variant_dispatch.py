@@ -2028,7 +2028,10 @@ class TrialTests(VariantCase):
         findings = self.rejected()
         self.assertEqual(
             findings[0]["measurement"],
-            {"caller": "load", "first": "read_json", "second": "read_csv", "argument": "value == Format.JSON"},
+            {
+                "caller": "load", "first": "read_json", "second": "read_csv",
+                "argument": "value == Format.JSON",
+            },
         )
         self.assertEqual(report_text(findings[1], "measurement", "literal"), "json")
         self.assertEqual(findings[1]["value"], 2)

@@ -3402,7 +3402,7 @@ _IDENTITY_OPERATIONS: dict[type[ast.cmpop], type[ast.cmpop]] = {
 }
 
 
-class _EnumAnalysis(ast.NodeTransformer):
+class _EnumAnalysis:
     def __init__(
         self, bindings: _GeneralityPython, definitions: _EnumMembers,
         trees: Mapping[str, ast.Module],
@@ -3424,7 +3424,6 @@ class _EnumAnalysis(ast.NodeTransformer):
                 self._collect_declared_tables(tree)
             self._associate_dispatch()
         self.owned = self._owned_enums()
-        self.operands: set[ast.AST] = set()
 
     def _build_members(self, definitions: _EnumMembers) -> None:
         for cls, values in definitions.items():
@@ -3643,26 +3642,14 @@ class _EnumAnalysis(ast.NodeTransformer):
             for member in self._table_members(nodes)
         }
 
-    def read_tables_and_trials(
-        self, path: str, tree: ast.Module, shapes: VariantShapes,
-    ) -> list[_DeclaredTable]:
-        """Read format trials before rewriting any function body so arguments retain their source names."""
-        deferred = []
-        if self.owned:
-            for statement in tree.body:
-                if _table_names(statement):
-                    self.visit(statement)
-                else:
-                    deferred.append(statement)
-        tables = _declared_tables(tree)
-        formats = frozenset(map(shapes.label, _format_literals(tables)))
-        _add_trials(path, tree, formats, shapes)
-        for statement in deferred:
-            self.visit(statement)
-        return tables
+
+class _EnumLiteralRewriter(ast.NodeTransformer):
+    def __init__(self, analysis: _EnumAnalysis) -> None:
+        self.analysis = analysis
+        self.operands: set[ast.AST] = set()
 
     def _replacement(self, node: ast.AST, member: _EnumMember | None) -> ast.AST | None:
-        if member is not None and member.owner in self.owned:
+        if member is not None and member.owner in self.analysis.owned:
             value = member.token if VariantShapes.vocabulary((member.value,)) else member.value
             literal = ast.copy_location(ast.Constant(value=value), node)
             self.operands.add(literal)
@@ -3670,11 +3657,11 @@ class _EnumAnalysis(ast.NodeTransformer):
         return None
 
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
-        replacement = self._replacement(node, self.refs.get(node))
+        replacement = self._replacement(node, self.analysis.refs.get(node))
         return replacement if replacement is not None else self.generic_visit(node)
 
     def visit_Constant(self, node: ast.Constant) -> ast.AST:
-        replacement = self._replacement(node, self.associations.get(node))
+        replacement = self._replacement(node, self.analysis.associations.get(node))
         return replacement if replacement is not None else node
 
     def visit_Compare(self, node: ast.Compare) -> ast.AST:
@@ -3689,9 +3676,9 @@ class _EnumAnalysis(ast.NodeTransformer):
         return node
 
     def visit_Call(self, node: ast.Call) -> ast.AST:
-        display = self.proxies.get(node)
+        display = self.analysis.proxies.get(node)
         if display is not None and any(
-            self._table_members(self.tables.get(display, ()))
+            self.analysis._table_members(self.analysis.tables.get(display, ()))
         ):
             return self.generic_visit(display)
         return self.generic_visit(node)
@@ -4268,6 +4255,7 @@ def _format_probes(
 
 def _add_trials(relative: str, tree: ast.Module, formats: frozenset[str], shapes: VariantShapes) -> None:
     if formats:
+        formats = frozenset(map(shapes.label, formats))
         functions = _module_functions(tree)
         for node in _all_functions(tree):
             span = Owner(
@@ -4344,8 +4332,18 @@ def measure_variant_shapes(
     bindings = _lexical_bindings(paths, trees)
     analysis = _EnumAnalysis(bindings, _enum_definitions(bindings), trees)
     shapes.labels.update(analysis.labels)
+    rewriter = _EnumLiteralRewriter(analysis)
     for path, tree in trees.items():
-        tables = analysis.read_tables_and_trials(path, tree, shapes)
+        deferred = []
+        for statement in tree.body:
+            if _table_names(statement):
+                rewriter.visit(statement)
+            else:
+                deferred.append(statement)
+        tables = _declared_tables(tree)
+        _add_trials(path, tree, _format_literals(tables), shapes)
+        for statement in deferred:
+            rewriter.visit(statement)
         shapes.owners.extend(_python_owners(path, tree, tables))
         _variant_uses(path, tree, tables, shapes)
         shapes.readers.update(_python_table_readers(path, tree))
