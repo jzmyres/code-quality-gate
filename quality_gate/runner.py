@@ -62,6 +62,7 @@ CAPTURE_LIMIT = 1024 * 1024
 TAIL_LIMIT = 4096
 GRACE_SECONDS = 5.0
 PROCESS_MEMORY_BOUND = 4 * 1024**3
+_SUITE_THREADS = {"OMP_NUM_THREADS": "1"}
 CHECK_POOL = 1
 CLEANUP_SECONDS = 1.0
 DRAIN_AFTER_KILL_SECONDS = 1.0
@@ -296,6 +297,7 @@ def copy_environment(source_root: Path, copy_root: Path) -> dict[str, str]:
         "LC_ALL": _MUTATION_LC_ALL,
         "PYTHONDONTWRITEBYTECODE": "1",
         "PWD": str(copy_root),
+        **_SUITE_THREADS,
     }
     workspace = copy_root.with_name(f"{copy_root.name}-environment")
     environment["HOME"] = str(_copy_directory(workspace, "home"))
@@ -310,6 +312,7 @@ def explicit_environment() -> dict[str, str]:
         "TMPDIR": tempfile.gettempdir(),
         "LC_CTYPE": "C.UTF-8",
         "PYTHONDONTWRITEBYTECODE": "1",
+        **_SUITE_THREADS,
     }
 
 

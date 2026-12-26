@@ -78,7 +78,8 @@ For a standalone full run, pass `-j N` (`--workers N`) with a positive worker li
 to run every occurrence of one exact discovered ID. The worker limit is optional for a selected run.
 `--environment JSON` gives the runner the exact environment its own process started with, as an object
 of strings. With it, `-j 1` and `--only` run in-process. Without it, every case runs in a worker that
-starts with an explicit environment: `PATH`, `TMPDIR`, `LC_CTYPE` and `PYTHONDONTWRITEBYTECODE`. Use `--files PATH...` with at least one path to load,
+starts with an explicit environment: `PATH`, `TMPDIR`, `LC_CTYPE`, `PYTHONDONTWRITEBYTECODE` and
+`OMP_NUM_THREADS=1`. Use `--files PATH...` with at least one path to load,
 instead of discovering, each given repository-relative file that discovery would load: one under
 the start directory whose base name matches the pattern, or a package `__init__.py` whose package
 discovery visits. The standard unittest loader follows discovery, so each selected file contributes
@@ -141,7 +142,7 @@ or the analysis parser split, substitute or strip the root. A persistent test ch
 the pinned coverage parser and the analysis parser; building the settings text needs no coverage import.
 Repository `.coveragerc`, `setup.cfg`, `tox.ini` and
 `pyproject.toml` configuration is ignored. The test command starts with an explicit environment of
-`PATH`, `TMPDIR`, `LC_CTYPE` and `PYTHONDONTWRITEBYTECODE`, plus `BASH_ENV` when the suite traces Bash,
+`PATH`, `TMPDIR`, `LC_CTYPE`, `PYTHONDONTWRITEBYTECODE` and `OMP_NUM_THREADS=1`, plus `BASH_ENV` when the suite traces Bash,
 so no `COVERAGE_*` variable of the caller reaches it. The prefix runs `coverage run --data-file=DATA_DIR/.coverage.ID
 --source=ROOT --rcfile=GATE_CONFIG` on the rest of the arguments, so
 `run` can name a script or `-m MODULE`; each invocation gets its own data file. In `coverage run`, `-m` is a flag

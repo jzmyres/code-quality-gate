@@ -234,6 +234,13 @@ processes, whether that is the agent sandbox, a jail scope's `MemoryMax`, or a C
 An allocation failure reported by a program fails its check. The gate reports the effective
 bound and the running test when known. Linux returns allocation errors to the program. A program
 that handles the error internally and reports success gives the gate no failure to observe.
+When a suite command fails without a failing test and its output reports `MemoryError`, the reason
+names the bound.
+
+The data limit counts reserved memory, and numeric libraries such as OpenBLAS reserve buffers for every
+available CPU in each process. Suite runners can use one worker per CPU, so the gate sets
+`OMP_NUM_THREADS=1` in the default test environment, including for single-process suites. A suite
+that needs more numeric threads can set its own value before loading the numeric libraries.
 
 The CLI reports the worker count and the check pool once on stderr at startup:
 `workers: <W> <unit> workers; checks run up to <P> at once`.

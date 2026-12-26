@@ -203,10 +203,11 @@ class PythonTestsTests(FixtureCase):
                 self.assertIn("check: tests", result.stderr)
                 self.assertIn(expected, result.stderr)
 
-    def test_program_exhausting_memory_before_discovery_reports_its_bound(self) -> None:
+    def test_only_a_program_without_a_failing_test_blames_its_memory_error_on_the_bound(self) -> None:
         self.add_file(
             "tests/suite.py",
             "import unittest\n"
+            f"print('x' * {runner.CAPTURE_LIMIT})\n"
             "bytearray(128 << 20)\n"
             "class Suite(unittest.TestCase):\n"
             "    def test_started(self):\n"
@@ -221,6 +222,31 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(check["outcome"], "fail", check)
         self.assertIn("MemoryError", result.stderr)
         self.assertIn("check: tests: process memory bound 64 MiB", result.stderr)
+        self.assertIn(
+            "command exited 1 after reporting MemoryError (process memory bound 64 MiB)",
+            report_text(check, "reason"),
+        )
+        self.add_file("tests/suite.py", PYTHON_TEST_HEADER)
+        self.add_test(
+            "test_sample",
+            "    def test_one(self):\n        print('MemoryError: quoted')\n        self.fail('boom')\n",
+        )
+        self.write_config(tests_config())
+        _result, document = self.run_tests()
+        reason = report_text(self.check_by_id(document, "tests"), "reason")
+        self.assertIn("command exited 1", reason)
+        self.assertNotIn("process memory bound", reason)
+
+    def test_a_suite_process_gets_one_numeric_thread_whatever_the_caller_sets(self) -> None:
+        self.add_file(
+            "tests/test_threads.py",
+            "import os\nimport unittest\n\n\n"
+            "class Sample(unittest.TestCase):\n"
+            "    def test_threads(self):\n"
+            "        self.assertEqual(os.environ.get('OMP_NUM_THREADS'), '1')\n",
+        )
+        result, document = self.run_tests(env={**self.default_tool_env(), "OMP_NUM_THREADS": "40"})
+        assert_tests_pass(self, result, document, 1)
 
     def test_tests_pass_and_report_the_count(self) -> None:
         self.add_test(
