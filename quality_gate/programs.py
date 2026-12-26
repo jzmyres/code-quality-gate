@@ -7,6 +7,7 @@ from . import languages
 from .adapter_core import AdapterContext
 from .files import partition_languages
 
+
 def module_paths(
     context: AdapterContext, classified: Mapping[str, str], modules: set[str],
 ) -> set[str]:

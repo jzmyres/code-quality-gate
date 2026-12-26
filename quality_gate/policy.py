@@ -797,8 +797,6 @@ def _validate_declaration_order(checks: dict[str, CheckDef], document: PolicyTab
             latest_consumers[evidence] = check
 
 
-
-
 def _configured_checks(document: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> PolicyTable:
     declared = document.optional_table(_CHECKS_KEY) or replace(document, fields={}, key=_CHECKS_KEY)
     for name in declared.fields:

@@ -99,6 +99,5 @@ PLAIN returns plain symbols instead of positioned ones."
           (setq pending (append (cdr members) pending)))))
     (nreverse flat)))
 
-
 (provide 'qg-elisp-mask)
 ;;; qg-elisp-mask.el ends here

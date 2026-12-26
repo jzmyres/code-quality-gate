@@ -152,38 +152,28 @@ enclosing body, so only the definitions inside EXP are returned."
   "Find definitions immediately owned by the function whose body is FORMS."
   (mapcan (lambda (form) (qg-elisp-walk-later #'qg-elisp-complexity--direct form)) forms))
 
-(defun qg-elisp-complexity--source (file source end &optional definition identity)
-  "Describe the function at SOURCE in FILE, ending at END, and its children."
-  (if definition
-      (pcase-let ((`(,name ,start ,definition-end ,body) definition))
-        (let ((occurrences (make-hash-table :test 'equal)))
-          (cons
-           `((file . ,file)
-             (name . ,name)
-             (identity . ,(vconcat identity))
-             (line . ,(line-number-at-pos start))
-             (end_line . ,(line-number-at-pos (1- definition-end)))
-             (start . ,start)
-             (end . ,definition-end)
-             (has_body . ,(if (if (stringp (car body)) (cdr body) body) t :json-false))
-             (cc . ,(apply #'+ 1 (qg-elisp-walk-rows #'qg-elisp-complexity--in body))))
-           (mapcan
-            (lambda (child)
-              (let* ((child-name (car child))
-                     (occurrence (1+ (gethash child-name occurrences 0))))
-                (puthash child-name occurrence occurrences)
-                (qg-elisp-walk-later
-                 #'qg-elisp-complexity--source
-                 file nil nil child
-                 (append identity (list (vector child-name occurrence))))))
-            (sort (qg-elisp-walk-rows #'qg-elisp-complexity--owned body) :key #'cadr)))))
-    (let ((form (car source)))
-      (when (eq (qg-elisp-list-body-reader (car-safe form)) 'cdddr)
-        (let ((name (symbol-name (nth 1 form))))
-          (qg-elisp-complexity--source
-           file nil nil
-           (list name (cdr source) end (cdddr form))
-           (list name)))))))
+(defun qg-elisp-complexity--entries (file definition identity)
+  "Describe DEFINITION and its children in FILE, using IDENTITY."
+  (pcase-let ((`(,name ,start ,end ,body) definition))
+    (let ((occurrences (make-hash-table :test 'equal)))
+      (cons
+       `((file . ,file)
+         (name . ,name)
+         (identity . ,(vconcat identity))
+         (line . ,(line-number-at-pos start))
+         (end_line . ,(line-number-at-pos (1- end)))
+         (start . ,start)
+         (end . ,end)
+         (has_body . ,(if (if (stringp (car body)) (cdr body) body) t :json-false))
+         (cc . ,(apply #'+ 1 (qg-elisp-walk-rows #'qg-elisp-complexity--in body))))
+       (cl-loop with children = (qg-elisp-walk-rows #'qg-elisp-complexity--owned body)
+                for child in (sort children :key #'cadr)
+                for child-name = (car child)
+                for occurrence = (1+ (gethash child-name occurrences 0))
+                do (puthash child-name occurrence occurrences)
+                append (qg-elisp-walk-later
+                        #'qg-elisp-complexity--entries
+                        file child (append identity (list (vector child-name occurrence)))))))))
 
 (defun qg-elisp-complexity--run (root files result-file)
   "Read FILES under ROOT and write complexity JSON to RESULT-FILE.
@@ -202,10 +192,15 @@ Read the source without evaluating or instrumenting it."
                          (car input)
                          (lambda ()
                            (goto-char (point-min))
-                           (mapcan (lambda (form)
-                                     (qg-elisp-walk-rows #'qg-elisp-complexity--source file
-                                                    (qg-elisp-list-positioned-form form) (point)))
-                                   (cadr input))))
+                           (mapcan
+                            (lambda (entry)
+                              (pcase-let ((`(,form . ,start) (qg-elisp-list-positioned-form entry)))
+                                (when (eq (qg-elisp-list-body-reader (car-safe form)) 'cdddr)
+                                  (let ((name (symbol-name (nth 1 form))))
+                                    (qg-elisp-walk-rows
+                                     #'qg-elisp-complexity--entries
+                                     file (list name start (point) (cdddr form)) (list name))))))
+                            (cadr input))))
                       (error "Cannot read %s: %s" file (qg-elisp-list-error file input)))))
                 files)))
           (with-temp-file result-file
