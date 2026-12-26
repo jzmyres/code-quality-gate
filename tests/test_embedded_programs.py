@@ -13,7 +13,7 @@ from unittest import mock
 
 from quality_gate.json_input import JsonValue
 from support import (
-    BASE_CONFIG, GATE, FixtureCase, fixture_context, only_finding, output, report_object,
+    BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object,
     report_rows, report_value,
 )
 
@@ -51,24 +51,6 @@ class EmbeddedProgramsTests(FixtureCase):
                    for measurement in measurements),
             expected,
         )
-
-    def test_language_use_errors_are_located_read_errors(self) -> None:
-        from quality_gate import embedded_programs
-        from quality_gate.comments import CommentSource
-
-        try:
-            errors = embedded_programs._unread_errors([("lisp", "missing emacs")])
-        except NotImplementedError as error:
-            self.fail(f"embedded program language-use helpers are missing: {error}")
-        self.assertEqual(
-            [(row.path, row.text) for row in errors],
-            [("lisp", "lisp: missing emacs")],
-        )
-        context = fixture_context(root=self.repo)
-        rows, errors = embedded_programs._measure_used(
-            context, CommentSource(self.repo, lambda value: value, 30), {"a.py": "python"},
-        )
-        self.assertEqual((rows, errors), ([], []))
 
     def test_plain_string_program_names_file_line_definitions_and_fix(self) -> None:
         self.add_file(
@@ -167,7 +149,8 @@ class EmbeddedProgramsTests(FixtureCase):
         self.add_file(
             "sample.py",
             'BASH = "first() { echo hi; }\\nsecond() { echo hi; }"\n'
-            'LISP = "(defun hidden () nil)\\n(defclass Hidden () ())"\n',
+            'LISP = "(defun hidden () nil)\\n(defclass Hidden () ())"\n'
+            'import subprocess\nsubprocess.run([command(), LISP])\n',
         )
         self.git("add", "-A")
         env = {**self.default_tool_env(), "PATH": self.restricted_path("git", "python3")}
@@ -212,6 +195,16 @@ class EmbeddedProgramsTests(FixtureCase):
                     [(language, 2)],
                 )
 
+    def test_a_visible_async_launch_selects_only_its_interpreter(self) -> None:
+        self.add_file(
+            "sample.py",
+            'import asyncio\n'
+            'CODE = "(defun hidden () nil)"\n'
+            'TEXT = "unused() { :; }"\n'
+            'asyncio.create_subprocess_exec("emacs", "--eval", CODE)\n',
+        )
+        self.assert_findings([("sample.py", 2, "lisp", 1)])
+
     def test_a_missing_tool_for_a_launched_language_is_a_named_gap(self) -> None:
         self.add_file(
             "sample.py",
@@ -228,6 +221,7 @@ class EmbeddedProgramsTests(FixtureCase):
         self.assert_missing_tool(result, check, language="lisp", tool="emacs")
         self.assertNotIn("Traceback", result.stderr)
         self.add_file("sample.el", "(defun hidden () nil)\n")
+        self.git("add", "-A")
         result, report = self.run_json("--only", CHECK, env=env)
         check = self.check_by_id(report, CHECK)
         self.assert_missing_tool(result, check, language="lisp", tool="emacs")

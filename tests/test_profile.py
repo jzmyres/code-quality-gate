@@ -6,7 +6,6 @@ import re
 import unittest
 import dataclasses
 from dataclasses import replace
-from pathlib import Path
 from unittest import mock
 
 from support import (
@@ -15,7 +14,7 @@ from support import (
     report_rows,
 )
 
-from quality_gate import adapter_core, adapters, checks, gate_result, languages, names, policy, profile
+from quality_gate import adapter_core, adapters, checks, gate_result, languages, names, profile
 from quality_gate.clones import _CloneSpec
 from quality_gate.lint import LintSpec
 from quality_gate.shape import _ShapeSpec
@@ -619,6 +618,15 @@ tests_pattern = '(\\d+)'
         self.assertEqual(config.checks["shell-crap"].adapter, "crap")
         self.assertEqual(config.checks["shell-crap"].required, ("tests", "more-tests"))
 
+    def test_a_visible_python_launch_requires_the_error_root(self) -> None:
+        (self.repo / "a.py").unlink()
+        self.add_file("entry.sh", "#!/bin/bash\npython3 -c 'print(1)'\n")
+        self.write_config(self._minimal_policy().replace(
+            '[api_shape]\nerror_root = "errors.PackageError"\n', "",
+        ))
+        with self.assertRaisesRegex(ConfigError, r"api_shape\.error_root: .*got missing"):
+            load_config(self.repo)
+
     def test_language_with_code_and_no_measuring_suite_is_refused_by_name(self) -> None:
         self.write_config("""\
 schema = 2
@@ -628,37 +636,6 @@ error_root = "errors.PackageError"
 """)
         with self.assertRaisesRegex(ConfigError, r"got no suite that measures python"):
             load_config(self.repo)
-
-    def test_a_use_language_needs_only_its_own_policy_values(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.add_file("sample.el", "(defun sample () nil)\n")
-        self.add_file("tests/sample-tests.el", "(require 'ert)\n(ert-deftest sample () (should t))\n")
-        self.write_config("""\
-schema = 2
-
-[checks.tests]
-adapter = "tests"
-
-[checks.tests.lisp]
-suite = "tests/sample-tests.el"
-""")
-        try:
-            config = load_config(self.repo)
-        except ConfigError as error:
-            self.fail(str(error))
-        self.assertIsNotNone(config)
-        table = policy.PolicyTable(
-            {"schema": 2, "module_dirs": ["src"], "python_import_roots": ["src"]},
-            Path("/policy.toml"), "",
-        )
-        self.assertEqual(policy._declared_schema(table), 2)
-        self.assertEqual(policy._parse_hygiene(table), (10485760, ()))
-        self.assertEqual(policy._parse_module_dirs(table), ("src",))
-        self.assertEqual(policy._parse_python_import_roots(table), ("src",))
-        self.assertEqual(policy._configured_checks(table, {}).fields, {})
-        self.assertIsNone(policy._parse_error_root(table))
-        self.assertEqual(profile._required_languages({}), set())
-        self.assertEqual(profile._required_policy_tables((), {}), set())
 
 
 if __name__ == "__main__":

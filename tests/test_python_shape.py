@@ -2827,6 +2827,16 @@ class RefactorComplexityTests(ShapeCase):
         _result, _document, check = self.run_shape()
         self.assert_pass_row(check)
 
+    def test_refactor_ignores_a_program_in_an_unused_language(self) -> None:
+        self.base_commit({"pkg/app.py": RC_BASE})
+        self.refactor_commit({"pkg/app.py": RC_RENAMED + '\nCODE = "(defun answer () 42)"\n'})
+        result, document = self.run_json(
+            "--only", "shape", "--diff-base", "HEAD^",
+            env={"PATH": self.restricted_path("git", "python3")},
+        )
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assert_pass_row(self.check_by_id(document, "shape"), before=2, after=2)
+
     def test_untouched_host_counts_its_other_language_program_in_both_trees(self) -> None:
         self.base_commit({
             "pkg/app.py": RC_BASE,
@@ -3006,10 +3016,6 @@ class RefactorComplexityTests(ShapeCase):
         base_context = replace(
             base_context, base_override=DiffBaseOverride(base=DiffBase(base, "--diff-base")),
         )
-        env = shape._build_refactor_env(
-            base_context, files.Repository(self.repo), shape._shape_driver(base_context.language_drivers),
-        )
-        self.assertEqual(env.used_languages, frozenset({"python"}))
         error_drivers = {
             **drivers,
             "python": replace(

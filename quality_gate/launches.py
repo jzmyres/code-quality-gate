@@ -5,7 +5,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path, PurePosixPath
-from typing import Protocol
+from typing import Literal, Protocol
 
 from .files import SourceLanguage
 
@@ -13,6 +13,7 @@ from .files import SourceLanguage
 class Entry(StrEnum):
     """Name what a launch hands its interpreter to run."""
 
+    INTERPRETER = "interpreter"
     FUNCTION = "function"
     FORM = "form"
     MODULE = "module"
@@ -49,7 +50,7 @@ class InterpreterContract(Protocol):
         ...
 
 
-type ContractLookup = Callable[[str | None], InterpreterContract]
+type ContractLookup = Callable[[str | None], InterpreterContract] | Literal[Entry.INTERPRETER]
 
 
 @dataclass(frozen=True)
@@ -108,6 +109,8 @@ def command_entries[Word](
     name = PurePosixPath(literal or "").name.rstrip(_VERSION_CHARACTERS)
     language = SourceLanguage.of_interpreter(name)
     if language is not None:
+        if contracts is Entry.INTERPRETER:
+            return language, ((Entry.INTERPRETER, program),)
         contract = contracts(language)
         return language, tuple(contract(name, arguments, words))
     if search_path and literal is not None and "/" not in literal:

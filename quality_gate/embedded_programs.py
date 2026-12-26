@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from functools import partial
 
@@ -13,20 +13,29 @@ from .adapter_core import (
     CatalogRule,
     LanguageRegistry,
     ProfileRule,
+    declared_reader,
     language_measurement,
     run_readers,
     skip_language,
     occurrence_spec,
     source_selection,
 )
-from .comments import CommentSource, ReadError, SourceText as SourceText, measure_languages
-from .gate_result import CheckResult, CheckRun
+from .comments import CommentSource, ReadError, measure_languages
+from .gate_result import CheckResult
 from .guidance import AdapterGuidance
 from .json_input import JsonObject
 from .policy import GateError, Layer
 from .runner import CheckDeadline
 
 _FIX = "put the program in a source file of its own and pass that file or its text to the process"
+
+
+@dataclass(frozen=True)
+class SourceText:
+    """Locate one string literal and keep the text a program parser reads."""
+    path: str
+    line: int
+    text: str
 
 
 type ProgramDriver = Callable[[CommentSource, list[str]], list[int]]
@@ -76,13 +85,12 @@ def _program_counts(
 
 def _accepted_languages(
     source: CommentSource, texts: list[str], registry: LanguageRegistry,
-    used: Collection[str],
 ) -> list[tuple[str, int] | None]:
     program_for: Callable[[str], ProgramDriver] = partial(
         language_measurement, registry, "program_definitions",
     )
     ranked = run_readers(
-        dict.fromkeys(sorted(language for language in registry if language in used), texts), program_for,
+        dict.fromkeys(sorted(registry), texts), program_for,
         lambda language, driver, group: [(language, _program_counts(source, language, driver, group))],
         missing=skip_language,
     )
@@ -95,11 +103,21 @@ def _accepted_languages(
     ]
 
 
+def program_readers(context: AdapterContext) -> LanguageRegistry:
+    """Limit program recognition to languages present in the inventory or launched by its code."""
+    drivers = context.language_drivers
+    parsers = {
+        name for name in drivers if declared_reader(drivers, "program_definitions", name) is not None
+    }
+    used = usage.languages_in_use(context.root, context.inventory_files, context.classes, drivers, parsers)
+    return {name: drivers[name] for name in used}
+
+
 def measure_programs(
     source: CommentSource,
     languages: Mapping[str, str | None],
     registry: LanguageRegistry,
-    used: Collection[str],
+    parsers: LanguageRegistry,
 ) -> tuple[list[tuple[str, int, SourceText]], list[ReadError]]:
     """Extract string literals that parse as programs with their language and definition count."""
     string_for: Callable[[str | None], StringDriver] = partial(
@@ -109,7 +127,7 @@ def measure_programs(
         source, languages, driver_for=string_for,
         missing=lambda _language, paths, error: ReadError.for_paths(paths, str(error)),
     )
-    accepted = _accepted_languages(source, [row.text for row in texts], registry, used)
+    accepted = _accepted_languages(source, [row.text for row in texts], parsers)
     found = [
         (language, count, row)
         for row, accepted_row in zip(texts, accepted, strict=True)
@@ -130,32 +148,13 @@ def _occurrence(row: _Finding) -> static_findings.Occurrence:
     )
 
 
-def _unread_errors(unread: Iterable[tuple[str, str]]) -> list[ReadError]:
-    return [
-        ReadError(language, f"{language}: {reason}")
-        for language, reason in unread
-    ]
-
-
-def _measure_used(
-    context: AdapterContext, source: CommentSource, languages: Mapping[str, str | None],
-) -> tuple[list[tuple[str, int, SourceText]], list[ReadError]]:
-    needed = usage.declared_languages(context.language_drivers, "program_definitions")
-    use = usage.languages_in_use(
-        context.root, context.inventory_files, context.classes, context.language_drivers,
-        needed=needed,
-    )
-    if use.unread:
-        return [], _unread_errors(use.unread)
-    return measure_programs(source, languages, context.language_drivers, use.languages)
-
-
-def _report_programs(
-    context: AdapterContext,
-    run: CheckRun,
-    rows: list[tuple[str, int, SourceText]],
-    errors: list[ReadError],
-) -> CheckResult:
+def _run(context: AdapterContext) -> CheckResult:
+    run, _, selected = source_selection(context)
+    source = CommentSource(context.root, CheckDeadline.remaining, 30)
+    try:
+        rows, errors = measure_programs(source, selected, context.language_drivers, program_readers(context))
+    except (GateError, OSError, ValueError) as error:
+        return run.failed(error)
     findings = sorted(
         (_Finding(row.path, row.line, count, language) for language, count, row in rows),
         key=lambda row: (row.path, row.line, row.language, row.definitions),
@@ -172,16 +171,6 @@ def _report_programs(
             errors=[error.text for error in errors],
         ),
     )
-
-
-def _run(context: AdapterContext) -> CheckResult:
-    run, _, languages = source_selection(context)
-    source = CommentSource(context.root, CheckDeadline.remaining, 30)
-    try:
-        rows, errors = _measure_used(context, source, languages)
-    except (GateError, OSError, ValueError) as error:
-        return run.failed(error)
-    return _report_programs(context, run, rows, errors)
 
 
 _parse_spec = partial(occurrence_spec, metric_version="embedded-programs/1")

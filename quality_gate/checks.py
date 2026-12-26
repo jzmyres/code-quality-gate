@@ -69,7 +69,6 @@ from .policy import (
     ConfigError,
     SuiteSpec,
     GateError as GateError,
-    LanguageRegistry,
     PolicyTable,
     CHECK_BUDGET_SECONDS,
     RULE_FIELD,
@@ -427,22 +426,6 @@ class CheckOptions:
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 
-def _language_for_program(
-    drivers: LanguageRegistry,
-) -> Callable[[str], str | None]:
-    """Resolve a missing program to the language whose record names it."""
-    programs: dict[str, str] = {}
-    for language, record in drivers.items():
-        for program in record.programs:
-            programs.setdefault(program, language)
-
-    def resolve(command: str) -> str | None:
-        name = PurePosixPath(command).name.rstrip("-.0123456789")
-        return programs.get(name) or programs.get(command) or SourceLanguage.of_interpreter(command)
-
-    return resolve
-
-
 def _run_check(
     check: CheckDef,
     *,
@@ -474,7 +457,7 @@ def _run_check(
             selection_note=narrowing.selection_note(check),
         )
         selected_descriptor = narrowing.descriptor(check.id, descriptor)
-        with runner.missing_tools(_language_for_program(context.language_drivers)) as missing:
+        with runner.missing_tools(SourceLanguage.of_interpreter) as missing:
             assert selected_descriptor.run is not None
             empty = empty_class_selection(context)
             if empty is None:

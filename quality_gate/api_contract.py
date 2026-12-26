@@ -26,7 +26,7 @@ class ApiSources:
     consumed: frozenset[tuple[str, str]]
     tests: frozenset[str]
     import_roots: tuple[str, ...]
-    error_root: str | None = None
+    error_root: str | None
 
 
 @dataclass(frozen=True, order=True)

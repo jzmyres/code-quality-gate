@@ -1,15 +1,12 @@
 """Accept clean repositories of one language and of several under the whole standard profile."""
 from __future__ import annotations
 
-import subprocess
-import tempfile
 import unittest
 from dataclasses import dataclass
-from pathlib import Path
 
-from support import GATE, FixtureCase, output, report_rows, report_strings
+from support import FixtureCase, output, report_rows, report_strings
 
-from quality_gate import adapters, languages, tools
+from quality_gate import adapters, elisp, shell_lint, tools
 from quality_gate.files import SourceLanguage
 
 __all__ = ()
@@ -19,7 +16,7 @@ __all__ = ()
 class _Sources:
     """Give one language's clean files, its suite runner and the options only it needs."""
 
-    suffix: str
+    programs: tuple[str, ...]
     files: dict[str, str]
     suite: str
     policy: str = ""
@@ -27,7 +24,7 @@ class _Sources:
 
 SOURCES: dict[str, _Sources] = {
     SourceLanguage.PYTHON: _Sources(
-        suffix="py",
+        programs=SourceLanguage.PYTHON.tool_pins,
         files={
             "src/greeting.py": (
                 '"""Compose the greeting shown to a reader."""\n\n\n'
@@ -59,7 +56,7 @@ SOURCES: dict[str, _Sources] = {
         policy='python_import_roots = ["src"]\n',
     ),
     SourceLanguage.LISP: _Sources(
-        suffix="el",
+        programs=(elisp.BATCH_PREFIX[0],),
         files={
             "src/salute.el": (
                 ";;; salute.el --- Salute a reader  -*- lexical-binding: t; -*-\n\n"
@@ -94,7 +91,7 @@ SOURCES: dict[str, _Sources] = {
         suite='suite = "tests/salute-tests.el"\nload_path = ["src"]\n',
     ),
     SourceLanguage.BASH: _Sources(
-        suffix="sh",
+        programs=(SourceLanguage.BASH.value, shell_lint.SHELLCHECK, *SourceLanguage.BASH.tool_pins),
         files={
             "src/hail.sh": (
                 "#!/bin/bash\nset -euo pipefail\n\n"
@@ -119,7 +116,7 @@ def _suite_check(language: str) -> str:
     )
 
 
-def policy_for(files: dict[str, str], selected: tuple[str, ...], suites: tuple[str, ...]) -> str:
+def policy_for(selected: tuple[str, ...], suites: tuple[str, ...]) -> str:
     """Compose a policy that supplies only the settings the gate cannot know."""
     error_root = (
         '\n[api_shape]\nerror_root = "greeting.GreetingError"\n'
@@ -143,46 +140,73 @@ UNREAD: dict[str, set[object]] = {
 }
 
 
-_ISOLATED_PYTHON_FILES = {
-    "greeting.py": (
-        '"""Compose the greeting shown to a reader."""\n\n\n'
-        "def greeting(reader: str) -> str:\n"
-        '    """Address the named reader politely."""\n'
-        '    return f"Hello, {reader}"\n'
-    ),
-    "welcome.py": (
-        '"""Print the greeting for the default reader."""\n'
-        "from greeting import greeting\n\n"
-        'print(greeting("reader"))\n'
-    ),
-    "tests/test_greeting.py": (
-        '"""Check the greeting shown to a reader."""\n'
-        "import unittest\n\n"
-        "from greeting import greeting\n\n\n"
-        "class GreetingTests(unittest.TestCase):\n"
-        '    """Check the greeting shown to a reader."""\n\n'
-        "    def test_greets(self) -> None:\n"
-        '        """Assert the greeting names its reader."""\n'
-        '        self.assertEqual(greeting("friend"), "Hello, friend")\n'
-    ),
-    "ruff.toml": "line-length = 110\n",
-}
-_ISOLATED_PYTHON_POLICY = (
-    "schema = 2\n\n"
-    '[api_shape]\nerror_root = "greeting.GreetingError"\n\n'
-    '[checks.tests]\nadapter = "tests"\n\n'
-    "[checks.tests.python]\n"
-    'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-    'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
-)
-
-
 class AcceptanceTests(FixtureCase):
     enforce_profile = True
 
-    def _unmeasured_in(
-        self, document: dict[str, object], selected: tuple[str, ...],
+    def _isolated_repository(self, language: str | None) -> dict[str, str]:
+        self.repo = self.base / (language or "documents")
+        self.repo.mkdir()
+        self.git("init", "-q", "-b", "main")
+        if language is None:
+            files = {"README.md": "# Fixture\n", "GUIDE.adoc": "= Guide\n"}
+            programs: tuple[str, ...] = ()
+            policy = "schema = 2\n"
+        else:
+            source = SOURCES[language]
+            files = source.files.copy()
+            programs = source.programs
+            policy = policy_for((language,), (language,))
+        if language == SourceLanguage.PYTHON:
+            files["tests/test_programs.py"] = (
+                '"""Check the greeting.\n\n'
+                '>>> import sys\n>>> sys.path.insert(0, "src")\n'
+                '>>> from greeting import greeting\n'
+                '>>> greeting("friend")\n'
+                "'Hello, friend'\n"
+                '"""\n'
+            )
+            files["ruff.toml"] = "line-length = 110\n"
+        for name, content in files.items():
+            self.add_file(name, content)
+        self.write_config(policy)
+        self.commit_all()
+        pins = tools.PINNED_TOOL_LANGUAGES
+        shared = {name for name, owner in pins.items() if owner is None}
+        self.use_tool_cache(self.restricted_tools(*sorted(shared.union(pins.keys() & set(programs)))))
+        return {"PATH": self.restricted_path("git", "python3", *sorted(set(programs) - pins.keys()))}
+
+    def test_each_suite_language_needs_only_its_own_tools_and_policy(self) -> None:
+        languages = [
+            name for name, record in adapters.language_drivers().items()
+            if record.suite is not None or record.suite_languages
+        ]
+        for language in [*languages, None]:
+            environment = self._isolated_repository(language)
+            for base in ((), ("--diff-base", "HEAD")):
+                with self.subTest(language=language, base=base):
+                    result, document = self.run_json("--full", *base, env=environment)
+                    self.assertEqual(result.returncode, 0, output(result))
+                    self.assertEqual(document["decision"], "accepted", output(result))
+                    if language is None:
+                        self.assertEqual(self.check_by_id(document, "clones")["outcome"], "not_applicable")
+                        self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
+
+    def unmeasured_rules(
+        self, selected: tuple[str, ...], suites: tuple[str, ...], files: dict[str, str],
     ) -> dict[str, set[object]]:
+        """Accept clean files under the whole profile and name the required rules that measure no code."""
+        (self.repo / "a.py").unlink()
+        self.add_file("ruff.toml", "line-length = 110\n")
+        for path, content in files.items():
+            self.add_file(path, content)
+        self.write_config(policy_for(selected, suites))
+        self.commit_all()
+        result, document = self.run_json("--full", "--diff-base", "HEAD", env=self.default_tool_env())
+        refused = [
+            (row["id"], row["reason"]) for row in report_rows(document, "checks") if not row["satisfied"]
+        ]
+        self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
         measured = {
             (row["rule"], row["language"]) for row in report_rows(document, "ledger")
             if row["status"] == "measured"
@@ -195,108 +219,6 @@ class AcceptanceTests(FixtureCase):
             language: {rule for rule in read_by_language if (rule, language) not in measured}
             for language in selected
         }
-
-    def _isolated_acceptance(self, requested: str, *, with_base: bool) -> dict[str, set[object]]:
-        records = languages.Languages(adapters.language_drivers()).profiled()
-        cases: dict[str | None, tuple[dict[str, str], str]] = {
-            SourceLanguage.PYTHON: (_ISOLATED_PYTHON_FILES, _ISOLATED_PYTHON_POLICY),
-            SourceLanguage.LISP: (
-                SOURCES[SourceLanguage.LISP].files,
-                policy_for(
-                    SOURCES[SourceLanguage.LISP].files,
-                    (SourceLanguage.LISP,),
-                    (SourceLanguage.LISP,),
-                ),
-            ),
-            SourceLanguage.BASH: (
-                SOURCES[SourceLanguage.BASH].files,
-                policy_for(
-                    SOURCES[SourceLanguage.BASH].files,
-                    (SourceLanguage.BASH,),
-                    (SourceLanguage.BASH,),
-                ),
-            ),
-            None: (
-                {"README.md": "# Fixture\n", "GUIDE.adoc": "= Guide\n"},
-                "schema = 2\n",
-            ),
-        }
-        self.assertEqual(set(cases) - {None}, set(records))
-        pinned = set(tools.load_tools(GATE / "tools.lock.toml"))
-        requested_document: dict[str, object] | None = None
-        for language in (*records, None):
-            with self.subTest(language=language or "documents", base=with_base):
-                files, policy = cases[language]
-                if language == SourceLanguage.PYTHON:
-                    self.accept_types_of(sorted(path for path in files if path.endswith(".py")))
-                own = set(records[language].programs) if language is not None else set()
-                other = {
-                    program for name, record in records.items()
-                    if name != language for program in record.programs
-                } - own
-                others_pinned = sorted(other.intersection(pinned))
-                own_path = sorted(own.difference(pinned))
-                tools_dir = self.restricted_tools(
-                    *(name for name in sorted(pinned) if name not in others_pinned)
-                )
-                self.use_tool_cache(tools_dir)
-                environment = {"PATH": self.restricted_path("git", "python3", *own_path)}
-                with tempfile.TemporaryDirectory(prefix="qg-isolated-", dir=self.base) as directory:
-                    repo = Path(directory) / "repo"
-                    repo.mkdir()
-                    for relative, content in files.items():
-                        target = repo / relative
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        target.write_text(content, encoding="utf-8")
-                    (repo / "quality-gate.toml").write_text(policy, encoding="utf-8")
-                    subprocess.run(
-                        ["git", "init", "-q", "-b", "main"], cwd=repo, env=self.env(),
-                        check=True, capture_output=True,
-                    )
-                    for command in (
-                        ["git", "add", "-A"],
-                        ["git", "-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
-                         "commit", "-q", "-m", "base"],
-                    ):
-                        subprocess.run(command, cwd=repo, env=self.env(), check=True, capture_output=True)
-                    extra = ("--diff-base", "HEAD") if with_base else ()
-                    result = self.run_qg(
-                        "check", "--json", "--full", *extra, env=environment, cwd=repo, repo=repo,
-                    )
-                    document = self.parse_json(result)
-                    self.assertEqual(result.returncode, 0, output(result))
-                    self.assertEqual(document["decision"], "accepted", output(result))
-                    self.assertNotIn("Traceback", result.stderr)
-                    if language is None:
-                        clones = self.check_by_id(document, "clones")
-                        self.assertEqual(clones["outcome"], "not_applicable")
-                        self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
-                    if language == requested:
-                        requested_document = document
-        assert requested_document is not None
-        return self._unmeasured_in(requested_document, (requested,))
-
-    def unmeasured_rules(
-        self, selected: tuple[str, ...], suites: tuple[str, ...], files: dict[str, str],
-    ) -> dict[str, set[object]]:
-        """Accept clean files under the whole profile and name the required rules that measure no code."""
-        if selected == (SourceLanguage.LISP,):
-            return self._isolated_acceptance(SourceLanguage.LISP, with_base=True)
-        if selected == (SourceLanguage.BASH,):
-            return self._isolated_acceptance(SourceLanguage.BASH, with_base=False)
-        (self.repo / "a.py").unlink()
-        self.add_file("ruff.toml", "line-length = 110\n")
-        for path, content in files.items():
-            self.add_file(path, content)
-        self.write_config(policy_for(files, selected, suites))
-        self.commit_all()
-        result, document = self.run_json("--full", "--diff-base", "HEAD", env=self.default_tool_env())
-        refused = [
-            (row["id"], row["reason"]) for row in report_rows(document, "checks") if not row["satisfied"]
-        ]
-        self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        return self._unmeasured_in(document, selected)
 
     def test_a_clean_lisp_repository_leaves_only_the_rules_without_a_reader(self) -> None:
         selected = (SourceLanguage.LISP,)

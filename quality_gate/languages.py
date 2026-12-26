@@ -10,7 +10,6 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
 
 from . import comments
-from .comments import SourceText
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
 from .crap_evidence import CrapDriver
 from .files import DynamicEvaluation, MeasurementUnavailableError, SourceLanguage
@@ -24,7 +23,7 @@ from .test_results import SuiteDriver
 from .type_check import TypesSpec
 
 if TYPE_CHECKING:
-    from . import compat_shims, names, speculative_generality, swallowed_errors
+    from . import compat_shims, embedded_programs, names, speculative_generality, swallowed_errors
     from .api_contract import ApiDriver
     from .untyped_interior import Driver as UntypedInteriorDriver
 
@@ -88,7 +87,7 @@ class Language:
     swallowed_errors: _CommentDriver[swallowed_errors.Finding] | None
     compat_shims: _ShimDriver | None = None
     speculative_generality: _GeneralityDriver | None = None
-    embedded_programs: _CommentDriver[SourceText] | None = None
+    embedded_programs: _CommentDriver[embedded_programs.SourceText] | None = None
     program_definitions: _ProgramDriver | None = None
     env_surface: EnvironmentDriver | None = None
     test_definitions: TestDefinitionsDriver | None = None
@@ -120,8 +119,7 @@ class Language:
     dynamic_evaluations: DynamicEvaluations | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
     suite_languages: tuple[str, ...] = field(default=(), metadata=_FACT)
-    programs: tuple[str, ...] = field(default=(), kw_only=True, metadata=_FACT)
-    required_policy_tables: tuple[str, ...] = field(default=(), kw_only=True, metadata=_FACT)
+    requires_error_root: bool = field(default=False, kw_only=True, metadata=_FACT)
     profile: bool = field(default=True, kw_only=True, metadata=_FACT)
 
     @classmethod

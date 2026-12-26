@@ -23,10 +23,10 @@ from typing import Final, Never
 
 from .fails_first import REFACTOR_PREFIX
 from .guidance import AdapterGuidance
-from . import comments, crap, embedded_programs, usage
+from . import comments, crap, embedded_programs
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule,
-    refuse_language, run_readers, skip_language,
+    declared_reader, refuse_language, run_readers, skip_language,
 )
 from .files import (
     GitInspectionError,
@@ -1432,7 +1432,7 @@ class _RefactorEnv:
     repository: Repository
     readers: Mapping[str, _ShapeReader]
     embedded_languages: frozenset[str]
-    used_languages: frozenset[str]
+    parsers: LanguageRegistry
 
 
 def _build_refactor_env(
@@ -1440,17 +1440,13 @@ def _build_refactor_env(
 ) -> _RefactorEnv:
     drivers = _shape_drivers(context.language_drivers, driver_for)
     readers = _shape_readers(context, drivers)
-    declared = context.language_drivers
-    embedded = usage.declared_languages(declared, embedded_programs.ADAPTER.name)
-    needed = embedded | usage.declared_languages(declared, "program_definitions")
-    use = usage.languages_in_use(
-        context.root, context.inventory_files, context.classes, declared, needed=needed,
+    embedded_languages = frozenset(
+        language for language in readers
+        if declared_reader(context.language_drivers, embedded_programs.ADAPTER.name, language)
+        is not None
     )
-    if use.unread:
-        raise GateError(str(use.unread))
-    embedded_languages = embedded & frozenset(readers) & use.languages
     return _RefactorEnv(
-        context, repository, readers, embedded_languages, use.languages,
+        context, repository, readers, embedded_languages, embedded_programs.program_readers(context),
     )
 
 
@@ -1460,9 +1456,7 @@ def _read_programs(
     if not hosts:
         return
     source = comments.CommentSource(root, CheckDeadline.remaining, 30)
-    programs, errors = embedded_programs.measure_programs(
-        source, hosts, env.context.language_drivers, env.used_languages,
-    )
+    programs, errors = embedded_programs.measure_programs(source, hosts, env.context.language_drivers, env.parsers)
     for error in errors:
         tree.reasons[error.path] = error.text.removeprefix(f"{error.path}: ")
     sources = _RefactorSources()

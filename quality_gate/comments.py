@@ -49,14 +49,6 @@ class Finding:
 
 
 @dataclass(frozen=True)
-class SourceText:
-    """Locate one source string literal and keep the text a program parser reads."""
-    path: str
-    line: int
-    text: str
-
-
-@dataclass(frozen=True)
 class ReadError:
     """Associate a source file with the reason its contents could not be inspected."""
     path: str

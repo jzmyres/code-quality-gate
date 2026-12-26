@@ -483,6 +483,11 @@ class CloneGateTests(FixtureCase):
         self.assertIn("no files selected", result.stderr)
         self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
 
+    def test_empty_clone_selection_reports_the_missed_code_inventory(self) -> None:
+        self.write_config(with_clones())
+        with mock.patch.object(adapters, "select_files", return_value=([], [])):
+            self.clone_failure({}, "the inventory detects 1 files")
+
     def test_clone_adapter_leaves_an_empty_selection_to_dispatch(self) -> None:
         self.write_config(with_clones())
         config = adapters.load_config(self.repo)

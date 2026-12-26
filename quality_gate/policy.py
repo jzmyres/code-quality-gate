@@ -48,16 +48,6 @@ class _LanguageRecord(Protocol):
         """Report whether this language's reader consumes the configured settings files."""
         ...
 
-    @property
-    def programs(self) -> tuple[str, ...]:
-        """Name the programs this language needs, pinned or on PATH."""
-        ...
-
-    @property
-    def required_policy_tables(self) -> tuple[str, ...]:
-        """Name the policy tables required when this language is in use."""
-        ...
-
     def measurement[Reader](self, kind: str) -> Reader | None:
         """Return the reader declared for KIND, or None when the language declares none."""
         ...

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
@@ -156,23 +156,6 @@ def _standard_checks(
     }
 
 
-def _required_languages(drivers: Mapping[str, languages.Language]) -> set[str]:
-    return {
-        language for language, record in drivers.items() if record.required_policy_tables
-    }
-
-
-def _required_policy_tables(
-    used: Collection[str], drivers: Mapping[str, languages.Language],
-) -> set[str]:
-    tables: set[str] = set()
-    for language in used:
-        record = drivers.get(language)
-        if record is not None:
-            tables.update(record.required_policy_tables)
-    return tables
-
-
 def _apply_standard(
     root: Path, config: Config, declared: PolicyTable, drivers: Mapping[str, languages.Language],
 ) -> Config:
@@ -180,10 +163,8 @@ def _apply_standard(
     files, inventory, _ = Inventory(root, config).classify()
     profiled = languages.Languages(drivers).profiled()
     standard = _standard_checks(config, declared, profiled, inventory)
-    used = usage.languages_in_use(
-        root, files, inventory, drivers, needed=_required_languages(drivers),
-    ).languages
-    if config.error_root is None and "api_shape" in _required_policy_tables(used, drivers):
+    roots = {name for name, record in drivers.items() if record.requires_error_root}
+    if config.error_root is None and usage.languages_in_use(root, files, inventory, drivers, roots):
         raise ConfigError(
             f"{config.path}: api_shape.error_root: expected a fully qualified Python class name, "
             "got missing"
