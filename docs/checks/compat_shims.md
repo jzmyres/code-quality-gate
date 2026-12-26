@@ -17,8 +17,8 @@ It uses the inventory language and the shared language registry.
 | Shell | A function whose entire body is one command calling another measured function with only `"$@"` |
 
 For Python `type` statements, unions, subscripted generics, and literals build
-types and pass. For constructs that resolve a target, resolved external symbols
-pass and unresolved targets produce an `error` outcome with a `not measured`
+types and pass. Aliases of literal values, including binary expressions made entirely from
+literal values, pass. For constructs that resolve a target, resolved external symbols pass and unresolved targets produce an `error` outcome with a `not measured`
 diagnostic. Parse failures and missing drivers also produce an `error` outcome
 and name the file.
 Inline comments have no effect.
