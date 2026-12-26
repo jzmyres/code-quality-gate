@@ -18,8 +18,8 @@ the string literals its source files contain, and a separate program parser for 
 The check asks the program parser of each language in use about all extracted literals in one batch,
 then reports one finding per literal, choosing the language whose parser sees the most function and
 class definitions. A missing tool of a language in use fails the check naming the tool and the
-language. No
-driver knows another language, and no name list, marker or size threshold decides what is a program.
+language. No driver knows another language, and no name list, marker or size threshold decides
+what is a program.
 Prose, regular expressions, templates, data and one-line commands are not findings, and string literals in
 test and fixture files are not measured. A finding names the file, line, program language and definition
 count and tells the author to put the program in a source file of its own and pass that file or its text

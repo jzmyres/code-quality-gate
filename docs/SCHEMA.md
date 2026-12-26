@@ -10,13 +10,10 @@ separates execution, the adapter's raw outcome and policy satisfaction. Result
 documents declare `schema = 3`, which adds `caused_by` to every check, naming the root check ids a failure follows from or null for a root
 and for a satisfied entry.
 
-Each language driver record names the programs the language needs, pinned or on PATH, in one
-place. Checks ask only the languages the repository uses, from its file classification and the
-interpreter launches its code visibly names. A repository with no code makes a check with nothing
-of its kind to judge not applicable, and it neither fails nor counts as passed work; a check that
-selects nothing while files of its kind exist still fails.
-Emacs Lisp checks run the `emacs` found on PATH, and only when the repository uses Emacs Lisp.
-Likewise `lint` runs the `shellcheck` found on PATH when the repository uses Bash.
+A check with no applicable inputs reports `not_applicable` and contributes no passed work.
+A check that selects nothing despite applicable inventory entries still fails.
+Emacs Lisp checks use `emacs` on PATH when a file or a visible interpreter launch brings that
+language into use. The lint check uses `shellcheck` on PATH when it selects Bash files.
 
 ## Worker count
 

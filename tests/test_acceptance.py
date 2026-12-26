@@ -8,10 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
-from support import FixtureCase, output, report_rows, report_strings
+from support import FixtureCase, report_rows, report_strings
 
 from quality_gate import adapters, elisp, shell_lint, tools
-from quality_gate.files import SourceLanguage
+from quality_gate.files import Repository, SourceLanguage
 
 __all__ = ()
 
@@ -160,8 +160,18 @@ def _unmeasured(document: dict[str, object], selected: tuple[str, ...]) -> dict[
     }
 
 
-class IsolatedLanguageTests(FixtureCase):
+class _AcceptanceCase(FixtureCase):
     enforce_profile = True
+
+    def assert_accepted(self, result: subprocess.CompletedProcess[str], document: dict[str, object]) -> None:
+        refused = [
+            (row["id"], row["reason"]) for row in report_rows(document, "checks") if not row["satisfied"]
+        ]
+        self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class IsolatedLanguageTests(_AcceptanceCase):
     runs: ClassVar[dict[tuple[str | None, tuple[str, ...]], subprocess.CompletedProcess[str]]]
 
     @classmethod
@@ -184,7 +194,8 @@ class IsolatedLanguageTests(FixtureCase):
     def _isolated_repository(self, language: str | None) -> dict[str, str]:
         self.repo = self.base / (language or "documents")
         self.repo.mkdir()
-        self.git("init", "-q", "-b", "main")
+        repository = Repository(self.repo, env=self.env())
+        repository.run(["init", "-q", "-b", "main"], "isolated repository")
         if language is None:
             files = {"README.md": "# Fixture\n", "GUIDE.adoc": "= Guide\n"}
             programs: tuple[str, ...] = ()
@@ -207,7 +218,8 @@ class IsolatedLanguageTests(FixtureCase):
         for name, content in files.items():
             self.add_file(name, content)
         self.write_config(policy)
-        self.commit_all()
+        repository.run(["add", "-A"], "isolated sources")
+        repository.run(["commit", "-q", "-m", "base"], "isolated base")
         pins = tools.PINNED_TOOL_LANGUAGES
         shared = {name for name, owner in pins.items() if owner is None}
         self.use_tool_cache(self.restricted_tools(*sorted(shared.union(pins.keys() & set(programs)))))
@@ -216,13 +228,8 @@ class IsolatedLanguageTests(FixtureCase):
     def test_each_suite_language_needs_only_its_own_tools_and_policy(self) -> None:
         for (language, base), result in self.runs.items():
             with self.subTest(language=language, base=base):
-                self.assertEqual(result.returncode, 0, output(result))
                 document = self.parse_json(result)
-                refused = [
-                    (row["id"], row["reason"]) for row in report_rows(document, "checks")
-                    if not row["satisfied"]
-                ]
-                self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
+                self.assert_accepted(result, document)
                 if language is None:
                     self.assertEqual(self.check_by_id(document, "clones")["outcome"], "not_applicable")
                     self.assertNotIn("clones/clone", report_strings(document, "rules", "ran"))
@@ -239,8 +246,7 @@ class IsolatedLanguageTests(FixtureCase):
                     self.assertEqual(_unmeasured(document, (language,)), {language: expected})
 
 
-class AcceptanceTests(FixtureCase):
-    enforce_profile = True
+class AcceptanceTests(_AcceptanceCase):
 
     def unmeasured_rules(
         self, selected: tuple[str, ...], suites: tuple[str, ...], files: dict[str, str],
@@ -253,11 +259,7 @@ class AcceptanceTests(FixtureCase):
         self.write_config(policy_for(selected, suites))
         self.commit_all()
         result, document = self.run_json("--full", "--diff-base", "HEAD", env=self.default_tool_env())
-        refused = [
-            (row["id"], row["reason"]) for row in report_rows(document, "checks") if not row["satisfied"]
-        ]
-        self.assertEqual((refused, document["decision"]), ([], "accepted"), result.stderr)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_accepted(result, document)
         return _unmeasured(document, selected)
 
     def test_a_clean_mixed_repository_leaves_only_the_rules_without_a_reader(self) -> None:

@@ -72,9 +72,8 @@ document. See [Exit codes](#exit-codes) and [the result contract](docs/SCHEMA.md
   adapters: `coverage_cp312` on Python 3.12 and `coverage_cp313` on Python 3.13, Linux x86_64. On any
   other interpreter the Python adapters are unsupported and name the running version and the pins.
 
-A repository needs only the tools of the languages it uses: a language's programs are required
-when a judged file is written in it or the repository's code launches its interpreter, and a
-missing tool of a language in use fails the check naming the tool and language.
+A repository needs only the tools of the languages it uses. If a required tool is missing,
+the check fails and names both the language and the tool.
 
 `tools fetch` downloads every pinned tool once; checks never download. The core is standard-library
 Python; only the Python adapters put the pinned coverage wheel on `sys.path`. The command is intended
@@ -112,8 +111,9 @@ and are judged by the same Emacs Lisp checks as consumer code; Python only launc
 The embedded-program check reads Python, Emacs Lisp and shell literals through separate
 drivers and asks each program parser of a language in use about the extracted strings in a batch.
 A language is in use when a judged file of the repository is written in it or the repository's
-code launches its interpreter; a program in a string of a language the repository neither holds
-nor visibly launches is not looked for.
+code visibly launches its interpreter. A computed command whose interpreter the launch reader
+cannot identify adds no language. The gate does not look for a program in a string of a language
+the repository neither holds nor visibly launches.
 `verification.py` measures test counts and source exclusions,
 `source_chars.py` rejects invisible control characters in selected source,
 `path_scope.py` detects hard-coded home paths and escaping relative paths outside test files,
@@ -317,12 +317,11 @@ entries of github-linguist's `languages.yml`, taken 2026-12-25, in lower case un
 To add a language, bind one record in the language registry and put its readers and facts in
 files owned by that language. Name the language in `SourceLanguage` in `quality_gate/files.py`
 with its suffixes and namespaces, and add any new interpreter name to the table beside it. Use
-`None` for unavailable measurements. Each language record also names the programs its language
-needs, pinned or on PATH, in one place, and the one shared answer derives the languages a
-repository uses from its file classification and launches. Shared checks need no change; they
-receive the drivers through their run context. Python runs the gate itself and Git is always
-needed; they are not tools of a language here. A missing tool of a language in use is a named
-gap that fails the check, while a language not in use needs neither its tool nor its parser.
+`None` for unavailable measurements. Shared checks receive the drivers through their run context.
+For each suite language, its record in `tests/test_acceptance.py` supplies a clean application
+and names the programs it needs, pinned or on PATH. The registry test runs each application
+with only those programs and the common tools, with and without a diff base. Git and the
+Python interpreter that runs the gate are common to all repositories.
 
 ### tools
 
