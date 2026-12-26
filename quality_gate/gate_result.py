@@ -99,7 +99,6 @@ class ResultField:
 
 
 _NOT_MEASURED = "not measured"
-_SEVERITY = (CheckOutcome.ERROR, _NOT_MEASURED, CheckOutcome.FAIL)
 _SCHEMA_FIELD = "schema"
 _REASON_FIELD = "reason"
 _GUIDANCE_FIELD = "guidance"
@@ -282,18 +281,21 @@ class CheckResult:
             self.reason or self.diagnostics.error or f"execution {self.execution}, outcome {self.outcome}"
         )
 
-    def _standing(self) -> str:
+    def _standing(self) -> tuple[int, str]:
         """Tell a judge that could not run apart from one without evidence and one with a finding."""
         if (
             self.outcome == CheckOutcome.ERROR
             or self.execution not in (ExecutionOutcome.COMPLETED, "not_run")
         ):
-            return CheckOutcome.ERROR
-        return CheckOutcome.FAIL if self.outcome == CheckOutcome.FAIL else _NOT_MEASURED
+            return 0, CheckOutcome.ERROR
+        if self.outcome == CheckOutcome.FAIL:
+            return 2, CheckOutcome.FAIL
+        return 1, _NOT_MEASURED
 
     def severity(self) -> tuple[bool, int]:
         """Order failures: roots before consequences, then errors, unmeasured checks and findings."""
-        return self.caused_by is not None, _SEVERITY.index(self._standing())
+        rank, _standing = self._standing()
+        return self.caused_by is not None, rank
 
     def _remedy(self) -> str:
         """Return the command the cause names, or the one that repeats the check once the cause is gone."""
@@ -304,7 +306,7 @@ class CheckResult:
 
     def gap_lines(self) -> list[str]:
         """Give a check without a verdict its cause and the one command to resolve it."""
-        standing = self._standing()
+        _rank, standing = self._standing()
         if standing == CheckOutcome.FAIL:
             return []
         return [f"{self.id}: {standing}: {self.cause()}", f"  Command: {self._remedy()}"]

@@ -270,18 +270,7 @@ def _unittest_record(
     *,
     boundary_details: _TestOccurrence = _DEFAULT_TEST_OCCURRENCE,
 ) -> test_results.TestRecord:
-    if native == ExecutionOutcome.RUN_ERROR:
-        outcome = test_results.Outcome.ERRORED
-    elif native in test_shards.FAILED_OUTCOMES:
-        outcome = test_results.Outcome.FAILED
-    else:
-        fixture = test_shards.FIXTURE_OUTCOMES.get(native, native)
-        if fixture == ExecutionOutcome.RUN_ERROR:
-            outcome = test_results.Outcome.NOT_RUN
-        elif fixture == test_shards.SKIPPED:
-            outcome = test_results.Outcome.SKIPPED
-        else:
-            outcome = test_results.Outcome.PASSED
+    outcome = test_results.Outcome(test_shards.PORTABLE_OUTCOMES[native])
     return test_results.TestRecord(
         name,
         outcome,
