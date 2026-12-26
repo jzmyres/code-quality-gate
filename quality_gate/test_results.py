@@ -31,7 +31,7 @@ from .runner import (
 )
 from .runner import run as run
 
-_MEMORY_ERROR = re.compile(r"^[ \t]*MemoryError(?::|[ \t]*$)", re.MULTILINE)
+_MEMORY_ERROR = re.compile(rb"^[ \t]*MemoryError(?::|[ \t]*$)", re.MULTILINE)
 
 
 class Outcome(StrEnum):
@@ -477,7 +477,9 @@ class SuiteRequest:
 
 def _command_exit_reason(child: RunResult, *, has_failing_test: bool = False) -> str:
     reason = f"command exited {child.returncode}"
-    if not has_failing_test and _MEMORY_ERROR.search(child.combined_text):
+    if not has_failing_test and (
+        _MEMORY_ERROR.search(child.combined) or _MEMORY_ERROR.search(child.output_tail)
+    ):
         return f"{reason} after reporting MemoryError (process memory bound {child.memory_bound_text})"
     return reason
 

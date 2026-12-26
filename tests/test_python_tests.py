@@ -207,6 +207,7 @@ class PythonTestsTests(FixtureCase):
         self.add_file(
             "tests/suite.py",
             "import unittest\n"
+            f"print('x' * {runner.CAPTURE_LIMIT})\n"
             "bytearray(128 << 20)\n"
             "class Suite(unittest.TestCase):\n"
             "    def test_started(self):\n"
