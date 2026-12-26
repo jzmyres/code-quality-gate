@@ -668,7 +668,7 @@ class PythonTestsTests(FixtureCase):
         )
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 3, cases_unmeasured=True)
-        self.assertIn("check: tests: python: not measured (no test assertions reader)", result.stderr)
+        self.assertIn("not measured: 1 (no test assertions reader)", result.stderr)
 
     def test_an_opaque_test_command_reports_assertions_not_measured(self) -> None:
         self.add_file(
@@ -680,14 +680,12 @@ class PythonTestsTests(FixtureCase):
         )
         result, document = self.run_tests()
         assert_tests_pass(self, result, document, 2, cases_unmeasured=True)
-        self.assertEqual(
-            [line for line in result.stderr.splitlines() if "assertion" in line],
-            [
-                "check: tests: python: not measured (no test assertions reader)",
-                "check: tests: ledger tests/python: measured "
-                "(read by checks.tests, except no test assertions reader)",
-            ],
-        )
+        assertion_lines = [
+            line for line in result.stderr.splitlines() if "assertion" in line
+        ]
+        self.assertEqual(len(assertion_lines), 1, result.stderr)
+        self.assertTrue(assertion_lines[0].startswith("check: tests (tests): passed ("))
+        self.assertIn("not measured: 1 (no test assertions reader)", assertion_lines[0])
 
     def test_a_lost_summary_names_the_capture_limit(self) -> None:
         self.add_file(

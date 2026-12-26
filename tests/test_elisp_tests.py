@@ -467,7 +467,7 @@ class ElispTests(FixtureCase):
 
     def test_leak_rule_is_not_measured_for_ert_suites(self) -> None:
         result, check = self.assert_outcome("pass")
-        self.assertIn("lisp: not measured (no test leaks reader)", result.stderr)
+        self.assertIn("not measured: 1 (no test leaks reader)", result.stderr)
         self.assertEqual(report_rows(check, "measurement", "missing_readers"), [
             {"language": "lisp", "driver": "test leaks", "paths": []},
         ])

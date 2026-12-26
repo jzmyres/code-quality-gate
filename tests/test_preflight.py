@@ -176,7 +176,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("pkg/d.py", "value = 4\nother = 5\n")
         result, document = self.run_json("--preflight", "--diff-base", base)
-        self.assertIn("tests: not measured (no test source)", result.stderr)
+        self.assertIn("not measured: 4 (no test source reader)", result.stderr)
         self.assertEqual(
             self._not_run_subjects(document), ["tests:shell-tests:not-run:tests/test_generated.py"],
             output(result),

@@ -230,7 +230,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
         self.assertEqual(result.returncode, 0, output(result))
         check = self.check_by_id(document, "lint")
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
-        self.assertIn("check: lint: ledger lint/bash: measured (read by checks.lint)", result.stderr)
+        self.assertIn("check: lint (lint): passed (0 lint diagnostics measured", result.stderr)
 
         self.write_config(config('classes = ["lisp", "python"]\n'))
         result = self.run_qg("check")

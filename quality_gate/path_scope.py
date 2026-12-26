@@ -6,15 +6,14 @@ from __future__ import annotations
 
 import os
 import re
-import sys
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path, PurePosixPath
 
 from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import AdapterContext, AdapterDescriptor, ProfileRule, adapter_selection, CatalogRule
 from .files import Repository
-from .gate_result import CheckResult, ResultField
+from .gate_result import CheckResult, ResultField, measurement_payload
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .thresholds import FindingResult
 
@@ -105,41 +104,44 @@ def _measure(context: AdapterContext, selected: list[str]) -> list[static_findin
     ]
 
 
-def _report_exempt_files(context: AdapterContext, selected_classes: list[str]) -> None:
+def _exempt_files(context: AdapterContext, selected_classes: list[str]) -> dict[str, list[str]]:
+    exempt: dict[str, list[str]] = {}
     for relative in sorted(context.inventory_files):
         name = context.classes.get(relative)
         if name is not None and name not in selected_classes:
-            print(
-                f"{context.prefix}: {relative}: not measured (class {name!r} is not selected)",
-                file=sys.stderr,
-            )
+            exempt.setdefault(f"class {name!r} is not selected", []).append(relative)
+    return exempt
 
 
 def _run_path_scope(context: AdapterContext) -> CheckResult:
     _spec, run, selected, selected_classes = adapter_selection(context)
-    _report_exempt_files(context, selected_classes)
     try:
         occurrences = _measure(context, selected)
     except GateError as error:
         if isinstance(error, ConfigError):
             return run.misconfigured(error)
         return run.failed(error)
-    for row in occurrences:
-        print(
-            f"{context.prefix}: {row.rule}: {row.locations[0]}: {row.identity!r}: expected {_EXPECTED}",
-            file=sys.stderr,
-        )
-    findings = [
-        FindingResult(
+    findings = []
+    for row in static_findings.aggregate("path-scope", occurrences):
+        detail = row.measurement if isinstance(row.measurement, Mapping) else {}
+        literal = detail.get("literal")
+        findings.append(FindingResult(
             subject=row.subject, value=row.value, threshold=0,
             blocking=True, location=row.location,
             measurement=row.measurement, locations=row.locations,
             rule=row.rule,
-        )
-        for row in static_findings.aggregate("path-scope", occurrences)
-    ]
+            message=f"{literal!r}: expected {_EXPECTED}",
+        ))
     outcome, reason = ("fail", f"{len(findings)} path scope findings") if findings else ("pass", None)
-    return run.result(outcome, findings=findings, reason=reason)
+    result = run.result(
+        outcome, findings=findings, reason=reason,
+        measurement=measurement_payload({
+            "files": len(selected),
+            "left_out": _exempt_files(context, selected_classes),
+        }),
+    )
+    result.summary = f"{len(selected)} files measured"
+    return result
 
 
 ADAPTER = AdapterDescriptor(

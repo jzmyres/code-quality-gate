@@ -43,7 +43,8 @@ class GuidanceTests(FixtureCase):
         result = self.run_qg("check")
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
-        self.assertEqual(lines[-1], "check: failed (smoke)")
+        self.assertEqual(lines[-2], "check: failed (smoke)")
+        self.assertEqual(lines[-1], "check: --json holds every detail this log leaves out")
         self.assertIn("check: standard: python3 -I qg.py standard", lines)
         self.assertNotIn("Fix order:", lines)
         self.assertNotIn("Principles:", lines)
@@ -141,7 +142,8 @@ class GuidanceTests(FixtureCase):
         result = self.run_qg("check")
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
-        self.assertEqual(lines[-1], "check: failed (unused, arch, comments)")
+        self.assertEqual(lines[-2], "check: failed (unused, arch, comments)")
+        self.assertEqual(lines[-1], "check: --json holds every detail this log leaves out")
         matches = [line for line in lines if "later work" in line]
         self.assertEqual(len(matches), 1, result.stderr)
         later = matches[0]

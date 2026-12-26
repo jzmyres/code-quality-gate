@@ -2002,7 +2002,7 @@ class ToolUseVerificationTests(FixtureCase):
         shutil.rmtree(installation)
         result, document = self.run_json(tools_dir=tools)
         self.unsupported_check(result, document, str(binary))
-        self.assertIn("check: smoke: python: not measured (missing ruff)", result.stderr)
+        self.assertIn("not measured: 1 (missing ruff", result.stderr)
 
     def test_unreadable_tool_entry_is_unsupported_before_it_runs(self) -> None:
         tools, installation, binary, _sentinel, expected = self.ruff_tool()

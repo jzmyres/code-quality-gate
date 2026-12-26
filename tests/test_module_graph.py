@@ -3279,13 +3279,14 @@ adapter = "clones"
             })
             diagnostics.append(
                 f"check: module-graph: module_graph/{rule}: metric: {name}: "
-                f"value 1 exceeds threshold 0 at {location}"
+                f"value 1 exceeds threshold 0 (bound 0) at {location}"
             )
         self.assertEqual([row for row in report_rows(check, "findings")
                           if "rule" not in report_object(row, "measurement")], findings)
+        self.assertIn("check: module-graph: failed (", result.stderr)
         finding_lines = [
             line for line in result.stderr.splitlines()
-            if line.startswith("check: module-graph:") and '["' not in line and ": ledger " not in line
+            if line.startswith("check: module-graph: module_graph/") and '["' not in line
         ]
         self.assertEqual(finding_lines, diagnostics)
 
@@ -3674,7 +3675,10 @@ adapter = "clones"
         repeated = ["runpy.run_path", "runpy.run_path"]
         self.assertEqual([row["operand"] for row in report_rows(tree, "unresolved")], repeated)
         original_diagnostic = "a.py:1: unresolved path load runpy.run_path"
-        self.assertEqual(result.stderr.count(original_diagnostic), 2)
+        self.assertEqual(result.stderr.count(original_diagnostic), 0)
+        for identifier in ("module-graph", "wide-graph"):
+            row = self.check_by_id(document, identifier)
+            self.assertEqual(len(report_rows(row, "measurement", "unresolved")), 2)
 
     def declare_rewrite_command(self, path: str, replacement: str, status: int = 0) -> None:
         from quality_gate import gate_result, runner
@@ -3744,7 +3748,12 @@ status = {status}
                     self.assertEqual(
                         report_value(graph, "measurement", "edges"), [edge("driver.py", target, 1)]
                     )
-                self.assertEqual(result.stderr.count("diagnostic.py:1: unresolved path load"), 2)
+                self.assertEqual(result.stderr.count("diagnostic.py:1: unresolved path load"), 0)
+                for identifier in ("module-graph", "wide-graph"):
+                    graph = self.check_by_id(document, identifier)
+                    self.assertEqual(
+                        len(report_rows(graph, "measurement", "unresolved")), 1,
+                    )
 
     def test_measure_tree_preserves_occurrences_in_advisory_cycles(self) -> None:
         forward = module_graph.Edge("left/a.sh", "right/b.py", 1, "source")

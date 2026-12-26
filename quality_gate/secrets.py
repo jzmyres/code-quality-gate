@@ -244,7 +244,9 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
                 context.language_drivers,
             )
             scan = _scan(binary, context.root.resolve(), Path(directory), selected)
-            return _secrets_result(check_run, scan, CHECK_BUDGET_SECONDS)
+            result = _secrets_result(check_run, scan, CHECK_BUDGET_SECONDS)
+            result.summary = f"{len(selected)} files scanned"
+            return result
     except (GateError, OSError, ValueError) as error:
         print(f"{context.prefix}: {error}", file=sys.stderr)
         return check_run.result(

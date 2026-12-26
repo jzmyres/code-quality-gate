@@ -141,8 +141,7 @@ decisions() {
         self.assertEqual(report_value(check, "measurement", "unmeasured"), [
             {"path": "example.sh", "reason": "no Bash trace (#!/bin/sh)"},
         ])
-        self.assertIn("example.sh: not measured", result.stderr)
-        self.assertIn("#!/bin/sh", result.stderr)
+        self.assertIn("not measured: 1 (no Bash trace (#!/bin/sh))", result.stderr)
 
     def test_the_ledger_names_a_script_without_a_trace(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT).chmod(0o755)

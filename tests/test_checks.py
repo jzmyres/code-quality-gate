@@ -116,12 +116,9 @@ adapter = "comments"
             ("bash", "measured", "read by checks.source-chars", ["tests/one.sh", "tests/two.sh"]),
             ("python", "measured", "read by checks.source-chars", ["tests/test_example.py"]),
         ], result.stderr)
-        unknown_notice = "check: comments: unknown language: not measured"
-        expected = (
-            f"{unknown_notice} (no comments reader for 3 files: "
-            ".gitignore, tests/one.example, tests/two.example)"
-        )
-        self.assertEqual(lines.count(expected), 1, result.stderr)
+        comment_lines = [line for line in lines if line.startswith("check: comments (comments): passed")]
+        self.assertEqual(len(comment_lines), 1, result.stderr)
+        self.assertIn("not measured: 3 (no comments reader)", comment_lines[0], result.stderr)
         self.assertNotIn("bash: not measured (no lint reader)", result.stderr)
         self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])
@@ -145,11 +142,12 @@ adapter = "comments"
             result, document = self.run_json("--only", "comments", env=self.default_tool_env())
 
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn(
-            f"{unknown_notice} (no comments reader for 13 files: "
-            f".gitignore, {', '.join(extra_paths[:9])} and 3 more)",
-            result.stderr.splitlines(),
-        )
+        comment_lines = [
+            line for line in result.stderr.splitlines()
+            if line.startswith("check: comments (comments): passed")
+        ]
+        self.assertEqual(len(comment_lines), 1, result.stderr)
+        self.assertIn("not measured: 13 (no comments reader)", comment_lines[0], result.stderr)
         check = self.check_by_id(document, "comments")
         self.assertIn({
             "language": None,
@@ -340,7 +338,7 @@ class CheckHelperContractTests(unittest.TestCase):
             (failed.id, failed.outcome, failed.execution, failed.satisfied, failed.reason),
             (Builtin.HYGIENE, "fail", ExecutionOutcome.RUN_ERROR, False, "hygiene: cannot list files"),
         )
-        self.assertIn("hygiene: cannot list files\n", stderr.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
 
     def test_replay_attribution_names_only_a_gate_error_cause_chain(self) -> None:
         from quality_gate import checks, policy

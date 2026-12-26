@@ -194,7 +194,7 @@ class CloneGateTests(FixtureCase):
         env = self.clone_env([])
         result = self.run_qg("check", env=env)
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("clones: 0 clones", result.stdout)
+        self.assertIn("check: clones (clones): passed (0 clones", result.stdout)
 
 
 
@@ -222,7 +222,7 @@ class CloneGateTests(FixtureCase):
         result = self.run_qg("check", env=self.default_tool_env())
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("clones: 0 clones", result.stdout)
+        self.assertIn("check: clones (clones): passed (0 clones", result.stdout)
 
     def test_real_scan_can_prove_all_inputs_are_below_the_minimum(self) -> None:
         self.write_config(with_clones())
@@ -231,7 +231,7 @@ class CloneGateTests(FixtureCase):
         self.add_file("dense.py", unique_assignments().strip().replace("\n", "; "))
         result = self.run_qg("check", env=self.default_tool_env())
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("clones: 0 clones", result.stdout)
+        self.assertIn("check: clones (clones): passed (0 clones", result.stdout)
 
     def test_absent_baseline_with_clone_fails(self) -> None:
         env = self.clone_env(

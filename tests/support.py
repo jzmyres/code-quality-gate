@@ -516,9 +516,12 @@ class FixtureCase(unittest.TestCase):
         self.assertEqual(report_value(check, "measurement", "missing_tools"), [
             {"language": language, "tool": tool},
         ])
-        self.assertIn(
-            f"check: {report_text(check, 'id')}: {language}: not measured (missing {tool})", result.stderr,
+        summary = next(
+            line for line in result.stderr.splitlines()
+            if line.startswith(f"check: {report_text(check, 'id')}") and "not measured:" in line
         )
+        self.assertIn("not measured:", summary)
+        self.assertIn(f"missing {tool}", summary)
 
     def run_evidence_check(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         """Run real adapters with fatal resource warnings and record the run directory."""

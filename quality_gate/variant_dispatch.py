@@ -327,14 +327,16 @@ def _finish(
     if evaluation is None:
         assert failure is not None
         return run.measured(failure, measurement=measurement_payload(measurement), reason=failure)
+    result = run.measured(
+        evaluation.outcome, evaluation=evaluation, measurement=measurement_payload(measurement),
+    )
+    result.summary = f"{count} owners measured"
     if evaluation.satisfied:
         print(
             f"{run.prefix}: {count} owners measured",
             flush=True,
         )
-    return run.measured(
-        evaluation.outcome, evaluation=evaluation, measurement=measurement_payload(measurement),
-    )
+    return result
 
 
 def _run_variant_dispatch(

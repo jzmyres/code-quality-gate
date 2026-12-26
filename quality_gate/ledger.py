@@ -22,7 +22,8 @@ from .runner import ExecutionOutcome
 from .tools import PINNED_TOOL_LANGUAGES
 
 MEASURED = "measured"
-_NOT_MEASURED = "not measured"
+NOT_MEASURED = "not measured"
+EXCLUDED = "excluded"
 _DYNAMIC_EVALUATIONS = "dynamic_evaluations"
 _DYNAMIC_KIND = "dynamic-evaluation"
 
@@ -128,14 +129,14 @@ class _Gaps:
 def _verdict(result: CheckResult, check_id: str, language: str | None, gaps: _Gaps) -> tuple[str, str]:
     """Give the status and reason of a language the check read."""
     if language in gaps.causes:
-        return _NOT_MEASURED, gaps.causes[language]
+        return NOT_MEASURED, gaps.causes[language]
     if (
         result.execution != ExecutionOutcome.COMPLETED
         or result.outcome in (CheckOutcome.ERROR, "unsupported")
     ):
-        return _NOT_MEASURED, result.cause()
+        return NOT_MEASURED, result.cause()
     if result.outcome == CheckOutcome.NOT_APPLICABLE:
-        return "excluded", result.cause()
+        return EXCLUDED, result.cause()
     reason = f"read by checks.{check_id}"
     return MEASURED, f"{reason}, except {gaps.partial[language]}" if language in gaps.partial else reason
 
@@ -162,7 +163,7 @@ def _rows(
     selected = frozenset(read)
     for path in sorted(judged):
         reason = f"the check leaves out class {context.classes[path]}"
-        groups[verdict if path in selected else ("excluded", reason)].append(path)
+        groups[verdict if path in selected else (EXCLUDED, reason)].append(path)
     return [_entry(context, language, group, paths) for group, paths in groups.items()]
 
 
@@ -188,7 +189,7 @@ def _unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
             f"{prefix}: ledger {entry['rule']}/{label}: {entry['status']} ({entry['reason']})",
             file=sys.stderr,
         )
-        if entry["status"] == _NOT_MEASURED:
+        if entry["status"] == NOT_MEASURED:
             causes.append(f"{label}: {entry['reason']}")
     return causes
 
@@ -196,7 +197,7 @@ def _unmeasured(prefix: str, entries: Sequence[LedgerEntry]) -> list[str]:
 def _dynamic_entry(context: AdapterContext, language: str | None, site: DynamicEvaluation) -> LedgerEntry:
     subject = f"{site.path}:{site.line}"
     reason = f"{subject}: dynamic evaluation {site.construct} not measured"
-    entry = _entry(context, language, (_NOT_MEASURED, reason), [site.path])
+    entry = _entry(context, language, (NOT_MEASURED, reason), [site.path])
     entry["kind"] = _DYNAMIC_KIND
     entry["subject"] = subject
     return entry
@@ -211,7 +212,7 @@ def _dynamic_language_entries(
     try:
         sites = reader(context.root, paths)
     except (GateError, OSError, ValueError) as error:
-        return [_entry(context, language, (_NOT_MEASURED, f"dynamic evaluation not read ({error})"), paths)]
+        return [_entry(context, language, (NOT_MEASURED, f"dynamic evaluation not read ({error})"), paths)]
     return [_dynamic_entry(context, language, site) for site in sites]
 
 

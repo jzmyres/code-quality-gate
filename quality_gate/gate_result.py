@@ -199,6 +199,7 @@ class _CheckReport(_SuiteReportFields):
     measurement: NotRequired[Measurement]
     selection: NotRequired[_CheckSelection]
     definitions: NotRequired[Sequence[EdebugDefinition]]
+    summary: NotRequired[str]
 
 
 class _ReaderGap(NamedTuple):
@@ -261,6 +262,7 @@ class CheckResult:
     unmeasured_sites: tuple[DynamicEvaluation, ...] = ()
     ledger: tuple[LedgerEntry, ...] = ()
     graph: Extraction | None = None
+    summary: str | None = None
 
     def is_satisfied(self) -> bool:
         """Resolve policy satisfaction from the explicit verdict or the recorded outcome."""
@@ -370,6 +372,8 @@ class CheckResult:
             measurement = {ResultField.FUNCTION_MEASUREMENTS: [], **(measurement or {})}
         if measurement is not None:
             document["measurement"] = measurement
+        if self.summary is not None:
+            document["summary"] = self.summary
         return document
 
     def _location_coverage(self) -> str:
@@ -645,8 +649,10 @@ class CheckRun:
         if evaluation is None:
             return self.measured(failure or CheckOutcome.ERROR, reason=failure)
         result = self.measured(evaluation.outcome, evaluation=evaluation, measurement=measurement)
-        if summary is not None and evaluation.satisfied:
-            print(f"{self.prefix}: {summary}", flush=True)
+        if summary is not None:
+            result.summary = summary
+            if evaluation.satisfied:
+                print(f"{self.prefix}: {summary}", flush=True)
         return result
 
     def rejected(self, messages: list[str], measurement: Measurement | None = None) -> CheckResult:
@@ -743,10 +749,18 @@ class CheckRun:
     def finish(self, result: CheckResult, leftover: str | None, combined: str | None = None) -> CheckResult:
         """Report a suite result with its child's output, after adding any temporary-path problem."""
         result.add_failure(leftover)
+        text = "" if combined is None else combined.rstrip()
+        if text:
+            encoded = text.encode("utf-8")
+            result.diagnostics.output_tail = encoded[-4096:].decode("utf-8", "replace")
+            result.diagnostics.output_truncated = (
+                result.diagnostics.output_truncated or len(encoded) > 4096
+            )
+            result.diagnostics.output_bytes = max(result.diagnostics.output_bytes, len(encoded))
         if result.reason is not None:
             self._print(result.reason)
-        if combined is not None and combined.strip():
-            print(combined.rstrip(), file=sys.stderr)
+        if text:
+            print(text, file=sys.stderr)
         return result
 
 

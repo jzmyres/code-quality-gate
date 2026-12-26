@@ -959,15 +959,28 @@ def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
 
 def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]) -> CheckResult:
     result = _verdict(run, evidence)
-    result.findings = evidence.ordered_findings()
+    result.findings = [
+        {**row, "message": _finding_line(row).removeprefix(f"{row['rule']}: ")}
+        for row in evidence.ordered_findings()
+    ]
+    summaries = evidence.summary(run.prefix)
+    result.summary = summaries[0].removeprefix(f"{run.prefix}: ") if summaries else None
     result.resolved_base = sha
     red = sorted(evidence.red, key=lambda test: (test.name, test.file))
-    new, altered = evidence.counts["new"], evidence.counts["altered"]
+    red_names: list[str] = []
+    red_details: list[_TestDetails] = []
+    for test in red:
+        red_names.append(test.name)
+        red_details.append(test.report())
     result.measurement = measurement_payload({
-        "new_tests": new, "altered_tests": altered, "proved_red": len(red),
-        "red_tests": [test.name for test in red], "red_test_details": [test.report() for test in red],
-        "unmeasured_suites": unsupported, "test_only": evidence.test_only,
-        "commit_kind": "preserving" if evidence.preserving else "strict",
+        "new_tests": evidence.counts["new"],
+        "altered_tests": evidence.counts["altered"],
+        "proved_red": len(red),
+        "red_tests": red_names,
+        "red_test_details": red_details,
+        "unmeasured_suites": unsupported,
+        "test_only": evidence.test_only,
+        "commit_kind": ("strict", "preserving")[evidence.preserving],
     })
     evidence.duration_seconds = result.duration_seconds
     evidence.unsupported = unsupported

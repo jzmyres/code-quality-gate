@@ -128,7 +128,7 @@ _SCOPE_FIELDS = {"scope", "base", "resolved_base", "changed_paths", "widening_re
 _CHECK_FIELDS = {
     "id", "kind", "adapter", "evidence", "metric_version", "execution", "outcome",
     "satisfied", "caused_by", "budget_seconds", "findings",
-    "reason", "location_coverage", "tool",
+    "reason", "location_coverage", "tool", "summary", "output",
 }
 _GRAPH_DETAIL = {
     "module_count": "modules",

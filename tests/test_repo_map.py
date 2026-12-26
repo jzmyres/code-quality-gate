@@ -1659,7 +1659,11 @@ class RepoMapTests(FixtureCase):
         saved = self.base / "saved-map.json"
         result = self.run_qg("check", "--only", "tree", "--json", "--map", str(destination))
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(result.stderr.count("check: inventory\n"), 1)
+        inventory_lines = [
+            line for line in result.stderr.splitlines()
+            if line.startswith("check: inventory (inventory): passed (")
+        ]
+        self.assertEqual(len(inventory_lines), 1)
         source.write_text(result.stdout, encoding="utf-8")
         projection = gate_result.project_repository_map(
             source.read_text(encoding="utf-8"), checks.DECISION_MESSAGES, adapters=ADAPTERS,

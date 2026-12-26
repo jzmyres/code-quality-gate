@@ -54,7 +54,7 @@ class ShellLintTests(FixtureCase):
         self.add_file("one.sh", "#!/bin/bash\nexit 0\n")
         result, document = self.run_json("--only", "lint", env={"PATH": self.restricted_path("git")})
         check = self.check_by_id(document, "lint")
-        self.assertIn("bash: not measured (missing shellcheck)", result.stderr)
+        self.assertIn("not measured: 1 (missing shellcheck)", result.stderr)
         self.assert_missing_tool(result, check, language="bash", tool="shellcheck")
 
     def test_a_report_that_contradicts_the_exit_status_names_the_tool_and_the_file(self) -> None:

@@ -412,6 +412,7 @@ def _report_resources(
     result.report_fields["test_resources"] = measurement_payload(
         {**summary, **costliest, "cpu_reason": cpu_reason},
     )
+    result.summary = f"{_suite_summary_text(result)}, {memory_text(summary)}"
     path = context.evidence_dir / "test-resources.json"
     try:
         path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")

@@ -317,8 +317,7 @@ class CheckTests(FixtureCase):
         result = self.run_qg("check", env=env)
         text = output(result)
         self.assertEqual(result.returncode, 0, text)
-        self.assertIn("check: clones (clones)", text)
-        self.assertIn("check: clones: 0 clones", text)
+        self.assertIn("check: clones (clones): passed (0 clones", text)
         self.assertIn("check: passed (4 checks)", text)
 
     def check_failure(self, *needles: str, env: dict[str, str] | None = None) -> None:
@@ -637,10 +636,13 @@ class ConcurrentCheckTests(FixtureCase):
             return stub_check_result(context.check, 60)
 
         stdout = self.run_independent_checks(run)
-        self.assertEqual(
-            [line for line in stdout.splitlines() if line.endswith((" start", " finish"))],
-            ["first start", "first finish", "second start", "second finish"],
-        )
+        check_lines = [
+            line for line in stdout.splitlines()
+            if line.startswith("check: ") and "(pooled-stub): passed (" in line
+        ]
+        self.assertEqual([line.split()[1] for line in check_lines], ["first", "second"])
+        self.assertNotIn("first start", stdout)
+        self.assertNotIn("second finish", stdout)
 
     def test_suite_and_command_run_alone_in_the_parent(self) -> None:
         parent = os.getpid()
@@ -752,7 +754,7 @@ class ConcurrentCheckTests(FixtureCase):
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first", "second", "dependent")
 
-    def test_adjacent_module_graph_checks_report_diagnostics_once(self) -> None:
+    def test_adjacent_module_graph_checks_discard_console_diagnostics(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
             if context.check.adapter == "module_graph":
                 cache = context.graph_cache
@@ -771,7 +773,7 @@ class ConcurrentCheckTests(FixtureCase):
             result = self.run_qg("check")
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_check_runs("first", "graph-one", "graph-two")
-        self.assertEqual(result.stderr.splitlines().count("graph diagnostic"), 1)
+        self.assertEqual(result.stderr.splitlines().count("graph diagnostic"), 0)
 
     def test_link_language_is_read_before_the_first_check(self) -> None:
         target = self.add_file("script.py", "#!/usr/bin/env python3\n")
@@ -852,7 +854,7 @@ class ConcurrentCheckTests(FixtureCase):
         self.assert_check_runs("first", "second", "second", "third", "fourth")
         self.assertEqual(
             [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
-            ["first delivered", "second delivered", "third delivered", "fourth delivered"],
+            [],
         )
 
     def test_worker_failures_are_kept_when_replays_succeed(self) -> None:
@@ -879,7 +881,7 @@ class ConcurrentCheckTests(FixtureCase):
         self.assert_check_runs("first", "second", "third", "second", "third")
         self.assertEqual(
             [line for line in result.stdout.splitlines() if line.endswith(" delivered")],
-            ["first delivered", "second delivered", "third delivered"],
+            [],
         )
 
     def test_matching_replay_exposes_another_completed_worker_failure(self) -> None:
@@ -1058,7 +1060,7 @@ class ConcurrentCheckTests(FixtureCase):
             result = self.run_qg("check")
         self.assert_check_runs("first", "second", "third")
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertIn("first delivered", result.stdout.splitlines())
+        self.assertNotIn("first delivered", result.stdout.splitlines())
         self.assertIn("during second: concurrent batch", result.stderr)
         for marker in (worker, peer, tool):
             pid = int(marker.read_text(encoding="utf-8"))
@@ -1232,11 +1234,11 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
                     stack.enter_context(measure)
                 return _measure_unit_in_worker((check,), dispatch=dispatch, stdout_name=stdout_name)
 
-    def test_measure_returns_the_results_and_the_recorded_output(self) -> None:
+    def test_measure_returns_the_results_and_discards_console_output(self) -> None:
         delivery = self.measure_unit("stdout")
         assert delivery.results is not None
         self.assertEqual([result.id for result in delivery.results], ["unit"])
-        self.assertIn(("stdout", False, "unit measured"), delivery.output)
+        self.assertEqual(delivery.output, [])
 
     def test_a_measure_that_raises_delivers_its_failure(self) -> None:
         delivery = self.measure_unit("stderr", failing=True)

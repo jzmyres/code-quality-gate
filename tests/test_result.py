@@ -629,8 +629,10 @@ adapter = "comments"
         result, document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["decision"], "accepted")
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[-1], "check: --json holds every detail this log leaves out")
         self.assertRegex(
-            result.stderr.splitlines()[-1],
+            lines[-2],
             r"^check: passed \(3 checks\); \d+ rules ran: inventory/.*, hygiene/.*, "
             r"source_chars/character, .*; \d+ rules not run: ",
         )
@@ -655,7 +657,9 @@ adapter = "comments"
             with self.subTest(args=args):
                 log = self.merged_check("--diff-base", "HEAD", *args, status=1)
                 self.assertIn("check: skipped: path_scope/path-scope:", log)
-                self.assertEqual(log.splitlines()[-1], "check: failed (reject, skipped)")
+                lines = log.splitlines()
+                self.assertEqual(lines[-2], "check: failed (reject, skipped)")
+                self.assertEqual(lines[-1], "check: --json holds every detail this log leaves out")
 
     def test_unterminated_tool_output_still_leaves_one_parseable_record(self) -> None:
         self.default_tool_env()
@@ -678,7 +682,9 @@ tests_pattern = '(NOMATCH)'
         with mock.patch.object(gate_result, "run_document", wraps=gate_result.run_document) as sample:
             result, document = self.run_json()
         self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
-        self.assertRegex(result.stderr.splitlines()[-1], r"^check: passed \(3 checks\); \d+ rules ran: ")
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[-1], "check: --json holds every detail this log leaves out")
+        self.assertRegex(lines[-2], r"^check: passed \(3 checks\); \d+ rules ran: ")
         sample.assert_called_once_with(self.repo, document["policy_sha256"])
 
     def test_git_inspections_preserve_index_bytes_after_a_tracked_mtime_change(self) -> None:

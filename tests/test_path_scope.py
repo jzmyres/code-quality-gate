@@ -122,8 +122,14 @@ adapter = "path_scope"
         self.add_file(TEST_DATA, "remote = /home/alice\nescape = ../../settings\n")
         self.commit_all()
         self.assert_paths([])
-        result, _document = self.run_json("--only", CHECK)
-        self.assertIn(f"{TEST_DATA}: not measured (class 'fixture' is not selected)", result.stderr)
+        result, document = self.run_json("--only", CHECK)
+        lines = [line for line in result.stderr.splitlines() if line.startswith(f"check: {CHECK} ")]
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertIn("not measured: 1 (class 'fixture' is not selected)", lines[0])
+        check = self.check_by_id(document, CHECK)
+        self.assertEqual(report_object(check, "measurement")["left_out"], {
+            "class 'fixture' is not selected": [TEST_DATA],
+        })
 
     def test_system_paths_and_urls_are_allowed(self) -> None:
         self.add_file(SOURCE, """

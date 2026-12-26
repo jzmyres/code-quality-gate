@@ -172,7 +172,7 @@ class VerificationTests(FixtureCase):
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertNotIn(":not-run:", json.dumps(check["findings"]))
-        self.assertIn("check: verification: tests: not measured (no suite file)", result.stderr)
+        self.assertIn("not measured: 1 (no suite file reader)", result.stderr)
         self.assertIn(
             {"language": "python", "driver": "suite file", "paths": []},
             report_rows(check, "measurement", "missing_readers"),

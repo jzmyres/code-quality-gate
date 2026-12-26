@@ -280,6 +280,7 @@ def _run(context: AdapterContext) -> CheckResult:
     outcome = CheckOutcome.FAIL if findings else CheckOutcome.PASS
     print(f"{context.prefix}: {reason}", file=sys.stderr)
     result = run.result(outcome, findings=findings, reason=reason)
+    result.summary = f"module-depth: {reason}"
     run.refuse_sources(result, refusals)
     return result
 
