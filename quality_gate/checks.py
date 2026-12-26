@@ -26,7 +26,7 @@ from types import FrameType, MappingProxyType
 from typing import Final, Literal, TextIO, TypedDict
 
 from . import gate_result as gate_result
-from . import ledger, runner
+from . import guidance, ledger, runner
 from .adapter_core import AdapterContext, CatalogRule, ProfileRule
 from .adapters import (
     ADAPTERS,
@@ -57,10 +57,10 @@ from .gate_result import (
 )
 from .graph_evidence import DependencyGraph, Direction
 from .guidance import (
-    BUILTIN_CHECKS, advice_lines, fix_lines, general_lines, load_guidance, run_guidance, validate_advice,
+    BUILTIN_CHECKS, advice_lines, general_lines, load_guidance, run_guidance, validate_advice,
 )
 from .identity import RunIdentity
-from .json_input import JsonObject, array, field as json_field, load_json, mapping
+from .json_input import JsonObject, JsonValue, array, field as json_field, load_json, mapping
 from .policy import (
     Builtin,
     CheckDef,
@@ -1040,8 +1040,7 @@ def _builtin_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
         for result in results
-        if result.kind in Builtin
-        and not result.is_satisfied()
+        if result.kind in Builtin and not result.is_satisfied()
     ]
 
 
@@ -1053,8 +1052,75 @@ def _check_failures(results: list[CheckResult]) -> list[str]:
     ]
 
 
-def _rejection_lines(results: list[CheckResult], fixes: list[str]) -> list[str]:
-    """Report consequences and the fix guidance before the rejection verdict."""
+def _nonempty_text(value: JsonValue | None) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _first_text(record: JsonObject, keys: tuple[str, ...], default: str) -> str:
+    for key in keys:
+        value = _nonempty_text(record.get(key))
+        if value is not None:
+            return value
+    return default
+
+
+def _item_lines(rank: int, item: JsonObject) -> list[str]:
+    name = _first_text(item, ("check",), "")
+    if item.get("kind") == "check":
+        standing = _first_text(item, ("standing",), ExecutionOutcome.RUN_ERROR)
+        reason = _first_text(item, ("reason",), "")
+        lines = [f"  {rank}. {name}: {standing}: {reason}"]
+        command = _first_text(item, ("command",), "")
+        if command:
+            lines.append(f"  Command: {command}")
+        return lines
+    location = _first_text(item, ("location", "subject"), name)
+    detail = _first_text(item, ("detail", "message", "subject"), "finding")
+    count = item.get("count")
+    count_text = f" ({count} findings)" if type(count) is int and count > 1 else ""
+    return [f"  {rank}. {name} {location}{count_text}: {detail}"]
+
+
+def _item_advice_lines(document: gate_result.RunDocument, items: list[JsonObject]) -> list[str]:
+    adapters = {row["id"]: row["adapter"] for row in document["checks"]}
+    guidance = document["guidance"]["adapters"]
+    lines: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        check = _nonempty_text(item.get("check"))
+        if check is None or check in seen:
+            continue
+        seen.add(check)
+        lines.extend(advice_lines(check, guidance[adapters[check]]))
+    return lines
+
+
+def _remaining_part(raw: JsonValue) -> str | None:
+    row = mapping(raw, "remaining findings")
+    layer = _nonempty_text(row.get("layer"))
+    count = row.get("findings")
+    if layer is None or type(count) is not int:
+        return None
+    noun = "finding" if count == 1 else "findings"
+    return f"{layer} {count} {noun}"
+
+
+def _later_line(model: JsonObject) -> str | None:
+    remaining = model.get(guidance.REMAINING)
+    if not isinstance(remaining, list):
+        return None
+    parts = [part for raw in remaining if (part := _remaining_part(raw)) is not None]
+    if not parts:
+        return None
+    return (
+        f"check: later layers wait: {', '.join(parts)}; "
+        "run the check again before working on them"
+    )
+
+
+def _failure_summary(results: list[CheckResult]) -> tuple[list[str], list[str]]:
     by_id = {result.id: result for result in results}
     roots: list[str] = []
     consequences: list[str] = []
@@ -1065,10 +1131,35 @@ def _rejection_lines(results: list[CheckResult], fixes: list[str]) -> list[str]:
         else:
             consequences.append(f"{name} because {', '.join(caused_by)}")
     roots.sort(key=lambda name: by_id[name].severity())
-    lines = []
+    return roots, consequences
+
+
+def _header_lines(
+    model: JsonObject, later: str | None, consequences: list[str],
+) -> list[str]:
+    lines: list[str] = []
     if consequences:
         lines.append(f"check: consequences ({'; '.join(consequences)})")
-    lines.extend(fixes)
+    lines.append("check: standard: python3 -I qg.py standard")
+    if model.get(guidance.VALUE_ONLY) is True:
+        lines.append("check: churn not measured; items ordered by value alone")
+    if later is not None:
+        lines.append(later)
+    return lines
+
+
+def _rejection_lines(
+    document: gate_result.RunDocument, model: JsonObject, roots: list[str], headers: list[str],
+) -> list[str]:
+    """Report the first fix items and their advice before the rejection verdict."""
+    raw_items = model.get(guidance.ITEMS)
+    items = [mapping(raw, "next item") for raw in array(raw_items or [], "next_items")]
+    lines = list(headers)
+    if items:
+        lines.append("check: fix first:")
+        for rank, item in enumerate(items, 1):
+            lines.extend(_item_lines(rank, item))
+        lines.extend(_item_advice_lines(document, items))
     lines.append(f"check: failed ({', '.join(roots)})")
     return lines
 
@@ -1142,14 +1233,6 @@ DECISION_MESSAGES = {
 }
 
 
-def _print_failing_layers(document: gate_result.RunDocument) -> None:
-    failing = [str(row["name"]) for row in document["layers"] if row["failing"]]
-    if len(failing) > 1:
-        first, *later = failing
-        print(f"check: first failing layer {first}; findings in {', '.join(later)} wait for {first}",
-              file=sys.stderr)
-
-
 def _languages_measured(languages: tuple[str, ...], results: Sequence[CheckResult]) -> bool:
     return any(
         entry["status"] == ledger.MEASURED and entry["language"] in languages
@@ -1207,7 +1290,6 @@ def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
 
 
 def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
-    """Name the run's error, then each check its configuration stopped with the command to repeat it."""
     stopped = [result.gap_lines() for result in results if result.configuration_error]
     return [f"check: error: {document.get(ExecutionOutcome.RUN_ERROR)}", *chain.from_iterable(stopped)]
 
@@ -1216,17 +1298,15 @@ def _print_check_report(
     document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
 ) -> None:
     decision = document["decision"]
-    if decision == REJECTED:
-        _print_failing_layers(document)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
     elif decision == ExecutionOutcome.RUN_ERROR:
         print(*_error_lines(document, results), sep="\n", file=sys.stderr)
     elif decision == REJECTED:
-        print(
-            *_rejection_lines(results, fix_lines(document["guidance"], results)),
-            sep="\n", file=sys.stderr,
-        )
+        model = guidance.ranked_items(mapping(document, "check result"))
+        roots, consequences = _failure_summary(results)
+        headers = _header_lines(model, _later_line(model), consequences)
+        print(*_rejection_lines(document, model, roots, headers), sep="\n", file=sys.stderr)
     else:
         _print_pass_summary(decision, results)
 
@@ -1536,7 +1616,7 @@ def _attach_run_measurements(
     base = _change_cost_base(selection.scope)
     if base is not None:
         document["change_cost"] = measure_change_cost(root, base, revision)
-    if selection.json_output or selection.map_requested:
+    if selection.json_output or selection.map_requested or document["decision"] == REJECTED:
         document["worklist_churn"] = gate_result.measure_worklist_churn(root, revision, results)
 
 
@@ -1623,6 +1703,23 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     )
 
 
+def _configuration_inputs(config: Config) -> set[str]:
+    ruff_configs: set[str] = set()
+    for check in config.checks.values():
+        inputs = check_descriptor(check).configuration_inputs
+        if inputs is not None:
+            ruff_configs.update(inputs(check))
+    return ruff_configs
+
+
+def _record_next_items(document: gate_result.RunDocument) -> None:
+    if document["decision"] == REJECTED:
+        model = guidance.ranked_items(mapping(document, "check result"))
+        document["next_items"] = [
+            mapping(row, "next item") for row in array(model[guidance.ITEMS], "next_items")
+        ]
+
+
 def command_check(
     root: Path,
     config: Config,
@@ -1637,11 +1734,7 @@ def command_check(
     notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
     try:
-        ruff_configs: set[str] = set()
-        for check in config.checks.values():
-            inputs = check_descriptor(check).configuration_inputs
-            if inputs is not None:
-                ruff_configs.update(inputs(check))
+        ruff_configs = _configuration_inputs(config)
         identity = RunIdentity.start(
             root, config, tools, [config.path.name, *sorted(ruff_configs)],
         )
@@ -1653,6 +1746,7 @@ def command_check(
         code, document = identity.finish(code, document, notices)
         ReadRecord.current().require_complete()
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
+        _record_next_items(document)
         if options.map_path is not None:
             snapshot = gate_result.project_repository_map(
                 json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,

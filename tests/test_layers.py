@@ -67,15 +67,19 @@ class LayerOrderTests(FixtureCase):
             "def choose(flag):\n    if flag == 1:\n        return 1\n" + branches + "    return 2\n",
         )
 
-    def test_check_names_the_first_failing_layer(self) -> None:
+    def test_check_names_the_later_layers_and_waits_to_run_again(self) -> None:
         self.add_file("left.py", "import right\n")
         self.add_file("right.py", "import left\n")
         self.break_detail_crap()
         completed, _report = self.check()
         self.assertIn(
-            "first failing layer architecture; findings in detail wait for architecture",
+            "check: later layers wait: detail 1 finding; run the check again before working on them",
             completed.stderr,
         )
+        self.assertIn(
+            "  1. tree left.py:1, right.py:1: value 1 exceeds bound 0", completed.stderr,
+        )
+        self.assertNotIn(adapters.ADAPTERS["crap"].guidance["principle"], completed.stderr)
 
 
 

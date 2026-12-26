@@ -12,65 +12,201 @@ from quality_gate import adapters, checks, gate_result
 from quality_gate.adapters import ADAPTERS
 from quality_gate.json_input import JsonObject, load_json, mapping
 from support import (
-    FixtureCase, fixture_check, output, report_object, report_rows, stub_check_result,
-    with_clones,
+    BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, with_clones,
 )
 
 __all__ = ()
 
 
 class GuidanceTests(FixtureCase):
+    def item_lines(self, text: str) -> list[str]:
+        """List the numbered item lines after the fix-first heading and before guidance."""
+        lines = text.splitlines()
+        self.assertIn("check: fix first:", lines)
+        start = lines.index("check: fix first:") + 1
+        block: list[str] = []
+        for line in lines[start:]:
+            if not line.startswith("  "):
+                break
+            if line.startswith(("  1. ", "  2. ", "  3. ")):
+                block.append(line)
+        return block
+
     def reject_smoke(self) -> None:
         """Make the fixture's configured check fail."""
         self.add_file("bad.py", "\x00\n")
 
     def test_rejected_check_prints_fix_guidance(self) -> None:
-        """Print the adapter's principle and refusals before the final verdict."""
+        """List the first fix item, its value and bound, and only its check guidance before the verdict."""
         self.reject_smoke()
-        argv = self.gate_arguments(("check",), repo=None, include_repo=True)
-        result = subprocess.run(
-            [*self.python_prefix(), str(self.fixture_runner()), *argv],
-            cwd=self.repo, env=self.env(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True,
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[-1], "check: failed (smoke)")
+        self.assertIn("check: standard: python3 -I qg.py standard", lines)
+        self.assertNotIn("Fix order:", lines)
+        self.assertNotIn("Principles:", lines)
+        self.assertNotIn(
+            "Fix the highest failing layer first: elimination, then architecture, interface, shape, "
+            "and detail last. A fix in a higher layer often removes findings below it.", lines,
         )
-        self.assertEqual(result.returncode, 1, result.stdout)
-        lines = result.stdout.splitlines()
+        self.assertIn("check: fix first:", lines)
+        first = lines.index("check: fix first:") + 1
+        self.assertEqual(lines[first], "  1. smoke bad.py:1:1: value 1 exceeds bound 0")
         self.assertIn(
             "smoke: Keep source text readable and use visible, deliberate representations "
             "of special characters.",
             lines,
         )
-        self.assertEqual(lines.count("Fix order:"), 1)
-        self.assertEqual(lines.count("Principles:"), 1)
+        self.assertEqual(
+            lines.count(
+                "smoke: Keep source text readable and use visible, deliberate representations "
+                "of special characters."
+            ),
+            1,
+        )
         self.assertIn(
             "  1. Remove unintended invisible, control or deceptive characters.", lines,
         )
-        self.assertIn("Never:", lines)
         self.assertIn("  Never:", lines)
-        self.assertEqual(lines[-1], "check: failed (smoke)")
+        self.assertNotIn("  Never:", lines[0:first])
+        self.assertFalse(any("later layers" in line for line in lines))
+        self.assertNotIn("Difference in", result.stderr)
 
-        from quality_gate.guidance import fix_lines, load_guidance, run_guidance
+    def test_report_lists_a_failed_unlayered_check_before_layer_items(self) -> None:
+        """Put a failed test suite before findings in a layer because later results rest on it."""
+        self.write_config(
+            BASE_CONFIG
+            + "[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\n"
+            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
+            "tests_pattern = '^Ran (\\d+) tests? in'\n"
+        )
+        self.add_file(
+            "tests/test_fail.py",
+            "import unittest\n\nclass Fail(unittest.TestCase):\n"
+            "    def test_fail(self):\n        self.assertTrue(False)\n",
+        )
+        self.add_file("bad.py", "\x00\n")
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        lines = result.stderr.splitlines()
+        items = self.item_lines(result.stderr)
+        self.assertEqual([line.split()[1].rstrip(":") for line in items], ["tests", "smoke"])
+        self.assertEqual(items[0], lines[lines.index("check: fix first:") + 1])
+        self.assertIn("smoke", items[1])
 
-        catalog = run_guidance(load_guidance(ADAPTERS), ("inventory", "source_chars", "source_chars"))
-        self.assertEqual(list(catalog["adapters"]), ["inventory", "source_chars"])
-        from dataclasses import replace
+    def test_findings_with_one_cause_in_one_file_share_one_item_with_their_number(self) -> None:
+        """Collapse same-cause findings in one file into one item carrying their count."""
+        self.write_config("""schema = 2\n\n[checks.comments]\nadapter = "comments"\n""")
+        self.add_file("notes.py", "value = 1  # first note\nother = 2  # second note\n")
+        self.add_file("other.py", "third = 3  # third note\n")
+        self.commit_all()
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        lines = result.stderr.splitlines()
+        self.assertIn(
+            "  1. comments notes.py:1 (2 findings): value 1 exceeds bound 0", lines,
+        )
+        self.assertIn("  2. comments other.py:1: value 1 exceeds bound 0", lines)
+        self.assertEqual(
+            sum(line.startswith("  ") and "comments notes.py" in line for line in lines), 1,
+        )
+        principle = adapters.ADAPTERS["comments"].guidance["principle"]
+        self.assertEqual(result.stderr.count(principle), 1)
+        self.assertNotIn("later layers", result.stderr)
+        self.assertNotIn("run the check again", result.stderr)
 
-        failures = [
-            replace(
-                stub_check_result(fixture_check("smoke", "source_chars"), 1, satisfied=False),
-                outcome="fail",
-            ),
-            stub_check_result(fixture_check("other", "source_chars"), 1),
-        ]
-        self.assertEqual(fix_lines(catalog, failures), lines[lines.index("Fix order:"):-1])
+    def test_later_layers_wait_with_their_counts_and_omit_their_advice(self) -> None:
+        """Name all later failing layers with their finding counts and print only the first item's advice."""
+        self.write_config(
+            "schema = 2\n\n[checks.unused]\nadapter = \"unused\"\n\n"
+            "[checks.arch]\nadapter = \"module_graph\"\n\n"
+            "[checks.comments]\nadapter = \"comments\"\n"
+        )
+        self.add_file("app.py", "def never_used():\n    return 1\n")
+        self.add_file("left.py", "import right\n")
+        self.add_file("right.py", "import left\n")
+        self.add_file("notes.py", "value = 1  # first note\nother = 2  # second note\n")
+        self.commit_all()
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[-1], "check: failed (unused, arch, comments)")
+        matches = [line for line in lines if "later layers" in line]
+        self.assertEqual(len(matches), 1, result.stderr)
+        later = matches[0]
+        self.assertEqual(result.stderr.count("check: comments: comments/comment:"), 2)
+        self.assertIn("check: unused: unused/definition:", result.stderr)
+        self.assertIn("check: arch: module_graph/cycle:", result.stderr)
+        self.assertIn("architecture 1 finding", later)
+        self.assertIn("detail 2 findings", later)
+        self.assertIn("run the check again before working on them", later)
+        self.assertEqual(lines.count(later), 1)
+        self.assertIn("  1. unused app.py:1-2: value 1 exceeds bound 0", lines)
+        self.assertEqual(
+            self.item_lines(result.stderr),
+            ["  1. unused app.py:1-2: value 1 exceeds bound 0"],
+        )
+        unused_principle = adapters.ADAPTERS["unused"].guidance["principle"]
+        comments_principle = adapters.ADAPTERS["comments"].guidance["principle"]
+        arch_principle = adapters.ADAPTERS["module_graph"].guidance["principle"]
+        self.assertIn(unused_principle, result.stderr)
+        self.assertNotIn(comments_principle, result.stderr)
+        self.assertNotIn(arch_principle, result.stderr)
+        self.assertEqual(result.stderr.count(unused_principle), 1)
 
+    def test_missing_churn_orders_items_by_value_and_says_so(self) -> None:
+        """Use value alone where churn is unavailable and state that ordering in the report."""
+        self.add_file("one.py", "\x00\n")
+        self.add_file("two.py", "\x00\x00\n")
+        result = self.run_qg("check")
+        self.assertEqual(result.returncode, 1, output(result))
+        lines = result.stderr.splitlines()
+        self.assertIn("check: churn not measured; items ordered by value alone", lines)
+        items = self.item_lines(result.stderr)
+        self.assertEqual(len(items), 2, result.stderr)
+        self.assertTrue(items[0].startswith("  1. smoke two.py:"), result.stderr)
+        self.assertTrue(items[1].startswith("  2. smoke one.py:"), result.stderr)
+
+    def test_report_block_does_not_grow_with_other_checks_or_files(self) -> None:
+        """Keep the fix block unchanged when the repository gains passing checks and files."""
+        self.write_config("""schema = 2\n\n[checks.comments]\nadapter = "comments"\n""")
+        self.add_file("notes.py", "value = 1  # first note\nother = 2  # second note\n")
+        self.commit_all()
+        first = self.run_qg("check")
+        self.assertEqual(first.returncode, 1, output(first))
+
+        def block(result: subprocess.CompletedProcess[str]) -> list[str]:
+            lines = result.stderr.splitlines()
+            self.assertIn("check: standard: python3 -I qg.py standard", lines)
+            return lines[lines.index("check: standard: python3 -I qg.py standard"):]
+
+        first_block = block(first)
+        self.assertIn("check: fix first:", first_block)
+        self.assertNotIn("Fix order:", first_block)
+        self.write_config(
+            "schema = 2\n\n[checks.smoke]\nadapter = \"source_chars\"\n\n"
+            "[checks.comments]\nadapter = \"comments\"\n"
+        )
+        for number in range(20):
+            self.add_file(f"passing/file_{number}.py", f"value = {number}\n")
+        self.commit_all("many passing files")
+        second = self.run_qg("check")
+        self.assertEqual(second.returncode, 1, output(second))
+        self.assertEqual(block(second), first_block)
+
+    def test_standard_keeps_general_order_without_a_plan_reference(self) -> None:
+        """Print the general standard without a sentence that refers to a plan it does not show."""
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("Fix order:", result.stdout)
+        self.assertIn("Principles:", result.stdout)
+        self.assertNotIn("plan's top items", result.stdout)
     def test_standard_prints_general_measures_bound_and_guidance(self) -> None:
         """Print each enabled check's measures, bound and failure guidance without running checks."""
         result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
-        from dataclasses import replace
-
-        from quality_gate.guidance import advice_lines, fix_lines, general_lines, load_guidance, run_guidance
+        from quality_gate.guidance import advice_lines, general_lines, load_guidance
 
         lines = result.stdout.splitlines()
         guidance = load_guidance(ADAPTERS)
@@ -78,6 +214,7 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(lines[:len(general)], general)
         self.assertEqual(lines.count("Fix order:"), 1)
         self.assertEqual(lines.count("Principles:"), 1)
+        self.assertNotIn("plan's top items", result.stdout)
         self.assertIn(
             "smoke: measures source_chars/character, source_chars/decode, "
             "source_chars/not-scanned; bound: at most 0",
@@ -86,11 +223,6 @@ class GuidanceTests(FixtureCase):
         advice = advice_lines("smoke", guidance["adapters"]["source_chars"])
         start = lines.index(advice[0])
         self.assertEqual(lines[start:start + len(advice)], advice)
-        catalog = run_guidance(guidance, ("source_chars",))
-        failure = replace(
-            stub_check_result(fixture_check("smoke", "source_chars"), 1, satisfied=False), outcome="fail",
-        )
-        self.assertEqual(fix_lines(catalog, [failure])[len(general):], advice)
         self.assertNotIn("a.py", result.stdout)
         repeated = self.run_qg("standard")
         self.assertEqual(repeated.stdout, result.stdout)
@@ -156,52 +288,6 @@ class GuidanceTests(FixtureCase):
             self.assertEqual(checks._policy_bound(unbounded, ADAPTERS["source_chars"]), "no threshold")
         except NotImplementedError as error:
             self.fail(f"check definitions do not name their measures and bounds: {error}")
-
-    def test_failures_rank_by_severity_with_one_command_for_each_unmeasured_check(self) -> None:
-        from dataclasses import replace
-
-        from quality_gate.guidance import fix_lines, load_guidance, run_guidance
-
-        def unsatisfied(name: str) -> gate_result.CheckResult:
-            return stub_check_result(fixture_check(name, "source_chars"), 1, satisfied=False)
-
-        catalog = run_guidance(load_guidance(ADAPTERS), ("source_chars",))
-        finding = replace(unsatisfied("finding"), outcome="fail")
-        lines = fix_lines(catalog, [
-            replace(
-                unsatisfied("later"), outcome="unsupported", reason="skipped because first failed",
-                caused_by=["first"],
-            ),
-            finding,
-            replace(
-                unsatisfied("tool"), outcome="unsupported",
-                reason="ruff is not installed; run 'python3 -I qg.py tools fetch'",
-            ),
-            replace(unsatisfied("reader"), outcome="unsupported", reason="javascript: no lint reader"),
-            replace(
-                unsatisfied("first"), outcome="error", execution="error", reason="cannot read bad.py: boom",
-            ),
-        ])
-        advice = catalog["adapters"]["source_chars"]
-        expected = [
-            "first: error: cannot read bad.py: boom",
-            "  Command: python3 -I qg.py check --only first",
-            "tool: not measured: ruff is not installed; run 'python3 -I qg.py tools fetch'",
-            "  Command: python3 -I qg.py tools fetch",
-            "reader: not measured: javascript: no lint reader",
-            "  Command: python3 -I qg.py check --only reader",
-            f"finding: {advice['principle']}",
-            *(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1)),
-            "  Never:", *(f"    - {item}" for item in advice["refused"]),
-            "later: not measured: skipped because first failed",
-            "  Command: python3 -I qg.py check --only later",
-        ]
-        self.assertEqual(lines[-len(expected):], expected)
-        self.assertEqual(finding.gap_lines(), [])
-        self.assertEqual(
-            replace(finding, execution="error", reason="boom").gap_lines(),
-            ["finding: error: boom", "  Command: python3 -I qg.py check --only finding"],
-        )
 
     def test_finding_lines_and_json_name_kind_and_subject(self) -> None:
         from quality_gate.thresholds import ThresholdCriteria, evaluate

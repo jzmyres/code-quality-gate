@@ -195,6 +195,36 @@ class DebtAgreementTests(FixtureCase):
              ("at ceiling", True, False), ("breached", False, True)],
         )
 
+    def test_result_report_and_map_take_the_same_ranked_items(self) -> None:
+        self.write_config(ceiling_config("ordinary"))
+        self.commit_all("debt policy")
+        mapping = self.base / "map.json"
+        result = self.run_qg(
+            "check", "--json", "--map", str(mapping), env=self.default_tool_env(),
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        document = self.parse_json(result)
+        self.assertIn("next_items", document)
+        items = report_rows(document, "next_items")
+        self.assertEqual([row["subject"] for row in items], ["pkg/beta.py:ordinary"])
+        self.assertEqual(
+            (items[0]["check"], items[0]["value"], items[0]["threshold"], items[0]["location"]),
+            ("ceiling", 5, 2, "pkg/beta.py:1"),
+        )
+        self.assertIn(
+            "  1. ceiling pkg/beta.py:1: value 5 exceeds bound 2", result.stderr,
+        )
+        snapshot = report_object(json.loads(mapping.read_text(encoding="utf-8")))
+        active = next(
+            row for row in report_rows(snapshot, "plan", "layers") if row["status"] == "active"
+        )
+        worklist, = report_rows(active, "worklist")
+        self.assertEqual(
+            (worklist["check"], worklist["subject"], worklist["value"], worklist["location"]),
+            (items[0]["check"], items[0]["subject"], items[0]["value"], items[0]["location"]),
+        )
+        self.assertEqual(worklist["churn_x_value"], items[0]["churn_x_value"])
+
     def test_a_raw_finding_that_does_not_block_is_no_debt(self) -> None:
         self.write_config(ceiling_config("accepted"))
         rows: list[gate_result.FindingDocument] = [

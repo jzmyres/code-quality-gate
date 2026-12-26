@@ -836,6 +836,7 @@ class RunDocument(CheckScope.Report, total=False):
     classes: dict[str, _ClassReport]
     checks: list[_CheckReport]
     guidance: Guidance
+    next_items: list[JsonObject]
     history: Measurement
     active_layer: str | None
     layers: list[_LayerDebtReport]
@@ -902,13 +903,6 @@ def _map_text[Value](record: Mapping[str, Value], key: str) -> str:
 def _map_integer[Value](record: Mapping[str, Value], key: str) -> int:
     value = record[key]
     if type(value) is not int:
-        raise ValueError(f"invalid or missing {key}")
-    return value
-
-
-def _map_number[Value](record: Mapping[str, Value], key: str) -> int | float:
-    value = record[key]
-    if type(value) not in (int, float) or not isinstance(value, (int, float)):
         raise ValueError(f"invalid or missing {key}")
     return value
 
@@ -1080,43 +1074,6 @@ def _map_locations[Value](finding: Mapping[str, Value]) -> list[_LocationRange]:
 _MEASUREMENT = "measurement"
 
 
-class _WorklistRowReport(TypedDict):
-    """Expose the priority inputs alongside the calculated worklist score."""
-    check: str
-    subject: str
-    churn: int
-    value: float
-    churn_x_value: float
-    location: str
-
-
-@dataclass(frozen=True)
-class _WorklistRow:
-    """One measured item and the inputs to its cleanup priority."""
-    check: str
-    subject: str
-    churn: int
-    value: float
-    location: str
-
-    def product(self) -> float:
-        """Weight the current value by the number of revisions to the file."""
-        return self.churn * self.value
-
-    def to_json(self) -> _WorklistRowReport:
-        """Serialize the ranked item in worklist format."""
-        return _WorklistRowReport(
-            check=self.check, subject=self.subject, churn=self.churn,
-            value=self.value, churn_x_value=self.product(),
-            location=self.location,
-        )
-
-
-def _rank_worklist_rows(rows: list[_WorklistRow]) -> list[_WorklistRow]:
-    """Rank by churn times current value, with a stable check and subject tie-break."""
-    return sorted(rows, key=lambda row: (-row.product(), row.check, row.subject))
-
-
 def _finding_kind[Value](finding: Mapping[str, Value], outcome: str) -> str:
     if finding.get(ResultField.BLOCKING) is True:
         return ResultField.BLOCKING
@@ -1148,14 +1105,8 @@ def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
 
 
 def _ranked_path[Value](finding: Mapping[str, Value], locations: list[_LocationRange]) -> str | None:
-    if locations:
-        return locations[0]["path"]
-    display = finding.get("location")
-    if not isinstance(display, str) or not display:
-        return None
-    first = display.split(";", 1)[0].strip()
-    path, separator, _line = first.rpartition(":")
-    return path if separator else first
+    """Find a finding's repository path from its recorded spans or display location."""
+    return guidance.location_path(finding, locations)
 
 
 def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
@@ -1308,7 +1259,6 @@ HOTSPOT_FORMULA = {
 }
 _REVISIONS_FIELD = "revisions"
 CHURN_FIELDS = (_REVISIONS_FIELD, ResultField.ADDED, "deleted")
-_HISTORY_SOURCE = "history"
 
 
 def _churn_overlay[Value](row: Mapping[str, Value]) -> JsonObject:
@@ -1611,8 +1561,12 @@ def _attach_function_measurements(
         counts = mapping(row["measurement"], "function CRAP measurement")
         _require(condition=type(row["value"]) in (int, float), field="function CRAP value")
         _require(condition=type(counts["cc"]) is int, field="function complexity")
-        coverage = _map_number(counts, "coverage")
-        _require(condition=0 <= coverage <= 1, field="function coverage")
+        coverage = counts["coverage"]
+        _require(
+            condition=type(coverage) in (int, float) and isinstance(coverage, (int, float))
+            and 0 <= coverage <= 1,
+            field="function coverage",
+        )
         _require(condition=type(row.get("public", False)) is bool, field="function public flag")
         path = _map_text(row, ResultField.PATH)
         file = _file_node(files, path)
@@ -1686,7 +1640,6 @@ class _MapInput:
     history: JsonObject
     changed_paths: list[str]
     active_layer: str | None
-    worklist_churn: JsonObject | None
 
 
 def _map_inventory(checks: list[_MapCheck]) -> list[JsonObject]:
@@ -1738,49 +1691,7 @@ def _read_map_input(
         run=_map_run_fields(document),
         changed_paths=changed_paths,
         active_layer=active,
-        worklist_churn=(mapping(document["worklist_churn"], "worklist_churn")
-                        if "worklist_churn" in document else None),
     )
-
-
-def _plan_churn(source: _MapInput) -> tuple[dict[str, int], JsonObject]:
-    if source.worklist_churn is not None:
-        evidence = source.worklist_churn
-        files = mapping(evidence["files"], "worklist_churn.files")
-        return {path: _map_integer(files, path) for path in files if files[path] is not None}, dict(
-            source="worklist", errors=mapping(evidence["errors"], "worklist_churn.errors"),
-        )
-    history = source.history
-    if history["status"] == "measured":
-        files = mapping(history["files"], "history files")
-        return {path: _map_integer(mapping(row, "history file"), _REVISIONS_FIELD)
-                for path, row in files.items()}, dict(source=_HISTORY_SOURCE, range=history.get("range"))
-    return {}, dict(source=None, reason=history["reason"])
-
-
-def _plan_ranked_item(
-    check: _MapCheck, row: _MapFinding, churn: dict[str, int],
-) -> _WorklistRow | None:
-    finding = row["finding"]
-    subject = finding.get(ResultField.SUBJECT)
-    if not isinstance(subject, str) or not _rankable_finding(finding, row["kind"]):
-        return None
-    path = _ranked_path(finding, row["locations"])
-    if path is None or (count := churn.get(path)) is None:
-        return None
-    location = finding.get("location")
-    return _WorklistRow(
-        check["id"], subject, count,
-        _map_number(finding, "value"), location if isinstance(location, str) else path,
-    )
-
-
-def _plan_rankings(
-    check: _MapCheck, rows: list[_MapFinding], churn: dict[str, int],
-) -> list[_WorklistRow]:
-    return _rank_worklist_rows([
-        item for row in rows if (item := _plan_ranked_item(check, row, churn)) is not None
-    ])
 
 
 def _plan_failed_check(identifier: str, check: _MapCheck | None, layer: JsonObject) -> bool:
@@ -1836,7 +1747,8 @@ _PLAN_TOP_ITEMS = 5
 class _PlanEvidence:
     checks: dict[str, _MapCheck]
     counts: dict[str, dict[str, int]]
-    ranked: dict[str, list[_WorklistRow]]
+    ranked: dict[str, list[JsonObject]]
+    ordered: list[JsonObject]
 
 
 def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _PlanEvidence) -> list[PlanCheck]:
@@ -1850,15 +1762,10 @@ def _plan_entries(identifiers: Iterable[str], layer: JsonObject, evidence: _Plan
                 "check": identifier,
                 "count": sum(reason["count"] for reason in reasons),
                 "reasons": reasons,
-                "top_items": [{**mapping(row.to_json(), "plan.layers.checks.top_items")}
+                "top_items": [{**mapping(row, "plan.layers.checks.top_items")}
                               for row in evidence.ranked.get(identifier, [])[:_PLAN_TOP_ITEMS]],
             })
     return entries
-
-
-def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list[RankedMapRow]:
-    rows = [row for identifier in identifiers for row in evidence.ranked.get(identifier, [])]
-    return [{**mapping(row.to_json(), "plan.layers.worklist")} for row in _rank_worklist_rows(rows)]
 
 
 class _MapPlan(TypedDict):
@@ -1866,6 +1773,14 @@ class _MapPlan(TypedDict):
     layers: list[PlanLayer]
     churn: JsonObject
     unlayered_checks: list[PlanCheck]
+
+
+def _layer_worklist(identifiers: Iterable[str], evidence: _PlanEvidence) -> list[RankedMapRow]:
+    selected = set(identifiers)
+    return [
+        {**mapping(row, "plan.layers.worklist")} for row in evidence.ordered
+        if row.get("check") in selected
+    ]
 
 
 def _plan_layer(
@@ -1896,19 +1811,35 @@ def _plan_layers(source: _MapInput, evidence: _PlanEvidence) -> tuple[list[PlanL
     return layers, assigned
 
 
-def _map_plan(source: _MapInput, findings: dict[str, list[_MapFinding]]) -> _MapPlan:
-    churn, churn_report = _plan_churn(source)
+def _plan_ranking_evidence(
+    ranking: JsonObject,
+) -> tuple[dict[str, list[JsonObject]], list[JsonObject], JsonObject]:
+    ranked: dict[str, list[JsonObject]] = {}
+    for identifier, rows in mapping(ranking.get(guidance.RANKED, {}), "ranked").items():
+        if isinstance(rows, list):
+            ranked[identifier] = [mapping(row, "plan ranked row") for row in rows]
+    ordered = [
+        mapping(row, "plan ordered row")
+        for row in array(ranking.get(guidance.ORDERED, []), "ordered")
+    ]
+    churn = mapping(ranking.get(guidance.CHURN_REPORT, {}), "churn report")
+    return ranked, ordered, churn
+
+
+def _map_plan(
+    source: _MapInput, findings: dict[str, list[_MapFinding]], ranking: JsonObject,
+) -> _MapPlan:
     checks = {row["id"]: row for row in source.checks}
+    ranked, ordered, churn = _plan_ranking_evidence(ranking)
     evidence = _PlanEvidence(
         checks=checks,
         counts={identifier: finding_counts(rows) for identifier, rows in findings.items()},
-        ranked={identifier: _plan_rankings(check, findings[identifier], churn)
-                for identifier, check in checks.items()},
+        ranked=ranked, ordered=ordered,
     )
     layers, assigned = _plan_layers(source, evidence)
     unlayered = (identifier for identifier in checks if identifier not in assigned)
     return {
-        "active_layer": source.active_layer, "layers": layers, "churn": churn_report,
+        "active_layer": source.active_layer, "layers": layers, "churn": churn,
         "unlayered_checks": _plan_entries(unlayered, {}, evidence),
     }
 
@@ -1991,7 +1922,8 @@ def project_repository_map(
         if survey_definitions is not None and not survey_definitions:
             edges["module_graph_edges"] = []
         reports = _map_check_reports(checks, layers)
-        plan = _map_plan(parsed, findings)
+        ranking = guidance.ranked_items(document)
+        plan = _map_plan(parsed, findings, ranking)
         snapshot: JsonObject = {
             _SCHEMA_FIELD: "repo-map/3",
             "board_columns": board_column_definitions(),

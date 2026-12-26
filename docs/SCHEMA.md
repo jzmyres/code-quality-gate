@@ -456,12 +456,22 @@ Top-level keys:
 * `guidance` - required except when `decision` is `error`, when it may be absent.
   `general` contains the gate's `order`, `principles`, and `refused` arrays of strings.
   `adapters` maps every adapter in `checks` to its `principle`, ordered `fixes`, and
-  `refused` array, regardless of the check’s outcome. The printed guidance and the
-  final `check: failed` line list failures by severity: errors, then checks that were not
-  measured, then findings; a consequence follows every root. A finding prints its adapter's
-  principle, fixes and refusals. Every other failure prints its cause and one `Command:`, which
-  is the command the cause names or else the one that repeats the check once the cause is gone.
-  Finding lines and finding JSON name the `kind`, `rule` and `subject`.
+  `refused` array, regardless of the check’s outcome. A rejected report ends with up to three
+  `next_items` before the final `check: failed` line. Each item names its check, file and
+  lines, value and bound; findings that share one cause in one file are one item with their
+  count. Failed or unmeasured checks without a layer precede layer items. For each check
+  among the items the report prints its principle, ordered fixes and refusals once. It prints
+  one line naming `qg.py standard` instead of the general block. Later layers wait on one line
+  with their finding counts and the instruction to run the check again before working on them;
+  their advice is not printed. Where churn is unavailable the order uses value alone and says
+  so. The final `check: failed` line names root failures in severity order; a consequence
+  follows every root. Finding lines and finding JSON name the `kind`, `rule` and `subject`.
+* `next_items` - present on a rejected result: the first fix items selected by the same ranking
+  that fills the repository map's plan. Each item has `check`, `adapter`, `kind`, `subject`,
+  `rule`, `location`, `value`, `threshold`, `count`, `churn`, `churn_x_value`, `reason`,
+  `message`, `detail`, `command` and `standing`. A finding item covers `count` findings that share its
+  cause and file; a check item has kind `check`, with its reason and repeating command. The
+  first item is the one to start with.
 * `rules` - the catalog rule ids that ran and the ones that did not, in catalog order. `ran` lists
   each rule that reads a language some check of its adapter has a `measured` [ledger](#standard-profile)
   row for, and each repository-wide rule whose check completed with a `pass` or `fail` outcome.
@@ -523,10 +533,10 @@ Top-level keys:
   reported separately.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
 * `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
-* `worklist_churn` - saved ranking input for the repository map. `files` maps each
-  rankable finding's path to its complete rename-following Git revision count, or null when
-  Git reports zero revisions. `errors` maps paths whose churn could not be read to their
-  Git diagnostics.
+* `worklist_churn` - saved ranking input for the repository map and next items. `files` maps
+  each rankable finding's path to its complete rename-following Git revision count, or null
+  when Git reports zero revisions. `errors` maps paths whose churn could not be read to their
+  Git diagnostics. A failed run measures it even without `--json` or `--map`.
 * `layers`, `active_layer` - the [layer ledger](#fixed-debt-burn-down-order).
   They appear on finalized checks.
 * `widening_reasons` - reasons why targeted measurement uses wider work. Each
@@ -1250,9 +1260,10 @@ For unavailable measurements the reason preserves the gate's diagnostic, which c
 name required inputs such as `--diff-base`.
 
 Ranked items give `check`, `subject`, `churn`, `value`, `churn_x_value` and `location`. They cover
-blocking findings with numeric values and file churn, sorted by descending churn × value.
-Items whose value or churn is unavailable appear in the check’s reason counts. For older
-results, windowed churn supports ranking for paths in the saved history.
+blocking findings with numeric values, sorted by descending churn × value. Where churn is
+unavailable, the item has null `churn`, `churn_x_value` equals its value, and the order uses
+value alone; the plan's `churn` evidence says why churn is unavailable. For older results,
+windowed churn supports ranking for paths in the saved history.
 
 ### Repository map rows
 

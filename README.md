@@ -443,8 +443,12 @@ A plain `qg.py check` gives the tree's compliance status in the JSON result's
 `state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
 fails-first reports `not_applicable` and shape compares with `HEAD`. The same `--diff-base REV`
 sets the changed-file scope of a targeted or partial run.
-When findings fail in multiple layers, the check summary identifies the first failing layer
-and names the later layers whose findings wait for it. A targeted pass has the same decision as
+A rejected run ends with up to three fix-first items before the final verdict line. Each item names
+its check, file and lines, value and bound, and the findings that share one cause in one file are
+one item with their count. Failed or unmeasured checks without a layer come before layer items.
+The report then prints once the principle, fixes and refusals of each check among the items, and
+names the later layers with their finding counts and asks to run the check again before working
+on them. The general standard is one line naming `qg.py standard`. A targeted pass has the same decision as
 full verification with the same current inputs and judged change. Full verification
 requires an explicit `--full` run
 with `scope: full` and a decision of `accepted`.
@@ -887,8 +891,9 @@ The `plan` lists the gate's layers in order and marks each `done`, `active`, or 
 Check entries report counts and reasons for failures and findings. A check that could not
 measure reports the gate's reason, such as the need for a diff base. The active layer has a ranked
 worklist, and each check shows up to five top items. The plan uses the worklist's churn × current
-value ranking. Fresh results save the complete rename-following churn for those items. Older
-results can supply churn from their saved history window, which the plan identifies.
+value ranking, using value alone where churn is unavailable. Fresh results save the complete
+rename-following churn for those items. Older results can supply churn from their saved history
+window, which the plan identifies.
 
 History overlays apply to file paths already evidenced in the snapshot.
 File and function nodes have a `churn` overlay with `revisions`, `added` and `deleted`. Function
@@ -912,8 +917,12 @@ Each adapter descriptor in the registry carries its own principle, fixes and ref
 built-in `inventory` and `hygiene` checks carry theirs in the same form. The gate refuses to
 register an adapter whose guidance is incomplete or advises gaming a check, such as
 raising a threshold or fragmenting code. The JSON run document and repository-map snapshot include
-guidance for every reported adapter. Rejected checks print the general fix order and principles,
-and the recommended and refused fixes for each failing check.
+guidance for every reported adapter. A rejected check ends with up to three ranked next items,
+which `check --json` also carries as `next_items` and the map plan ranks from the same function.
+For each check among those items the report prints its principle, ordered fixes and refusals once,
+and leaves out advice for later layers and other unselected checks. When churn is unavailable the
+items are ordered by value alone and the report says so. `qg.py standard` keeps the general fix
+order, principles and refusals, without the sentence that referred to a plan it does not show.
 
 ### Exit codes
 
