@@ -970,6 +970,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(check["outcome"], "pass", output(result))
         self.assertEqual(check.get("reason"), "no test file imports the change: no test ran")
         self.assertEqual(report_value(check, "measurement", "tests"), 0)
+        self.assertIn("check: legacy-tests (tests): passed (0 tests, no test file imports the change",
+                      result.stderr)
         self.assertNotIn("test_results", check)
         self.assertEqual(
             report_value(document, "preflight", "selected"),

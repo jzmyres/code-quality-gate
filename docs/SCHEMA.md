@@ -123,26 +123,18 @@ Inventory assigns `make` to `Makefile`, `GNUmakefile`, `*.mk`, `*.mak`, `*.make`
 `yaml` to `*.yaml` and `*.yml`, `lisp-data` to Emacs Lisp data files with suffix `.eld`,
 `plain-data` to plain data files with suffixes `.txt`, `.patch`, `.diff`, `.env` and `.conf`, and
 `tex` to recognized TeX documents. A recognized interpreter takes precedence.
-For each language the check reads that lacks the named driver, the runner prints
-`{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with
-`language`, `driver`, and `paths` to `measurement.missing_readers`. The `paths` array
-lists every selected path for that language in path order and is empty when the check
-reads the language by policy. If any files the check reads have no detected language,
-the runner prints `{prefix}: unknown language: not measured (3 files: a.x, b.y, c.z)`
-once and adds a row with `language: null`, the named `driver`, and all unknown-language
-paths. For more than 10 files, the printed line lists the first 10 in path order and
-ends the list with `and <n> more`. An adapter that finds while measuring that it could
-not read a language's evidence names the language and driver in its result, and the
-runner reports it in the same form with empty `paths`. The runner is the sole
-reporter of missing language readers, and `measurement.missing_readers` is the only
-measurement field for these gaps. The field is absent when there are no reader gaps.
+The check summary counts missing readers by reason. For each language without the required
+driver, the runner records `language`, `driver` and `paths` in `measurement.missing_readers`.
+The paths list contains every selected path for that language in path order. Files without
+a detected language have `language: null`. A language required by policy or reported by
+an adapter without source paths has an empty list. The field is absent when there are no
+reader gaps.
 
 Each run records one ledger of what was measured, not measured or excluded. It has a row for
 every check with a required rule or a language driver and every language with code of the kinds
 that check judges, one more for each class the check leaves out, and one for each dynamic
-evaluation in the files the check reads. The runner prints each row as
-`{prefix}: ledger {rule}/{subject}: {status} ({reason})` on stderr, where `subject` is the
-language or `unknown`, and adds it to the top-level `ledger` array with `check`, `rule` (the
+evaluation in the files the check reads. The summary groups omissions by reason.
+The top-level `ledger` array retains each row with `check`, `rule` (the
 adapter), `language` (null for code without a detected language), `status`, `reason` and `paths`.
 Dynamic evaluation rows also carry `kind` and `subject` (`FILE:LINE`). The statuses are:
 
@@ -183,7 +175,7 @@ every language: the check exits 1 and names the file and the reason in `reason` 
 `diagnostics.error`. It is a measurement gap rather than a finding, because no reader
 established anything about the file. `module-graph` and `module-depth` report the same
 error and also keep their partial measurements, with each refused file in
-`reader_refusals` or in the printed module notices. `secrets` scans every snapshot input and
+`reader_refusals` or the check's failure reason. `secrets` scans every snapshot input and
 reports each match; its measurement is always `{}`.
 
 Each [check document](checks/) states its adapter's standard profile rule and its catalog rules. The
@@ -907,20 +899,18 @@ cannot be read or parsed makes the check an error and names the file.
 #### Verification measurement
 
 When a selected language lacks a suppression reader, the runner records
-its `language` and `driver: "suppressions"` in `measurement.missing_readers` and
-prints `<language>: not measured (no suppressions reader)` with the check prefix.
+its `language` and `driver: "suppressions"` in `measurement.missing_readers`.
 When a test check records per-test results whose executed tests do not all name their defining
 file, the runner records the suite's `language`, `driver: "test source"` and test files in
-`measurement.missing_readers` and prints `<check>: not measured (no test source)` with the check
-prefix. A runner that records no per-test results, such as `python -m doctest -v
+`measurement.missing_readers`. A runner that records no per-test results, such as `python -m doctest -v
 tests/shell-tests.txt`, is measured instead: the test-flagged files its declared command names
 count as run, files executed or declared by other passing suites also count as run, and every
 other unrun suite file remains a not-run finding. In `check --preflight`, a suite file that
 a passing suite's selection sets aside is not a not-run finding for any suite, even when the
 selecting suite is not measured; a file in the selection is still reported when no executed test
 accounts for it. A passing test check
-whose suite files name no test-flagged file in the runner's language or its declaration prints
-`<check>: not measured (no suite file)` and records `driver: "suite file"` with an empty `paths`
+whose suite files name no test-flagged file in the runner's language or its declaration
+records `driver: "suite file"` with an empty `paths`
 list. The two gaps are decided in this order: test source, suite file.
 
 #### Module graph evidence
@@ -943,8 +933,8 @@ The module graph reports these fields in `measurement` when extraction is availa
 | `outside_extractor` | The located `file`, `line`, and `message` projection of unresolved rows and refusals. Omitted when empty. |
 
 A hard failure after a validated refusal can report refusal evidence without a completed
-edge report. The module graph emits ordinary diagnostics once per completed extraction
-per reuse segment, including repeats within that emission. Targeted graph measurements report `module_count`, `edge_count` and
+edge report. The log counts unresolved dependencies and prints reader refusals in full.
+Targeted graph measurements report `module_count`, `edge_count` and
 `provider_count`, preserve the findings and diagnostics, and omit the full path and edge lists.
 Where applicable they also report `fan_in_total`, `fan_out_total`, and directory rollup counts
 and cycle evidence.
@@ -1027,7 +1017,9 @@ Each finding's `value` counts distinct scanned lines containing the literal,
 and `threshold` is `0`. `location` gives the first matching line, and `locations`
 contains a point range for each matching line. `measurement` contains `path`, the
 first one-based `line`, and the offending `literal`. The check judges the whole
-selected tree, with or without `--diff-base`.
+selected tree, with or without `--diff-base`. At check level, `measurement.left_out` maps
+each exclusion reason to the list of affected paths. A completed scan also records the
+selected file count as `measurement.files`.
 
 A `source_chars` character finding has a `subject` of `PATH:U+XXXX` and a
 `value` that counts every occurrence of the code point in that file. `location`

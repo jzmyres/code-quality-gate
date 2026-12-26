@@ -1431,6 +1431,8 @@ def _not_measured_text_gaps(result: CheckResult, counts: dict[str, int]) -> None
 
 
 def _suite_gaps(result: CheckResult, counts: dict[str, int]) -> None:
+    for reason, count in result.test_gaps.items():
+        _add_gap(counts, reason, count)
     measurement = result.measurement
     if not isinstance(measurement, Mapping):
         return
@@ -1537,9 +1539,7 @@ def _summary_line(result: CheckResult) -> str:
     for collect in _GAP_COLLECTORS:
         collect(result, gaps)
     prefix = _line_prefix(result)
-    return (
-        f"{prefix} ({', '.join(parts)}){_gap_suffix(gaps)}{_other_rule_suffix(result)}"
-    )
+    return _one_line(f"{prefix} ({', '.join(parts)}){_gap_suffix(gaps)}{_other_rule_suffix(result)}")
 
 
 def _numeric_finding_line(result: CheckResult, finding: thresholds.FindingResult) -> str:

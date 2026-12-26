@@ -437,8 +437,15 @@ Use `python3 -I qg.py --tools-dir DIR tools fetch` to select a different cache.
     python3 -I qg.py check --preflight --diff-base REV
 
 `check` runs the inventory and hygiene built-in checks, followed by the configured checks in policy order.
-It prints progress on stdout and failures on stderr. When inventory fails, hygiene and the configured
-checks still run on the files whose class is known, the inventory failure still decides the run, and
+Each passing check gets one line with the amount measured, elapsed time and omissions grouped by
+reason. When individual test results are available, the log counts executed cases separately
+from skipped and unfinished cases. Failures on stderr include the blocking findings and errors.
+The gate lists the slowest
+and highest-memory tests when their suite or a check that reads its results fails. The closing
+line points to `--json` for the full evidence, including the ledger and unresolved locations.
+
+When inventory fails, hygiene and the configured checks still run on the files whose class is known.
+The inventory failure still decides the run, and
 module structure is measured from the dependency graph without a declared module contract.
 
 Bare `check` requests targeted verification against the local merge base with `main`.
@@ -603,6 +610,10 @@ Each check has `id`,
 a non-passing adapter verdict, null otherwise); a measuring check may also carry a `measurement`
 object (for example `{"tests": 12}`). Any adapter can report its measured tool identity as
 `tool`, an object with string `name` and `version` fields; it is absent when no identity is reported.
+
+The optional `summary` holds the check's measurement summary. The optional `output` retains
+diagnostics that would otherwise be missing from the output tail. A fails-first finding's
+`diagnostic` gives the explanation of the replay result.
 
 The top-level `ledger` array records what each check measured, not measured or excluded. Besides the
 per-check language rows, dynamic evaluation of data is a `not measured` row naming its file and line:

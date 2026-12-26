@@ -165,12 +165,6 @@ class TestRecord:
     assertions: int | None = field(default=None, kw_only=True)
 
 
-class _CountFields(TypedDict, total=False):
-    measurement: dict[str, int]
-    tests_ran: int
-    tests_skipped: int
-
-
 @dataclass(frozen=True)
 class _Counts:
     ran: int
@@ -181,10 +175,11 @@ class _Counts:
     def executed(self) -> int:
         return self.ran - self.skipped
 
-    def fields(self) -> _CountFields:
-        return _CountFields(
-            measurement={ResultField.TESTS: self.executed}, tests_ran=self.ran, tests_skipped=self.skipped,
-        )
+    def describe(self, result: CheckResult, tool: dict[str, str] | None) -> None:
+        """Report actual case outcomes independently of the configured command's count pattern."""
+        version = f", {tool[ResultField.NAME]} {tool['version']}" if tool else ""
+        result.summary = f"{self.executed} tests{version}"
+        result.test_gaps = {"skipped tests": self.skipped, "tests not run": self.unfinished}
 
 
 def count_outcomes(records: Sequence[TestRecord]) -> Counter[Outcome]:
@@ -326,14 +321,6 @@ def _resource_line(label: str, rows: list[TestResultRow], field: _ResourceField,
     return f"{label}: {values or 'not measured'}"
 
 
-def _suite_summary_text(result: CheckResult) -> str:
-    count = (result.measurement or {}).get(ResultField.TESTS)
-    tests = "test count unavailable" if count is None else f"{count} tests"
-    tool = result.tool
-    version = f", {tool[ResultField.NAME]} {tool['version']}" if tool else ""
-    return f"{tests}{version}"
-
-
 def _names_failing_test(result: CheckResult) -> bool:
     return any(
         isinstance(finding, FindingResult) and bool((finding.measurement or {}).get("failure"))
@@ -407,7 +394,8 @@ def _report_resources(
     result.report_fields["test_resources"] = measurement_payload(
         {**summary, **costliest, "cpu_reason": cpu_reason},
     )
-    result.summary = _suite_summary_text(result)
+    if result.summary is None:
+        result.summary = "test count unavailable"
     result.memory = memory_text(summary)
     result.resource_lines = (
         _resource_line("slowest tests", costliest["slowest_tests"], "duration_seconds", "s"),
@@ -701,16 +689,17 @@ def _annotate_command_failure(result: CheckResult, child: RunResult | None) -> N
         result.add_failure(tail)
 
 
-def _counts_from(read: SuiteRead, child: RunResult) -> _Counts | None:
+def _counts_from(read: SuiteRead, child: RunResult) -> tuple[_Counts | None, _Counts | None]:
+    """Return the counts used for the verdict and the observed cases for the log."""
     summary = read.summary.counts(child) if read.summary else None
     if read.records is None:
-        return summary
+        return summary, summary
     outcomes = count_outcomes(read.records)
     unfinished = outcomes[Outcome.NOT_RUN]
     native = _Counts(len(read.records) - unfinished, outcomes[Outcome.SKIPPED], unfinished)
     if unfinished or native.executed == 0:
-        return native
-    return summary or native
+        return native, native
+    return summary or native, native
 
 
 def _case_problem(counts: _Counts | None, failures: Sequence[TestRecord]) -> str | None:
@@ -741,11 +730,16 @@ def _suite_verdict(
 ) -> CheckResult:
     if read.selection_empty:
         return check_run.no_selected_test()
-    counts = _counts_from(read, child)
-    fields = counts.fields() if counts is not None else {}
+    counts, observed = _counts_from(read, child)
     result = check_run.result(
-        CheckOutcome.PASS, diagnostics=child.diagnostics(), budget_seconds=check_run.budget_seconds, **fields,
+        CheckOutcome.PASS, diagnostics=child.diagnostics(), budget_seconds=check_run.budget_seconds,
     )
+    if counts is not None:
+        assert observed is not None
+        result.measurement = {ResultField.TESTS: counts.executed}
+        result.tests_ran = counts.ran
+        result.tests_skipped = counts.skipped
+        observed.describe(result, read.tool)
     command = _command_problem(child, read, findings)
     problem = _case_problem(counts, failures)
     if command is None:

@@ -606,6 +606,9 @@ class TestCostTests(FixtureCase):
         self.assertEqual(cost["outcome"], "pass", result.stderr)
         suite, = report_rows(cost, "measurement", "suites")
         self.assertEqual(suite["unmeasured_tests"], ["test_sample.Sample.test_absent"])
+        self.assertRegex(
+            result.stderr, r"check: tests .*passed \(1 tests, .*not measured: 1 \(skipped tests\)",
+        )
         self.assertRegex(result.stderr, r"check: test-cost .*passed .*not measured: 1 \(no test timing\)")
 
     def test_check_with_zero_median_is_not_measured(self) -> None:

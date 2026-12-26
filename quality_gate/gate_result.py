@@ -266,6 +266,7 @@ class CheckResult:
     summary: str | None = None
     memory: str | None = None
     resource_lines: tuple[str, ...] = ()
+    test_gaps: dict[str, int] = field(default_factory=dict)
     dependencies: set[str] = field(default_factory=set)
 
     def is_satisfied(self) -> bool:
@@ -713,11 +714,13 @@ class CheckRun:
 
     def no_selected_test(self) -> CheckResult:
         """Pass a file selection that holds no test, since no test file imports the change."""
-        return self.stopped(
+        result = self.stopped(
             "no test file imports the change: no test ran", outcome=CheckOutcome.PASS,
             measurement={ResultField.TESTS: 0},
             tests_ran=0, tests_skipped=0, test_sources=frozenset(),
         )
+        result.summary = f"0 tests, {result.reason}"
+        return result
 
     def refuse_sources(self, result: CheckResult, refusals: Sequence[str]) -> None:
         """Make a check whose reader refused a source file an error, keeping what it did measure."""
