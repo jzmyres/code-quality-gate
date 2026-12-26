@@ -29,8 +29,8 @@ or supplies missing or malformed test evidence. An aggregate count cannot overri
 failures. A timeout or signal fails the suite. A command that cannot start gives an execution
 error. The report retains native outcomes and ERT expectedness and conditions.
 A passing test must execute an assertion. Python workers observe instructions at
-`assert` statements, unittest assertion methods, and pytest's exception and
-warning checks. The ERT child reads the `should` forms recorded in the test's
+`assert` statements, unittest assertion methods, public `numpy.testing.assert_*`
+implementations, and pytest's exception and warning checks. The ERT child reads the `should` forms recorded in the test's
 result. Both include assertions reached through helpers. A passing test with
 zero evidence fails with a `test executed no assertion` finding naming that
 test. When per-test assertion measurement is unavailable, the result names the
