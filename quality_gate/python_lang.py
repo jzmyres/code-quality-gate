@@ -2477,6 +2477,9 @@ def _shim_assigned_value(value: ast.expr | None) -> bool | str | None:
             return True
         case ast.Constant() | ast.Tuple() | ast.List() | ast.Dict() | ast.Set():
             return False
+        case ast.BinOp(left=left, right=right):
+            if _shim_assigned_value(left) is False and _shim_assigned_value(right) is False:
+                return False
     return None
 
 

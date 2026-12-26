@@ -55,6 +55,21 @@ class CompatShimsTests(FixtureCase):
         self.add_file("sample.py", "def old(): pass\nnew = old\n")
         self.assert_shim("sample.py", 2, "new", "old")
 
+    def test_python_arithmetic_constant_does_not_hide_a_callable_alias(self) -> None:
+        constants = "MAX_MEMORY_BYTES = 16 * 1024 * 1024 * 1024\nMAX_FILE_BYTES = MAX_MEMORY_BYTES\n"
+        self.add_file("sample.py", constants)
+        self.assertEqual(self.check_shims(0)["outcome"], "pass")
+        self.add_file("sample.py", constants + "def old(): pass\nnew = old\n")
+        self.assert_shim("sample.py", 4, "new", "old")
+        self.add_file("computed.py", "computed = generated() * 1024\nother = computed\n")
+        check = self.check_shims(1)
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn(
+            "computed.py:2: other aliases computed: target not measured", report_text(check, "reason"),
+        )
+        finding, = report_rows(check, "measurement", "findings")
+        self.assertEqual(finding["alias"], "new")
+
     def test_python_class_assignment(self) -> None:
         self.add_file("sample.py", "class Old: pass\nNew: type = Old\n")
         self.assert_shim("sample.py", 2, "New", "Old")
