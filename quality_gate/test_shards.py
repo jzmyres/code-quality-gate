@@ -52,6 +52,7 @@ if not __package__:
 from .graph_evidence import SourceReadError
 from .files import InventoryClasses
 from .json_input import JsonValue, array, load_json, mapping
+from .policy import GateError
 from .python_syntax import read_python
 from .run_state import (
     Failure, FailureKind, RepositoryInventory, RunState, child_inventory, current_inventory,
@@ -1319,6 +1320,14 @@ def _worker_failure(
     )
 
 
+class _WorkerSignalError(GateError):
+    """Report a worker that a signal ended, so that the whole run ends by the same signal."""
+
+    def __init__(self, detail: str, number: int) -> None:
+        super().__init__(detail)
+        self.number = number
+
+
 def _worker_exit_reason(status: int) -> str:
     reason = f"expected exit status 0, got {status}"
     if status < 0:
@@ -1382,6 +1391,23 @@ def _worker_command(options: _ShardOptions, environment: dict[str, str]) -> list
     ]
 
 
+def _worker_reports(
+    workers: Sequence[tuple[subprocess.Popen[bytes], Path]], ids: list[str], counter: Path,
+    blocks: list[list[int]],
+) -> list[_WorkerReport]:
+    """Read each finished worker's report, or raise the signal that ended one."""
+    reports = []
+    for index, (child, path) in enumerate(workers):
+        status = child.wait()
+        try:
+            reports.append(_read_worker(status, path, ids, _claimed_blocks(counter, index, blocks)))
+        except ValueError as error:
+            if status < 0:
+                raise _WorkerSignalError(str(error), -status) from error
+            raise
+    return reports
+
+
 def _parallel(
     options: _ShardOptions, tests: list[unittest.TestCase], ids: list[str], *,
     blocks: list[list[int]] | None = None,
@@ -1407,11 +1433,7 @@ def _parallel(
             path = plan.with_name(f"worker-{index}.json")
             child = _spawn_worker(processes, argv, path.with_suffix(".log"), environment)
             workers.append((child, path))
-        reports = []
-        for index, (child, path) in enumerate(workers):
-            status = child.wait()
-            reports.append(_read_worker(status, path, ids, _claimed_blocks(counter, index, blocks)))
-        return reports
+        return _worker_reports(workers, ids, counter, blocks)
 
 
 def _print_details(events: Iterable[CaseEvent]) -> None:
@@ -1927,10 +1949,23 @@ def _unittest_command(argv: list[str]) -> int | None:
     return None
 
 
+@contextlib.contextmanager
+def _ending_by_worker_signal() -> Iterator[None]:
+    """End this process by the signal that ended one of its workers."""
+    try:
+        yield
+    except _WorkerSignalError as error:
+        print(f"unittest shards: {error}", file=sys.stderr)
+        faulthandler.disable()
+        os.kill(os.getpid(), error.number)
+        sys.exit(error.exit_code)
+
+
 if __name__ == "__main__":
     status = _unittest_command(sys.argv[1:])
     if status is not None:
         sys.exit(status)
     with os.fdopen(os.dup(2), "w", encoding="utf-8") as diagnostics:
         faulthandler.enable(file=diagnostics)
-        sys.exit(main(sys.argv[1:]))
+        with _ending_by_worker_signal():
+            sys.exit(main(sys.argv[1:]))

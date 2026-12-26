@@ -351,7 +351,7 @@ tests run, or nil for every test."
         (qg-elisp-child--shard shard)
         (qg-elisp-child--only only)
         (qg-elisp-child--selected-files selected-files)
-        (journal (expand-file-name (concat "journal" ".jsonl") (file-name-directory result-file)))
+        (journal (concat (file-name-sans-extension result-file) ".jsonl"))
         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
     (condition-case failure
         (let ((names (qg-elisp-child--instrument root files cross)))

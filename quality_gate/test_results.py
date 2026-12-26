@@ -610,7 +610,7 @@ class SuiteDriver:
         with Scratch.suite_directory() as temporary:
             request = SuiteRequest(temporary=temporary, only=only, files=files, reached=reached)
             deadline = check_run.start + check_run.budget_seconds
-            output: str | None = None
+            output = None
             child: RunResult | None = None
             launch: SuiteLaunch | SuiteRead | None = None
             ended_at: float | None = None
@@ -643,7 +643,7 @@ class SuiteDriver:
             if result.outcome != CheckOutcome.PASS:
                 if failed_before_test:
                     _annotate_command_failure(result, child)
-                _attach_running_tests(result, launch, child, output, ended_at)
+                _attach_running_tests(result, launch, ended_at)
                 check_run.finish(result, None, output)
         return _report_resources(context, result, sampler, sharded=self.sharded_sampling)
 
@@ -683,27 +683,16 @@ def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckRes
     )
 
 
-def _ended_by_limit(result: CheckResult, child: RunResult, output: str | None) -> bool:
-    execution = ExecutionOutcome.from_execution(result.execution)
-    if execution.budget or execution.signal:
-        return True
-    return (
-        "terminated by signal" in (output or "")
-        and child.returncode not in (None, 0)
-    )
-
-
 def _attach_running_tests(
-    result: CheckResult, launch: SuiteLaunch | SuiteRead | None, child: RunResult | None,
-    output: str | None, ended_at: float | None,
+    result: CheckResult, launch: SuiteLaunch | SuiteRead | None, ended_at: float | None,
 ) -> None:
-    """Name every test still running when the suite ended, or report that none was named."""
-    if not isinstance(launch, SuiteLaunch) or child is None:
+    """Name every test still running when a budget or signal ended the suite, or say none was named."""
+    if not isinstance(launch, SuiteLaunch) or ended_at is None:
         return
-    if not _ended_by_limit(result, child, output):
+    execution = ExecutionOutcome.from_execution(result.execution)
+    if not (execution.budget or execution.signal):
         return
-    finished = ended_at if ended_at is not None else time.time()
-    view = read_journal(launch.journal, finished)
+    view = read_journal(launch.journal, ended_at)
     result.report_fields["running_tests"] = view.rows()
     result.add_failure(view.reason())
 

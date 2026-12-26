@@ -787,6 +787,43 @@ class TestCostHelperTests(unittest.TestCase):
             with contextlib.chdir(root):
                 self.assertEqual(recorder.source(item), ("tests/test_sample.py", 1))
 
+    def test_pytest_journals_the_running_test_in_every_process(self) -> None:
+        """The controller and each xdist worker journal a test's start before it runs and its end after."""
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            report = root / "report.json"
+            (root / "repository-files.json").write_text("[]", encoding="utf-8")
+            config = SimpleNamespace(
+                invocation_params=SimpleNamespace(dir=root), rootpath=root,
+                getoption=lambda name: str(report) if name == "--qg-cost-report" else None,
+            )
+            for worker in (None, "gw1"):
+                name = f"test_sample.py::test_{worker}"
+                recorder = pytest_cost._Recorder(config)
+                recorder.worker = worker
+                item = SimpleNamespace(
+                    nodeid=name, location=("test_sample.py", 0, ""), path=root / "test_sample.py",
+                )
+                counter = SimpleNamespace(start=lambda: None, stop=lambda: 0)
+                with (
+                    self.subTest(worker=worker),
+                    mock.patch.object(pytest_cost, "assertion_counter", return_value=counter),
+                ):
+                    protocol = recorder.pytest_runtest_protocol(item)
+                    next(protocol)
+                    running = self._journal_events(report, name)
+                    self.assertEqual(list(protocol), [])
+                    self.assertEqual(running, ["started"])
+                    self.assertEqual(self._journal_events(report, name), ["started", "ended"])
+                    recorder.pytest_sessionfinish()
+
+    def _journal_events(self, report: Path, name: str) -> list[str]:
+        frames = [
+            json.loads(line) for path in report.with_suffix(".journal").glob("*.jsonl")
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+        return [event for event, test_id, _at in frames if test_id == name]
+
 
 class PytestWorkerNodeTests(unittest.TestCase):
     """The pytest-xdist node hook hands each worker the pinned coverage and the cost data directory."""

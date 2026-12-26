@@ -2175,6 +2175,38 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             self.assertIn("coverage.ini", unreadable)
             self.assertIn("denied", unreadable)
 
+    def test_only_a_suite_ended_by_its_budget_or_a_signal_names_its_running_tests(self) -> None:
+        report_path = self.result_report_path()
+        journal = report_path.with_suffix(".journal")
+        journal.mkdir()
+        (journal / "main.jsonl").write_text('["started", "case.slow", 1.0]\n', encoding="utf-8")
+        context = fixture_context(
+            root=report_path.parent, check=self.check, config=adapters.load_config(GATE),
+        )
+        unreported = "runner does not report which test is running"
+        for execution, returncode, report, names, reason in (
+            ("budget", -15, report_path, ["case.slow"], "running test: case.slow for "),
+            ("signal", -9, report_path, ["case.slow"], "running test: case.slow for "),
+            ("budget", -15, None, [], unreported),
+            ("completed", 1, report_path, None, "test result report is missing"),
+        ):
+            child = runner.RunResult(
+                argv=(), execution=execution, returncode=returncode,
+                stdout=b"helper terminated by signal 9\n",
+            )
+            with (
+                self.subTest(execution=execution, report=report),
+                mock.patch.object(python_tests, "_tests_setup", return_value=(report_path.parent, [])),
+                mock.patch.object(python_tests, "_test_command", return_value=((), report)),
+                mock.patch.object(test_results, "run", return_value=child),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                result = suites.run_tests(context)
+                rows = result.report_fields.get("running_tests")
+                self.assertEqual(None if rows is None else [row["id"] for row in rows], names)
+                self.assertIn(reason, result.reason or "")
+                self.assertEqual(unreported in (result.reason or ""), report is None)
+
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

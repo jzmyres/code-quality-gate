@@ -85,7 +85,7 @@ class Journal:
     def _event(self, event: str, name: str) -> None:
         if self._stream is None:
             raise ValueError(f"{self.path}: journal is not open")
-        print(json.dumps([event, name, time.time()], ensure_ascii=False), file=self._stream, flush=True)
+        print(json.dumps([event, name, time.time()]), file=self._stream, flush=True)
 
     def started(self, name: str) -> None:
         """Record that NAME started running."""
@@ -139,7 +139,7 @@ def _frame(line: str, label: str) -> tuple[str, str, float]:
 
 def _parse_lines(text: str, path: Path) -> tuple[list[tuple[str, str, float]], str | None]:
     frames: list[tuple[str, str, float]] = []
-    for number, line in enumerate(text.splitlines(), 1):
+    for number, line in enumerate(text.split("\n"), 1):
         if not line:
             continue
         try:

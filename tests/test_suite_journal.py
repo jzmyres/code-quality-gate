@@ -119,6 +119,23 @@ class SuiteJournalTests(unittest.TestCase):
         self.assertFalse(missing.running)
         self.assertEqual(missing.reason(), "no running test reported by the runner")
 
+    def test_every_test_name_a_runner_writes_is_read_back(self) -> None:
+        module = self.reader()
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            (directory / "raw.jsonl").write_text(
+                '["started", "line\u2028break", 1.0]\n', encoding="utf-8",
+            )
+            try:
+                raw = module.read(directory, 4.0)
+            except (AttributeError, NotImplementedError) as error:
+                self.fail(f"suite journal reader is unavailable: {error}")
+            self.assertEqual([item.id for item in raw.running], ["line\u2028break"])
+            with module.Journal(directory / "written.jsonl") as journal:
+                journal.started("lone\udc80surrogate")
+            view = module.read(directory, 4.0)
+        self.assertEqual([item.id for item in view.running], ["line\u2028break", "lone\udc80surrogate"])
+
     def test_worker_plan_keeps_the_journal_directory_and_refuses_other_values(self) -> None:
         shards = importlib.import_module("quality_gate.test_shards")
         with tempfile.TemporaryDirectory() as temporary:

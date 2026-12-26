@@ -1308,7 +1308,7 @@ class Releasing(unittest.TestCase):
             self.assertIn("Fatal Python error: Segmentation fault", result.stderr)
             self.assertIn("in test_b_crash", result.stderr)
         parallel = self._run_worker_fixture("review_crash")
-        self.assertEqual(parallel.returncode, 1, parallel.stderr)
+        self.assertEqual(parallel.returncode, serial.returncode, parallel.stderr)
         self.assertIn(f"expected exit status 0, got {serial.returncode}", parallel.stderr)
         self.assertIn("position 2 ('review_crash.CrashCase.test_b_crash')", parallel.stderr)
         self.assertIn("position 3 ('review_crash.CrashCase.test_c_pending')", parallel.stderr)
@@ -1640,6 +1640,44 @@ class ShardHelperContractTests(unittest.TestCase):
         self.assertEqual([call.args[2] for call in run_cases.call_args_list], [[1], [2]])
         self.assertEqual(shards._claimed_blocks(counter, 7, blocks), [[1], [2]])
         self.assertEqual(shards._claimed_blocks(counter, 3, blocks), [[0]])
+
+    def test_a_split_run_keeps_the_signal_that_ended_its_worker(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        options = shards._options([
+            "-s", "tests", "-j", "1", "--environment", "{}", "--repository-files", str(root / "files.json"),
+        ])
+        for status, number in ((-9, 9), (7, None)):
+            def spawn(*arguments: object, status: int = status) -> types.SimpleNamespace:
+                Path(str(arguments[2])).touch()
+                return types.SimpleNamespace(wait=lambda: status)
+
+            with (
+                self.subTest(status=status),
+                mock.patch.object(shards, "_spawn_worker", side_effect=spawn),
+                self.assertRaisesRegex(Exception, f"expected exit status 0, got {status}") as caught,
+            ):
+                shards._parallel(options, [], ["case.a"], blocks=[[0]])
+            self.assertEqual(vars(caught.exception).get("number"), number)
+
+    def test_a_worker_of_a_split_suite_journals_each_test_it_runs(self) -> None:
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        counter = directory / "counter"
+        counter.touch()
+        root = directory / "results.journal"
+        seen: list[list[list[object]]] = []
+
+        def frames() -> list[list[object]]:
+            return [
+                json.loads(line)[:2] for path in root.glob("*.jsonl")
+                for line in path.read_text(encoding="utf-8").splitlines()
+            ]
+
+        case = unittest.FunctionTestCase(lambda: seen.append(frames()))
+        plan = {"ids": ["case.a"], "blocks": [[0]], "journal": str(root)}
+        with run_state.inventory_scope(directory, []):
+            shards._run_claimed_blocks([case], plan, counter, 3, io.StringIO())
+        self.assertEqual(seen, [[["started", "case.a"]]])
+        self.assertEqual(frames(), [["started", "case.a"], ["ended", "case.a"]])
 
     def test_parallel_blocks_returns_none_for_serial_or_single_block(self) -> None:
         tests: list[unittest.TestCase] = []
