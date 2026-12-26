@@ -102,7 +102,7 @@ class _CloneEvidenceError(UnsupportedError):
         execution: str = ExecutionOutcome.COMPLETED,
     ) -> None:
         super().__init__(message)
-        self.diagnostics = diagnostics
+        self.diagnostics = diagnostics or Diagnostics()
         self.execution = execution
 
 
@@ -170,14 +170,6 @@ def _sarif_integer[Value](value: Value, name: str, where: str, report: Path) -> 
     return value
 
 
-def _sarif_lines(region: JsonObject, where: str, report: Path) -> tuple[int, int]:
-    start = _sarif_integer(region.get("startLine"), "startLine", where, report)
-    end = region.get("endLine", start)
-    if end is None:
-        end = start
-    return start, _sarif_integer(end, "endLine", where, report)
-
-
 def _complete_range(location: Location, *, has_end_line: bool) -> bool:
     path = Path(location.path)
     return (
@@ -191,66 +183,39 @@ def _complete_range(location: Location, *, has_end_line: bool) -> bool:
 
 
 def _sarif_run(report_document: JsonValue, report: Path) -> JsonObject:
-    if not isinstance(report_document, dict):
-        raise _no_completed(report, "expected a JSON object")
-    runs = report_document.get("runs")
+    runs = _required_object(report_document, report, "expected a JSON object").get("runs")
     if not isinstance(runs, list) or len(runs) != 1:
         raise _no_completed(report, "expected exactly one run")
-    run = runs[0]
-    if not isinstance(run, dict):
-        raise _no_completed(report, "runs[0] is not an object")
-    return run
+    return _required_object(runs[0], report, "runs[0] is not an object")
 
 
 def _sarif_results(run: JsonObject, report: Path) -> list[JsonValue]:
-    tool = run.get("tool")
-    driver = tool.get("driver") if isinstance(tool, dict) else None
-    if (
-        not isinstance(driver, dict)
-        or driver.get(ResultField.NAME) != _JSCPD
-    ):
-        raise _no_completed(report, "run was not produced by jscpd")
-    results = run.get("results")
-    if not isinstance(results, list):
-        raise _no_completed(report, "runs[0].results is not a list")
-    return results
-
-
-def _sarif_fingerprint(result: JsonObject, where: str, report: Path) -> str:
-    fingerprints = result.get("partialFingerprints")
-    fingerprint = (
-        fingerprints.get("jscpdCloneHash/v1")
-        if isinstance(fingerprints, dict)
-        else None
-    )
-    if not isinstance(fingerprint, str) or not fingerprint:
-        raise _no_completed(
-            report,
-            f"{where} has no "
-            'partialFingerprints["jscpdCloneHash/v1"]',
-        )
-    return fingerprint
+    match run:
+        case {"tool": {"driver": {"name": name}}} if name == _JSCPD:
+            results = run.get("results")
+            if isinstance(results, list):
+                return results
+            raise _no_completed(report, "runs[0].results is not a list")
+    raise _no_completed(report, "run was not produced by jscpd")
 
 
 def _sarif_locations(
     locations: list[JsonValue], root: Path, where: str, report: Path,
     aliases: dict[str, str],
 ) -> tuple[tuple[Location, ...], bool]:
-    formatted: list[Location] = []
-    seen: set[Location] = set()
+    formatted: dict[Location, None] = {}
     complete = True
-    for location in locations:
-        if not isinstance(location, dict):
-            raise _no_completed(report, f"{where} has a non-object location")
+    for row in locations:
+        location = _required_object(row, report, f"{where} has a non-object location")
         uri, region = _sarif_fields(location, where, report)
-        start, end = _sarif_lines(region, where, report)
+        start = _sarif_integer(region.get("startLine"), "startLine", where, report)
+        raw_end = region.get("endLine")
+        has_end_line = raw_end is not None
+        end = _sarif_integer(raw_end, "endLine", where, report) if has_end_line else start
         span = Location(_sarif_path(uri, root), start, end)
-        has_end_line = region.get("endLine") is not None
         span = replace(span, path=aliases.get(span.path, span.path))
         complete &= _complete_range(span, has_end_line=has_end_line)
-        if span not in seen:
-            seen.add(span)
-            formatted.append(span)
+        formatted[span] = None
     if not formatted:
         raise _no_completed(report, f"{where} has no locations")
     return tuple(formatted), complete and len(formatted) >= 2
@@ -261,11 +226,14 @@ def _parse_sarif(report: Path, root: Path, aliases: dict[str, str] | None = None
     results = _sarif_results(run, report)
     source_paths = aliases or {}
     clones: list[_Clone] = []
-    for index, result in enumerate(results):
+    for index, row in enumerate(results):
         where = f"runs[0].results[{index}]"
-        if not isinstance(result, dict):
-            raise _no_completed(report, f"{where} is not an object")
-        fingerprint = _sarif_fingerprint(result, where, report)
+        result = _required_object(row, report, f"{where} is not an object")
+        match result:
+            case {"partialFingerprints": {"jscpdCloneHash/v1": str(fingerprint)}} if fingerprint:
+                pass
+            case _:
+                raise _no_completed(report, f'{where} has no partialFingerprints["jscpdCloneHash/v1"]')
         location_rows = result.get("locations")
         related_rows = result.get("relatedLocations", [])
         if not isinstance(location_rows, list) or not isinstance(related_rows, list):
@@ -611,17 +579,6 @@ def _prove_source_count(
         raise mismatch
 
 
-def _clone_findings(clones: list[_Clone], files: list[str]) -> list[Finding]:
-    occurrences: dict[str, list[_Clone]] = {}
-    for clone in clones:
-        occurrences.setdefault(clone.fingerprint, []).append(clone)
-    selected = set(files)
-    return [
-        _clone_finding(fingerprint, occurrences[fingerprint], selected)
-        for fingerprint in sorted(occurrences)
-    ]
-
-
 def _directive_matches(root: Path, files: list[str]) -> list[tuple[str, int, str]]:
     matches: list[tuple[str, int, str]] = []
     for relative in files:
@@ -637,30 +594,19 @@ def _directive_matches(root: Path, files: list[str]) -> list[tuple[str, int, str
     return matches
 
 
-def _prepare_clones(
-    root: Path, files: list[str]
-) -> tuple[Path, None] | tuple[None, _CloneMeasurement]:
-    try:
-        CheckDeadline.mark("clone tool preparation")
-        binary = tool_binary(_JSCPD)
-        CheckDeadline.mark("clone source scan")
-        matches = _directive_matches(root, files)
-        if matches:
-            relative, line, directive = matches[0]
-            count = len(matches)
-            noun = "directive" if count == 1 else "directives"
-            raise GateError(
-                f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
-            )
-    except UnsupportedError as error:
-        return None, _CloneMeasurement(
-            [], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error), unsupported=True,
+def _prepare_clones(root: Path, files: list[str]) -> Path:
+    CheckDeadline.mark("clone tool preparation")
+    binary = tool_binary(_JSCPD)
+    CheckDeadline.mark("clone source scan")
+    matches = _directive_matches(root, files)
+    if matches:
+        relative, line, directive = matches[0]
+        count = len(matches)
+        noun = "directive" if count == 1 else "directives"
+        raise GateError(
+            f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
         )
-    except GateError as error:
-        return None, _CloneMeasurement(
-            [], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error), unsupported=False,
-        )
-    return binary, None
+    return binary
 
 
 def _clone_formats(languages: dict[str, str | None]) -> dict[str, str]:
@@ -682,27 +628,33 @@ def _measure_clones(
     files = list(languages)
     try:
         formats = _clone_formats(languages)
-        prepared = _prepare_clones(root, files)
-        if prepared[0] is None:
-            return prepared[1]
-        binary, _ = prepared
+        binary = _prepare_clones(root, files)
         clones, diagnostics, execution = _run_jscpd(
             root, binary, formats, min_tokens, max_bytes
         )
     except _CloneEvidenceError as error:
         return _CloneMeasurement(
             [],
-            error.diagnostics or Diagnostics(),
+            error.diagnostics,
             error.execution,
             str(error),
             unsupported=True,
         )
     except GateError as error:
-        return _CloneMeasurement([], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error), unsupported=False)
+        return _CloneMeasurement(
+            [], Diagnostics(), ExecutionOutcome.RUN_ERROR, str(error),
+            unsupported=isinstance(error, UnsupportedError),
+        )
     CheckDeadline.mark("clone findings")
-    return _CloneMeasurement(
-        _clone_findings(clones, files), diagnostics, execution
-    )
+    occurrences: dict[str, list[_Clone]] = {}
+    for clone in clones:
+        occurrences.setdefault(clone.fingerprint, []).append(clone)
+    selected = set(files)
+    findings = [
+        _clone_finding(fingerprint, occurrences[fingerprint], selected)
+        for fingerprint in sorted(occurrences)
+    ]
+    return _CloneMeasurement(findings, diagnostics, execution)
 
 
 def _jscpd_interrupted(execution: str) -> bool:

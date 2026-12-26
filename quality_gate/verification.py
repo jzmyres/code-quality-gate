@@ -98,51 +98,29 @@ def _not_run_findings(test_check: CheckDef, files: list[str], excused: set[str])
     ]
 
 
-def _measured_suites(context: AdapterContext) -> list[tuple[CheckDef, list[str], CheckResult]]:
-    """Collect each passing suite that has enough evidence for the unrun-test rule."""
-    measured: list[tuple[CheckDef, list[str], CheckResult]] = []
-    for identifier, result in _passing_suites(context).items():
-        test_check = context.config.checks[identifier]
-        suite_files = _suite_files(context, test_check)
-        if _missing_suite_evidence(result, suite_files) is None:
-            measured.append((test_check, suite_files, result))
-    return measured
-
-
-def _set_aside(context: AdapterContext) -> set[str]:
-    """Collect the files each passing suite left out of its selection, whether or not it is measured."""
-    return {
-        path
-        for identifier, result in _passing_suites(context).items()
-        if result.test_selection is not None
-        for path in _suite_files(context, context.config.checks[identifier])
-        if path not in result.test_selection
-    }
-
-
-def _suite_not_run_findings(context: AdapterContext) -> list[Finding]:
-    """Report every suite file that no passing suite executes, reaches, declares or sets aside."""
-    measured = _measured_suites(context)
-    if not measured:
-        return []
+def _suite_coverage(context: AdapterContext) -> tuple[dict[str, list[str]], set[str]]:
+    """Compute reachability once from all passing suites and their declared tests."""
     inventory = context.inventory_files
-    seeds: set[str] = set()
-    declared: set[str] = set()
-    files: set[str] = set()
-    for test_check, suite_files, result in measured:
-        sources = result.test_sources if result.test_sources is not None else frozenset()
-        seeds.update(sources.intersection(inventory))
-        spec = test_check.spec
-        assert isinstance(spec, DeclaredSuite)
-        declared.update(set(spec.declared_paths).intersection(inventory))
-        files.update(suite_files)
-    accounted = seeds | declared
-    excused = _reached(context, sorted(accounted | files), accounted) | _set_aside(context)
-    return [
-        finding
-        for test_check, suite_files, _result in measured
-        for finding in _not_run_findings(test_check, suite_files, excused)
-    ]
+    measured: dict[str, list[str]] = {}
+    accounted: set[str] = set()
+    omitted: set[str] = set()
+    for identifier, result in _passing_suites(context).items():
+        check = context.config.checks[identifier]
+        files = _suite_files(context, check)
+        if result.test_selection is not None:
+            omitted.update(set(files).difference(result.test_selection))
+        if _missing_suite_evidence(result, files) is not None:
+            continue
+        measured[identifier] = files
+        assert isinstance(check.spec, DeclaredSuite)
+        accounted.update(check.spec.declared_paths)
+        if result.test_sources is not None:
+            accounted.update(result.test_sources)
+    if measured:
+        accounted.intersection_update(inventory)
+        files = sorted(accounted.union(*measured.values()))
+        omitted.update(_reached(context, files, accounted))
+    return measured, omitted
 
 
 def _read_suites(prior: Mapping[str, CheckResult]) -> list[str]:
@@ -300,7 +278,7 @@ def _verification_findings(
     if not identifiers:
         reason = "no test adapter check to measure"
         return run.measured("unsupported", diagnostics=Diagnostics(error=reason), reason=reason)
-    counts: list[tuple[str, int, int]] = []
+    skipped_findings = []
     for identifier in identifiers:
         result = prior.get(identifier)
         problem = _count_problem(identifier, result)
@@ -311,18 +289,17 @@ def _verification_findings(
         assert result is not None
         recorded = _recorded_test_counts(result)
         assert recorded is not None
-        counts.append((identifier, *recorded))
-    CheckDeadline.mark("verification analysis")
-    findings: list[Finding] = no_cover.findings()
-    for check_id, ran, skipped in counts:
-        findings.append(Finding(
-            f"tests:{check_id}:skipped",
+        ran, skipped = recorded
+        skipped_findings.append(Finding(
+            f"tests:{identifier}:skipped",
             skipped,
-            f"test summary {check_id}",
+            f"test summary {identifier}",
             measurement={"ran": ran, "skipped": skipped},
             kind="skipped",
             rule=f"{ADAPTER.name}/skipped",
         ))
+    CheckDeadline.mark("verification analysis")
+    findings = no_cover.findings() + skipped_findings
     reader_for: Callable[[str | None], SuppressionsReader] = Languages(
         context.language_drivers,
     ).reader("suppressions")
@@ -334,7 +311,9 @@ def _verification_findings(
         findings.extend(_measure_exclusions(relative, directives))
     findings.extend(_config_ignore_findings(context.root, context.config))
     CheckDeadline.mark("verification test sources")
-    findings.extend(_suite_not_run_findings(context))
+    measured, excused = _suite_coverage(context)
+    for identifier, suite_files in measured.items():
+        findings.extend(_not_run_findings(context.config.checks[identifier], suite_files, excused))
     findings.sort(key=lambda item: item.subject)
     return findings
 

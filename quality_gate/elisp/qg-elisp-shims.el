@@ -70,26 +70,19 @@
   (nconc (qg-elisp-walk-later #'qg-elisp-shims--row form (car-safe form) definitions)
          (qg-elisp-walk-later #'qg-elisp-shims--children form definitions)))
 
-(defun qg-elisp-shims--binding (kind name definitions)
-  "Return the status or possible targets of NAME in KIND using DEFINITIONS."
-  (or (gethash (cons kind name) definitions)
-      (if (funcall (if (eq kind 'function) #'fboundp #'boundp) name)
-          "external"
-        "unresolved")))
-
 (defun qg-elisp-shims--resolve (kind target definitions seen)
   "Follow TARGET in namespace KIND through DEFINITIONS, ignoring SEEN names."
-  (let ((pending (list target))
+  (let ((pending (seq-difference (list target) seen))
+        (bound (alist-get kind '((function . fboundp) (variable . boundp))))
         (status "external"))
     (while pending
-      (let ((name (pop pending)))
-        (unless (memq name seen)
-          (push name seen)
-          (let ((binding (qg-elisp-shims--binding kind name definitions)))
-            (pcase binding
-              ("internal" (setq status binding pending nil))
-              ("unresolved" (setq status binding))
-              ((pred consp) (setq pending (append binding pending))))))))
+      (let* ((name (pop pending))
+             (binding (gethash (cons kind name) definitions)))
+        (push name seen)
+        (pcase binding
+          ("internal" (setq status binding pending nil))
+          ((pred consp) (setq pending (seq-difference (append binding pending) seen)))
+          ('nil (unless (funcall bound name) (setq status "unresolved"))))))
     status))
 
 (defun qg-elisp-shims--main ()

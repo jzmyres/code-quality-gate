@@ -55,21 +55,19 @@ RUFF_IGNORE_SETTINGS = frozenset({
 })
 
 
-def _ruff_limit(table: RawTable, key: str) -> int | None:
-    section, _, option = key.rpartition(".")
-    scope = table.get(section) if section else table
-    value = scope.get(option) if isinstance(scope, dict) else None
-    return value if type(value) is int else None
-
-
 def ruff_limits(settings: RawTable) -> dict[str, int]:
     """Read each floor limit a Ruff configuration sets, its lint table's value over its top level's."""
-    tables = [table for table in (settings, settings.get("lint")) if isinstance(table, dict)]
-    return {
-        key: value
-        for table in tables for key in RUFF_FLOOR_LIMITS
-        if (value := _ruff_limit(table, key)) is not None
-    }
+    limits = {}
+    for table in (settings, settings.get("lint")):
+        if not isinstance(table, dict):
+            continue
+        for key in RUFF_FLOOR_LIMITS:
+            section, _, option = key.rpartition(".")
+            scope = table.get(section) if section else table
+            match scope:
+                case dict() if type(value := scope.get(option)) is int:
+                    limits[key] = value
+    return limits
 
 
 def validate_ruff_config(root: Path, name: str) -> RawTable:

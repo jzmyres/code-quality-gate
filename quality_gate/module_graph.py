@@ -253,7 +253,7 @@ def _cycle_from(start: str, members: set[str], outgoing: Outgoing) -> tuple[Edge
     while queue:
         source = queue.popleft()
         neighbors = outgoing[source]
-        if source != start and start in neighbors:
+        if start in neighbors.keys() - {source}:
             return _cycle_path(neighbors[start], parent)
         for target in sorted(neighbors.keys() & members - parent.keys()):
             parent[target] = neighbors[target]

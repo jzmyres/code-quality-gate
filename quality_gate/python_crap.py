@@ -900,24 +900,21 @@ class _FileCoverage:
         return _coverage_measurement(function, len(lines), excluded_lines, executed)
 
 
-def _measure_lambda(function: _MeasuredFunction, file: _FileCoverage) -> Measurement:
-    lines = list(function.lines or ())
-    if not lines:
+def _measure_definition(
+    function: _MeasuredFunction, file: _FileCoverage,
+    node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda,
+) -> Measurement:
+    if isinstance(node, ast.Lambda):
+        assert function.lines is not None
+        lines = list(function.lines)
+        excluded = _lines_in(file.excluded, set(lines))
+        executed = len(set(lines).intersection(file.executed))
         return _coverage_measurement(
-            function, 0, [], 0, replace(
+            function, len(lines), excluded, executed, replace(
                 _REPORTING,
                 zero_points_reason="lambda body shares the declaration line; put the body on its own line",
-            ),
+            ) if not lines else _REPORTING,
         )
-    excluded_lines = _lines_in(file.excluded, set(lines))
-    return replace(file, missing=[line for line in lines if line not in file.executed]).measured(
-        function, lines, excluded_lines,
-    )
-
-
-def _measure_definition(
-    function: _MeasuredFunction, file: _FileCoverage, node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> Measurement:
     body_start = node.body[0].lineno
     if body_start == node.lineno:
         return _coverage_measurement(
@@ -985,28 +982,16 @@ def _analyse_file(
     measurements: list[Measurement] = []
     for function in functions:
         node = function.node
-        if isinstance(node, ast.Lambda):
-            measurements.append(_measure_lambda(function, file))
-        elif isinstance(node, ast.Module):
-            own_lines = set(function.lines or ())
+        if isinstance(node, ast.Module):
+            assert function.lines is not None
+            own_lines = set(function.lines)
             measurements.append(replace(file.measured(
                 function, _lines_in(file.statements, own_lines), _lines_in(file.excluded, own_lines),
             ), requires_execution=False))
         else:
-            assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
             measurements.append(_measure_definition(function, file, node))
     return measurements
-
-
-def _load_usable_evidence(cover: _Coverage, evidence: Path) -> None:
-    """Load the combined data, refusing it when no file was measured."""
-    cover.load()
-    combined = cover.get_data()
-    if not combined.measured_files():
-        raise GateError(
-            f"combined coverage data at {evidence}: expected at least one measured file, "
-            "got none; the data is missing or empty"
-        )
 
 
 def _measure_records(
@@ -1020,7 +1005,12 @@ def _measure_records(
     )
     records: list[Measurement] = []
     try:
-        _load_usable_evidence(cover, evidence)
+        cover.load()
+        if not cover.get_data().measured_files():
+            raise GateError(
+                f"combined coverage data at {evidence}: expected at least one measured file, "
+                "got none; the data is missing or empty"
+            )
         for relative in selected:
             _source, functions = parsed[relative]
             records.extend(_analyse_file(cover, root, relative, functions))

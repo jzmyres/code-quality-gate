@@ -197,7 +197,7 @@ class PythonCrapTests(FixtureCase):
 
     def test_unusable_coverage_evidence_is_refused_on_load(self) -> None:
         from quality_gate.coverage_tool import (
-            coverage_config_data, coverage_config_text, import_coverage,
+            coverage_config_text, import_coverage,
         )
         from quality_gate.policy import GateError
 
@@ -221,9 +221,8 @@ class PythonCrapTests(FixtureCase):
                 evidence.parent.mkdir()
                 write(evidence)
                 settings = coverage_config_text(self.repo)
-                cover = coverage.Coverage(config_file=coverage_config_data(settings, evidence))
                 with self.assertRaises(GateError) as raised:
-                    python_crap._load_usable_evidence(cover, evidence)
+                    python_crap._measure_records(self.repo, [], evidence, settings)
                 self.assertIn(str(evidence), str(raised.exception))
                 self.assertIn(expected, str(raised.exception))
 

@@ -21,6 +21,7 @@ from collections.abc import (
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import groupby
+from operator import itemgetter
 from pathlib import Path, PurePosixPath
 from types import FrameType, MappingProxyType
 from typing import Final, TypedDict
@@ -1451,12 +1452,9 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
 
 
 def _configuration_inputs(config: Config) -> set[str]:
-    ruff_configs: set[str] = set()
-    for check in config.checks.values():
-        inputs = check_descriptor(check).configuration_inputs
-        if inputs is not None:
-            ruff_configs.update(inputs(check))
-    return ruff_configs
+    return set[str]().union(*(
+        check_descriptor(check).configuration_inputs(check) for check in config.checks.values()
+    ))
 
 
 def _record_next_items(document: gate_result.RunDocument) -> None:
@@ -1508,7 +1506,7 @@ def command_check(
             document["state"] = REJECTED
             code = _decision_exit_code(REJECTED)
         ReadRecord.current().require_complete()
-        document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
+        document["guidance"] = run_guidance(catalog, map(itemgetter("adapter"), document["checks"]))
         _record_next_items(document)
         if options.map_path is not None:
             snapshot = gate_result.project_repository_map(

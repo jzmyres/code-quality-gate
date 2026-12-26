@@ -1168,26 +1168,17 @@ def _nonnoop_swallowed(handler: ast.ExceptHandler, subsequent_reads: set[str]) -
     return not _named_recovery(nodes, subsequent_reads) if not _broad_exception(handler.type) else True
 
 
-def _swallowed_finding(
-    path: str, handler: ast.ExceptHandler, rendered: list[str],
-) -> swallowed_errors.Finding:
-    exception = handler.type
-    clause = "bare except" if exception is None else f"except {ast.unparse(exception)}"
-    construct = f"{clause}: {'; '.join(rendered)}"
-    return swallowed_errors.Finding(path, handler.lineno, "python", construct, ast.dump(handler))
-
-
 def _swallowed_handler(
     path: str, handler: ast.ExceptHandler, subsequent_reads: set[str],
 ) -> swallowed_errors.Finding | None:
     body = [_discard_statement(statement) for statement in handler.body]
     if None in body and not _nonnoop_swallowed(handler, subsequent_reads):
         return None
-    rendered = [
-        label if label is not None else ast.unparse(statement)
-        for label, statement in zip(body, handler.body, strict=True)
-    ]
-    return _swallowed_finding(path, handler, rendered)
+    rendered = [ast.unparse(statement) for statement in handler.body]
+    exception = handler.type
+    clause = "bare except" if exception is None else f"except {ast.unparse(exception)}"
+    construct = f"{clause}: {'; '.join(rendered)}"
+    return swallowed_errors.Finding(path, handler.lineno, "python", construct, ast.dump(handler))
 
 
 def _scope_bindings(node: ast.AST) -> Iterator[str]:
@@ -2627,12 +2618,6 @@ def _shim_member(binding: _ShimValue, member: str) -> _ShimValue:
     return False
 
 
-def _shim_lookup(binding: _ShimValue, members: Sequence[str]) -> _ShimValue:
-    for member in members:
-        binding = _shim_member(binding, member)
-    return binding
-
-
 def _record_shim_bindings(
     path: str, statement: ast.stmt, names: dict[str, _ShimValue],
 ) -> Iterator[tuple[compat_shims.Finding, _ShimValue]]:
@@ -2697,39 +2682,40 @@ def _external_shim_target(module: str, spec: ModuleSpec, target: str) -> bool | 
     return _external_shim_binding(spec, target)
 
 
-def _shim_package_target(
-    spec: ModuleSpec, members: tuple[str, ...], discovery: _PythonDiscovery,
-    modules: dict[str, dict[str, _ShimValue]],
-) -> _ShimValue:
-    for index, name in enumerate(members):
-        if spec.origin in modules and name in modules[spec.origin]:
-            return _shim_lookup(modules[spec.origin][name], members[index + 1:])
-        child = discovery.spec(name, spec.submodule_search_locations)
-        if child is None:
+@dataclass(frozen=True)
+class _ShimResolver:
+    discovery: _PythonDiscovery
+    modules: dict[str, dict[str, _ShimValue]]
+
+    def lookup(self, binding: ModuleSpec | _ShimValue, members: Sequence[str]) -> _ShimValue:
+        """Walk a dotted name through packages and locally defined objects."""
+        for name in members:
+            if not isinstance(binding, ModuleSpec):
+                binding = _shim_member(binding, name)
+                continue
+            namespace = self.modules.get(binding.origin or "", {})
+            if name in namespace:
+                binding = namespace[name]
+            else:
+                binding = self.discovery.spec(name, binding.submodule_search_locations)
+        return False if isinstance(binding, ModuleSpec) else binding
+
+    def resolve(self, reference: _ImportedSymbol | _ShimTypeTarget) -> _ShimValue:
+        if isinstance(reference, _ShimTypeTarget):
+            root, *members = reference.name.split(".")
+            return self.lookup(reference.namespace.get(root, _PYTHON_BUILTINS.get(root)), members)
+        module, spec = _shim_module_spec(self.discovery, reference)
+        if spec is None:
             return None
-        spec = child
-    return False
-
-
-def _shim_reference_target(
-    binding: _ImportedSymbol | _ShimTypeTarget, discovery: _PythonDiscovery,
-    modules: dict[str, dict[str, _ShimValue]],
-) -> _ShimValue:
-    if isinstance(binding, _ShimTypeTarget):
-        root, *members = binding.name.split(".")
-        return _shim_lookup(binding.namespace.get(root, _PYTHON_BUILTINS.get(root)), members)
-    module, spec = _shim_module_spec(discovery, binding)
-    if spec is None:
-        return None
-    if _repository_shim_module(spec):
-        return _shim_package_target(spec, binding.members, discovery, modules)
-    if isinstance(binding.statement, str):
-        return False
-    return _external_shim_target(module, spec, binding.members[0])
+        if _repository_shim_module(spec):
+            return self.lookup(spec, reference.members)
+        if isinstance(reference.statement, str):
+            return False
+        return _external_shim_target(module, spec, reference.members[0])
 
 
 def _shim_python_target(
-    binding: _ShimValue, discovery: _PythonDiscovery, modules: dict[str, dict[str, _ShimValue]],
+    binding: _ShimValue, resolver: _ShimResolver,
 ) -> bool | None:
     seen = set()
     pending = {binding}
@@ -2741,7 +2727,7 @@ def _shim_python_target(
             case tuple():
                 pending.update(current)
             case _ImportedSymbol() | _ShimTypeTarget():
-                pending.add(_shim_reference_target(current, discovery, modules))
+                pending.add(resolver.resolve(current))
             case _ShimClass() | True:
                 return True
             case _:
@@ -2765,8 +2751,9 @@ def measure_compat_shims(
         modules[str(context.root / path)] = bindings
         candidates.extend(rows)
     findings = []
+    resolver = _ShimResolver(discovery, modules)
     for row, binding in candidates:
-        match _shim_python_target(binding, discovery, modules):
+        match _shim_python_target(binding, resolver):
             case True:
                 findings.append(row)
             case None:
@@ -5017,12 +5004,16 @@ class _PythonFunction:
     node: ast.FunctionDef | ast.AsyncFunctionDef
     start_line: int
     end_line: int
-    cc: int
     final_name: str
     is_method: bool = False
     has_external_base: bool = False
     namespace: str = SourceLanguage.PYTHON.call_namespace
     binding_scope: str | None = ""
+
+    @cached_property
+    def cc(self) -> int:
+        """Score the executable body only when the comparison needs this definition."""
+        return cyclomatic_complexity(ast.Module(body=self.node.body, type_ignores=[]))
 
     @property
     def signature_line(self) -> int:
@@ -5280,7 +5271,6 @@ def _file_index(
             _PythonFunction(
                 identity=item.identity, path=relative, name=item.name, node=node,
                 start_line=item.start_line, end_line=node.end_lineno or node.lineno,
-                cc=cyclomatic_complexity(ast.Module(body=node.body, type_ignores=[])),
                 final_name=node.name, is_method=scope.in_class,
                 binding_scope=scope.prefix if scope.file_scope else None,
             )
@@ -5315,23 +5305,21 @@ def _own_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
     return names[1:] if names[0:1] and names[0] in ("self", "cls") else names
 
 
-def _arguments(call: ast.Call) -> list[ast.AST] | None:
-    """The call's argument values, or None for an unpacked keyword argument."""
+def _arguments(call: ast.Call) -> tuple[list[str], int] | None:
+    """Collect forwarded names and constants, rejecting unpacking and computed arguments."""
     if any(keyword.arg is None for keyword in call.keywords):
         return None
-    return [*call.args, *(keyword.value for keyword in call.keywords)]
-
-
-def _forwarded(
-    values: list[ast.AST], own: list[str], constants: int
-) -> list[str] | None:
-    """The own names the values forward, each once, with every other a constant."""
-    named = [value.id for value in values if isinstance(value, ast.Name)]
-    forwarding = sorted(named) != sorted(own)
-    plain = len(named) + constants != len(values)
-    if not named or forwarding or plain:
-        return None
-    return named
+    named = []
+    constants = 0
+    for value in [*call.args, *(keyword.value for keyword in call.keywords)]:
+        match value:
+            case ast.Name(id=name):
+                named.append(name)
+            case ast.Constant():
+                constants += 1
+            case _:
+                return None
+    return named, constants
 
 
 def _wrapper_call(call: ast.Call, own: list[str]) -> Wrapper | None:
@@ -5340,31 +5328,26 @@ def _wrapper_call(call: ast.Call, own: list[str]) -> Wrapper | None:
     values = _arguments(call)
     if values is None or callee is None or callee in own:
         return None
-    constants = sum(isinstance(value, ast.Constant) for value in values)
-    forwarded = _forwarded(values, own, constants)
-    if forwarded is None:
+    named, constants = values
+    forwarding = sorted(named) != sorted(own)
+    if not named or forwarding:
         return None
-    return Wrapper(callee, tuple(forwarded), constants)
+    return Wrapper(callee, tuple(named), constants)
 
 
-def _body_value(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> ast.AST | None:
-    """The value of the body's one expression or return, if it has just one."""
-    statements = (
-        node.body[1:]
-        if node.body and is_docstring(node.body[0]) else node.body
-    )
-    if len(statements) != 1:
-        return None
-    statement = statements[0]
-    wanted = (ast.Expr, ast.Return)
-    return statement.value if isinstance(statement, wanted) else None
+def _statements(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
+    return node.body[1:] if node.body and is_docstring(node.body[0]) else node.body
 
 
 def _wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Wrapper | None:
     """The call the body forwards every own parameter to, if it is one."""
-    value = _body_value(node)
+    statements = _statements(node)
+    if len(statements) != 1:
+        return None
+    statement = statements[0]
+    if not isinstance(statement, (ast.Expr, ast.Return)):
+        return None
+    value = statement.value
     if isinstance(value, ast.Await):
         value = value.value
     if not isinstance(value, ast.Call):
@@ -5375,8 +5358,7 @@ def _wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Wrapper | None:
 def _normalised_tokens(node: ast.AST) -> tuple[str, ...]:
     """Compare structure independently of literal values and variable spelling."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        body = node.body[1:] if node.body and is_docstring(node.body[0]) else node.body
-        node = ast.Module(body=body, type_ignores=[])
+        node = ast.Module(body=_statements(node), type_ignores=[])
     text = ast.unparse(node)
     return tuple(
         _token_text(token)

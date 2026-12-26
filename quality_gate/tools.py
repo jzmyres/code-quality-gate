@@ -704,6 +704,15 @@ ARCHIVE_FORMATS = tuple(_ARCHIVE_EXTRACTORS)
 
 def _extract_archive(archive_path: Path, destination: Path, tool: Tool) -> None:
     _ARCHIVE_EXTRACTORS[tool.format](archive_path, destination, tool)
+    binary = destination / tool.binary
+    if not binary.is_file():
+        raise GateError(
+            f"tools: {tool.name} {tool.version}: archive does not contain "
+            f"{tool.binary!r}; nothing installed"
+        )
+    mode = binary.stat().st_mode & 0o777
+    if not mode & 0o111:
+        os.chmod(binary, mode | 0o111)
 
 
 def _make_read_only(tool: Tool, directory: Path) -> None:
@@ -742,46 +751,27 @@ def _replace_destination(build: Path, destination: Path) -> None:
     os.chmod(destination, mode & ~0o222)
 
 
-def _existing_payload_matches(tool: Tool, destination: Path) -> bool:
-    if not destination.is_dir():
-        return False
+def _verified_payload(tool: Tool, directory: Path, *, fresh: bool) -> bool:
+    """Reuse a matching installation and require a matching digest for a new one."""
     try:
-        return tool_payload_digest(tool, destination) == tool.payload_sha256
-    except OSError:
-        return False
-
-
-def _build_install(tool: Tool, temporary_path: Path) -> Path:
-    archive = temporary_path / "archive"
-    _download(tool, archive)
-    _verify_sha256(tool, archive)
-    build = temporary_path / "build"
-    build.mkdir()
-    _extract_archive(archive, build, tool)
-    installed_binary = build / tool.binary
-    if not installed_binary.is_file():
-        raise GateError(
-            f"tools: {tool.name} {tool.version}: archive does not contain "
-            f"{tool.binary!r}; nothing installed"
-        )
-    mode = installed_binary.stat().st_mode & 0o777
-    if not mode & 0o111:
-        os.chmod(installed_binary, mode | 0o111)
-    try:
-        actual = tool_payload_digest(tool, build)
+        actual = tool_payload_digest(tool, directory)
     except OSError as error:
+        if not fresh:
+            return False
         raise UsageError(
             f"tools: {tool.name} {tool.version}: cannot read payload at "
-            f"{build}: {error}; nothing installed"
+            f"{directory}: {error}; nothing installed"
         ) from error
-    if actual != tool.payload_sha256:
+    if actual == tool.payload_sha256:
+        _make_read_only(tool, directory)
+        return True
+    if fresh:
         raise GateError(
             f"tools: {tool.name} {tool.version}: payload sha256 "
             f"mismatch: expected {tool.payload_sha256}, got {actual}; "
             "nothing installed"
         )
-    _make_read_only(tool, build)
-    return build
+    return False
 
 
 def _fetch_tool(tool: Tool, tools_root: Path) -> None:
@@ -802,8 +792,7 @@ def _fetch_tool(tool: Tool, tools_root: Path) -> None:
         )
     binary = _tool_binary(tool, tools_root)
     try:
-        if _existing_payload_matches(tool, destination):
-            _make_read_only(tool, destination)
+        if _verified_payload(tool, destination, fresh=False):
             print(
                 f"tools: {tool.name} {tool.version} already installed at "
                 f"{binary}; made the payload read-only"
@@ -812,7 +801,13 @@ def _fetch_tool(tool: Tool, tools_root: Path) -> None:
         with Scratch.publication(
             prefix=f".{tool.name}-{tool.version}-", dir=tools_root
         ) as temporary:
-            build = _build_install(tool, Path(temporary))
+            archive = Path(temporary) / "archive"
+            _download(tool, archive)
+            _verify_sha256(tool, archive)
+            build = Path(temporary) / "build"
+            build.mkdir()
+            _extract_archive(archive, build, tool)
+            _verified_payload(tool, build, fresh=True)
             _replace_destination(build, destination)
     except OSError as error:
         raise GateError(

@@ -681,6 +681,10 @@ class _DiscoveryScope:
     top: Path
     pattern: str
 
+    def usable(self) -> bool:
+        """Allow module loading only for discovery rooted inside this checkout."""
+        return self.start.is_dir() and self.start.is_relative_to(self.root)
+
     def loaded(self, files: Iterable[str]) -> list[Path]:
         """Keep the FILES under the start directory."""
         paths = ((self.root / name).resolve() for name in files)
@@ -758,55 +762,57 @@ UNITTEST_KIND = "unittest"
 _DISCOVERY_PREFIXES = {SHARDS_KIND: (), UNITTEST_KIND: ("discover",)}
 
 
-def _discovery_parser() -> argparse.ArgumentParser:
+def _positional_arguments(kind: str, unknown: Sequence[str]) -> list[str]:
+    return [argument for argument in unknown if not argument.startswith("-")] if kind == UNITTEST_KIND else []
+
+
+def _discovery_reading(
+    kind: str, arguments: Sequence[str],
+) -> tuple[argparse.Namespace, list[str]] | str:
+    prefix = _DISCOVERY_PREFIXES.get(kind)
+    if prefix is None:
+        return _NOT_DISCOVERY
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     parser.add_argument("-s", "--start-directory", dest="start")
     parser.add_argument("-p", "--pattern", default=InventoryClasses.DISCOVERY_PATTERN)
     parser.add_argument("-t", "--top-level-directory", dest="top")
     parser.add_argument("-k", action="append")
-    return parser
-
-
-def _positional_arguments(kind: str, unknown: Sequence[str]) -> list[str]:
-    return [argument for argument in unknown if not argument.startswith("-")] if kind == UNITTEST_KIND else []
-
-
-def _discovery_reading(kind: str, arguments: Sequence[str]) -> argparse.Namespace | str:
-    prefix = _DISCOVERY_PREFIXES[kind]
     try:
-        options, unknown = _discovery_parser().parse_known_args(arguments[len(prefix):])
+        options, unknown = parser.parse_known_args(arguments[len(prefix):])
     except argparse.ArgumentError as error:
         return f"has unreadable discovery options: {error}"
-    if tuple(arguments[:len(prefix)]) != prefix or options.start is None:
-        return "is not discovery with -s, so loading files by name cannot follow it"
-    positional = _positional_arguments(kind, unknown)
+    if tuple(arguments[:len(prefix)]) != prefix:
+        return _NOT_DISCOVERY
+    return options, _positional_arguments(kind, unknown)
+
+
+_NOT_DISCOVERY = "is not discovery with -s, so loading files by name cannot follow it"
+
+
+def discovery_start(kind: str, arguments: Sequence[str]) -> tuple[str, str] | None:
+    """Read the start directory and filename pattern of a unittest discovery command."""
+    result = _discovery_reading(kind, arguments)
+    if isinstance(result, str):
+        return None
+    options, positional = result
+    return options.start or next(iter(positional), "."), options.pattern
+
+
+def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
+    """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
+    result = _discovery_reading(kind, arguments)
+    if isinstance(result, str):
+        return result
+    reading, positional = result
+    if reading.start is None:
+        return _NOT_DISCOVERY
     if positional:
         return (
             f"has positional discovery argument {positional[0]!r}, "
             "so loading files by name cannot follow it"
         )
-    return options
-
-
-def discovery_start(kind: str, arguments: Sequence[str]) -> tuple[str, str] | None:
-    """Read the start directory and filename pattern of a unittest discovery command."""
-    prefix = _DISCOVERY_PREFIXES.get(kind)
-    if prefix is None or tuple(arguments[:len(prefix)]) != prefix:
-        return None
-    try:
-        options, unknown = _discovery_parser().parse_known_args(arguments[len(prefix):])
-    except argparse.ArgumentError:
-        return None
-    return options.start or next(iter(_positional_arguments(kind, unknown)), "."), options.pattern
-
-
-def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: Sequence[str]) -> str | None:
-    """Name why loading FILES by name may run other tests than the KIND command's discovery, or None."""
-    reading = _discovery_reading(kind, arguments)
-    if isinstance(reading, str):
-        return reading
     scope = _scope(root, reading.start, reading.top, reading.pattern)
-    if not scope.start.is_dir() or not scope.start.is_relative_to(scope.root):
+    if not scope.usable():
         return (
             f"has start {reading.start!r} that is not a directory under the root, "
             "so loading files by name cannot follow it"
@@ -940,11 +946,14 @@ def valid_events[Value](events: Value, outcomes: Sequence[str]) -> TypeGuard[lis
     return isinstance(events, list) and all(map(functools.partial(_valid_event, outcomes=outcomes), events))
 
 
-def _validate_fixture_record(label: str, record: ReportRecord, fixture_events: set[tuple[str, str]]) -> None:
-    _, _, outcome, events, duration, fixture, *_ = record
-    if duration is not None or events != []:
+def _validate_fixture_record(
+    label: str, record: ReportRecord, outcome: str, fixture_events: set[tuple[str, str]],
+) -> None:
+    _, _, _, events, duration, fixture, *_ = record
+    if not isinstance(fixture, str):
+        raise ValueError(f"{label}: expected a setup fixture ID, got {fixture!r}")
+    if (duration, events) != (None, []):
         raise ValueError(f"{label}: invalid timing or case events for {outcome!r}")
-    assert isinstance(fixture, str) and isinstance(outcome, str)
     if (fixture, _FIXTURE_OUTCOMES[outcome]) not in fixture_events:
         raise ValueError(f"{label}: missing setup fixture evidence for {outcome!r}: {fixture!r}")
 
@@ -957,20 +966,21 @@ def _validate_case_record(label: str, record: ReportRecord) -> None:
         raise ValueError(f"{label}: invalid outcome or duration: {outcome!r}, {duration!r}")
 
 
-def _validate_terminal(ids: list[str], record: ReportRecord, fixture_events: set[tuple[str, str]]) -> None:
-    position = record_position(record)
-    name, outcome, _, _, fixture, *_ = record[1:]
-    label = _position_label(ids, position)
-    if name != ids[position]:
-        raise ValueError(f"{label}: expected the discovery ID, got {name!r}")
-    if not isinstance(outcome, str):
-        raise ValueError(f"{label}: invalid outcome {outcome!r}")
-    if outcome in _FIXTURE_OUTCOMES:
-        if not isinstance(fixture, str):
-            raise ValueError(f"{label}: expected a setup fixture ID, got {fixture!r}")
-        _validate_fixture_record(label, record, fixture_events)
-    else:
-        _validate_case_record(label, record)
+def _validate_terminal(
+    ids: list[str], records: list[ReportRecord], fixture_events: set[tuple[str, str]],
+) -> None:
+    for record in records:
+        position = record_position(record)
+        name, outcome = record[1:3]
+        label = _position_label(ids, position)
+        if name != ids[position]:
+            raise ValueError(f"{label}: expected the discovery ID, got {name!r}")
+        if not isinstance(outcome, str):
+            raise ValueError(f"{label}: invalid outcome {outcome!r}")
+        if outcome in _FIXTURE_OUTCOMES:
+            _validate_fixture_record(label, record, outcome, fixture_events)
+        else:
+            _validate_case_record(label, record)
 
 
 def _valid_position[Value](position: Value) -> TypeGuard[int]:
@@ -1039,21 +1049,6 @@ def _record_problem_detail[Record](ids: list[str], expected: list[int], records:
     )
 
 
-def _validate_schedule(
-    ids: list[str], claimed: Iterable[Iterable[int]], records: list[ReportRecord],
-) -> list[int]:
-    expected = list(itertools.chain.from_iterable(claimed))
-    details = _record_problem_detail(ids, expected, records)
-    if details:
-        raise ValueError(
-            f"shard record validation failed: expected one record per discovery position, got {details}"
-        )
-    positions = list(map(record_position, records))
-    if positions != expected:
-        raise ValueError(f"out-of-order terminal records: {_position_labels(ids, positions)}")
-    return expected
-
-
 def _setup_fixtures[Value](fixtures: Value) -> set[tuple[str, str]]:
     if not valid_events(fixtures, ("error", "skipped")):
         raise ValueError("invalid unittest fixture events")
@@ -1083,28 +1078,33 @@ def validate_records[Records, Fixtures](
     ids = selection.ids
     if not valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
+    if not isinstance(records, list):
+        raise ValueError("expected a list of terminal records")
     _validate_records(ids, records, fixtures, [selection.expected], started=selection.started)
 
 
-def _validate_records[Records, Fixtures, Started](
-    ids: list[str], records: Records, fixtures: Fixtures, claimed: Iterable[Iterable[int]], *,
+def _validate_records[Fixtures, Started](
+    ids: list[str], records: list[ReportRecord], fixtures: Fixtures, claimed: Iterable[Iterable[int]], *,
     started: Started,
 ) -> None:
-    if not isinstance(records, list):
-        raise ValueError("expected a list of terminal records")
+    positions = []
     for record in records:
         position = record_position(record)
+        positions.append(position)
         if len(record) != 12:
             raise ValueError(f"{_position_label(ids, position)}: invalid terminal record shape")
         record_cpu(record)
         record_source(record)
         record_assertions(record)
-    terminal = records
-    expected = _validate_schedule(ids, claimed, terminal)
-    fixture_events = _setup_fixtures(fixtures)
-    for record in terminal:
-        _validate_terminal(ids, record, fixture_events)
-    _validate_started(ids, expected, terminal, started)
+    expected = list(itertools.chain.from_iterable(claimed))
+    if details := _record_problem_detail(ids, expected, records):
+        raise ValueError(
+            f"shard record validation failed: expected one record per discovery position, got {details}"
+        )
+    if positions != expected:
+        raise ValueError(f"out-of-order terminal records: {_position_labels(ids, positions)}")
+    _validate_terminal(ids, records, _setup_fixtures(fixtures))
+    _validate_started(ids, expected, records, started)
 
 
 def _validate_reports(ids: list[str], reports: list[_WorkerReport], *, only: str | None = None) -> None:
@@ -1476,25 +1476,21 @@ def _summary_status(counts: Counter[str]) -> tuple[bool, str]:
     return failed, f"{status} ({suffix})" if suffix else status
 
 
-def _print_summary(ran: int, elapsed: float, status: str) -> None:
-    noun = "test" if ran == 1 else "tests"
-    print(f"{'-' * 70}\nRan {ran} {noun} in {elapsed:.3f}s\n")
-    print(status)
-
-
 def _summary(reports: list[_WorkerReport], elapsed: float) -> int:
     records = sorted(_records(reports), key=record_position)
     events = list(_events(records, reports))
     _print_details(events)
-    outcomes = [record[2] for record in records]
-    ran = len(records) - outcomes.count(_BLOCKED) - outcomes.count(_FIXTURE_SKIPPED)
-    completed = ran - outcomes.count(_SKIPPED)
+    outcomes = Counter(record[2] for record in records)
+    ran = len(records) - outcomes[_BLOCKED] - outcomes[_FIXTURE_SKIPPED]
+    completed = ran - outcomes[_SKIPPED]
     counts = Counter(event[1] for event in events)
     failed, status = _summary_status(counts)
-    if ran == 0 and not counts["skipped"]:
-        _print_summary(ran, elapsed, status if failed else "NO TESTS RAN")
+    noun = "test" if ran == 1 else "tests"
+    print(f"{'-' * 70}\nRan {ran} {noun} in {elapsed:.3f}s\n")
+    if (ran, counts[_SKIPPED]) == (0, 0):
+        print(status if failed else "NO TESTS RAN")
         return 5
-    _print_summary(ran, elapsed, status)
+    print(status)
     print(f"CompletedUnskippedTests: {completed}")
     return int(failed)
 

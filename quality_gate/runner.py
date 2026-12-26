@@ -49,7 +49,7 @@ from functools import partial
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
-from types import FrameType
+from types import FrameType, TracebackType
 from typing import IO, ClassVar, Generic, NotRequired, TypedDict, TypeVar, override
 
 from .json_input import JsonObject, field as json_field, load_json, mapping, optional_field
@@ -1636,8 +1636,7 @@ class ProcessSupervisor:
                 if (detail := supervisor.close()) is not None:
                     if (error := sys.exception()) is None:
                         raise UsageError(detail)
-                    error.add_note(detail)
-                    print(detail, file=sys.stderr, flush=True)
+                    _report_cleanup(error, detail)
 
 
 @dataclass
@@ -1770,20 +1769,38 @@ def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector
         return False
 
 
-@dataclass(frozen=True)
 class _Pipes:
-    selector: selectors.BaseSelector
-    streams: dict[str, IO[bytes]]
+    """Own the selector, streams and captured output for a single child."""
 
+    def __init__(self, process: subprocess.Popen[bytes], limit: int | None, tail: bytearray) -> None:
+        assert process.stdout is not None and process.stderr is not None
+        self.capture = _Capture(limit=2**63 if limit is None else max(0, limit), tail=tail)
+        self.streams: dict[str, IO[bytes]] = {"stdout": process.stdout, "stderr": process.stderr}
+        self.selector = selectors.DefaultSelector()
+
+    def __enter__(self) -> "_Pipes":
+        for name, stream in self.streams.items():
+            os.set_blocking(stream.fileno(), False)
+            self.selector.register(stream.fileno(), selectors.EVENT_READ, name)
+        return self
+
+    def __exit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None,
+    ) -> None:
+        failure = _combine_cleanup(self.capture.close_error, _close(self.selector, self.streams))
+        if error is None:
+            self.capture.close_error = failure
+        elif failure is not None:
+            error.add_note(failure)
 
 
 def _drain(
     process: subprocess.Popen[bytes],
     pipes: _Pipes,
-    capture: _Capture,
     state: _DrainState,
     excluded: set[int],
 ) -> str:
+    capture = pipes.capture
     last_reap = float("-inf")
     while True:
         now = time.monotonic()
@@ -1886,13 +1903,13 @@ def _combine_cleanup(*details: str | None) -> str | None:
     return "; ".join(dict.fromkeys(detail for detail in details if detail)) or None
 
 
-def _finish_interrupted(
-    error: BaseException, process: subprocess.Popen[bytes], known: set[int], prior: str | None = None,
+def _report_cleanup(
+    error: BaseException, *details: str | None, group: tuple[int, str | None] | None = None,
 ) -> None:
-    """Clean up an interrupted run and attach diagnostics to the primary error."""
-    group_error = _kill_and_wait(process)
-    group = None if group_error is None else f"process group {process.pid}: {group_error}"
-    for detail in filter(None, (group, _stop_adopted(known), prior)):
+    """Keep cleanup diagnostics on the primary error and visible on stderr."""
+    if group is not None and group[1] is not None:
+        details = (f"process group {group[0]}: {group[1]}", *details)
+    for detail in filter(None, details):
         error.add_note(detail)
         print(detail, file=sys.stderr, flush=True)
 
@@ -1974,28 +1991,6 @@ def _spawn(
             error=f"cannot run command: {error}",
             started=started,
         )
-
-
-def _capture_process(
-    process: subprocess.Popen[bytes], state: _DrainState, capture_limit: int | None, excluded: set[int],
-) -> tuple[str, _Capture]:
-    assert process.stdout is not None and process.stderr is not None
-    limit = 2**63 if capture_limit is None else max(0, capture_limit)
-    capture = _Capture(limit=limit, tail=state.tail)
-    streams = {"stdout": process.stdout, "stderr": process.stderr}
-    selector = selectors.DefaultSelector()
-    for name, stream in streams.items():
-        os.set_blocking(stream.fileno(), False)
-        selector.register(stream.fileno(), selectors.EVENT_READ, name)
-    try:
-        execution = _drain(process, _Pipes(selector, streams), capture, state, excluded)
-    except BaseException as error:
-        close_failure = _combine_cleanup(capture.close_error, _close(selector, streams))
-        if close_failure is not None:
-            error.add_note(close_failure)
-        raise
-    capture.close_error = _combine_cleanup(capture.close_error, _close(selector, streams))
-    return execution, capture
 
 
 @dataclass(frozen=True)
@@ -2147,7 +2142,9 @@ def _run_command(
     assert process is not None
     state = _DrainState(deadline, grace_seconds, argv_tuple[0])
     try:
-        execution, capture = _capture_process(process, state, limits.capture_limit, known | {process.pid})
+        with _Pipes(process, limits.capture_limit, state.tail) as pipes:
+            execution = _drain(process, pipes, state, known | {process.pid})
+        capture = pipes.capture
         group_error = _combine_cleanup(_reap(process), state.signal_failure)
         adopted_error = _combine_cleanup(_stop_adopted(known), state.adopted_failure)
         returncode = process.poll()
@@ -2169,7 +2166,8 @@ def _run_command(
         )
     except BaseException as error:
         diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
-        _finish_interrupted(error, process, known, diagnostics)
+        group_error = _kill_and_wait(process)
+        _report_cleanup(error, _stop_adopted(known), diagnostics, group=(process.pid, group_error))
         raise
     finally:
         _record(question, started, time.monotonic() - started)

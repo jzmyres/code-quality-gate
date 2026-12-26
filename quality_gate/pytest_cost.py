@@ -146,34 +146,31 @@ class _Recorder:
         else:
             recorder.worker = workerinput["workerid"]
             if (expected := workerinput.get("qg_coverage")) is not None:
-                recorder._start_worker_coverage(expected, Path(workerinput["qg_coverage_data"]))
+                data_dir = Path(workerinput["qg_coverage_data"])
+                sys.path.insert(0, str(Path(expected).parent.parent))
+                coverage = import_module("coverage")
+                actual = vars(coverage).get("__file__")
+                if actual != expected:
+                    raise pytest.UsageError(
+                        f"cannot measure coverage for pytest-xdist worker {recorder.worker}: "
+                        f"expected the pinned coverage package {expected}, got {actual}"
+                    )
+                active = coverage.Coverage.current()
+                if active is not None:
+                    raise pytest.UsageError(
+                        f"cannot measure coverage for pytest-xdist worker {recorder.worker}: "
+                        f"coverage session already active with dataset {active.get_data().data_filename()}"
+                    )
+                session: _Coverage = coverage.Coverage(
+                    data_file=str(data_dir / f".coverage.{recorder.worker}"),
+                    config_file=str(coverage_config_path(data_dir)),
+                )
+                session.start()
+                recorder.coverage = session
         counter = assertion_counter(recorder.inventory)
         counter.observe_method(type(pytest.raises(Exception)).__exit__)
         counter.observe_method(type(pytest.warns(Warning)).__exit__)
         config.pluginmanager.register(recorder)
-
-    def _start_worker_coverage(self, expected: str, data_dir: Path) -> None:
-        pytest = import_module("pytest")
-        sys.path.insert(0, str(Path(expected).parent.parent))
-        coverage = import_module("coverage")
-        actual = vars(coverage).get("__file__")
-        if actual != expected:
-            raise pytest.UsageError(
-                f"cannot measure coverage for pytest-xdist worker {self.worker}: "
-                f"expected the pinned coverage package {expected}, got {actual}"
-            )
-        active = coverage.Coverage.current()
-        if active is not None:
-            raise pytest.UsageError(
-                f"cannot measure coverage for pytest-xdist worker {self.worker}: "
-                f"coverage session already active with dataset {active.get_data().data_filename()}"
-            )
-        session: _Coverage = coverage.Coverage(
-            data_file=str(data_dir / f".coverage.{self.worker}"),
-            config_file=str(coverage_config_path(data_dir)),
-        )
-        session.start()
-        self.coverage = session
 
     def pytest_configure_node(self, node: _Node) -> None:
         report = self.config.getoption("--qg-cost-report")

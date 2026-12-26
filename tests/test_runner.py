@@ -663,23 +663,6 @@ class ChildProcessTests(unittest.TestCase):
             ("error", "broken", True),
         )
 
-    def test_an_interrupted_cleanup_notes_each_failure(self) -> None:
-        process = _FakeProcess([_timeout()])
-        error = KeyboardInterrupt("primary interruption")
-        captured = io.StringIO()
-        with (
-            mock.patch.object(runner, "_signal_group", return_value=None),
-            mock.patch.object(runner, "_group_alive", return_value=False),
-            mock.patch.object(runner, "_stop_adopted", return_value=runner.DESCENDANT_ERROR),
-            contextlib.redirect_stderr(captured),
-        ):
-            runner._finish_interrupted(error, process, set())
-        self.assertEqual(str(error), "primary interruption")
-        self.assertIn("TimeoutExpired", error.__notes__[0])
-        self.assertEqual(error.__notes__[1], runner.DESCENDANT_ERROR)
-        self.assertIn("TimeoutExpired", captured.getvalue())
-        self.assertIn(runner.DESCENDANT_ERROR, captured.getvalue())
-
     def test_every_launch_names_its_program(self) -> None:
         rows = python_lang.measure_surfaces(GATE / "quality_gate", ["runner.py"])
         self.assertEqual({row.literal for row in rows if row.role == "command"}, {"/usr/bin/prlimit"})
@@ -1028,21 +1011,23 @@ class CleanupDiagnosticTests(unittest.TestCase):
 
     def test_capture_process_notes_a_close_failure_beside_a_drain_failure(self) -> None:
         process = subprocess.Popen(
-            [sys.executable, "-c", "pass"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            [sys.executable, "--version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            start_new_session=True,
         )
         self.addCleanup(_kill_and_reap, process)
-        state = mock.Mock()
+        self.enterContext(mock.patch.object(runner, "_spawn", return_value=(process, None)))
+        limits = runner.RunLimits(budget_seconds=1, capture_limit=1024)
         with mock.patch.object(
             runner, "_drain", side_effect=RuntimeError("drain failed")
         ), mock.patch.object(runner, "_close", return_value="selector close failed"):
             with self.assertRaises(RuntimeError) as raised:
-                runner._capture_process(process, state, 1024, set())
+                runner.run([sys.executable, "--version"], limits=limits)
         self.assertIn("selector close failed", raised.exception.__notes__)
         with mock.patch.object(
             runner, "_drain", side_effect=RuntimeError("drain failed")
         ), mock.patch.object(runner, "_close", return_value=None):
             with self.assertRaises(RuntimeError) as raised:
-                runner._capture_process(process, state, 1024, set())
+                runner.run([sys.executable, "--version"], limits=limits)
         self.assertNotIn("__notes__", vars(raised.exception))
 
     def test_stop_adopted_reports_kill_and_remaining_failures_together(self) -> None:

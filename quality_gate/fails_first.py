@@ -44,13 +44,13 @@ _HIDDEN_CHANGE: Final = "hidden_behaviour_change"
 _NOT_RUNNABLE: Final = "not_runnable_on_base"
 _SETUP_CHANGED: Final = "setup_changed"
 _FINDING_TEXT = {
-    _PASSED_ON_BASE: "{subject} passed on the base",
-    _EXEMPTED: "{subject} exempted by {commit}",
+    _PASSED_ON_BASE: "{kind} test {subject} passed on the base",
+    _EXEMPTED: "{kind} test {subject} exempted by {commit}",
     _HIDDEN_CHANGE: (
-        "{subject} failed on the base (hidden behaviour change in a preserving commit range)"
+        "{kind} test {subject} failed on the base (hidden behaviour change in a preserving commit range)"
     ),
-    _NOT_RUNNABLE: "{subject} not runnable on the base (missing definition)",
-    _SETUP_CHANGED: "{subject} setup changed",
+    _NOT_RUNNABLE: "{kind} test {subject} not runnable on the base (missing definition)",
+    _SETUP_CHANGED: "test {subject} setup changed",
 }
 _INTERFACE_TEXT = (
     "{change} public name {name} in {file}: the preserving commit range changes the public interface, "
@@ -127,7 +127,9 @@ def _range_log(root: Path, base: str, git_format: str, operation: str) -> str:
     return log.stdout_text
 
 
-def _characterizations(root: Path, base: str) -> dict[str, str]:
+def _characterizations(root: Path, base: str, *, preserving: bool) -> dict[str, str]:
+    if preserving:
+        return {}
     CheckDeadline.mark("fails-first characterization trailers")
     log = _range_log(
         root, base, "%H%n%(trailers:key=Characterization-Test,valueonly,unfold=true)",
@@ -480,9 +482,7 @@ class _TestFinding(TypedDict):
 def _finding_line(row: FindingDocument) -> str:
     if (message := row.get("message")) is not None:
         return f"{row['rule']}: {message}"
-    status = str(row["status"])
-    kind = "" if status == _SETUP_CHANGED else f"{row[ResultField.KIND]} "
-    line = f"{row['rule']}: {kind}test {_FINDING_TEXT[status].format_map(row)}"
+    line = f"{row['rule']}: {_FINDING_TEXT[str(row['status'])].format_map(row)}"
     if (origin := row.get("moved_from")) is not None:
         line = (
             f"{line}: moved from {origin} ({row.get('moved_from_file', '')}) "
@@ -738,15 +738,6 @@ def _discover_changed(
     return _DiscoveredChanges(changed, groups, splits)
 
 
-def _exempt_characterizations(
-    groups: list[_Replay], evidence: _Evidence, commits: dict[str, str],
-) -> None:
-    for group in groups:
-        tests = group.tests
-        for name in sorted(tests.keys() & commits.keys()):
-            evidence.findings.append(_finding(tests.pop(name), commits[name]))
-
-
 def _discover_base(
     root: Path, document: ConfigDocument, candidate: Mapping[str, _Suite],
 ) -> _HistoricDiscovery:
@@ -795,9 +786,14 @@ def _configured_suites(
 def _replay_changed(
     context: AdapterContext, sha: str, replay: Path, groups: list[_Replay], evidence: _Evidence,
 ) -> None:
-    if not evidence.preserving:
-        _exempt_characterizations(groups, evidence, _characterizations(context.root, sha))
-    pending = [group for group in groups if group.tests]
+    commits = _characterizations(context.root, sha, preserving=evidence.preserving)
+    pending = []
+    for group in groups:
+        tests = group.tests
+        for name in sorted(tests.keys() & commits.keys()):
+            evidence.findings.append(_finding(tests.pop(name), commits[name]))
+        if tests:
+            pending.append(group)
     if not pending:
         return
     _checkout(context.root, sha, replay)

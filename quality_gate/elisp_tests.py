@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import zip_longest
@@ -19,7 +19,7 @@ from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import child_temporary, selected_worker_count
 from quality_gate.files import select_files
 from quality_gate.suite_evidence import EdebugDefinition
-from quality_gate.json_input import JsonObject, field, load_json
+from quality_gate.json_input import JsonObject, JsonValue, field, load_json
 from quality_gate.languages import MutationRunner, MutationSuite
 from quality_gate.policy import (
     AdapterSpec,
@@ -284,7 +284,7 @@ def _definition[Value](item: Value, selected: list[str]) -> bool:
             and _definition_file(item, selected) and _definition_counts(item))
 
 
-def _validate_shape[Value](document: Value) -> TypeGuard[JsonObject]:
+def _validate_shape[Value](document: Value) -> JsonObject:
     if not isinstance(document, dict):
         raise ValueError("a JSON object")
     keys = {
@@ -293,12 +293,10 @@ def _validate_shape[Value](document: Value) -> TypeGuard[JsonObject]:
     }
     if set(document) != keys:
         raise ValueError(f"keys {sorted(keys)}, got {sorted(document)}")
-    return True
 
-
-def _validate_counts(document: JsonObject) -> None:
     if not all(_count(document[key]) for key in ("selected", "passed", "failed", "skipped")):
         raise ValueError("non-negative integer test counts")
+    return document
 
 
 def _result_keys[Value](row: Value, label: str) -> TypeGuard[JsonObject]:
@@ -324,15 +322,6 @@ def _result_duration[Value](duration: Value) -> bool:
             and 0 <= duration <= sys.float_info.max)
 
 
-def _validate_result_times[Value](row: Mapping[str, Value], label: str) -> None:
-    if not _result_duration(row["duration_seconds"]):
-        raise ValueError(f"{label}: invalid duration {row['duration_seconds']!r}")
-    if not _result_duration(row.get("cpu_seconds", 0)):
-        raise ValueError(f"{label}: invalid CPU time {row['cpu_seconds']!r}")
-    if not _count(row["assertions"]):
-        raise ValueError(f"{label}: invalid executed assertion count {row['assertions']!r}")
-
-
 def _validate_unexpected_result(row: JsonObject, label: str) -> None:
     condition = row["condition"]
     if row["outcome"] == _ERT_SKIPPED or not isinstance(condition, str) or not condition:
@@ -350,10 +339,15 @@ def _validate_result[Value](row: Value, position: int, name: str) -> TypeGuard[_
 
 
 def _validate_result_outcome(row: JsonObject, label: str) -> None:
-    outcome = row["outcome"]
-    if not isinstance(outcome, str) or outcome not in _ERT_OUTCOMES:
-        raise ValueError(f"{label}: invalid native outcome {outcome!r}")
-    _validate_result_times(row, label)
+    checks: tuple[tuple[str, str, Callable[[JsonValue], bool]], ...] = (
+        ("outcome", "native outcome", lambda item: item in tuple(_ERT_OUTCOMES)),
+        ("duration_seconds", "duration", _result_duration),
+        ("cpu_seconds", "CPU time", _result_duration),
+        ("assertions", "executed assertion count", _count),
+    )
+    for key, description, valid in checks:
+        if key in row and not valid(row[key]):
+            raise ValueError(f"{label}: invalid {description} {row[key]!r}")
     _validate_result_file(row, label)
     if "memory_exhausted" in row:
         field(row["memory_exhausted"], bool, f"{label}.memory_exhausted")
@@ -388,13 +382,13 @@ def _ert_record(row: _ErtResult) -> test_results.TestRecord:
     )
 
 
-def _validate_selected_ids[Value](ids: list[Value]) -> TypeGuard[list[str]]:
-    seen = set()
+def _validate_selected_ids[Value](ids: list[Value]) -> list[str]:
+    seen: dict[str, None] = {}
     for position, name in enumerate(ids):
         if not isinstance(name, str) or not name or name in seen:
             raise ValueError(f"ERT selection position {position}: invalid or duplicate selected ID {name!r}")
-        seen.add(name)
-    return True
+        seen[name] = None
+    return list(seen)
 
 
 def _validated_rows[Value](ids: list[str], rows: list[Value], positions: range) -> list[_ErtResult]:
@@ -403,34 +397,18 @@ def _validated_rows[Value](ids: list[str], rows: list[Value], positions: range) 
         name = ids[position]
         if offset >= len(rows):
             raise ValueError(f"ERT selection position {position} ({name!r}): missing result")
-        row = rows[offset]
-        if _validate_result(row, position, name):
-            validated.append(row)
+        candidate = rows[offset]
+        if _validate_result(candidate, position, name):
+            validated.append(candidate)
     if len(rows) > len(positions):
         raise ValueError(f"unexpected ERT result beyond {len(positions)} assigned rows: "
                          f"{rows[len(positions)]!r}")
     return validated
 
 
-def _validate_result_totals(
-    document: JsonObject, selected: int, rows: list[_ErtResult],
-) -> None:
-    for row in rows:
-        try:
-            resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
-        except ValueError as error:
-            raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
-    outcomes = test_results.count_outcomes(_ert_records(rows))
-    outcome = test_results.Outcome
-    counts = {key.value: outcomes[key] for key in (outcome.PASSED, outcome.FAILED, outcome.SKIPPED)}
-    native_counts = {key: document[key] for key in counts}
-    if (selected, counts) != (document["selected"], native_counts):
-        raise ValueError("ERT result counts disagree with native totals: "
-                         f"expected selected={selected}, {counts}, "
-                         f"got selected={document['selected']}, {native_counts}")
-
-
-def _compare_selection(expected: list[str], actual: list[str]) -> None:
+def _compare_selection(expected: list[str] | None, actual: list[str]) -> None:
+    if expected is None:
+        return
     for position, (first, current) in enumerate(zip_longest(expected, actual)):
         if first != current:
             raise ValueError(f"ERT selection differs at position {position}: "
@@ -473,14 +451,6 @@ class _ShardSelection:
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ErtValidation:
-    selected: list[str]
-    index: int
-    workers: int
-    expected: list[str] | None
-
-
-@dataclass(frozen=True, kw_only=True)
 class _ErtShard:
     index: int
     workers: int
@@ -493,15 +463,7 @@ def _validate_document[Value](
     selection: _ShardSelection,
 ) -> _ErtReport:
     """Validate a child measurement, raising ValueError on malformed evidence."""
-    if not _valid_document(
-        document,
-        selection=_ErtValidation(
-            selected=selection.selected,
-            index=selection.index,
-            workers=selection.workers,
-            expected=selection.expected,
-        ),
-    ):
+    if not _valid_document(document, selection=selection):
         raise AssertionError("validation returned without a verdict")
     return document
 
@@ -509,23 +471,35 @@ def _validate_document[Value](
 def _valid_document[Value](
     document: Value,
     *,
-    selection: _ErtValidation,
+    selection: _ShardSelection,
 ) -> TypeGuard[_ErtReport]:
-    if not _validate_shape(document):
-        raise AssertionError("validation returned without a verdict")
-    _validate_counts(document)
-    match document:
-        case {"selected_ids": list(ids), "test_results": list(rows)}:
-            pass
+    native = _validate_shape(document)
+    match native:
+        case {"selected_ids": list(names), "test_results": list(rows)}:
+            ids = _validate_selected_ids(names)
         case _:
             raise ValueError("expected selected_ids and test_results arrays")
-    if not _validate_selected_ids(ids):
-        raise AssertionError("validation returned without a verdict")
-    if selection.expected is not None:
-        _compare_selection(selection.expected, ids)
+    _compare_selection(selection.expected, ids)
     positions = range(selection.index, len(ids), selection.workers)
-    _validate_result_totals(document, len(positions), _validated_rows(ids, rows, positions))
-    _validate_definitions(document, selection.selected)
+    selected = len(positions)
+    validated = _validated_rows(ids, rows, positions)
+    for row in validated:
+        try:
+            resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
+        except ValueError as error:
+            raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
+    outcomes = test_results.count_outcomes(_ert_records(validated))
+    outcome = test_results.Outcome
+    counts = {}
+    native_counts = {}
+    for key in (outcome.PASSED, outcome.FAILED, outcome.SKIPPED):
+        counts[key.value] = outcomes[key]
+        native_counts[key.value] = native[key.value]
+    if (selected, counts) != (native["selected"], native_counts):
+        raise ValueError("ERT result counts disagree with native totals: "
+                         f"expected selected={selected}, {counts}, "
+                         f"got selected={native['selected']}, {native_counts}")
+    _validate_definitions(native, selection.selected)
     return True
 
 

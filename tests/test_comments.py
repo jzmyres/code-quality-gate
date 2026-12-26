@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from importlib import import_module
 from types import SimpleNamespace
@@ -29,9 +29,8 @@ from quality_gate import files as inventory
 from quality_gate.adapters import load_config
 from quality_gate.comments import Finding
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import JsonObject
+from quality_gate.json_input import JsonObject, JsonValue
 from quality_gate.policy import Config, ConfigError
-from quality_gate.shell_syntax import ShellFields
 
 __all__ = ()
 
@@ -269,13 +268,13 @@ adapter = "comments"
                 raise
             return comments._run_comments(context)
         result = runner.RunResult((), "completed", 0, stdout=json.dumps(tree).encode())
-        decode_tree = shell_syntax._decode_tree
+        load_json = shell_syntax.load_json
         comment_nodes = shell_lang._shell_comment_nodes
 
         def decode(
-            encoded: bytes, filename: str, required: ShellFields,
-        ) -> JsonObject:
-            parsed: JsonObject = decode_tree(encoded, filename, required)
+            text: str, *, check: Callable[[JsonObject], None],
+        ) -> JsonValue:
+            parsed: JsonValue = load_json(text, check=check)
             deadline.seconds = decode_budget
             return parsed
 
@@ -287,7 +286,7 @@ adapter = "comments"
         with (
             mock.patch.object(shell_syntax, "tool_binary", return_value=self.base / "shfmt"),
             mock.patch.object(shell_syntax, "run", return_value=result) as run,
-            mock.patch.object(shell_syntax, "_decode_tree", side_effect=decode),
+            mock.patch.object(shell_syntax, "load_json", side_effect=decode),
             mock.patch.object(shell_lang, "_shell_comment_nodes", side_effect=scan),
             runner.CheckDeadline.scope("comments", time.monotonic() - elapsed, 30) as deadline,
         ):

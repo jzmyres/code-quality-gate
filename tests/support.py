@@ -954,23 +954,11 @@ def mutation_attempt(
     )
 
 
-def shape_function(
-    source: str, *, cc: int = 1, path: str = "pkg/app.py"
-) -> _PythonFunction:
+def shape_function(source: str, *, path: str = "pkg/app.py") -> _PythonFunction:
     """One shape function built from a source snippet."""
-    from quality_gate.python_lang import _PythonFunction
+    from quality_gate.python_lang import _file_index
 
-    node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-    return _PythonFunction(
-        identity=f"{path}:{node.name}",
-        path=path,
-        name=node.name,
-        node=node,
-        start_line=node.lineno,
-        end_line=node.end_lineno or node.lineno,
-        cc=cc,
-        final_name=node.name,
-    )
+    return _file_index(path, source).functions[0]
 
 
 @contextlib.contextmanager

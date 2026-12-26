@@ -840,12 +840,7 @@ class ContractTests(unittest.TestCase):
         self.enterContext(DrivenClock().driving())
 
     def function(self, source: str) -> python_lang._PythonFunction:
-        path = "pkg/app.py"
-        node = syntax_node(ast.parse(source).body[0], ast.FunctionDef)
-        return python_lang._PythonFunction(
-            f"{path}:{node.name}", path, node.name, node, node.lineno,
-            node.end_lineno or node.lineno, 1, node.name,
-        )
+        return python_lang._file_index("pkg/app.py", source).functions[0]
 
     def source_tree(self, source: str) -> tuple[Path, Path]:
         source_root = Path(self.enterContext(tempfile.TemporaryDirectory()))

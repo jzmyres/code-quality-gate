@@ -318,13 +318,16 @@ def _reject_preflight_options(args: _Options) -> None:
         raise UsageError("qg.py: --preflight: requires --diff-base REV")
 
 
-def _requested_check_scope(args: _Options, invocation: _Invocation) -> None:
+def _resolve_repository(args: _Options, invocation: _Invocation) -> Path:
     invocation.scope = args.check_scope()
     if invocation.scope is None:
-        return
+        return Repository.resolve(args.repo).root
     _reject_preflight_options(args)
     if args.full and args.only is not None:
         raise UsageError("qg.py: --full: cannot be combined with --only")
+    root = Repository.resolve(args.repo).root
+    invocation.scope.resolve(root, args.diff_base)
+    return root
 
 
 def _report_cli_error(
@@ -341,24 +344,6 @@ def _report_cli_error(
     return error.exit_code
 
 
-def _resolve_check_scope(root: Path, args: _Options, invocation: _Invocation) -> None:
-    if invocation.scope is not None:
-        invocation.scope.resolve(root, args.diff_base)
-
-
-def _run_recorded_command(args: _Options) -> int | None:
-    """Run a command that only reads the repository, or return None for a gate command."""
-    if args.command == _STANDARD_COMMAND:
-        return checks.command_standard(Repository.resolve(args.repo).root)
-    if args.command == _SURVEY_COMMAND:
-        assert args.map_path is not None
-        with deferred_tools(default_lock_path()):
-            return command_survey(
-                Repository.resolve(args.repo).root, args.map_path, progress=args.progress,
-            )
-    return None
-
-
 def _main(raw: list[str], args: _Options) -> int:
     invocation = _Invocation()
     try:
@@ -366,14 +351,17 @@ def _main(raw: list[str], args: _Options) -> int:
             if args.command in (_TOOLS_COMMAND, _CATALOG_COMMAND):
                 return _run_without_repository(args)
             with ReadRecord().complete():
-                recorded = _run_recorded_command(args)
-                if recorded is not None:
-                    return recorded
+                if args.command == _STANDARD_COMMAND:
+                    return checks.command_standard(Repository.resolve(args.repo).root)
+                if args.command == _SURVEY_COMMAND:
+                    assert args.map_path is not None
+                    with deferred_tools(default_lock_path()):
+                        return command_survey(
+                            Repository.resolve(args.repo).root, args.map_path, progress=args.progress,
+                        )
                 with runner.Scratch.run():
                     try:
-                        _requested_check_scope(args, invocation)
-                        root = Repository.resolve(args.repo).root
-                        _resolve_check_scope(root, args, invocation)
+                        root = _resolve_repository(args, invocation)
                         invocation.policy = candidate_policy(root)
                         config = load_config(root, invocation.policy)
                         with RunTools.pinned(default_lock_path()) as tools:

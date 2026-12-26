@@ -191,7 +191,7 @@ class AdapterDescriptor:
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
     source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
-    configuration_inputs: Callable[[CheckDef], Iterable[str]] | None = None
+    configuration_inputs: Callable[[CheckDef], Iterable[str]] = lambda _check: ()
     OCCURRENCE_FAILURE_WORDING: ClassVar[str] = "occurrences"
 
     @staticmethod
@@ -209,12 +209,38 @@ class AdapterDescriptor:
         """Validate and install a descriptor whose rules match the capabilities and language readers."""
         name = descriptor.name
         label = f"adapter {name!r}"
-        if name in ADAPTERS:
-            raise ValueError(f"{label}: duplicate name")
-        _validate_descriptor(descriptor, label)
+        checks: tuple[tuple[Callable[[], bool], str], ...] = (
+            (lambda: name not in ADAPTERS, "duplicate name"),
+            (
+                lambda: isinstance(vars(descriptor).get("profile_rule"), ProfileRule),
+                "profile_rule must be a ProfileRule",
+            ),
+            (
+                lambda: _names_rules(descriptor),
+                "rules must be a non-empty tuple of CatalogRule with unique ids",
+            ),
+            (
+                lambda: _rule_comparisons(descriptor),
+                "compares must describe each base comparison on both the check and its rules",
+            ),
+            (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
+            (lambda: callable(descriptor.budget) or descriptor.budget is None, "budget must be callable"),
+            (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
+            (
+                lambda: (descriptor.file_local, descriptor.needs_suite) != (True, True),
+                "file_local cannot be combined with a test suite or its evidence",
+            ),
+        )
+        for predicate, message in checks:
+            if not predicate():
+                raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
+        try:
+            validate_advice(descriptor.guidance, label)
+        except ConfigError as error:
+            raise ValueError(str(error)) from error
         _validate_spread(descriptor, peers, label)
         driver = descriptor.profile_rule.driver
-        if driver is not None and driver not in capabilities:
+        if driver not in {None, *capabilities}:
             raise ValueError(
                 f"{label}: profile_rule.driver {driver!r} is not a measurement, "
                 f"expected one of {', '.join(capabilities)}",
@@ -339,34 +365,6 @@ def _validate_spread(
     catalog = {f"{owner.name}/{rule.id}" for owner in (*peers, descriptor) for rule in owner.rules}
     if gaps := descriptor.profile_rule.spread_gaps(catalog):
         raise ValueError(f"{label}: {gaps[0]}")
-
-
-def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
-    checks: tuple[tuple[Callable[[], bool], str], ...] = (
-        (
-            lambda: isinstance(vars(descriptor).get("profile_rule"), ProfileRule),
-            "profile_rule must be a ProfileRule",
-        ),
-        (lambda: _names_rules(descriptor), "rules must be a non-empty tuple of CatalogRule with unique ids"),
-        (
-            lambda: _rule_comparisons(descriptor),
-            "compares must describe each base comparison on both the check and its rules",
-        ),
-        (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
-        (lambda: descriptor.budget is None or callable(descriptor.budget), "budget must be callable"),
-        (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
-        (
-            lambda: not (descriptor.file_local and descriptor.needs_suite),
-            "file_local cannot be combined with a test suite or its evidence",
-        ),
-    )
-    for predicate, message in checks:
-        if not predicate():
-            raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
-    try:
-        validate_advice(descriptor.guidance, label)
-    except ConfigError as error:
-        raise ValueError(str(error)) from error
 
 
 def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:

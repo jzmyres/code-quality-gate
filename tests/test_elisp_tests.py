@@ -852,14 +852,13 @@ adapter = "lint"
     def test_truncated_emacs_version_is_unsupported_before_any_measurement(self) -> None:
         """Isolate the truncation flag with a captured prefix that fits the version bound."""
         version = "30.1" + " " * (1024 * 1024) + "suffix"
-        capture = gate_runner._capture_process
+        pipes = gate_runner._Pipes
 
         def limited_capture(
-            process: subprocess.Popen[bytes], state: gate_runner._DrainState,
-            limit: int | None, excluded: set[int], *, desired: int | None,
-        ) -> tuple[str, gate_runner._Capture]:
+            process: subprocess.Popen[bytes], limit: int | None, tail: bytearray, *, desired: int | None,
+        ) -> gate_runner._Pipes:
             effective = limit if desired is None or limit is None else desired
-            return capture(process, state, effective, excluded)
+            return pipes(process, effective, tail)
 
         long_workspace = self.base / ("w" * 128)
         long_workspace.mkdir()
@@ -870,7 +869,7 @@ adapter = "lint"
                 _wrapper, log = self.version_probe(version)
                 shown = version[:128] + ("..." if capture_limit is None else "")
                 limited = partial(limited_capture, desired=capture_limit)
-                with mock.patch.object(gate_runner, "_capture_process", side_effect=limited):
+                with mock.patch.object(gate_runner, "_Pipes", side_effect=limited):
                     self.assert_probe_refused(log, repr(shown), truncated=True)
 
     def test_emacs_version_size_is_bounded_before_stripping_whitespace(self) -> None:
