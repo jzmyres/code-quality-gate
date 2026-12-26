@@ -385,10 +385,10 @@ class Sample(unittest.TestCase):
     def test_separate(self):
         if not hasattr(self, "ready"):
             tempfile.mkdtemp()
-        self.assertEqual(sum(range(200000)) % 2, 0)
+        self.assertEqual(sum(range(1000000)) % 2, 0)
 
     def test_slow(self):
-        self.assertEqual(sum(range(400000)) % 2, 0)
+        self.assertEqual(sum(range(1000000)) % 2, 0)
 
     @unittest.skip("never runs")
     def test_skipped(self):
