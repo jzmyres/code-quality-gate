@@ -13,7 +13,7 @@ from .launches import COMPUTED, ContractLookup, Entry, Launch, LaunchDriver, com
 from .policy import ConfigDocument, DeclaredSuite, PolicyTable
 
 
-def _language_launches(
+def _launches(
     context: AdapterContext, classified: Mapping[str, str], contracts: ContractLookup,
 ) -> Iterator[Launch]:
     driver_for: Callable[[str | None], LaunchDriver] = languages.Languages(
@@ -22,6 +22,11 @@ def _language_launches(
     for language, paths in partition_languages(classified).items():
         if (driver := optional_driver(driver_for, language)) is not None:
             yield from driver(context.root, paths, contracts)
+    for check in context.config.checks.values():
+        if isinstance(check.spec, DeclaredSuite):
+            yield from command_launches(
+                context.config.path.name, 1, check.spec.declared_paths, contracts=contracts,
+            )
 
 
 def _read_forms(
@@ -84,45 +89,6 @@ def _consumed(
     return frozenset(consumed)
 
 
-def _launch_typed(
-    functions: defaultdict[str, set[str]], forms: defaultdict[str, list[tuple[Launch, str]]],
-    unresolved: list[Launch], launch: Launch,
-) -> None:
-    language, value = launch.language, launch.value
-    if not (isinstance(language, str) and isinstance(value, str)):
-        return
-    if launch.entry == Entry.FUNCTION:
-        functions[language].add(value)
-    else:
-        forms[language].append((launch, value))
-
-
-def _launch_unresolved(
-    functions: defaultdict[str, set[str]], forms: defaultdict[str, list[tuple[Launch, str]]],
-    unresolved: list[Launch], launch: Launch,
-) -> None:
-    unresolved.append(launch)
-
-
-def _launch_ignored(
-    functions: defaultdict[str, set[str]], forms: defaultdict[str, list[tuple[Launch, str]]],
-    unresolved: list[Launch], launch: Launch,
-) -> None:
-    return None
-
-
-_LAUNCH_HANDLERS = {
-    (Entry.FUNCTION, False): _launch_typed,
-    (Entry.FORM, False): _launch_typed,
-    (Entry.MODULE, False): _launch_ignored,
-    (Entry.SCRIPT, False): _launch_ignored,
-    (Entry.FUNCTION, True): _launch_unresolved,
-    (Entry.FORM, True): _launch_unresolved,
-    (Entry.MODULE, True): _launch_unresolved,
-    (Entry.SCRIPT, True): _launch_unresolved,
-}
-
-
 def measure_consumers(
     context: AdapterContext,
 ) -> tuple[Callable[[Iterable[str]], frozenset[tuple[str, str]]], list[Launch]]:
@@ -133,20 +99,14 @@ def measure_consumers(
     forms: defaultdict[str, list[tuple[Launch, str]]] = defaultdict(list)
     functions: defaultdict[str, set[str]] = defaultdict(set)
     unresolved: list[Launch] = []
-    commands: list[tuple[str, ...]] = []
-    for check in context.config.checks.values():
-        if isinstance(check.spec, DeclaredSuite):
-            commands.append(check.spec.declared_paths)
-    declared = map(
-        partial(command_launches, context.config.path.name, 1, contracts=contracts),
-        commands,
-    )
-    for launch in itertools.chain(
-        _language_launches(context, classified, contracts), itertools.chain.from_iterable(declared),
-    ):
-        _LAUNCH_HANDLERS[launch.entry, launch.value is None](
-            functions, forms, unresolved, launch,
-        )
+    for launch in _launches(context, classified, contracts):
+        match launch:
+            case Launch(value=None):
+                unresolved.append(launch)
+            case Launch(entry=Entry.FUNCTION, language=str(language), value=str(value)):
+                functions[language].add(value)
+            case Launch(entry=Entry.FORM, language=str(language), value=str(value)):
+                forms[language].append((launch, value))
     refused = _read_forms(context, forms, functions)
     unread = sorted([*unresolved, *refused], key=lambda launch: (launch.path, launch.line, launch.entry))
     packaged = frozenset(_packaging_definitions(context, classified))

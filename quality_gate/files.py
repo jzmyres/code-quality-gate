@@ -1340,80 +1340,46 @@ def _known_names(names: Iterable[str]) -> str:
     return ", ".join(names) or "none"
 
 
-@dataclass
-class _InventoryValidator:
-    root: Path
-    config: Config
-    entries: list[_GitFile]
-    violations: list[Violation]
-    classes: dict[str, str]
-    gitlinks: set[str]
-    sources: dict[str, Source] = field(default_factory=dict)
-
-    def validate(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
-        files = [entry.path for entry in self.entries]
-        for entry in self.entries:
-            if entry.gitlink:
-                self.classes[entry.path] = _SUBMODULE_CLASS
-            else:
-                _record_source(self, entry.path)
-        modules = self.config.module_dirs
-        if modules is not None:
-            _check_module_placement(self, set(files) - self.gitlinks, modules)
-            self.violations.extend(_unused_module_violations(self.entries, self.gitlinks, modules))
-        classes = InventoryClasses(
-            self.classes, self.sources, _tracked_paths(self.entries), gitlinks=self.gitlinks,
-        )
-        return files, classes, self.violations
-
-
-def _record_source(validator: _InventoryValidator, relative: str) -> None:
-    try:
-        source = Source.of_file(validator.root / relative)
-    except OSError as error:
-        validator.violations.append(Violation.unreadable(
-            relative, f"{relative}: cannot read shebang: {error}",
-        ))
-        return
-    validator.sources[relative] = source
-    name = source.file_class(relative, discovery=validator.config.discovery)
-    if name is not None:
-        validator.classes[relative] = name
-        return
-    reason = source._refusal
-    assert reason is not None
-    validator.violations.append(_inventory_violation(
-        _UNCLASSIFIED_FILE, relative,
-        f"{relative}: unclassified ({reason}; move or rename it)",
-    ))
-
-
-def _check_module_placement(
-    validator: _InventoryValidator, paths: set[str], modules: tuple[str, ...],
-) -> None:
-    declared = _known_names(map(repr, modules))
-    for relative in _outside_module_paths(paths, modules):
-        recorded = validator.sources.get(relative)
-        if recorded is not None and recorded.code:
-            validator.violations.append(_inventory_violation(
-                _MISPLACED_CODE, relative,
-                f"{relative}: code file outside declared module directories ({declared})",
+def _inventory_classes(
+    inventory: Inventory, entries: list[_GitFile], violations: list[Violation],
+) -> tuple[list[str], InventoryClasses]:
+    files = []
+    tracked = set()
+    classes: dict[str, str] = {}
+    sources: dict[str, Source] = {}
+    gitlinks: set[str] = set()
+    for entry in entries:
+        relative = entry.path
+        files.append(relative)
+        if entry.mode is not None:
+            tracked.add(relative)
+        if entry.gitlink:
+            gitlinks.add(relative)
+            classes[relative] = _SUBMODULE_CLASS
+            continue
+        try:
+            source = Source.of_file(inventory.root / relative)
+        except OSError as error:
+            violations.append(Violation.unreadable(
+                relative, f"{relative}: cannot read shebang: {error}",
             ))
+            continue
+        sources[relative] = source
+        name = source.file_class(relative, discovery=inventory.config.discovery)
+        if name is None:
+            reason = source._refusal
+            assert reason is not None
+            violations.append(_inventory_violation(
+                _UNCLASSIFIED_FILE, relative,
+                f"{relative}: unclassified ({reason}; move or rename it)",
+            ))
+        else:
+            classes[relative] = name
+    return files, InventoryClasses(classes, sources, tracked, gitlinks=gitlinks)
 
 
-def _outside_module_paths(paths: set[str], modules: tuple[str, ...]) -> list[str]:
-    prefixes = tuple(f"{module}/" for module in modules)
-    return [path for path in sorted(paths) if not path.startswith(prefixes)]
-
-
-def _tracked_paths(entries: list[_GitFile]) -> set[str]:
-    return {entry.path for entry in entries if entry.mode is not None}
-
-
-def _unused_module_violations(
-    entries: list[_GitFile], gitlinks: set[str], modules: tuple[str, ...]
-) -> list[Violation]:
-    tracked = _tracked_paths(entries) - gitlinks
+def _unused_module_violations(classes: InventoryClasses, modules: tuple[str, ...]) -> list[Violation]:
+    tracked = classes.tracked - classes.gitlinks
     return [
         _inventory_violation(
             _UNUSED_DIRECTORY, module,
@@ -1471,14 +1437,19 @@ class Inventory:
     def classify(self) -> tuple[list[str], InventoryClasses, list[Violation]]:
         """Enumerate and classify repository paths, returning policy violations and class counts."""
         entries, violations = _reject_special_files(self.root, Repository(self.root).entries())
-        return _InventoryValidator(
-            self.root,
-            self.config,
-            entries,
-            violations,
-            {},
-            {entry.path for entry in entries if entry.gitlink},
-        ).validate()
+        files, classes = _inventory_classes(self, entries, violations)
+        modules = self.config.module_dirs
+        if modules is not None:
+            declared = _known_names(map(repr, modules))
+            prefixes = tuple(f"{module}/" for module in modules)
+            for relative in sorted(classes.code_paths):
+                if not relative.startswith(prefixes):
+                    violations.append(_inventory_violation(
+                        _MISPLACED_CODE, relative,
+                        f"{relative}: code file outside declared module directories ({declared})",
+                    ))
+            violations.extend(_unused_module_violations(classes, modules))
+        return files, classes, violations
 
     def hygiene(self) -> _HygieneResult:
         """Check path types, forbidden paths and file sizes against repository policy."""

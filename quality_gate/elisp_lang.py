@@ -387,48 +387,34 @@ def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Su
         yield report.path, (sorted(lines + forms[report.path]), file_wide)
 
 
-def _shim_internal(
-    findings: list[compat_shims.Finding], errors: list[ReadError], row: compat_shims.Finding,
-) -> None:
-    findings.append(row)
-
-
-def _shim_external(
-    findings: list[compat_shims.Finding], errors: list[ReadError], row: compat_shims.Finding,
-) -> None:
-    return None
-
-
-def _shim_unknown(
-    findings: list[compat_shims.Finding], errors: list[ReadError], row: compat_shims.Finding,
-) -> None:
-    errors.append(row.unmeasured())
-
-
-_SHIM_HANDLERS = {
-    "internal": _shim_internal,
-    "external": _shim_external,
-}
+def _shim_file(
+    reports: _FormReports, _source: Path, path: str,
+) -> list[compat_shims.Finding | ReadError]:
+    findings: list[compat_shims.Finding | ReadError] = []
+    for row in _form_rows(reports, path):
+        match row:
+            case [int() as line, str() as alias, str() as target, str() as status]:
+                finding = compat_shims.Finding(path, line, alias, target)
+                if status == "internal":
+                    findings.append(finding)
+                elif status != "external":
+                    findings.append(finding.unmeasured())
+            case _:
+                raise ValueError("invalid Emacs compatibility shim row")
+    return findings
 
 
 def measure_compat_shims(
     context: compat_shims.Source, files: list[str],
 ) -> tuple[list[compat_shims.Finding], list[ReadError]]:
     """Extract alias definitions and report target resolution failures with their locations."""
-    def shim_file(reports: _FormReports, _source: Path, path: str) -> list[tuple[compat_shims.Finding, str]]:
-        findings = []
-        for row in _form_rows(reports, path):
-            match row:
-                case [int() as line, str() as alias, str() as target, str() as status]:
-                    findings.append((compat_shims.Finding(path, line, alias, target), status))
-                case _:
-                    raise ValueError("invalid Emacs compatibility shim row")
-        return findings
-
-    rows, errors = _form_files(context, files, shims_command(), shim_file)
-    findings: list[compat_shims.Finding] = []
-    for row, status in rows:
-        _SHIM_HANDLERS.get(status, _shim_unknown)(findings, errors, row)
+    rows, errors = _form_files(context, files, shims_command(), _shim_file)
+    findings = []
+    for row in rows:
+        if isinstance(row, ReadError):
+            errors.append(row)
+        else:
+            findings.append(row)
     return findings, errors
 
 
