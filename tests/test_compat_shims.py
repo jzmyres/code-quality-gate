@@ -61,6 +61,14 @@ class CompatShimsTests(FixtureCase):
         self.assertEqual(self.check_shims(0)["outcome"], "pass")
         self.add_file("sample.py", constants + "def old(): pass\nnew = old\n")
         self.assert_shim("sample.py", 4, "new", "old")
+        self.add_file("computed.py", "computed = generated() * 1024\nother = computed\n")
+        check = self.check_shims(1)
+        self.assertEqual(check["outcome"], "error")
+        self.assertIn(
+            "computed.py:2: other aliases computed: target not measured", report_text(check, "reason"),
+        )
+        finding, = report_rows(check, "measurement", "findings")
+        self.assertEqual(finding["alias"], "new")
 
     def test_python_class_assignment(self) -> None:
         self.add_file("sample.py", "class Old: pass\nNew: type = Old\n")
@@ -145,7 +153,6 @@ class CompatShimsTests(FixtureCase):
                       'from qg_external_namespace import qg_missing as new_namespace\n'
                       '__all__.append("new_namespace")\n'
                       'from qg_invalid_external_shim import target as alias\n__all__.append("alias")\n')
-        self.add_file("computed.py", "computed = generated() * 1024\nother = computed\n")
         self.add_file("sample.el", "(defalias 'qg-new (choose-target))\n")
         self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
         check = self.check_shims(1)
@@ -157,7 +164,6 @@ class CompatShimsTests(FixtureCase):
         reason = report_text(check, "reason")
         self.assertIn("sample.py:5: new_namespace aliases qg_missing: target not measured", reason)
         self.assertIn("sample.py:7: alias aliases target: target not measured", reason)
-        self.assertIn("computed.py:2: other aliases computed: target not measured", reason)
 
     def test_relative_import_uses_configured_import_root(self) -> None:
         config = CONFIG.replace("schema = 2", 'schema = 2\npython_import_roots = ["sample_src"]')
