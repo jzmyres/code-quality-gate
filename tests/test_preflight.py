@@ -228,6 +228,32 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
         self.assertTrue(any("pkg/app.py:helper" in subject for subject in subjects), subjects)
         self.assertFalse(any("pkg/old.py" in subject for subject in subjects), subjects)
 
+    def test_preflight_finds_helpers_exposed_by_deleted_files(self) -> None:
+        self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
+        self.add_file("pkg/helpers.py", (
+            "def shared(): return 1\ndef tested(): return 2\ndef callback(): return 3\n"
+            "def unrelated(): return 4\n"
+        ))
+        self.add_file("pkg/main.py", (
+            "from pkg.helpers import shared, tested, callback, unrelated\n"
+            "total = shared() + tested() + callback() + unrelated()\n"
+        ))
+        self.add_file("pkg/other.py", "from pkg.helpers import shared\nvalue = shared()\n")
+        self.add_file("tests/test_direct.py", (
+            "from pkg.helpers import tested\ndef test_direct(): assert tested() == 2\n"
+        ))
+        self.add_file("pkg/launch.sh", 'echo "callback"\n')
+        self.commit_all("base")
+        self.git("rm", "-q", "pkg/other.py", "tests/test_direct.py", "pkg/launch.sh")
+        self.commit_all("remove uses")
+        result, document = self.delta.run_gate("--preflight", "--diff-base", "HEAD^")
+        findings = report_rows(self.check_by_id(document, "shape"), "findings")
+        self.assertEqual(
+            {report_text(row, "measurement", "helper_name") for row in findings},
+            {"shared", "tested", "callback"}, output(result),
+        )
+        self.assertEqual(result.returncode, 1)
+
     def _outcomes(self, document: dict[str, object], *names: str) -> dict[str, object]:
         rows = {str(row["id"]): row["outcome"] for row in report_rows(document, "checks")}
         return {name: rows.get(name) for name in names}
