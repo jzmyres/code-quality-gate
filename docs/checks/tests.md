@@ -19,13 +19,15 @@ Fails-first discovers base tests for the same check id using the candidate's run
 suite settings, regardless of the adapter declared on the base. A missing suite file,
 load directory, or test discovery root gives that check an empty base suite.
 
-Python and Emacs Lisp translate unittest and ERT records into the same per-test record type.
-`quality_gate/test_results.py` owns the shared run around every suite, its private temporary
-directory, leftovers, single-test execution, outcome classes, counts, verdicts, findings and report
-fields for both runners. A language supplies only its command, its reader from the runner's report
-to test records and coverage evidence, and what its runner cannot measure. A suite with zero
-executed tests fails, including when every selected test is skipped; a selected test left unfinished
-the same way. Malformed or missing test evidence fails the check like an abnormal runner exit. The report retains native outcomes and ERT expectedness and conditions.
+The `tests` adapter uses `quality_gate/test_results.py` to run a whole suite, a selection of
+files or one named test. Each language supplies its command, translates native reports into
+test records and coverage evidence, and identifies what the runner cannot measure. The shared
+runner owns the budget, sampling, temporary directory, counts, findings and verdict.
+
+A suite fails if it executes no tests, skips every test, leaves a selected test unfinished,
+or supplies missing or malformed test evidence. An aggregate count cannot override these
+failures. A timeout or signal fails the suite. A command that cannot start gives an execution
+error. The report retains native outcomes and ERT expectedness and conditions.
 A passing test must execute an assertion. Python workers observe instructions at
 `assert` statements, unittest assertion methods, and pytest's exception and
 warning checks. The ERT child reads the `should` forms recorded in the test's
@@ -47,9 +49,6 @@ also fails, errors or unexpectedly succeeds keeps that outcome, and its failure 
 The suite's temporary directory is owned by the gate's runner. After a passing run, every entry
 left in it is a `tests/leak` finding naming the entry and the test run, with bound zero. A run that
 failed reports its failure only, and its leftovers are removed with the directory.
-Each suite runner resolves its language through its own driver. Language suite files supply their
-command and report reader; the shared suite runner executes the command and decides the verdict.
-The `tests` adapter dispatches the runner through the language driver.
 
 The parent gate samples the Python or ERT suite's process tree every 100 ms, using Linux
 `/proc` to read PSS and RSS. Workers report their PID and wall-clock test boundaries.
@@ -277,8 +276,9 @@ Truncated version-probe output or output over 128 characters before whitespace i
 makes the check `unsupported`, naming the command and a bounded output excerpt. Failed version
 probes use the same excerpt bound. Test and lint reports must give an `emacs_version` exactly equal
 to the version accepted by that check's probe. CRAP runs no probe of its own: it reports the
-suite that did not pass. A mismatch is `unsupported`, naming the expected
-version and a bounded excerpt of the reported value before it can be used in output or `tool`.
+suite that did not pass. A mismatch fails the suite and makes lint `unsupported`. The diagnostic
+names the expected version and a bounded excerpt of the reported value before it can be used in
+output or `tool`.
 Every lint batch is checked against the probed version, including the first batch.
 The suite must be a regular file, and every `load_path`
 entry must be a directory in the repository. Unknown keys and invalid configuration are errors. The

@@ -456,17 +456,9 @@ def _pytest_result_report(
     return records, None
 
 
-def _read_unittest_run(
-    path: Path | None, child: RunResult, driver: Callable[[Path | None], _Report],
-) -> _Report:
-    if child.returncode and path is not None and not path.exists():
-        return None, None
-    return driver(path)
-
-
 def _tests_summary(
     child: RunResult, deadline: float, spec: _PythonTestsSpec,
-) -> tuple[int | None, int | None, str | None, test_results.SuiteExecutionError | None]:
+) -> test_results.SuiteSummary:
     diagnostics = child.diagnostics()
     matches, evaluation = output_patterns.pattern_matches(
         output_patterns.command_patterns(spec),
@@ -476,18 +468,21 @@ def _tests_summary(
     if matches is None:
         if evaluation is not None and ExecutionOutcome.from_execution(evaluation.execution).budget:
             reason = "test summary matching exceeded the remaining budget"
-            return None, None, reason, test_results.SuiteExecutionError(
-                reason, execution=evaluation.execution, diagnostics=diagnostics,
-            )
-        reason = "test summary matching failed"
-        return None, None, reason, test_results.SuiteExecutionError(
-            reason, execution=ExecutionOutcome.RUN_ERROR, diagnostics=diagnostics,
-        )
+            execution = evaluation.execution
+        else:
+            reason = "test summary matching failed"
+            execution = ExecutionOutcome.RUN_ERROR
+        return test_results.SuiteSummary(None, None, failure=test_results.SuiteExecutionError(
+            reason, execution=execution, diagnostics=diagnostics,
+        ))
     CheckDeadline.mark("test count analysis")
+    totals = matches.get(ResultField.TESTS, [])
     ran, skipped, error = output_patterns.summarize_matches(
-        spec, matches.get(ResultField.TESTS, []), matches.get(test_results.Outcome.SKIPPED.value, []),
+        spec, totals, matches.get(test_results.Outcome.SKIPPED.value, []),
     )
-    return ran, skipped, output_patterns.capture_reason(child, error), None
+    return test_results.SuiteSummary(
+        ran, skipped, error=output_patterns.capture_reason(child, error), ambiguous=len(totals) > 1,
+    )
 
 
 def _tests_setup(
@@ -507,16 +502,14 @@ def _tests_setup(
             (evidence_dir / shell_syntax.TRACE_LOG).touch()
     except UnsupportedError as error:
         raise test_results.SuiteUnavailableError(
-            str(error), execution=ExecutionOutcome.RUN_ERROR, diagnostics=Diagnostics(error=str(error)),
+            str(error), execution=ExecutionOutcome.RUN_ERROR,
         ) from error
     except UsageError as error:
-        raise test_results.SuiteConfigurationError(
-            str(error), diagnostics=Diagnostics(error=str(error)),
-        ) from error
+        raise test_results.SuiteConfigurationError(str(error)) from error
     except OSError as error:
         message = f"cannot {operation}: {error}"
         raise test_results.SuiteExecutionError(
-            message, execution=ExecutionOutcome.RUN_ERROR, diagnostics=Diagnostics(error=message),
+            message, execution=ExecutionOutcome.RUN_ERROR,
         ) from error
     return data_dir, python_prefix
 
@@ -530,9 +523,7 @@ def _tests_evidence(
     CheckDeadline.mark("coverage configuration validation")
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
-        raise test_results.SuiteConfigurationError(
-            problem, diagnostics=Diagnostics(error=problem),
-        )
+        raise test_results.SuiteConfigurationError(problem)
     combined_file = evidence_dir / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
     try:
@@ -602,9 +593,7 @@ def _suite_command_argv(
         return tuple(PolicyTable.expand_workers(argv, Workers.default)), result_report
     except (OSError, UsageError) as error:
         reason = f"checks.{context.check.id}.{spec.runner_language}.run: {error}"
-        raise test_results.SuiteConfigurationError(
-            reason, diagnostics=Diagnostics(error=reason),
-        ) from error
+        raise test_results.SuiteConfigurationError(reason) from error
 
 
 def _coverage_enabled(context: AdapterContext, root: Path) -> bool:
@@ -621,9 +610,7 @@ def _coverage_enabled(context: AdapterContext, root: Path) -> bool:
 
 def _no_test_launch(
     context: AdapterContext, request: test_results.SuiteRequest,
-) -> test_results.SuiteLaunch:
-    spec = context.check.spec
-    assert isinstance(spec, _PythonTestsSpec)
+) -> test_results.SuiteRead:
     scored = context.config.scored_languages(context.check)
     coverage = SourceLanguage.PYTHON in scored
     data_dir, _prefix = _tests_setup(
@@ -641,12 +628,9 @@ def _no_test_launch(
         adapter_data = test_results.CoverageEvidence(
             combined, coverage_config_path(data_dir), settings,
         )
-    return test_results.SuiteLaunch(
-        command=None,
-        read=test_results.SuiteRead(
-            records=None, location="unittest", selection_empty=True,
-            evidence_path=evidence_path, adapter_data=adapter_data,
-        ),
+    return test_results.SuiteRead(
+        records=None, location="unittest", selection_empty=True,
+        evidence_path=evidence_path, adapter_data=adapter_data,
     )
 
 
@@ -664,40 +648,28 @@ class _PythonReadState:
     location: str
 
 
-def _empty_file_selection(
-    child: RunResult, records: list[test_results.TestRecord] | None, state: _PythonReadState,
-) -> bool:
-    if not state.file_selection or child.returncode != 5 or records != []:
-        return False
-    return not any(state.temporary.iterdir())
-
-
 def _read_python_suite(
     state: _PythonReadState, child: RunResult, deadline: float,
 ) -> test_results.SuiteRead:
-    if state.report is not None and state.report.name == "unittest-results.json":
-        records, error = _read_unittest_run(state.report, child, state.translate)
-    else:
-        records, error = state.translate(state.report)
-    if _empty_file_selection(child, records, state):
-        return test_results.SuiteRead(
-            records=[], location=state.location, selection_empty=True,
-        )
-    ran, skipped, count_error, summary_failure = _tests_summary(child, deadline, state.spec)
+    records, error = state.translate(state.report)
+    if error is not None:
+        reason = f"command exited {child.returncode}; {error}" if child.returncode else error
+        raise test_results.SuiteExecutionError(reason, diagnostics=child.diagnostics())
     coverage: Callable[[], test_results.CoverageEvidence] | None = None
     if state.coverage:
         coverage = partial(
             _tests_evidence, state.evidence_dir, state.root, state.data_dir, child.diagnostics(),
         )
+    if (state.file_selection, child.returncode, records) == (True, 5, []):
+        return test_results.SuiteRead(
+            records=[], location=state.location, selection_empty=True,
+            coverage=coverage, leftovers=(("", state.temporary),),
+        )
     return test_results.SuiteRead(
         records=records,
         location=state.location,
-        summary=(ran, skipped),
-        count_error=count_error,
-        summary_failure=summary_failure,
-        report_error=error,
+        summary=_tests_summary(child, deadline, state.spec),
         report=state.report,
-        require_failure_exit=True,
         coverage=coverage,
         leaks_measured=records is not None and state.location == "unittest",
         leftovers=(("", state.temporary),),
@@ -706,9 +678,9 @@ def _read_python_suite(
 
 def prepare_suite(
     context: AdapterContext, request: test_results.SuiteRequest,
-) -> test_results.SuiteLaunch:
+) -> test_results.SuiteLaunch | test_results.SuiteRead:
     """Prepare the configured Python suite command and the reader of its evidence."""
-    if request.no_test:
+    if request.files == ():
         return _no_test_launch(context, request)
     root, check = context.root, context.check
     spec = check.spec

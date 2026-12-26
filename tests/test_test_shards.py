@@ -35,7 +35,6 @@ shards = importlib.import_module("quality_gate.test_shards")
 python_tests = importlib.import_module("quality_gate.python_tests")
 coverage_tool = importlib.import_module("quality_gate.coverage_tool")
 runner = importlib.import_module("quality_gate.runner")
-test_results = importlib.import_module("quality_gate.test_results")
 
 FIXTURE = Path(__file__).parent / "fixtures" / "shards" / "project.toml"
 SCRIPT = GATE / "quality_gate" / "test_shards.py"
@@ -490,7 +489,7 @@ class ShardsTests(unittest.TestCase):
             },
             self.root / "quality-gate.toml", "checks.tests",
         )
-        ran, skipped, error, failure = python_tests._tests_summary(
+        summary = python_tests._tests_summary(
             runner.RunResult(
                 argv=tuple(result.args),
                 execution=runner.ExecutionOutcome.COMPLETED,
@@ -501,9 +500,9 @@ class ShardsTests(unittest.TestCase):
             math.inf,
             spec,
         )
-        self.assertIsNone(error)
-        self.assertIsNone(failure)
-        return ran, skipped
+        self.assertIsNone(summary.error)
+        self.assertIsNone(summary.failure)
+        return summary.ran, summary.skipped
 
     def test_shards_coverage_and_adapter_counts_equal_serial(self) -> None:
         serial, expected_lines = self._covered_run(

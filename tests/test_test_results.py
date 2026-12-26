@@ -3,18 +3,17 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
-from collections.abc import Callable, Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Unpack
 from unittest import mock
 
-from support import GATE, FixtureCase, RunOptions, caller_environment, fixture_context
+from support import GATE, FixtureCase, fixture_context
 from support_python_tests import tests_config
 
-from quality_gate import adapters, elisp_tests, python_tests, resources, runner, test_results
+from quality_gate import adapters, elisp_tests, resources, runner, test_results
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
@@ -36,11 +35,6 @@ class SuiteResultsTests(unittest.TestCase):
         read = test_results.SuiteRead(records=records, location="suite.el", leaks_measured=False)
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             return test_results._finish_suite(CheckRun(check, "check: tests"), child, read)
-
-    def test_counts_every_outcome(self) -> None:
-        records = [TestRecord(outcome.value, outcome, 0.1, None, "native") for outcome in Outcome]
-        self.assertEqual(test_results._count_outcomes(records), dict.fromkeys(Outcome, 1))
-        self.assertEqual(test_results.ert_native_counts(records), {"passed": 1, "failed": 1, "skipped": 1})
 
     def test_zero_and_all_skipped_use_the_same_rule(self) -> None:
         skipped = TestRecord("skipped", Outcome.SKIPPED, 0.1, None, "native-skip", 0, expected=True)
@@ -108,7 +102,7 @@ class SuiteResultsTests(unittest.TestCase):
                 records=None if record is None else [record],
                 location=driver,
                 report=Path(f"{driver}-results.json"),
-                require_failure_exit=True,
+                summary=test_results.SuiteSummary(1, 0),
                 leaks_measured=driver == "unittest" and record is not None,
             )
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -241,10 +235,8 @@ class SuiteResultsTests(unittest.TestCase):
             )
             config = adapters.load_config(root)
             context = fixture_context(root=root, check=config.checks["tests"], config=config)
-            driver = adapters.language_drivers()["python"].suite
-            assert driver is not None
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                littered = driver.run(context)
+                littered = test_results.run_tests(context)
         self.assertEqual(littered.outcome, "fail")
         self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
         self.assertEqual(
@@ -266,7 +258,7 @@ class SuiteResultsTests(unittest.TestCase):
             )
             read = test_results.SuiteRead(
                 records=[record], location="unittest", report=Path("report.json"),
-                require_failure_exit=True, coverage=lambda: coverage, leaks_measured=True,
+                coverage=lambda: coverage, leaks_measured=True,
             )
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 return test_results._finish_suite(
@@ -318,243 +310,131 @@ class SuiteResultsTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "invalid suite failure"):
             test_results._suite_failures({"failures": {"case": [["bad"]]}}, "failures")
 
+
 class CrossLanguageSuiteVerdictTests(FixtureCase):
-    _CASES = ("failed", "skipped", "missing", "none", "leftover", "timeout", "signal", "cannot_start")
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.default_tool_env()
-
-    def policy(self, cases: tuple[str, ...]) -> str:
-        lines = ["schema = 2"]
-        settings = (
-            "budget_seconds = 1",
-            'reasons.budget_seconds = "exercise the configured timeout"',
-        ) if "timeout" in cases else ()
-        for case in cases:
-            py_command = ["missing-runner"] if case == "cannot_start" else [
-                "{python}", "-m", "unittest", "discover", "-s", f"tests/{case}",
-            ]
-            python = f"checks.py-{case}"
-            lines.extend([
-                f"[{python}]", 'adapter = "tests"', f"[{python}.python]",
-                f"run = {json.dumps(py_command)}", 'tests_pattern = "^Ran (\\\\d+) tests? in"',
-                *(settings if case == "timeout" else ()),
-            ])
-            lisp = f"checks.lisp-{case}"
-            lines.extend([
-                f"[{lisp}]", 'adapter = "tests"',
-                f"[{lisp}.lisp]", f'suite = "tests/{case}/suite.el"',
-                *(settings if case == "timeout" else ()),
-            ])
-        return "\n".join(lines) + "\n"
-
-    @staticmethod
-    def verdict_key(verdict: dict[str, object]) -> tuple[object, ...]:
-        rules = verdict["rules"]
-        assert isinstance(rules, list)
-        return (verdict["outcome"], verdict["execution"], verdict["tests"], tuple(rules))
-
-    @staticmethod
-    def verdict(result: CheckResult) -> dict[str, object]:
-        measurement = result.measurement or {}
-        rules = sorted(
-            str(item.rule) for item in result.findings
-            if isinstance(item, FindingResult) and item.blocking
-        )
-        return {
-            "outcome": result.outcome,
-            "execution": result.execution,
-            "tests": measurement.get("tests"),
-            "rules": rules,
-            "reason": result.reason,
-        }
-
-    @staticmethod
-    def python_document(case: str) -> tuple[dict[str, object], int, bytes]:
-        name = "case.Sample.test_case"
-        source = f"tests/{case}/test_case.py"
+    def python_report(self, case: str, directory: Path) -> RunResult:
+        name = "sample.test_case"
         native = {"failed": "failure", "skipped": "skipped"}.get(case, "passed")
-        text = "assertion failed" if case == "failed" else ""
-        assertions = 0 if case == "skipped" else 1
         record = [
-            0, name, native, [[name, native, text]], 0.0, None, os.getpid(),
-            0.0, 0.0, 0.0, source, assertions,
+            0, name, native, [[name, native, "failure" if case == "failed" else ""]],
+            0.0, None, os.getpid(), 0.0, 0.0, 0.0, "tests/test_sample.py", 1,
         ]
-        document: dict[str, object] = {
-            "ids": [name], "records": [record], "fixtures": [],
-        }
-        if case == "none":
-            document = {"ids": [], "records": [], "fixtures": []}
-        returncode = {"failed": 1, "skipped": 0, "none": 5}.get(case, 0)
-        if case == "none":
-            output = b"Ran 0 tests in 0.000s\n\nNO TESTS RAN\n"
-        elif case == "skipped":
-            output = b"Ran 1 test in 0.00s\n\nOK (skipped=1)\n"
-        elif case == "failed":
-            output = b"Ran 1 test in 0.00s\n\nFAILED (failures=1)\n"
+        report = directory / "data/unittest-results.json"
+        count = int(case != "none")
+        if case == "unfinished":
+            report = directory / "data/pytest-results.json"
+            document = json.dumps([{
+                "id": name, "outcome": "not run", "duration_seconds": None, "cpu_seconds": None,
+                "condition": None, "assertions": None, "xdist_worker": None,
+            }])
         else:
-            output = b"Ran 1 test in 0.00s\n\nOK\n"
-        return document, returncode, output
+            document = json.dumps({
+                "ids": [name] * count, "records": [] if case == "missing" else [record] * count,
+                "fixtures": [],
+            })
+        report.write_text(document, encoding="utf-8")
+        summary = f"Ran {count} tests in 0.1s\n"
+        return RunResult((), "completed", int(case == "failed"), stdout=summary.encode())
 
-    @staticmethod
-    def lisp_document(case: str) -> dict[str, object]:
-        name = "case-test"
-        native = {"failed": "ert-test-failed", "skipped": "ert-test-skipped"}.get(
-            case, "ert-test-passed",
-        )
-        row: dict[str, object] = {
-            "position": 0, "id": name, "outcome": native, "expected": native != "ert-test-failed",
-            "duration_seconds": 0.0, "file": f"tests/{case}/suite.el",
-            "worker_pid": os.getpid(), "started_at": 0.0, "ended_at": 0.0,
-            "assertions": 0 if native == "ert-test-skipped" else 1,
+    def lisp_report(self, case: str, directory: Path, temporary: Path) -> RunResult:
+        child = directory / "child-0"
+        child.mkdir()
+        (directory / "workers.json").write_text("1", encoding="utf-8")
+        (child / "exit.json").write_text("-9" if case == "signal" else "0", encoding="utf-8")
+        if case == "signal":
+            return RunResult((), "completed", 0)
+        temporary.mkdir()
+        if case == "leftover":
+            (temporary / "left-file").touch()
+        count = int(case != "none")
+        row = {
+            "position": 0, "id": "sample", "expected": case != "failed",
+            "outcome": {"failed": "ert-test-failed", "skipped": "ert-test-skipped",
+                        "unfinished": "ert-test-quit"}.get(case, "ert-test-passed"),
+            "duration_seconds": 0.0, "file": "tests/suite.el", "worker_pid": os.getpid(),
+            "started_at": 0.0, "ended_at": 0.0, "assertions": 1,
         }
-        if native == "ert-test-failed":
-            row["condition"] = "assertion failed"
-        if case == "none":
-            return {
-                "emacs_version": "30.1", "selected": 0, "passed": 0, "failed": 0, "skipped": 0,
-                "selected_ids": [], "test_results": [], "definitions": [],
-            }
-        return {
-            "emacs_version": "30.1", "selected": 1,
-            "passed": int(native == "ert-test-passed"),
-            "failed": int(native == "ert-test-failed"),
-            "skipped": int(native == "ert-test-skipped"),
-            "selected_ids": [name], "test_results": [row], "definitions": [],
+        if case == "failed":
+            row["condition"] = "failure"
+        document = {
+            "emacs_version": "30.1", "selected": count,
+            "passed": int(case in ("leftover", "missing")), "failed": int(case == "failed"),
+            "skipped": int(case == "skipped"), "selected_ids": ["sample"] * count,
+            "test_results": [] if case == "missing" else [row] * count, "definitions": [],
         }
+        (child / "result.json").write_text(json.dumps(document), encoding="utf-8")
+        return RunResult((), "completed", 0)
 
-    def fake_worker(self) -> tuple[list[str], Callable[..., RunResult]]:
-        current = ["python", "failed"]
+    def verdict(self, language: str, case: str) -> tuple[str, str, int | None, list[str]]:
+        from quality_gate.elisp_shards import child_temporary
 
-        def fake_run(argv: Sequence[str], **options: Unpack[RunOptions]) -> RunResult:
-            language, case = current
-            command = tuple(str(argument) for argument in argv)
+        directory = self.base / f"{language}-{case}"
+        directory.mkdir()
+        config = adapters.load_config(self.repo)
+        check = config.checks["pytest" if language == "python" and case == "unfinished" else language]
+        context = replace(fixture_context(root=self.repo, check=check, config=config), evidence_dir=directory)
+        descriptor = adapters.check_descriptor(check)
+        assert descriptor.run is not None
+        spawn = runner._spawn
+
+        def launch(
+            argv: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | Path | None,
+            stdin: bytes | None, timing: tuple[float, float],
+        ) -> tuple[subprocess.Popen[bytes] | None, RunResult | None]:
+            if cwd != self.repo:
+                return spawn(argv, cwd, env, stdin, timing)
             if case == "cannot_start":
-                return RunResult(
-                    argv=command, execution=runner.ExecutionOutcome.RUN_ERROR, returncode=None,
-                    error="cannot run command: [Errno 2] No such file or directory: 'runner'",
-                )
-            if language == "lisp":
-                if "(princ emacs-version)" in command:
-                    return RunResult(
-                        argv=command, execution=runner.ExecutionOutcome.COMPLETED,
-                        returncode=0, stdout=b"30.1",
-                    )
-                if case == "timeout":
-                    return RunResult(
-                        argv=command, execution=runner.ExecutionOutcome.BUDGET,
-                        returncode=-15, timed_out=True,
-                    )
-                stdin = options.get("stdin")
-                assert stdin is not None
-                directory, temporary, _commands = json.loads(stdin)
-                workdir = Path(directory) / "child-0"
-                workdir.mkdir(parents=True)
-                (Path(directory) / "workers.json").write_text("1", encoding="utf-8")
-                if case == "signal":
-                    (workdir / "exit.json").write_text("-9", encoding="utf-8")
-                    return RunResult(
-                        argv=command, execution=runner.ExecutionOutcome.COMPLETED, returncode=0,
-                    )
-                (workdir / "exit.json").write_text("0", encoding="utf-8")
-                if case == "missing":
-                    (workdir / "result.json").write_text("broken json", encoding="utf-8")
-                else:
-                    (workdir / "result.json").write_text(
-                        json.dumps(self.lisp_document(case)), encoding="utf-8",
-                    )
-                if case == "leftover":
-                    child_temp = Path(temporary) / "qg-t-0"
-                    child_temp.mkdir()
-                    (child_temp / "left-file").write_text("left", encoding="utf-8")
-                return RunResult(
-                    argv=command, execution=runner.ExecutionOutcome.COMPLETED, returncode=0,
-                )
+                return None, RunResult(argv, "error", None, error="cannot start")
+            if language == "lisp" and stdin is None:
+                return None, RunResult(argv, "completed", 0, stdout=b"30.1")
             if case == "timeout":
-                return RunResult(
-                    argv=command, execution=runner.ExecutionOutcome.BUDGET,
-                    returncode=-15, timed_out=True,
-                )
+                return None, RunResult(argv, "budget", -15, timed_out=True)
+            if stdin is not None:
+                temporary = child_temporary(Path(json.loads(stdin)[1]), 0)
+                return None, self.lisp_report(case, directory, temporary)
             if case == "signal":
-                return RunResult(
-                    argv=command, execution=runner.ExecutionOutcome.SIGNAL, returncode=-9,
-                )
-            if case == "missing":
-                return RunResult(
-                    argv=command, execution=runner.ExecutionOutcome.COMPLETED, returncode=1,
-                )
-            report_index = command.index("--_qg-unittest-run")
-            document, returncode, output = self.python_document(case)
-            Path(command[report_index + 1]).write_text(json.dumps(document), encoding="utf-8")
+                return None, RunResult(argv, "signal", -9)
             if case == "leftover":
-                environment = options.get("env")
-                assert environment is not None
-                Path(environment["TMPDIR"]).joinpath("left-file").write_text("left", encoding="utf-8")
-            return RunResult(
-                argv=command, execution=runner.ExecutionOutcome.COMPLETED,
-                returncode=returncode, stdout=output, output_bytes=len(output),
-            )
+                assert isinstance(env, dict)
+                (Path(env["TMPDIR"]) / "left-file").touch()
+            return None, self.python_report(case, directory)
 
-        return current, fake_run
-
-    def verdicts(self, repo: Path, cases: tuple[str, ...]) -> dict[str, dict[str, dict[str, object]]]:
-        config = adapters.load_config(repo)
-        drivers = adapters.language_drivers()
-        current, fake_run = self.fake_worker()
-        patchers = [
-            mock.patch.object(python_tests, "run", side_effect=fake_run),
-            mock.patch.object(elisp_tests, "run", side_effect=fake_run),
-        ]
-        try:
-            patchers.append(mock.patch.object(test_results, "run", side_effect=fake_run))
-        except AttributeError:
-            pass
-        results: dict[str, dict[str, dict[str, object]]] = {}
         with (
-            contextlib.ExitStack() as stack,
-            caller_environment(self.env()),
-            contextlib.redirect_stdout(io.StringIO()),
-            contextlib.redirect_stderr(io.StringIO()),
+            mock.patch.object(runner, "_spawn", side_effect=launch),
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
         ):
-            for patcher in patchers:
-                stack.enter_context(patcher)
-            for case in cases:
-                results[case] = {}
-                for language, prefix in (("python", "py"), ("lisp", "lisp")):
-                    current[:] = [language, case]
-                    check_id = f"{prefix}-{case}"
-                    check = config.checks[check_id]
-                    driver = drivers[language].suite
-                    assert driver is not None
-                    evidence = repo.parent / "evidence" / check_id
-                    evidence.mkdir(parents=True, exist_ok=True)
-                    context = replace(
-                        fixture_context(root=repo, check=check, config=config, prefix=f"check: {check_id}"),
-                        evidence_dir=evidence,
-                    )
-                    results[case][language] = self.verdict(driver.run(context))
-        return results
+            result = descriptor.run(context)
+        rules = [item.rule for item in result.findings if isinstance(item, FindingResult) and item.blocking]
+        count = None if result.tests_ran is None else result.tests_ran - (result.tests_skipped or 0)
+        return result.outcome, result.execution, count, rules
 
     def test_each_outcome_has_the_same_verdict_in_every_suite_language(self) -> None:
-        languages = sorted(
-            name for name, record in adapters.language_drivers().items() if record.suite is not None
-        )
-        self.assertEqual(languages, ["lisp", "python"])
-        root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="qg-cross-", dir=self.base)))
-        repo = root / "repo"
-        repo.mkdir()
-        for case in self._CASES:
-            suite = repo / "tests" / case / "suite.el"
-            suite.parent.mkdir(parents=True)
-            suite.write_text("(require 'ert)\\n", encoding="utf-8")
-        (repo / "quality-gate.toml").write_text(self.policy(self._CASES), encoding="utf-8")
-        verdicts = self.verdicts(repo, self._CASES)
-        mismatches = []
-        for case in self._CASES:
-            keys: set[tuple[object, ...]] = {
-                self.verdict_key(verdict) for verdict in verdicts[case].values()
-            }
-            if len(keys) != 1:
-                mismatches.append((case, verdicts[case]))
-        self.assertEqual(mismatches, [])
+        self.add_file("tests/suite.el", "(require 'ert)\n")
+        self.write_config(tests_config().replace("checks.tests", "checks.python") + """
+[checks.pytest]
+adapter = "tests"
+[checks.pytest.python]
+run = ["{python}", "-m", "pytest"]
+tests_pattern = '^Ran ([0-9]+) tests? in'
+[checks.lisp]
+adapter = "tests"
+[checks.lisp.lisp]
+suite = "tests/suite.el"
+""")
+        cases = {
+            "failed": ("fail", "completed", 1, ["tests/failure"]),
+            "skipped": ("fail", "completed", 0, []),
+            "unfinished": ("fail", "completed", 0, []),
+            "missing": ("fail", "completed", None, []),
+            "none": ("fail", "completed", 0, []),
+            "leftover": ("fail", "completed", 1, ["tests/leak"]),
+            "timeout": ("fail", "budget", None, []),
+            "signal": ("fail", "signal", None, []),
+            "cannot_start": ("error", "error", None, []),
+        }
+        languages = [name for name, driver in adapters.language_drivers().items() if driver.suite]
+        self.assertTrue(languages)
+        for case, expected in cases.items():
+            for language in languages:
+                with self.subTest(case=case, language=language):
+                    self.assertEqual(self.verdict(language, case), expected)

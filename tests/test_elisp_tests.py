@@ -12,15 +12,12 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
-from types import ModuleType
-from typing import Unpack
 from unittest import mock
 
 from support import (
     GATE,
     DrivenClock,
     FixtureCase,
-    RunOptions,
     assert_gate_temporary_directory,
     assert_sampled_test,
     assert_suite_failure_only,
@@ -45,7 +42,7 @@ from support_adapters import STUB_ADAPTER
 from support_elisp_tests import MODULE, SUITE, config
 from support_runner import interruptible
 
-from quality_gate import adapters, policy, test_results
+from quality_gate import adapters, elisp_shards, policy
 from quality_gate import elisp_tests as collector
 from quality_gate import runner as gate_runner
 from quality_gate.adapter_core import AdapterContext
@@ -139,27 +136,24 @@ class ElispTests(FixtureCase):
         return result, check
 
     def use_workers(self, count: int, *, edit_reports: Callable[[Path], None] | None = None) -> None:
-        target: ModuleType
-        try:
-            run = test_results.run
-            target = test_results
-        except AttributeError:
-            run = collector.run
-            target = collector
+        supervisor = gate_runner.ProcessSupervisor
+        command = supervisor.script_command
 
-        def run_with_coverage(argv: list[str], **options: Unpack[RunOptions]) -> gate_runner.RunResult:
-            if argv[-1] == str(Path(collector.__file__).with_name("elisp_shards.py")):
-                result = run([*self.python_prefix(), argv[-1]], **options)
-                if edit_reports is not None:
-                    request = options["stdin"]
-                    assert request is not None
-                    directory, *_ = json.loads(request)
-                    edit_reports(Path(directory))
-                return result
-            return run(argv, **options)
+        def with_coverage(script: Path, arguments: Sequence[str], *, prefix: Sequence[str]) -> list[str]:
+            if script == Path(collector.__file__).with_name("elisp_shards.py"):
+                prefix = self.python_prefix()
+            return command(script, arguments, prefix=prefix)
 
         self.enterContext(mock.patch.object(gate_runner.Workers, "default", return_value=count))
-        self.enterContext(mock.patch.object(target, "run", side_effect=run_with_coverage))
+        self.enterContext(mock.patch.object(supervisor, "script_command", side_effect=with_coverage))
+        if edit_reports is not None:
+            worker_count = elisp_shards.selected_worker_count
+
+            def read_count(path: Path, limit: int) -> int | None:
+                edit_reports(path.parent)
+                return worker_count(path, limit)
+
+            self.enterContext(mock.patch.object(collector, "selected_worker_count", side_effect=read_count))
 
     def add_shard_suite(
         self, names: Sequence[str], *, bodies: Mapping[str, str] | None = None, selector: str | None = None,

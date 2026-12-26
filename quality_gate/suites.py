@@ -12,8 +12,7 @@ from .adapter_core import (
     AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
     CatalogRule,
 )
-from .gate_result import CheckResult
-from .test_results import SuiteDriver, run_selection
+from .test_results import SuiteDriver, run_selection, run_tests
 
 NAME = "tests"
 
@@ -34,14 +33,6 @@ def _parse(
     return policy.ParsedSpec(
         spec, "test-count/1", ("tests",), suite_coverage=driver.instrumented_languages,
     )
-
-
-def _run(context: AdapterContext) -> CheckResult:
-    language = context.check.suite_language
-    driver = SuiteDriver.declared(context.language_drivers, language)
-    if driver is None:
-        raise policy.GateError(f"check {context.check.id}: no suite driver for {language}")
-    return driver.run(context)
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
@@ -70,7 +61,7 @@ ADAPTER = AdapterDescriptor(
     NAME,
     (),
     None,
-    _run,
+    run_tests,
     budget=spec_budget,
     parser_validates_keys=True,
     runs_suite=True,

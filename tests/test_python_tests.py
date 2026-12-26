@@ -7,7 +7,6 @@ import errno
 import importlib
 import io
 import json
-import math
 import os
 import re
 import shutil
@@ -17,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from functools import partial
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -51,7 +50,7 @@ from quality_gate import (
     adapters, output_patterns, pytest_cost, python_tests, regexrun, runner, suite_probe, test_results,
 )
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
+from quality_gate.gate_result import CheckResult, CoverageEvidence
 from quality_gate.resources import Sampler
 
 __all__ = ()
@@ -1693,35 +1692,17 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             child = runner.RunResult(
                 argv=(), execution="completed", returncode=0, stdout=combined.encode(),
             )
-        if report is not None and report.name == "unittest-results.json":
-            records, error = python_tests._read_unittest_run(
-                report, child, partial(python_tests._result_report),
-            )
-        elif report is not None:
-            records, error = python_tests._result_report(report)
-        else:
-            records, error = None, None
-        ran, skipped, count_error, summary_failure = python_tests._tests_summary(
-            child, math.inf, self.spec,
+        context = replace(
+            fixture_context(root=data_dir, check=self.check, config=adapters.load_config(GATE)),
+            evidence_dir=data_dir.parent,
         )
-        read = test_results.SuiteRead(
-            records=records,
-            location="unittest",
-            summary=(ran, skipped),
-            count_error=count_error,
-            summary_failure=summary_failure,
-            report_error=error,
-            report=report,
-            require_failure_exit=True,
-            coverage=lambda: python_tests._tests_evidence(
-                data_dir.parent, data_dir, data_dir, child.diagnostics(),
-            ),
-            leaks_measured=records is not None,
-        )
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            return test_results._finish_suite(
-                CheckRun(self.check, "check: tests"), child, read,
-            )
+        with (
+            mock.patch.object(python_tests, "_test_command", return_value=((), report)),
+            mock.patch.object(python_tests, "_tests_setup", return_value=(data_dir, [])),
+            mock.patch.object(test_results, "run", return_value=child),
+            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return test_results.run_tests(context)
 
     def counts(self, combined: str) -> CheckResult:
         data_dir = self.result_report_path().parent
@@ -2113,19 +2094,15 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
     def setup_failure(self, error: Exception) -> CheckResult:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        run = CheckRun(self.check, "check: tests")
-        with mock.patch.object(
-            python_tests, "_coverage_prefix", side_effect=error
-        ), contextlib.redirect_stderr(io.StringIO()):
-            try:
-                python_tests._tests_setup(Path("/repo"), Path(temporary.name))
-            except test_results.SuiteUnavailableError as failure:
-                return test_results._unavailable_result(run, failure)
-            except test_results.SuiteConfigurationError as failure:
-                return test_results._configuration_result(run, failure)
-            except test_results.SuiteExecutionError as failure:
-                return test_results._failure_result(run, failure)
-        raise AssertionError("suite setup accepted an invalid coverage prefix")
+        context = fixture_context(
+            root=Path(temporary.name), check=self.check, config=adapters.load_config(GATE),
+        )
+        with (
+            mock.patch.object(python_tests, "_test_command", return_value=((), None)),
+            mock.patch.object(python_tests, "_coverage_prefix", side_effect=error),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            return test_results.run_tests(context)
 
     def test_setup_reports_an_unsupported_coverage_install(self) -> None:
         setup = self.setup_failure(
@@ -2179,7 +2156,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         report_path = self.result_report_path()
         config = adapters.load_config(GATE)
         context = fixture_context(
-            root=GATE, check=self.check, config=config, prefix="check: tests",
+            root=report_path.parent, check=self.check, config=config, prefix="check: tests",
         )
         for run_result, outcome, execution, reason in cases:
             with self.subTest(execution=run_result.execution):

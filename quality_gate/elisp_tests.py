@@ -33,13 +33,11 @@ from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
     explicit_environment,
     CheckDeadline,
-    Diagnostics,
     ExecutionOutcome,
     ProcessSupervisor,
     RunLimits,
     RunResult,
     Scratch,
-    Workers,
 )
 from quality_gate.runner import (
     run as run,
@@ -95,10 +93,8 @@ def version_reason(child: RunResult, minimum: str) -> str | None:
     return None
 
 
-def _probe_version(
-    context: AdapterContext,
-) -> tuple[str | None, test_results.SuiteExecutionError | test_results.SuiteUnavailableError | None]:
-    """Return the accepted Emacs version or why probing could not measure it."""
+def _probe_version(context: AdapterContext) -> str:
+    """Require a usable Emacs before instrumenting the suite."""
     descriptor = context.check.descriptor
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
@@ -106,15 +102,13 @@ def _probe_version(
     child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                 cwd=context.root, limits=RunLimits(budget_seconds=budget))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)
-    if reason is None:
-        return child.combined_text.strip(), None
-    execution = ExecutionOutcome.from_execution(child.execution)
-    failure_type = (
-        test_results.SuiteUnavailableError if execution.completed else test_results.SuiteExecutionError
-    )
-    return None, failure_type(
-        reason, execution=child.execution, diagnostics=child.diagnostics(),
-    )
+    if reason is not None:
+        if child.execution == ExecutionOutcome.COMPLETED:
+            raise test_results.SuiteUnavailableError(reason, diagnostics=child.diagnostics())
+        raise test_results.SuiteExecutionError(
+            reason, execution=child.execution, diagnostics=child.diagnostics(),
+        )
+    return child.combined_text.strip()
 
 
 def validate_report_version[Value](document: Value, version: str) -> None:
@@ -408,7 +402,9 @@ def _validate_result_totals(
             resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
         except ValueError as error:
             raise ValueError(f"ERT selection position {row['position']} ({row['id']!r}): {error}") from error
-    counts = test_results.ert_native_counts(_ert_records(rows))
+    outcomes = test_results.count_outcomes(_ert_records(rows))
+    outcome = test_results.Outcome
+    counts = {key.value: outcomes[key] for key in (outcome.PASSED, outcome.FAILED, outcome.SKIPPED)}
     native_counts = {key: document[key] for key in counts}
     if (selected, counts) != (document["selected"], native_counts):
         raise ValueError("ERT result counts disagree with native totals: "
@@ -611,27 +607,6 @@ def _child_status(shards: _Shards, index: int, group: RunResult) -> RunResult:
     return replace(child, returncode=status, execution="signal" if status < 0 else ExecutionOutcome.COMPLETED)
 
 
-def _require_child_execution(child: RunResult, budget_seconds: int) -> None:
-    execution = ExecutionOutcome.from_execution(child.execution)
-    if execution.budget:
-        raise test_results.SuiteExecutionError(
-            f"command exceeded its {budget_seconds} second budget",
-            execution=child.execution, diagnostics=child.diagnostics(),
-        )
-    if execution.signal:
-        assert child.returncode is not None
-        raise test_results.SuiteExecutionError(
-            f"command terminated by signal {-child.returncode} "
-            f"(process memory bound {child.memory_bound_text})",
-            execution=child.execution, diagnostics=child.diagnostics(),
-        )
-    if execution.error:
-        raise test_results.SuiteExecutionError(
-            f"expected Emacs command {child.argv[0]!r}, got {child.error}",
-            execution=child.execution, diagnostics=child.diagnostics(),
-        )
-
-
 def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObject | None:
     try:
         document = _read_document(path)
@@ -656,7 +631,7 @@ def _read_child_document(path: Path, child: RunResult, version: str) -> JsonObje
 def _child_document(
     shards: _Shards, child: RunResult, first: _ErtReport | None, *, identity: _ErtShard,
 ) -> _ErtReport:
-    _require_child_execution(child, shards.spec.budget_seconds)
+    test_results.SuiteExecutionError.require_completed(child, shards.spec.budget_seconds)
     report = RunState(shards.workdir(identity.index)).result
     document = _read_child_document(report, child, identity.version)
     if _error_document(document):
@@ -717,27 +692,10 @@ def _validate_worker_count(limit: int, reported: int | None, selected: list[str]
         raise ValueError(f"expected child 0 to report a worker count of {expected}, got {reported!r}")
 
 
-def _group_failures(group: RunResult, budget_seconds: int) -> list[_ShardFailure]:
-    execution = ExecutionOutcome.from_execution(group.execution)
-    if execution.budget:
-        failure = test_results.SuiteExecutionError(
-            f"command exceeded its {budget_seconds} second budget",
-            execution=group.execution, diagnostics=group.diagnostics(),
-        )
-        return [(0, failure)]
-    if not execution.completed or group.returncode != 0:
-        failure = test_results.SuiteExecutionError(
-            f"suite supervisor exit {group.returncode}, execution {group.execution}",
-            execution=group.execution, diagnostics=group.diagnostics(),
-        )
-        return [(0, failure)]
-    return []
-
-
 def _shard_reports(
-    shards: _Shards, limit: int, version: str, group: RunResult
+    shards: _Shards, version: str, group: RunResult
 ) -> tuple[list[_ErtReport], list[_ShardFailure]]:
-    reported_workers = selected_worker_count(shards.ready, limit)
+    reported_workers = selected_worker_count(shards.ready, shards.limit)
     workers = reported_workers or 1
     documents: dict[int, _ErtReport] = {}
     failures: list[_ShardFailure] = []
@@ -753,59 +711,26 @@ def _shard_reports(
             assert document is not None
             documents[index] = document
     if not failures:
-        _validate_worker_count(limit, reported_workers, documents[0]["selected_ids"])
-        failures = _group_failures(group, shards.spec.budget_seconds)
+        _validate_worker_count(shards.limit, reported_workers, documents[0]["selected_ids"])
+        if group.returncode:
+            raise ValueError(f"suite supervisor exit {group.returncode}, execution {group.execution}")
     return list(documents.values()), failures
 
 
-def _ert_suite_plan(
-    context: AdapterContext, spec: ElispTestsSpec, selected: list[str],
-    request: test_results.SuiteRequest, limit: int,
-) -> tuple[str, _Shards, tuple[str, ...], list[tuple[str, ...]]]:
-    version, failure = _probe_version(context)
-    if failure is not None:
-        raise failure
-    assert version is not None
-    collision = _suite_collision(context, selected)
-    if collision is not None:
-        raise test_results.SuiteConfigurationError(
-            collision, diagnostics=Diagnostics(error=collision),
-        )
-    test_files = () if request.no_test else request.files
-    shards = _Shards(
-        spec, context.root, selected, context.evidence_dir, request.temporary,
-        only=request.only, limit=limit, test_files=test_files,
-    )
-    argv = ProcessSupervisor.script_command(
-        Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),
-    )
-    commands = [
-        Scratch.emacs_command(tuple(shards.command(index)), shards.workdir(index))
-        for index in range(limit)
-    ]
-    return version, shards, tuple(argv), commands
-
-
 def _read_shards(
-    group: RunResult, _deadline: float, *, shards: _Shards, limit: int, version: str,
-) -> test_results.SuiteRead | test_results.SuiteExecutionError:
+    group: RunResult, _deadline: float, *, shards: _Shards, version: str,
+) -> test_results.SuiteRead:
     CheckDeadline.mark("Emacs result validation")
     try:
-        documents, failures = _shard_reports(shards, limit, version, group)
+        documents, failures = _shard_reports(shards, version, group)
     except (OSError, ValueError, RecursionError) as error:
-        return test_results.SuiteExecutionError(
+        raise test_results.SuiteExecutionError(
             f"child 0: {error}", execution=group.execution, diagnostics=group.diagnostics(),
-        )
+        ) from error
     if failures:
-        reason = "; ".join(f"child {index}: {failure.reason}" for index, failure in failures)
-        _, chosen = max(
-            failures,
-            key=lambda item: (
-                ExecutionOutcome.from_execution(item[1].execution).budget,
-                item[1].execution == ExecutionOutcome.COMPLETED,
-            ),
-        )
-        return test_results.SuiteExecutionError(
+        reason = "; ".join(f"child {index}: {failure}" for index, failure in failures)
+        _, chosen = max(failures, key=lambda item: item[1].execution != ExecutionOutcome.COMPLETED)
+        raise test_results.SuiteExecutionError(
             reason, execution=chosen.execution, diagnostics=chosen.diagnostics,
         )
     document = _merge_documents(documents)
@@ -833,34 +758,35 @@ def _read_shards(
 
 def prepare_suite(
     context: AdapterContext, request: test_results.SuiteRequest,
-) -> test_results.SuiteLaunch:
+) -> test_results.SuiteLaunch | test_results.SuiteRead:
     """Prepare the configured ERT suite command and the reader of its evidence."""
     spec = context.check.spec
     assert isinstance(spec, ElispTestsSpec)
     selected, _classes = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    if request.no_test and request.reached.isdisjoint(selected):
-        return test_results.SuiteLaunch(
-            command=None,
-            read=test_results.SuiteRead(
-                records=None, location=spec.suite, selection_empty=True,
-            ),
-        )
-    try:
-        limit = Workers.default() if request.only is None else 1
-    except OSError as error:
-        reason = str(error)
-        raise test_results.SuiteConfigurationError(
-            reason, diagnostics=Diagnostics(error=reason),
-        ) from error
-    version, shards, argv, commands = _ert_suite_plan(
-        context, spec, selected, request, limit,
+    if request.files == () and request.reached.isdisjoint(selected):
+        return test_results.SuiteRead(records=None, location=spec.suite, selection_empty=True)
+    version = _probe_version(context)
+    collision = _suite_collision(context, selected)
+    if collision is not None:
+        raise test_results.SuiteConfigurationError(collision)
+    limit = request.worker_limit()
+    shards = _Shards(
+        spec, context.root, selected, context.evidence_dir, request.temporary,
+        only=request.only, limit=limit, test_files=request.files,
     )
+    argv = ProcessSupervisor.script_command(
+        Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),
+    )
+    commands = [
+        Scratch.emacs_command(tuple(shards.command(index)), shards.workdir(index))
+        for index in range(limit)
+    ]
     request_document = [str(shards.directory), str(shards.temporary), commands]
     return test_results.SuiteLaunch(
-        command=argv,
-        read=partial(_read_shards, shards=shards, limit=limit, version=version),
+        command=tuple(argv),
+        read=partial(_read_shards, shards=shards, version=version),
         stdin=json.dumps(request_document).encode("utf-8"),
     )
 

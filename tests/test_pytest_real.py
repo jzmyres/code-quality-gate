@@ -559,7 +559,7 @@ class PytestRealTests(FixtureCase):
 
     def test_pytest_memory_exhaustion_fails_even_when_expected(self) -> None:
         self.write_config(pytest_config(run=PYTEST_RUN))
-        suite = adapters.LANGUAGE_DRIVERS["python"].suite
+        suite = test_results.run_tests
         assert suite is not None
         cases = (
             (
@@ -593,7 +593,7 @@ class PytestRealTests(FixtureCase):
                     mock.patch.object(sys, "executable", str(self.pytest_python)),
                     contextlib.redirect_stderr(stderr),
                 ):
-                    result = suite.run(context)
+                    result = suite(context)
                 expected = f"process memory bound 64 MiB exceeded while running {name}"
                 self.assertEqual(result.outcome, "fail", stderr.getvalue())
                 self.assertIn(expected, result.reason or "")
