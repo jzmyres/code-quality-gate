@@ -253,6 +253,30 @@ def _assertion_methods(cls: type) -> set[CodeType]:
     }
 
 
+def _assertion_implementation(method: FunctionType, code: CodeType) -> bool:
+    seen: set[FunctionType] = set()
+    while method not in seen:
+        if method.__code__ is code:
+            return True
+        seen.add(method)
+        wrapped = vars(method).get("__wrapped__")
+        if not isinstance(wrapped, FunctionType):
+            return False
+        method = wrapped
+    return False
+
+
+def _is_numpy_assertion(code: CodeType) -> bool:
+    """Match an executed implementation against NumPy's public assertion exports."""
+    if not code.co_name.startswith("assert_") or (testing := sys.modules.get("numpy.testing")) is None:
+        return False
+    return any(
+        name.startswith("assert_") and isinstance(method, FunctionType)
+        and _assertion_implementation(method, code)
+        for name, method in vars(testing).items()
+    )
+
+
 class _AssertionCounter:
     """Observe entry to assertion statements and assertion implementations."""
 
@@ -338,7 +362,8 @@ class _AssertionCounter:
             if filename not in self._spans:
                 self._spans[filename] = self._read_spans(filename)
             self._offsets[code] = (
-                frozenset(offset for offset, _ in dis.findlinestarts(code)) if code in self._methods
+                frozenset(offset for offset, _ in dis.findlinestarts(code))
+                if code in self._methods or _is_numpy_assertion(code)
                 else _assert_offsets(code, self._spans[filename])
             )
         return self._offsets[code]

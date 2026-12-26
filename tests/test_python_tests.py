@@ -268,6 +268,44 @@ class PythonTestsTests(FixtureCase):
         self.assertEqual(outcomes["test_assertions.Sample.test_helper"], "passed")
         self.assertEqual(outcomes["test_assertions.Sample.test_free"], "passed")
 
+    def test_numpy_assertion_evidence_follows_the_executed_implementation(self) -> None:
+        self.add_file("numpy/__init__.py", "from . import testing\n")
+        self.add_file(
+            "numpy/testing.py",
+            "from functools import wraps\n"
+            "def record(function):\n"
+            "    @wraps(function)\n"
+            "    def wrapper(*args):\n"
+            "        return function(*args)\n"
+            "    return wrapper\n"
+            "@record\n"
+            "def assert_equal(left, right):\n"
+            "    if left != right: raise AssertionError((left, right))\n",
+        )
+        self.add_test(
+            "test_numpy",
+            "    def test_direct(self):\n"
+            "        from numpy.testing import assert_equal as check\n"
+            "        check(1, 1)\n"
+            "    def test_module(self):\n"
+            "        import numpy.testing as nt\n"
+            "        nt.assert_equal(2, 2)\n"
+            "    def test_package(self):\n"
+            "        import numpy as np\n"
+            "        np.testing.assert_equal(3, 3)\n"
+            "    def test_from_package(self):\n"
+            "        from numpy import testing as nt\n"
+            "        nt.assert_equal(4, 4)\n"
+            "    def test_lookalike(self):\n"
+            "        def assert_equal(left, right): pass\n"
+            "        assert_equal(5, 5)\n",
+        )
+        _result, check = self.failed_tests("test executed no assertion:")
+        self.assertEqual(
+            [finding["subject"] for finding in report_rows(check, "findings")],
+            ["test_numpy.Sample.test_lookalike"],
+        )
+
     def test_a_case_that_leaks_interpreter_state_fails_naming_its_change(self) -> None:
         cases = (
             (
