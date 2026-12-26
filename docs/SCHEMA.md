@@ -96,11 +96,13 @@ language; the fixed convention table places it in a code class and never hides c
 class. A file that is not code, including an ordinary file of no known kind, is recorded without
 failing inventory. The decision uses the file's content, mode, interpreter line and known language
 suffixes; a text file whose suffix belongs to a programming language without a gate reader fails
-inventory as unclassified and names the suffix, and an unknown interpreter or malformed shebang, or
-an executable non-binary file, without a known code language fails as unclassified and names its
-kind. The programming-language suffixes are the `programming` entries of github-linguist's
-`languages.yml`, taken 2026-12-25, in lower case under the MIT licence, kept once in
-`quality_gate/files.py`. The adapter's descriptor states whether it judges test-flagged files and whether it judges
+inventory as unclassified and names the suffix, a suffix a language the gate reads shares with that
+list selects its reader, and a TeX suffix shared with programming selects TeX only for recognized
+TeX content, so content that cannot be told is code and fails by name. An unknown interpreter or
+malformed shebang, or an executable non-binary file, without a known code language fails as
+unclassified and names its kind. The programming-language suffixes are the `programming` entries of
+github-linguist's `languages.yml`, taken 2026-12-25, in lower case under the MIT licence, kept once
+in `quality_gate/files.py`. The adapter's descriptor states whether it judges test-flagged files and whether it judges
 files that are not code. Such an unclassified file stops no other check: they judge the files whose
 class is known and the run fails.
 The [convention table](checks/inventory.md#convention-table) assigns the test flag from the
@@ -116,9 +118,9 @@ the languages of its selected files. The `tests` and `crap` adapters use their p
 sub-table language, `fails_first` uses the runner languages of the tests checks it replays,
 and `module_depth` uses the languages of the production files.
 Inventory assigns `make` to `Makefile`, `GNUmakefile`, and `*.mk`, `toml` to `*.toml`,
-`yaml` to `*.yaml` and `*.yml`, `lisp-data` to Emacs Lisp data files with suffix `.eld`, and
-`plain-data` to plain data files with suffixes `.txt`, `.patch`, `.diff`, `.env` and `.conf` when a
-configured interpreter does not supply the language.
+`yaml` to `*.yaml` and `*.yml`, `lisp-data` to Emacs Lisp data files with suffix `.eld`,
+`plain-data` to plain data files with suffixes `.txt`, `.patch`, `.diff`, `.env` and `.conf`, and
+`tex` to TeX documents when a configured interpreter or the content rule does not supply the language.
 For each language the check reads that lacks the named driver, the runner prints
 `{prefix}: {language}: not measured (no {driver} reader)` once and adds a row with
 `language`, `driver`, and `paths` to `measurement.missing_readers`. The `paths` array

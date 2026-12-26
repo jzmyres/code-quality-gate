@@ -153,6 +153,53 @@ adapter = "path_scope"
             expected,
         )
 
+    def test_tex_documents_and_shared_suffixes_are_decided_by_content(self) -> None:
+        documents = {
+            "paper.tex": "\\documentclass{article}\n",
+            "package.sty": "\\ProvidesPackage{demo}\n",
+            "class.cls": "\\NeedsTeXFormat{LaTeX2e}\n\\ProvidesClass{demo}\n",
+            "refs.bib": "@article{key, title={Title}}\n",
+            "style.bbx": "\\DeclareBibliographyStyle{demo}\n",
+            "style.bst": "ENTRY { author } {} {}\n",
+        }
+        for path, content in documents.items():
+            self.add_file(path, content)
+        self.add_file("Apex.cls", "global class ApexThing {}\n")
+        self.add_file("Vba.cls", "VERSION 1.0 CLASS\nBEGIN\nEND\n")
+        self.add_file("ambiguous.cls", "not a TeX document\n")
+        self.add_file("script.cls", "#!/usr/bin/env python3\nprint('code')\n")
+        _paths, classes, violations = self.classified()
+        self.assertEqual({classes.get(path) for path in documents}, {"doc"})
+        self.assertEqual({classes.languages.get(path) for path in documents}, {"tex"})
+        self.assertEqual(classes.get("script.cls"), "python")
+        self.assertEqual(
+            [(violation.subject, violation.message) for violation in violations],
+            [
+                (
+                    path,
+                    f"{path}: unclassified "
+                    "(programming language suffix .cls has no reader; move or rename it)",
+                )
+                for path in ("Apex.cls", "Vba.cls", "ambiguous.cls")
+            ],
+        )
+
+    def test_shared_shell_suffixes_select_shell_and_shebang_still_wins(self) -> None:
+        jobs = {
+            "job.sbatch": "echo job\n",
+            "queue.slurm": "echo queue\n",
+        }
+        for path, content in jobs.items():
+            self.add_file(path, content)
+        self.add_file("scripted.sbatch", "#!/bin/sh\necho job\n")
+        self.add_file("python.sbatch", "#!/usr/bin/env python3\nprint('job')\n")
+        _paths, classes, violations = self.classified()
+        self.assertEqual(violations, [])
+        self.assertEqual({classes[path] for path in jobs}, {"bash"})
+        self.assertEqual({classes.languages[path] for path in jobs}, {"bash"})
+        self.assertEqual(classes["scripted.sbatch"], "bash")
+        self.assertEqual(classes["python.sbatch"], "python")
+
     def test_ordinary_files_of_no_known_kind_are_classified_other(self) -> None:
         ordinary: dict[str, str | bytes] = {
             "versions": "version=1\n",

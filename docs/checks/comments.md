@@ -11,7 +11,7 @@ selects every inventoried file its language drivers read. Inventory records the 
 and clone adapters. A recognized shebang takes precedence over the suffix.
 The shell family includes `sh`, `bash`,
 `rbash`, `dash`, `ksh`, `mksh`, and `posh`, and the shell suffixes are
-`.sh` and `.bash`. Python's tokenizer reads Python files, and batch Emacs
+`.sh`, `.bash`, `.sbatch` and `.slurm`. Python's tokenizer reads Python files, and batch Emacs
 reads Emacs Lisp files. The shared `quality_gate/shell_syntax.py` module
 sends source bytes to the pinned shfmt from the gate's tools directory
 and validates the caller's JSON fields within the remaining check deadline.

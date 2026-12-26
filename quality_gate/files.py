@@ -85,6 +85,15 @@ def _hygiene_violation(rule: str, path: str, message: str) -> Violation:
 
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
 
+_TEX_SUFFIXES: Final = (
+    ".tex", ".sty", ".cls", ".bib", ".bbx", ".bst", ".cbx", ".dtx", ".ins",
+    ".lbx", ".ltx", ".mkii", ".mkiv", ".mkvi", ".toc",
+)
+_TEX_DOCUMENT = re.compile(
+    r"(?m)^[ \t]*(?:%|\\(?:[A-Za-z@]+|[^A-Za-z@\s])"
+    r"|(?:ENTRY|FUNCTION|MACRO|READ|EXECUTE|ITERATE|SORT|REVERSE|INTEGERS|STRINGS)\b)"
+)
+
 
 class SourceLanguage(StrEnum):
     """Name a source language, the suffixes that select it and the namespaces its names bind in.
@@ -117,11 +126,12 @@ class SourceLanguage(StrEnum):
         "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy", "mypy_extensions",
         "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff", "typing_extensions",
     )
-    BASH = "bash", (".sh", ".bash"), "function", "variable", ("shfmt",)
+    BASH = "bash", (".sh", ".bash", ".sbatch", ".slurm"), "function", "variable", ("shfmt",)
     LISP = "lisp", (".el", ".lisp"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
     PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")
     MARKDOWN = "markdown", (".md",)
+    TEX = "tex", _TEX_SUFFIXES
     JSON = "json", (".json",)
     MAKE = "make", (".mk",)
     TOML = "toml", (".toml",)
@@ -242,6 +252,9 @@ class _ProgrammingSuffixes:
     ".xtend", ".xzap", ".y", ".yacc", ".yap", ".yar", ".yara", ".yrl", ".yul", ".yy", ".z3", ".zap", ".zeek",
     ".zep", ".zig", ".zig.zon", ".zil", ".zimpl", ".zmpl", ".zpl", ".zs", ".zsh", ".zsh-theme",
 })
+
+_AMBIGUOUS_TEX_SUFFIXES: Final = frozenset(_TEX_SUFFIXES) & _ProgrammingSuffixes.SUFFIXES
+_REFUSED_SUFFIXES: Final = _ProgrammingSuffixes.SUFFIXES.difference(_LANGUAGE_BY_SUFFIX)
 
 
 def _is_data_language(language: str | None) -> bool:
@@ -1070,9 +1083,10 @@ class Source:
     @classmethod
     def of_blob(cls, relative: str, content: bytes) -> Source:
         """Classify a regular Git blob by the decision of_file makes for a regular file."""
+        head = content[:_SHEBANG_LIMIT]
         return cls._of_regular(
-            cls.first_line(content), PurePosixPath(relative),
-            binary=b"\x00" in content[:_SHEBANG_LIMIT],
+            cls.first_line(head), PurePosixPath(relative), content=head,
+            binary=b"\x00" in head,
         )
 
     @classmethod
@@ -1086,7 +1100,7 @@ class Source:
             first_line = _shebang_line(path)
             content = _read_head(path)
             return cls._of_regular(
-                first_line, path,
+                first_line, path, content=content,
                 executable=bool(target_mode & 0o111),
                 binary=b"\x00" in content,
             )
@@ -1135,11 +1149,11 @@ class Source:
     @classmethod
     def _of_regular(
         cls, first_line: str, path: PurePosixPath | Path, *,
-        executable: bool = False, binary: bool = False,
+        content: bytes, executable: bool = False, binary: bool = False,
     ) -> Source:
         language, unknown = cls._interpret(first_line, path)
         suffix_language = cls._of_path(path).language
-        suffix = cls._programming_suffix(path) if not binary else None
+        suffix = None if binary else cls._programming_suffix(path, content)
         if language is not None:
             return cls(language, executable=executable, binary=binary)
         if suffix is not None:
@@ -1152,12 +1166,17 @@ class Source:
         return cls(suffix_language, interpreter=unknown, executable=executable, binary=binary)
 
     @staticmethod
-    def _programming_suffix(path: PurePosixPath | Path) -> str | None:
+    def _programming_suffix(
+        path: PurePosixPath | Path, content: bytes,
+    ) -> str | None:
         name = path.name.lower()
         position = name.find(".")
         while position >= 0:
             suffix = name[position:]
-            if suffix in _ProgrammingSuffixes.SUFFIXES and suffix not in _LANGUAGE_BY_SUFFIX:
+            if suffix in _REFUSED_SUFFIXES or (
+                suffix in _AMBIGUOUS_TEX_SUFFIXES
+                and _TEX_DOCUMENT.search(content.decode("utf-8-sig", "replace")) is None
+            ):
                 return suffix
             position = name.find(".", position + 1)
         return None
@@ -1196,7 +1215,7 @@ class _FileClass:
         return self.language is not None
 
 
-_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc"})
+_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc"}) | frozenset(_TEX_SUFFIXES)
 _DOCUMENT_NAMES: Final = frozenset({"README", "LICENSE", "LICENCE", "COPYING", "NOTICE"})
 _CI_DIRECTORY: Final = (".github", "workflows")
 

@@ -256,12 +256,17 @@ inventory failure for its suffix: a binary file, or a file with no known languag
 interpreter and no executable mode, is recorded in `other` with `code` false, and the result still
 lists it. The programming-language suffixes are the `programming` entries of github-linguist's
 `languages.yml`, taken 2026-12-25, in lower case under the MIT licence, kept once in
-`quality_gate/files.py`; a suffix the gate already classes keeps that class. A text
-file whose suffix is one of those programming-language suffixes and has no gate reader is unclassified:
-inventory fails and names the file and its suffix. A file whose content is code is placed in a code
-class and nowhere else, so a classification cannot hide code. A file with an unknown interpreter or
-malformed shebang, or an executable non-binary file, without a known code language is reported as
-unclassified, naming its kind, and fails inventory.
+`quality_gate/files.py`; a suffix the gate already classes keeps that class. A suffix a language the
+gate reads shares with that list selects that reader, including the Shell suffixes `.sbatch` and
+`.slurm`. TeX (`.tex`, `.sty`, `.cls`, `.bib`, `.bst`, `.bbx` and its other suffixes) is one document
+language; where its suffix is also a programming-language suffix, one TeX content recognition
+decides, and content that cannot be told is code that fails by name, so an Apex or Visual Basic
+`.cls` file stays unclassified. A text file whose suffix is one of those programming-language
+suffixes and has no gate reader is unclassified: inventory fails and names the file and its suffix.
+A file whose content is code is placed in a code class and nowhere else, so a classification cannot
+hide code. A file with an unknown interpreter or malformed shebang, or an executable non-binary
+file, without a known code language is reported as unclassified, naming its kind, and fails
+inventory.
 
 Inventory fails (exit 1) and prints every violation when the table places a file in no class, a code
 file lies outside every declared `module_dirs` entry, a `module_dirs` entry contains no tracked file,
@@ -307,9 +312,10 @@ and the standard profile, file selection, and execution all look the reader up i
 Emacs Lisp (`lisp`), shell (`bash`), Makefiles (`make`), TOML (`toml`), and YAML (`yaml`).
 The Makefile record supplies comments and recipe launches. TOML and YAML supply comments.
 For these three records, `profile=False` keeps their files
-outside the standard profile. Emacs Lisp data (`.eld`, `.dir-locals.el` and `.dir-locals-2.el`) is `lisp-data`, and plain data files
-(`.txt`, `.patch`, `.diff`, `.env`, `.conf`) are `plain-data`: data languages with no driver, so
-checks read them only as data where they need it. A check that requests an unavailable
+outside the standard profile. Emacs Lisp data (`.eld`, `.dir-locals.el` and `.dir-locals-2.el`) is `lisp-data`, plain data files
+(`.txt`, `.patch`, `.diff`, `.env`, `.conf`) are `plain-data`, and TeX documents (`tex`) carry the
+TeX family's suffixes: data languages with no driver, so checks read them only as data where they
+need it. The Shell language also selects `.sbatch` and `.slurm`. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured. Programming-language suffixes the
 gate has no reader for are declared once in `quality_gate/files.py`, the `programming`
 entries of github-linguist's `languages.yml`, taken 2026-12-25, in lower case under the MIT licence.
