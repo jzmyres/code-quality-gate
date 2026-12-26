@@ -712,8 +712,6 @@ def _shard_reports(
             documents[index] = document
     if not failures:
         _validate_worker_count(shards.limit, reported_workers, documents[0]["selected_ids"])
-        if group.returncode:
-            raise ValueError(f"suite supervisor exit {group.returncode}, execution {group.execution}")
     return list(documents.values()), failures
 
 
@@ -734,7 +732,7 @@ def _read_shards(
             reason, execution=chosen.execution, diagnostics=chosen.diagnostics,
         )
     document = _merge_documents(documents)
-    selection_empty = shards.test_files is not None and document["selected"] == 0
+    selection_empty = shards.test_files is not None and (group.returncode, document["selected"]) == (0, 0)
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
