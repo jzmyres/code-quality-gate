@@ -921,8 +921,8 @@ built-in `inventory` and `hygiene` checks carry theirs in the same form. The gat
 register an adapter whose guidance is incomplete or advises gaming a check, such as
 raising a threshold or fragmenting code. It also refuses an adapter whose positive limit on a part
 names no catalog rule that rejects the same work spread over more parts, and proves each named rule
-with over-limit, spread and reduced catalog fixtures. The JSON run document and repository-map snapshot include
-guidance for every reported adapter. A rejected check ends with up to three ranked next items,
+with over-limit, spread and reduced catalog fixtures. The JSON run document and repository-map snapshot
+include guidance for every reported adapter. A rejected check ends with up to three ranked next items,
 which `check --json` also carries as `next_items` and the map plan ranks from the same function.
 For each check among those items the report prints its principle, ordered fixes and refusals once,
 and leaves out advice for later layers and other unselected checks. When a file of the active layer

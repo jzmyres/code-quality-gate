@@ -290,6 +290,37 @@ class TestCostTests(FixtureCase):
         self.assertEqual(report_value(cost, "measurement", "confirmation"),
                          {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0})
 
+    def test_parts_of_a_split_test_answer_to_the_ceiling_together_when_run_alone(self) -> None:
+        """Join the parts by their alone readings, and leave parts that cost less alone unreported."""
+        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        path = "tests/test_sample.py"
+        self._add_timed_cases(*[0.01] * 6, 0.5)
+        whole = self.read_file(path)
+        work = "        self.assertEqual(pow(2, 2), 4)\n", "        self.assertEqual(pow(3, 2), 9)\n"
+        self.add_file(path, whole + "".join(work))
+        self.commit_all()
+        reports = []
+        for alone in (0.1, 0.3):
+            self._add_timed_cases(*[0.01] * 6, alone, alone)
+            source = self.read_file(path).replace(
+                "def test_case_0(self):\n",
+                "def test_case_0(self):\n"
+                "        self.readings.update(test_case_6=0.35, test_case_7=0.35)\n",
+            )
+            head, last = source.split("    def test_case_7(self):\n")
+            self.add_file(path, f"{head}{work[0]}    def test_case_7(self):\n{last}{work[1]}")
+            reports.append(self._measure(int(alone > 0.2), "--diff-base", "HEAD"))
+        reduced, spread = reports
+        self.assertEqual([row for row in report_rows(reduced, "findings") if row["blocking"]], [])
+        finding, = [row for row in report_rows(spread, "findings") if row["blocking"]]
+        parts = [f"test_sample.Sample.test_case_{index}" for index in (6, 7)]
+        self.assertEqual((finding["rule"], finding["threshold"]), ("test_cost/split", 38.0))
+        self.assertEqual(finding["subject"], f"tests:{parts[0]} split into {', '.join(parts)}")
+        self.assertAlmostEqual(report_field(finding, float, "value"), 60.0)
+        self.assertEqual(report_value(finding, "measurement", "parts"), parts)
+        self.assertEqual(report_value(spread, "measurement", "confirmation"),
+                         {"candidates": 2, "rerun": 2, "confirmed": 0, "not_measured": 0})
+
     def test_unchanged_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
         """Judge an unchanged test over its in-run ceiling by its cost alone."""
         self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)

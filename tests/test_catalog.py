@@ -513,7 +513,6 @@ class CatalogCommandTests(_CatalogCase):
             required=False, repository_wide=True, threshold=3,
             limits=(("ceiling", 0), ("floor_tokens", 2)),
         )
-        vars(profile)["spread_rules"] = {}
         vars(descriptor)["profile_rule"] = profile
         try:
             self.assertEqual(

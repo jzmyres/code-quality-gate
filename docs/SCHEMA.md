@@ -226,7 +226,9 @@ setup-changed native test ID as classified by fails-first. Whether a test change
 `measurement.changed_test_scope` gives the base or the reason the scope could not be measured.
 Without a judged diff base the general ceiling applies.
 
-Every test whose in-run reading exceeds its applicable limit is a candidate, changed or not.
+Every test whose in-run reading exceeds its applicable limit is a candidate, changed or not, and so is
+each part of a split test whose parts exceed the limit together. A `test_cost/split` finding's
+`measurement` carries `origin`, `parts` and their total `cost_medians`.
 Re-runs execute one native ID at a time in subject order, in a fresh process with the suite's
 command, environment and coverage instrumentation. The temporary evidence is removed after each
 result is read. The alone CPU divided by the original check median determines the candidate's
@@ -246,7 +248,7 @@ is true when the alone cost exceeds the applicable limit. When a candidate canno
 
 | `measurement.confirmation` field | Count |
 |---|---|
-| `candidates` | Tests, changed or not, that exceed their applicable in-run limit |
+| `candidates` | Tests, changed or not, that exceed their applicable in-run limit alone or as the parts of a split test |
 | `rerun` | Candidates re-run alone |
 | `confirmed` | Candidates whose alone reading confirms a violation |
 | `not_measured` | Candidates whose alone reading could not be judged |

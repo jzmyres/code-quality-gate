@@ -80,24 +80,13 @@ class ProfileRule:
         if self.driver is not None and self.repository_wide:
             raise ValueError("ProfileRule cannot have both a driver and repository_wide=True")
 
-    def _positive_limit_keys(self) -> tuple[str, ...]:
-        """Name each limit above zero that bounds a part and needs a spread rule."""
-        keys: list[str] = []
-        if self.threshold is not None and self.threshold > 0:
-            keys.append("threshold")
-        keys.extend(key for key, value in self.limits if value > 0)
-        return tuple(keys)
-
-    def spread_gap(self, label: str) -> str | None:
-        """Name the first positive limit whose spread has no named catalog rule."""
-        rules = vars(self).get("spread_rules")
-        if not isinstance(rules, Mapping):
-            return f"{label}: spread_rules must be a mapping of limit keys to catalog rules"
-        for key in self._positive_limit_keys():
-            value = rules.get(key)
-            if not isinstance(value, str) or "/" not in value:
-                return f"{label}: limit {key} names no rule for the same work spread over more parts"
-        return None
+    def spread_gaps(self, names_rule: Callable[[str], bool]) -> list[str]:
+        """List each limit above zero whose spread rule is missing or refused by NAMES_RULE."""
+        return [
+            f"limit {key} names no rule for the same work spread over more parts"
+            for key, bound in (("threshold", self.threshold or 0), *self.limits)
+            if bound > 0 and not names_rule(self.spread_rules.get(key, ""))
+        ]
 
     def supports(self, language: str, drivers: LanguageRegistry) -> bool:
         """Check whether a declared reader measures the language: its own, or one that names it."""
@@ -344,13 +333,9 @@ def _rule_comparisons(descriptor: AdapterDescriptor) -> bool:
     )
 
 
-def _validate_spread(descriptor: AdapterDescriptor, label: str) -> None:
-    if gap := descriptor.profile_rule.spread_gap(label):
-        raise ValueError(gap)
-    for key, value in descriptor.profile_rule.spread_rules.items():
-        adapter, _separator, rule = value.partition("/")
-        if adapter == descriptor.name and rule not in {item.id for item in descriptor.rules}:
-            raise ValueError(f"{label}: spread rule for {key} names unknown rule {value!r}")
+def _validate_spread(rule: ProfileRule, label: str) -> None:
+    if gaps := rule.spread_gaps(bool):
+        raise ValueError(f"{label}: {gaps[0]}")
 
 
 def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
@@ -375,7 +360,7 @@ def _validate_descriptor(descriptor: AdapterDescriptor, label: str) -> None:
     for predicate, message in checks:
         if not predicate():
             raise ValueError(f"{label}: {message.format(descriptor=descriptor)}")
-    _validate_spread(descriptor, label)
+    _validate_spread(descriptor.profile_rule, label)
     try:
         validate_advice(descriptor.guidance, label)
     except ConfigError as error:

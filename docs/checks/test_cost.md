@@ -1,7 +1,7 @@
 # test_cost
 
 Standard profile: optional; threshold 153; `max_changed_test_cost_medians` at most 38; judges test files; skips files the inventory does not decide are code.
-Rules: `test_cost/test-cost` (repository-wide); `test_cost/leftover` (repository-wide).
+Rules: `test_cost/test-cost` (repository-wide); `test_cost/leftover` (repository-wide); `test_cost/split` (repository-wide).
 Each finding carries its catalog rule id in the `rule` field.
 
 Each confirmation runs in a private temporary directory. Each entry left after a passing confirmation produces a blocking finding naming the test, regardless of its CPU cost.
@@ -137,9 +137,11 @@ median CPU time of all measured tests in the original run. For a repeated native
 suite, its highest measured CPU time counts once. Both ceilings must be finite and nonnegative.
 `max_changed_test_cost_medians` is optional and must be at most `max_test_cost_medians`.
 The check reports violations of the applicable ceiling.
-A removed base test replaced by several new tests in the same file whose combined in-run cost exceeds
-the applicable ceiling is a `test_cost/test-cost` finding for the file; the comparison uses this run's
-readings and median and never a stored time.
+The parts of a split test also answer to the changed-test ceiling together, or to the general one when
+no changed-test ceiling is set. A test absent from the base is a part of a base test when it holds a
+source line, or for ERT a top-level form, that this base test alone held and no longer holds. The base test is a part too while it
+exists. When the parts' in-run costs add up to more than the ceiling, each part is re-run alone. When
+their sum still exceeds the ceiling, `test_cost/split` names the base test and its parts. The rule uses this run's readings and median and never a stored time.
 A finding's subject is `SUITE:TEST_ID`, where `SUITE` is the producing check ID and `TEST_ID` is its
 native case ID.
 
@@ -162,6 +164,6 @@ cost violates the applicable limit and false otherwise. An unmeasured re-run has
 with `status = "not measured"` and a reason.
 
 `measurement.confirmation` gives four counts. `candidates` counts tests, changed or not, over
-their applicable in-run limit. `rerun` counts tests re-run alone. `confirmed` counts re-runs that
-confirmed a violation. `not_measured` counts candidates for which the alone cost could not be
-judged.
+their applicable in-run limit, and the parts of a split test over it together. `rerun` counts tests
+re-run alone. `confirmed` counts re-runs that confirmed a violation. `not_measured` counts candidates
+for which the alone cost could not be judged.

@@ -2088,11 +2088,12 @@ def _limits_gap(descriptor: AdapterDescriptor) -> str | None:
 
 
 def _spread_gap(descriptor: AdapterDescriptor) -> str | None:
-    """Name the first positive limit in DESCRIPTOR without a named spread rule, or nothing."""
+    """Name the first positive limit in DESCRIPTOR whose spread rule the catalog lacks, or nothing."""
     profile = vars(descriptor).get("profile_rule")
     if not isinstance(profile, ProfileRule):
         return None
-    return profile.spread_gap(f"adapter {descriptor.name!r}")
+    gaps = profile.spread_gaps(_catalog_entries().__contains__)
+    return f"adapter {descriptor.name!r}: {gaps[0]}" if gaps else None
 
 
 def _adapter_standard_gaps(descriptor: AdapterDescriptor) -> list[str]:

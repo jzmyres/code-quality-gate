@@ -21,29 +21,6 @@ has no reader for is refused by the inventory alone, not at policy load.
 The standard profile owns the banned names and minimum length in
 [names](names.md#source-names).
 
-## Part limits and spread rules
-
-Each standard limit above zero on a part names the catalog rule that rejects the same work spread over
-more parts. No policy entry enables or changes these rules.
-
-| Limit | Rule |
-| --- | --- |
-| `crap` function threshold | `shape/RC` |
-| `module_depth` per-file bound | `module_depth/move` |
-| `test_cost` unchanged and changed ceilings | `test_cost/test-cost` |
-| lint `pylint.max-args` | `shape/CPF` |
-| shape `max_chain` | `shape/CPF` |
-| shape `clone_min_tokens` | `shape/CPF` |
-| shape `clone_similarity` | `shape/CPF` |
-| clones `min_tokens` | `shape/RFB` |
-
-Registration refuses an adapter whose positive threshold or limit names no rule. Every registered limit
-has an over-limit, spread and reduced catalog fixture pair under
-`tests/fixtures/catalog/spread-ADAPTER-KEY-{over,spread,reduced}.toml`; the gate's suite runs every
-registered pair so a new limit cannot arrive without one. The over fixture reports the limit rule, the
-spread fixture reports the named rule while the parts meet the limit, and the reduced fixture reports
-nothing.
-
 The standard profile owns the Ruff floor: a Ruff configuration that sets `select` must include `E`,
 `F`, `W`, `B`, `N`, `ANN`, `RUF100`, `PLR0124`, `FBT`, `PLR0913` and `D100`–`D103`, and any Ruff
 configuration sets `line-length` and `lint.pycodestyle.max-line-length` to at most 110 and
@@ -59,3 +36,25 @@ Bash requires the available shell checks. `lint`, `tests` and `verification` are
 Python, Emacs Lisp and Bash. Every check that runs repository tests gives each run an empty private
 `TMPDIR`; a leftover after a passing run is a finding, and no configuration key can disable the
 rule.
+
+## Part limits and spread rules
+
+Each standard limit above zero on a part (a function, a file or a test) names the catalog rule that
+reports the same work spread over more parts. Registration refuses an adapter with such a limit and no
+rule, and `qg.py catalog` refuses a rule that no check reports. No policy entry enables or changes them.
+
+| Limit | How it can be spread | Rule |
+| --- | --- | --- |
+| `crap` threshold | one function's branches over several functions | `shape/RC` |
+| `module_depth` threshold | one file's used names over several files | `module_depth/move` |
+| `test_cost` threshold and `max_changed_test_cost_medians` | one test's source over several tests | `test_cost/split` |
+| `lint` `pylint.max-args` | one function's parameters over several functions | `shape/CPF` |
+| `shape` `max_chain` | one call chain over several chains | `shape/CPF` |
+| `shape` `clone_min_tokens` and `clone_similarity` | one repeated body over several helpers | `shape/CPF` |
+| `clones` `min_tokens` | one repeated text over several functions | `shape/RFB` |
+
+A part that has a direct test or a second caller is not a fragment to CPF, and RC judges only `refactor (`
+commits. Three catalog fixtures hold the same work for each limit,
+`tests/fixtures/catalog/spread-ADAPTER-LIMIT-{over,spread,reduced}.toml`: one part over the limit, which
+the limit's check reports; parts that each meet the limit, which only the named rule reports; and
+the work reduced, on which neither check reports anything.

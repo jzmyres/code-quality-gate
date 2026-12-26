@@ -594,7 +594,7 @@ class AdapterRegistrationTests(unittest.TestCase):
             },
             "module_depth": {"move"},
             "shape": {"CPF", "RC"},
-            "test_cost": {"test-cost", "leftover"},
+            "test_cost": {"test-cost", "split", "leftover"},
         }
         for name, descriptor in adapters.ADAPTERS.items():
             expected = compared.get(name, set())

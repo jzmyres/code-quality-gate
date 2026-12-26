@@ -18,13 +18,13 @@ from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
-_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first")
+_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first", "test_cost")
 _SOURCE_ADAPTERS = (
     "api_shape", "clones", "comments", "compat_shims", "embedded_programs", "env_surface",
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
-_SUITE_ADAPTERS = ("crap", "module_depth", "shape", "test_cost", "unused", "tests", "verification")
+_SUITE_ADAPTERS = ("crap", "module_depth", "shape", "unused", "tests", "verification")
 TEST_CHECK = (
     "\n[checks.tests]\n"
     'adapter = "tests"\n'
@@ -253,11 +253,6 @@ crap_check = "crap"
 max_chain = 1
 reasons.max_chain = "make the shortest chain a finding"
 
-[checks.cost]
-adapter = "test_cost"
-max_test_cost_medians = 1.0
-reasons.max_test_cost_medians = "make every slower test a finding"
-
 [checks.unused]
 adapter = "unused"
 
@@ -274,6 +269,38 @@ reasons.threshold = "make two used names over the bound"
 
 [checks.lint]
 adapter = "lint"
+"""
+_COST_CONFIG = _UNCHECKED_CONFIG + TEST_CHECK + """
+[checks.cost]
+adapter = "test_cost"
+max_test_cost_medians = 1.0
+reasons.max_test_cost_medians = "make every slower test a finding"
+"""
+_COSTLY_TESTS = PYTHON_TEST_HEADER + """
+import tempfile
+from unittest import mock
+
+
+class Sample(unittest.TestCase):
+    ready = False
+
+    def run(self, result=None):
+        seconds = 9.0 if self._testMethodName in ("test_leftover", "test_part") else 1.0
+        with mock.patch("__main__.cpu_time", side_effect=(0.0, seconds)):
+            return super().run(result)
+
+    def test_first(self):
+        type(self).ready = True
+        self.assertEqual(1 + 1, 2)
+
+    def test_leftover(self):
+        if not self.ready:
+            tempfile.mkdtemp()
+        self.assertEqual(1 + 2, 3)
+
+    def test_whole(self):
+        self.assertEqual(1 + 3, 4)
+        self.assertEqual(1 + 4, 5)
 """
 _REPLAY_CONFIG = _UNCHECKED_CONFIG + TEST_CHECK.replace(
     '["{python}", "-m", "unittest", "discover", "-s", "tests"]', SHARD_COMMAND,
@@ -367,12 +394,10 @@ _SUITE_FILES = {
     "tests/unreached.py": "",
     "tests/test_app.py": PYTHON_TEST_HEADER + """
 from pkg.app import reached_by_tests
-import tempfile
 
 
 class Sample(unittest.TestCase):
     def test_reached(self):
-        type(self).ready = True
         self.assertEqual(reached_by_tests(1), 1)
 
     def test_negative(self):
@@ -380,14 +405,6 @@ class Sample(unittest.TestCase):
 
     def test_zero(self):
         self.assertEqual(reached_by_tests(0), 0)
-
-    def test_separate(self):
-        if not hasattr(self, "ready"):
-            tempfile.mkdtemp()
-        self.assertEqual(sum(range(1000000)) % 2, 0)
-
-    def test_slow(self):
-        self.assertEqual(sum(range(1000000)) % 2, 0)
 
     @unittest.skip("never runs")
     def test_skipped(self):
@@ -544,6 +561,19 @@ class RuleCatalogTests(FixtureCase):
         ))
         reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
+
+    def test_test_cost_names_every_rule(self) -> None:
+        self.write_config(_COST_CONFIG)
+        self.add_file("tests/test_app.py", _COSTLY_TESTS)
+        self.commit_all("base")
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("tests/test_app.py", _COSTLY_TESTS.replace(
+            "        self.assertEqual(1 + 4", "\n    def test_part(self):\n        self.assertEqual(1 + 4",
+        ))
+        self.commit_all("split the test")
+        reported = self.reported_rules("--only", "cost", "--diff-base", base)
+        self.assertIn("test_cost/split", reported["test_cost"])
+        self.assert_every_rule(("test_cost",), reported)
 
     def test_fails_first_names_every_rule(self) -> None:
         self.write_config(_REPLAY_CONFIG)

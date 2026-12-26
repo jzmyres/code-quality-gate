@@ -432,9 +432,10 @@ Record each defining file in ORIGINS and each case in TESTS."
 
 (defun qg-elisp-child--probe-record-definition (id form definitions assertions)
   "Record definition text and assertion digest for ERT ID and FORM.
-Store results in DEFINITIONS and ASSERTIONS."
+The text holds one element of FORM per line.  Store results in DEFINITIONS
+and ASSERTIONS."
   (let ((print-length nil) (print-level nil) (print-circle t))
-    (puthash id (prin1-to-string (cons 'ert-deftest form)) definitions)
+    (puthash id (mapconcat #'prin1-to-string (cons 'ert-deftest form) "\n") definitions)
     (puthash id (secure-hash 'sha256 (prin1-to-string
                                      (qg-elisp-child--probe-assertions (cddr form))))
              assertions)))

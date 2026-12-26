@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import sys
 import time
-from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
@@ -25,6 +24,7 @@ _CEILING_FIELD = "max_test_cost_medians"
 _CHANGED_CEILING_FIELD = "max_changed_test_cost_medians"
 STANDARD_CEILING = 153
 STANDARD_CHANGED_CEILING = 38
+_SPLIT_RULE = "split"
 
 
 @dataclass(frozen=True)
@@ -157,8 +157,7 @@ def _finding(row: _Cost, limits: _CostLimits) -> Finding:
 class _ChangedScope:
     ids: dict[tuple[str, str], set[str]] = field(default_factory=dict)
     new_ids: dict[tuple[str, str], set[str]] = field(default_factory=dict)
-    removed: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
-    new_files: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    splits: dict[tuple[str, str], dict[str, set[str]]] = field(default_factory=dict)
     commit: str | None = None
     reason: str | None = None
 
@@ -180,8 +179,7 @@ def _changed_scope(context: AdapterContext, changed_ceiling: float | None) -> _C
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         return _ChangedScope(commit=base.commit, reason=str(error))
     return _ChangedScope(
-        commit=base.commit, ids=changes.ids, new_ids=changes.new_ids(),
-        removed=changes.removed, new_files=changes.new_files,
+        commit=base.commit, ids=changes.ids, new_ids=changes.new_ids(), splits=changes.splits,
     )
 
 
@@ -268,10 +266,54 @@ def _alone(
 
 
 @dataclass(frozen=True)
+class _Split:
+    """Hold the readings of the tests that carry one base test's source."""
+
+    suite: str
+    origin: str
+    parts: list[_Cost]
+
+    @property
+    def total(self) -> float:
+        return sum(row["cost_medians"] for row in self.parts)
+
+    def finding(self, ceiling: float) -> Finding:
+        names = [row["id"] for row in self.parts]
+        return Finding(
+            f"{self.suite}:{self.origin} split into {', '.join(names)}", self.total, f"suite {self.suite}",
+            {"origin": self.origin, "parts": [*names], "cost_medians": self.total},
+            threshold=ceiling, rule=f"{ADAPTER.name}/{_SPLIT_RULE}",
+        )
+
+
+@dataclass(frozen=True)
 class _CostLimits:
     median_cpu: float | None
     changed_ceiling: float | None
     changed_subjects: frozenset[str]
+    splits: list[_Split]
+
+    def split_ceiling(self, context: AdapterContext) -> float:
+        """Judge the parts of a split under the ceiling that each part answers to."""
+        ceiling = context.check.threshold if self.changed_ceiling is None else self.changed_ceiling
+        assert ceiling is not None
+        return ceiling
+
+    def candidates(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
+        """Name the tests to confirm alone: each over its ceiling and each part of a split over it."""
+        ceiling = self.split_ceiling(context)
+        return self.violations(context, rows) | {
+            row["subject"] for split in self.splits if split.total > ceiling for row in split.parts
+        }
+
+    def judged(self, context: AdapterContext, rows: list[_Cost]) -> list[Finding]:
+        """Report each test and each split test, except those with a cost that could not be confirmed."""
+        ceiling = self.split_ceiling(context)
+        return [
+            *(_finding(row, self) for row in rows if "alone" not in row),
+            *(split.finding(ceiling) for split in self.splits
+              if not any("alone" in row for row in split.parts)),
+        ]
 
     def violations(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
         findings = [_finding(row, self) for row in rows]
@@ -322,7 +364,7 @@ def _confirm(
     context: AdapterContext, costs: list[_Cost], limits: _CostLimits, deadline: float,
 ) -> _ConfirmedCosts:
     assert limits.median_cpu is not None
-    candidate_ids = limits.violations(context, costs)
+    candidate_ids = limits.candidates(context, costs)
     candidates = sorted(
         (row for row in costs if row["subject"] in candidate_ids),
         key=lambda row: row["subject"],
@@ -376,47 +418,17 @@ class _CostEvidence:
                 rows.append(row)
         return rows, frozenset(changed_subjects)
 
-    def _spread_groups(self, rows: list[_Cost]) -> dict[tuple[str, str, str], list[_Cost]]:
+    def splits(self, rows: list[_Cost]) -> list[_Split]:
+        """Gather the measured parts of each base test whose source now lies in new tests."""
         by_subject = {row["subject"]: row for row in rows}
-        grouped: dict[tuple[str, str, str], list[_Cost]] = defaultdict(list)
-        for (suite, language), files in sorted(self.scope.new_files.items()):
-            for name, path in files.items():
-                row = by_subject.get(f"{suite}:{name}")
-                if row is not None:
-                    grouped[(suite, language, path)].append(row)
-        return grouped
-
-    def _spread_case(
-        self, key: tuple[str, str, str], group: list[_Cost], gone: int, threshold: float,
-    ) -> list[Finding]:
-        suite, _language, path = key
-        total = sum(row["cost_medians"] for row in group)
-        if total <= threshold:
-            return []
-        return [Finding(
-            f"{suite}:{path}", total, f"suite {suite}",
-            {
-                "file": path, "removed_tests": gone,
-                "new_tests": [row["id"] for row in sorted(group, key=lambda item: item["id"])],
-                "cost_medians": total, "cpu_seconds": sum(
-                    row["cpu_seconds"] for row in group
-                ),
-            },
-            threshold=threshold, rule=f"{ADAPTER.name}/test-cost",
-        )]
-
-    def spread_findings(self, check: CheckDef, rows: list[_Cost]) -> list[Finding]:
-        """Report a removed test replaced by several new tests totaling over the ceiling."""
-        threshold = self.changed_ceiling
-        if threshold is None:
-            threshold = check.threshold
-        assert threshold is not None
-        findings: list[Finding] = []
-        for key, group in sorted(self._spread_groups(rows).items()):
-            gone = Counter(self.scope.removed.get(key[:2], {}).values()).get(key[2], 0)
-            if gone and len(group) > gone:
-                findings.extend(self._spread_case(key, group, gone, threshold))
-        return findings
+        return [
+            _Split(suite, origin, [
+                by_subject[subject] for part in sorted(parts)
+                if (subject := f"{suite}:{part}") in by_subject
+            ])
+            for (suite, _language), origins in sorted(self.scope.splits.items())
+            for origin, parts in sorted(origins.items())
+        ]
 
     def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
         ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
@@ -452,15 +464,14 @@ def _confirmed_costs(
     changed = sorted(
         (row for row in costs if row["subject"] in changed_subjects), key=lambda row: row["subject"],
     )
-    limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, changed_subjects)
+    limits = _CostLimits(
+        evidence.median_cpu, evidence.changed_ceiling, changed_subjects, evidence.splits(costs),
+    )
     confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
     confirmation.report(context.prefix)
     evidence.leftovers.extend(confirmation.leftovers)
     return (
-        [
-            *(_finding(row, limits) for row in costs if "alone" not in row),
-            *evidence.spread_findings(context.check, costs),
-        ],
+        limits.judged(context, costs),
         measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
         confirmation.reasons,
     )
@@ -482,11 +493,14 @@ def _run(context: AdapterContext) -> CheckResult:
     if reason:
         return _report_unmeasured(run, reason, findings, measurement, evidence.leftovers)
     return run.judge(
-        findings, f"measured CPU cost in check medians for {len(findings)} tests", measurement,
+        findings,
+        f"measured CPU cost in check medians for {sum(len(suite.measured) for suite in suites)} tests",
+        measurement,
     )
 
 
 _COMPARISON = "test definitions against the base to select the changed-test ceiling for costs and reruns"
+_SPLIT_COMPARISON = "source lines that moved from a base test to new tests, whose costs are added up"
 
 
 ADAPTER = AdapterDescriptor(
@@ -521,8 +535,8 @@ ADAPTER = AdapterDescriptor(
             ),
         },
         spread_rules={
-            "threshold": "test_cost/test-cost",
-            _CHANGED_CEILING_FIELD: "test_cost/test-cost",
+            "threshold": f"test_cost/{_SPLIT_RULE}",
+            _CHANGED_CEILING_FIELD: f"test_cost/{_SPLIT_RULE}",
         },
     ),
     can_skip_empty_selection=lambda _context: True,
@@ -540,8 +554,8 @@ ADAPTER = AdapterDescriptor(
             "Skipping assertions or raising the budget to accommodate the same work.",
         ),
     ),
-    rules=CatalogRule.catalog(
-        (), "test-cost", Scratch.LEFTOVER,
-        compares=_COMPARISON,
+    rules=(
+        *CatalogRule.catalog((), "test-cost", Scratch.LEFTOVER, compares=_COMPARISON),
+        *CatalogRule.catalog((), _SPLIT_RULE, compares=_SPLIT_COMPARISON, comparison_only=True),
     ),
 )

@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, Never, NotRequired, TypedDict
 
@@ -676,8 +677,7 @@ def _changed_tests(
 class _DiscoveredChanges:
     ids: dict[tuple[str, str], set[str]]
     groups: list[_Replay]
-    removed: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
-    new_files: dict[tuple[str, str], dict[str, str]] = field(default_factory=dict)
+    splits: dict[tuple[str, str], dict[str, set[str]]]
 
     def new_ids(self) -> dict[tuple[str, str], set[str]]:
         ids: dict[tuple[str, str], set[str]] = {}
@@ -688,12 +688,33 @@ class _DiscoveredChanges:
         return ids
 
 
-def _suite_file_changes(
-    known: dict[str, _TestDefinition], candidate: SuiteEvidence, tests: dict[str, _JudgedTest],
-) -> tuple[dict[str, str], dict[str, str]]:
-    removed = {name: known[name].file for name in known.keys() - candidate.tests.keys()}
-    new_files = {test.name: test.file for test in tests.values() if test.kind == "new"}
-    return removed, new_files
+def _source_lines(source: str | None) -> set[str]:
+    return {line.strip() for line in (source or "").splitlines()} - {""}
+
+
+def _moved_lines(
+    known: dict[str, _TestDefinition], definitions: Mapping[str, str],
+) -> dict[str, str]:
+    """Map each line that one base test alone held, and no longer holds, to that test."""
+    lines = {name: _source_lines(test.source) for name, test in known.items()}
+    holders = Counter(chain.from_iterable(lines.values()))
+    return {
+        line: name for name, held in lines.items()
+        for line in held - _source_lines(definitions.get(name)) if holders[line] == 1
+    }
+
+
+def _split_tests(
+    known: dict[str, _TestDefinition], definitions: Mapping[str, str],
+) -> dict[str, set[str]]:
+    """Map each base test whose lines moved to tests absent from the base to all tests it lies in now."""
+    moved = _moved_lines(known, definitions)
+    parts: dict[str, set[str]] = {}
+    for name in definitions.keys() - known.keys():
+        for line in _source_lines(definitions[name]) & moved.keys():
+            origin = moved[line]
+            parts.setdefault(origin, {origin} & definitions.keys()).add(name)
+    return {origin: names for origin, names in parts.items() if len(names) > 1}
 
 
 def _discover_changed(
@@ -701,8 +722,7 @@ def _discover_changed(
 ) -> _DiscoveredChanges:
     groups = []
     changed: dict[tuple[str, str], set[str]] = {}
-    removed: dict[tuple[str, str], dict[str, str]] = {}
-    new_files: dict[tuple[str, str], dict[str, str]] = {}
+    splits: dict[tuple[str, str], dict[str, set[str]]] = {}
     counts: Counter[_TestKind] = Counter()
     for suite in candidate:
         try:
@@ -716,7 +736,7 @@ def _discover_changed(
             )
         known = historic.seen.get(suite.key, {})
         tests, setup = _changed_tests(candidate_evidence, known)
-        removed[suite.key], new_files[suite.key] = _suite_file_changes(known, candidate_evidence, tests)
+        splits[suite.key] = _split_tests(known, candidate_evidence.definitions)
         changed_ids = changed.setdefault(suite.key, set())
         changed_ids.update(tests)
         changed_ids.update(row["subject"] for row in setup)
@@ -724,7 +744,7 @@ def _discover_changed(
         evidence.findings.extend(setup)
         groups.append(_Replay(suite, tests, historic.started.get(suite.key)))
     evidence.counts = counts
-    return _DiscoveredChanges(changed, groups, removed, new_files)
+    return _DiscoveredChanges(changed, groups, splits)
 
 
 def _exempt_characterizations(

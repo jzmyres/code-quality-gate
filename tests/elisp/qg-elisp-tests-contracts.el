@@ -233,6 +233,12 @@
                                       (insert-file-contents report)
                                       (buffer-string))))))
       (qg-elisp-tests--delete directory))
+    (let ((definitions (make-hash-table :test 'equal)))
+      (qg-elisp-child--probe-record-definition
+       "sample" '(sample () (first-step 1) (second-step "two")) definitions
+       (make-hash-table :test 'equal))
+      (should (equal (split-string (gethash "sample" definitions) "\n")
+                     '("ert-deftest" "sample" "nil" "(first-step 1)" "(second-step \"two\")"))))
     (should (equal (qg-elisp-child--probe-assertions '(should (list (should-not x) '(should y))))
                    '((should (list (should-not x) '(should y))))))
     (should (qg-elisp-child--probe-assertion-head-p 'should-error))
