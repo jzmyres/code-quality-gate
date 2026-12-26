@@ -1351,21 +1351,26 @@ def _embedded_hosts(
     env: _RefactorEnv,
     placements: Sequence[_BlobPlacement],
     production: Mapping[str, tuple[_CodeFunction, ...] | None],
-) -> dict[str, tuple[bytes, str]]:
-    hosts: dict[str, tuple[bytes, str]] = {}
+    categories: tuple[str, ...],
+) -> dict[str, tuple[bytes, str, str]]:
+    hosts: dict[str, tuple[bytes, str, str]] = {}
     for item in placements:
-        if (
-            item.category == "production"
-            and item.language in env.embedded_languages
-            and production.get(item.path) is not None
-        ):
-            assert item.language is not None
-            hosts[item.path] = (item.blob, item.language)
+        category = item.category
+        if category not in categories or item.language not in env.embedded_languages:
+            continue
+        if category == "production" and production.get(item.path) is None:
+            continue
+        assert item.language is not None
+        assert category is not None
+        hosts[item.path] = (item.blob, item.language, category)
     return hosts
 
 
 def _measure_embedded_group(
-    env: _RefactorEnv, language: str, contents: Mapping[str, bytes], origins: Mapping[str, str],
+    env: _RefactorEnv,
+    language: str,
+    contents: Mapping[str, bytes],
+    origins: Mapping[str, tuple[str, str]],
 ) -> tuple[list[_CodeFunction], dict[str, str]]:
     request = ShapeSources(
         env.context.root, dict(contents), suites=frozenset(),
@@ -1373,33 +1378,39 @@ def _measure_embedded_group(
     )
     refusals: dict[str, str] = {}
     indexes = read_shapes(env.readers[language].driver, request, refusals)
-    functions = [
-        _CodeFunction(origins[virtual], "embedded", language, function)
-        for virtual, index in indexes.items()
-        for function in index.functions
-    ]
-    unmeasured = {
-        origins[virtual]: reason.removeprefix(f"{virtual}: ")
-        for virtual, reason in refusals.items()
-    }
+    functions: list[_CodeFunction] = []
+    for virtual, index in indexes.items():
+        path, category = origins[virtual]
+        functions.extend(
+            _CodeFunction(path, category, language, function)
+            for function in index.functions
+        )
+    unmeasured: dict[str, str] = {}
+    for virtual, reason in refusals.items():
+        path, _category = origins[virtual]
+        unmeasured[path] = reason.removeprefix(f"{virtual}: ")
     return functions, unmeasured
 
 
 def _measure_embedded(
     env: _RefactorEnv,
+    categories: Mapping[str, str],
     selected: Sequence[tuple[str, int, embedded_programs.SourceText]],
     errors: Sequence[comments.ReadError],
 ) -> tuple[list[_CodeFunction], dict[str, str]]:
-    unmeasured = {error.path: error.text.removeprefix(f"{error.path}: ") for error in errors}
+    unmeasured = {
+        error.path: error.text.removeprefix(f"{error.path}: ") for error in errors
+    }
     grouped: dict[str, dict[str, bytes]] = defaultdict(dict)
-    origins: dict[str, str] = {}
+    origins: dict[str, tuple[str, str]] = {}
     for index, (language, _count, text) in enumerate(selected):
+        category = categories[text.path]
         if language not in env.readers:
             unmeasured[text.path] = f"{language}: shape facts not measured"
             continue
         virtual = f"{text.path}.__embedded_{text.line}_{index}"
         grouped[language][virtual] = text.text.encode("utf-8", "replace")
-        origins[virtual] = text.path
+        origins[virtual] = (text.path, category)
     functions: list[_CodeFunction] = []
     for language, contents in sorted(grouped.items()):
         found, group_unmeasured = _measure_embedded_group(env, language, contents, origins)
@@ -1409,20 +1420,43 @@ def _measure_embedded(
 
 
 def _embedded_functions(
-    env: _RefactorEnv, hosts: Mapping[str, tuple[bytes, str]],
+    env: _RefactorEnv, hosts: Mapping[str, tuple[bytes, str, str]],
 ) -> tuple[list[_CodeFunction], dict[str, str]]:
     with Scratch.directory(prefix="qg-shape-embedded-") as directory:
         root = Path(directory)
-        for path, (blob, _language) in sorted(hosts.items()):
+        for path, (blob, _language, _category) in sorted(hosts.items()):
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(blob)
         source = comments.CommentSource(root, CheckDeadline.remaining, 30)
         selected, errors = embedded_programs.measure_programs(
-            source, {path: lang for path, (_blob, lang) in hosts.items()},
+            source, {path: language for path, (_blob, language, _category) in hosts.items()},
             env.context.language_drivers,
         )
-    return _measure_embedded(env, selected, errors)
+    categories = {path: category for path, (_blob, _language, category) in hosts.items()}
+    return _measure_embedded(env, categories, selected, errors)
+
+
+def _merge_embedded(
+    env: _RefactorEnv,
+    placements: Sequence[_BlobPlacement],
+    production: dict[str, tuple[_CodeFunction, ...] | None],
+    reasons: dict[str, str],
+    *,
+    include_tests: bool,
+) -> list[_CodeFunction]:
+    categories: tuple[str, ...] = ("production", "test") if include_tests else ("production",)
+    hosts = _embedded_hosts(env, placements, production, categories)
+    embedded, unmeasured = _embedded_functions(env, hosts) if hosts else ([], {})
+    for item in embedded:
+        if item.category == "production":
+            current = production.get(item.path)
+            assert current is not None
+            production[item.path] = (*current, item)
+    for path, reason in unmeasured.items():
+        production[path] = None
+        reasons[path] = reason
+    return embedded
 
 
 def _read_tree(
@@ -1434,16 +1468,13 @@ def _read_tree(
         for path in sorted(blobs)
     ]
     production, reasons = _production_functions(env, placements)
+    embedded = _merge_embedded(
+        env, placements, production, reasons, include_tests=all_categories,
+    )
     if not all_categories:
         return _TreeRead(production, reasons)
     other = _test_functions(env, placements)
-    hosts = _embedded_hosts(env, placements, production)
-    if hosts:
-        embedded, unmeasured = _embedded_functions(env, hosts)
-        other.extend(embedded)
-        for path, reason in unmeasured.items():
-            production[path] = None
-            reasons[path] = reason
+    other.extend(item for item in embedded if item.category == "test")
     return _TreeRead(production, reasons, tuple(other))
 
 
@@ -1527,15 +1558,26 @@ def _judge_commits(
     return findings, unmeasured, rows
 
 
-def _head_state(shapes: Sequence[_ShapeInput]) -> _RefactorState:
-    """Reduce the current production shapes to their HEAD function map."""
+def _head_state(env: _RefactorEnv, shapes: Sequence[_ShapeInput]) -> _RefactorState:
+    """Reduce the current tree to its production function map, including embedded programs."""
     grouped: dict[str, list[_CodeFunction]] = defaultdict(list)
+    production: dict[str, tuple[_CodeFunction, ...] | None] = {}
+    placements: list[_BlobPlacement] = []
     for shape in shapes:
         for function in shape.functions:
             grouped[function.path].append(
                 _CodeFunction(function.path, "production", "", function),
             )
-    return _RefactorState({path: tuple(items) for path, items in grouped.items()})
+        for path in shape.paths:
+            production[path] = tuple(grouped.get(path, ()))
+            blob = (env.context.root / path).read_bytes()
+            language = Source.of_blob(path, blob).language
+            if language in env.embedded_languages:
+                placements.append(_BlobPlacement(path, blob, "production", language, None))
+    assert grouped.keys() <= production.keys()
+    reasons: dict[str, str] = {}
+    _merge_embedded(env, placements, production, reasons, include_tests=False)
+    return _RefactorState(production, reasons)
 
 
 def _state_total(state: _RefactorState) -> int:
@@ -1563,7 +1605,7 @@ def _apply_tree(state: _RefactorState, paths: Iterable[str], tree: _TreeRead) ->
 
 
 def _tree_items(read: _TreeRead) -> list[_CodeFunction]:
-    """Collect production, test and embedded functions of one touched tree."""
+    """Collect production and test functions of one touched tree."""
     items = [
         item for functions in read.production.values() if functions is not None
         for item in functions
@@ -1608,9 +1650,7 @@ def _cross_extras(before: _CodeFunction, after: _CodeFunction) -> tuple[int, int
         return 0, 0
     if before.category == "production":
         return 0, after.function.cc
-    if after.category == "production":
-        return before.function.cc, 0
-    return 0, 0
+    return before.function.cc, 0
 
 
 def _rose_entry(before: _CodeFunction, after: _CodeFunction) -> _RefactorEntry | None:
@@ -1777,12 +1817,14 @@ def _evaluate_refactor(
 
 def _missing_reader_reason(name: str | None, readers: Mapping[str, _ShapeReader]) -> str | None:
     """Explain when a production class has no complexity reader."""
-    if name is None or not InventoryClasses.is_code(name) or InventoryClasses.is_test(name):
-        return None
-    language = name.removesuffix("-test")
-    if language in readers:
-        return None
-    return f"{language}: shape facts not measured"
+    return (
+        f"{name.removesuffix('-test')}: shape facts not measured"
+        if name is not None
+        and InventoryClasses.is_code(name)
+        and not InventoryClasses.is_test(name)
+        and name.removesuffix("-test") not in readers
+        else None
+    )
 
 
 def _record_missing_readers(
@@ -1870,7 +1912,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
         else:
             dirty = bool(_dirty_paths(repository, head))
             env = _build_refactor_env(context, repository, driver_for)
-            state = _head_state(shapes)
+            state = _head_state(env, shapes)
             _record_missing_readers(context, env.readers, state)
             if dirty:
                 _adjust_head_state(env, state, head)

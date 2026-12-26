@@ -48,8 +48,9 @@ threshold of `0`.
   f-string's data is not structure. The clone check compares text anywhere, while this rule compares
   the meaning of a function body.
 * **RC**, refactor total complexity. Each commit in the judged `BASE..HEAD` range whose subject
-  starts with the gate constant `refactor (` is judged against its own first parent. The sum of
-  cyclomatic complexity over its production functions may not rise from the parent to the commit.
+  starts with the gate constant `refactor (` is judged against its own first parent. The total holds
+  the complexity of every production function, including the functions of programs held in strings
+  of production files, and may not rise from the parent to the commit.
   A new function counts its own base one, so splitting one function into two raises the total by at
   least one. The finding names the commit, both totals, and every production function that was added
   or rose. No tolerance, baseline or policy key exists: the bound is the parent's own total. A
@@ -57,11 +58,16 @@ threshold of `0`.
   subject and are not judged; the check reports that and keeps judging the commits of the range.
   Complexity is read through the same `shape_facts` driver as the other shape rules, which is the
   reader behind the CRAP checks, and commits are read through the same Git tree reader as the base
-  comparison. Code that moves between production files, between production and tests, and between
-  production and embedded programs is counted on both sides when the former place can be read; code
-  moved from a place the gate cannot read is new code. A production file whose complexity cannot be
-  measured in either tree is reported as `not measured` and is never counted as zero. The rule needs
-  no policy entry and every language with a shape complexity reader has `flag` and `pass` fixtures.
+  comparison. A program that becomes real code is judged by the total alone, edited or not, and code
+  moved into a string of a production file still counts. Programs are what
+  `embedded_programs.measure_programs` recognizes. Code that moves between production files or
+  between production and tests is counted on both sides when the former place can be read; a program
+  in a string of a test file is test code; code moved from a place the gate cannot read is new code.
+  A program whose host or text cannot be read, or whose language has no shape reader, is reported as
+  `not measured` by its host path, as a production file is. A production file whose complexity
+  cannot be measured in either tree is reported as `not measured` and is never counted as zero. The
+  rule needs no policy entry and every language with a shape complexity reader has `flag` and `pass`
+  fixtures.
 Each language supplies function spans, complexity, calls, bodies and direct-test references.
 
 * Python uses `ast` and the Python CRAP complexity counter. In a selected test file, a direct

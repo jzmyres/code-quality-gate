@@ -2569,6 +2569,13 @@ def moved(value):
     return 0
 """
 
+RC_EMBEDDED_EDITED = RC_EMBEDDED.replace("moved(value)", "moved(item)").replace("value", "item")
+RC_PROGRAM_EDITED = RC_PROGRAM.replace("moved(value)", "moved(item)").replace("value", "item")
+RC_PROGRAM_GROWN = RC_PROGRAM_EDITED.replace(
+    "    return 0\n",
+    "    if item == 3:\n        return 3\n    return 0\n",
+)
+
 
 class RefactorComplexityTests(ShapeCase):
     def refactor_commit(
@@ -2598,6 +2605,28 @@ class RefactorComplexityTests(ShapeCase):
         )
         self.assertEqual(self.rc_findings(check), [])
         return row
+
+    def assert_rc_steps(
+        self, check: dict[str, object], expected: dict[str, tuple[str, int, int]],
+    ) -> None:
+        rows = {
+            row["commit"]: row
+            for row in report_rows(check, "measurement", "refactor_commits")
+        }
+        self.assertEqual(rows.keys(), expected.keys())
+        for sha, outcome in expected.items():
+            row = rows[sha]
+            self.assertEqual(
+                (row["status"], row["total_before"], row["total_after"]), outcome,
+            )
+
+    def assert_rc_names(
+        self, check: dict[str, object], sha: str, detail: str,
+    ) -> None:
+        finding, = self.rc_findings(check)
+        subject = report_text(finding, "subject")
+        self.assertIn(sha, subject)
+        self.assertIn(detail, subject)
 
     def test_refactor_rise_names_commit_totals_and_risen_function(self) -> None:
         self.base_commit({"pkg/app.py": RC_BASE})
@@ -2732,24 +2761,51 @@ class RefactorComplexityTests(ShapeCase):
         self.assertIn("total complexity 3 -> 4 exceeds parent total 3", subject)
         self.assertIn("added pkg/new.py:fresh CC 1", subject)
 
-    def test_moving_between_an_embedded_program_and_production_counts_both_ways(self) -> None:
+    def test_edited_embedded_program_becomes_real_code_is_judged_by_total_alone(self) -> None:
         self.base_commit({"pkg/app.py": RC_EMBEDDED})
         base = self.git("rev-parse", "HEAD").stdout.strip()
-        first = self.refactor_commit({"pkg/app.py": RC_PROGRAM}, "refactor (extract the function)")
-        second = self.refactor_commit({"pkg/app.py": RC_EMBEDDED}, "refactor (embed the function)")
+        extracted = self.refactor_commit(
+            {"pkg/app.py": RC_PROGRAM_EDITED}, "refactor (extract the program)",
+        )
+        grown = self.refactor_commit(
+            {"pkg/app.py": RC_PROGRAM_GROWN}, "refactor (add a branch)",
+        )
         _result, _document, check = self.run_shape("--diff-base", base)
         self.assert_rows(check)
-        self.assertEqual(check["outcome"], "pass", check)
+        self.assert_rc_steps(check, {extracted: ("pass", 3, 3), grown: ("fail", 3, 4)})
+        self.assert_rc_names(check, grown, "rose pkg/app.py:moved CC 3 -> 4")
+
+    def test_code_hidden_in_a_production_string_still_counts(self) -> None:
+        self.base_commit({"pkg/app.py": RC_PROGRAM})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        hidden = self.refactor_commit(
+            {"pkg/app.py": RC_EMBEDDED_EDITED}, "refactor (embed the program)",
+        )
+        grown = self.refactor_commit(
+            {"pkg/app.py": RC_EMBEDDED_EDITED + "def extra():\n    return 1\n"},
+            "refactor (add a helper)",
+        )
+        _result, _document, check = self.run_shape("--diff-base", base)
+        self.assert_rows(check)
+        self.assert_rc_steps(check, {hidden: ("pass", 3, 3), grown: ("fail", 3, 4)})
+        self.assert_rc_names(check, grown, "added pkg/app.py:extra CC 1")
+
+    def test_program_moving_from_a_test_string_into_production_counts(self) -> None:
+        self.base_commit({"tests/test_prog.py": RC_EMBEDDED})
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        promoted = self.refactor_commit(
+            {"tests/test_prog.py": None, "pkg/moved.py": RC_PROGRAM},
+            "refactor (promote the program)",
+        )
+        _result, _document, check = self.run_shape("--diff-base", base)
+        self.assert_rows(check)
+        row, = report_rows(check, "measurement", "refactor_commits")
+        self.assertEqual(row["commit"], promoted)
+        self.assertEqual(
+            (row["status"], row["total_before"], row["total_after"]),
+            ("pass", 3, 3),
+        )
         self.assertEqual(self.rc_findings(check), [])
-        rows = {
-            row["commit"]: row
-            for row in report_rows(check, "measurement", "refactor_commits")
-        }
-        for sha in (first, second):
-            self.assertEqual(
-                (rows[sha]["status"], rows[sha]["total_before"], rows[sha]["total_after"]),
-                ("pass", 3, 3),
-            )
 
     def test_code_from_an_unreadable_former_place_is_new_code(self) -> None:
         self.base_commit({"old.txt": RC_PROGRAM})
