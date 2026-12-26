@@ -3451,9 +3451,7 @@ class _EnumAnalysis:
     def _member(self, node: ast.AST) -> _EnumMember | None:
         if not isinstance(node, ast.Attribute):
             return None
-        scope = self.bindings.lexical.get(node)
-        if scope is None:
-            return None
+        scope = self.bindings.lexical[node]
         member = self._direct_member(scope, node)
         if member is None and node.attr == "value" and isinstance(node.value, ast.Attribute):
             return self._direct_member(scope, node.value)
@@ -3489,7 +3487,7 @@ class _EnumAnalysis:
         nodes = self._candidate_nodes(display)
         self._associate_group(nodes)
         if declared and isinstance(display, ast.Dict):
-            if len(nodes) != len(display.keys) or not all(map(self._is_variant_node, nodes)):
+            if not all(map(self._is_variant_node, display.keys)):
                 return
         self.tables[display] = nodes
 
@@ -3515,7 +3513,7 @@ class _EnumAnalysis:
         found.discard(None)
         return next(iter(found)) if len(found) == 1 else None
 
-    def _is_variant_node(self, node: ast.expr) -> bool:
+    def _is_variant_node(self, node: ast.expr | None) -> bool:
         return node in self.refs or isinstance(node, ast.Constant) and isinstance(node.value, str)
 
     def _associate_group(self, nodes: Sequence[ast.expr]) -> None:
@@ -3535,14 +3533,15 @@ class _EnumAnalysis:
             previous = self.associations.get(node, member)
             self.associations[node] = member if previous is member else None
 
-    @staticmethod
     def _comparison_pairs(
-        left: ast.expr, right: ast.expr, operation: ast.cmpop,
+        self, left: ast.expr, right: ast.expr, operation: ast.cmpop,
     ) -> Iterator[tuple[ast.expr, ast.expr]]:
         if isinstance(operation, (ast.In, ast.NotIn)):
             for display, other in ((right, left), (left, right)):
                 if isinstance(display, (ast.Tuple, ast.List, ast.Set)):
-                    for element in _display_elements(display):
+                    elements = tuple(_display_elements(display))
+                    self._associate_group(elements)
+                    for element in elements:
                         yield other, element
                     return
         yield left, right
@@ -3981,9 +3980,7 @@ def _collect_owners(
         )
 
 
-def _python_owners(
-    relative: str, tree: ast.Module, tables: list[_DeclaredTable],
-) -> list[Owner]:
+def _python_owners(relative: str, tree: ast.Module, tables: list[_DeclaredTable]) -> list[Owner]:
     owners = [
         Owner(
             relative,

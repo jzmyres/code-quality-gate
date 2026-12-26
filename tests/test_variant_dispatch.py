@@ -756,6 +756,20 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_enum_vsd(("TABLE", "table"), ("dispatch", "function"))
 
+    def test_a_typed_comparison_and_match_use_the_enum_owner(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES
+            + 'WORDS = ("alpha", "other")\n'
+            + ENUM_TABLE + "\n"
+            "def check(mode: Mode):\n"
+            '    return mode.value == "alpha"\n'
+            "def choose(mode: Mode):\n"
+            "    match mode:\n"
+            '        case "alpha": return True\n',
+        )
+        self.assert_vocabulary_literals("pkg/app.py", [10, 13], "TABLE", owner_line=8)
+
     def test_plain_string_table_joins_an_enum_by_lookup(self) -> None:
         self.add_file(
             "pkg/app.py",
@@ -798,13 +812,8 @@ class EnumDispatchTests(VariantCase):
             + "LEFT = (Mode.ALPHA, Mode.BETA, 1)\n"
             "RIGHT = frozenset((Mode.ALPHA, Mode.BETA))\n"
             'COINCIDENT = {"alpha": 1, "beta": 2}\n'
-            "VALUE = 1\n"
-            "def dispatch(mode):\n"
-            '    if ("alpha", Mode.BETA) in mode:\n'
-            "        return 1\n"
-            "    if mode == Mode.ALPHA:\n"
-            "        return 2\n"
-            "    return 0\n",
+            "def dispatch(read_mode):\n"
+            '    return read_mode() in ("alpha", Mode.BETA)\n',
         )
         self.assert_enum_vsd(
             ("LEFT", "table"), ("RIGHT", "table"), ("dispatch", "function"),
