@@ -636,7 +636,7 @@ adapter = "comments"
             r"^check: passed \(3 checks\); \d+ rules ran: inventory/.*, hygiene/.*, "
             r"source_chars/character, .*; \d+ rules not run: ",
         )
-        self.assertNotIn("mutation/", result.stderr.splitlines()[-1])
+        self.assertNotIn("mutation/", lines[-2])
 
     def test_rejected_verdict_is_last_in_the_merged_log(self) -> None:
         self.write_config(
@@ -785,7 +785,9 @@ tests_pattern = '(NOMATCH)'
         document = json.loads(stdout.getvalue())
         self.assertEqual(document["schema"], 3)
         self.assertEqual(document["decision"], "error")
-        self.assertTrue(stderr.getvalue().splitlines()[-1].startswith("check: error:"))
+        lines = stderr.getvalue().splitlines()
+        self.assertTrue(lines[-2].startswith("check: error:"))
+        self.assertEqual(lines[-1], "check: --json holds every detail this log leaves out")
         self.assertNotIn("check: passed", stderr.getvalue())
 
 

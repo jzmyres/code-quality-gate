@@ -724,17 +724,6 @@ def _clone_outcome(measurement: _CloneMeasurement) -> str:
     return "unsupported" if measurement.unsupported else "error"
 
 
-def _print_clone_summary(prefix: str, findings: list[Finding]) -> None:
-    if findings:
-        noun = "clone" if len(findings) == 1 else "clones"
-        print(
-            f"{prefix}: {len(findings)} {noun} measured",
-            flush=True,
-        )
-    else:
-        print(f"{prefix}: 0 clones", flush=True)
-
-
 def _run_clones(context: AdapterContext) -> CheckResult:
     """Run the pinned detector over selected files and evaluate its complete clone report."""
     root, config = context.root, context.config
@@ -752,7 +741,6 @@ def _run_clones(context: AdapterContext) -> CheckResult:
             _clone_outcome(measurement), execution=measurement.execution,
             diagnostics=measurement.diagnostics, reason=measurement.error,
         )
-        result.summary = _clone_summary(measurement.findings)
         print(f"{prefix}: {result.reason}", file=sys.stderr)
         return result
     evaluation, failure = run.evaluate(measurement.findings)
@@ -763,7 +751,7 @@ def _run_clones(context: AdapterContext) -> CheckResult:
     result = run.measured(evaluation.outcome, evaluation=evaluation, diagnostics=measurement.diagnostics)
     result.summary = _clone_summary(measurement.findings)
     if evaluation.satisfied:
-        _print_clone_summary(prefix, measurement.findings)
+        print(f"{prefix}: {result.summary}", flush=True)
     return result
 
 

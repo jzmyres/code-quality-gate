@@ -398,7 +398,7 @@ class _Evidence:
         for test in group.tests.values():
             self.record(test, _BaseResult.for_test(test, evidence, startup), group.definitions)
 
-    def summary(self, prefix: str) -> tuple[str, ...]:
+    def counts_text(self) -> str | None:
         new, altered = self.counts["new"], self.counts["altered"]
         if self.counts_only and not self.errors:
             summary = f"{_TEST_ONLY_REASON} ({new} new, {altered} altered)"
@@ -408,10 +408,14 @@ class _Evidence:
                 counts += f", {altered} altered tests"
             summary = counts + self.proof_summary()
         elif self.errors:
-            return ()
+            return None
         else:
             summary = "no new tests"
-        return (f"{prefix}: {summary} ({self.duration_seconds:.3f}s)",)
+        return summary
+
+    def summary(self, prefix: str) -> tuple[str, ...]:
+        counts = self.counts_text()
+        return (f"{prefix}: {counts} ({self.duration_seconds:.3f}s)",) if counts else ()
 
     def proof_summary(self) -> str:
         return " judged as preserving" if self.preserving else f", {len(self.red)} proved red"
@@ -963,8 +967,7 @@ def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]
         {**row, "message": _finding_line(row).removeprefix(f"{row['rule']}: ")}
         for row in evidence.ordered_findings()
     ]
-    summaries = evidence.summary(run.prefix)
-    result.summary = summaries[0].removeprefix(f"{run.prefix}: ") if summaries else None
+    result.summary = evidence.counts_text()
     result.resolved_base = sha
     red = sorted(evidence.red, key=lambda test: (test.name, test.file))
     red_names: list[str] = []

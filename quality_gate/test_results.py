@@ -331,7 +331,7 @@ def _suite_summary_text(result: CheckResult) -> str:
     tests = "test count unavailable" if count is None else f"{count} tests"
     tool = result.tool
     version = f", {tool[ResultField.NAME]} {tool['version']}" if tool else ""
-    return f"{tests}{version}, {result.duration_seconds:.2f}s"
+    return f"{tests}{version}"
 
 
 def _names_failing_test(result: CheckResult) -> bool:
@@ -358,22 +358,17 @@ def _print_output_tail(prefix: str, result: CheckResult) -> None:
         print(f"{prefix}: | {line}", file=sys.stderr, flush=True)
 
 
-def _print_resources(prefix: str, result: CheckResult, memory: str, costliest: _CostliestTests) -> None:
+def _print_resources(prefix: str, result: CheckResult) -> None:
     stream = sys.stdout if result.outcome == CheckOutcome.PASS else sys.stderr
     labels: dict[str, str] = {CheckOutcome.PASS: "passed", CheckOutcome.FAIL: "failed"}
     outcome = labels.get(result.outcome, result.outcome)
     print(
-        f"{prefix}: {outcome} ({_suite_summary_text(result)}, {memory})",
+        f"{prefix}: {outcome} ({result.summary}, {result.duration_seconds:.2f}s, {result.memory})",
         file=stream, flush=True,
-    )
-    slowest = _resource_line("slowest tests", costliest["slowest_tests"], "duration_seconds", "s")
-    largest = _resource_line(
-        "highest-memory tests", costliest["highest_memory_tests"], "peak_rss_mib", " MiB RSS",
     )
     for row in (
         *(f"{item[RULE_FIELD]}: {item[ResultField.SUBJECT]}" for item in result.finding_documents()),
-        slowest,
-        largest,
+        *result.resource_lines,
     ):
         print(f"{prefix}: {row}", file=stream, flush=True)
     _print_output_tail(prefix, result)
@@ -412,13 +407,18 @@ def _report_resources(
     result.report_fields["test_resources"] = measurement_payload(
         {**summary, **costliest, "cpu_reason": cpu_reason},
     )
-    result.summary = f"{_suite_summary_text(result)}, {memory_text(summary)}"
+    result.summary = _suite_summary_text(result)
+    result.memory = memory_text(summary)
+    result.resource_lines = (
+        _resource_line("slowest tests", costliest["slowest_tests"], "duration_seconds", "s"),
+        _resource_line("highest-memory tests", costliest["highest_memory_tests"], "peak_rss_mib", " MiB RSS"),
+    )
     path = context.evidence_dir / "test-resources.json"
     try:
         path.write_text(json.dumps(rows, allow_nan=False) + "\n", encoding="utf-8")
     except OSError as error:
         CheckRun(context.check, context.prefix).finish(result, f"cannot write {path}: {error}")
-    _print_resources(context.prefix, result, memory_text(summary), costliest)
+    _print_resources(context.prefix, result)
     return result
 
 

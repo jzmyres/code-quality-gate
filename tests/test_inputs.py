@@ -182,8 +182,7 @@ class CandidateJudgedTests(FixtureCase):
         (self.repo / "ruff.toml").unlink()
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("check: lint: lint/ruff:", result.stderr)
-        self.assertIn("at tests/a.py:1:", result.stderr)
+        self.assertRegex(result.stderr, r"check: lint: lint/ruff: .*F401.* at tests/a\.py:1")
         self.assertEqual(self.check_by_id(document, "lint")["outcome"], "fail")
 
 

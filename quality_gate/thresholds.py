@@ -120,32 +120,27 @@ def _display_number(value: float, descriptor: _ThresholdDescriptor | None) -> st
     return format_number(value)
 
 
-def _occurrence_detail(finding: Finding, threshold: float) -> str:
-    times = "time" if finding.value == 1 else "times"
-    return (
-        f"occurs {format_number(finding.value)} {times}, exceeding threshold "
-        f"{format_number(threshold)}"
-    )
+def failure_detail(
+    finding: FindingResult, descriptor: _ThresholdDescriptor | None,
+) -> tuple[str, str]:
+    """Render a blocking measurement and its bound with the check's precision and units."""
+    value = _display_number(finding.value, descriptor)
+    limit = _display_number(finding.threshold, descriptor)
+    if descriptor is not None and descriptor.failure_wording == "occurrences":
+        times = "time" if finding.value == 1 else "times"
+        return f"occurs {value} {times}, exceeding threshold {limit}", limit
+    if value == limit:
+        value = repr(float(finding.value))
+    return f"value {value} exceeds threshold {limit}", limit
 
 
 def _format_failure(
-    prefix: str,
-    finding: Finding,
-    threshold: float,
-    descriptor: _ThresholdDescriptor | None,
+    prefix: str, finding: FindingResult, descriptor: _ThresholdDescriptor | None,
 ) -> str:
-    if descriptor is None or not descriptor.subject_noun:
-        label = finding.subject
-    else:
-        label = f"new {descriptor.subject_noun} {finding.subject}"
-    if descriptor is not None and descriptor.failure_wording == "occurrences":
-        detail = _occurrence_detail(finding, threshold)
-    else:
-        value = _display_number(finding.value, descriptor)
-        limit = _display_number(threshold, descriptor)
-        if value == limit:
-            value = repr(float(finding.value))
-        detail = f"value {value} exceeds threshold {limit}"
+    label = finding.subject
+    if descriptor is not None and descriptor.subject_noun:
+        label = f"new {descriptor.subject_noun} {label}"
+    detail, _ = failure_detail(finding, descriptor)
     line = f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
     return f"{line}: {finding.message}".removesuffix(": ")
 
@@ -200,7 +195,7 @@ def _verdict(
     )
     failure = None
     if outside:
-        failure = _format_failure(prefix, finding, threshold, descriptor)
+        failure = _format_failure(prefix, result, descriptor)
     return _Verdict(result=result, failure=failure)
 
 

@@ -1,7 +1,6 @@
 """Prove the printed check log states passing checks once and carries failures in full."""
 from __future__ import annotations
 
-import re
 import unittest
 
 from support import (
@@ -36,11 +35,14 @@ class QuietLogTests(FixtureCase):
         for index in range(2):
             self.add_file(f"tests/case_{index}.txt", "value\n")
         self.commit_all()
-        first, _ = self.run_json("--only", "path-scope", "comments")
+        first, initial = self.run_json("--only", "path-scope", "comments", "smoke", env=self.default_tool_env())
+        self.assertEqual(first.returncode, 0, output(first))
+        self.add_file("script.sh", "#!/bin/bash\nexit 0\n")
         for index in range(2, 40):
             self.add_file(f"tests/case_{index}.txt", "value\n")
         self.commit_all()
-        result, document = self.run_json("--only", "path-scope", "comments")
+        result, document = self.run_json("--only", "path-scope", "comments", "smoke", env=self.default_tool_env())
+        self.assertGreater(len(report_rows(document, "ledger")), len(report_rows(initial, "ledger")))
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(len(result.stderr.splitlines()), len(first.stderr.splitlines()))
         path_line, = [
@@ -69,7 +71,8 @@ class QuietLogTests(FixtureCase):
             "pkg/settings.md",
             "# note\n"
             'first = "/home/alice/settings"\n'
-            'second = "/home/bob/settings"\n',
+            'second = "/home/bob/settings"\n'
+            'third = "/home/alice/settings"\n',
         )
         self.add_file("tests/ignored.txt", "value\n")
         self.commit_all()
@@ -82,7 +85,11 @@ class QuietLogTests(FixtureCase):
         self.assertEqual(len(finding_lines), 2, result.stderr)
         for line in finding_lines:
             self.assertRegex(line, r"pkg/settings\.md:\d+")
-            self.assertIn("value 1 exceeds threshold 0 (bound 0)", line)
+            self.assertIn("exceeds threshold 0 (bound 0)", line)
+        repeated, = [line for line in finding_lines if "/home/alice/settings" in line]
+        self.assertIn("value 2", repeated)
+        self.assertIn("pkg/settings.md:2", repeated)
+        self.assertIn("pkg/settings.md:4", repeated)
         self.assertIn("check: path-scope: failed (", result.stderr)
         self.assertEqual(
             result.stderr.splitlines()[-1], "check: --json holds every detail this log leaves out",
@@ -103,21 +110,22 @@ class QuietLogTests(FixtureCase):
             + "\nclass Failing(unittest.TestCase):\n"
             "    def test_broken(self):\n"
             "        print('printed-output-marker')\n"
+            "        print('x' * 5000)\n"
             "        self.assertTrue(False, 'condition-marker')\n",
         )
         self.write_config(tests_config())
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("check: tests: failed (1 tests", result.stderr)
-        self.assertIn("test_failing.Failing.test_broken", result.stderr)
+        self.assertIn("check: tests: tests/failure: test_failing.Failing.test_broken", result.stderr)
+        self.assertRegex(result.stderr, r'tests/test_failing\.py", line \d+')
         self.assertIn("condition-marker", result.stderr)
         self.assertIn("printed-output-marker", result.stderr)
         self.assertIn("slowest tests:", result.stderr)
         self.assertIn("highest-memory tests:", result.stderr)
         check = self.check_by_id(document, "tests")
-        self.assertIn(
-            "printed-output-marker", report_text(check, "diagnostics", "output_tail"),
-        )
+        self.assertIn("printed-output-marker", report_text(check, "output"))
+        self.assertNotIn("printed-output-marker", report_text(check, "diagnostics", "output_tail"))
         finding, = report_rows(check, "findings")
         self.assertIn("condition-marker", report_text(finding, "measurement", "failure"))
         self.assertEqual(
@@ -181,13 +189,13 @@ class QuietLogTests(FixtureCase):
 
     def test_unresolved_places_are_a_counted_gap_not_lines(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.module-graph]\nadapter = "module_graph"\n')
-        self.add_file(
-            "a.py",
-            "import runpy\n"
-            + "".join(f"runpy.run_path('missing_{index}')\n" for index in range(5)),
-        )
+        first, initial = self.run_json("--only", "module-graph")
+        self.assertEqual(first.returncode, 0, output(first))
+        for index in range(5):
+            self.add_file(f"pkg/mod_{index}.py", "import runpy\nrunpy.run_path('missing')\n")
         result, document = self.run_json("--only", "module-graph")
         self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(len(result.stderr.splitlines()), len(first.stderr.splitlines()))
         self.assertNotIn("unresolved path load", result.stderr)
         line, = [
             item for item in result.stderr.splitlines()
@@ -197,8 +205,10 @@ class QuietLogTests(FixtureCase):
         self.assertIn("not measured: 5 (unresolved dependencies)", line)
         check = self.check_by_id(document, "module-graph")
         self.assertEqual(len(report_rows(check, "measurement", "unresolved")), 5)
-        self.assertRegex(
-            result.stderr.splitlines()[-1], re.compile(r"--json"),
+        before = self.check_by_id(initial, "module-graph")
+        self.assertEqual(
+            len(report_array(check, "measurement", "modules")),
+            len(report_array(before, "measurement", "modules")) + 5,
         )
 
 

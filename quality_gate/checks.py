@@ -9,7 +9,6 @@ import contextlib
 import io
 import json
 import os
-import re
 import shutil
 import signal
 import sys
@@ -1296,11 +1295,6 @@ def rule_report(results: list[CheckResult]) -> _RuleReport:
 
 
 _DETAIL_LINE = "check: --json holds every detail this log leaves out"
-_TIME_PATTERN = re.compile(r"(?<![\d.])\d+(?:\d*\.\d+)?s\b")
-_RESOURCE_FIELDS = (
-    ("slowest_tests", "slowest tests", "duration_seconds", "s"),
-    ("highest_memory_tests", "highest-memory tests", "peak_rss_mib", " MiB RSS"),
-)
 _PLACE_GAPS = MappingProxyType({
     "unresolved": "unresolved dependencies",
     "unresolved_launches": "unresolved launches",
@@ -1459,6 +1453,9 @@ def _scope_gaps(result: CheckResult, counts: dict[str, int]) -> None:
     measurement = result.measurement
     if not isinstance(measurement, Mapping):
         return
+    tree = measurement.get("working_tree")
+    if isinstance(tree, Mapping) and tree.get("judged") is False:
+        _add_gap(counts, str(tree["reason"]), 1)
     scope = measurement.get("changed_test_scope")
     if isinstance(scope, Mapping) and scope.get("status") == "not measured":
         reason = _nonempty_text(scope.get("reason")) or "changed test scope not measured"
@@ -1543,8 +1540,9 @@ def _summary_line(result: CheckResult) -> str:
     parts: list[str] = []
     if summary is not None:
         parts.append(summary)
-    if summary is None or _TIME_PATTERN.search(summary) is None:
-        parts.append(f"{result.duration_seconds:.3f}s")
+    parts.append(f"{result.duration_seconds:.3f}s")
+    if result.memory:
+        parts.append(result.memory)
     gaps: dict[str, int] = {}
     for collect in _GAP_COLLECTORS:
         collect(result, gaps)
@@ -1554,109 +1552,59 @@ def _summary_line(result: CheckResult) -> str:
     )
 
 
-def _location_text(doc: JsonObject) -> str:
-    return (
-        _nonempty_text(doc.get("location"))
-        or _nonempty_text(doc.get("file"))
-        or _nonempty_text(doc.get(ResultField.SUBJECT))
-        or ""
-    )
+def _finding_location(finding: thresholds.FindingResult) -> str:
+    location = finding.location
+    spans = [str(span) for span in finding.locations or ()]
+    if spans and location == spans[0]:
+        return ", ".join(spans)
+    return ", ".join([location, *(span for span in spans if span not in location)])
 
 
-def _finding_message(doc: JsonObject) -> str | None:
-    message = _nonempty_text(doc.get("message"))
-    if message is not None:
-        return _one_line(message)
-    measurement = doc.get("measurement")
-    if isinstance(measurement, Mapping):
-        for key in ("message", "failure"):
-            text = _nonempty_text(measurement.get(key))
-            if text is not None:
-                return _one_line(text)
-    return None
-
-
-def _finding_parts(
-    result: CheckResult, doc: JsonObject,
-) -> tuple[
-    str, str, str, str, str | None, Callable[[float], str], str, bool,
-]:
-    subject = _text_or(doc.get(ResultField.SUBJECT), result.id)
-    location = _location_text(doc)
-    rule = _text_or(doc.get("rule"), result.adapter)
-    kind = _text_or(doc.get("kind"), "metric")
-    message = _finding_message(doc)
+def _numeric_finding_line(result: CheckResult, finding: thresholds.FindingResult) -> str:
     descriptor = ADAPTERS.get(result.adapter)
-    noun = descriptor.subject_noun if descriptor is not None else ""
-    display = descriptor.display if descriptor is not None else thresholds.format_number
-    occurrence = (
-        descriptor is not None
-        and descriptor.failure_wording == AdapterDescriptor.OCCURRENCE_FAILURE_WORDING
-    )
-    return subject, location, rule, kind, message, display, noun, occurrence
-
-
-def _with_finding_message(line: str, message: str | None) -> str:
-    return line if message is None else f"{line}: {message}"
-
-
-def _numeric_finding_line(
-    result: CheckResult, doc: JsonObject, value: int | float, bound: int | float,
-) -> str:
-    subject, location, rule, kind, message, display, noun, occurrence = _finding_parts(
-        result, doc,
-    )
-    label = f"new {noun} {subject}" if noun else subject
-    shown = display(value)
-    limit = display(bound)
-    if shown == limit:
-        shown = repr(float(value))
-    if occurrence:
-        times = "time" if value == 1 else "times"
-        detail = f"occurs {shown} {times}, exceeding threshold {limit} (bound {limit})"
+    detail, limit = thresholds.failure_detail(finding, descriptor)
+    noun = descriptor.subject_noun if descriptor else ""
+    words = guidance.source_words(finding.to_json())
+    label = f"new {noun} {finding.subject}" if noun else ": ".join(words) or finding.subject
+    prefix = f"check: {result.id}: {finding.rule}: "
+    measurement = finding.measurement or {}
+    if "failure" in measurement:
+        prefix += f"{label}\n  "
     else:
-        detail = f"value {shown} exceeds threshold {limit} (bound {limit})"
-    line = f"check: {result.id}: {rule}: {kind}: {label}: {detail} at {location}"
-    return _with_finding_message(line, message)
+        prefix += f"{finding.kind}: {label}: "
+    message = finding.message or _first_text(dict(measurement), ("failure",), "")
+    line = f"{prefix}{detail} (bound {limit}) at {_finding_location(finding)}"
+    return f"{line}: {_one_line(message)}".removesuffix(": ")
 
 
 def _text_finding_line(result: CheckResult, doc: JsonObject) -> str:
-    subject, location, rule, _kind, message, _display, _noun, _occurrence = _finding_parts(
-        result, doc,
-    )
-    code = _nonempty_text(doc.get("code"))
-    column = _json_number(doc.get("column"))
-    if code is not None and column is not None:
-        line_number = doc.get(ResultField.LINE)
+    subject = _text_or(doc.get(ResultField.SUBJECT), result.id)
+    rule = _text_or(doc.get("rule"), result.adapter)
+    prefix = f"check: {result.id}: {rule}: "
+    if "column" in doc:
         return (
-            f"check: {result.id}: {rule}: {_one_line(subject)}: "
-            f"Line: {line_number}, Column: {thresholds.format_number(column)}, RuleID: {code}"
+            f"{prefix}{_one_line(subject)}: Line: {doc[ResultField.LINE]}, "
+            f"Column: {doc['column']}, RuleID: {doc['code']}"
         )
-    if message is None:
-        return f"check: {result.id}: {rule}: {subject} at {location}"
-    return _with_finding_message(f"check: {result.id}: {rule}", message)
+    message = _text_or(doc.get("message"), subject)
+    path = _nonempty_text(doc.get("file"))
+    if path and path not in message:
+        message = f"{message} at {path}"
+    return prefix + _one_line(message)
 
 
 def _is_blocking(doc: JsonObject, outcome: str) -> bool:
-    flag = doc.get(ResultField.BLOCKING)
-    return flag is True or (flag is None and outcome == CheckOutcome.FAIL)
+    return doc.get(ResultField.BLOCKING, outcome == CheckOutcome.FAIL) is True
 
 
 def _finding_lines(result: CheckResult) -> list[str]:
-    lines: list[str] = []
-    seen: set[str] = set()
-    for doc in result.finding_documents():
-        if not _is_blocking(doc, result.outcome):
-            continue
-        value = _json_number(doc.get("value"))
-        bound = _json_number(doc.get("threshold")) or 0
-        line = (
-            _numeric_finding_line(result, doc, value, bound)
-            if value is not None else _text_finding_line(result, doc)
-        )
-        if line not in seen:
-            seen.add(line)
-            lines.append(line)
+    lines = []
+    for finding in result.findings:
+        if isinstance(finding, thresholds.FindingResult):
+            if finding.blocking:
+                lines.append(_numeric_finding_line(result, finding))
+        elif _is_blocking(finding, result.outcome):
+            lines.append(_text_finding_line(result, finding))
     return lines
 
 
@@ -1683,11 +1631,6 @@ def _error_line(result: CheckResult) -> str | None:
 def _memory_line(result: CheckResult) -> str | None:
     if result.diagnostics.argv is None:
         return None
-    if any(
-        "process memory bound" in text
-        for text in (result.reason or "", result.diagnostics.output_tail)
-    ):
-        return None
     return f"check: {result.id}: process memory bound {runner.RunLimits.memory_bound()}"
 
 
@@ -1709,6 +1652,8 @@ def _reader_refusal_lines(result: CheckResult) -> list[str]:
 
 def _output_lines(result: CheckResult) -> list[str]:
     diagnostics = result.diagnostics
+    if output := result.report_fields.get("output"):
+        return [output.rstrip()]
     if diagnostics.argv is None or not diagnostics.output_tail:
         return []
     shown = len(diagnostics.output_tail.encode("utf-8"))
@@ -1741,33 +1686,6 @@ def _needs_test_resources(results: Sequence[CheckResult]) -> bool:
         if descriptor is not None and descriptor.needs_suite:
             return True
     return False
-
-
-def _resource_values(
-    resources: Mapping[str, JsonValue], key: str, label: str, measurement_field: str, unit: str,
-) -> str:
-    values = [
-        f"{json.dumps(identifier)} ({amount:.3f}{unit})"
-        for item in _measurement_rows(resources.get(key), label)[:3]
-        if (identifier := _nonempty_text(item.get("id"))) is not None
-        and (amount := _json_number(item.get(measurement_field))) is not None
-    ]
-    return ", ".join(values) or "not measured"
-
-
-def _test_resource_lines(results: Sequence[CheckResult]) -> list[str]:
-    if not _needs_test_resources(results):
-        return []
-    lines: list[str] = []
-    for result in results:
-        resources = result.report_fields.get("test_resources")
-        if not isinstance(resources, Mapping):
-            continue
-        slowest = _resource_values(resources, *_RESOURCE_FIELDS[0])
-        highest = _resource_values(resources, *_RESOURCE_FIELDS[1])
-        lines.append(f"check: {result.id}: {_RESOURCE_FIELDS[0][1]}: {slowest}")
-        lines.append(f"check: {result.id}: {_RESOURCE_FIELDS[1][1]}: {highest}")
-    return lines
 
 
 def _print_pass_summary(decision: str, results: list[CheckResult]) -> None:
@@ -1810,24 +1728,23 @@ def _print_check_report(
         blocking = _finding_lines(result)
         failed.extend(blocking)
         failed.extend(_failure_notes(result, blocking))
-    failed.extend(_test_resource_lines(results))
+    if _needs_test_resources(results):
+        failed.extend(f"check: {row.id}: {line}" for row in results for line in row.resource_lines)
     _publish_lines(passed)
     _publish_lines(failed, error=True)
     if notices:
         print(*notices, sep="\n", file=sys.stderr)
-        return
-    if decision == ExecutionOutcome.RUN_ERROR:
+    elif decision == ExecutionOutcome.RUN_ERROR:
         print(*_error_lines(document, results), sep="\n", file=sys.stderr)
-        return
-    if decision == REJECTED:
+    elif decision == REJECTED:
         model = guidance.ranked_items(mapping(document, "check result"))
         roots, consequences = _failure_summary(results)
         headers = _header_lines(model, _later_line(model), consequences)
         print(*_rejection_lines(document, model, roots, headers), sep="\n", file=sys.stderr)
-        print(_DETAIL_LINE, file=sys.stderr, flush=True)
     else:
         _print_pass_summary(decision, results)
-        print(_DETAIL_LINE, flush=True)
+    stream = sys.stderr if decision in (REJECTED, ExecutionOutcome.RUN_ERROR) else sys.stdout
+    print(_DETAIL_LINE, file=stream, flush=True)
 
 
 def _decision_exit_code(decision: str) -> int:

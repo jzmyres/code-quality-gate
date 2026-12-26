@@ -2762,9 +2762,7 @@ class RefactorComplexityTests(ShapeCase):
         self.assertEqual(check["outcome"], "pass", check)
         self.assert_pass_row(check, before=2, after=2)
         self.assertEqual(report_value(check, "measurement", "working_tree", "judged"), False)
-        self.assertNotIn(
-            "working tree changes have no commit subject and are not judged by RC", result.stderr,
-        )
+        self.assertIn("1 (working tree changes have no commit subject)", result.stderr)
         self.git("checkout", "--", "pkg/app.py")
         self.git("checkout", "-b", "other")
         other = self.refactor_commit({"pkg/app.py": RC_RISEN}, "fix (other branch)")

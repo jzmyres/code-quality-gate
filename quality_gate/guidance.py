@@ -457,7 +457,7 @@ def _evidence(finding: Mapping[str, JsonValue]) -> Mapping[str, JsonValue]:
     return row if isinstance(row, dict) else {}
 
 
-def _source_words(finding: Mapping[str, JsonValue]) -> list[str]:
+def source_words(finding: Mapping[str, JsonValue]) -> list[str]:
     """Read the words of the source row a finding measured, whose subject is only a stable key."""
     row = _evidence(finding)
     if not {_PATH, _LINE} <= row.keys():
@@ -677,7 +677,7 @@ def _finding_row(
         _CHURN: churn_count,
         _SCORE: _finding_score(value, churn_count, rankable=rankable),
         _RANKABLE: rankable,
-        _MESSAGE: _one_line(": ".join(_source_words(finding) or _subject_words(finding, label))),
+        _MESSAGE: _one_line(": ".join(source_words(finding) or _subject_words(finding, label))),
     }
 
 

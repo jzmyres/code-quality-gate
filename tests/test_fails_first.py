@@ -1680,6 +1680,16 @@ new_value = 2
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
         self.assertIn("base checkout failed", report_text(result, "reason"))
 
+    def test_pass_line_times_the_entire_fails_first_check(self) -> None:
+        with DrivenClock(step=0.01).driving():
+            process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        result = self.check_by_id(document, "fails-first")
+        duration = report_field(result, float, "duration_seconds")
+        self.assertGreater(duration, 0)
+        self.assertIn(
+            f"check: fails-first (fails_first): passed (no new tests, {duration:.3f}s)", process.stderr,
+        )
+
     def test_no_new_tests_passes_without_replaying_old_tests(self) -> None:
         self.add_file("a.py", "answer = 2\n")
         process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
