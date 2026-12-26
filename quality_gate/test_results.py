@@ -463,16 +463,19 @@ class SuiteRequest:
             raise SuiteConfigurationError(str(error)) from error
 
 
+@dataclass
 class SuiteExecutionError(GateError):
     """Report a suite execution or evidence failure without choosing the check verdict."""
 
-    def __init__(
-        self, reason: str, *, execution: str = ExecutionOutcome.COMPLETED,
-        diagnostics: Diagnostics | None = None,
-    ) -> None:
-        super().__init__(reason)
-        self.execution = execution
-        self.diagnostics = diagnostics or Diagnostics(error=reason)
+    reason: str
+    execution: str = ExecutionOutcome.COMPLETED
+    diagnostics: Diagnostics | None = None
+
+    @classmethod
+    def invalid_report(cls, child: RunResult, detail: str) -> SuiteExecutionError:
+        """Retain a failing command's exit status alongside its evidence problem."""
+        reason = f"command exited {child.returncode}; {detail}" if child.returncode else detail
+        return cls(reason, diagnostics=child.diagnostics())
 
     @classmethod
     def require_completed(cls, child: RunResult, budget_seconds: int) -> None:
@@ -520,8 +523,7 @@ class SuiteSummary:
             return _Counts(self.ran, self.skipped)
         if child.returncode and not self.ambiguous:
             return None
-        reason = f"command exited {child.returncode}; {self.error}" if child.returncode else self.error
-        raise SuiteUnavailableError(reason, diagnostics=child.diagnostics())
+        raise SuiteUnavailableError.invalid_report(child, self.error)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -589,6 +591,43 @@ class SuiteDriver:
     )
     sharded_sampling: bool = False
 
+    def run(
+        self, context: AdapterContext, only: str | None = None, *,
+        files: tuple[str, ...] | None = None, reached: frozenset[str] = frozenset(),
+    ) -> CheckResult:
+        """Run the configured suite, a single named case, or the tests selected by file."""
+        sampler = Sampler()
+        check_run = CheckRun(context.check, context.prefix)
+        with Scratch.suite_directory() as temporary:
+            request = SuiteRequest(temporary=temporary, only=only, files=files, reached=reached)
+            deadline = check_run.start + check_run.budget_seconds
+            output = None
+            try:
+                launch = self.command(context, request)
+                if isinstance(launch, SuiteRead):
+                    result = check_run.no_selected_test()
+                    _attach_evidence(result, launch, sampler)
+                    return result
+                environment = explicit_environment() | dict(launch.environment) | {"TMPDIR": str(temporary)}
+                sampler.worker_argument = launch.worker_argument
+                CheckDeadline.mark("suite command")
+                with sampler:
+                    child = run(
+                        bind_environment(launch.command, environment), cwd=context.root,
+                        env=environment, stdin=launch.stdin,
+                        limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
+                    )
+                output = child.combined_text
+                SuiteExecutionError.require_completed(child, check_run.budget_seconds)
+                read = launch.read(child, deadline)
+            except SuiteExecutionError as error:
+                result = check_run.finish(_failure_result(check_run, error), None, output)
+            else:
+                result = _finish_suite(check_run, child, read, sampler=sampler)
+                if result.outcome != CheckOutcome.PASS:
+                    check_run.finish(result, None, output)
+        return _report_resources(context, result, sampler, sharded=self.sharded_sampling)
+
     @staticmethod
     def declared(registry: LanguageRegistry, language: str | None) -> SuiteDriver | None:
         """Look up the native suite runner declared for a configured suite language."""
@@ -606,7 +645,7 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     reason = driver.selection_refusal(context, tuple(chosen))
     if reason is not None:
         return reason
-    result = run_tests(context, files=tuple(chosen), reached=reached)
+    result = driver.run(context, files=tuple(chosen), reached=reached)
     return SelectedRun(result, chosen)
 
 
@@ -620,8 +659,8 @@ def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckRes
     else:
         outcome = CheckOutcome.FAIL
     return check_run.stopped(
-        str(error), outcome=outcome, execution=execution, configuration_error=configuration,
-        diagnostics=error.diagnostics, report=False,
+        error.reason, outcome=outcome, execution=execution, configuration_error=configuration,
+        diagnostics=error.diagnostics or Diagnostics(error=error.reason), report=False,
     )
 
 
@@ -733,45 +772,3 @@ def _finish_suite(
                 result, directory, reference=f"{check_run.check.id}: {read.location}", label=label,
             )
     return result
-
-
-def run_tests(
-    context: AdapterContext, only: str | None = None, *,
-    files: tuple[str, ...] | None = None, reached: frozenset[str] = frozenset(),
-) -> CheckResult:
-    """Run the configured suite, a single named case, or the tests selected by file."""
-    language = context.check.suite_language
-    driver = SuiteDriver.declared(context.language_drivers, language)
-    if driver is None:
-        raise GateError(f"check {context.check.id}: no suite driver for {language}")
-    sampler = Sampler()
-    check_run = CheckRun(context.check, context.prefix)
-    with Scratch.suite_directory() as temporary:
-        request = SuiteRequest(temporary=temporary, only=only, files=files, reached=reached)
-        deadline = check_run.start + check_run.budget_seconds
-        output = None
-        try:
-            launch = driver.command(context, request)
-            if isinstance(launch, SuiteRead):
-                result = check_run.no_selected_test()
-                _attach_evidence(result, launch, sampler)
-                return result
-            environment = explicit_environment() | dict(launch.environment) | {"TMPDIR": str(temporary)}
-            sampler.worker_argument = launch.worker_argument
-            CheckDeadline.mark("suite command")
-            with sampler:
-                child = run(
-                    bind_environment(launch.command, environment), cwd=context.root,
-                    env=environment, stdin=launch.stdin,
-                    limits=RunLimits(budget_seconds=max(0.0, deadline - time.monotonic())),
-                )
-            output = child.combined_text
-            SuiteExecutionError.require_completed(child, check_run.budget_seconds)
-            read = launch.read(child, deadline)
-        except SuiteExecutionError as error:
-            result = check_run.finish(_failure_result(check_run, error), None, output)
-        else:
-            result = _finish_suite(check_run, child, read, sampler=sampler)
-            if result.outcome != CheckOutcome.PASS:
-                check_run.finish(result, None, output)
-    return _report_resources(context, result, sampler, sharded=driver.sharded_sampling)

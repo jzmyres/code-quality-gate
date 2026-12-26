@@ -47,7 +47,7 @@ from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
 
 from quality_gate import (
-    adapters, output_patterns, pytest_cost, python_tests, regexrun, runner, suite_probe, test_results,
+    adapters, output_patterns, pytest_cost, python_tests, regexrun, runner, suite_probe, suites, test_results,
 )
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult, CoverageEvidence
@@ -1702,7 +1702,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             mock.patch.object(test_results, "run", return_value=child),
             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
         ):
-            return test_results.run_tests(context)
+            return suites.run_tests(context)
 
     def counts(self, combined: str) -> CheckResult:
         data_dir = self.result_report_path().parent
@@ -1711,7 +1711,9 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             return self.finish_suite(combined, data_dir)
 
     def result_report_path(self) -> Path:
-        return Path(self.enterContext(tempfile.TemporaryDirectory())) / "failed.json"
+        data_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "data"
+        data_dir.mkdir()
+        return data_dir / "failed.json"
 
     def test_instrumented_command_handles_pytest_unittest_doctest_and_other_launchers(self) -> None:
         data_dir = Path("/data")
@@ -2102,7 +2104,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             mock.patch.object(python_tests, "_coverage_prefix", side_effect=error),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            return test_results.run_tests(context)
+            return suites.run_tests(context)
 
     def test_setup_reports_an_unsupported_coverage_install(self) -> None:
         setup = self.setup_failure(
@@ -2167,7 +2169,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     mock.patch.object(python_tests, "_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = test_results.run_tests(context)
+                    result = suites.run_tests(context)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)

@@ -13,7 +13,7 @@ from unittest import mock
 from support import GATE, FixtureCase, fixture_context
 from support_python_tests import tests_config
 
-from quality_gate import adapters, elisp_tests, resources, runner, test_results
+from quality_gate import adapters, elisp_tests, resources, runner, suites, test_results
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
@@ -236,7 +236,7 @@ class SuiteResultsTests(unittest.TestCase):
             config = adapters.load_config(root)
             context = fixture_context(root=root, check=config.checks["tests"], config=config)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                littered = test_results.run_tests(context)
+                littered = suites.run_tests(context)
         self.assertEqual(littered.outcome, "fail")
         self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
         self.assertEqual(
@@ -326,6 +326,10 @@ class CrossLanguageSuiteVerdictTests(FixtureCase):
             document = json.dumps([{
                 "id": name, "outcome": "not run", "duration_seconds": None, "cpu_seconds": None,
                 "condition": None, "assertions": None, "xdist_worker": None,
+            }, {
+                "id": "sample.completed", "outcome": "passed", "duration_seconds": 0.0, "cpu_seconds": 0.0,
+                "condition": None, "assertions": 1, "xdist_worker": None, "worker_pid": os.getpid(),
+                "started_at": 0.0, "ended_at": 0.0, "path": "tests/test_sample.py", "line": 1,
             }])
         else:
             document = json.dumps({
@@ -356,11 +360,16 @@ class CrossLanguageSuiteVerdictTests(FixtureCase):
         }
         if case == "failed":
             row["condition"] = "failure"
+        selected = ["sample"] * count
+        rows = [] if case == "missing" else [row] * count
+        if case == "unfinished":
+            selected.append("completed")
+            rows.append({**row, "position": 1, "id": "completed", "outcome": "ert-test-passed"})
         document = {
-            "emacs_version": "30.1", "selected": count,
-            "passed": int(case in ("leftover", "missing")), "failed": int(case == "failed"),
-            "skipped": int(case == "skipped"), "selected_ids": ["sample"] * count,
-            "test_results": [] if case == "missing" else [row] * count, "definitions": [],
+            "emacs_version": "30.1", "selected": len(selected),
+            "passed": int(case in ("leftover", "missing", "unfinished")), "failed": int(case == "failed"),
+            "skipped": int(case == "skipped"), "selected_ids": selected,
+            "test_results": rows, "definitions": [],
         }
         (child / "result.json").write_text(json.dumps(document), encoding="utf-8")
         return RunResult((), "completed", 0)
@@ -378,7 +387,7 @@ class CrossLanguageSuiteVerdictTests(FixtureCase):
         spawn = runner._spawn
 
         def launch(
-            argv: tuple[str, ...], cwd: os.PathLike[str] | str | None, env: dict[str, str] | Path | None,
+            argv: tuple[str, ...], cwd: Path | None, env: dict[str, str] | None,
             stdin: bytes | None, timing: tuple[float, float],
         ) -> tuple[subprocess.Popen[bytes] | None, RunResult | None]:
             if cwd != self.repo:
@@ -401,11 +410,13 @@ class CrossLanguageSuiteVerdictTests(FixtureCase):
 
         with (
             mock.patch.object(runner, "_spawn", side_effect=launch),
+            mock.patch.object(runner.Workers, "default", return_value=1),
             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
         ):
             result = descriptor.run(context)
         rules = [item.rule for item in result.findings if isinstance(item, FindingResult) and item.blocking]
-        count = None if result.tests_ran is None else result.tests_ran - (result.tests_skipped or 0)
+        count = None if result.measurement is None else result.measurement["tests"]
+        assert count is None or isinstance(count, int)
         return result.outcome, result.execution, count, rules
 
     def test_each_outcome_has_the_same_verdict_in_every_suite_language(self) -> None:
@@ -424,7 +435,7 @@ suite = "tests/suite.el"
         cases = {
             "failed": ("fail", "completed", 1, ["tests/failure"]),
             "skipped": ("fail", "completed", 0, []),
-            "unfinished": ("fail", "completed", 0, []),
+            "unfinished": ("fail", "completed", 1, []),
             "missing": ("fail", "completed", None, []),
             "none": ("fail", "completed", 0, []),
             "leftover": ("fail", "completed", 1, ["tests/leak"]),

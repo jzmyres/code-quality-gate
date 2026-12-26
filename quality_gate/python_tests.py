@@ -581,33 +581,6 @@ def _selection_arguments(
     return ()
 
 
-def _suite_command_argv(
-    context: AdapterContext, data_dir: Path, selection: tuple[str, ...],
-) -> tuple[tuple[str, ...], Path | None]:
-    spec = context.check.spec
-    assert isinstance(spec, _PythonTestsSpec)
-    try:
-        argv, result_report = _test_command(
-            context.root, spec.run, data_dir, selection=selection,
-        )
-        return tuple(PolicyTable.expand_workers(argv, Workers.default)), result_report
-    except (OSError, UsageError) as error:
-        reason = f"checks.{context.check.id}.{spec.runner_language}.run: {error}"
-        raise test_results.SuiteConfigurationError(reason) from error
-
-
-def _coverage_enabled(context: AdapterContext, root: Path) -> bool:
-    check = context.check
-    if SourceLanguage.PYTHON in context.config.scored_languages(check):
-        return True
-    selected, _names = select_files(
-        context.config, check, context.inventory_files, context.classes,
-        context.language_drivers,
-    )
-    kinds = source_languages(root, selected, context.classes)
-    return SourceLanguage.PYTHON in kinds.values()
-
-
 def _no_test_launch(
     context: AdapterContext, request: test_results.SuiteRequest,
 ) -> test_results.SuiteRead:
@@ -637,42 +610,52 @@ def _no_test_launch(
 @dataclass(frozen=True, kw_only=True)
 class _PythonReadState:
     report: Path | None
-    translate: Callable[[Path | None], _Report]
-    file_selection: bool
-    temporary: Path
+    request: test_results.SuiteRequest
     spec: _PythonTestsSpec
     coverage: bool
-    evidence_dir: Path
     root: Path
     data_dir: Path
-    location: str
+
+    @property
+    def location(self) -> str:
+        if self.report is not None and self.report.name == "pytest-results.json":
+            return "pytest"
+        return "unittest"
+
+    def records(self, child: RunResult) -> _Report:
+        if self.location == "pytest":
+            return _pytest_result_report(self.report, only=self.request.only, coverage=self.coverage)
+        report = self.report
+        if report is not None and report.name == "unittest-results.json":
+            if child.returncode and not report.exists():
+                return None, None
+        return _result_report(report, only=self.request.only)
 
 
 def _read_python_suite(
     state: _PythonReadState, child: RunResult, deadline: float,
 ) -> test_results.SuiteRead:
-    records, error = state.translate(state.report)
+    records, error = state.records(child)
     if error is not None:
-        reason = f"command exited {child.returncode}; {error}" if child.returncode else error
-        raise test_results.SuiteExecutionError(reason, diagnostics=child.diagnostics())
+        raise test_results.SuiteExecutionError.invalid_report(child, error)
     coverage: Callable[[], test_results.CoverageEvidence] | None = None
     if state.coverage:
         coverage = partial(
-            _tests_evidence, state.evidence_dir, state.root, state.data_dir, child.diagnostics(),
+            _tests_evidence, state.data_dir.parent, state.root, state.data_dir, child.diagnostics(),
         )
-    if (state.file_selection, child.returncode, records) == (True, 5, []):
-        return test_results.SuiteRead(
-            records=[], location=state.location, selection_empty=True,
-            coverage=coverage, leftovers=(("", state.temporary),),
-        )
+    if state.request.files is not None and (child.returncode, records) == (5, []):
+        summary = None
+    else:
+        summary = _tests_summary(child, deadline, state.spec)
     return test_results.SuiteRead(
         records=records,
         location=state.location,
-        summary=_tests_summary(child, deadline, state.spec),
+        summary=summary,
+        selection_empty=summary is None,
         report=state.report,
         coverage=coverage,
-        leaks_measured=records is not None and state.location == "unittest",
-        leftovers=(("", state.temporary),),
+        leaks_measured=state.location == "unittest" and records is not None,
+        leftovers=(("", state.request.temporary),),
     )
 
 
@@ -686,33 +669,27 @@ def prepare_suite(
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
     data_dir = context.evidence_dir / "data"
-    argv, result_report = _suite_command_argv(
-        context, data_dir, _selection_arguments(context, request),
-    )
+    selection = _selection_arguments(context, request)
+    try:
+        command, result_report = _test_command(root, spec.run, data_dir, selection=selection)
+        argv = tuple(PolicyTable.expand_workers(command, Workers.default))
+    except (OSError, UsageError) as error:
+        reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
+        raise test_results.SuiteConfigurationError(reason) from error
     shards = result_report == data_dir / "test-results.json"
-    coverage = _coverage_enabled(context, root)
-    trace_shell = SourceLanguage.BASH in context.config.scored_languages(check)
+    scored = context.config.scored_languages(check)
+    coverage = SourceLanguage.PYTHON in scored
+    if not coverage:
+        selected, _names = select_files(
+            context.config, check, context.inventory_files, context.classes, context.language_drivers,
+        )
+        coverage = SourceLanguage.PYTHON in source_languages(root, selected, context.classes).values()
+    trace_shell = SourceLanguage.BASH in scored
     data_dir, python_prefix = _tests_setup(
         root, context.evidence_dir, trace_shell=trace_shell, coverage=coverage,
     )
-    pytest_report = _is_pytest_report(result_report)
-    location = "pytest" if pytest_report else "unittest"
-    translate = (
-        partial(_pytest_result_report, only=request.only, coverage=coverage)
-        if pytest_report
-        else partial(_result_report, only=request.only)
-    )
     state = _PythonReadState(
-        report=result_report,
-        translate=translate,
-        file_selection=request.files is not None,
-        temporary=request.temporary,
-        spec=spec,
-        coverage=coverage,
-        evidence_dir=context.evidence_dir,
-        root=root,
-        data_dir=data_dir,
-        location=location,
+        report=result_report, request=request, spec=spec, coverage=coverage, root=root, data_dir=data_dir,
     )
     environment = (
         {"BASH_ENV": str(context.evidence_dir / shell_syntax.TRACE_STARTUP)}
@@ -725,10 +702,6 @@ def prepare_suite(
         environment=environment,
         worker_argument=b"--worker" if shards else None,
     )
-
-
-def _is_pytest_report(report: Path | None) -> bool:
-    return report is not None and report.name == "pytest-results.json"
 
 
 def _python_executable(argv: tuple[str, ...]) -> str:
