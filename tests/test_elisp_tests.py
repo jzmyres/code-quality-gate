@@ -828,8 +828,13 @@ adapter = "lint"
             process: subprocess.Popen[bytes], state: gate_runner._DrainState,
             limit: int | None, excluded: set[int], *, desired: int | None,
         ) -> tuple[str, gate_runner._Capture]:
-            return capture(process, state, limit if desired is None else desired, excluded)
+            effective = limit if desired is None or limit is None else desired
+            return capture(process, state, effective, excluded)
 
+        long_workspace = self.base / ("w" * 128)
+        long_workspace.mkdir()
+        self.repo.rename(long_workspace / "repo")
+        self.repo = long_workspace / "repo"
         for capture_limit in (None, 128):
             with self.subTest(capture_limit=capture_limit):
                 _wrapper, log = self.version_probe(version)
