@@ -907,7 +907,9 @@ file, the runner records the suite's `language`, `driver: "test source"` and tes
 prefix. A runner that records no per-test results, such as `python -m doctest -v
 tests/shell-tests.txt`, is measured instead: the test-flagged files its declared command names
 count as run, files executed or declared by other passing suites also count as run, and every
-other unrun suite file remains a not-run finding. A passing test check
+other unrun suite file remains a not-run finding. In `check --preflight`, a suite file set aside
+by a suite's selection and selected by no suite is not a not-run finding for any suite; a file in
+the selection is still reported when no executed test accounts for it. A passing test check
 whose suite files name no test-flagged file in the runner's language or its declaration prints
 `<check>: not measured (no suite file)` and records `driver: "suite file"` with an empty `paths`
 list. The two gaps are decided in this order: test source, suite file.

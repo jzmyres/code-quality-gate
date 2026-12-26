@@ -110,6 +110,60 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
             "graph": {"incomplete": False, "unresolved": 0},
         })
 
+    def _mixed_python_suite_policy(self) -> str:
+        return suite_policy() + (
+            '\n[checks.shell-tests]\nadapter = "tests"\n'
+            '[checks.shell-tests.python]\n'
+            'run = ["{python}", "-m", "doctest", "-v", "tests/shell-tests.txt"]\n'
+            "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
+            '[checks.verification]\nadapter = "verification"\n'
+        )
+
+    def _seed_mixed_python_suites(self, *, helper: bool = False) -> str:
+        self.delta.seed_suite_selection(self._mixed_python_suite_policy())
+        self.add_file("tests/shell-tests.txt", ">>> 1 + 1\n2\n")
+        self.add_file(
+            "tests/test_private_display.py",
+            PYTHON_TEST_HEADER + "\nclass PrivateDisplay(unittest.TestCase):\n"
+            "    def test_display(self):\n        self.assertTrue(True)\n",
+        )
+        self.add_file("src/editor.el", '(defun editor-value () "Value." 1)\n(provide \'editor)\n')
+        self.add_file(
+            "tests/editor-tests.el",
+            "(require 'ert)\n(require 'editor)\n"
+            "(ert-deftest editor-value () (should (= (editor-value) 1)))\n",
+        )
+        if helper:
+            self.add_file("tests/helper_unrun.py", "from pkg import c\nVALUE = c.value\n")
+        self.commit_all()
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_preflight_does_not_report_a_test_file_another_suite_set_aside(self) -> None:
+        base = self._seed_mixed_python_suites()
+        self.add_file("src/editor.el", '(defun editor-value () "Value." 2)\n(provide \'editor)\n')
+        result, document = self.run_json("--preflight", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        verification = self.check_by_id(document, "verification")
+        self.assertEqual(verification["outcome"], "pass", output(result))
+        self.assertEqual([
+            report_text(row, "subject") for row in report_rows(verification, "findings")
+            if ":not-run:" in report_text(row, "subject")
+        ], [], output(result))
+
+    def test_preflight_reports_a_test_file_in_its_selection_that_does_not_run(self) -> None:
+        base = self._seed_mixed_python_suites(helper=True)
+        self.add_file("pkg/c.py", "value = 3\nother = 4\n")
+        result, document = self.run_json("--preflight", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        verification = self.check_by_id(document, "verification")
+        self.assertEqual([
+            report_text(row, "subject") for row in report_rows(verification, "findings")
+            if ":not-run:" in report_text(row, "subject")
+        ], [
+            "tests:shell-tests:not-run:tests/helper_unrun.py",
+            "tests:tests:not-run:tests/helper_unrun.py",
+        ], output(result))
+
     def test_preflight_verification_judges_changed_files_and_selected_tests(self) -> None:
         self.delta.seed_suite_selection(suite_policy() + VERIFICATION)
         self.add_file("pkg/c.py", "value = 3\nother = 4\n")
