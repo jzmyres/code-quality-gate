@@ -422,27 +422,28 @@ tests_pattern = '(\\d+)'
             ('\n[names]\nbanned = []\nmin_length = 2\n', "names:", "api_shape, checks"),
             ('\n[hygiene]\nmax_bytes = 10485760\n', "hygiene.max_bytes:", "forbidden_paths"),
             (
-                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 50\n',
+                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 50\n'
+                'reasons.min_tokens = "fixture reason"\n',
                 "checks.clones.min_tokens:", "adapter, reasons",
             ),
             (
-                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n[checks.crap.python]\n',
-                "checks.crap.requires:", "adapter, bash, lisp, python, reasons",
-            ),
-            (
-                '\n[checks.crap]\nadapter = "crap"\nthreshold = 6\n[checks.crap.python]\n',
+                '\n[checks.crap]\nadapter = "crap"\nthreshold = 6\n'
+                'reasons.threshold = "fixture reason"\nrequires = "tests"\n[checks.crap.python]\n',
                 "checks.crap.threshold:", "adapter, bash, lisp, python, reasons",
             ),
             (
-                '\n[checks.shape]\nadapter = "shape"\nmax_chain = 6\n',
+                '\n[checks.shape]\nadapter = "shape"\nmax_chain = 6\n'
+                'reasons.max_chain = "fixture reason"\n',
                 "checks.shape.max_chain:", "adapter, reasons",
             ),
             (
-                '\n[checks.shape]\nadapter = "shape"\nclone_min_tokens = 30\n',
+                '\n[checks.shape]\nadapter = "shape"\nclone_min_tokens = 30\n'
+                'reasons.clone_min_tokens = "fixture reason"\n',
                 "checks.shape.clone_min_tokens:", "adapter, reasons",
             ),
             (
-                '\n[checks.shape]\nadapter = "shape"\nclone_similarity = 0.95\n',
+                '\n[checks.shape]\nadapter = "shape"\nclone_similarity = 0.95\n'
+                'reasons.clone_similarity = "fixture reason"\n',
                 "checks.shape.clone_similarity:", "adapter, reasons",
             ),
             (
@@ -450,25 +451,30 @@ tests_pattern = '(\\d+)'
                 "checks.shape.crap_check:", "adapter, reasons",
             ),
             (
-                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 18\n',
+                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 18\n'
+                'reasons.threshold = "fixture reason"\n',
                 "checks.module-depth.threshold:", "adapter, reasons",
             ),
             (
                 '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_test_cost_medians = 153.0\n',
+                'max_test_cost_medians = 153.0\n'
+                'reasons.max_test_cost_medians = "fixture reason"\n',
                 "checks.test-cost.max_test_cost_medians:", "adapter, reasons, requires",
             ),
             (
                 '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_changed_test_cost_medians = 38.0\n',
+                'max_changed_test_cost_medians = 38.0\n'
+                'reasons.max_changed_test_cost_medians = "fixture reason"\n',
                 "checks.test-cost.max_changed_test_cost_medians:", "adapter, reasons, requires",
             ),
             (
-                '\n[checks.source-chars]\nadapter = "source_chars"\nallow = ["tab"]\n',
+                '\n[checks.source-chars]\nadapter = "source_chars"\n'
+                'allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]\n',
                 "checks.source-chars.allow:", "adapter, reasons",
             ),
             (
-                '\n[checks.source-chars]\nadapter = "source_chars"\ndeny = ["nul"]\n',
+                '\n[checks.source-chars]\nadapter = "source_chars"\n'
+                'deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]\n',
                 "checks.source-chars.deny:", "adapter, reasons",
             ),
         )
@@ -501,7 +507,8 @@ tests_pattern = '(\\d+)'
             (
                 earlier + '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n'
                 '[checks.crap.python]\n',
-                "checks.crap.requires: unknown key",
+                "checks.crap.requires: unknown key; expected an allowed key; "
+                "allowed keys: adapter, bash, lisp, python, reasons",
             ),
         )
         for policy, expected in cases:

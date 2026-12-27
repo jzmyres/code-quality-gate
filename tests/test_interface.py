@@ -161,7 +161,7 @@ def _policy_keys() -> set[str]:
     }
 
 
-def _collect_table_keys(table: dict[str, object], keys: set[str]) -> None:
+def _collect_table_keys(table: Mapping[str, object], keys: set[str]) -> None:
     for key, value in table.items():
         keys.add(key)
         if isinstance(value, dict):

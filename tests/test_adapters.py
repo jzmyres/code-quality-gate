@@ -162,7 +162,8 @@ class ArchitectureTests(unittest.TestCase):
         )
         bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
         occurrence_adapters = {
-            "comments", "compat_shims", "embedded_programs", "swallowed_errors", "fails_first", "source_chars",
+            "comments", "compat_shims", "embedded_programs", "swallowed_errors",
+            "fails_first", "source_chars",
         }
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):

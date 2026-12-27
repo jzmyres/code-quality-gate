@@ -103,7 +103,8 @@ adapter = "crap"
                 self.write_config(BASE_CONFIG + CRAP_CHECK + f"{key} = {value}\n[checks.crap.python]\n")
                 with self.assertRaisesRegex(
                     ConfigError,
-                    rf"checks\.crap\.{key}: unknown key; .*allowed keys: adapter, bash, lisp, python, reasons",
+                    rf"checks\.crap\.{key}: unknown key; .*"
+                    "allowed keys: adapter, bash, lisp, python, reasons",
                 ):
                     load_config(self.repo)
 
