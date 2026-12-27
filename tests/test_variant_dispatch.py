@@ -1491,7 +1491,7 @@ class VariantTableTests(VariantCase):
     def one(self, check: dict[str, object], rule: str) -> JsonObject:
         rows = self.findings(check, rule)
         self.assertEqual(len(rows), 1, rows)
-        self.assertIs(rows[0]["blocking"], True)
+        self.assertTrue(rows[0]["blocking"] is True)
         return rows[0]
 
     def test_python_direct_variant_use_blocks_and_callback_table_is_ignored(self) -> None:
