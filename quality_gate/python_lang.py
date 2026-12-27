@@ -4932,20 +4932,22 @@ class _DefinitionScope:
 
 
 def _collect_definitions(
-    nodes: Iterable[ast.AST], scope: _DefinitionScope,
+    nodes: Iterable[ast.AST], scope: _DefinitionScope, overloads: tuple[set[str], set[str]],
 ) -> Iterator[tuple[_Function, _DefinitionScope]]:
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if is_overload(node, *overloads):
+                continue
             yield node, scope
             body = _DefinitionScope(f"{function_identity(node, scope.prefix)}.", file_scope=False)
-            yield from _collect_definitions(node.body, body)
+            yield from _collect_definitions(node.body, body, overloads)
         elif isinstance(node, ast.ClassDef):
             body = _DefinitionScope(
                 f"{scope.prefix}{node.name}.", in_class=True, file_scope=scope.file_scope,
             )
-            yield from _collect_definitions(node.body, body)
+            yield from _collect_definitions(node.body, body, overloads)
         else:
-            yield from _collect_definitions(ast.iter_child_nodes(node), scope)
+            yield from _collect_definitions(ast.iter_child_nodes(node), scope, overloads)
 
 
 def _dotted(node: ast.AST) -> str | None:
@@ -5133,15 +5135,11 @@ def _file_index(
     """Index the declarations before resolving calls across all selected files."""
     tree = read_python(relative, source).tree if isinstance(source, str) else source
     with _indexing_shape(relative):
-        names, modules = overload_bindings(tree)
-        entries = [
-            (node, scope) for node, scope in _collect_definitions(tree.body, _DefinitionScope())
-            if not is_overload(node, names, modules)
-        ]
-        definitions = distinguish([
-            Definition(relative, function_identity(node, scope.prefix), start_line(node))
-            for node, scope in entries
-        ])
+        entries = {
+            (node, scope): Definition(relative, function_identity(node, scope.prefix), start_line(node))
+            for node, scope in _collect_definitions(tree.body, _DefinitionScope(), overload_bindings(tree))
+        }
+        definitions = distinguish(list(entries.values()))
         functions = tuple(
             _PythonFunction(
                 identity=item.identity, path=relative, name=item.name, node=node,
@@ -5297,28 +5295,28 @@ def _external_base(bindings: _GeneralityPython, cls: ast.ClassDef) -> bool:
 
 def _shape_definitions(
     bindings: _GeneralityPython, indexes: Mapping[str, FileIndex[_PythonFunction]],
-) -> tuple[dict[_Function, str], dict[ast.ClassDef, list[_PythonFunction]]]:
-    identities: dict[_Function, str] = {}
+) -> tuple[dict[int, str], dict[ast.ClassDef, list[_PythonFunction]]]:
+    identities: dict[int, str] = {}
     methods: dict[ast.ClassDef, list[_PythonFunction]] = defaultdict(list)
     for index in indexes.values():
         for function in index.functions:
-            identities[function.node] = function.identity
+            identities[id(function.node)] = function.identity
             owner = bindings.positions[function.node].owner
             if isinstance(owner, ast.ClassDef):
                 methods[owner].append(function)
     return identities, methods
 
 
-def _shape_owners(scope: _GeneralityScope, identities: Mapping[_Function, str]) -> Iterator[str]:
+def _shape_owners(scope: _GeneralityScope, identities: Mapping[int, str]) -> Iterator[str]:
     while scope.parent is not None:
         if isinstance(scope.owner, _Function):
-            yield identities[scope.owner]
+            yield identities[id(scope.owner)]
         scope = scope.parent
 
 
 def _shape_class_references(
     bindings: _GeneralityPython, parents: Mapping[ast.AST, ast.AST],
-    identities: Mapping[_Function, str], methods: Mapping[ast.ClassDef, Sequence[_PythonFunction]],
+    identities: Mapping[int, str], methods: Mapping[ast.ClassDef, Sequence[_PythonFunction]],
 ) -> dict[str, list[CallSite]]:
     references: dict[str, list[CallSite]] = defaultdict(list)
     for scope, expression in itertools.chain(bindings.value_references, bindings.expressions):
@@ -5505,9 +5503,9 @@ def _shape_first(
             continue
         match items:
             case [ast.FunctionDef() | ast.AsyncFunctionDef() as method] if (
-                method in cls.body and method in hierarchy.identities
+                method in cls.body and id(method) in hierarchy.identities
             ):
-                return _ShapeLink(method.name, hierarchy.identities[method])
+                return _ShapeLink(method.name, hierarchy.identities[id(method)])
         return _ShapeLink(name, unresolved=True)
     return _ShapeLink(name)
 
@@ -5544,7 +5542,7 @@ def _shape_super_class(scope: _GeneralityScope) -> ast.ClassDef | None:
 @dataclass(frozen=True)
 class _ShapeHierarchy:
     bindings: _GeneralityPython
-    identities: Mapping[_Function, str]
+    identities: Mapping[int, str]
     orders: dict[ast.ClassDef, tuple[_ShapeClass, ...]]
     children: Mapping[_ShapeClass, set[ast.ClassDef]]
 
@@ -5607,7 +5605,7 @@ def _shape_subclasses(
     return children
 
 
-def _shape_hierarchy(bindings: _GeneralityPython, identities: Mapping[_Function, str]) -> _ShapeHierarchy:
+def _shape_hierarchy(bindings: _GeneralityPython, identities: Mapping[int, str]) -> _ShapeHierarchy:
     bases = {
         cls: tuple(_shape_class_name(bindings, scope, base) for base in cls.bases) or (object,)
         for cls, scope in bindings.classes.items()
@@ -5743,9 +5741,7 @@ def _shape_bindings(
     loads = _DynamicResolver(bindings.discovery, paths, {}, [])
     for path, index in indexes.items():
         with _indexing_shape(path):
-            sites = _PythonShapeSites(
-                path, {id(item.node): item.identity for item in index.functions}, links[path],
-            )
+            sites = _PythonShapeSites(path, identities, links[path])
             sites.walk(trees[path])
             tests = _shape_direct_tests(trees[path], sites.links) if index.is_test else frozenset()
         indexes[path] = replace(

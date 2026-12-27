@@ -825,19 +825,6 @@ def _lambda_subject(
     )
 
 
-def _lambda_subjects(
-    tree: ast.Module, relative: str, module_tables: dict[str, int]
-) -> list[_MeasuredFunction]:
-    found: list[_MeasuredFunction] = []
-    outside = set(_outside_nodes(tree))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Lambda):
-            subject = _lambda_subject(node, relative, module_tables, outside=node in outside)
-            if subject is not None:
-                found.append(subject)
-    return found
-
-
 def _collect_all_functions(
     relative: str, source: str | ast.Module
 ) -> list[_MeasuredFunction]:
@@ -857,7 +844,12 @@ def _collect_all_functions(
             path=relative,
         ),
     )
-    found.extend(_lambda_subjects(tree, relative, module_tables))
+    outside = set(_outside_nodes(tree))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Lambda):
+            subject = _lambda_subject(node, relative, module_tables, outside=node in outside)
+            if subject is not None:
+                found.append(subject)
     module = _module_subject(tree, relative, module_tables)
     if module is not None:
         found.append(module)

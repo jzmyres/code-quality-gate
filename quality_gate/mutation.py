@@ -256,7 +256,7 @@ class _Prepared:
 
 @dataclass(frozen=True, kw_only=True)
 class _StageFailure:
-    message: str
+    message: str | None
     systemic: bool = False
 
 
@@ -805,12 +805,10 @@ def _detail(result: RunResult) -> str:
     return f"exit status {result.returncode}"
 
 
-def _budget_cut(result: RunResult) -> bool:
-    return ExecutionOutcome.from_execution(result.execution).budget
-
-
 def _stage_failure(subject: str, stage: str, result: RunResult) -> _StageFailure | None:
     execution = ExecutionOutcome.from_execution(result.execution)
+    if execution.budget:
+        return _StageFailure(message=None)
     if execution.signal:
         return _StageFailure(
             message=(
@@ -856,7 +854,7 @@ def _suite_cohort(
         session, suite, copy_root, session.remaining(), f"unchanged tests {unit.label}",
     )
     leftovers.extend(found)
-    if _budget_cut(result) or session.remaining() <= 0:
+    if ExecutionOutcome.from_execution(result.execution).budget or session.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True)
     failure = _stage_failure(unit.label, "unchanged run", result)
     if failure is not None:
@@ -919,10 +917,20 @@ def _unit_outcome(task: _FileTask, session: _Session) -> _FileResult:
     )
 
 
-def _reach(
-    task: _PrepareTask, session: _Session, probe: Callable[[Path], Mutation],
-) -> _Prepared:
-    function, harness = task.state.work.function, task.state.work.harness
+def _prepare(task: _PrepareTask, session: _Session) -> _Prepared:
+    work = task.state.work
+    drive = work.inputs.drivers[work.inputs.languages[work.function.path]]
+    try:
+        batch = drive(work.function, _session_source(session, work.function.path))
+    except (GateError, ValueError, OSError, SyntaxError) as error:
+        return _Prepared(
+            error=f"mutate: cannot generate mutants for {work.function.identity}: {error}",
+            systemic=isinstance(error, (OSError, UnsupportedError)),
+        )
+    mutations = tuple(batch.changes)
+    if batch.reach is None:
+        return _Prepared(mutations=mutations, reached=True)
+    function, harness = work.function, work.harness
     copy_root = _fresh_copy(session, task.number)
     marker_dir = copy_root / ".qg-reach"
     marker_dir.mkdir()
@@ -931,41 +939,25 @@ def _reach(
     try:
         try:
             _apply_edit(
-                copy_root, function.path, probe(marker),
+                copy_root, function.path, batch.reach(marker),
                 _session_source(session, function.path),
             )
         except GateError as error:
-            return _Prepared(error=str(error))
+            return _Prepared(mutations=mutations, error=str(error))
         assert harness.suite is not None
         result, found = _run_suite(
             session, harness.suite, copy_root, task.seconds,
             f"reference probe for {function.identity}",
         )
         leftovers.extend(found)
-        if _budget_cut(result):
-            return _Prepared(leftovers=found)
         failure = _stage_failure(function.identity, "reference probe", result)
         if failure is not None:
             return _Prepared(
-                error=failure.message, systemic=failure.systemic, leftovers=found,
+                mutations=mutations, error=failure.message, systemic=failure.systemic, leftovers=found,
             )
-        return _Prepared(reached=marker.is_file(), leftovers=found)
+        return _Prepared(mutations=mutations, reached=marker.is_file(), leftovers=found)
     finally:
         _discard_copy(copy_root, leftovers, function.identity)
-
-
-def _prepare(task: _PrepareTask, session: _Session) -> _Prepared:
-    work = task.state.work
-    drive = work.inputs.drivers[work.inputs.languages[work.function.path]]
-    try:
-        batch = drive(work.function, _session_source(session, work.function.path))
-    except (GateError, ValueError, OSError, SyntaxError) as failure:
-        return _Prepared(
-            error=f"mutate: cannot generate mutants for {work.function.identity}: {failure}",
-            systemic=isinstance(failure, (OSError, UnsupportedError)),
-        )
-    outcome = _reach(task, session, batch.reach) if batch.reach is not None else _Prepared(reached=True)
-    return replace(outcome, mutations=tuple(batch.changes))
 
 
 def _session_source(session: _Session, relative: str) -> bytes:
@@ -994,8 +986,6 @@ def _suite_job_outcome(
         f"mutant run for {job.function.identity}",
     )
     leftovers.extend(found)
-    if _budget_cut(suite_result):
-        return _job_result(job, NOT_REACHED, None, leftovers)
     failure = _stage_failure(job.function.identity, "mutant run", suite_result)
     if failure is not None:
         return _job_result(
