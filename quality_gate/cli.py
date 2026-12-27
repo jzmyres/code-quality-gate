@@ -171,7 +171,9 @@ class _Options:
 class _Invocation:
     scope: CheckScope | None = None
     policy: ConfigDocument | None = None
-    commands: Measurement = field(default_factory=lambda: measurement_payload(runner.Scratch.command_report()))
+    commands: Measurement = field(
+        default_factory=lambda: measurement_payload(runner.Scratch.command_report()),
+    )
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
