@@ -790,12 +790,6 @@ def _suite_reason(suite: MutationSuite, result: RunResult, remaining: float) -> 
     return None
 
 
-def _signal_number(result: RunResult) -> int | str:
-    if result.returncode is not None and result.returncode < 0:
-        return -result.returncode
-    return result.execution
-
-
 def _detail(result: RunResult) -> str:
     text = (
         result.stderr_text.strip() or result.stdout_text.strip() or result.error
@@ -813,13 +807,12 @@ def _stage_failure(subject: str, stage: str, result: RunResult) -> _StageFailure
         return _StageFailure(
             message=(
                 f"mutate: {stage} for {subject} terminated by signal "
-                f"{_signal_number(result)}"
+                f"{result.signal_number}"
             )
         )
     if not execution.completed:
-        detail = result.error or result.execution
         return _StageFailure(
-            message=f"mutate: {stage} for {subject} failed: {detail}",
+            message=f"mutate: {stage} for {subject} failed: {result.failure_reason}",
             systemic=execution.error,
         )
     return None

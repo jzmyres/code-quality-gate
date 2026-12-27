@@ -374,7 +374,7 @@ def skipped_lines(value):
 """
 _SUITE_FILES = {
     "pkg/app.py": _SHAPED + _COPIED.format(name="left") + _COPIED.format(name="right"),
-    "main.py": "# ruff: noqa\nfrom pkg import app\n\nprint(app.branchy(1), app.skipped_lines, app.left([]))\n",
+    "main.py": "# ruff: noqa\nfrom pkg import app\nprint(app.branchy(1), app.skipped_lines, app.left([]))\n",
     "ruff.toml": '[lint]\nignore = ["E501"]\n',
     "tests/unreached.py": "",
     "tests/test_app.py": PYTHON_TEST_HEADER + """

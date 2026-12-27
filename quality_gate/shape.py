@@ -2003,7 +2003,7 @@ class _SplitReader:
         )
         if matches.output_truncated:
             raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
-        return {row.partition(":")[2] for row in matches.stdout_text.split("\0") if row}
+        return {row.partition(":")[2] for row in matches.stdout_text.split("\0")} - {""}
 
     def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
         entries = _diff_entries(self.repository, parent, commit)

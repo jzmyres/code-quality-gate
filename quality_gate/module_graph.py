@@ -687,21 +687,25 @@ def _graph_finding(
     )
 
 
-def _graph_cycle_finding(component: list[str], cycle: tuple[Edge, ...]) -> thresholds.Finding:
-    route = " -> ".join([*(edge.source for edge in cycle), cycle[0].source])
-    kinds = {edge.kind for edge in cycle}
-    kind = cycle[0].kind if len(kinds) == 1 else "dependency"
-    return _graph_finding(
-        f"Cyclic {kind} ({route}), component [{', '.join(component)}]", cycle, _rule(_CYCLE),
-        component=component, cycle=[edge.to_json() for edge in cycle],
-    )
-
-
 def _graph_findings(
     cycles: list[Cycle], suite_edges: list[Edge],
     program_edges: list[Edge],
 ) -> list[thresholds.Finding]:
-    findings = [_graph_cycle_finding(component, cycle) for component, cycle in cycles]
+    findings = []
+    for component, cycle in cycles:
+        route = []
+        kinds = set()
+        edges = []
+        for edge in cycle:
+            route.append(edge.source)
+            kinds.add(edge.kind)
+            edges.append(edge.to_json())
+        route.append(cycle[0].source)
+        kind = cycle[0].kind if len(kinds) == 1 else "dependency"
+        findings.append(_graph_finding(
+            f"Cyclic {kind} ({' -> '.join(route)}), component [{', '.join(component)}]", cycle,
+            _rule(_CYCLE), component=component, cycle=edges,
+        ))
     findings.extend(
         _graph_finding(
             f"Suite {edge.kind} ({edge.source} -> {edge.target}) at line {edge.line}",

@@ -6883,17 +6883,6 @@ def _first_failure(
     return result if result.returncode != 0 else None
 
 
-def _signal_number(result: RunResult) -> int | str:
-    return -result.returncode if result.returncode is not None and result.returncode < 0 else result.execution
-
-
-def _signal_error(function: FunctionShape | None, stage: str, result: RunResult) -> GateError:
-    identity = function.identity if function is not None else "unknown function"
-    return GateError(
-        f"mutation: {stage} for {identity} terminated by signal {_signal_number(result)}"
-    )
-
-
 def _completed_unskipped(text: str) -> int | None:
     completed = _COMPLETED_PATTERN.findall(text)
     return int(completed[-1]) if completed else None
@@ -6926,18 +6915,10 @@ def _unittest_file(
 ) -> tuple[CohortResult | None, RunResult | None, tuple[int, int] | str | None]:
     """Run one discovered test file, raising on signal and reporting budget refusal."""
     result = _run_one_test(attempt, relative, deadline)
-    execution = ExecutionOutcome.from_execution(result.execution)
-    if execution.signal:
-        raise _signal_error(attempt.function, attempt.stage, result)
-    if not execution.completed:
-        return (
-            CohortResult(
-                completed=False, failed=failure is not None,
-                over_budget=execution.budget, unavailable=execution.error,
-                error=result.error or result.execution,
-            ),
-            failure, None,
-        )
+    identity = attempt.function.identity if attempt.function is not None else "unknown function"
+    refusal = _pytest_execution_refusal(result, attempt, f"mutation: {attempt.stage} for {identity}")
+    if refusal is not None:
+        return replace(refusal, failed=failure is not None), failure, None
     if attempt.remaining() <= 0:
         return CohortResult(completed=False, over_budget=True), failure, None
     ran, skipped, reason = _unittest_evidence(result)
@@ -7089,19 +7070,24 @@ def _run_pytest(
 
 
 def _pytest_execution_refusal(
-    result: RunResult, session: _PytestSession, subject: str,
+    result: RunResult, session: _PytestSession | MutationAttempt, subject: str,
 ) -> CohortResult | None:
-    """Refuse a pytest child that was signalled, cut by its own budget, or incomplete."""
+    """Require a completed child before inspecting unittest or pytest evidence."""
     execution = ExecutionOutcome.from_execution(result.execution)
+    if execution.completed:
+        return None
     if execution.signal:
-        raise GateError(f"{subject} terminated by signal {_signal_number(result)}")
-    if execution.budget:
-        if session.total_budget_cut:
-            return CohortResult(completed=False, over_budget=True)
-        raise GateError(f"{subject} timed out after {session.seconds:g} s")
-    if not execution.completed:
-        raise UnsupportedError(f"{subject} could not complete: {result.error or result.execution}")
-    return None
+        raise GateError(f"{subject} terminated by signal {result.signal_number}")
+    if isinstance(session, MutationAttempt):
+        return CohortResult(
+            completed=False, over_budget=execution.budget, unavailable=execution.error,
+            error=result.failure_reason,
+        )
+    if not execution.budget:
+        raise UnsupportedError(f"{subject} could not complete: {result.failure_reason}")
+    if session.total_budget_cut:
+        return CohortResult(completed=False, over_budget=True)
+    raise GateError(f"{subject} timed out after {session.seconds:g} s")
 
 
 def _pytest_result(

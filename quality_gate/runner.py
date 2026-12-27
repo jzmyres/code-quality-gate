@@ -693,15 +693,18 @@ def read_child(argv: list[str], *, cwd: Path, budget: float) -> bytes:
     return result.stdout
 
 
-def _cpu_max_cores(content: bytes) -> int | None:
+def _cpu_max_cores(content: bytes | None, available: int) -> int:
+    """An absent controller or an unlimited quota leaves the inherited limit intact."""
+    if content is None:
+        return available
     quota, period = content.split()
     if not period.isdigit() or not (period_us := int(period)):
         raise ValueError
     if quota == b"max":
-        return None
+        return available
     if not quota.isdigit():
         raise ValueError
-    return (int(quota) + period_us - 1) // period_us
+    return min(available, (int(quota) + period_us - 1) // period_us)
 
 
 def _cgroup_directory(root: Path, membership: Path) -> Path | None:
@@ -714,19 +717,6 @@ def _cgroup_directory(root: Path, membership: Path) -> Path | None:
             raise OSError(f"{directory}: expected an existing cgroup directory under {root}")
         return directory
     return None
-
-
-def _read_cpu_max(path: Path) -> int | None:
-    try:
-        content = path.read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise OSError(f"{path}: expected readable CPU quota, content unavailable: {error}") from error
-    try:
-        return _cpu_max_cores(content)
-    except ValueError as error:
-        raise OSError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
 
 
 def _cgroup_ancestors(root: Path, membership: Path) -> Iterator[Path]:
@@ -761,12 +751,19 @@ class Workers:
         """Bound test concurrency using CPU affinity and any readable cgroup quota."""
         cpus = os.sched_getaffinity(0)
         affinity = _physical_cores(cpus) if _selected_cpu_unit() == Workers.PHYSICAL else len(cpus)
-        quotas = (
-            _read_cpu_max(ancestor / "cpu.max")
-            for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP)
-        )
-        quota = min((value for value in quotas if value is not None), default=None)
-        return max(1, min(affinity, quota if quota is not None else affinity))
+        for ancestor in _cgroup_ancestors(CGROUP_ROOT, CGROUP_MEMBERSHIP):
+            path = ancestor / "cpu.max"
+            try:
+                content = path.read_bytes()
+            except FileNotFoundError:
+                content = None
+            except OSError as error:
+                raise OSError(f"{path}: expected readable CPU quota, content unavailable: {error}") from error
+            try:
+                affinity = _cpu_max_cores(content, affinity)
+            except ValueError as error:
+                raise OSError(f"{path}: expected a CPU quota and positive period, got {content!r}") from error
+        return max(1, affinity)
 
     @staticmethod
     def set_pool() -> str:
@@ -1048,6 +1045,18 @@ class RunResult:
     timed_out: bool = False
     memory_bytes: int = field(default_factory=_memory_limit)
     stderr_tail: str = ""
+
+    @property
+    def failure_reason(self) -> str:
+        """Identify an incomplete process by its diagnostic or execution outcome."""
+        return self.error or self.execution
+
+    @property
+    def signal_number(self) -> int | str:
+        """Identify the signal from a negative exit status when the child supplied one."""
+        if self.returncode is not None and self.returncode < 0:
+            return -self.returncode
+        return self.execution
 
     @property
     def memory_bound_text(self) -> str:
