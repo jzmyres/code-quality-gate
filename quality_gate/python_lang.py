@@ -4325,8 +4325,8 @@ def _variant_reference_parts(node: ast.AST) -> tuple[str, ...] | None:
 
 def _variant_key_text(node: ast.AST | None) -> str | None:
     match node:
-        case ast.Constant(value=str(text)):
-            return text
+        case ast.Constant(value=(str() | int()) as value):
+            return str(value)
         case ast.Name(id=name):
             return name
         case ast.Attribute(attr=name):
@@ -4438,66 +4438,44 @@ def _variant_table_value(value: ast.expr) -> ast.expr:
 
 def _variant_table_slots(
     value: ast.expr, name: str, bindings: _GeneralityPython,
-) -> dict[str, list[tuple[str, tuple[str, ...], int]]] | None:
+) -> dict[str, list[tuple[str, tuple[str, ...], int]]]:
     if isinstance(value, ast.Dict):
         entries = _variant_mapping_entries(value)
-        return {name: entries} if entries else _record_table_slots(value, bindings)
+        if entries:
+            return {name: entries}
+        return _record_table_slots(value, bindings) or {}
     if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
-        entries = _variant_sequence_entries(value)
-        return {name: entries} if entries else None
-    return None
+        return {name: _variant_sequence_entries(value)}
+    return {}
+
+
+def _variant_binding(scope: _GeneralityScope, parts: tuple[str, ...]) -> tuple[str, ...]:
+    source, binding = scope.lookup(parts[0])
+    if isinstance(binding, _GeneralityImport):
+        return parts
+    return (source.qualified(parts[0]), *parts[1:])
 
 
 def _python_variant_tables(
     path: str, tree: ast.Module, bindings: _GeneralityPython, shapes: VariantShapes,
-) -> set[int]:
-    skipped: set[int] = set()
-    for statement in tree.body:
+) -> None:
+    for statement in ast.walk(tree):
         match statement:
-            case ast.Assign(value=value) | ast.AnnAssign(value=value) if value is not None:
+            case ast.Assign(value=ast.expr() as value) | ast.AnnAssign(value=ast.expr() as value):
                 names = _table_names(statement)
             case _:
                 continue
         if not names:
             continue
-        value = _variant_table_value(value)
-        slots = _variant_table_slots(value, names[0], bindings)
-        if not slots:
-            continue
+        scope = bindings.lexical[statement]
+        name = scope.qualified(names[0])
+        slots = _variant_table_slots(_variant_table_value(value), name, bindings)
         assert statement.end_lineno is not None
         shapes.add_variant_table(
-            path, names[0], statement.lineno, statement.end_lineno,
-            tuple(slots.items()),
+            path, name, statement.lineno, statement.end_lineno,
+            ((slot, [(key, _variant_binding(scope, parts), line) for key, parts, line in entries])
+             for slot, entries in slots.items()),
         )
-        skipped.update(map(id, ast.walk(value)))
-    return skipped
-
-
-def _definition_parts(
-    node: ast.AST, prefix: str,
-) -> tuple[str, str, int, int, list[ast.stmt]] | None:
-    match node:
-        case ast.FunctionDef() | ast.AsyncFunctionDef():
-            name = function_identity(node, prefix)
-            return name, "function", start_line(node), node.end_lineno or node.lineno, node.body
-        case ast.ClassDef():
-            name = f"{prefix}{node.name}"
-            start = node.decorator_list[0].lineno if node.decorator_list else node.lineno
-            return name, "class", start, node.end_lineno or node.lineno, node.body
-    return None
-
-
-def _walk_variant_definitions(
-    path: str, nodes: Sequence[ast.AST], prefix: str, shapes: VariantShapes,
-) -> None:
-    for node in nodes:
-        parts = _definition_parts(node, prefix)
-        if parts is None:
-            _walk_variant_definitions(path, list(ast.iter_child_nodes(node)), prefix, shapes)
-            continue
-        name, kind, start, end, body = parts
-        shapes.add_variant_definition(path, name, start, end, kind)
-        _walk_variant_definitions(path, body, f"{name}.", shapes)
 
 
 def _lookup_parts(node: ast.AST) -> tuple[str, ...] | None:
@@ -4513,126 +4491,57 @@ def _lookup_parts(node: ast.AST) -> tuple[str, ...] | None:
     return None
 
 
-def _record_alias(node: ast.AST, aliases: dict[str, tuple[str, ...]]) -> None:
-    targets: Sequence[ast.expr]
-    match node:
-        case ast.Assign(targets=targets, value=ast.expr() as value):
-            pass
-        case ast.AnnAssign(target=assigned, value=ast.expr() as value):
-            targets = (assigned,)
-        case _:
-            return
-    parts = _lookup_parts(value)
-    if parts is None:
-        return
-    for item in targets:
-        if isinstance(item, ast.Name):
-            aliases[item.id] = parts
+def _lookup_origin(scope: _GeneralityScope, target: ast.expr) -> ast.expr:
+    if isinstance(target, ast.Name):
+        _, value = scope.lookup(target.id)
+        if isinstance(value, ast.expr) and value.lineno < target.lineno:
+            return value
+    return target
 
 
 def _call_lookup_parts(
-    node: ast.Call, aliases: Mapping[str, tuple[str, ...]],
-) -> tuple[str, ...] | None:
-    direct = _lookup_parts(node.func)
-    if direct is not None:
-        return direct
-    if isinstance(node.func, ast.Name):
-        return aliases.get(node.func.id)
-    if isinstance(node.func, ast.Attribute):
-        value = node.func.value
-        if isinstance(value, ast.Name):
-            return aliases.get(value.id)
-        return _lookup_parts(value)
-    return None
+    scope: _GeneralityScope, target: ast.expr,
+) -> tuple[tuple[str, ...] | None, str | None]:
+    expression = _lookup_origin(scope, target)
+    fields: list[str] = []
+    while (parts := _lookup_parts(expression)) is None:
+        match expression:
+            case (ast.Attribute(value=value, attr=name)
+                  | ast.Subscript(value=value, slice=ast.Constant(value=str(name)))):
+                fields.append(name)
+                expression = _lookup_origin(scope, value)
+            case _:
+                return None, None
+    return _variant_binding(scope, parts), ".".join(reversed(fields)) or None
 
 
-def _variant_lookups(path: str, tree: ast.Module, shapes: VariantShapes) -> None:
-    aliases: dict[str, tuple[str, ...]] = {}
-    for node in ast.walk(tree):
-        _record_alias(node, aliases)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            parts = _call_lookup_parts(node, aliases)
-            if parts is not None:
-                shapes.add_variant_lookup(path, node.lineno, parts)
-
-
-@dataclass(frozen=True)
-class _ReferenceContext:
-    path: str
-    owner: str | None
-    prefix: str
-    skipped: AbstractSet[int]
-    shapes: VariantShapes
-    called: bool = False
-
-
-def _walk_variant_references(node: ast.AST, context: _ReferenceContext) -> None:
-    if id(node) in context.skipped:
-        return
-    _dispatch_reference(node, context)
-
-
-@singledispatch
-def _dispatch_reference(node: ast.AST, context: _ReferenceContext) -> None:
-    for child in ast.iter_child_nodes(node):
-        _walk_variant_references(child, context)
-
-
-def _walk_reference_parts(parts: Iterable[ast.AST], context: _ReferenceContext) -> None:
-    for part in parts:
-        _walk_variant_references(part, context)
-
-
-def _walk_reference_body(
-    body: list[ast.stmt], name: str, context: _ReferenceContext,
+def _variant_reference(
+    scope: _GeneralityScope, node: ast.expr, shapes: VariantShapes, *, called: bool,
 ) -> None:
-    inner = replace(context, owner=name, prefix=f"{name}.", called=False)
-    _walk_reference_parts(body, inner)
-
-
-@_dispatch_reference.register(ast.FunctionDef)
-@_dispatch_reference.register(ast.AsyncFunctionDef)
-def _function_reference(
-    node: ast.FunctionDef | ast.AsyncFunctionDef, context: _ReferenceContext,
-) -> None:
-    headers = (*node.decorator_list, *node.args.defaults, *filter(None, node.args.kw_defaults))
-    _walk_reference_parts(headers, context)
-    _walk_reference_body(node.body, function_identity(node, context.prefix), context)
-
-
-@_dispatch_reference.register(ast.ClassDef)
-def _class_reference(node: ast.ClassDef, context: _ReferenceContext) -> None:
-    headers = (*node.decorator_list, *node.bases, *(item.value for item in node.keywords))
-    _walk_reference_parts(headers, context)
-    _walk_reference_body(node.body, f"{context.prefix}{node.name}", context)
-
-
-@_dispatch_reference.register(ast.Call)
-def _call_reference(node: ast.Call, context: _ReferenceContext) -> None:
-    _walk_variant_references(node.func, replace(context, called=True))
-    children = (*node.args, *(item.value for item in node.keywords))
-    for child in children:
-        _walk_variant_references(child, replace(context, called=False))
-
-
-@_dispatch_reference.register(ast.Name)
-def _name_reference(node: ast.Name, context: _ReferenceContext) -> None:
-    if isinstance(node.ctx, ast.Load):
-        context.shapes.add_variant_reference(
-            context.path, node.lineno, (node.id,), context.owner, called=context.called,
-        )
-
-
-@_dispatch_reference.register(ast.Attribute)
-def _attribute_reference(node: ast.Attribute, context: _ReferenceContext) -> None:
     parts = _variant_reference_parts(node)
-    if isinstance(node.ctx, ast.Load) and parts is not None:
-        context.shapes.add_variant_reference(
-            context.path, node.lineno, parts, context.owner, called=context.called,
-        )
+    if not parts:
         return
-    _walk_variant_references(node.value, replace(context, called=False))
+    owner = scope.qualified("").removesuffix(".") or None
+    shapes.add_variant_reference(
+        scope.path, node.lineno, _variant_binding(scope, parts), owner, called=called,
+    )
+
+
+def _python_variant_calls(bindings: _GeneralityPython, shapes: VariantShapes) -> None:
+    for definition, scope in bindings.positions.items():
+        kind = "class" if isinstance(definition, ast.ClassDef) else "function"
+        name = scope.qualified(definition.name)
+        assert definition.end_lineno is not None
+        shapes.add_variant_definition(
+            scope.path, name, definition.lineno, definition.end_lineno, kind,
+        )
+    for scope, node in bindings.value_references:
+        _variant_reference(scope, node, shapes, called=False)
+    for scope, expression in bindings.expressions:
+        if isinstance(expression, ast.Call):
+            _variant_reference(scope, expression.func, shapes, called=True)
+            parts, slot = _call_lookup_parts(scope, expression.func)
+            shapes.add_variant_lookup(scope.path, expression.lineno, parts, slot)
 
 
 def _variant_uses(
@@ -4674,10 +4583,8 @@ def measure_variant_shapes(
         shapes.owners.extend(_python_owners(path, tree, tables))
         _variant_uses(path, tree, tables, shapes)
         shapes.readers.update(_python_table_readers(path, tree))
-        skipped = _python_variant_tables(path, tree, bindings, shapes)
-        _walk_variant_definitions(path, tree.body, "", shapes)
-        _walk_variant_references(tree, _ReferenceContext(path, None, "", skipped, shapes))
-        _variant_lookups(path, tree, shapes)
+        _python_variant_tables(path, tree, bindings, shapes)
+    _python_variant_calls(bindings, shapes)
     return shapes
 
 _FILE_OPEN_PARAMETERS = {

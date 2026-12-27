@@ -54,6 +54,7 @@ class Finding:
     threshold: float | None = field(default=None, kw_only=True)
     rule: str = field(kw_only=True)
     message: str = field(default="", kw_only=True)
+    advisory: bool = field(default=False, kw_only=True)
 
 
 @dataclass
@@ -151,7 +152,7 @@ class ThresholdCriteria:
 
 def _verdict(finding: Finding, policy_threshold: float) -> FindingResult:
     threshold = finding.threshold if finding.threshold is not None else policy_threshold
-    outside = finding.value > threshold
+    outside = finding.value > threshold and not finding.advisory
     return FindingResult(
         subject=finding.subject,
         value=finding.value,

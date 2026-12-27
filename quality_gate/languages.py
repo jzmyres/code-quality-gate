@@ -274,6 +274,7 @@ class _VariantLookup:
     path: str
     line: int
     parts: tuple[str, ...]
+    slot: str | None
 
 
 @dataclass(frozen=True)
@@ -346,10 +347,12 @@ class VariantShapes:
         if parts:
             self.variant_references.append(_VariantReference(path, line, parts, owner, called))
 
-    def add_variant_lookup(self, path: str, line: int, parts: tuple[str, ...]) -> None:
+    def add_variant_lookup(
+        self, path: str, line: int, parts: tuple[str, ...] | None, slot: str | None = None,
+    ) -> None:
         """Record a call of a value looked up from the table named by PARTS."""
         if parts:
-            self.variant_lookups.append(_VariantLookup(path, line, parts))
+            self.variant_lookups.append(_VariantLookup(path, line, parts, slot))
 
     class Paths(list[str]):
         """Selected files and the repository context for resolving their imports."""

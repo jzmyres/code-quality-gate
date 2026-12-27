@@ -1679,36 +1679,29 @@ def _result_row(text: str, identifier: str) -> JsonObject:
     return matching[0]
 
 
-def _finding_rule(
-    finding: JsonValue, identifier: str, *, failed: bool, catalog: Mapping[str, CatalogRule],
-) -> tuple[str, bool, bool]:
-    item = mapping(finding, identifier)
-    rule = json_field(item.get(RULE_FIELD), str, f"{identifier}: finding rule")
-    blocking = json_field(
-        item.get(ResultField.BLOCKING, failed), bool, f"{identifier}: finding blocking",
-    )
-    declared = catalog.get(rule)
-    reported = blocking or (declared is not None and declared.nonblocking)
-    return rule, blocking, reported
+def _exceeds_bound(finding: JsonObject) -> bool:
+    match finding:
+        case {"value": int() | float() as value, "threshold": int() | float() as threshold}:
+            return value > threshold
+    return False
 
 
 def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
-    """Read the rules the check's findings name, refusing a check with no measured verdict."""
+    """Read the rules whose findings block or exceed their bound, refusing a check with no verdict."""
     failed = row.get("outcome") == gate_result.CheckOutcome.FAIL
-    findings = array(row.get("findings"), f"{identifier}: findings")
-    catalog = _catalog_entries()
     rules: set[str] = set()
-    blocking = False
-    for finding in findings:
-        rule, is_blocking, reported = _finding_rule(
-            finding, identifier, failed=failed, catalog=catalog,
+    blocked = False
+    for finding in array(row.get("findings"), f"{identifier}: findings"):
+        item = mapping(finding, identifier)
+        blocking = json_field(
+            item.get(ResultField.BLOCKING, failed), bool, f"{identifier}: finding blocking",
         )
-        if reported:
-            rules.add(rule)
-            blocking |= is_blocking
+        blocked |= blocking
+        if blocking or _exceeds_bound(item):
+            rules.add(json_field(item.get(RULE_FIELD), str, f"{identifier}: finding rule"))
     measured = (
         ExecutionOutcome.COMPLETED,
-        gate_result.CheckOutcome.FAIL if blocking else gate_result.CheckOutcome.PASS,
+        gate_result.CheckOutcome.FAIL if blocked else gate_result.CheckOutcome.PASS,
     )
     if (row.get("execution"), row.get("outcome")) != measured:
         raise ValueError(

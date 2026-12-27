@@ -183,7 +183,6 @@ The subject binds the use path, finding code, literal, and table path and name.
 Its value counts matching occurrences and its message names the first one.
 Ownership of a shared spelling follows the using language's `sourced_tables`, as described above.
 
-
 ## Variant tables
 
 A declared table whose entries name project functions or classes is a dispatch table when the
@@ -200,12 +199,16 @@ finding names the table and the variant:
 
 Its measurement carries the table and variant locations and names, the entry key, and `message`.
 
+Repeated references to the same variant at one location contribute to one count.
+
 The `shared-steps` rule compares the project functions and classes that two variants of one slot call.
-A function or class both variants reach through their calls is a shared step. Each finding names the
+The reader follows calls through helpers in each variant's file. It counts the first call into
+another file and leaves the implementation of that external step to its owner. Each finding names the
 slot, the variants and the shared steps and asks for the common steps to move to the caller:
 
-    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move them to the caller.
+    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move them to the caller. Table: TABLE_FILE:TABLE_LINE.
 
 Its measurement carries the table, the slot, the variants, each shared step's path, line, name and
-kind, and `message`. This rule reports a non-blocking finding until a bound is agreed across the
-measured repositories; its value and threshold are the number of shared steps.
+kind, and `message`. Its value is the number of shared steps. The catalog marks this rule as
+advisory until a bound is agreed across the measured repositories. The check retains its zero
+threshold and reports these findings without blocking or recording an allowance.

@@ -336,16 +336,16 @@ def _resolved_slots(
     return tuple(slots)
 
 
-def _used_table_names(
+def _called_slots(
     shapes: VariantShapes, references: _VocabularyReferences,
-) -> set[_Definition]:
-    names = {(raw.path, raw.name) for raw in shapes.variant_tables}
-    targets: set[_Definition] = set()
+) -> dict[_Definition, set[str]]:
+    names = {(raw.path, raw.name) for raw in shapes.variant_tables if raw.path in references.production}
+    calls: dict[_Definition, set[str]] = defaultdict(set)
     for lookup in shapes.variant_lookups:
         target = references.target(lookup.path, lookup.parts, names)
         if target is not None:
-            targets.add(target)
-    return targets
+            calls[target].add(lookup.slot or target[1])
+    return calls
 
 
 def _variant_keys(slots: Iterable[_Slot]) -> set[_Definition]:
@@ -359,14 +359,15 @@ def _active_variant_tables(
     shapes: VariantShapes, references: _VocabularyReferences,
     definitions: Mapping[_Definition, _RawDefinition],
 ) -> list[_VariantTable]:
-    used = _used_table_names(shapes, references)
+    used = _called_slots(shapes, references)
     ordered = sorted(shapes.variant_tables, key=lambda row: (row.path, row.start_line, row.name))
     tables: list[_VariantTable] = []
     for raw in ordered:
-        if (raw.path, raw.name) not in used or raw.path not in references.production:
+        called = used.get((raw.path, raw.name))
+        if not called:
             continue
         slots = _resolved_slots(raw, references, definitions, shapes.labels)
-        if len(_variant_keys(slots)) < 2:
+        if called.isdisjoint(slot.name for slot in slots) or len(_variant_keys(slots)) < 2:
             continue
         tables.append(_VariantTable(raw.path, raw.name, raw.start_line, raw.end_line, slots))
     return tables
@@ -460,7 +461,7 @@ def _use_finding(
 
 def _variant_use_findings(
     shapes: VariantShapes, references: _VocabularyReferences,
-    tables: list[_VariantTable], definitions: Mapping[_Definition, _RawDefinition],
+    tables: list[_VariantTable],
 ) -> list[Finding]:
     owners = _owner_index(tables)
     row_files = {table: _row_files(table) for table in tables}
@@ -475,19 +476,6 @@ def _variant_use_findings(
             if not _allowed_use(table, variant, ref, owners, row_files[table])
         )
     return findings
-
-
-def _owner_keys(
-    owner: _Definition, definitions: Mapping[_Definition, _RawDefinition],
-) -> list[_Definition]:
-    keys = [owner]
-    path, name = owner
-    parts = name.split(".")
-    for index in range(1, len(parts)):
-        candidate = (path, ".".join(parts[:index]))
-        if candidate in definitions:
-            keys.append(candidate)
-    return keys
 
 
 def _reference_edge(
@@ -515,8 +503,7 @@ def _adjacency(
         owner, target = edge
         if owner not in definitions:
             continue
-        for source in _owner_keys(owner, definitions):
-            adjacency[source].add(target)
+        adjacency[owner].add(target)
     return adjacency
 
 
@@ -529,6 +516,8 @@ def _reachable_for(
         pending = [key]
         while pending:
             item = pending.pop()
+            if item[0] != key[0]:
+                continue
             for target in adjacency.get(item, ()):
                 if target not in seen:
                     seen.add(target)
@@ -560,13 +549,13 @@ def _shared_finding(
     table: _VariantTable, slot: _Slot, ordered: tuple[_Variant, _Variant],
     steps: list[_Definition], definitions: Mapping[_Definition, _RawDefinition],
 ) -> Finding:
-    first, second = ordered
+    first = ordered[0]
     slot_text = slot.name if slot.name == table.name else f"{slot.name} of {table.name}"
     variant_text = " and ".join(f"{item.entry}:{item.name}" for item in ordered)
     step_text = ", ".join(name for _path, name in steps)
     subject = (
         f"{_SHARED_STEPS} variant-dispatch: slot {slot_text} variants {variant_text} "
-        f"share steps {step_text}; move them to the caller."
+        f"share steps {step_text}; move them to the caller. Table: {table.path}:{table.start_line}."
     )
     value = len(steps)
     return Finding(
@@ -582,7 +571,7 @@ def _shared_finding(
         tuple(Location(item.path, item.start_line, item.end_line) for item in ordered),
         kind=_SHARED_STEPS,
         rule=f"{ADAPTER.name}/{_SHARED_STEPS}",
-        threshold=value,
+        advisory=True,
     )
 
 
@@ -628,7 +617,7 @@ def _variant_findings(
     tables = _active_variant_tables(shapes, references, definitions)
     if not tables:
         return []
-    findings = _variant_use_findings(shapes, references, tables, definitions)
+    findings = _variant_use_findings(shapes, references, tables)
     findings.extend(_shared_step_findings(shapes, references, tables, definitions))
     return findings
 
@@ -699,15 +688,13 @@ def _collect_findings(
     edges_for: _DependencyEdges,
 ) -> list[Finding]:
     candidates = _candidate_findings(shapes)
-    literal_uses = bool(shapes.uses)
+    literal_uses = bool(shapes.uses) and any(owner.table for owner in shapes.owners)
     variant_tables = bool(shapes.variant_tables and shapes.variant_lookups)
     if not (literal_uses or variant_tables):
         return candidates
     dependencies = edges_for(context)
-    if literal_uses:
-        candidates.extend(_literal_candidates(shapes, production, dependencies))
-    if variant_tables:
-        candidates.extend(_variant_findings(shapes, production, dependencies))
+    candidates.extend(_literal_candidates(shapes, production, dependencies))
+    candidates.extend(_variant_findings(shapes, production, dependencies))
     return candidates
 
 
@@ -741,16 +728,16 @@ def _finish(
 ) -> CheckResult:
     candidates, count = measured
     findings = []
-    literals: dict[str, Finding] = {}
+    occurrences: dict[str, Finding] = {}
     for finding in candidates:
-        if finding.kind == _VOCABULARY_LITERAL:
-            previous = literals.get(finding.subject)
-            literals[finding.subject] = (
+        if finding.kind in {_VOCABULARY_LITERAL, _VARIANT_USE}:
+            previous = occurrences.get(finding.subject)
+            occurrences[finding.subject] = (
                 finding if previous is None else replace(previous, value=previous.value + 1)
             )
         else:
             findings.append(finding)
-    findings.extend(literals.values())
+    findings.extend(occurrences.values())
     findings.sort(key=lambda finding: finding.subject)
     evaluation, failure = run.evaluate(findings)
     measurement: dict[str, int] = {ResultField.OWNERS: count}
@@ -821,12 +808,7 @@ ADAPTER = AdapterDescriptor(
             "Using a silent default to hide a missing case.",
         ),
     ),
-    rules=(
-        CatalogRule.catalog(
-            ("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL, _VARIANT_USE,
-        )
-        + CatalogRule.catalog(
-            ("python", "lisp", "bash"), _SHARED_STEPS, nonblocking=True,
-        )
+    rules=CatalogRule.catalog(
+        ("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL, _VARIANT_USE, _SHARED_STEPS,
     ),
 )

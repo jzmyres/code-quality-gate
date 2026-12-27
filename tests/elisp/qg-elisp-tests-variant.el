@@ -142,66 +142,28 @@
           (should (member "variant-custom" (mapcar (lambda (row) (aref row 0)) rows)))
           (should owners))
       (qg-elisp-tests--delete directory)))))
-(ert-deftest qg-elisp-tests-variant-table-facts ()
-  "Read variant table entries, references and lookup calls through special forms."
-  (condition-case error
-      (progn
-        (should (require 'qg-variant nil t))
-        (qg-elisp-tests--with-positioned
-         "(defconst table '((a . first) (b second (ignored))))"
-         (let ((entry (qg-variant--table-entry '(a . first)))
-               (entries (qg-variant--table-entries (cadr (caddr (car source))))))
-           (should (equal (aref entry 0) "a"))
-           (should (equal (aref entry 1) ["first"]))
-           (should (equal (length entries) 1))
-           (should (qg-variant--lookup-form-p '(assq kind table)))
-           (should (qg-variant--lookup-symbol '(assq kind table) (list 'table)))
-           (should-not (qg-variant--lookup-symbol '(assq kind other) (list 'table)))))
-        (qg-elisp-tests--with-positioned
-         "(progn (defun caller (kind value)
-                  (let ((handler (cdr (assq kind table))))
-                    (setq alias handler)
-                    (funcall handler value)
-                    (apply (cdr (assq kind table)) value)
-                    (lambda (item) (first item))))
-                '(first (second))
-                (first . tail))"
-         (let* ((form (car source))
-                (rows (append (qg-variant-rows (list form)) nil))
-                (state (list nil))
-                (aliases (make-hash-table :test 'eq)))
-           (should (> (length rows) 4))
-           (should (seq-some (lambda (row) (equal (aref row 0) "variant-reference")) rows))
-           (qg-variant--walk-lookups form (list 'table) aliases state)
-           (should (seq-some (lambda (row) (equal (aref row 0) "variant-lookup")) (car state))))
-         (should-not (qg-variant--lookup-table '(other kind) (list 'table)))
-         (should-not (qg-variant--lookup-table ''table (list 'table))))
-        (should (equal (qg-variant--binding-table '(alias (assq kind table)) (list 'table)) 'table))
-        (should-not (qg-variant--binding-table 'alias (list 'table)))
-        (should (equal (qg-variant--call-table '(assq kind table) (list 'table)
-                                               (make-hash-table :test 'eq))
-                       'table))
-        (let ((aliases (make-hash-table :test 'eq)))
-          (puthash 'alias 'table aliases)
-          (should (equal (qg-variant--call-table 'alias (list 'table) aliases) 'table))
-          (should-not (qg-variant--call-table 'other (list 'table) aliases)))
-        (should (eq (qg-variant--lookup-handler 'funcall) #'qg-variant--lookup-call))
-        (should (eq (qg-variant--lookup-handler 'let) #'qg-variant--lookup-binding))
-        (let ((state (list nil)) (aliases (make-hash-table :test 'eq)))
-          (qg-variant--walk-lookup-cons
-           '(funcall (cdr (assq kind table)) value) (list 'table) aliases state)
-          (should (equal (aref (car (car state)) 0) "variant-lookup")))
-        (with-temp-buffer
-          (set-syntax-table emacs-lisp-mode-syntax-table)
-          (insert "(defconst app-table '((first . app-first) (second . app-second)))")
-          (goto-char (point-min))
-          (let* ((symbols-with-pos-enabled t)
-                 (form (read-positioning-symbols (current-buffer)))
-                 (rows (append (qg-variant-rows (list form)) nil)))
-            (should (seq-some
-                     (lambda (row) (equal (aref row 0) "variant-table"))
-                     rows)))))
-    (error (should (equal (error-message-string error) "")))))
+
+(ert-deftest qg-elisp-tests-variant-call-targets ()
+  "Distinguish called entries from arguments and shadowed aliases."
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(defun run (key)\n"
+            "  (let* ((item (cdr (assq key handlers))) (next item))\n"
+            "    (apply next nil)\n"
+            "    (let ((item nil)) (funcall item))\n"
+            "    (setq item (alist-get key actions))\n"
+            "    (funcall item)\n"
+            "    (setq item nil) (funcall item)\n"
+            "    (funcall (register (gethash key callbacks)))\n"
+            "    (funcall #'finish) (apply 'close nil)))")
+    (goto-char (point-min))
+    (let* ((symbols-with-pos-enabled t)
+           (form (read-positioning-symbols (current-buffer)))
+           (rows (append (qg-variant-rows (list form)) nil)))
+      (should (equal (seq-filter (lambda (row) (equal (aref row 0) "variant-lookup")) rows)
+                     '(["variant-lookup" 3 "handlers"] ["variant-lookup" 6 "actions"])))
+      (should (member ["variant-reference" 9 "finish" "run" t] rows))
+      (should (member ["variant-reference" 9 "close" "run" t] rows)))))
 
 (provide 'qg-elisp-tests-variant)
 ;;; qg-elisp-tests-variant.el ends here

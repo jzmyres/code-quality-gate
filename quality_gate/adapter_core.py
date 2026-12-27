@@ -45,20 +45,15 @@ class CatalogRule:
     kind: str = field(default=FINDING, kw_only=True)
     compares: str | None = field(default=None, kw_only=True)
     comparison_only: bool = field(default=False, kw_only=True)
-    nonblocking: bool = field(default=False, kw_only=True)
 
     @staticmethod
     def catalog(
         languages: tuple[str, ...], *identifiers: str, kind: str = FINDING,
         compares: str | None = None, comparison_only: bool = False,
-        nonblocking: bool = False,
     ) -> tuple["CatalogRule", ...]:
         """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
         return tuple(
-            CatalogRule(
-                identifier, languages, kind=kind, compares=compares,
-                comparison_only=comparison_only, nonblocking=nonblocking,
-            )
+            CatalogRule(identifier, languages, kind=kind, compares=compares, comparison_only=comparison_only)
             for identifier in identifiers
         )
 
