@@ -4091,24 +4091,24 @@ def _statement_list(value: _AstField) -> list[ast.stmt] | None:
             return None
 
 
-def _child_blocks(value: _AstField) -> Iterator[list[ast.stmt]]:
+def _child_blocks(value: _AstField, *, nested: bool = False) -> Iterator[list[ast.stmt]]:
     children: Sequence[_AstField] = value if isinstance(value, list) else (value,)
     for item in children:
         if isinstance(item, ast.AST):
-            yield from _blocks(item)
+            yield from _blocks(item, nested=nested)
 
 
-def _blocks(node: ast.AST) -> Iterator[list[ast.stmt]]:
-    """The statement lists of one function scope, without nested functions."""
+def _blocks(node: ast.AST, *, nested: bool = False) -> Iterator[list[ast.stmt]]:
+    """Visit suites in one scope or descend into nested definitions as well."""
     for _field, value in ast.iter_fields(node):
         statements = _statement_list(value)
         if statements is None:
-            yield from _child_blocks(value)
+            yield from _child_blocks(value, nested=nested)
             continue
         yield statements
         for statement in statements:
-            if not isinstance(statement, _SCOPE_NODES):
-                yield from _blocks(statement)
+            if nested or not isinstance(statement, _SCOPE_NODES):
+                yield from _blocks(statement, nested=nested)
 
 
 def _assigned_call(
@@ -5282,6 +5282,18 @@ def _indexing_shape(path: str) -> Iterator[None]:
         raise GateError(f"cannot index {path}: {error}") from error
 
 
+def _dead_statements(tree: ast.Module) -> Iterator[tuple[int, int]]:
+    """Find the first dead statement after an unconditional exit in each suite."""
+    exits = (ast.Return, ast.Raise, ast.Break, ast.Continue)
+    for block in _blocks(tree, nested=True):
+        following = (right for left, right in itertools.pairwise(block) if isinstance(left, exits))
+        match next(following, None):
+            case None | ast.Expr(value=ast.Yield(value=None)):
+                continue
+            case current:
+                yield _line_span(current)
+
+
 def _file_index(
     relative: str, source: str | ast.Module, *, is_test: bool = False,
 ) -> FileIndex[_PythonFunction]:
@@ -5304,7 +5316,9 @@ def _file_index(
             for (node, scope), item in zip(entries, definitions, strict=True)
         )
         values = tuple(_module_values(tree))
-    return FileIndex(functions, (), frozenset(), is_test, values=values)
+    return FileIndex(
+        functions, (), frozenset(), is_test, values=values, unreachable=tuple(_dead_statements(tree)),
+    )
 
 
 def _shape_direct_tests(tree: ast.Module, links: Mapping[ast.Call, _ShapeLink]) -> frozenset[str]:
@@ -5778,6 +5792,9 @@ class _ShapeOrigins:
     module: Callable[[_GeneralityImport], _GeneralityScope | None]
     loads: _DynamicResolver
     tree: ast.Module
+    indexes: Mapping[str, FileIndex[_PythonFunction]]
+    computed: list[CallSite] = field(default_factory=list)
+    receivers: list[tuple[str, int]] = field(default_factory=list)
 
     @cached_property
     def names(self) -> dict[str, str]:
@@ -5793,15 +5810,28 @@ class _ShapeOrigins:
             match node:
                 case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()):
                     yield from self.reach(scope, node)
-            pending.extend((child, scope) for child in ast.iter_child_nodes(node))
+                case ast.Call(func=ast.Name(id="getattr"), args=[receiver, key, *_]) if (
+                    _string_literal(key) is None
+                ):
+                    yield from self.reach(scope, receiver, computed=True)
+            pending.extend(zip(ast.iter_child_nodes(node), itertools.repeat(scope), strict=False))
+        self.computed.extend(
+            CallSite.from_string(function.final_name, lexical[self.tree].path, line, function.identity)
+            for path, line in self.receivers
+            for function in self.indexes[path].functions
+        )
 
-    def reach(self, scope: _GeneralityScope, expression: ast.expr) -> Iterator[tuple[str, str]]:
+    def reach(
+        self, scope: _GeneralityScope, expression: ast.expr, *, computed: bool = False,
+    ) -> Iterator[tuple[str, str]]:
         """Find the definitions that a dotted name reaches through an import or a loaded module."""
         for owner, value, members in self.values(scope, expression):
             if isinstance(value, _GeneralityImport):
-                yield from self.imported(value, (value.name, *members) if value.name else members)
+                yield from self.imported(value, members)
             elif members:
-                yield from ((path, members[0]) for path in self.loaded(owner, value))
+                yield from zip(self.loaded(owner, value), itertools.repeat(members[0]), strict=False)
+            elif computed:
+                self.receivers.extend((path, expression.lineno) for path in self.loaded(owner, value))
 
     def values(
         self, scope: _GeneralityScope, value: _GeneralityBinding, seen: frozenset[ast.expr] = frozenset(),
@@ -5821,7 +5851,7 @@ class _ShapeOrigins:
     def imported(self, binding: _GeneralityImport, path: tuple[str, ...]) -> Iterator[tuple[str, str]]:
         """Name the definition an import reaches, and those behind its explicit re-exports."""
         seen = set()
-        hop = self.member(binding, path)
+        hop = self.member(binding, (binding.name, *path) if binding.name else path)
         while hop is not None and hop not in seen:
             seen.add(hop)
             scope, name, members = hop
@@ -5887,15 +5917,17 @@ def _shape_bindings(
             sites = _PythonShapeSites(path, identities, links[path])
             sites.walk(trees[path])
             tests = _shape_direct_tests(trees[path], sites.links) if index.is_test else frozenset()
+        reader = _ShapeOrigins(bindings, module, loads, trees[path], indexes)
+        origins = frozenset(reader.uses())
         indexes[path] = replace(
             index, calls=tuple(sites.calls), strings=tuple(sites.strings), tests=tests,
             functions=tuple(
                 replace(function, has_external_base=function.node in external)
                 for function in index.functions
             ),
-            references=(*sites.references, *references.get(path, ())),
+            references=(*sites.references, *references.get(path, ()), *reader.computed),
             module_names=modules[path],
-            origins=frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses()),
+            origins=origins,
         )
 
 

@@ -1,7 +1,7 @@
 # unused
 
 Standard profile: required; threshold 0; skips test files; skips files the inventory does not decide are code.
-Rules: `unused/definition` (python, lisp, bash).
+Rules: `unused/definition` (python, lisp, bash); `unused/unreachable` (python).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Unused definitions
@@ -35,7 +35,11 @@ decorators of the form `@dispatcher.register` or `@dispatcher.register(T)` refer
 function. Using a class or an instance as a value, such as an argument, keyword argument or container
 element, references each method of its class. Direct calls and attribute receivers use the ordinary
 call and attribute rules. A production string literal in Python, Emacs Lisp or shell references any
-definition named in it, including definitions reached through a module's import name. In shell a
+definition named in it, including a qualified name such as `plugin.entry`. A module name or
+filename alone does not reference its contents. For a Python module loaded with
+`importlib.import_module("plugin")`, a computed `getattr(module, key)` references every
+definition in that module. A literal key such as `"entry"` follows the ordinary string rule.
+In shell a
 literal word that is an argument, an array element or an assigned value is the same use whether it
 is quoted or not. String references can cross language boundaries. Calls inside `ert-deftest`
 bodies are test uses, not production uses. Shell direct-test references come from test-flagged shell
@@ -43,3 +47,11 @@ files.
 
 The standard profile requires this check: an unused definition fails the gate. The metric version is
 `unused/1` and the measurement reports the number of `definitions` found.
+
+## Unreachable statements
+
+In each Python production block, `unused/unreachable` locates the first statement following
+a `return`, `raise`, `break` or `continue` in that same block. It reports once per block.
+A bare `yield` after a return can declare a generator that produces nothing. Delete the dead
+statements, inline or move useful work back next to the caller, or merge it into the live branch.
+The measurement records the number of affected blocks in `unreachable`.

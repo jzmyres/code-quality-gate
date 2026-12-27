@@ -577,43 +577,24 @@ def _folder_cycle_findings(
     ]
 
 
-def _external_sources(edges: Iterable[Edge], folder: PurePosixPath) -> list[str]:
-    """List distinct callers that cross the package boundary."""
-    return sorted({
-        edge.source for edge in edges
-        if PurePosixPath(edge.target).is_relative_to(folder)
-        and not PurePosixPath(edge.source).is_relative_to(folder)
-    })
-
-
-def _package_modules(
-    paths: set[str], packages: set[PurePosixPath],
-) -> dict[PurePosixPath, set[str]]:
-    """Group production code by every enclosing package, including nested ones."""
-    modules: dict[PurePosixPath, set[str]] = defaultdict(set)
-    for path in paths:
-        for folder in packages.intersection(PurePosixPath(path).parents):
-            modules[folder].add(path)
-    return modules
-
-
-def _small_packages(
-    graph: Extraction, production: set[str], initializers: Mapping[str, str | None],
-) -> Iterator[thresholds.Finding]:
+def _small_packages(graph: Extraction, production: set[str]) -> Iterator[thresholds.Finding]:
     """Report packages with one production module containing code and list outside callers."""
-    packages = {
-        PurePosixPath(path).parent: path for path in production
-        if PurePosixPath(path).name == initializers[path]
-    }
-    modules = _package_modules(graph.evidence.code_modules & production, set(packages))
-    for folder in sorted(modules):
-        if len(modules[folder]) != 1:
+    modules: dict[str, list[str]] = defaultdict(list)
+    for path in sorted(graph.evidence.code_modules & production):
+        for folder in PurePosixPath(path).parents:
+            modules[folder.as_posix()].append(path)
+    for path in sorted(production):
+        file = PurePosixPath(path)
+        package = file.parent.as_posix()
+        if file.name != "__init__.py" or len(modules[package]) != 1:
             continue
-        path = packages[folder]
-        package = folder.as_posix()
-        consumers = _external_sources(graph.edges, folder)
+        consumers = sorted({
+            edge.source for edge in graph.edges
+            if PurePosixPath(edge.target).is_relative_to(file.parent)
+            and not PurePosixPath(edge.source).is_relative_to(file.parent)
+        })
         location = thresholds.Location(path, 1, 1)
-        module, = modules[folder]
+        module, = modules[package]
         yield thresholds.Finding(
             f"Package {package} has one production module with code ({module}), expected at least two",
             1, str(location),
@@ -639,7 +620,7 @@ def _folder_findings(
         if folder_name in (file.name, file.stem) or file.name == initializer:
             interfaces[file.parent.as_posix()].add(path)
     return [
-        *_small_packages(graph, source_kinds.keys() - test_suites, initializers),
+        *_small_packages(graph, source_kinds.keys() - test_suites),
         *_interface_findings(graph.edges, interfaces, test_suites),
         *_folder_cycle_findings(layers, interfaces),
     ]

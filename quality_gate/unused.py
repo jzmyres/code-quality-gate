@@ -39,10 +39,18 @@ def _run(context: AdapterContext) -> CheckResult:
                 },
                 (location,), rule=f"{ADAPTER.name}/definition",
             ))
+        count = len(findings)
+        for location in shape.unreachable_statements(context):
+            findings.append(Finding(
+                f"UNREACHABLE {location} after an unconditional exit; delete the dead code",
+                1, str(location), {"rule": "unreachable", "file": location.path},
+                (location,), rule="unused/unreachable",
+            ))
     except (policy.GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
     return run.judge(
-        findings, f"{len(findings)} unused definitions", {"definitions": len(findings)},
+        findings, f"{count} unused definitions, {len(findings) - count} unreachable blocks",
+        {"definitions": count, "unreachable": len(findings) - count},
     )
 
 
@@ -52,6 +60,7 @@ ADAPTER = AdapterDescriptor(
     _parse_spec,
     _run,
     location_coverage="complete",
+    read_only_shapes=True,
     runs_suite=False,
     judges_tests=False,
     judges_non_code=False,
@@ -67,5 +76,8 @@ ADAPTER = AdapterDescriptor(
             "Adding a test or production call solely to silence the finding.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "definition"),
+    rules=(
+        CatalogRule("definition", ("python", "lisp", "bash"), delegated=True),
+        CatalogRule("unreachable", ("python",), delegated=True),
+    ),
 )

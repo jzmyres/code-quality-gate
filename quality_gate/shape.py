@@ -17,7 +17,7 @@ from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
@@ -427,7 +427,7 @@ def _string_targets(
     for _, index in _production_indexes(targets):
         for function in index.functions:
             qualified = (f"{module}.{function.name}" for module in index.module_names)
-            for name in (function.final_name, function.name, *index.module_names, *qualified):
+            for name in (function.final_name, function.name, *qualified):
                 names[name][function.identity] = function.final_name
     return names
 
@@ -813,16 +813,26 @@ def _predecessors(
     }
 
 
-def unused_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str | None]]:
+def unreachable_statements(context: AdapterContext) -> Iterator[Location]:
+    """Report dead suites in the same production subjects as unused definitions."""
+    for subjects, indexes in _current_shape_indexes(context):
+        production = dict(_production_indexes(indexes))
+        for path in sorted(subjects.intersection(production)):
+            yield from itertools.starmap(partial(Location, path), production[path].unreachable)
+
+
+def unused_definitions(
+    context: AdapterContext,
+) -> Iterator[tuple[FunctionShape, str | None]]:
     """Name each selected definition without live production reach and its reaching test."""
     consumed_by, _ = measure_consumers(context)
     for subjects, indexes in _current_shape_indexes(context):
         production = dict(_production_indexes(indexes))
         consumed = consumed_by(production)
+        functions = itertools.chain.from_iterable(index.functions for index in production.values())
         references = tuple(
-            CallSite.from_string(function.final_name, path, 0, function.identity)
-            for path, index in production.items() for function in index.functions
-            if (function.path, function.name) in consumed
+            CallSite.from_string(function.final_name, function.path, 0, function.identity)
+            for function in functions if (function.path, function.name) in consumed
         )
         yield from _unused(subjects, _ShapeIndexes(indexes, indexes.references + references))
 

@@ -318,19 +318,17 @@ class _Recorder:
         completed = [row for row in self.timing if row["cpu_seconds"] is not None]
         collected = self.selected.union(row["id"] for row in self.timing)
         remaining = collected.difference(row["id"] for row in completed)
-        return [*completed, *(_not_run(name) for name in sorted(remaining))]
+        for name in sorted(remaining):
+            completed.append({
+                "id": name, "outcome": "not run", "cpu_seconds": None, "duration_seconds": None,
+                "worker_pid": None, "xdist_worker": None, "started_at": None, "ended_at": None,
+                "condition": None, "assertions": None,
+            })
+        return completed
 
 
 class _Session(Protocol):
     items: list[_Item]
-
-
-def _not_run(name: str) -> _Timing:
-    return {
-        "id": name, "outcome": "not run", "cpu_seconds": None, "duration_seconds": None,
-        "worker_pid": None, "xdist_worker": None, "started_at": None, "ended_at": None, "condition": None,
-        "assertions": None,
-    }
 
 
 def _refuse_remote_workers(options: dict[str, list[str]]) -> None:

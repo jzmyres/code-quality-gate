@@ -45,6 +45,47 @@ suite = "tests/suite.el"
         self.assertEqual(check["execution"], "completed", output(result))
         return rows
 
+    def test_unreachable_statements_are_reported_once_per_block(self) -> None:
+        self.add_file("sample.py", """\
+def visit(items):
+    for item in items:
+        if item:
+            break
+            print(item)
+            print(items)
+        continue
+        print(items)
+    if items:
+        raise ValueError
+        print(items)
+    return items
+    print(items)
+
+visit([])
+""")
+        self.add_file("tests/test_sample.py", "visit([])\n")
+        rows = self.findings()
+        self.assertEqual([report_text(row, "rule") for row in rows], ["unused/unreachable"] * 4)
+
+    def test_conditional_exit_and_generator_marker_are_live(self) -> None:
+        self.add_file("sample.py", """\
+def visit(items):
+    if items:
+        return
+    print(items)
+    return
+    yield
+
+visit([])
+""")
+        self.add_file("tests/test_sample.py", "visit([])\n")
+        self.assertEqual(self.findings(), [])
+        self.add_file("sample.py", self.read_file("sample.py").replace("    yield\n", "    yield 2\n"))
+        result, document = self.run_json("--only", "unused", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        rows = report_rows(self.check_by_id(document, "unused"), "findings")
+        self.assertEqual([row["rule"] for row in rows], ["unused/unreachable"])
+
     def test_a_definition_only_tests_call_is_reported(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n")
         self.add_file("tests/test_sample.py", """\
@@ -188,11 +229,34 @@ class LocalChild(Parent[int]):
             {"LocalBase.local_method", "LocalChild.local_method"},
         )
 
-    def test_module_string_reaches_its_definitions(self) -> None:
+    def test_module_string_does_not_reach_its_definitions(self) -> None:
         self.add_file("fixtures/plugin.py", "def entry():\n    return 3\n")
-        self.add_file("main.py", 'plugins = ["--load fixtures.plugin --quiet"]\n')
+        self.add_file("main.py", 'plugins = ["--load fixtures.plugin --quiet", "plugin.py"]\n')
         self.add_file("tests/test_sample.py", "entry()\n")
-        self.assertEqual(self.findings(), [])
+        self.assertEqual([report_text(row, "measurement", "name") for row in self.findings()], ["entry"])
+
+    def test_dynamic_attribute_reaches_only_the_imported_module(self) -> None:
+        self.add_file("plugin.py", "def entry(): pass\ndef exit_hook(): pass\n")
+        self.add_file("other.py", "def unused_here(): pass\n")
+        self.add_file("main.py", """\
+import importlib
+plugin = importlib.import_module("plugin")
+getattr(plugin, key)()
+other = importlib.import_module("other")
+""")
+        self.add_file("tests/test_sample.py", "entry()\n")
+        names = [report_text(row, "measurement", "name") for row in self.findings()]
+        self.assertEqual(names, ["unused_here"])
+
+    def test_literal_attribute_reaches_only_named_definition(self) -> None:
+        self.add_file("plugin.py", "def entry(): pass\ndef stale(): pass\ndef hook(): pass\n")
+        self.add_file("main.py", """\
+from importlib import import_module
+getattr(import_module("plugin"), "entry")()
+callback = "plugin.hook"
+""")
+        self.add_file("tests/test_sample.py", "entry()\n")
+        self.assertEqual([report_text(row, "measurement", "name") for row in self.findings()], ["stale"])
 
     def test_methods_reached_through_instance_arguments_are_not_reported(self) -> None:
         self.add_file("sample.py", """\

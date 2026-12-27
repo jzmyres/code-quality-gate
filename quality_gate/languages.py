@@ -496,6 +496,7 @@ class FileIndex(Generic[_ShapeFunction]):
     is_test: bool = False
     references: tuple[CallSite, ...] = ()
     strings: tuple[tuple[str, int], ...] = ()
+    unreachable: tuple[tuple[int, int], ...] = ()
     module_names: frozenset[str] = frozenset()
     values: tuple[tuple[str, str], ...] = ()
     origins: frozenset[tuple[str, str]] | None = None
