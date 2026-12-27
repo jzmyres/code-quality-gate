@@ -33,7 +33,7 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .runner import CommandLedger, RunLimits, RunResult, ExecutionOutcome, Scratch
+from .runner import RunLimits, RunResult, ExecutionOutcome, Scratch
 from .runner import run as run
 
 _SHEBANG_LIMIT = 4096
@@ -450,7 +450,7 @@ class Repository:
             *args,
         ]
         launch = run if self.execute is None else self.execute
-        with CommandLedger.shared():
+        with Scratch.shared_answer():
             result = launch(argv, env=self.env, limits=self.limits)
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed and result.returncode in expected:

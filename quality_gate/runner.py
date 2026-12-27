@@ -45,7 +45,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import InitVar, dataclass, field
 from enum import StrEnum
-from functools import cached_property, partial
+from functools import partial
 from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
@@ -95,24 +95,14 @@ _READABLE, _EXECUTABLE = os.R_OK, os.X_OK
 class _Scratch:
     directory: Path
     fd: int
+    names: dict[str, str] = field(default_factory=dict, init=False)
 
-    @cached_property
-    def commands(self) -> CommandLedger:
-        return CommandLedger(self.directory)
+    def __post_init__(self) -> None:
+        self.names[str(self.directory)] = "<run>"
 
-
-_scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
-
-
-_REPEATED_LIMIT = 10
-
-
-class CommandLedger:
-    """Own the command journal, shared answers and temporary names for one run."""
-
-    def __init__(self, root: Path) -> None:
-        self.directory = root / "commands"
-        self.names = {str(root): "<run>"}
+    @property
+    def commands(self) -> Path:
+        return self.directory / "commands"
 
     def _normalize(self, text: str) -> str:
         for path, label in reversed(self.names.items()):
@@ -127,12 +117,13 @@ class CommandLedger:
         info = os.stat(absolute)
         return name, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
 
-    def _inputs(self, folder: Path, arguments: Sequence[str]) -> list[JsonObject]:
-        paths = dict.fromkeys([folder, *(_operand(arg) for arg in arguments)])
-        return [
-            _command_input(path, name) for path in paths
-            if path.is_absolute() and (name := self._normalize(str(path))) != str(path) and path.exists()
-        ]
+    def _identify(self, text: str, files: dict[Path, JsonObject]) -> str:
+        normalized = self._normalize(text)
+        if normalized != text:
+            path = _operand(text)
+            if path.is_absolute() and path not in files and path.exists():
+                files[path] = _command_input(path, self._normalize(str(path)))
+        return normalized
 
     def ask(
         self, argv: Sequence[str], cwd: os.PathLike[str] | str | None, tools: tuple[str, str],
@@ -140,10 +131,11 @@ class CommandLedger:
     ) -> _Question:
         """Take the question before launching a child or consulting the run's answers."""
         started = time.monotonic()
-        folder = Path("." if cwd is None else cwd).absolute()
+        files: dict[Path, JsonObject] = {}
         try:
             identities = list(map(self._tool, dict.fromkeys(tools)))
-            files = self._inputs(folder, argv[1:])
+            folder = self._identify(os.path.abspath("." if cwd is None else cwd), files)
+            arguments = [self._identify(arg, files) for arg in argv[1:]]
         except OSError as error:
             raise UsageError(f"{argv[0]}: cannot identify command inputs: {error}") from error
         input_digest, size = (None, 0) if stdin is None else (hashlib.sha256(stdin).hexdigest(), len(stdin))
@@ -151,49 +143,19 @@ class CommandLedger:
             "program": self._normalize(argv[0]),
             "tool": identities[0][0],
             "tool_sha256": hashlib.sha256(json.dumps(identities).encode()).hexdigest(),
-            "arguments": list(map(self._normalize, argv[1:])),
-            "folder": self._normalize(str(folder)),
+            "arguments": arguments,
+            "folder": folder,
             "input": input_digest,
             "input_bytes": size,
-            "files": files,
+            "files": list(files.values()),
         }
-        question = _Question(self.directory, json.dumps(record, separators=(",", ":")), _changing.get())
-        _append(self.directory, {"question_seconds": time.monotonic() - started})
+        question = _Question(self.commands, json.dumps(record, separators=(",", ":")), _changing.get())
+        _append(self.commands, {"question_seconds": time.monotonic() - started})
         return question
 
-    @staticmethod
-    @contextlib.contextmanager
-    def shared() -> Iterator[None]:
-        """Reuse completed answers to read-only commands with captured output."""
-        token = _sharing.set(True)
-        try:
-            yield
-        finally:
-            _sharing.reset(token)
 
-    @staticmethod
-    @contextlib.contextmanager
-    def changing_state() -> Iterator[None]:
-        """Count elapsed time but never reuse or group observations of changing state."""
-        token = _changing.set(True)
-        try:
-            yield
-        finally:
-            _changing.reset(token)
-
-    @staticmethod
-    def report() -> _CommandReport:
-        """Summarize all command time and the ten most expensive repeated questions."""
-        totals = _Totals()
-        for row in _rows():
-            totals.add(row)
-        repeats = sorted(totals.repeats(), key=_Repeat.order)
-        return _CommandReport(
-            seconds=totals.seconds, question_seconds=totals.question_seconds,
-            repeated_seconds=sum((item.seconds for item in repeats), 0.0),
-            repeated=[item.document() for item in repeats[:_REPEATED_LIMIT]],
-            other_seconds=sum((item.seconds for item in repeats[_REPEATED_LIMIT:]), 0.0),
-        )
+_scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
+_REPEATED_LIMIT = 10
 
 
 def _operand(argument: str) -> Path:
@@ -224,8 +186,7 @@ _changing: contextvars.ContextVar[bool] = contextvars.ContextVar("changing_state
 def _register_temporary(path: Path, prefix: str) -> None:
     """Replace only names actually allocated by this run."""
     if active := _scratch.get():
-        ledger = active.commands
-        ledger.names[str(path)] = f"{ledger._normalize(str(path.parent))}/{prefix}*"
+        active.names[str(path)] = f"{active._normalize(str(path.parent))}/{prefix}*"
 
 
 @dataclass(frozen=True)
@@ -284,7 +245,7 @@ class _CommandReport(TypedDict):
 
 def _rows() -> Iterator[JsonObject]:
     if active := _scratch.get():
-        for path in active.commands.directory.glob("*.jsonl"):
+        for path in active.commands.glob("*.jsonl"):
             try:
                 with path.open(encoding="utf-8") as stream:
                     for line in stream:
@@ -386,6 +347,40 @@ class Scratch:
             return f"{self.location(reference)}: {entry} left in the suite's TMPDIR"
 
     @staticmethod
+    @contextlib.contextmanager
+    def shared_answer() -> Iterator[None]:
+        """Reuse completed answers to read-only commands with captured output."""
+        token = _sharing.set(True)
+        try:
+            yield
+        finally:
+            _sharing.reset(token)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def changing_state() -> Iterator[None]:
+        """Count elapsed time but never reuse or group observations of changing state."""
+        token = _changing.set(True)
+        try:
+            yield
+        finally:
+            _changing.reset(token)
+
+    @staticmethod
+    def command_report() -> _CommandReport:
+        """Summarize all command time and the ten most expensive repeated questions."""
+        totals = _Totals()
+        for row in _rows():
+            totals.add(row)
+        repeats = sorted(totals.repeats(), key=_Repeat.order)
+        return _CommandReport(
+            seconds=totals.seconds, question_seconds=totals.question_seconds,
+            repeated_seconds=sum((item.seconds for item in repeats), 0.0),
+            repeated=[item.document() for item in repeats[:_REPEATED_LIMIT]],
+            other_seconds=sum((item.seconds for item in repeats[_REPEATED_LIMIT:]), 0.0),
+        )
+
+    @staticmethod
     def directory(
         *, prefix: str, dir: Path | None = None,
     ) -> tempfile.TemporaryDirectory[str]:
@@ -425,7 +420,7 @@ class Scratch:
         """Isolate one test invocation under its configured temporary root."""
         with (
             Scratch.suite_directory(Path(environment["TMPDIR"])) as temporary,
-            CommandLedger.changing_state(),
+            Scratch.changing_state(),
         ):
             yield {**environment, "TMPDIR": str(temporary)}
 
@@ -502,7 +497,7 @@ class Scratch:
         parent = Path(tempfile.gettempdir() if parent is None else parent).resolve()
         try:
             with _owned_scratch(parent) as active:
-                active.commands.directory.mkdir()
+                active.commands.mkdir()
                 token = _scratch.set(active)
                 tempfile.tempdir = str(active.directory)
                 try:
@@ -1595,8 +1590,8 @@ class ProcessSupervisor:
         tools = _require_executable(argv, routing.cwd, routing.env)
         question = None
         if active := _scratch.get():
-            with CommandLedger.changing_state():
-                question = active.commands.ask(argv, routing.cwd, tools, None)
+            with Scratch.changing_state():
+                question = active.ask(argv, routing.cwd, tools, None)
         launch = subprocess.Popen if question is None else _SupervisedChild
         with _blocked_worker_signals() as caller_mask:
             started = time.monotonic()
@@ -2022,7 +2017,7 @@ class _CommandRequest:
             if error.filename == self.argv[0]:
                 _record_missing_command(self.argv[0], self.cwd, environment)
             raise
-        return active.commands.ask(self.argv, self.cwd, tools, self.stdin)
+        return active.ask(self.argv, self.cwd, tools, self.stdin)
 
 
 def _read_answer(path: Path, argv: tuple[str, ...]) -> RunResult:

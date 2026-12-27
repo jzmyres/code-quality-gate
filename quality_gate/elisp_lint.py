@@ -16,7 +16,7 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, load_json
 from .lint import Diagnostic, LintSpec, LintToolError
 from .run_state import RunState, read_result
-from .runner import CommandLedger, ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
+from .runner import Scratch, ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
 
 LintMode = Literal["compile", "checkdoc"]
 
@@ -138,7 +138,7 @@ def _batch_diagnostics(
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
     CheckDeadline.mark("Emacs lint version check")
-    with CommandLedger.shared():
+    with Scratch.shared_answer():
         child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                     cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)

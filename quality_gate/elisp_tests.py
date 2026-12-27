@@ -31,7 +31,6 @@ from quality_gate.policy import (
 from quality_gate.elisp import BATCH_PREFIX, suite_command
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
-    CommandLedger,
     explicit_environment,
     CheckDeadline,
     ExecutionOutcome,
@@ -119,7 +118,7 @@ def _probe_version(context: AdapterContext) -> str:
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
     CheckDeadline.mark("Emacs version check")
-    with CommandLedger.shared():
+    with Scratch.shared_answer():
         child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
                     cwd=context.root, limits=RunLimits(budget_seconds=budget))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)
@@ -836,7 +835,7 @@ def probe_suite(
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
-        with CommandLedger.changing_state():
+        with Scratch.changing_state():
             child = run(
                 suite_command(form, spec.load_path), cwd=root, env=environment,
                 limits=RunLimits(budget_seconds=spec.budget_seconds),

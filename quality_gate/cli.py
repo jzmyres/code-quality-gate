@@ -171,7 +171,7 @@ class _Options:
 class _Invocation:
     scope: CheckScope | None = None
     policy: ConfigDocument | None = None
-    commands: Measurement = field(default_factory=lambda: measurement_payload(runner.CommandLedger.report()))
+    commands: Measurement = field(default_factory=lambda: measurement_payload(runner.Scratch.command_report()))
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -299,7 +299,7 @@ def _report_cli_error(
         _CHECK_COMMAND, _SURVEY_COMMAND, _MUTATE_COMMAND,
     ):
         raise error
-    if "--json" in raw:
+    if "--json" in raw and not isinstance(error, runner.Scratch.CleanupError):
         _print_error_document(str(error), args, invocation)
     notes: tuple[str, ...] = tuple(vars(error).get("__notes__", ()))
     print(error, *notes, sep="\n", file=sys.stderr)
@@ -344,11 +344,8 @@ def _main(raw: list[str], args: _Options) -> int:
                         with RunTools.pinned(default_lock_path()) as tools:
                             return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
                     except GateError:
-                        invocation.commands = measurement_payload(runner.CommandLedger.report())
+                        invocation.commands = measurement_payload(runner.Scratch.command_report())
                         raise
-    except runner.Scratch.CleanupError as error:
-        print(error, file=sys.stderr)
-        return error.exit_code
     except GateError as error:
         return _report_cli_error(error, args, raw, invocation)
 

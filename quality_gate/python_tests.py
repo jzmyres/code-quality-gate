@@ -43,7 +43,7 @@ from .python_crap import is_docstring
 from .python_syntax import read_python
 from .run_state import RunState
 from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunLimits, RunResult, Workers, Scratch
-from .runner import CheckDeadline, CommandLedger
+from .runner import CheckDeadline
 from .runner import bind_environment, environment_option, explicit_environment
 from .runner import run as run
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
@@ -824,7 +824,7 @@ def probe_suite(
         )
     with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
-        with CommandLedger.changing_state():
+        with Scratch.changing_state():
             child = run(
                 bind_environment(command, environment),
                 cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),

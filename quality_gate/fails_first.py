@@ -31,7 +31,7 @@ from .policy import (
     ConfigDocument,
     GateError as GateError,
 )
-from .runner import CommandLedger, CheckDeadline, Scratch, explicit_environment
+from .runner import CheckDeadline, Scratch, explicit_environment
 from .run_state import Failure, FailureKind, RepositoryInventory, RunState
 from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
@@ -106,7 +106,7 @@ def _checkout(root: Path, base: str, target: Path) -> None:
     CheckDeadline.mark("fails-first base checkout")
     env = explicit_environment() | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     operation = f"checkout of base {base}"
-    with CommandLedger.changing_state():
+    with Scratch.changing_state():
         Repository(root, env=env).run(
             ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
              "--", str(root), str(target)], operation,

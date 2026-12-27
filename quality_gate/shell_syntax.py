@@ -12,7 +12,7 @@ from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue, array, load_json, mapping
 from .policy import GateError, UnsupportedError
 from .runner import (
-    CommandLedger,
+    Scratch,
     CheckDeadline,
     ExecutionOutcome,
     RunLimits,
@@ -189,7 +189,7 @@ def _parse(
 
 
 def _run_shfmt(argv: list[str], stdin: bytes, budget: int) -> RunResult:
-    with CommandLedger.shared():
+    with Scratch.shared_answer():
         return run(
             argv, stdin=stdin, limits=RunLimits(budget_seconds=budget, capture_limit=None),
         )

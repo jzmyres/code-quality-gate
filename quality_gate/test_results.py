@@ -25,7 +25,6 @@ from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
 from .runner import (
-    CommandLedger,
     CheckDeadline, Diagnostics, ExecutionOutcome, RunLimits, RunResult, Scratch, Workers,
     bind_environment, explicit_environment,
 )
@@ -586,7 +585,7 @@ class SuiteDriver:
                 environment = explicit_environment() | dict(launch.environment) | {"TMPDIR": str(temporary)}
                 sampler.worker_argument = launch.worker_argument
                 CheckDeadline.mark("suite command")
-                with sampler, CommandLedger.changing_state():
+                with sampler, Scratch.changing_state():
                     child = run(
                         bind_environment(launch.command, environment), cwd=context.root,
                         env=environment, stdin=launch.stdin,

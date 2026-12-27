@@ -33,7 +33,7 @@ from .languages import (
     ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
 )
 from .module_graph import Edge, GraphRows, GraphSource, measured_path, unresolved
-from .runner import CommandLedger, ExecutionOutcome, RunLimits, explicit_environment, run
+from .runner import Scratch, ExecutionOutcome, RunLimits, explicit_environment, run
 
 
 type _ShellScalar = str | bool | int | float | None
@@ -1328,7 +1328,7 @@ _SHELL_SYNTAX_BUDGET_SECONDS = 30
 
 
 def _bash_accepts(text: str, path: str) -> bool:
-    with CommandLedger.shared():
+    with Scratch.shared_answer():
         child = run(
             ["bash", "-n"],
             stdin=text.encode("utf-8", "replace"),
