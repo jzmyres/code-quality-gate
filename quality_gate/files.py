@@ -1108,6 +1108,12 @@ class CheckScope:
             self._resolve_preflight(repository, judged)
             return
         if self.name == self.FULL:
+            base = self.judged.base
+            if self.judged.error is not None:
+                raise UsageError(str(self.judged.error))
+            if base is not None:
+                operation = f"check: --full --diff-base {judged!r}: changed-file selection"
+                self.changed = _scope_paths(repository, base.commit, operation)
             return
         self._resolve_reference(repository, judged)
 

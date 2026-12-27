@@ -59,10 +59,12 @@ def _unavailable_result(run: CheckRun, error: CrapUnavailableError) -> CheckResu
 
 
 def _measure(
-    context: AdapterContext, run: CheckRun, driver: CrapDriver, selected: list[str],
+    context: AdapterContext, run: CheckRun, driver: CrapDriver, selected: list[str], prior: CrapFacts | None,
 ) -> CrapFacts | CheckResult:
     try:
-        return driver.measure(context, selected)
+        if prior is None:
+            return driver.measure(context, selected)
+        return prior.complete(context, driver, selected)
     except CrapUnavailableError as error:
         return _unavailable_result(run, error)
     except UnsupportedError as error:
@@ -84,10 +86,21 @@ def _duplicate_failures(records: list[adapter_core.Measurement]) -> list[str]:
     return failures
 
 
+def _settled_records(
+    context: AdapterContext, records: list[adapter_core.Measurement],
+) -> list[adapter_core.Measurement]:
+    """Keep a score when more coverage cannot change its verdict."""
+    if not context.partial_coverage:
+        return records
+    threshold = context.check.threshold
+    assert threshold is not None
+    return [row for row in records if row.cc > threshold or row.hits == row.points]
+
+
 def _judge(
     context: AdapterContext, run: CheckRun, selected: list[str], facts: CrapFacts,
 ) -> CheckResult:
-    scores = score(facts.records, message=context.selection_note)
+    scores = score(_settled_records(context, facts.records), message=context.selection_note)
     language = languages.Languages(context.language_drivers)[str(context.check.crap_language)]
     document = report(scores.findings, language.private_name)
     document["unmeasured"] = [
@@ -119,7 +132,15 @@ def _finish(
     return result
 
 
-def _run(context: AdapterContext) -> CheckResult:
+def _covered_files(facts: CrapFacts) -> CrapFacts:
+    """Reuse complete file measurements when later tests cannot add any hits."""
+    incomplete = {row.path for row in facts.records if row.hits < row.points}
+    return CrapFacts(
+        [row for row in facts.records if row.path not in incomplete], excluded_lines=facts.excluded_lines,
+    )
+
+
+def _run(context: AdapterContext, *, prior: CrapFacts | None = None) -> CheckResult:
     driver: CrapDriver | None = adapter_core.declared_reader(
         context.language_drivers, "crap", context.check.crap_language,
     )
@@ -132,8 +153,12 @@ def _run(context: AdapterContext) -> CheckResult:
         return _unavailable_result(run, CrapUnavailableError(reason))
     if failure := _instrumentation_failure(context, run, selected):
         return failure
-    facts = _measure(context, run, driver, selected)
-    return facts if isinstance(facts, CheckResult) else _finish(context, run, selected, facts)
+    facts = _measure(context, run, driver, selected, prior)
+    if isinstance(facts, CheckResult):
+        return facts
+    if context.pending:
+        context.continuations[context.check.id] = partial(_run, prior=_covered_files(facts))
+    return _finish(context, run, selected, facts)
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:

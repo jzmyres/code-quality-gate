@@ -19,8 +19,10 @@ from . import output_patterns, resources, shell_syntax, suite_probe, test_result
 from .suite_journal import journal_for
 from . import test_shards as test_shards
 from .adapter_core import AdapterContext
+from .suite_evidence import SuiteCoverage
 from .coverage_tool import (
     combine_coverage,
+    combine_datasets,
     coverage_config_path,
     coverage_config_text,
     coverage_tool_name,
@@ -825,3 +827,20 @@ def probe_suite(
     if kind not in suite_probe.PROBES:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence
+
+
+def merge_coverage_evidence(
+    left: SuiteCoverage, right: SuiteCoverage, directory: Path,
+) -> None:
+    """Combine Python line coverage and append the remaining tests' shell traces."""
+    trace = directory / shell_syntax.TRACE_LOG
+    if trace.exists():
+        with (directory.parent / trace.name).open("ab") as combined, trace.open("rb") as source:
+            shutil.copyfileobj(source, combined)
+    if left is None or right is None:
+        return
+    assert isinstance(left, test_results.CoverageEvidence)
+    assert isinstance(right, test_results.CoverageEvidence)
+    destination = directory / "joined" / ".coverage"
+    combine_datasets([left.path, right.path], destination)
+    destination.replace(right.path)

@@ -764,7 +764,8 @@ class RepoMapTests(FixtureCase):
             self.assertGreater(report_field(row, int, "cells", "architecture", "value"), 0)
         self.assertEqual(api["node"], {"module": "api"})
         self.assertEqual(report_value(api, "cells", "architecture", "value"), 0)
-        self.assertEqual(report_value(api, "cells", "detail", "value"), 2)
+        self.assertIsNone(report_value(api, "cells", "detail", "value"))
+        self.assertTrue(report_text(api, "cells", "detail", "reason"))
         self.assertTrue(report_text(footer, "label").startswith("Not in a module ("))
         self.assertIn({"file": "notes.md"},
                       [row.get("node") for row in _walk_rows(report_rows(footer, "children"))])
@@ -772,7 +773,7 @@ class RepoMapTests(FixtureCase):
         rows = {report_strings(row, "columns")[0]: row for row in report_rows(status, "children")}
         self.assertIn("elimination –", report_strings(rows["Problems by layer"], "columns"))
         untested = report_strings(rows["Limits"], "columns")[-1]
-        self.assertRegex(untested, r"^at least [1-9]\d* \([1-9]\d* not measured\) untested functions$")
+        self.assertEqual(untested, "– untested functions")
 
     def test_map_status_names_the_repository(self) -> None:
         path, snapshot = self.outline_snapshot("--only", "tree")

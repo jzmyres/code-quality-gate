@@ -28,7 +28,7 @@ from .crap_evidence import (
     CrapFacts,
     CrapUnavailableError,
 )
-from .coverage_tool import coverage_config_data, import_coverage
+from .coverage_tool import combine_datasets, coverage_config_data, import_coverage
 from .suite_evidence import CoverageEvidence, EdebugDefinition
 from .policy import GateError
 from .python_syntax import read_python
@@ -1049,23 +1049,6 @@ def _measure_crap(
     )
 
 
-def _combine_coverage(paths: list[Path], destination: Path) -> None:
-    coverage = import_coverage()
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    combined = coverage.CoverageData(str(destination))
-    try:
-        for path in paths:
-            coverage_data = coverage.CoverageData(str(path))
-            coverage_data.read()
-            combined.update(coverage_data)
-        combined.write()
-    except (coverage.CoverageException, OSError) as error:
-        raise GateError(
-            f"cannot combine coverage data from {', '.join(map(str, paths))} at "
-            f"{destination}: {error}"
-        ) from error
-
-
 def _missing_evidence(
     evidence_path: Path | None,
     suite_data: CoverageEvidence | Sequence[EdebugDefinition] | None,
@@ -1097,7 +1080,7 @@ def _measure_facts(context: AdapterContext, selected: list[str]) -> CrapFacts:
     else:
         evidence_path = context.evidence_dir / "combined-suites.coverage"
         try:
-            _combine_coverage([path for path, _settings in evidence], evidence_path)
+            combine_datasets([path for path, _settings in evidence], evidence_path)
         except (GateError, OSError) as error:
             raise CrapUnavailableError(f"coverage unreliable: {error}") from error
     CheckDeadline.mark("CRAP analysis")

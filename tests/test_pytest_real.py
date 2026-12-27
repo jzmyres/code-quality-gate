@@ -633,7 +633,7 @@ class PytestRealTests(FixtureCase):
                     mock.patch.object(sys, "executable", str(self.pytest_python)),
                     contextlib.redirect_stderr(stderr),
                 ):
-                    result = suite.run(context)
+                    result = suite.run(context, only=None, files=None, reached=frozenset())
                 expected = f"process memory bound 64 MiB exceeded while running {name}"
                 self.assertEqual(result.outcome, "fail", stderr.getvalue())
                 self.assertIn(expected, result.reason or "")

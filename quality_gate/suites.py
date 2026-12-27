@@ -42,7 +42,7 @@ def run_tests(context: AdapterContext, only: str | None = None) -> CheckResult:
     driver = SuiteDriver.declared(context.language_drivers, language)
     if driver is None:
         raise policy.GateError(f"check {context.check.id}: no suite driver for {language}")
-    return driver.run(context, only)
+    return driver.run(context, only=only, files=None, reached=frozenset())
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:

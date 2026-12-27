@@ -17,8 +17,10 @@ per-case setup, teardown and cleanup when they run inside the case. ERT needs
 
 Declare a `test_cost` check after the suite checks it consumes. Its two ceilings belong to the
 gate: 153 check medians for unchanged tests and 38 for changed tests. Neither ceiling is a policy
-key; setting either ceiling key is refused as an unknown key. In `check --preflight`, test-cost reads the
-selected suite run and judges only the changed files and selected tests.
+key; setting either ceiling key is refused as an unknown key. In the first stage and in
+`check --preflight`, test-cost reads the selected suite run and judges only the changed files and
+selected tests; a changed test over its cost ends the first stage, and the second stage joins the
+remaining tests and keeps a confirmation rerun's reading.
 
 ```toml
 [checks.test-cost]

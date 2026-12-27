@@ -123,6 +123,7 @@ class SelectedRun:
     """Hold a suite run on selected files and the files handed to its runner."""
     result: CheckResult
     files: list[str]
+    remaining: bool
 
 
 class SourceGap(NamedTuple):
@@ -434,6 +435,11 @@ class AdapterContext:
     changed_only: bool = field(default=False, kw_only=True)
     preflight: bool = field(default=False, kw_only=True)
     selection_note: str = field(default="", kw_only=True)
+    pending: bool = field(default=False, kw_only=True)
+    partial_coverage: bool = field(default=False, kw_only=True)
+    continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(
+        default_factory=dict, kw_only=True,
+    )
 
     @property
     def test_paths(self) -> frozenset[str]:

@@ -780,7 +780,7 @@ adapter = "lint"
 
     def test_old_emacs_is_refused_by_every_elisp_check_before_any_suite(self) -> None:
         _wrapper, log = self.version_probe("29.3")
-        result, document = self.run_json()
+        result, document = self.run_json("--only", "legacy-tests", "crap", "lint")
         self.assertEqual(result.returncode, 1, output(result))
         reason = "found Emacs 29.3; minimum required is Emacs 30.1"
         expected = {
@@ -800,7 +800,7 @@ adapter = "lint"
         for version in ("999999999" * 5000 + ".1", "1234567890.1", "1." * 64 + "1", "garbage"):
             with self.subTest(version=version[:32]):
                 _wrapper, log = self.version_probe(version)
-                result, document = self.run_json()
+                result, document = self.run_json("--only", "legacy-tests", "crap", "lint")
                 self.assertEqual(result.returncode, 1, output(result))
                 self.assertNotIn("Traceback", result.stderr)
                 self.assert_crap_names_the_refused_suite(document, result)
@@ -828,7 +828,7 @@ adapter = "lint"
 
     def assert_probe_refused(self, log: Path, shown: str,
                             *, truncated: bool = False, exit_code: int = 0) -> None:
-        result, document = self.run_json()
+        result, document = self.run_json("--only", "legacy-tests", "crap", "lint")
         self.assertEqual(log.read_text().splitlines(),
                          ["-Q --batch --eval (princ emacs-version)"])
         self.assertEqual(result.returncode, 1, output(result))

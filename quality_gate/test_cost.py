@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from statistics import median
 from typing import NotRequired, TypedDict
@@ -165,7 +166,8 @@ def _changed_scope(context: AdapterContext) -> _ChangedScope:
     if base is None:
         return _ChangedScope(reason="no judged diff base for the changed-test ceiling")
     try:
-        changes = discover_changed_tests(context, base.commit, names=context.check.required)
+        required = context.config.checks[context.check.id].required
+        changes = discover_changed_tests(context, base.commit, names=required)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
         return _ChangedScope(commit=base.commit, reason=str(error))
     return _ChangedScope(
@@ -205,6 +207,7 @@ class _ConfirmedCosts:
     ))
     reasons: list[str] = field(default_factory=list)
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
+    readings: dict[str, _Timing] = field(default_factory=dict)
 
     def unavailable(self, row: _Cost, reason: str) -> None:
         row["alone"] = {"status": "not measured", "reason": reason}
@@ -225,6 +228,8 @@ def _alone_timing(result: CheckResult, name: str, language: str | None) -> tuple
 def _alone(
     context: AdapterContext, row: _Cost, confirmation: _ConfirmedCosts,
 ) -> tuple[_Timing | None, str | None]:
+    if row["subject"] in confirmation.readings:
+        return confirmation.readings[row["subject"]], None
     suite = context.config.checks[row["suite"]]
     driver = SuiteDriver.declared(context.language_drivers, row["language"])
     run_alone = driver.run_alone if driver is not None else None
@@ -304,8 +309,8 @@ class _CostLimits:
 
 def _rerun_candidates(
     context: AdapterContext, candidates: list[_Cost], median_cpu: float, deadline: float,
-) -> _ConfirmedCosts:
-    confirmation = _ConfirmedCosts()
+    confirmation: _ConfirmedCosts,
+) -> None:
     confirmation.counts["candidates"] = len(candidates)
     for row in candidates:
         row["in_run_cost_medians"] = row["cost_medians"]
@@ -324,31 +329,31 @@ def _rerun_candidates(
         if timing is None:
             confirmation.unavailable(row, f"alone run of {row['subject']}: {alone_reason}")
             continue
+        confirmation.readings[row["subject"]] = timing
         calculated = timing.cpu_seconds / median_cpu
         row["cpu_seconds"] = timing.cpu_seconds
         row["wall_seconds"] = timing.wall_seconds
         row["cost_medians"] = calculated
         row["alone_cost_medians"] = calculated
         row["reading"] = "alone"
-    return confirmation
 
 
 def _confirm(
     context: AdapterContext, costs: list[_Cost], limits: _CostLimits, deadline: float,
-) -> _ConfirmedCosts:
+    confirmation: _ConfirmedCosts,
+) -> None:
     assert limits.median_cpu is not None
     candidate_ids = limits.candidates(context, costs)
     candidates = sorted(
         (row for row in costs if row["subject"] in candidate_ids),
         key=lambda row: row["subject"],
     )
-    confirmation = _rerun_candidates(context, candidates, limits.median_cpu, deadline)
+    _rerun_candidates(context, candidates, limits.median_cpu, deadline, confirmation)
     rerun = [row for row in candidates if "alone_cost_medians" in row]
     failures = limits.violations(context, rerun)
     for row in rerun:
         row["confirmed"] = row["subject"] in failures
     confirmation.counts["confirmed"] = len(failures)
-    return confirmation
 
 
 class _Measurement(TypedDict):
@@ -369,6 +374,7 @@ class _CostEvidence:
     median_cpu: float | None
     changed_ceiling: float
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
+    readings: dict[str, _Timing] = field(default_factory=dict)
 
     def costs(self) -> tuple[list[_Cost], frozenset[str]]:
         if not self.median_cpu:
@@ -454,7 +460,11 @@ def _confirmed_costs(
     )
     splits, missing = evidence.splits(costs) if costs else ([], [])
     limits = _CostLimits(evidence.median_cpu, evidence.changed_ceiling, changed_subjects, splits)
-    confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
+    confirmation = _ConfirmedCosts(readings=evidence.readings)
+    if context.pending:
+        costs = changed
+    if costs:
+        _confirm(context, costs, limits, deadline, confirmation)
     evidence.leftovers.extend(confirmation.leftovers)
     return (
         limits.judged(costs),
@@ -464,14 +474,22 @@ def _confirmed_costs(
 
 
 def _run(context: AdapterContext) -> CheckResult:
+    measure = partial(_measure_costs, scope=_changed_scope(context), readings={})
+    if context.pending:
+        context.continuations[context.check.id] = measure
+    return measure(context)
+
+
+def _measure_costs(
+    context: AdapterContext, *, scope: _ChangedScope, readings: dict[str, _Timing],
+) -> CheckResult:
     run = CheckRun(context.check, context.prefix)
     check = context.check
     spec = check.spec
     assert isinstance(spec, _TestCostSpec)
     suites = [_suite_costs(context, name) for name in check.required]
     median_cpu, median_reason = _check_median(check, suites)
-    scope = _changed_scope(context)
-    evidence = _CostEvidence(suites, scope, median_cpu, spec.changed_ceiling)
+    evidence = _CostEvidence(suites, scope, median_cpu, spec.changed_ceiling, readings=readings)
     findings, measurement, confirmation_reasons = _confirmed_costs(
         context, evidence, run.start + ADAPTER.budget_seconds(spec),
     )

@@ -289,6 +289,28 @@ class TestCostTests(FixtureCase):
         self.assertEqual(report_value(cost, "measurement", "confirmation"),
                          {"candidates": 1, "rerun": 1, "confirmed": 0, "not_measured": 0})
 
+    def test_changed_cost_is_confirmed_once_before_the_remaining_cases(self) -> None:
+        """Keep the isolated timing when the full suite also puts the test over its limit."""
+        self._configure(ceiling=4, run=_UNITTEST_RUN)
+        self._add_timed_cases(0.01, filename="test_other.py")
+        other = "tests/test_other.py"
+        self.add_file(other, self.read_file(other) + (
+            "        with open('visits', 'a') as log:\n            log.write('other ')\n"
+        ))
+        subject = self._add_order_dependent_test()
+        sample = "tests/test_sample.py"
+        self.add_file(sample, self.read_file(sample) + (
+            "        with open('visits', 'a') as log:\n"
+            "            log.write('suite ' if self.readings['test_case_2'] == 1.0 else 'alone ')\n"
+        ))
+        result, document = self.run_json("--full", "--diff-base", "HEAD")
+        self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
+        self.assertEqual(self.read_file("visits").split(), ["suite", "alone", "other"])
+        cost = self.check_by_id(document, "test-cost")
+        changed = report_rows(cost, "measurement", "changed_tests")
+        self.assertEqual(next(row["reading"] for row in changed if row["subject"] == subject), "alone")
+        self.assertEqual(report_value(cost, "measurement", "measured_tests"), 4)
+
     def test_overlapping_splits_never_mix_alone_and_in_run_costs(self) -> None:
         """Only the first group crosses the general ceiling before confirmation."""
         self._configure(ceiling=test_cost.STANDARD_CEILING, run=_UNITTEST_RUN)

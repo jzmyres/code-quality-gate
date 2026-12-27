@@ -8,12 +8,15 @@ CRAP is built into the standard profile and is declared nowhere. Each production
 scored from the coverage of every suite that measures it, and a language with code and no such
 suite is refused by name. The threshold is 6 with no baseline. Test-flagged and non-code files are
 skipped. If a suite fails, CRAP reports `unsupported` with `coverage unreliable: CHECK did not
-pass`. In `check --preflight`, CRAP consumes the suite run the preflight already selects and judges
-only the changed files. Changed Python or Emacs Lisp code that no selected test executes scores as unexecuted, as
-it does in a full run. A changed shell script that no selected test starts is not measured. When the
-selection ran under a module graph incomplete with unresolved rows, a finding with uncovered points
-carries the message `the module graph is incomplete with N unresolved rows; a test outside the
-selection may cover the code`.
+pass`. In the first stage and in `check --preflight`, CRAP consumes the suite run the preflight
+already selects and judges only the changed files. In the first stage a function whose complexity
+alone exceeds the bound ends the run, while a coverage finding that a remaining test may still
+cure is settled after the second stage joins the remaining tests and their coverage. Changed Python
+or Emacs Lisp code that no selected test executes scores as unexecuted, as it does in a full run. A
+changed shell script that no selected test starts is not measured. When the selection ran under a
+module graph incomplete with unresolved rows, a settled finding with uncovered points carries the
+message `the module graph is incomplete with N unresolved rows; a test outside the selection may
+cover the code`.
 
 ## Scoring
 

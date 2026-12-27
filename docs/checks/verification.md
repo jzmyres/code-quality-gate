@@ -16,8 +16,9 @@ The requirement applies to languages with a suppression reader.
   the order is wrong. Full runs and `--only verification` run those prerequisites
   first.
 
-The `verification` adapter measures verification loss. In `check --preflight` it consumes the suite
-run the preflight already selects and judges only the changed files and selected test files.
+The `verification` adapter measures verification loss. In the first stage and in
+`check --preflight` it consumes the suite run the preflight already selects and judges only the
+changed files and selected test files; the second stage joins the remaining tests' evidence.
 For each earlier
 test-producing check it records `tests:CHECK:skipped`, the skipped count, with
 the original `ran` and `skipped` counts in `measurement`. A missing or

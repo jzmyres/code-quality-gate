@@ -13,7 +13,7 @@ from support_adapters import CATALOG, STUB_ADAPTER
 
 from quality_gate import files, module_depth, shape, test_cost
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.adapters import ADAPTERS
+from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.gate_result import CheckResult
 
 __all__ = ()
@@ -410,6 +410,9 @@ class RuleCatalogTests(FixtureCase):
             self.git("commit", "-q", "-m", "record fixture inputs")
         change = args if "--diff-base" in args else (*args, "--diff-base", self.empty_base)
         selection = change[:change.index("--diff-base")]
+        if not selection:
+            selection = ("--only", *load_config(self.repo).checks)
+            change = (*selection, *change)
         introduced = self.measure_rules(*change)
         existing = self.measure_rules(*selection, "--diff-base", "HEAD")
         for adapter, rules in introduced.items():

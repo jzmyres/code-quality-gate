@@ -522,11 +522,28 @@ value is a usage error naming the option.
 `make preflight DIFF_BASE=<sha>` runs the gate on changed files and never passes a change by
 itself.
 
-`check --preflight --diff-base REV` runs inventory and hygiene, then the module graph, which the
-suites select their tests from, then every other check in policy order, including every check that
-runs a test suite or consumes suite evidence, and reports `scope: preflight`. The order in which a
-policy lists its checks does not change this, and neither does leaving the graph check to the
-standard profile.
+A full check with a diff base starts with the preflight as its first stage. The first stage holds
+inventory and hygiene, every check that reads no suite, `fails-first`, the tests the change can
+affect, and the test, cost, complexity and verification findings those tests settle. Tests the
+change adds or alters run first also when the module graph cannot narrow the rest. Only findings
+the remaining suites cannot cure end the run there: a failed test, a changed test over its cost, a
+function whose complexity alone is over its bound, and any finding of a check that reads no suite.
+A function a later test may still cover is not failed in the first stage. When the first stage fails,
+it finishes all its checks, reports what did not start as `not run` with the first stage as its
+reason in the print and JSON result, and rejects. When it passes, the second stage runs the
+remaining tests, joins their evidence and coverage with the first stage, and runs each check once;
+a test-cost confirmation rerun keeps its reading. A suite that cannot run a part of its tests runs
+whole in the second stage and the result records which suite it was. When the change can affect
+every test file, its own tests still run first and the others in the second stage. Without a diff
+base the first stage is the checks that read no suite. Within a stage checks run side by side as
+before. A passing run keeps the verdict and findings of the full run.
+
+`check --preflight --diff-base REV` is that first stage by itself: one definition for both. It
+runs inventory and hygiene, the module graph, which the suites select their tests from, the
+checks that read no suite, `fails-first`, the tests the change can affect, and the suite-evidence
+checks on the evidence those tests settle, in policy order, and reports `scope: preflight`. The
+order in which a policy lists its checks does not change the graph first, and neither does leaving
+the graph check to the standard profile.
 `--diff-base REV` is required, and `resolved_base` and `changed_paths` come from it. Without it, the
 run is a usage error naming `--preflight` and `--diff-base`. `--preflight` cannot be combined with
 `--full` or `--only`. Each conflict names both flags
@@ -534,7 +551,7 @@ before any check runs. A preflight
 never decides `accepted`. Its result has `preflight.changed_only`, `preflight.widened` and
 `preflight.selected`, in policy order, and `preflight.graph` with `incomplete` and `unresolved`:
 whether the module graph the selection used is incomplete and how many unresolved rows it holds.
-A check skipped because inventory
+A complete staged run reports these first-stage fields as well. A check skipped because inventory
 failed is reported in its own check row instead. Its passing summary line starts with
 `check: preflight passed`.
 
@@ -563,10 +580,11 @@ the code` in its `message`.
 In a preserving commit range, `fails-first` also blocks every public name added or removed since the
 base, because such a range changes the public interface and must be labelled behaviour change.
 
-A preflight runs a `tests` check only on the files that reach the change, for Python and Emacs Lisp
-alike. It selects the files the check selects that are changed paths or that transitively import a
-changed path through the edges the `module_graph` check measured first in the same run, whatever
-their names, and lists `{id, files}` in `preflight.selected`. A unittest command, or the shared
+The first stage runs a `tests` check only on the files that reach the change and the test files the
+change adds or alters, for Python and Emacs Lisp alike. It selects the files the check selects that
+are changed paths or that transitively import a changed path through the edges the `module_graph`
+check measured first in the same run, whatever their names, and lists `{id, files}` in
+`preflight.selected`. A unittest command, or the shared
 unittest runner, loads each selected file that its discovery would load under the `-s` start
 directory: a file matching the `-p` pattern, or a package `__init__.py` discovery visits. Standard
 unittest discovery loads it, so the file contributes exactly what unittest loads from that module
@@ -579,18 +597,17 @@ When the selection holds no test file, or the runner reports with exit status 5 
 discovered no test in the selected files, or the selected test files define no ERT test, no test
 runs, the check passes, and its reason says
 `no test file imports the change: no test ran`. Unresolved rows do not widen the selection: the
-tests the graph knows reach the change run. The suite runs whole instead, with
-`{id, reason}` in `preflight.widened`, when neither the policy nor the standard profile gives the
-tree a `module_graph` check, the graph was not extracted or has a reader refusal, no
+tests the graph knows reach the change run. The suite runs whole in the second stage, with
+`{id, reason}` in `preflight.widened` saying so, when neither the policy nor the standard profile
+gives the tree a `module_graph` check, the graph was not extracted or has a reader refusal, no
 path changed since the diff base, a changed path is not a module in the graph or no longer exists, a changed code file is not reached
 by any test file, a changed path is the policy file or the tool lock, a changed path is the suite's
 entry point, the command built for
 the suite cannot carry a selection, a unittest command is not discovery with `-s` or passes a positional discovery argument, or a package
 `__init__.py` at or below its start directory on the way to a selected file defines `load_tests`. A changed code file no test file
 reaches is named in the reason. A change to the gate's own source does not by itself run a suite
-whole: the graph says which tests reach it.
-A preflight never refuses to run a suite. A selected failing test rejects
-the preflight as it rejects the full run.
+whole: the graph says which tests reach it. Changed tests always run in the first stage when the
+suite can select them. A selected failing test rejects the run as it rejects the full run.
 
 Ownership is static: a literal launch is a measured dependency edge, so a test that launches
 changed code by a literal path is selected; a test that reaches code through a computed subprocess
@@ -605,8 +622,8 @@ subprocesses, Git-configured external helpers, partial-clone lazy fetching, and 
 The result schema is `3`. Its
 top-level keys are `schema`, `gate_version`, `revision`, `dirty`, `policy_sha256`, `decision`, `state`,
 `checks`, `ledger`, `rules`. A `decision = "error"` document also has `error`, a
-`check --only` document has `selected`, and a finalized `check --preflight` document has
-`preflight`. The `rules` object has `ran` and `not_run` arrays of catalog rule ids. A clean result
+`check --only` document has `selected`, and a staged run or finalized `check --preflight` document
+has `preflight`. The `rules` object has `ran` and `not_run` arrays of catalog rule ids. A clean result
 proves every rule that ran found nothing, and it names the rules that did not run. The final
 `check: passed` line lists both groups too. A rule ran when a check of its adapter measured a file in
 a language the rule reads; a repository-wide rule ran when its check completed with a verdict.

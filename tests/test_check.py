@@ -634,18 +634,22 @@ class ConcurrentCheckTests(FixtureCase):
         suite_done = self.base / "suite-done"
         command_done = self.base / "command-done"
 
+        last_finished = self.base / "last-finished"
+
         def run(context: AdapterContext) -> CheckResult:
             match context.check.id:
                 case "suite":
                     self.assertEqual(os.getpid(), parent)
                     self.assertTrue(all(path.exists() for path in finished))
+                    self.assertTrue(last_finished.exists())
                     suite_done.touch()
                 case "command":
                     self.assertEqual(os.getpid(), parent)
                     self.assertTrue(suite_done.exists())
                     command_done.touch()
                 case "last":
-                    self.assertTrue(command_done.exists())
+                    self.assertFalse(suite_done.exists())
+                    last_finished.touch()
                 case _:
                     (self.base / f"{context.check.id}-finished").touch()
             return stub_check_result(context.check, 60)

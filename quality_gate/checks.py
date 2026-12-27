@@ -215,17 +215,43 @@ class _ChangedOnly:
     report: _PreflightReport | None = None
     runs: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
     selected_unresolved: dict[str, int] = field(default_factory=dict)
+    uncertain: set[str] = field(default_factory=set)
+    standalone: bool = False
+    deferred: set[str] = field(default_factory=set)
+    pending: set[str] = field(default_factory=set)
+    elapsed: dict[str, float] = field(default_factory=dict)
+    continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
+
+    @property
+    def unfinished(self) -> set[str]:
+        """Name the suites with remaining cases and the checks wholly deferred to stage two."""
+        return self.pending | self.deferred
+
+    def limited(self, check: CheckDef) -> bool:
+        """Select changed paths for a partial consumer until its last suite has finished."""
+        return check.id in self.checks or not self.unfinished.isdisjoint(check.required)
 
     def files(self, check: CheckDef, files: list[str]) -> list[str]:
         """Return the inventory files the check measures."""
-        if check.id not in self.checks or check_descriptor(check).affected_by_change:
+        if not self.limited(check) or check_descriptor(check).affected_by_change:
             return files
         return [path for path in files if path in self.paths]
 
-    def descriptor(self, check_id: str, descriptor: AdapterDescriptor) -> AdapterDescriptor:
-        """Return the descriptor whose run measures the check, on selected tests when the plan chose them."""
-        run = self.runs.get(check_id)
-        return descriptor if run is None else replace(descriptor, run=run)
+    def prepare(
+        self, check: CheckDef, descriptor: AdapterDescriptor,
+    ) -> tuple[CheckDef, Callable[[AdapterContext], CheckResult]]:
+        """Bind the check to the available evidence and the work left for this stage."""
+        required = tuple(name for name in check.required if name not in self.deferred)
+        assert descriptor.run is not None
+        effective = replace(check, descriptor=descriptor, required=required)
+        return effective, self.runs.get(check.id, descriptor.run)
+
+    def defer(self, config: Config, identifier: str) -> None:
+        """Postpone checks for which no prerequisite can deliver first-stage evidence."""
+        self.deferred.add(identifier)
+        for check in config.checks.values():
+            if check.required and self.deferred.issuperset(check.required):
+                self.deferred.add(check.id)
 
     def widen(self, check_id: str, reason: str) -> None:
         """Record in policy order that the check measures its whole scope, and why."""
@@ -236,7 +262,7 @@ class _ChangedOnly:
 
     def graph_status(self, completed: Mapping[str, CheckResult]) -> _PreflightGraph:
         """Report whether the configured graph is incomplete and how many unresolved rows it holds."""
-        if not self.graph:
+        if self.graph not in completed:
             return _PreflightGraph(incomplete=False, unresolved=0)
         result = completed[self.graph]
         graph = result.graph
@@ -253,20 +279,21 @@ class _ChangedOnly:
         if check_id not in self.suites:
             return
         reach = _GraphReach(self.graph, completed)
-        if self.graph in completed:
-            assert self.report is not None
-            self.report["graph"] = self.graph_status(completed)
-        reasons = self.suites[check_id] or [
-            *reach.gaps(self.root, self.paths), *reach.unreached(self.paths, classes),
-        ]
-        if reasons:
+        assert self.report is not None
+        self.report["graph"] = self.graph_status(completed)
+        gaps = self.suites[check_id] or reach.gaps(self.root, self.paths)
+        reached = self.paths
+        if gaps:
+            self.uncertain.add(check_id)
+        if reasons := gaps or reach.unreached(self.paths, classes):
             self.widen(check_id, "; ".join(reasons))
-            return
-        self.runs[check_id] = partial(self._run_selection, reached=reach.reached(self.paths))
+        else:
+            reached = reach.reached(self.paths)
+        self.runs[check_id] = partial(self._run_selection, reached=reached)
 
     def selection_note(self, check: CheckDef) -> str:
         """Name the incomplete selection a coverage check judges when its graph has unresolved rows."""
-        if check.id not in self.checks:
+        if not self.limited(check):
             return ""
         rows = max((self.selected_unresolved.get(name, 0) for name in check.required), default=0)
         if not rows:
@@ -278,15 +305,29 @@ class _ChangedOnly:
 
     def _run_selection(self, context: AdapterContext, *, reached: frozenset[str]) -> CheckResult:
         descriptor = check_descriptor(context.check)
-        assert descriptor.run_selection is not None and descriptor.run is not None and self.report is not None
+        assert descriptor.run_selection is not None and self.report is not None
+        identifier = context.check.id
+        language = context.check.suite_language
+        assert language is not None
+        files = frozenset(context.test_files(language))
+        if files.issubset(reached):
+            self.uncertain.add(identifier)
+            reached = self.paths
         outcome = descriptor.run_selection(context, reached)
         if isinstance(outcome, str):
-            self.widen(context.check.id, outcome)
-            return descriptor.run(context)
-        selected = _PreflightSelected(id=context.check.id, files=outcome.files)
-        self.report["selected"].append(selected)
-        self.selected_unresolved[context.check.id] = self.report["graph"]["unresolved"]
+            reason = f"{outcome}; the suite runs whole in the second stage"
+            self.widen(identifier, reason)
+            self.defer(context.config, identifier)
+            return _not_run(context.check, reason)
+        self.report["selected"].append(_PreflightSelected(id=identifier, files=outcome.files))
+        self.selected_unresolved[identifier] = self.report["graph"]["unresolved"]
         outcome.result.test_selection = frozenset(outcome.files)
+        if outcome.remaining:
+            self.pending.add(identifier)
+            if self.selected_unresolved[identifier]:
+                self.uncertain.add(identifier)
+        else:
+            self.uncertain.discard(identifier)
         return outcome.result
 
 
@@ -396,13 +437,12 @@ class _ResultEvidence:
 class _FinalizeSelection:
     selected: list[str] | None
     scope: CheckScope
-    preflight: _PreflightReport | None = None
     changed_only: _ChangedOnly | None = None
 
     @property
     def unevaluated(self) -> str | None:
         """Name the partial or preflight run kind, or None for a complete run."""
-        if self.preflight is not None:
+        if self.scope.name == _PREFLIGHT:
             return _PREFLIGHT
         return _PARTIAL if self.selected is not None else None
 
@@ -437,10 +477,12 @@ def _run_check(
 ) -> CheckResult:
     descriptor = check_descriptor(check)
     deadline: CheckDeadline
-    with CheckDeadline.scope(check.id, time.monotonic(), descriptor.budget_seconds(check.spec)) as deadline:
+    started = time.monotonic() - execution.changed_only.elapsed.get(check.id, 0.0)
+    with CheckDeadline.scope(check.id, started, descriptor.budget_seconds(check.spec)) as deadline:
         start = deadline.started
-        effective = replace(check, descriptor=descriptor)
         narrowing = execution.changed_only
+        effective, run = narrowing.prepare(check, descriptor)
+        narrowed = narrowing.limited(check)
         files = narrowing.files(check, workspace.files)
         context = AdapterContext(
             workspace.root,
@@ -455,17 +497,18 @@ def _run_check(
             inventory_files=workspace.files,
             language_drivers=language_drivers(),
             graph_cache=execution.graph_cache,
-            changed_only=check.id in narrowing.checks,
-            preflight=narrowing.report is not None,
+            changed_only=narrowed,
+            preflight=narrowing.standalone,
+            pending=not narrowing.unfinished.isdisjoint(check.required),
+            partial_coverage=not (narrowing.uncertain | narrowing.deferred).isdisjoint(check.required),
+            continuations=narrowing.continuations,
             selection_note=narrowing.selection_note(check),
         )
-        selected_descriptor = narrowing.descriptor(check.id, descriptor)
         try:
             with runner.missing_tools(SourceLanguage.of_interpreter) as missing:
-                assert selected_descriptor.run is not None
                 empty = empty_class_selection(context)
                 if empty is None:
-                    result = selected_descriptor.run(context)
+                    result = run(context)
                 else:
                     names, detail = empty
                     reason = f"0 files (no files selected, classes: {', '.join(names) or 'none'})"
@@ -474,7 +517,7 @@ def _run_check(
                         outcome = CheckOutcome.FAIL
                         reason = f"{reason}. {detail}; zero inputs is not a pass"
                     result = CheckRun(effective, context.prefix).result(
-                        outcome, budget_seconds=selected_descriptor.budget_seconds(check.spec),
+                        outcome, budget_seconds=descriptor.budget_seconds(check.spec),
                         reason=reason, measurement={_FILES_MEASURED: 0},
                     )
                     result.duration_seconds = 0.0
@@ -566,7 +609,7 @@ def _run_selected_check(
         result.duration_seconds = 0.0
         return result
     evidence_dir = directory / check.id
-    evidence_dir.mkdir()
+    evidence_dir.mkdir(exist_ok=True)
     prefix = f"check: {check.id}"
     try:
         return _run_check(
@@ -625,9 +668,11 @@ class CheckProgress:
         assert started is not None
         self._write("done", check=identifier, state=state, seconds=time.monotonic() - started)
 
-    def done(self, result: CheckResult) -> None:
+    def done(self, result: CheckResult, dispatch: _ConfiguredDispatch | None = None) -> None:
         """Report the completed check's state and elapsed time."""
         if self._pending is not None:
+            if dispatch is not None and dispatch.awaiting(result.id):
+                return
             state = "not measured"
             if result.is_measured():
                 state = result.outcome.replace("_", " ")
@@ -661,6 +706,7 @@ class _UnitDelivery:
     failed_reads: list[str]
     failure: tuple[_FailureLink, ...] = ()
     check_id: str | None = None
+    continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -686,7 +732,11 @@ def _measure_unit_in_worker(
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
         return _UnitDelivery(None, None, ReadRecord.current().failures, _failure_chain(error), failing)
-    return _UnitDelivery(results, resolved_tools(), ReadRecord.current().failures)
+    resume = dispatch.dependencies.changed_only.continuations
+    return _UnitDelivery(
+        results, resolved_tools(), ReadRecord.current().failures,
+        continuations={row.id: resume[row.id] for row in results if row.id in resume},
+    )
 
 
 @dataclass(frozen=True)
@@ -697,12 +747,21 @@ class _ConfiguredDispatch:
     completed: dict[str, CheckResult]
     closures: dict[str, set[str]]
 
+    def awaiting(self, identifier: str) -> bool:
+        """Keep one progress interval open until the check has all of its suite evidence."""
+        plan = self.dependencies.changed_only
+        needed = self.closures[identifier] | {identifier}
+        return not plan.standalone and not needed.isdisjoint(plan.unfinished)
+
     def measure(self, unit: _Unit) -> Iterator[CheckResult]:
         self.dependencies.graph_cache.clear()
         for check in unit:
-            visible = (self.closures[check.id] | {Builtin.INVENTORY}).intersection(self.completed)
-            prior = {identifier: self.completed[identifier] for identifier in visible}
-            self.dependencies.changed_only.select(check.id, self.completed, self.workspace.classes)
+            plan = self.dependencies.changed_only
+            plan.select(check.id, self.completed, self.workspace.classes)
+            visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
+            prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
+            if check.id in plan.deferred:
+                continue
             outcome = _run_selected_check(
                 check,
                 self.directory,
@@ -817,11 +876,12 @@ def _emit_delivery(
 ) -> None:
     assert delivery.results is not None
     for result in delivery.results:
-        progress.done(result)
+        progress.done(result, dispatch)
     parent = resolved_tools()
     if parent is not None and delivery.resolutions is not None:
         for tool_name, resolution in delivery.resolutions.items():
             parent.setdefault(tool_name, resolution)
+    dispatch.dependencies.changed_only.continuations.update(delivery.continuations)
     results.extend(delivery.results)
     dispatch.completed.update({result.id: result for result in delivery.results})
 
@@ -885,7 +945,7 @@ def _apply_deliveries(
         with _replay_diagnostics(dispatch, unit, delivery, collected.failures, results):
             progress.start_unit(unit)
             for result in dispatch.measure(unit):
-                progress.done(result)
+                progress.done(result, dispatch)
                 results.append(result)
     if collected.failures:
         first, *rest = collected.failures
@@ -893,16 +953,6 @@ def _apply_deliveries(
         error = GateError(f"concurrent worker for check {first.check_id} failed: {detail}")
         _add_worker_notes(error, rest)
         raise error
-
-
-def _dispatch_batch(
-    dispatch: _ConfiguredDispatch, batch: list[_Unit], results: list[CheckResult], progress: CheckProgress,
-) -> None:
-    if runner.Workers.pool() > 1 and len(batch) > 1:
-        collected = _dispatch_workers(dispatch, batch, results, progress)
-    else:
-        collected = _BatchDelivery([None] * len(batch))
-    _apply_deliveries(dispatch, batch, collected, results, progress)
 
 
 def _pinned_diff_base(root: Path, selection: _PolicySelection) -> DiffBaseOverride:
@@ -928,6 +978,92 @@ def _prepare_dispatch(
         {result.id: result for result in results if result.id == Builtin.INVENTORY},
         _requirement_closures(workspace.config),
     )
+
+
+def _not_run(check: CheckDef, reason: str) -> CheckResult:
+    descriptor = check_descriptor(check)
+    result = CheckRun(check, f"check: {check.id}").result(
+        "unsupported", execution="not_run", reason=reason, satisfied=False,
+        budget_seconds=descriptor.budget_seconds(check.spec),
+    )
+    result.duration_seconds = 0.0
+    return result
+
+
+def _first_stage_checks(
+    checks: list[CheckDef], plan: _ChangedOnly,
+) -> list[CheckDef]:
+    first = [check for check in checks if check.id not in plan.deferred]
+    if plan.graph:
+        first.sort(key=lambda check: not check_descriptor(check).read_only_graph)
+    return first
+
+
+def _stage_blockers(results: list[CheckResult], plan: _ChangedOnly) -> list[str]:
+    return [
+        result.id for result in results if result.id not in plan.deferred and not result.is_satisfied()
+    ]
+
+
+def _stopped_checks(
+    dispatch: _ConfiguredDispatch, checks: list[CheckDef], blockers: list[str], progress: CheckProgress,
+) -> None:
+    plan = dispatch.dependencies.changed_only
+    completed = dispatch.completed
+    reason = f"not started because the first stage failed ({', '.join(blockers)})"
+    for check in checks:
+        if check.id in plan.deferred:
+            completed[check.id] = _not_run(check, reason)
+            continue
+        result = completed[check.id]
+        if check.id in plan.pending:
+            result.summary = f"{result.summary}; remaining tests not run: {reason}"
+        if dispatch.awaiting(check.id):
+            progress.done(result)
+
+
+def _run_stages(
+    dispatch: _ConfiguredDispatch, checks: list[CheckDef],
+    results: list[CheckResult], progress: CheckProgress,
+) -> None:
+    plan = dispatch.dependencies.changed_only
+    offset = len(results)
+    _run_batches(dispatch, _first_stage_checks(checks, plan), results, progress)
+    if blockers := _stage_blockers(results, plan):
+        _stopped_checks(dispatch, checks, blockers, progress)
+    elif not plan.standalone:
+        _finish_suites(dispatch, checks, results, progress)
+    else:
+        for identifier in plan.deferred:
+            dispatch.completed.pop(identifier, None)
+    ordered = dispatch.workspace.config.ordered_checks(set(dispatch.completed))
+    results[offset:] = [dispatch.completed[name] for name in ordered]
+
+
+def _finish_suites(
+    dispatch: _ConfiguredDispatch, checks: list[CheckDef],
+    results: list[CheckResult], progress: CheckProgress,
+) -> None:
+    plan = dispatch.dependencies.changed_only
+    remaining = [check for check in checks if dispatch.awaiting(check.id)]
+    dependencies = replace(dispatch.dependencies, changed_only=_ChangedOnly(
+        checks=(), paths=frozenset(), runs=plan.continuations,
+        elapsed={result.id: result.duration_seconds for result in results},
+    ))
+    final = replace(dispatch, dependencies=dependencies)
+    _run_batches(final, remaining, results, progress)
+
+
+def _run_batches(
+    dispatch: _ConfiguredDispatch, checks: list[CheckDef],
+    results: list[CheckResult], progress: CheckProgress,
+) -> None:
+    for batch in _policy_batches(checks, dispatch.closures):
+        if runner.Workers.pool() > 1 and len(batch) > 1:
+            collected = _dispatch_workers(dispatch, batch, results, progress)
+        else:
+            collected = _BatchDelivery([None] * len(batch))
+        _apply_deliveries(dispatch, batch, collected, results, progress)
 
 
 def run_policy_checks(
@@ -963,8 +1099,8 @@ def run_policy_checks(
                 ),
                 results=results,
             )
-            for batch in _policy_batches(selected_checks, dispatch.closures):
-                _dispatch_batch(dispatch, batch, results, progress)
+            execute = _run_batches if selection.changed_only is None else _run_stages
+            execute(dispatch, selected_checks, results, progress)
         except BaseException:
             _remove_run_directory(run_directory, report=True)
             raise
@@ -1007,8 +1143,9 @@ def _result_document(
         ledger=ledger.public_rows(evidence.results),
         rules=measurement_payload(rule_report(evidence.results)),
     ))
-    if selection.preflight is not None:
-        document[_PREFLIGHT] = measurement_payload(selection.preflight)
+    if selection.changed_only is not None:
+        assert selection.changed_only.report is not None
+        document[_PREFLIGHT] = measurement_payload(selection.changed_only.report)
     elif selection.selected is not None:
         document["selected"] = list(selection.selected)
     return document
@@ -1202,6 +1339,32 @@ def _suite_plan(root: Path, config: Config, narrowed: _ChangedOnly) -> _ChangedO
     return replace(narrowed, root=root, suites=suites, graph=next(iter(graphs), ""))
 
 
+def _stage_plan(root: Path, config: Config, scope: CheckScope) -> _ChangedOnly:
+    report = _PreflightReport(
+        changed_only=[], widened=[], selected=[],
+        graph=_PreflightGraph(incomplete=False, unresolved=0),
+    )
+    if scope.judged.base is None:
+        plan = _ChangedOnly(checks=(), paths=frozenset(), order=tuple(config.checks), report=report)
+        for check in config.checks.values():
+            descriptor = check_descriptor(check)
+            if descriptor.needs_suite:
+                plan.defer(config, check.id)
+            if descriptor.run_selection is not None:
+                plan.widen(check.id, "no diff base: the suite runs whole in the second stage")
+        return plan
+    if scope.name != _PREFLIGHT:
+        assert scope.changed is not None
+        plan = _ChangedOnly(checks=(), paths=scope.changed, order=tuple(config.checks), report=report)
+        return _suite_plan(root, config, plan)
+    narrowed, widened = _changed_only_plan(root, config, scope)
+    report["changed_only"] = list(narrowed.checks)
+    report["widened"] = widened
+    return _suite_plan(root, config, replace(
+        narrowed, order=tuple(config.checks), report=report, standalone=True,
+    ))
+
+
 def _changed_only_plan(
     root: Path, config: Config, scope: CheckScope,
 ) -> tuple[_ChangedOnly, list[_PreflightWidened]]:
@@ -1299,9 +1462,9 @@ def _check_command(
         results=results,
         progress=progress,
     )
-    if selection.preflight is not None:
-        assert selection.changed_only is not None
-        selection.preflight["graph"] = selection.changed_only.graph_status(
+    if selection.changed_only is not None:
+        assert selection.changed_only.report is not None
+        selection.changed_only.report["graph"] = selection.changed_only.graph_status(
             {result.id: result for result in results},
         )
     return classes
@@ -1396,26 +1559,12 @@ def _run_check_engine(
 ) -> tuple[int, gate_result.RunDocument]:
     catalog = load_guidance(ADAPTERS)
     scope = selection.scope
-    selected: list[str] | None
-    preflight: _PreflightReport | None = None
-    changed_only: _ChangedOnly | None = None
-    if scope.name == _PREFLIGHT:
-        selected = list(dict.fromkeys([*_graph_checks(config), *config.checks]))
-        narrowed, widened = _changed_only_plan(root, config, scope)
-        preflight = _PreflightReport(
-            changed_only=list(narrowed.checks),
-            widened=widened,
-            selected=[],
-            graph=_PreflightGraph(incomplete=False, unresolved=0),
-        )
-        narrowed = replace(narrowed, order=tuple(config.checks), report=preflight)
-        changed_only = _suite_plan(root, config, narrowed)
-    else:
-        selected = _selected_check_ids(config, selection.only_ids)
+    selected = _selected_check_ids(config, selection.only_ids)
+    changed_only = _stage_plan(root, config, scope) if selected is None else None
     with report.output_stream(json_output=selection.json_output):
         finalize_selection = _FinalizeSelection(
             selected=selected, scope=scope,
-            preflight=preflight, changed_only=changed_only,
+            changed_only=changed_only,
         )
         classes = _check_command(root, config, results, selection=finalize_selection, progress=progress)
         causes = _check_causes(config, results)
@@ -1626,7 +1775,7 @@ def _run_this_gate(root: Path, only: list[str] | None, base: str | None) -> str:
     """Return the result document without run identity, run measurements and guidance, which prove no rule."""
     with contextlib.redirect_stderr(io.StringIO()), ReadRecord().complete():
         selection = _check_selection(root, CheckOptions(json_output=True, only_ids=only))
-        selection.scope.judged = DiffBaseOverride.requested(root, base)
+        selection.scope.resolve(root, base)
         _code, document = _run_check_engine(
             root, load_config(root), results=[], selection=selection,
         )

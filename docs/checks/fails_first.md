@@ -11,8 +11,9 @@ A passing overlay replay that leaves entries in its private temporary directory 
     [checks.fails-first]
     adapter = "fails_first"
 
-In `check --preflight`, fails-first consumes the suite run the preflight already selects and judges
-only the changed files and selected tests.
+In the first stage and in `check --preflight`, fails-first consumes the tests the change can
+affect and judges only the changed files and selected tests. A first-stage failure ends the run
+before the remaining tests.
 
 The test classes are the convention table's test classes (see [inventory](inventory.md)); the
 policy does not declare them.

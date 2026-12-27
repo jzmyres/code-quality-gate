@@ -18,7 +18,7 @@ from quality_gate.adapter_core import AdapterContext
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import child_temporary, selected_worker_count
 from quality_gate.files import select_files
-from quality_gate.suite_evidence import EdebugDefinition
+from quality_gate.suite_evidence import EdebugDefinition, SuiteCoverage
 from quality_gate.json_input import JsonObject, JsonValue, field, load_json
 from quality_gate.languages import MutationRunner, MutationSuite
 from quality_gate.policy import (
@@ -807,3 +807,11 @@ def probe_suite(
             f"(qg-elisp-child--probe-run {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     return test_results.run_probe(suite_command(form, spec.load_path), root, report, spec.budget_seconds)
+
+
+def merge_edebug_evidence(
+    left: SuiteCoverage, right: SuiteCoverage, _directory: Path,
+) -> None:
+    """Combine the visits and entry flags recorded by the two groups of ERT tests."""
+    if isinstance(left, list) and isinstance(right, list):
+        sum_edebug_definitions(right, left)

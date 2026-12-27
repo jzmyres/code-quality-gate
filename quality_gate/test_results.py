@@ -7,6 +7,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
+from functools import partial
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, TypedDict
 
@@ -15,7 +16,7 @@ from .files import MeasurementUnavailableError
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload,
 )
-from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition
+from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition, SuiteCoverage
 from .suite_journal import read as read_journal
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
@@ -510,7 +511,7 @@ class SuiteRead:
     report: Path | None = None
     coverage: Callable[[], CoverageEvidence] | None = None
     evidence_path: Path | None = None
-    adapter_data: CoverageEvidence | Sequence[EdebugDefinition] | None = None
+    adapter_data: SuiteCoverage = None
     tool: dict[str, str] | None = None
     definitions: Sequence[EdebugDefinition] | None = None
     leaks_measured: bool = False
@@ -566,11 +567,12 @@ class SuiteDriver:
     selection_refusal: Callable[[AdapterContext, tuple[str, ...]], str | None] = (
         lambda _context, _chosen: None
     )
+    merge_evidence: Callable[[SuiteCoverage, SuiteCoverage, Path], None]
     sharded_sampling: bool = False
 
     def run(
-        self, context: AdapterContext, only: str | None = None, *,
-        files: tuple[str, ...] | None = None, reached: frozenset[str] = frozenset(),
+        self, context: AdapterContext, *, only: str | None,
+        files: tuple[str, ...] | None, reached: frozenset[str],
     ) -> CheckResult:
         """Run the configured suite, a single named case, or the tests selected by file."""
         sampler = Sampler()
@@ -628,12 +630,63 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     assert language is not None
     driver = SuiteDriver.declared(context.language_drivers, language)
     assert driver is not None
-    chosen = [] if not reached else sorted(reached.intersection(context.test_files(language)))
-    reason = driver.selection_refusal(context, tuple(chosen))
+    files = context.test_files(language) if reached else []
+    reason = driver.selection_refusal(context, tuple(files))
     if reason is not None:
         return reason
-    result = driver.run(context, files=tuple(chosen), reached=reached)
-    return SelectedRun(result, chosen)
+    chosen = sorted(reached.intersection(files))
+    result = driver.run(context, only=None, files=tuple(chosen), reached=reached)
+    rest = tuple(sorted(set(files).difference(chosen)))
+    if rest or result.tests_ran == 0:
+        context.continuations[context.check.id] = partial(
+            _remaining_tests, first=result, driver=driver, files=rest,
+        )
+    return SelectedRun(result, chosen, context.check.id in context.continuations)
+
+
+def _remaining_tests(
+    context: AdapterContext, *, first: CheckResult, driver: SuiteDriver, files: tuple[str, ...],
+) -> CheckResult:
+    """Complete one suite, preserving the original budget and requiring a nonempty full run."""
+    directory = context.evidence_dir / "remaining"
+    directory.mkdir()
+    remaining = replace(context, evidence_dir=directory)
+    second = driver.run(
+        remaining, only=None, files=files if first.tests_ran else None, reached=frozenset(),
+    )
+    if second.tests_ran == 0 and second.is_satisfied():
+        return replace(first, test_selection=None, ledger=())
+    if second.is_satisfied():
+        driver.merge_evidence(first.adapter_data, second.adapter_data, directory)
+    if first.tests_ran:
+        _join_records(first, second)
+    return second
+
+
+def _join_records(first: CheckResult, second: CheckResult) -> None:
+    """Preserve native case evidence, including occurrences with identical names."""
+    rows = reported_test_rows(first) + reported_test_rows(second)
+    for position, row in enumerate(rows):
+        row["position"] = position
+    second.report_fields["test_results"] = rows
+    second.test_records = first.test_records or second.test_records
+    second.test_sources = _combined_sources(first.test_sources, second.test_sources)
+    second.findings = [*first.findings, *second.findings]
+    if second.tests_ran is None:
+        return
+    assert first.tests_ran is not None and first.tests_skipped is not None
+    assert second.tests_skipped is not None
+    second.tests_ran += first.tests_ran
+    second.tests_skipped += first.tests_skipped
+    counts = _Counts(second.tests_ran, second.tests_skipped)
+    second.measurement = {ResultField.TESTS: counts.executed}
+    counts.describe(second, second.tool)
+
+
+def _combined_sources(first: frozenset[str] | None, second: frozenset[str] | None) -> frozenset[str] | None:
+    if first is None or second is None:
+        return None
+    return first | second
 
 
 def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckResult:

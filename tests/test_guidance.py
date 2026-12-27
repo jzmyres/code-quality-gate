@@ -98,7 +98,7 @@ class GuidanceTests(FixtureCase):
         items = self.item_lines(result.stderr)
         self.assertEqual([line.split()[1].rstrip(":") for line in items], ["tests", "smoke"])
         self.assertEqual(items[0], lines[lines.index("check: fix first:") + 1])
-        self.assertIn("tests/failure: test_fail.Fail.test_fail: value 1 exceeds bound 0", items[0])
+        self.assertIn("tests: not measured: not started because the first stage failed (smoke)", items[0])
         self.assertIn("smoke", items[1])
 
     def test_findings_with_one_cause_in_one_file_share_one_item_with_their_number(self) -> None:

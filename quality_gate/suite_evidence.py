@@ -1,6 +1,7 @@
 """Carry suite evidence shared by language readers and result assembly."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
@@ -23,3 +24,6 @@ class EdebugDefinition(TypedDict):
     reached: int
     visits: list[int]
     entered: bool
+
+
+type SuiteCoverage = CoverageEvidence | Sequence[EdebugDefinition] | None

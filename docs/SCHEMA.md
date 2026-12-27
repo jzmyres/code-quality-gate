@@ -492,7 +492,7 @@ Top-level keys:
   check document states its rule ids and languages on its one `Rules:` line.
 * `selected` - present only on a `check --only` result. Lists the requested check IDs and
   prerequisites in policy order.
-* `preflight` - present only on a finalized `check --preflight` result. It has `changed_only`,
+* `preflight` - present on a finalized `check --preflight` result and on a complete staged result. It has `changed_only`,
   `widened` and `selected`, each in policy order, and `graph`. `changed_only` lists the ids of the
   file-local, affected `shape` and suite-evidence checks measured on
   the changed paths alone, with suite-evidence checks judging the selected tests, and `shape`
@@ -512,7 +512,9 @@ Top-level keys:
   per changed path outside the graph, or `changed code path PATH is not reached by any test file`
   for a changed code file that no test file reaches. Unresolved rows do not widen the selection.
   Otherwise it is the suite adapter's own reason, such as
-  `the suite command COMMAND (KIND) cannot select files`. `selected`
+  `the suite command COMMAND (KIND) cannot select files`; when the suite cannot run a part of its
+  tests it runs whole in the second stage and the reason says `the suite runs whole in the second
+  stage`. `selected`
   lists one `{id, files}` object per suite check that ran on selected files, or `[]`: the sorted
   file paths handed to its runner. Python and Emacs Lisp share that rule; the Emacs Lisp runner
   loads its suite whole and runs only ERT tests defined in the selected files. The test count is the
@@ -636,7 +638,10 @@ Check keys:
 * `id`, `kind` (`inventory`, `hygiene` or `check`), `adapter`, `evidence` (array),
   `metric_version`.
 * `execution` - `completed`, `budget` (a budget expired),
-  `signal`, `error` or `not_run` (the check could not measure). It says how the
+  `signal`, `error` or `not_run` (the check could not measure or the first stage ended before it
+  started). A check that did not start has `execution = "not_run"`, `outcome = "unsupported"`,
+  `satisfied = false` and a `reason` naming the failed first stage; it counts as neither passed,
+  failed nor measured and rejects the run. It says how the
   attempt to produce evidence ended, independently of its verdict. A run that exceeds its overall limit (the sum
   of selected check budgets plus a 300-second allowance) produces a
   decision error instead of a check result. The module graph shares its 600-second budget

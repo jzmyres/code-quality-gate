@@ -960,18 +960,15 @@ class FailureCauseTests(FixtureCase):
         result, document = self.run_with_test_chain()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertIn("check: failed (a, d)\n", result.stderr)
-        self.assertIn(
-            "check: consequences (b because a; c because d; "
-            "verification because a, d)\n",
-            result.stderr,
-        )
-        self.assertEqual(self.check_by_id(document, "b")["caused_by"], ["a"])
+        self.assertIn("check: failed (d)\n", result.stderr)
+        self.assertIn("check: consequences (c because d)\n", result.stderr)
         self.assertEqual(self.check_by_id(document, "c")["caused_by"], ["d"])
-        self.assertEqual(
-            self.check_by_id(document, "verification")["caused_by"],
-            ["a", "d"],
-        )
+        for identifier in ("a", "b", "verification"):
+            with self.subTest(check=identifier):
+                row = self.check_by_id(document, identifier)
+                self.assertEqual((row["execution"], row["outcome"], row["satisfied"]),
+                                 ("not_run", "unsupported", False))
+                self.assertIn("first stage failed", str(row["reason"]))
 
 
 if __name__ == "__main__":

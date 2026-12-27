@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final
 
 from .adapter_core import AdapterContext, Measurement
@@ -30,6 +30,18 @@ class CrapFacts:
     unmeasured_files: tuple[CrapUnmeasured, ...] = ()
     failures: tuple[str, ...] = ()
     excluded_lines: dict[str, tuple[int, ...]] | None = None
+
+    def complete(self, context: AdapterContext, driver: CrapDriver, selected: list[str]) -> CrapFacts:
+        """Add only files that still need measurement against the combined coverage."""
+        covered = {row.path for row in self.records}
+        remaining = [path for path in selected if path not in covered]
+        if not remaining:
+            return self
+        fresh = driver.measure(context, remaining)
+        if self.excluded_lines is not None:
+            assert fresh.excluded_lines is not None
+            fresh.excluded_lines.update(self.excluded_lines)
+        return replace(fresh, records=self.records + fresh.records)
 
 
 @dataclass(frozen=True)

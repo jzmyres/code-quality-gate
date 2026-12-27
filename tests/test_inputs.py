@@ -155,7 +155,10 @@ class CandidateJudgedTests(FixtureCase):
             self.add_file(name, candidate)
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(
-            [row["id"] for row in report_rows(document, "checks") if not row["satisfied"]],
+            [
+                row["id"] for row in report_rows(document, "checks")
+                if not row["satisfied"] and row["execution"] != "not_run"
+            ],
             refused, output(result),
         )
         self.assertEqual(document["decision"], "rejected" if refused else "accepted", output(result))
@@ -192,7 +195,8 @@ class IdentityTests(FixtureCase):
         self.default_tool_env()
 
     def smoke_running(self, script: str, config: str = BASE_CONFIG) -> str:
-        self.add_file("tests/probe.py", script)
+        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
+        self.add_file("tests/probe.py", f'"""Change the fixture input."""\n{script}\n')
         return config.replace('[checks.smoke]\nadapter = "source_chars"\n', SMOKE_SUITE)
 
     def assert_changed_during_run(self, what: str) -> None:
@@ -202,7 +206,10 @@ class IdentityTests(FixtureCase):
         self.assertEqual(report_text(document, "error"), f"{what} changed during the run")
 
     def append_to(self, path: Path) -> str:
-        return f"open({str(path)!r}, 'a').write('\\n;; changed\\n'); print(1)"
+        return (
+            f"with open({str(path)!r}, 'a') as stream:\n"
+            "    stream.write('\\n;; changed\\n')\nprint(1)"
+        )
 
     def test_a_ruff_config_changed_during_the_run_is_an_error(self) -> None:
         path = self.add_file("ruff.toml", "line-length = 100\n")
@@ -210,7 +217,7 @@ class IdentityTests(FixtureCase):
         self.assert_changed_during_run("input ruff.toml")
 
     def test_a_ruff_config_created_during_the_run_is_an_error(self) -> None:
-        script = "open('ruff.toml', 'w').close(); print(1)"
+        script = "open('ruff.toml', 'w').close()\nprint(1)"
         self.write_config(self.smoke_running(script, LINT_POLICY))
         self.assert_changed_during_run("input ruff.toml")
 
@@ -243,7 +250,7 @@ class IdentityTests(FixtureCase):
         cache = path.parent / "__pycache__"
         cache.mkdir()
         self.write_config(self.smoke_running(
-            f"open({str(cache / 'cached.pyc')!r}, 'w').close(); {self.append_to(path)}",
+            f"open({str(cache / 'cached.pyc')!r}, 'w').close()\n{self.append_to(path)}",
         ))
         with mock.patch.object(self, "fixture_runner", return_value=self.gate / "qg.py"):
             result = self.run_qg_process("check", "--json")

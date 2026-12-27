@@ -280,3 +280,21 @@ def combine_coverage(
         raise GateError(
             f"cannot combine coverage data from {data_dir}: {error}"
         ) from error
+
+
+def combine_datasets(paths: list[Path], destination: Path) -> None:
+    """Combine independent coverage datasets PATHS into DESTINATION."""
+    coverage = import_coverage()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    combined = coverage.CoverageData(str(destination))
+    try:
+        for path in paths:
+            source = coverage.CoverageData(str(path))
+            source.read()
+            combined.update(source)
+        combined.write()
+    except (coverage.CoverageException, OSError) as error:
+        raise GateError(
+            f"cannot combine coverage data from {', '.join(map(str, paths))} at "
+            f"{destination}: {error}"
+        ) from error

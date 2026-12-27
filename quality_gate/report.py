@@ -51,7 +51,8 @@ def _check_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
         for result in results
-        if result.kind == "check" and not result.is_satisfied()
+        if result.kind == "check" and result.execution != "not_run"
+        and not result.is_satisfied()
     ]
 
 
@@ -215,6 +216,8 @@ def _ledger_gaps(result: CheckResult) -> dict[str, int]:
 
 
 def _line_prefix(result: CheckResult) -> str:
+    if result.execution == "not_run":
+        return f"check: {result.id} ({result.adapter}): not run"
     if result.outcome == CheckOutcome.FAIL:
         return f"check: {result.id}: failed"
     label = "passed" if result.outcome == CheckOutcome.PASS else result.outcome.replace("_", " ")

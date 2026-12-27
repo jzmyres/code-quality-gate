@@ -105,7 +105,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(document["preflight"], {
             "changed_only": ["chars", "crap"],
             "widened": [{"id": "tests", "reason": NO_GRAPH}],
-            "selected": [],
+            "selected": [{"id": "tests", "files": []}],
             "graph": {"incomplete": False, "unresolved": 0},
         })
 
@@ -159,7 +159,6 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         result, document = self.run_json("--preflight", "--diff-base", base)
         self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
         self.assertEqual(self._not_run_subjects(document), [
-            "tests:shell-tests:not-run:tests/helper_unrun.py",
             "tests:tests:not-run:tests/helper_unrun.py",
         ], output(result))
 
@@ -177,7 +176,7 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         result, document = self.run_json("--preflight", "--diff-base", base)
         self.assertIn("not measured: 4 (no test source reader)", result.stderr)
         self.assertEqual(
-            self._not_run_subjects(document), ["tests:shell-tests:not-run:tests/test_generated.py"],
+            self._not_run_subjects(document), [],
             output(result),
         )
 
@@ -352,7 +351,9 @@ adapter = "test_cost"
         result, document = self._preflight()
         outcomes = self._outcomes(document, "tests", "crap")
         self.assertEqual(outcomes, {"tests": "pass", "crap": "pass"}, output(result))
-        self.assertEqual(report_value(document, "preflight", "selected"), [])
+        self.assertEqual(
+            report_value(document, "preflight", "selected"), [{"id": "tests", "files": []}],
+        )
         self.assertIn(
             "changed code path pkg/d.py is not reached by any test file",
             _tests_widened_reason(document),
@@ -593,9 +594,11 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             self._assert_selected(document, "tests/test_gate.py", "test_gate.Gate.test_helper")
             self.add_file("gate/tools.lock.toml", "schema = 1\n\n")
             _, document = self._preflight()
-        self.assertEqual(report_value(document, "preflight", "selected"), [])
+        self.assertEqual(
+            report_value(document, "preflight", "selected"), [{"id": "tests", "files": []}],
+        )
         self.assertEqual(_tests_widened_reason(document), "the tool lock gate/tools.lock.toml changed")
-        self.assertEqual(len(self._ran(document)), 3)
+        self.assertEqual(report_value(self.check_by_id(document, "tests"), "measurement", "tests"), 0)
 
     def test_native_suite_selects_one_file_without_the_coverage_wheel(self) -> None:
         policy = suite_policy(run=UNITTEST_COMMAND)
@@ -708,23 +711,24 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             "def unexecuted():\n    return 1\n\n\nvalue = 1\n",
         )
         result, document = self._preflight()
-        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
         self.assertEqual(self._ran(document), [THROUGH])
         self.assertEqual(report_value(document, "preflight", "graph"), {
             "incomplete": True, "unresolved": 1,
         })
-        rows = {
-            row["subject"]: row
-            for row in report_rows(self.check_by_id(document, "crap"), "findings")
-        }
-        finding = rows["pkg/a.py:unexecuted"]
-        self.assertTrue(finding["blocking"])
         self.assertEqual(
-            finding["message"],
-            "the module graph is incomplete with 1 unresolved row; "
-            "a test outside the selection may cover the code",
+            [row["subject"] for row in report_rows(self.check_by_id(document, "crap"), "findings")
+             if row["blocking"]],
+            [],
         )
-        self.assertIn("a test outside the selection may cover the code", result.stderr)
+        full, full_document = self.delta.run_gate("--full", "--diff-base", self.delta.revision)
+        self.assertEqual((full.returncode, full_document["decision"]), (1, "rejected"), output(full))
+        self.assertIn(
+            "pkg/a.py:unexecuted",
+            [row["subject"] for row in report_rows(
+                self.check_by_id(full_document, "crap"), "findings",
+            ) if row["blocking"]],
+        )
 
     def test_preflight_suite_widens_with_reason(self) -> None:
         self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
@@ -765,17 +769,16 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 if name == "graph ordered after the suite":
                     self._assert_selected(document, "tests/test_through.py", THROUGH)
                     continue
-                tests = self.check_by_id(document, "tests")
-                measurement: dict[str, object] = {"tests": 2}
                 if name == "runner cannot select":
-                    measurement["missing_readers"] = [
-                        {"language": "python", "driver": driver, "paths": []}
-                        for driver in ("test assertions", "test leaks")
-                    ]
-                self.assertEqual(
-                    tests.get("measurement"), measurement, output(result),
-                )
-                self.assertEqual(report_value(document, "preflight", "selected"), [])
+                    self.assertNotIn("tests", [row["id"] for row in report_rows(document, "checks")])
+                    self.assertIn("runs whole in the second stage", _tests_widened_reason(document))
+                    self.assertEqual(report_value(document, "preflight", "selected"), [])
+                else:
+                    tests = self.check_by_id(document, "tests")
+                    self.assertEqual(tests.get("measurement"), {"tests": 0}, output(result))
+                    self.assertEqual(
+                        report_value(document, "preflight", "selected"), [{"id": "tests", "files": []}],
+                    )
                 rows = report_rows(document, "preflight", "widened")
                 widened, = [row for row in rows if row["id"] == "tests"]
                 self.assertIn(reason, report_text(widened, "reason"))
@@ -845,12 +848,24 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def _assert_legacy_run(
         self, result: subprocess.CompletedProcess[str], document: dict[str, object],
-        ids: list[str], *, widened: str = "",
     ) -> dict[str, object]:
         check = self._legacy_check(result, document)
         self.assertEqual(check["outcome"], "pass", output(result))
-        self.assertEqual(self._ert_ids(check), ids)
-        self.assertEqual(self._elisp_widened(document), widened)
+        self.assertEqual(self._ert_ids(check), ["fixture-a"])
+        self.assertEqual(self._elisp_widened(document), "")
+        return check
+
+    def _assert_legacy_no_selection(
+        self, result: subprocess.CompletedProcess[str], document: dict[str, object], files: list[str],
+    ) -> dict[str, object]:
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        check = self.check_by_id(document, "legacy-tests")
+        self.assertEqual(check["outcome"], "pass", output(result))
+        self.assertEqual(check.get("reason"), "no test file imports the change: no test ran")
+        self.assertEqual(
+            report_value(document, "preflight", "selected"),
+            [{"id": "legacy-tests", "files": files}],
+        )
         return check
 
     def _elisp_a_selection(
@@ -858,15 +873,36 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
         self.add_file("src/a.el", '(defun subject () "Subject." 1)\n(provide \'a)\n\n')
         result, document = self._elisp_preflight(base)
-        check = self._assert_legacy_run(result, document, ["fixture-a"])
+        check = self._assert_legacy_run(result, document)
         return result, document, check
 
-    def test_preflight_elisp_suite_evidence_judges_the_selected_run(self) -> None:
-        base = self._seed_elisp_selection(extra=(
+    def _seed_elisp_coverage(self) -> str:
+        return self._seed_elisp_selection(extra=(
             '\n[checks.crap]\nadapter = "crap"\n'
             '[checks.crap.lisp]\n'
             '\n[checks.verification]\nadapter = "verification"\n'
         ))
+
+    def test_full_check_combines_ert_visits_from_both_stages(self) -> None:
+        base = self._seed_elisp_coverage()
+        self.add_file("src/a.el", self.read_file("src/a.el") + "\n")
+        result, document = self.run_json("--full", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
+        self.assertIn("preflight", document, output(result))
+        self.assertEqual(
+            report_value(document, "preflight", "selected"),
+            [{"id": "legacy-tests", "files": ["tests/a-tests.el", "tests/suite.el"]}],
+        )
+        suite = self.check_by_id(document, "legacy-tests")
+        self.assertEqual(self._ert_ids(suite), ["fixture-a", "fixture-b"])
+        functions = report_rows(self.check_by_id(document, "crap"), "measurement", "function_measurements")
+        self.assertEqual(
+            {row["subject"]: report_value(row, "measurement", "coverage") for row in functions},
+            {"src/a.el:subject": 1.0, "src/b.el:other": 1.0},
+        )
+
+    def test_preflight_elisp_suite_evidence_judges_the_selected_run(self) -> None:
+        base = self._seed_elisp_coverage()
         result, document, _check = self._elisp_a_selection(base)
         crap = self.check_by_id(document, "crap")
         self.assertEqual(crap["outcome"], "pass", output(result))
@@ -893,11 +929,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         with (self.repo / "tests/suite.el").open("a", encoding="utf-8") as stream:
             stream.write("\n")
         result, document = self._elisp_preflight(base)
-        self._assert_legacy_run(
-            result, document, ["fixture-a", "fixture-b"],
-            widened="the suite's entry point tests/suite.el changed",
-        )
-        self.assertEqual(report_value(document, "preflight", "selected"), [])
+        self._assert_legacy_no_selection(result, document, ["tests/suite.el"])
+        self.assertEqual(self._elisp_widened(document), "the suite's entry point tests/suite.el changed")
         self.write_config(suite_policy(
             run='["{python}", "-m", "unittest", "discover", "-s", ".", "-p", "test_entry.py"]',
         ))
@@ -926,18 +959,18 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             '(defun unresolved-loader () "Load a computed name." (load computed))\n',
         )
         result, document = self._elisp_preflight(base)
-        self._assert_legacy_run(result, document, ["fixture-a"])
+        self._assert_legacy_run(result, document)
         self.assertEqual(report_value(document, "preflight", "graph", "incomplete"), True)
 
     def test_preflight_elisp_change_no_test_file_reaches_runs_the_suite_whole(self) -> None:
         base = self._seed_elisp_selection()
         self.add_file("src/c.el", '(defun orphan () "Orphan." 3)\n(provide \'c)\n')
         result, document = self._elisp_preflight(base)
-        self._assert_legacy_run(
-            result, document, ["fixture-a", "fixture-b"],
-            widened="changed code path src/c.el is not reached by any test file",
+        self._assert_legacy_no_selection(result, document, [])
+        self.assertIn(
+            "changed code path src/c.el is not reached by any test file",
+            self._elisp_widened(document),
         )
-        self.assertEqual(report_value(document, "preflight", "selected"), [])
 
     def test_preflight_elisp_selected_files_without_tests_run_nothing(self) -> None:
         self._seed_elisp_selection(extra=(
@@ -958,22 +991,18 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("src/helper.el", '(defun helper () "Helper." 5)\n(provide \'helper)\n')
         result, document = self._elisp_preflight(base)
-        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
-        check = self.check_by_id(document, "legacy-tests")
-        self.assertEqual(check["outcome"], "pass", output(result))
-        self.assertEqual(check.get("reason"), "no test file imports the change: no test ran")
+        check = self._assert_legacy_no_selection(
+            result, document, ["tests/helper.el", "tests/suite.el"],
+        )
         self.assertEqual(report_value(check, "measurement", "tests"), 0)
         self.assertIn("check: legacy-tests (tests): passed (0 tests, no test file imports the change",
                       result.stderr)
         self.assertNotIn("test_results", check)
-        self.assertEqual(
-            report_value(document, "preflight", "selected"),
-            [{"id": "legacy-tests", "files": ["tests/helper.el", "tests/suite.el"]}],
-        )
         crap = self.check_by_id(document, "crap")
-        self.assertEqual(crap["outcome"], "fail", output(result))
-        rows = report_rows(crap, "findings")
-        self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["src/helper.el:helper"])
+        self.assertEqual(crap["outcome"], "pass", output(result))
+        self.assertEqual(
+            [row["subject"] for row in report_rows(crap, "findings") if row["blocking"]], [],
+        )
 
     def test_preflight_scores_lisp_code_only_a_python_test_reaches(self) -> None:
         self._seed_elisp_selection(extra=(
@@ -990,16 +1019,17 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         ))
         self.commit_all()
         base = self.git("rev-parse", "HEAD").stdout.strip()
-        for content, blocking in (
+        cases: tuple[tuple[str, list[str]], ...] = (
             ("(defvar launched 2)\n(provide 'c)\n", []),
-            ("(defun launched () \"Launched.\" 2)\n(provide 'c)\n", ["src/c.el:launched"]),
-        ):
+            ("(defun launched () \"Launched.\" 2)\n(provide 'c)\n", []),
+        )
+        for content, blocking in cases:
             with self.subTest(blocking=blocking):
                 self.add_file("src/c.el", content)
                 result, document = self._elisp_preflight(base)
                 self.assertEqual(report_value(document, "preflight", "selected"), [
                     {"id": "legacy-tests", "files": []},
-                    {"id": "tests", "files": ["tests/test_launch.py"]},
+                    {"id": "tests", "files": []},
                 ])
                 suite = self.check_by_id(document, "legacy-tests")
                 self.assertEqual(suite.get("reason"), "no test file imports the change: no test ran")

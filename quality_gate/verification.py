@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
+from functools import partial
 from pathlib import Path
 from . import module_graph
 from .guidance import AdapterGuidance
@@ -164,14 +165,15 @@ class _CrapExclusions:
 
     @classmethod
     def measure(
-        cls, config: Config, prior: dict[str, CheckResult]
+        cls, context: AdapterContext
     ) -> "_CrapExclusions":
         exclusions = cls()
-        for check in config.checks.values():
+        for identifier in context.check.required:
+            check = context.config.checks[identifier]
             descriptor = check.descriptor
             if descriptor is None or descriptor.declaration_evidence != "excluded_lines":
                 continue
-            result = prior.get(check.id)
+            result = context.prior.get(check.id)
             if result is None:
                 raise GateError(
                     f"no-cover exclusions unreliable: {check.id} did not run"
@@ -269,10 +271,10 @@ def _count_problem(
 
 
 def _verification_findings(
-    context: AdapterContext, files: list[str], run: CheckRun,
+    context: AdapterContext, run: CheckRun, exemptions: list[Finding],
 ) -> list[Finding] | CheckResult:
     prior = context.prior
-    no_cover = _CrapExclusions.measure(context.config, prior)
+    no_cover = _CrapExclusions.measure(context)
     CheckDeadline.mark("verification test counts")
     identifiers = _read_suites(prior)
     if not identifiers:
@@ -299,7 +301,20 @@ def _verification_findings(
             rule=f"{ADAPTER.name}/skipped",
         ))
     CheckDeadline.mark("verification analysis")
-    findings = no_cover.findings() + skipped_findings
+    findings = no_cover.findings() + skipped_findings + exemptions
+    CheckDeadline.mark("verification test sources")
+    measured, excused = _suite_coverage(context)
+    for identifier, suite_files in measured.items():
+        findings.extend(_not_run_findings(context.config.checks[identifier], suite_files, excused))
+    findings.sort(key=lambda item: item.subject)
+    return findings
+
+
+def _source_exemptions(
+    context: AdapterContext, selected: list[str], scanned: frozenset[str],
+) -> list[Finding]:
+    files = [path for path in selected if path not in scanned]
+    findings = []
     reader_for: Callable[[str | None], SuppressionsReader] = Languages(
         context.language_drivers,
     ).reader("suppressions")
@@ -309,16 +324,13 @@ def _verification_findings(
         missing=skip_language,
     ):
         findings.extend(_measure_exclusions(relative, directives))
-    findings.extend(_config_ignore_findings(context.root, context.config))
-    CheckDeadline.mark("verification test sources")
-    measured, excused = _suite_coverage(context)
-    for identifier, suite_files in measured.items():
-        findings.extend(_not_run_findings(context.config.checks[identifier], suite_files, excused))
-    findings.sort(key=lambda item: item.subject)
     return findings
 
 
-def _run_verification(context: AdapterContext) -> CheckResult:
+def _run_verification(
+    context: AdapterContext, *, scanned: frozenset[str] = frozenset(),
+    exemptions: list[Finding] | None = None,
+) -> CheckResult:
     """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
     run = CheckRun(context.check, context.prefix)
     CheckDeadline.mark("file selection")
@@ -326,7 +338,14 @@ def _run_verification(context: AdapterContext) -> CheckResult:
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
     try:
-        findings = _verification_findings(context, selected, run)
+        if exemptions is None:
+            exemptions = _config_ignore_findings(context.root, context.config)
+        exemptions.extend(_source_exemptions(context, selected, scanned))
+        if context.pending:
+            context.continuations[context.check.id] = partial(
+                _run_verification, scanned=frozenset(selected), exemptions=exemptions,
+            )
+        findings = _verification_findings(context, run, exemptions)
         if isinstance(findings, CheckResult):
             return findings
         return run.judge(findings, f"{len(findings)} subjects measured")

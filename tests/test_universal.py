@@ -125,7 +125,9 @@ class OutsideCodeTests(SharedRepoCase):
             self.add_file(path, content)
         failures = _complexity_failures(self.repo, language, sorted(files))
         self.git("add", "-A")
-        result = self.run_qg_process("check", "--json", env=self.default_tool_env())
+        result = self.run_qg_process(
+            "check", "--json", "--only", *sorted(checks), env=self.default_tool_env(),
+        )
         if result.returncode not in (0, 1) or not result.stdout:
             return [
                 *failures,

@@ -534,9 +534,12 @@ adapter = "verification"
         self.assertIn("evaluation", vars(measured), measured.reason)
         self.assertIsNotNone(measured.evaluation, measured.reason)
         self.assert_no_cover_findings(measured, {})
-        without_crap = dataclasses.replace(config, checks={
-            name: check for name, check in config.checks.items() if check.crap_language != "python"
-        })
+        self.write_config(COVERAGE_CONFIG.split("[checks.python-measure]")[0] + """
+[checks.verify]
+adapter = "verification"
+""")
+        without_crap = load_config(self.repo)
+        prior.pop("other-suite")
         prior["python-measure"] = dataclasses.replace(
             prior["python-measure"], excluded_lines={"outside.py": (2,)},
         )
