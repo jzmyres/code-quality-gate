@@ -103,7 +103,7 @@ def _run_compat_shims(context: AdapterContext) -> CheckResult:
         ),
     )
     if not_measured:
-        result.record_gap("unresolved target", len(not_measured))
+        result.record_gap("unresolved target", len(not_measured), source="not_measured")
         if result.is_satisfied():
             result.outcome = "unsupported"
             result.satisfied = False

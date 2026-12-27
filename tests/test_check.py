@@ -789,7 +789,6 @@ class ConcurrentCheckTests(FixtureCase):
                     _wait_for_marker(started)
                     _wait_for_marker(fourth_started)
                     raise policy.GateError("only the worker raises")
-            print(f"{identifier} delivered")
             return stub_check_result(context.check, 60)
 
         self.configure_checks(
@@ -799,7 +798,7 @@ class ConcurrentCheckTests(FixtureCase):
             result = self.run_qg("check")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn("only the worker raises", result.stderr)
-        self.assertIn("second delivered", result.stdout)
+        self.assertIn("check: second: failed while running the check", result.stderr)
         self.assert_check_runs("first", "second", "second", "third", "fourth")
 
     def test_worker_failures_are_kept_when_replays_succeed(self) -> None:
@@ -809,7 +808,6 @@ class ConcurrentCheckTests(FixtureCase):
             identifier = context.check.id
             if os.getpid() != parent and identifier != "first":
                 raise policy.GateError(f"{identifier} worker failed")
-            print(f"{identifier} delivered")
             return stub_check_result(context.check, 60)
 
         self.configure_checks(
@@ -823,7 +821,7 @@ class ConcurrentCheckTests(FixtureCase):
             "concurrent worker for check third also failed: GateError: third worker failed",
             result.stderr,
         )
-        self.assertIn("second delivered", result.stdout)
+        self.assertIn("check: second: failed while running the check", result.stderr)
         self.assert_check_runs("first", "second", "third", "second", "third")
 
     def test_matching_replay_exposes_another_completed_worker_failure(self) -> None:
@@ -831,7 +829,6 @@ class ConcurrentCheckTests(FixtureCase):
 
         def run(context: AdapterContext) -> CheckResult:
             identifier = context.check.id
-            print(f"{identifier} output")
             if identifier == "second":
                 raise policy.GateError("second failed")
             if identifier == "third" and os.getpid() != parent:
@@ -842,7 +839,7 @@ class ConcurrentCheckTests(FixtureCase):
             dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run, 3,
         )
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertNotIn("replay", vars(checks._UnitDelivery))
+        self.assertIn("check: third: failed while running the check", result.stderr)
         self.assertIn("second failed", result.stderr)
         self.assertIn(
             "concurrent worker for check third also failed: GateError: third worker failed",
@@ -976,7 +973,6 @@ class ConcurrentCheckTests(FixtureCase):
                 case "first":
                     _wait_for_marker(tool)
                     _wait_for_marker(peer)
-                    print("first delivered")
                 case "second":
                     worker.write_text(str(os.getpid()), encoding="utf-8")
                     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1003,7 +999,7 @@ class ConcurrentCheckTests(FixtureCase):
             result = self.run_qg("check")
         self.assert_check_runs("first", "second", "third")
         self.assertEqual(result.returncode, 2, output(result))
-        self.assertNotIn("replay", vars(checks._UnitDelivery))
+        self.assertNotIn("first delivered", result.stdout.splitlines())
         self.assertIn("during second: concurrent batch", result.stderr)
         for marker in (worker, peer, tool):
             pid = int(marker.read_text(encoding="utf-8"))

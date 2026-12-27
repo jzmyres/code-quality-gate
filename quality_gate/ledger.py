@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import fields
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import fields
 from functools import partial
 from itertools import filterfalse
 from pathlib import Path
@@ -142,7 +142,7 @@ def _entry(
     status, reason = verdict
     return LedgerEntry(
         check=context.check.id, rule=context.check.adapter, language=language, status=status,
-        reason=reason, paths=paths,
+        reason=reason, paths=paths, count=max(len(paths), int(status == NOT_MEASURED)),
     )
 
 
@@ -179,7 +179,7 @@ def _causes(entries: Sequence[LedgerEntry]) -> list[str]:
     return [
         f"{entry['language'] or 'unknown'}: {entry['reason']}"
         for entry in entries
-        if entry["status"] == NOT_MEASURED and "count" not in entry
+        if entry["status"] == NOT_MEASURED
     ]
 
 
@@ -286,61 +286,47 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[
     }
 
 
-_DIRECT_GAP_FIELDS = (
-    "left_out", "missing_tools", "missing_readers", "unresolved", "reader_refusals",
-    "unresolved_launches", "unresolved_calls", "unmeasured", "refactor_unmeasured",
-    "not_measured", "working_tree", "unmeasured_suites",
-)
+_MEASURED_FIELDS = frozenset({
+    "files", "tests", "functions", "function_measurements", "definitions", "owners",
+    "findings", "diagnostics", "child_environments", "evidence", "added", "base", "refactor_commits",
+    "modules", "edges", "providers", "python_import_roots", "outside_extractor", "fan_in", "fan_out",
+    "value", "threshold", "rules", "tree", "directory_rollups",
+    "slowest_tests", "changed_tests", "measured_tests", "median_cpu_seconds",
+    "max_changed_test_cost_medians", "confirmation",
+    "new_tests", "altered_tests", "proved_red", "red_tests", "red_test_details", "test_only", "commit_kind",
+})
 
 
-def _suites_have_gaps(value: MeasurementValue | None) -> bool:
-    if not isinstance(value, list):
-        return False
-    return any(
-        isinstance(row, Mapping) and bool(
-            row.get("unmeasured_tests") or row.get("status") == NOT_MEASURED
-        )
-        for row in value
-    )
+def _fully_measured(value: MeasurementValue) -> bool:
+    if isinstance(value, list):
+        return all(_fully_measured(row) for row in value)
+    return isinstance(value, Mapping) and value.get("status") == MEASURED and not value.get("unmeasured_tests")
 
 
-def _scope_unmeasured(value: MeasurementValue | None) -> bool:
-    return isinstance(value, Mapping) and value.get("status") == NOT_MEASURED
-
-
-def _measurement_has_gap(measurement: Mapping[str, MeasurementValue]) -> bool:
-    return (
-        any(measurement.get(key) for key in _DIRECT_GAP_FIELDS)
-        or _suites_have_gaps(measurement.get("suites"))
-        or _scope_unmeasured(measurement.get("changed_test_scope"))
-    )
-
-
-def _validate_result_fields(result: CheckResult) -> None:
-    allowed = {item.name for item in fields(CheckResult)}
-    extra = sorted(set(vars(result)) - allowed)
+def _validate_measurement(result: CheckResult) -> None:
+    """Require each additional quantity to be the evidence of a ledger row, regardless of its key."""
+    extra = sorted(vars(result).keys() - {item.name for item in fields(CheckResult)})
     if extra:
         raise GateError(f"check {result.id}: records fields outside the result contract: {', '.join(extra)}")
+    details = [row["detail"] for row in result.ledger if "detail" in row]
+    for name, value in (result.measurement or {}).items():
+        if name in _MEASURED_FIELDS or value in details or value in ([], {}, None):
+            continue
+        if name in ("suites", "changed_test_scope") and _fully_measured(value):
+            continue
+        raise GateError(f"check {result.id}: measurement records unmeasured values outside the ledger: {name}")
 
 
 def public_rows(results: Iterable[CheckResult]) -> list[LedgerEntry]:
     """Return the ledger rows a result document publishes."""
-    return [
-        entry for result in results for entry in result.ledger
-        if entry.get("kind") != "gap"
-    ]
-
-
-def _validate_measurement_gaps(result: CheckResult) -> None:
-    measurement = result.measurement
-    if measurement is None or not _measurement_has_gap(measurement):
-        return
-    if any(
-        entry.get("kind") == "gap" or entry["status"] == NOT_MEASURED
-        for entry in result.ledger
-    ):
-        return
-    raise GateError(f"check {result.id}: measurement records unmeasured values outside the ledger")
+    rows = []
+    for result in results:
+        for entry in result.ledger:
+            if entry.get("kind") != "gap":
+                row = entry.copy()
+                del row["count"]
+                rows.append(row)
+    return rows
 
 
 def _expressed_languages(language_rows: Sequence[LedgerEntry]) -> set[str | None]:
@@ -362,7 +348,6 @@ def _measurement_gaps(
         if reader_row["language"] not in expressed:
             result.record_gap(
                 f"no {reader_row['driver']} reader", max(len(reader_row["paths"]), 1),
-                paths=reader_row["paths"],
             )
 
 
@@ -370,6 +355,7 @@ def record(
     context: AdapterContext, descriptor: AdapterDescriptor, result: CheckResult, missing: Mapping[str, str],
 ) -> None:
     """Attach a check's ledger rows; a check with an unmeasured language does not pass."""
+    _validate_measurement(result)
     gaps = _Gaps(context)
     tools = gaps.tools(missing)
     _add_measurement(result, "missing_tools", tools)
@@ -383,8 +369,6 @@ def record(
     )
     result.ledger = (*language_rows, *result.ledger)
     _measurement_gaps(result, tools, gaps.readers, language_rows)
-    _validate_result_fields(result)
-    _validate_measurement_gaps(result)
     causes = _causes(language_rows)
     if missing or (causes and result.is_satisfied()):
         _withhold_pass(result, causes or gaps.causes.values())

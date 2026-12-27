@@ -1,6 +1,7 @@
 """Find definitions whose measured uses never exercise their variability."""
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
@@ -213,8 +214,8 @@ def _run_speculative_generality(context: AdapterContext) -> CheckResult:
             errors=[error.text for error in measurement.errors],
         ),
     )
-    for row in measurement.unmeasured:
-        result.record_gap(row.reason or "not measured", 1, paths=[row.definition.path])
+    for reason, count in Counter(row.reason for row in measurement.unmeasured).items():
+        result.record_gap(reason, count, source="not_measured")
     return result
 
 

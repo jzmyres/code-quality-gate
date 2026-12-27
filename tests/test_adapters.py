@@ -227,8 +227,6 @@ class ArchitectureTests(unittest.TestCase):
                             imported, core,
                             f"{path.relative_to(GATE)} imports quality_gate.{imported} outside the core",
                         )
-        from quality_gate import checks
-        self.assertNotIn("_GAP_COLLECTORS", vars(checks))
         self._assert_language_drivers_belong_to_composition()
 
 

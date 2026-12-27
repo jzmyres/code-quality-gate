@@ -242,9 +242,7 @@ EdgeDriver = Callable[[GraphSource, list[str], GraphRows | None], Iterable[Edge]
 class GraphCache:
     """Keep graph work reusable while the candidate source snapshot remains unchanged."""
     completed: dict[GraphKey, Extraction] = field(default_factory=dict)
-    diagnosed: set[int] = field(default_factory=set)
 
     def clear(self) -> None:
         """Discard cached graph measurements when a check may have mutated their inputs."""
         self.completed.clear()
-        self.diagnosed.clear()

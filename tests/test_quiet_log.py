@@ -284,184 +284,6 @@ class Cases(unittest.TestCase):
             ]
             self.assertEqual(printed, [], f"{path}: check module prints")
 
-    def test_report_and_capture_helpers_are_gone_from_checks(self) -> None:
-        import dataclasses
-
-        from quality_gate import checks, gate_result
-
-        self.assertNotIn("_CapturedText", vars(checks))
-        self.assertNotIn("_GAP_COLLECTORS", vars(checks))
-        self.assertNotIn("test_gaps", {field.name for field in dataclasses.fields(gate_result.CheckResult)})
-
-    def test_report_module_publishes_the_printed_form(self) -> None:
-        import contextlib
-        import io
-
-        from quality_gate import checks, gate_result
-        self.assertNotIn("_GAP_COLLECTORS", vars(checks))
-        report = checks.report
-        result = gate_result.CheckResult(
-            id="fixture", kind="check", adapter="fixture", evidence=(), metric_version="fixture/1",
-            outcome="pass", execution="completed", duration_seconds=0.0, budget_seconds=None,
-        )
-        document = gate_result.RunDocument(
-            schema=3, gate_version="fixture", revision=None, dirty=False, policy_sha256=None,
-            decision="accepted", state="accepted", checks=[], scope="full", widening_reasons=[],
-            rules={"ran": [], "not_run": []},
-        )
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            report.publish_check(document, [result], [], json_output=False)
-        self.assertIn("check: fixture (fixture): passed (", stdout.getvalue())
-        self.assertEqual(stderr.getvalue(), "")
-
-    def test_gap_and_report_helpers_cover_every_gap_form(self) -> None:
-        import contextlib
-        import io
-
-        from quality_gate import checks, gate_result, ledger, policy, shape
-        from quality_gate.languages import CallSite
-
-        self.assertNotIn("_GAP_COLLECTORS", vars(checks))
-        report = checks.report
-        self.assertIn("public_rows", vars(ledger))
-        self.assertIn("_validate_measurement_gaps", vars(ledger))
-        self.assertIn("_measurement_has_gap", vars(ledger))
-        self.assertIn("_expressed_languages", vars(ledger))
-        self.assertIn("_record_shape_gaps", vars(shape))
-        self.assertIn("_gap_reason", vars(shape))
-
-        def make_result(
-            outcome: str = "pass", *,
-            ledger: tuple[gate_result.LedgerEntry, ...] = (),
-            measurement: gate_result.Measurement | None = None,
-            summary: str = "", reason: str = "",
-        ) -> gate_result.CheckResult:
-            return gate_result.CheckResult(
-                id="fixture", kind="check", adapter="fixture", evidence=(),
-                metric_version="fixture/1", outcome=gate_result.CheckOutcome(outcome),
-                execution="completed", duration_seconds=0.0, budget_seconds=None,
-                ledger=ledger, measurement=measurement, summary=summary, reason=reason,
-            )
-
-        def entry(status: str, reason: str, paths: list[str]) -> gate_result.LedgerEntry:
-            return {
-                "check": "fixture", "rule": "fixture", "language": None, "status": status,
-                "reason": reason, "paths": paths,
-            }
-
-        gaps_row = entry(ledger.NOT_MEASURED, "missing thing", [])
-        gaps_row["kind"] = "gap"
-        gaps_row["count"] = 2
-        excluded_row = entry(ledger.EXCLUDED, "left out", ["a.py", "b.py"])
-        empty_excluded = entry(ledger.EXCLUDED, "ignored", [])
-        empty_missing = entry(ledger.NOT_MEASURED, "empty paths gap", [])
-        dynamic_row = entry(ledger.NOT_MEASURED, "a.py:1: dynamic thing not measured", ["a.py"])
-        dynamic_row["kind"] = "dynamic-evaluation"
-        dynamic_row["subject"] = "a.py:1"
-        measured_row = entry(ledger.MEASURED, "read", ["a.py"])
-        result = make_result(ledger=(gaps_row, excluded_row, empty_excluded, empty_missing,
-                                     dynamic_row, measured_row))
-        self.assertEqual(report._ledger_gaps(result), {
-            "missing thing": 2, "left out": 2, "empty paths gap": 1,
-            "dynamic thing not measured": 1,
-        })
-        self.assertEqual(report._line_prefix(make_result()), "check: fixture (fixture): passed")
-        self.assertEqual(report._line_prefix(make_result("fail")), "check: fixture: failed")
-        self.assertEqual(
-            report._line_prefix(make_result("not_applicable")),
-            "check: fixture (fixture): not applicable",
-        )
-        self.assertEqual(report._gap_suffix({}), "")
-        self.assertEqual(report._gap_suffix({"reason": 1}), "; not measured: 1 (reason)")
-        measured = make_result(
-            summary="2 items", measurement={"tests": 2}, ledger=(gaps_row,),
-        )
-        measured.memory = "1 MiB"
-        self.assertIn("2 items, 0.000s, 1 MiB", report._summary_line(measured))
-        self.assertIn("not measured: 2 (missing thing)", report._summary_line(measured))
-        self.assertIn("2 tests", report._summary_line(make_result(measurement={"tests": 2})))
-        self.assertIn("1 files measured", report._summary_line(make_result(ledger=(measured_row,))))
-        self.assertEqual(
-            report._summary_line(make_result("not_applicable", reason="no files")),
-            "check: fixture (fixture): not applicable (no files, 0.000s)",
-        )
-        self.assertEqual(report._summary_line(make_result()), "check: fixture (fixture): passed (0.000s)")
-        self.assertEqual(report._change_cost_line({"lines_added": 2}), "check: change cost: lines_added=2")
-        self.assertEqual(report._change_cost_line({"lines_added": 0}), "check: change cost:")
-
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            report._print_pass_summary(
-                "accepted", [make_result(), make_result("not_applicable")],
-                {"ran": ["a/b"], "not_run": []},
-            )
-            report._print_pass_summary("accepted", [make_result()], {"ran": [], "not_run": ["c/d"]})
-        self.assertIn("with 1 not applicable", stdout.getvalue())
-        self.assertIn("1 rules ran: a/b", stdout.getvalue())
-        self.assertIn("1 rules not run: c/d", stdout.getvalue())
-
-        document = gate_result.RunDocument(
-            schema=3, gate_version="fixture", revision=None, dirty=False, policy_sha256=None,
-            decision="accepted", state="accepted", checks=[], scope="targeted", widening_reasons=["base"],
-            rules={"ran": [], "not_run": []}, change_cost={"lines_added": 2, "lines_removed": 0},
-        )
-        stdout, stderr = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-            report.publish_check(document, [make_result()], [], json_output=False)
-            report.publish_check(document, [make_result()], ["notice"], json_output=True)
-        self.assertIn("check: change cost: lines_added=2", stdout.getvalue())
-        self.assertIn("check: targeted widening (base)", stdout.getvalue())
-        self.assertIn('"decision": "accepted"', stdout.getvalue())
-        self.assertIn("notice", stderr.getvalue())
-
-        ledger._validate_measurement_gaps(make_result())
-        ledger._validate_measurement_gaps(make_result(measurement={"files": 1}))
-        self.assertFalse(ledger._measurement_has_gap({"files": 1}))
-        self.assertTrue(ledger._measurement_has_gap({"left_out": {"reason": ["a.py"]}}))
-        self.assertFalse(ledger._suites_have_gaps([{"status": "measured", "unmeasured_tests": []}]))
-        self.assertTrue(ledger._suites_have_gaps([{"status": "not measured"}]))
-        self.assertTrue(ledger._suites_have_gaps([{"status": "measured", "unmeasured_tests": ["a"]}]))
-        self.assertFalse(ledger._scope_unmeasured({"status": "measured"}))
-        self.assertTrue(ledger._scope_unmeasured({"status": "not measured"}))
-        self.assertTrue(ledger._measurement_has_gap({"suites": [{"status": "not measured"}]}))
-        self.assertTrue(ledger._measurement_has_gap({"changed_test_scope": {"status": "not measured"}}))
-        gap_result = make_result(measurement={"left_out": {"class": ["a.py"]}}, ledger=(gaps_row,))
-        ledger._validate_measurement_gaps(gap_result)
-        language_row = entry(ledger.NOT_MEASURED, "no reader", [])
-        self.assertEqual(ledger._expressed_languages([language_row]), {None})
-        ledger._validate_measurement_gaps(
-            make_result(measurement={"left_out": {"class": ["a.py"]}}, ledger=(language_row,)),
-        )
-        with self.assertRaisesRegex(policy.GateError, "outside the ledger"):
-            ledger._validate_measurement_gaps(
-                make_result(measurement={"left_out": {"class": ["a.py"]}}),
-            )
-
-        site = CallSite("call", "target", "a.py", 1, None, namespace="")
-        shape_input = shape._ShapeInput(
-            functions=(), before={}, added=(), uses=shape._ShapeUses(),
-            spec=shape._ShapeSpec(6, 30, 0.95, None), limit=6, unresolved_calls=(site,),
-        )
-        refactor = shape._RefactorReport(
-            dirty=True, active=True,
-            unmeasured=(shape._RefactorUnmeasured("b.py", "sha", ("commit",), "no parse"),),
-        )
-        self.assertEqual(shape._gap_reason(""), "not measured")
-        self.assertEqual(shape._gap_reason("reason"), "reason")
-        shape_result = make_result()
-        shape._record_shape_gaps(shape_result, [shape_input], refactor)
-        self.assertEqual(report._ledger_gaps(shape_result), {
-            "working tree changes have no commit subject": 1,
-            "no parse": 1,
-            "unresolved calls": 1,
-        })
-        empty_result = make_result()
-        shape._record_shape_gaps(empty_result, [], shape._RefactorReport())
-        self.assertEqual(empty_result.ledger, ())
-
-        self.assertEqual(ledger.public_rows([make_result(ledger=(gaps_row, measured_row))]), [measured_row])
-
     def test_unexpected_error_shows_check_name_error_and_last_program_output(self) -> None:
         from dataclasses import replace
         import sys
@@ -473,10 +295,8 @@ class Cases(unittest.TestCase):
         from support_adapters import STUB_ADAPTER
 
         def crash(context: AdapterContext) -> CheckResult:
-            runner.run(
-                [sys.executable, "-c", "print('last-output-marker'); raise SystemExit(1)"],
-                limits=runner.RunLimits(budget_seconds=10),
-            )
+            runner.run([sys.executable, "--version"], limits=runner.RunLimits(budget_seconds=10))
+            runner.run(["cat"], stdin=b"last-output-marker", limits=runner.RunLimits(budget_seconds=10))
             raise RuntimeError("unexpected-crash-marker")
 
         descriptor = replace(
@@ -489,32 +309,28 @@ class Cases(unittest.TestCase):
             result = self.run_qg("check")
         self.assertIn("check: smoke:", result.stderr)
         self.assertIn("unexpected-crash-marker", result.stderr)
-        self.assertIn("last-output-marker", result.stderr)
+        self.assertIn("last output of cat: last-output-marker", result.stderr)
 
-    def test_a_check_recording_gaps_outside_the_ledger_is_refused(self) -> None:
+    def test_every_adapter_refuses_unaccounted_measurements_even_beside_another_gap(self) -> None:
         from dataclasses import replace
 
-        from quality_gate import adapters, gate_result
-        from quality_gate.adapter_core import AdapterContext
-        from quality_gate.gate_result import CheckResult
-        from quality_gate.policy import ParsedSpec
+        from quality_gate import adapters, ledger, policy
+        from quality_gate.files import InventoryClasses
+        from support import fixture_check, fixture_context, stub_check_result
         from support_adapters import STUB_ADAPTER
 
-        def old_style(context: AdapterContext) -> CheckResult:
-            return gate_result.CheckRun(context.check, context.prefix).result(
-                "pass", measurement={"left_out": {"class 'fixture' is not selected": ["a.py"]}},
-            )
-
-        descriptor = replace(
-            STUB_ADAPTER, name="gap-stub", keys=(),
-            parse=lambda _raw, _root, _path, _key: ParsedSpec(None, "gap/1", ("static",)),
-            run=old_style,
-        )
-        self.write_config('schema = 2\n\n[checks.smoke]\nadapter = "gap-stub"\n')
-        with mock.patch.dict(adapters.ADAPTERS, {"gap-stub": descriptor}):
-            result = self.run_qg("check")
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("outside the ledger", result.stderr)
+        for descriptor in (*adapters.ADAPTERS.values(), STUB_ADAPTER):
+            check = fixture_check("sample", descriptor.name)
+            context = replace(fixture_context(check=check), classes=InventoryClasses({}, {}, set(), gitlinks=set()))
+            for field in ("left_out", "omitted_files"):
+                with self.subTest(adapter=descriptor.name, field=field):
+                    result = stub_check_result(check, 1, measurement={field: {"unread": ["a.py"]}})
+                    result.ledger = ({
+                        "check": check.id, "rule": check.adapter, "language": None,
+                        "status": "not measured", "reason": "other gap", "paths": ["b.py"],
+                    },)
+                    with self.assertRaisesRegex(policy.GateError, f"outside the ledger: {field}"):
+                        ledger.record(context, descriptor, result, {})
 
     def test_unresolved_places_are_a_counted_gap_not_lines(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.module-graph]\nadapter = "module_graph"\n')

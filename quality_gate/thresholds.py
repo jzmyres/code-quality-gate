@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Protocol
 
 from .policy import GateError as GateError
-from .policy import JsonValue, PolicyAdapter, UnsupportedError
+from .policy import JsonValue, UnsupportedError
 
 
 DUPLICATE_LAUNCH = "duplicate launch"
@@ -148,36 +148,17 @@ def _require_finite(value: float, message: str) -> None:
         raise UnsupportedError(message)
 
 
-@dataclass
-class _Verdict:
-    result: FindingResult
-    failure: str | None = None
-
-
-@dataclass
-class _Evaluation:
-    measured: dict[str, float]
-    results: list[FindingResult]
-    failures: list[str]
-    failed: bool
-
-
 @dataclass(frozen=True, kw_only=True)
 class ThresholdCriteria:
-    """Supply the configured threshold and metric-specific comparison behavior."""
+    """Supply the configured threshold and the check name for input errors."""
     threshold: float
     prefix: str
-    adapter: str | PolicyAdapter
-    descriptor: _ThresholdDescriptor | None = None
 
 
-def _verdict(
-    finding: Finding, policy_threshold: float, prefix: str,
-    descriptor: _ThresholdDescriptor | None,
-) -> _Verdict:
+def _verdict(finding: Finding, policy_threshold: float) -> FindingResult:
     threshold = finding.threshold if finding.threshold is not None else policy_threshold
     outside = finding.value > threshold
-    result = FindingResult(
+    return FindingResult(
         subject=finding.subject,
         value=finding.value,
         threshold=threshold,
@@ -190,20 +171,9 @@ def _verdict(
         rule=finding.rule,
         message=finding.message,
     )
-    failure = None
-    if outside:
-        label, detail, _ = failure_parts(result, descriptor)
-        line = f"{prefix}: {finding.rule}: {finding.kind}: {label}: {detail} at {finding.location}"
-        failure = f"{line}: {finding.message}".removesuffix(": ")
-    return _Verdict(result=result, failure=failure)
 
 
-def _evaluate_all(
-    findings: list[Finding], threshold: float, prefix: str,
-    descriptor: _ThresholdDescriptor | None,
-) -> _Evaluation:
-    failures: list[str] = []
-    failed = False
+def _evaluate_all(findings: list[Finding], threshold: float, prefix: str) -> ThresholdResult:
     measured: dict[str, float] = {}
     results: list[FindingResult] = []
     for finding in findings:
@@ -212,12 +182,11 @@ def _evaluate_all(
                 f"{prefix}: duplicate measured subject {finding.subject!r}"
             )
         measured[finding.subject] = finding.value
-        verdict = _verdict(finding, threshold, prefix, descriptor)
-        results.append(verdict.result)
-        if verdict.failure is not None:
-            failures.append(verdict.failure)
-        failed |= verdict.result.blocking
-    return _Evaluation(measured=measured, results=results, failures=failures, failed=failed)
+        results.append(_verdict(finding, threshold))
+    failed = any(result.blocking for result in results)
+    return ThresholdResult(
+        findings=results, measured=measured, outcome="fail" if failed else "pass", satisfied=not failed,
+    )
 
 
 def evaluate(
@@ -239,12 +208,4 @@ def evaluate(
             f"{prefix}: {finding.subject}: non-finite measured value "
             f"{finding.value!r}",
         )
-    evaluation = _evaluate_all(
-        findings, threshold, prefix, criteria.descriptor,
-    )
-    return ThresholdResult(
-        findings=evaluation.results,
-        measured=evaluation.measured,
-        outcome="fail" if evaluation.failed else "pass",
-        satisfied=not evaluation.failed,
-    )
+    return _evaluate_all(findings, threshold, prefix)

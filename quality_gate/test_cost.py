@@ -313,7 +313,6 @@ class _CostLimits:
             findings,
             criteria=ThresholdCriteria(
                 threshold=check.threshold, prefix=context.prefix,
-                adapter=check.adapter, descriptor=check.descriptor,
             ),
         )
         return {finding.subject for finding in preview.findings if finding.blocking}
@@ -454,12 +453,12 @@ def _record_gaps(result: CheckResult, suites: list[_SuiteCosts], scope: _Changed
     for suite in suites:
         if suite.reason:
             result.record_gap(
-                suite.reason, max(len(suite.unmeasured), 1), paths=sorted(suite.unmeasured),
+                suite.reason, max(len(suite.unmeasured), 1), source="suites",
             )
         elif suite.unmeasured:
-            result.record_gap("no test timing", len(suite.unmeasured), paths=sorted(suite.unmeasured))
+            result.record_gap("no test timing", len(suite.unmeasured), source="suites")
     if scope.reason:
-        result.record_gap(scope.reason, 1)
+        result.record_gap(scope.reason, 1, source="changed_test_scope")
 
 
 def _confirmed_costs(

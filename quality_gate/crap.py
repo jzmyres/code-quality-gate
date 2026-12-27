@@ -109,7 +109,7 @@ def _finish(
         return run.rejected(rejected)
     result = _judge(context, run, selected, facts)
     for item in facts.unmeasured_files:
-        result.record_gap(item.reason or "not measured", 1, paths=[item.path])
+        result.record_gap(item.reason, 1, source="unmeasured")
     result.excluded_lines = facts.excluded_lines
     if facts.unmeasured_files:
         result.partial_evidence = {

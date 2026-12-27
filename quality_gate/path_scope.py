@@ -116,7 +116,7 @@ def _exempt_files(context: AdapterContext, selected_classes: list[str]) -> dict[
 def _record_left_out(result: CheckResult, left_out: dict[str, list[str]]) -> None:
     for reason, paths in left_out.items():
         if paths:
-            result.record_gap(reason, len(paths), paths=paths, excluded=True)
+            result.record_gap(reason, len(paths), source="left_out", excluded=True)
 
 
 def _run_path_scope(context: AdapterContext) -> CheckResult:

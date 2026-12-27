@@ -357,8 +357,6 @@ class _Evidence:
     findings: list[_TestFinding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
-    unsupported: list[str] = field(default_factory=list)
-    duration_seconds: float = 0.0
     test_only: bool = False
     preserving: bool = False
 
@@ -968,10 +966,8 @@ def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]
         "test_only": evidence.test_only,
         "commit_kind": ("strict", "preserving")[evidence.preserving],
     })
-    evidence.duration_seconds = result.duration_seconds
-    evidence.unsupported = unsupported
     if unsupported:
-        result.record_gap("no native suite driver", len(unsupported))
+        result.record_gap("no native suite driver", len(unsupported), source="unmeasured_suites")
     return run.report_leftovers(result, evidence.leftovers)
 
 

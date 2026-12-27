@@ -13,7 +13,7 @@ from unittest import mock
 from support import GATE, FixtureCase, fixture_context
 from support_python_tests import tests_config
 
-from quality_gate import adapters, elisp_tests, report, resources, runner, suites, test_results
+from quality_gate import adapters, elisp_tests, resources, runner, suites, test_results
 from quality_gate.gate_result import CheckResult, CheckRun, CoverageEvidence
 from quality_gate.json_input import JsonValue
 from quality_gate.policy import CheckDef
@@ -192,10 +192,8 @@ class SuiteResultsTests(unittest.TestCase):
                 )
                 stdout, stderr = self.measured(result)
                 self.assertEqual((stdout, stderr), ("", ""))
-                self.assertEqual(report._output_lines(result), [
-                    "check: tests: output tail (last 25 of 40 bytes):",
-                    "check: tests: | boom: Wrong type argument",
-                ])
+                self.assertEqual(result.diagnostics.output_tail, "boom: Wrong type argument")
+                self.assertEqual(result.diagnostics.output_bytes, 40)
 
     def test_empty_output_tail_keeps_no_tail_lines(self) -> None:
         check = adapters.load_config(GATE).checks["tests"]
@@ -206,7 +204,7 @@ class SuiteResultsTests(unittest.TestCase):
             ),
         )
         self.assertEqual(self.measured(result), ("", ""))
-        self.assertEqual(report._output_lines(result), [])
+        self.assertEqual(result.diagnostics.output_tail, "")
 
     def test_failing_test_with_its_condition_keeps_the_finding(self) -> None:
         failing = TestRecord(
@@ -214,14 +212,15 @@ class SuiteResultsTests(unittest.TestCase):
         )
         result = self.judge([failing])
         self.assertEqual(self.measured(result), ("", ""))
-        self.assertIn("failed (", report._summary_line(result))
-        self.assertEqual(report._output_lines(result), [])
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("assertion failed: 1 != 2", str(result.finding_documents()))
+        self.assertEqual(result.diagnostics.output_tail, "")
 
     def test_passing_suite_records_summary_and_resources_without_printing(self) -> None:
         passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "native-pass", 0, expected=True)
         result = self.judge([passed])
         self.assertEqual(self.measured(result), ("", ""))
-        self.assertTrue(report._summary_line(result).startswith("check: tests (tests): passed ("))
+        self.assertEqual((result.outcome, result.summary), ("pass", "1 tests"))
         self.assertEqual(len(result.resource_lines), 2)
         self.assertTrue(result.resource_lines[0].startswith("slowest tests: "))
         self.assertTrue(result.resource_lines[1].startswith("highest-memory tests: "))

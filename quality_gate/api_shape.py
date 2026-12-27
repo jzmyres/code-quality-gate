@@ -105,7 +105,7 @@ def _run(context: AdapterContext) -> CheckResult:
     if unresolved:
         result.record_gap(
             "unresolved launches", len(unresolved),
-            paths=sorted({launch.path for launch in unresolved}),
+            source="unresolved_launches",
         )
     return result
 

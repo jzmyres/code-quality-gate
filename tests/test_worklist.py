@@ -185,7 +185,7 @@ class DebtAgreementTests(FixtureCase):
             [Finding(name, value, "a.py:1", threshold=10, rule="crap/score")
              for name, value in values.items()],
             criteria=ThresholdCriteria(
-                threshold=2, prefix="check: ceiling", adapter="ceiling-stub",
+                threshold=2, prefix="check: ceiling",
             ),
         )
         rows = [finding.to_json() for finding in measured.findings]

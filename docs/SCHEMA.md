@@ -133,9 +133,10 @@ reader gaps.
 Each run records one ledger of what was measured, not measured or excluded. It has a row for
 every check with a required rule or a language driver and every language with code of the kinds
 that check judges, one more for each class the check leaves out, and one for each dynamic
-evaluation in the files the check reads. Every other unmeasured quantity is a ledger row the check
-hands over with its `reason` and `count`; the printed summary reads only ledger rows.
-The top-level `ledger` array retains each row with `check`, `rule` (the
+evaluation in the files the check reads. The printed summary groups ledger counts by reason.
+Checks also hand the report ledger rows for check-specific omissions. Their details stay in each
+check's JSON measurement. The top-level `ledger` array publishes the language, exclusion and
+dynamic evaluation rows with `check`, `rule` (the
 adapter), `language` (null for code without a detected language), `status`, `reason` and `paths`.
 Dynamic evaluation rows also carry `kind` and `subject` (`FILE:LINE`). The statuses are:
 

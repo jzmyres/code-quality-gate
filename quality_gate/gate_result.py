@@ -221,6 +221,7 @@ class LedgerEntry(TypedDict):
     kind: NotRequired[str]
     subject: NotRequired[str]
     count: NotRequired[int]
+    detail: NotRequired[MeasurementValue]
 
 
 @dataclass
@@ -351,16 +352,18 @@ class CheckResult:
         self.reader_gaps = (*self.reader_gaps, _ReaderGap(language, driver))
 
     def record_gap(
-        self, reason: str, count: int, *, paths: Sequence[str] = (), excluded: bool = False,
+        self, reason: str, count: int, *, source: str | None = None, excluded: bool = False,
     ) -> None:
         """Record one unmeasured or excluded quantity with its count and reason."""
         if not reason or count <= 0:
-            raise ValueError(f"{self.id}: gap needs a reason and positive count, got {count} for {reason!r}")
+            raise GateError(f"{self.id}: gap needs a reason and positive count, got {count} for {reason!r}")
         status = "excluded" if excluded else "not measured"
         entry: LedgerEntry = {
             "check": self.id, "rule": self.adapter, "language": None, "status": status,
-            "reason": reason, "paths": list(paths), "kind": "gap", "count": count,
+            "reason": reason, "paths": [], "kind": "gap", "count": count,
         }
+        if source is not None and self.measurement is not None:
+            entry["detail"] = self.measurement[source]
         self.ledger = (*self.ledger, entry)
 
     def to_json(self) -> _CheckReport:
@@ -625,7 +628,7 @@ class CheckRun:
         assert check.threshold is not None
         CheckDeadline.mark("threshold evaluation")
         criteria = ThresholdCriteria(
-            threshold=check.threshold, prefix=self.prefix, adapter=check.adapter, descriptor=check.descriptor,
+            threshold=check.threshold, prefix=self.prefix,
         )
         try:
             return evaluate(findings, criteria=criteria), None

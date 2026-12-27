@@ -323,16 +323,15 @@ class GuidanceTests(FixtureCase):
             self.fail(f"check definitions do not name their measures and bounds: {error}")
 
     def test_finding_lines_and_json_name_kind_and_subject(self) -> None:
-        from quality_gate.thresholds import ThresholdCriteria, evaluate
+        from quality_gate.gate_result import CheckRun
         from quality_gate.source_chars import _not_scanned_finding
 
         finding = _not_scanned_finding("pkg/mod.py")
         errors = io.StringIO()
         with contextlib.redirect_stderr(errors):
-            result = evaluate([finding], criteria=ThresholdCriteria(
-                threshold=0, prefix="check", adapter="source_chars",
-            ))
+            result, failure = CheckRun(fixture_check(), "check").evaluate([finding])
         self.assertEqual(errors.getvalue(), "")
+        assert result is not None, failure
         row = result.findings[0].to_json()
         self.assertEqual(row["kind"], "not-scanned")
         self.assertEqual(row["subject"], finding.subject)

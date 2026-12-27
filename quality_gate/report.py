@@ -6,7 +6,7 @@ import json
 import sys
 from collections.abc import Sequence
 from itertools import chain
-from typing import Final, TextIO
+from typing import TextIO
 
 from . import gate_result, guidance, ledger, runner, thresholds
 from .adapter_core import AdapterDescriptor
@@ -23,6 +23,15 @@ DECISION_MESSAGES = {
 }
 _DETAIL_LINE = "check: --json holds every detail this log leaves out"
 _GENERIC_THRESHOLD_REASON = "findings did not satisfy the threshold"
+
+
+def unexpected_note(deadline: runner.CheckDeadline) -> str:
+    """Attribute an exception to the check and its most recent child, even during output collection."""
+    prefix = f"check: {deadline.check}:"
+    if deadline.program is None:
+        return f"{prefix} failed while running the check"
+    output = deadline.output_tail.decode("utf-8", "replace").rstrip()
+    return f"{prefix} last output of {deadline.program}: {output or '(no output)'}"
 
 
 def output_stream(*, json_output: bool) -> contextlib.AbstractContextManager[TextIO | None]:
@@ -175,7 +184,7 @@ def _measured_quantity(result: CheckResult) -> str | None:
     if isinstance(tests, int):
         return f"{tests} tests"
     measured = sum(
-        len(entry["paths"]) for entry in result.ledger if entry["status"] == "measured"
+        len(entry["paths"]) for entry in result.ledger if entry["status"] == ledger.MEASURED
     )
     return f"{measured} files measured" if measured else None
 
@@ -207,23 +216,15 @@ def _gap_suffix(gaps: dict[str, int]) -> str:
     return f"; not measured: {listed}"
 
 
-_GAP_FALLBACK: Final = {ledger.NOT_MEASURED: 1, ledger.EXCLUDED: 0}
-
-
 def _ledger_gaps(result: CheckResult) -> dict[str, int]:
     gaps: dict[str, int] = {}
     for entry in result.ledger:
-        fallback = _GAP_FALLBACK.get(entry["status"])
-        if fallback is None:
+        if entry["status"] == ledger.MEASURED or not entry["count"]:
             continue
-        count = entry.get("count")
-        if count is None:
-            count = max(len(entry["paths"]), fallback)
         reason = entry["reason"]
         if entry.get("kind") == "dynamic-evaluation":
-            reason = reason.removeprefix(f"{entry.get('subject', '')}: ")
-        if min(count, len(reason)):
-            gaps[reason] = gaps.get(reason, 0) + count
+            reason = reason.removeprefix(f"{entry['subject']}: ")
+        gaps[reason] = gaps.get(reason, 0) + entry["count"]
     return gaps
 
 

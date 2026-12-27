@@ -16,7 +16,7 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import (
-    Callable, Collection, Iterable, Iterator, Mapping, Sequence,
+    Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence,
 )
 from dataclasses import dataclass, field, replace
 from functools import partial
@@ -430,7 +430,7 @@ _DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 def _empty_class_result(
     effective: CheckDef, context: AdapterContext, descriptor: AdapterDescriptor,
-    empty: tuple[tuple[str, ...], str],
+    empty: tuple[list[str], str | None],
 ) -> CheckResult:
     names, detail = empty
     reason = f"0 files (no files selected, classes: {', '.join(names) or 'none'})"
@@ -490,7 +490,7 @@ def _run_check(
             result.reports_function_measurements = descriptor.reports_function_measurements
             result.coverage_scored_functions = descriptor.coverage_scored_functions
         except BaseException as error:
-            error.add_note(_unexpected_note(check.id, deadline.program))
+            error.add_note(report.unexpected_note(deadline))
             raise
     result.duration_seconds = time.monotonic() - start
     return result
@@ -554,16 +554,6 @@ def _remove_run_directory(directory: tempfile.TemporaryDirectory[str], *, report
             print(message, file=sys.stderr)
         else:
             raise _RunCleanupError(message) from error
-
-
-def _unexpected_note(check_id: str, program: runner.RunResult | None) -> str:
-    if program is None:
-        return f"check: {check_id}: failed while running the check"
-    output = program.output_tail.decode("utf-8", "replace").rstrip()
-    if not output:
-        output = program.combined_text[-4096:].rstrip()
-    name = program.argv[0] if program.argv else "program"
-    return f"check: {check_id}: last output of {name}: {output or '(no output)'}"
 
 
 def _run_selected_check(
@@ -762,6 +752,12 @@ def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> It
             yield from _independent_batches(group, closures)
 
 
+def _worker_jobs(batch: list[_Unit], progress: CheckProgress) -> Generator[tuple[str, _Unit]]:
+    for unit in batch:
+        progress.start(*(check.id for check in unit))
+        yield unit[0].id, unit
+
+
 def _exception_chain(error: BaseException) -> list[BaseException]:
     """The visible cause/context chain of ERROR, without repeating a link."""
     chain: list[BaseException] = []
@@ -806,8 +802,7 @@ def _dispatch_workers(
     execute = partial(_measure_unit_in_worker, dispatch=dispatch)
     with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
         deadline.step = "concurrent batch"
-        progress.start(*(check.id for check in chain.from_iterable(batch)))
-        jobs = ((unit[0].id, unit) for unit in batch)
+        jobs = _worker_jobs(batch, progress)
         with runner.Workers.concurrent(jobs, execute) as deliveries:
             collected: list[_UnitDelivery] = []
             failures: list[_UnitDelivery] = []

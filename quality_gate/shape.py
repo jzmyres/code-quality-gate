@@ -1899,20 +1899,16 @@ def _refactor_fields(report: _RefactorReport) -> Measurement:
     return fields
 
 
-def _gap_reason(reason: str) -> str:
-    return reason or "not measured"
-
-
 def _record_shape_gaps(
     result: CheckResult, shapes: Sequence[_ShapeInput], refactor: _RefactorReport,
 ) -> None:
     if refactor.dirty:
-        result.record_gap(_WORKING_TREE_REASON, 1)
+        result.record_gap(_WORKING_TREE_REASON, 1, source="working_tree")
     for item in refactor.unmeasured:
-        result.record_gap(_gap_reason(item.reason), 1, paths=[item.path])
-    sites = list(itertools.chain.from_iterable(shape.unresolved_calls for shape in shapes))
-    if sites:
-        result.record_gap("unresolved calls", len(sites), paths=sorted({site.path for site in sites}))
+        result.record_gap(item.reason, 1, source="refactor_unmeasured")
+    count = sum(len(shape.unresolved_calls) for shape in shapes)
+    if count:
+        result.record_gap("unresolved calls", count, source="unresolved_calls")
 
 
 def _finish_shape(

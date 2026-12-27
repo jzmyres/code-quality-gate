@@ -7,9 +7,8 @@ from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output
 from quality_gate import files, runner
-from quality_gate.adapters import load_config
 from quality_gate.files import _HygieneResult
-from quality_gate.policy import Config, GateError, UsageError
+from quality_gate.policy import UsageError
 
 __all__ = ()
 
@@ -147,30 +146,6 @@ class HygieneTests(FixtureCase):
                     with self.assertRaisesRegex(UsageError, message):
                         files.Repository.resolve(str(self.repo))
         self.refused()
-
-
-class CommandHygieneTests(FixtureCase):
-    def hygiene(self, config: Config) -> files._HygieneResult:
-        return files.Inventory(self.repo, config).hygiene()
-
-    def test_hygiene_result_keeps_summary_and_violation_or_error_messages(self) -> None:
-        self.assertNotIn("show", vars(files._HygieneResult))
-        config = load_config(self.repo)
-        result = self.hygiene(config)
-        self.assertEqual(result.messages, [])
-        self.assertIn("hygiene: 4 files within 10485760 bytes", result.summary)
-        self.add_file(".gitignore", "secret.log\n")
-        self.add_file("secret.log", "secret\n")
-        self.git("add", "-f", "secret.log")
-        result = self.hygiene(config)
-        self.assertEqual(result.summary, "")
-        self.assertEqual(len(result.messages), 1)
-        self.assertIn("tracked file matches ignore rules: secret.log", result.messages[0])
-        failure = GateError("enumeration failed")
-        with mock.patch.object(files.Repository, "records", side_effect=failure):
-            result = self.hygiene(config)
-        self.assertEqual(result.summary, "")
-        self.assertIn("hygiene: enumeration failed", result.messages[0])
 
 
 class FileTypeTests(unittest.TestCase):

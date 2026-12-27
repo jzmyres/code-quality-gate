@@ -600,7 +600,8 @@ class CheckDeadline:
     started: float
     seconds: float
     step: str = "check setup"
-    program: RunResult | None = None
+    program: str | None = None
+    output_tail: bytearray = field(default_factory=bytearray)
 
     class TimeoutError(UsageError):
         """The run exceeded the wall-clock limit of its checks' budgets."""
@@ -1687,6 +1688,8 @@ def _capture_process(
     assert process.stdout is not None and process.stderr is not None
     limit = 2**63 if capture_limit is None else max(0, capture_limit)
     capture = _Capture(limit=limit)
+    if scope := _check_deadline.get():
+        scope.output_tail = capture.tail
     streams = {"stdout": process.stdout, "stderr": process.stderr}
     selector = selectors.DefaultSelector()
     for name, stream in streams.items():
@@ -1746,28 +1749,30 @@ def run(
     started = time.monotonic()
     subreaper_failure = _subreaper_failure()
     if subreaper_failure is not None:
-        return _remember(_empty(
+        return _empty(
             argv_tuple,
             error=(
                 "cannot make the check a child subreaper: "
                 f"{subreaper_failure}"
             ),
             started=started,
-        ))
+        )
     try:
         known = _children(os.getpid())
     except OSError as error:
-        return _remember(_empty(
+        return _empty(
             argv_tuple,
             error=_enumeration_error(error),
             started=started,
-        ))
+        )
     budget_seconds, grace_seconds = _run_budget(limits.budget_seconds, limits.grace_seconds)
     deadline = started + max(0.0, budget_seconds)
     process, failure = _spawn(argv_tuple, cwd, env, stdin, (started, started + budget_seconds))
     if failure is not None:
-        return _remember(failure)
+        return failure
     assert process is not None
+    if scope := _check_deadline.get():
+        scope.program = argv_tuple[0]
     state = _DrainState(deadline, grace_seconds)
     try:
         execution, capture = _capture_process(process, state, limits.capture_limit, known | {process.pid})
@@ -1776,7 +1781,7 @@ def run(
         returncode = process.poll()
         cleanup = _combine_cleanup(group_error, adopted_error, capture.close_error)
         execution, cleanup_detail, timed_out = _execution_fields(execution, returncode, cleanup)
-        return _remember(RunResult(
+        return RunResult(
             argv=argv_tuple,
             execution=execution,
             returncode=returncode,
@@ -1789,15 +1794,8 @@ def run(
             duration_seconds=time.monotonic() - started,
             error=cleanup_detail,
             timed_out=timed_out,
-        ))
+        )
     except BaseException as error:
         diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
         _finish_interrupted(error, process, known, diagnostics)
         raise
-
-
-def _remember(result: RunResult) -> RunResult:
-    deadline = _check_deadline.get()
-    if deadline is not None:
-        deadline.program = result
-    return result

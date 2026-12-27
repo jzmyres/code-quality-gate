@@ -7,7 +7,9 @@ import types
 import unittest
 from typing import TYPE_CHECKING
 
+from support import fixture_check
 from quality_gate import adapters, policy
+from quality_gate.gate_result import CheckRun
 
 if TYPE_CHECKING:
     from quality_gate import thresholds as ratchet
@@ -23,30 +25,21 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(point.__str__(), "pkg/main.py:2")
         self.assertEqual(span.__str__(), "pkg/main.py:2-4")
 
-    def decide(
-        self,
-        findings: list[tuple[str, float]], *,
-        threshold: float = 0, adapter: str | adapters.AdapterDescriptor = "metric",
-    ) -> tuple[ratchet.ThresholdResult, str]:
+    def decide(self, subject: str, value: float, threshold: float) -> ratchet.FindingResult:
         from quality_gate import thresholds as ratchet
         output = io.StringIO()
         errors = io.StringIO()
+        run = CheckRun(fixture_check("metric", "crap", threshold=threshold), "check: metric")
         with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
-            result = ratchet.evaluate(
-                [ratchet.Finding(*item, "file:1", rule="crap/score") for item in findings],
-                criteria=ratchet.ThresholdCriteria(
-                    threshold=threshold, prefix="check: metric", adapter=adapter,
-                    descriptor=None if isinstance(adapter, str) else adapter,
-                ),
-            )
+            result, failure = run.evaluate([ratchet.Finding(subject, value, "file:1", rule="crap/score")])
         self.assertEqual((output.getvalue(), errors.getvalue()), ("", ""))
-        return result, output.getvalue() + errors.getvalue()
+        assert result is not None, failure
+        self.assertEqual(result.outcome, "fail")
+        return result.findings[0]
 
     def test_subject_above_threshold_without_baseline_fails(self) -> None:
         from quality_gate import thresholds as ratchet
-        result, _written = self.decide([("new", 1)])
-        self.assertEqual(result.outcome, "fail")
-        finding = result.findings[0]
+        finding = self.decide("new", 1, 0)
         self.assertTrue(finding.blocking)
         self.assertEqual(finding.subject, "new")
         self.assertEqual(finding.location, "file:1")
@@ -55,10 +48,8 @@ class ThresholdTests(unittest.TestCase):
 
     def test_an_excess_below_the_display_step_is_exact(self) -> None:
         from quality_gate import thresholds as ratchet
-        result, _written = self.decide(
-            [("example.py:f", 6.0004)], threshold=6, adapter=adapters.ADAPTERS["crap"],
-        )
-        _label, detail, _limit = ratchet.failure_parts(result.findings[0], adapters.ADAPTERS["crap"])
+        finding = self.decide("example.py:f", 6.0004, 6)
+        _label, detail, _limit = ratchet.failure_parts(finding, adapters.ADAPTERS["crap"])
         self.assertEqual(detail, "value 6.0004 exceeds threshold 6.0")
 
 
@@ -94,7 +85,7 @@ class ThresholdTests(unittest.TestCase):
         ratchet.evaluate(
             [finding],
             criteria=ratchet.ThresholdCriteria(
-                threshold=0, prefix="check: metric", adapter="metric",
+                threshold=0, prefix="check: metric",
             ),
         )
 

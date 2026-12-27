@@ -723,12 +723,12 @@ def _record_graph_gaps(result: CheckResult, evidence: DependencyEvidence) -> Non
     if evidence.unresolved:
         result.record_gap(
             "unresolved dependencies", len(evidence.unresolved),
-            paths=sorted({row["file"] for row in evidence.unresolved}),
+            source="unresolved",
         )
     if evidence.reader_refusals:
         result.record_gap(
             "reader refusals", len(evidence.reader_refusals),
-            paths=sorted({row["file"] for row in evidence.reader_refusals}),
+            source="reader_refusals",
         )
 
 
@@ -797,10 +797,6 @@ class _GraphRun:
         self, graph: Extraction, source_kinds: dict[str, str], findings: list[thresholds.Finding],
         measurement: Measurement,
     ) -> CheckResult:
-        context = self.context
-        cache = context.graph_cache
-        if cache is not None and not _extraction_rows(graph.evidence):
-            cache.diagnosed.add(id(graph))
         result = self.run.judge(findings, f"{len(graph.modules)} modules measured", measurement)
         _record_graph_gaps(result, graph.evidence)
         self.run.refuse_sources(result, [
