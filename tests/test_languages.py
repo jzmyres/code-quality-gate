@@ -482,6 +482,30 @@ class LanguageRegistryTests(unittest.TestCase):
         translated = elisp_tests._ert_record(row)
         self.assertEqual((translated.name, translated.duration), ("passing", 0.25))
 
+    def test_same_line_mutants_edit_each_definition_once(self) -> None:
+        for language, path, body, token in (
+            (SourceLanguage.LISP, "pair.el", b"(defun same () 1)", b"1"),
+            (SourceLanguage.BASH, "pair.sh", b"same() { exit 0; };", b"0"),
+        ):
+            with self.subTest(language=language):
+                driver = self.drivers[language]
+                assert driver.shape_facts is not None and driver.mutants is not None
+                source = body + b" " + body + b"\n"
+                inputs = languages.ShapeSources(Path("."), {path: source}, python_import_roots=())
+                functions = driver.shape_facts(inputs)[path].functions
+                self.assertEqual(
+                    [edit.start for item in functions for edit in driver.mutants(item, source).changes],
+                    [source.index(token), source.rindex(token)],
+                )
+
+    def test_mutation_refuses_a_missing_occurrence_on_the_same_line(self) -> None:
+        path = "pair.el"
+        body = b"(defun same () 1)"
+        inputs = languages.ShapeSources(Path("."), {path: body + b" " + body}, python_import_roots=())
+        _, second = elisp_lang.measure_shape_facts(inputs)[path].functions
+        with self.assertRaisesRegex(ValueError, "missing Emacs mutation entry 2"):
+            elisp_lang.measure_mutants(second, body)
+
     def test_shell_mutation_edits_only_pinned_parser_spans(self) -> None:
         path = "fixture.sh"
         source = (

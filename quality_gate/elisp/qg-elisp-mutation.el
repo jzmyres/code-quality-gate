@@ -212,7 +212,7 @@ The first edit marks where a call enters the body and changes nothing."
         (when (and (equal (symbol-name (cadr form)) qg-elisp-mutation--name)
                    (= (line-number-at-pos (car (qg-elisp-index-list head))) qg-elisp-mutation--line))
           (setq qg-elisp-mutation--report
-                (vconcat (qg-elisp-mutation--definition head))))))
+                (vconcat qg-elisp-mutation--report (qg-elisp-mutation--definition head))))))
     (pcase (json-parse-string
             (with-output-to-string
               (qg-shape-main)))

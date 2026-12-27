@@ -1946,6 +1946,21 @@ class _ShellBody:
     tokens: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class _ShellDeclaration(Definition):
+    node: JsonObject
+
+
+def _shell_declarations(tree: JsonObject, fields: _ShellFields) -> dict[int, _ShellDeclaration]:
+    declarations = [
+        _ShellDeclaration(
+            fields.source, fields.read(node, "Name.Value", str), fields.read(node, "Pos.Line", int), node,
+        )
+        for node, kind in _shell_nodes(tree, fields) if kind == "FuncDecl"
+    ]
+    return {id(item.node): item for item in distinguish(declarations)}
+
+
 @dataclass
 class _ShellShape:
     fields: _ShellFields
@@ -2036,7 +2051,7 @@ class _ShellShape:
             invocation.wrapper() if invocation is not None else None,
             namespace=SourceLanguage.BASH.call_namespace,
             binding_scope="" if top else None,
-            suffix=declaration.suffix,
+            suffix=declaration.suffix, occurrence=declaration.occurrence,
         )
         self.functions.append(function)
         return function
@@ -2054,13 +2069,7 @@ def measure_shape_facts(
         callbacks = _SHELL_SUITE_CALLBACKS if is_suite else _SHELL_CALLBACKS
         fields = _ShellFields(path, content)
         tree = parse_shell(content, path)
-        declarations = {
-            id(node): Definition(path, fields.read(node, "Name.Value", str), fields.read(node, "Pos.Line", int))
-            for node, kind in _shell_nodes(tree, fields) if kind == "FuncDecl"
-        }
-        shell = _ShellShape(
-            fields, callbacks, dict(zip(declarations, distinguish(list(declarations.values())), strict=True)),
-        )
+        shell = _ShellShape(fields, callbacks, _shell_declarations(tree, fields))
         shell.walk(tree, _SHELL_FILE)
         tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
         indexes[path] = FileIndex(
@@ -2231,11 +2240,11 @@ def measure_mutants(
     """Locate Bash mutation targets with the pinned parser's UTF-8 offsets."""
     fields = _ShellFields(function.path, source)
     tree = parse_shell(source, function.path)
-    for node, kind in _shell_nodes(tree, fields):
+    for declaration in _shell_declarations(tree, fields).values():
+        node = declaration.node
         if (
-            kind == "FuncDecl"
-            and fields.read(node, "Name.Value", str) == function.name
-            and fields.read(node, "Pos.Line", int) == function.start_line
+            declaration.identity == function.identity
+            and declaration.start_line == function.start_line
             and json.dumps(_shell_structure(node), sort_keys=True) == function.definition
         ):
             body = fields.node(node, "Body")

@@ -1377,14 +1377,24 @@ def measure_mutants(function: FunctionShape, source: bytes) -> Mutants:
         raise _source_read_error(function.path, str(error)) from error
     if report is None:
         raise ValueError(f"{function.path}:{function.start_line}: cannot locate definition {function.name}")
-    return _elisp_mutants(array(report, "Emacs mutation spans"), source)
+    assert isinstance(function, NativeFunction)
+    return _elisp_mutants(array(report, "Emacs mutation spans"), source, function.occurrence)
 
 
-def _elisp_mutants(rows: Sequence[JsonValue], source: bytes) -> Mutants:
+def _elisp_mutants(rows: Sequence[JsonValue], source: bytes, occurrence: int) -> Mutants:
     """Separate the edit that marks the function entry from the mutants that follow it."""
     line_starts = [3 if source.startswith(b"\xef\xbb\xbf") else 0]
-    line_starts.extend(offset + 1 for offset, byte in enumerate(source) if byte == 10)
-    entry, *changes = [_elisp_mutant(source, line_starts, row) for row in rows]
+    line_starts.extend(match.end() for match in re.finditer(b"\n", source))
+    bodies: list[list[Mutation]] = []
+    try:
+        for row in rows:
+            edit = _elisp_mutant(source, line_starts, row)
+            if edit.operator == "reach":
+                bodies.append([])
+            bodies[-1].append(edit)
+        entry, *changes = bodies[occurrence]
+    except IndexError as error:
+        raise ValueError(f"missing Emacs mutation entry {occurrence + 1}") from error
     return Mutants(changes, reach=partial(_elisp_entry_probe, entry=entry, source=source))
 
 
