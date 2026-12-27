@@ -6,8 +6,6 @@ import subprocess
 import unittest
 from dataclasses import replace
 from functools import partial
-from pathlib import Path
-from types import SimpleNamespace
 from unittest import mock
 
 from support import (
@@ -1553,13 +1551,13 @@ class VariantTableTests(VariantCase):
         self.assertEqual(check["outcome"], "pass")
         shared = self.one(check, "shared-steps", blocking=False)
         self.assertEqual(shared["threshold"], 0)
-        self.assertNotIn("accepted", shared)
+        self.assertEqual(shared["kind"], "advisory")
         subject = report_text(shared, "subject")
         for word in ("TABLE", "first", "second", "helper", "move them to the caller"):
             self.assertIn(word, subject)
         self.assertEqual(report_value(shared, "measurement", "slot"), "TABLE")
         self.assertEqual(report_value(shared, "measurement", "steps"), [
-            {"path": "pkg/app.py", "line": 23, "name": "helper", "kind": "function"},
+            {"path": "pkg/app.py", "line": 23, "name": "helper"},
         ])
 
     def test_record_variants_stop_at_the_shared_service(self) -> None:
@@ -1651,6 +1649,52 @@ class VariantTableTests(VariantCase):
             ["render.paint"],
         )
 
+    def test_record_rows_name_their_callables_by_field(self) -> None:
+        self.add_file("parcels.py", (
+            "from dataclasses import dataclass\n"
+            "from functools import partial\n"
+            "@dataclass\n"
+            "class Labels:\n"
+            "    render: object\n"
+            "@dataclass\n"
+            "class Carrier:\n"
+            "    book: object\n"
+            "    labels: Labels\n"
+            "def weigh(): pass\n"
+            "def road(): weigh()\n"
+            "def air(speed): weigh()\n"
+            "def paper(): pass\n"
+            "def screen(): pass\n"
+            "CARRIERS = {\n"
+            "    b'road': Carrier(road, labels=Labels(paper)),\n"
+            "    b'air': Carrier(partial(air, 2), labels=Labels(screen)),\n"
+            "}\n"
+            "def book(code):\n"
+            "    carrier = CARRIERS[code]\n"
+            "    carrier.labels.render()\n"
+            "def bypass(): paper()\n"
+        ))
+        check = self.run_variant()[2]
+        use = self.one(check, "variant-use", blocking=True)
+        self.assertEqual(report_value(use, "measurement", "variant", "name"), "paper")
+        shared = self.one(check, "shared-steps", blocking=False)
+        self.assertEqual(report_value(shared, "measurement", "slot"), "book")
+        self.assertIn("b'road':road and b'air':air", report_text(shared, "subject"))
+
+    def test_the_file_of_a_row_may_use_its_own_variant(self) -> None:
+        self.add_file("road.py", "def road(): pass\ndef retry(): road()\n")
+        self.add_file("air.py", "def air(): pass\n")
+        self.add_file("carriers.py", (
+            "from types import MappingProxyType\n"
+            "from air import air\n"
+            "from road import road\n"
+            "CARRIERS = MappingProxyType({'road': road, 'rail': road, 'air': air})\n"
+            "def book(code): CARRIERS[code]()\n"
+            "def bypass(): road()\n"
+        ))
+        finding, = self.rejected()
+        self.assertEqual(finding["location"], "carriers.py:6")
+
     def test_repeated_direct_calls_on_one_line_are_counted(self) -> None:
         self.add_file("orders.py", (
             "def first(): pass\n"
@@ -1681,6 +1725,29 @@ class VariantTableTests(VariantCase):
         use = self.one(check, "variant-use", blocking=True)
         self.assertIn("fry", report_text(use, "subject"))
         self.assertIn("serve", report_text(self.one(check, "shared-steps", blocking=False), "subject"))
+
+    def test_lisp_rows_hold_functions_under_keywords(self) -> None:
+        self.add_file("agents.el", (
+            "(defun agents-write () t)\n"
+            "(defun agents-red () (agents-write))\n"
+            "(defun agents-blue () (agents-write))\n"
+            "(defconst agents-rows '((red \"red\" (run) :config (\"red.json\" . agents-red))\n"
+            "                        (blue \"blue\" (run) :config (\"blue.json\" . agents-blue))))\n"
+            "(defconst agents-keys '((\"a\" . agents-open) (\"b\" . agents-close)))\n"
+            "(defun agents-open () (agents-write))\n"
+            "(defun agents-close () (agents-write))\n"
+            "(defun agents-bind (map)\n"
+            "  (dolist (row agents-keys) (define-key map (car row) (cdr row))) (agents-open))\n"
+            "(defun agents-start (name)\n"
+            "  (let* ((row (assq name agents-rows)) (spec (plist-get (nthcdr 3 row) :config)))\n"
+            "    (when-let ((config (cdr spec))) (funcall config))))\n"
+            "(defun agents-direct () (mapcar #'agents-red nil))\n"
+        ))
+        check = self.run_variant()[2]
+        use = self.one(check, "variant-use", blocking=True)
+        self.assertEqual(use["location"], "agents.el:14")
+        shared = self.one(check, "shared-steps", blocking=False)
+        self.assertEqual(report_value(shared, "measurement", "slot"), ":config")
 
     def test_separate_variant_files_are_reached_through_the_table(self) -> None:
         self.add_file("helper.py", "def helper(value):\n    return value\n")
@@ -1733,11 +1800,12 @@ class VariantTableTests(VariantCase):
         self.add_file("menus.sh", (
             "declare -A callbacks=([click]=start [tap]=stop)\n"
             "commands=(build clean)\n"
-            "start() { :; }\nstop() { :; }\n"
+            "retry=(start stop)\n"
+            "start() { :; }; stop() { :; }\n"
             "build() { :; }\nclean() { :; }\n"
             'install() { local cmd="${callbacks[$1]}"; register "$cmd"; }\n'
             'run() { local cmd="${commands[$1]}"; "$cmd"; }\n'
-            'label() { "show-${callbacks[$1]}"; }\n'
+            'label() { "show-${callbacks[$1]}"; "${retry[@]}"; }\n'
             "start\nbuild\n"
         ))
         finding, = self.rejected()
@@ -1964,273 +2032,6 @@ class HelperTests(VariantCase):
 
 
 class ReaderHelperTests(VariantCase):
-    def test_variant_table_reader_helpers(self) -> None:
-        try:
-            def expression(source: str) -> ast.AST:
-                return ast.parse(source, mode="eval").body
-
-            self.assertEqual(python_lang._variant_key_text(expression("1")), "1")
-            self.assertEqual(python_lang._variant_key_text(expression("name")), "name")
-            self.assertEqual(python_lang._variant_key_text(expression("obj.attr")), "attr")
-            self.assertEqual(python_lang._variant_reference_parts(expression("name")), ("name",))
-            self.assertEqual(
-                python_lang._variant_reference_parts(expression("obj.attr")), ("obj", "attr")
-            )
-            self.assertIsNone(python_lang._variant_reference_parts(expression("f()")))
-            call = syntax_node(expression("partial(first)"), ast.Call)
-            self.assertEqual(python_lang._variant_callable(call), ("first",))
-            selection = expression("table[key]")
-            self.assertEqual(python_lang._lookup_parts(selection), ("table",))
-            getter = expression("table.get(key)")
-            self.assertEqual(python_lang._lookup_parts(getter), ("table",))
-            self.assertIsNone(python_lang._lookup_parts(expression("name")))
-            self.assertIsNone(python_lang._variant_callable(expression("1")))
-        except (NotImplementedError, AttributeError) as error:
-            self.fail(f"variant table reader helper is not implemented: {error}")
-
-    def test_variant_constructor_and_mapping_reader_helpers(self) -> None:
-        try:
-            source = (
-                "class Entry:\n"
-                "    handler: object\n"
-                "    check: object\n\n\n"
-                "def first(value):\n"
-                "    return value\n\n\n"
-                "def second(value):\n"
-                "    return value\n\n\n"
-                "declared = Entry(Entry(first, check=second), check=second)\n"
-            )
-            tree = ast.parse(source)
-            bindings = python_lang._GeneralityPython(
-                SimpleNamespace(root=Path("."), python_import_roots=())
-            )
-            bindings.register_module("pkg/app.py", tree)
-            declaration = syntax_node(tree.body[3], ast.Assign)
-            call = syntax_node(declaration.value, ast.Call)
-            fields = python_lang._constructor_fields(call, bindings)
-            self.assertEqual([name for name, _value in fields], ["handler"])
-            entries = python_lang._constructor_entries(call, bindings)
-            self.assertEqual(
-                [(slot, parts) for slot, parts, _line in entries],
-                [
-                    ("handler.handler", ("first",)),
-                    ("handler.check", ("second",)),
-                    ("check", ("second",)),
-                ],
-            )
-            mapping = syntax_node(ast.parse('{"slot": first}', mode="eval").body, ast.Dict)
-            self.assertEqual(
-                python_lang._mapping_row_entries(mapping),
-                [("slot", ("first",), 1)],
-            )
-            self.assertIsNone(python_lang._mapping_row_entries(ast.Name(id="other")))
-            valid_rows = syntax_node(
-                ast.parse('{"a": {"slot": first}, "b": {"slot": second}}', mode="eval").body,
-                ast.Dict,
-            )
-            self.assertEqual(
-                python_lang._record_table_slots(valid_rows, bindings),
-                {
-                    "slot": [
-                        ("a", ("first",), 1),
-                        ("b", ("second",), 1),
-                    ]
-                },
-            )
-            bad_key = syntax_node(ast.parse('{key(): first}', mode="eval").body, ast.Dict)
-            self.assertIsNone(python_lang._record_table_slots(bad_key, bindings))
-            plain_value = syntax_node(ast.parse('{"a": first}', mode="eval").body, ast.Dict)
-            self.assertIsNone(python_lang._record_table_slots(plain_value, bindings))
-        except (NotImplementedError, AttributeError) as error:
-            self.fail(f"variant constructor reader helper is not implemented: {error}")
-
-    def test_variant_dispatch_rule_helpers(self) -> None:
-        try:
-            first = variant_dispatch._Variant(
-                ("app.py", "first"), "app.py", "first", 1, 2, "function", "first"
-            )
-            second = variant_dispatch._Variant(
-                ("app.py", "second"), "app.py", "second", 3, 4, "function", "second"
-            )
-            shared = variant_dispatch._Variant(
-                ("app.py", "shared"), "app.py", "shared", 5, 6, "function", "shared"
-            )
-            slot = variant_dispatch._Slot("handler", (first, second))
-            table = variant_dispatch._VariantTable("app.py", "TABLE", 1, 10, (slot,))
-            definitions = {
-                first.key: languages._VariantDefinition("app.py", "first", 1, 2, "function"),
-                second.key: languages._VariantDefinition("app.py", "second", 3, 4, "function"),
-                shared.key: languages._VariantDefinition("app.py", "shared", 5, 6, "function"),
-            }
-            self.assertEqual(variant_dispatch._variant_keys((slot,)), {first.key, second.key})
-            rows = variant_dispatch._variant_rows((first, second))
-            self.assertEqual([row["key"] for row in rows], ["first", "second"])
-            self.assertEqual(
-                variant_dispatch._step_rows([shared.key], definitions),
-                [{"path": "app.py", "line": 5, "name": "shared", "kind": "function"}],
-            )
-            ref = SimpleNamespace(
-                path="use.py", line=7, parts=("first",), owner=None, called=False
-            )
-            use = variant_dispatch._use_finding(ref, table, first)
-            self.assertIn("variant-use", use.subject)
-            self.assertEqual(use.rule, "variant_dispatch/variant-use")
-            adjacency = {first.key: {shared.key}, second.key: {shared.key}}
-            findings = variant_dispatch._shared_pairs(table, slot, {}, adjacency, definitions)
-            self.assertEqual(len(findings), 1)
-            self.assertEqual(findings[0].value, 1)
-            self.assertIn("shared", findings[0].subject)
-            references = variant_dispatch._VocabularyReferences([], [], {"app.py": False})
-            edge_ref = SimpleNamespace(
-                path="app.py", line=9, parts=("second",), owner="first", called=True
-            )
-            self.assertEqual(
-                variant_dispatch._reference_edge(edge_ref, references, definitions),
-                (first.key, second.key),
-            )
-            same_ref = SimpleNamespace(
-                path="app.py", line=9, parts=("first",), owner="first", called=True
-            )
-            self.assertIsNone(variant_dispatch._reference_edge(same_ref, references, definitions))
-            self.assertIsNone(
-                variant_dispatch._reference_edge(
-                    SimpleNamespace(path="app.py", line=9, parts=("second",), owner=None, called=True),
-                    references,
-                    definitions,
-                )
-            )
-            self.assertIsNone(
-                variant_dispatch._reference_edge(
-                    SimpleNamespace(path="app.py", line=9, parts=("second",), owner="first", called=False),
-                    references,
-                    definitions,
-                )
-            )
-            self.assertIsNone(
-                variant_dispatch._reference_edge(
-                    SimpleNamespace(path="app.py", line=9, parts=("missing",), owner="first", called=True),
-                    references,
-                    definitions,
-                )
-            )
-            shapes = languages.VariantShapes(
-                variant_references=[
-                    languages._VariantReference("app.py", 7, ("second",), "first", called=True),
-                    languages._VariantReference("app.py", 8, ("second",), "ghost", called=True),
-                    languages._VariantReference("app.py", 9, ("first",), None, called=False),
-                ]
-            )
-            adjacency_rows = variant_dispatch._adjacency(shapes, references, definitions)
-            self.assertEqual(adjacency_rows[first.key], {second.key})
-            self.assertNotIn(("app.py", "ghost"), adjacency_rows)
-            cache: dict[tuple[str, str], set[tuple[str, str]]] = {}
-            chain = {first.key: {second.key}, second.key: {shared.key}}
-            reachable = variant_dispatch._reachable_for(first.key, cache, chain)
-            self.assertEqual(reachable, {second.key, shared.key})
-            self.assertEqual(
-                variant_dispatch._reachable_for(first.key, cache, chain),
-                {second.key, shared.key},
-            )
-            raw = languages._VariantTable(
-                "app.py",
-                "TABLE",
-                1,
-                10,
-                (
-                    languages._VariantSlot(
-                        "handler",
-                        (
-                            languages._VariantEntry("a", ("first",), 1),
-                            languages._VariantEntry("b", ("missing",), 2),
-                        ),
-                    ),
-                ),
-            )
-            resolved = variant_dispatch._resolved_slots(raw, references, definitions, {})
-            self.assertEqual([variant.name for variant in resolved[0].variants], ["first"])
-            owners = {first.key: [(table, first)]}
-            same_row_ref = SimpleNamespace(
-                path="app.py", line=20, parts=(), owner="first", called=False
-            )
-            self.assertTrue(variant_dispatch._owner_same_row(table, first, same_row_ref, owners))
-            self.assertFalse(
-                variant_dispatch._owner_same_row(
-                    table,
-                    first,
-                    SimpleNamespace(path="app.py", line=20, parts=(), owner=None, called=False),
-                    owners,
-                )
-            )
-            row_files = {"first": {"first-only.py"}, "second": {"second.py"}}
-            exclusive_ref = SimpleNamespace(
-                path="first-only.py", line=20, parts=(), owner=None, called=False
-            )
-            self.assertTrue(variant_dispatch._exclusive_row_file(first, exclusive_ref, row_files))
-            self.assertFalse(
-                variant_dispatch._exclusive_row_file(
-                    first,
-                    SimpleNamespace(path="second.py", line=20, parts=(), owner=None, called=False),
-                    row_files,
-                )
-            )
-            self.assertTrue(
-                variant_dispatch._allowed_use(
-                    table,
-                    first,
-                    SimpleNamespace(path="app.py", line=1, parts=(), owner=None, called=False),
-                    owners,
-                    row_files,
-                )
-            )
-            self.assertTrue(
-                variant_dispatch._allowed_use(
-                    table,
-                    first,
-                    SimpleNamespace(path="app.py", line=5, parts=(), owner=None, called=False),
-                    owners,
-                    row_files,
-                )
-            )
-            flat = variant_dispatch._VariantTable(
-                "app.py", "TABLE", 1, 10, (variant_dispatch._Slot("TABLE", (first, second)),)
-            )
-            self.assertTrue(variant_dispatch._structured(table))
-            self.assertFalse(variant_dispatch._structured(flat))
-            self.assertFalse(
-                variant_dispatch._allowed_use(
-                    flat,
-                    first,
-                    SimpleNamespace(path="app.py", line=20, parts=(), owner=None, called=False),
-                    owners,
-                    row_files,
-                )
-            )
-            self.assertTrue(
-                variant_dispatch._allowed_use(table, first, same_row_ref, owners, row_files)
-            )
-            self.assertTrue(
-                variant_dispatch._allowed_use(table, first, exclusive_ref, owners, row_files)
-            )
-            self.assertFalse(
-                variant_dispatch._allowed_use(
-                    table,
-                    first,
-                    SimpleNamespace(
-                        path="other.py", line=20, parts=(), owner=None, called=False
-                    ),
-                    owners,
-                    row_files,
-                )
-            )
-            self.assertEqual(
-                variant_dispatch._collect_findings(
-                    languages.VariantShapes(), {}, mock.Mock(), mock.Mock()
-                ),
-                [],
-            )
-        except (NotImplementedError, AttributeError) as error:
-            self.fail(f"variant dispatch rule helper is not implemented: {error}")
-
     def test_python_reader_pieces(self) -> None:
         source = (
             'TABLE = ("alpha", "beta")\n'

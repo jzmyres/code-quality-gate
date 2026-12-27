@@ -3792,7 +3792,7 @@ def _declared_tables(tree: ast.Module) -> list[_DeclaredTable]:
 
 def _selection_parts(
     node: ast.AST,
-) -> tuple[ast.AST | None, ast.AST | None]:
+) -> tuple[ast.expr | None, ast.expr | None]:
     if isinstance(node, ast.Subscript):
         return node.value, node.slice
     if (
@@ -4313,235 +4313,131 @@ def _read_source(root: Path, path: str) -> ast.Module:
     return read_python(path, root / path).tree
 
 
-def _variant_reference_parts(node: ast.AST) -> tuple[str, ...] | None:
-    match node:
-        case ast.Name(id=name):
-            return (name,)
-        case ast.Attribute(value=value, attr=attr):
-            base = _variant_reference_parts(value)
-            return None if base is None else (*base, attr)
-    return None
+def _key_text(key: ast.expr) -> str:
+    return str(key.value) if isinstance(key, ast.Constant) else ast.unparse(key)
 
 
-def _variant_key_text(node: ast.AST | None) -> str | None:
-    match node:
-        case ast.Constant(value=(str() | int()) as value):
-            return str(value)
-        case ast.Name(id=name):
-            return name
-        case ast.Attribute(attr=name):
-            return name
-    return None
+def _display_items(display: ast.expr) -> Iterator[tuple[str, ast.expr]]:
+    """Give each value of a mapping or a sequence under the text of its key or its position."""
+    match display:
+        case ast.Dict(keys=keys, values=values):
+            for key, value in zip(keys, values, strict=True):
+                if key is not None:
+                    yield _key_text(key), value
+        case ast.Tuple(elts=values) | ast.List(elts=values):
+            for index, value in enumerate(values):
+                yield str(index), value
 
 
-def _variant_callable(node: ast.AST) -> tuple[str, ...] | None:
-    parts = _variant_reference_parts(node)
-    if parts is not None:
-        return parts
-    if isinstance(node, ast.Call) and called_name(node) == "partial" and node.args:
-        return _variant_reference_parts(node.args[0])
-    return None
+def _constructor_fields(call: ast.Call, bindings: _GeneralityPython) -> Iterator[tuple[str, ast.expr]]:
+    """Give each argument of a call that builds a record under its field name."""
+    constructor = _shape_class_name(bindings, bindings.lexical[call], call.func)
+    if isinstance(constructor, ast.ClassDef):
+        names = (ast.unparse(item.target) for item in constructor.body if isinstance(item, ast.AnnAssign))
+        yield from zip(names, call.args, strict=False)
+    yield from ((keyword.arg, keyword.value) for keyword in call.keywords if keyword.arg)
 
 
-def _variant_mapping_entries(node: ast.Dict) -> list[tuple[str, tuple[str, ...], int]]:
-    entries = []
-    for key, value in zip(node.keys, node.values, strict=True):
-        label, parts = _variant_key_text(key), _variant_callable(value)
-        if label is not None and parts is not None:
-            entries.append((label, parts, value.lineno))
-    return entries
+def _row_callables(
+    row: ast.expr, bindings: _GeneralityPython, fields: tuple[str, ...] = (),
+) -> Iterator[tuple[str | None, tuple[str, ...]]]:
+    """Name the callables that a table row holds, itself or in its fields."""
+    match row:
+        case ast.Call(args=[target, *_]) if called_name(row) == "partial":
+            row = target
+    if name := callee_parts(row):
+        yield ".".join(fields) or None, name
+        return
+    items = _constructor_fields(row, bindings) if isinstance(row, ast.Call) else _display_items(row)
+    for label, value in items:
+        yield from _row_callables(value, bindings, (*fields, label))
 
 
-def _variant_sequence_entries(
-    node: ast.Tuple | ast.List | ast.Set,
-) -> list[tuple[str, tuple[str, ...], int]]:
-    entries = []
-    for index, value in enumerate(node.elts):
-        parts = _variant_callable(value)
-        if parts is not None:
-            entries.append((str(index), parts, value.lineno))
-    return entries
-
-
-def _constructor_fields(call: ast.Call, bindings: _GeneralityPython) -> list[tuple[str, ast.expr]]:
-    scope = bindings.lexical[call]
-    constructor = _shape_class_name(bindings, scope, call.func)
-    if not isinstance(constructor, ast.ClassDef):
-        return []
-    names = [
-        statement.target.id
-        for statement in constructor.body
-        if isinstance(statement, ast.AnnAssign)
-        if isinstance(statement.target, ast.Name)
-    ]
-    return list(zip(names, call.args, strict=False))
-
-
-def _constructor_entries(
-    call: ast.Call, bindings: _GeneralityPython, prefix: str = "",
-) -> list[tuple[str, tuple[str, ...], int]]:
-    entries = []
-    fields = list(_constructor_fields(call, bindings))
-    fields.extend((item.arg, item.value) for item in call.keywords if item.arg is not None)
-    for name, value in fields:
-        slot = f"{prefix}{name}"
-        parts = _variant_callable(value)
-        if parts is not None:
-            entries.append((slot, parts, value.lineno))
-        elif isinstance(value, ast.Call):
-            entries.extend(_constructor_entries(value, bindings, f"{slot}."))
-    return entries
-
-
-def _mapping_row_entries(display: ast.expr) -> list[tuple[str, tuple[str, ...], int]] | None:
-    if not isinstance(display, ast.Dict):
-        return None
-    entries = []
-    for inner_key, inner_value in zip(display.keys, display.values, strict=True):
-        slot = _variant_key_text(inner_key)
-        parts = _variant_callable(inner_value)
-        if slot is not None and parts is not None:
-            entries.append((slot, parts, inner_value.lineno))
-    return entries
-
-
-def _record_table_slots(
-    value: ast.Dict, bindings: _GeneralityPython,
-) -> dict[str, list[tuple[str, tuple[str, ...], int]]] | None:
-    slots: dict[str, list[tuple[str, tuple[str, ...], int]]] = defaultdict(list)
-    for key, item in zip(value.keys, value.values, strict=True):
-        row = _variant_key_text(key)
-        if row is None:
-            return None
-        entries = (
-            _constructor_entries(item, bindings)
-            if isinstance(item, ast.Call)
-            else _mapping_row_entries(item)
-        )
-        if entries is None:
-            return None
-        for slot, parts, line in entries:
-            slots[slot].append((row, parts, line))
-    return dict(slots)
-
-
-def _variant_table_value(value: ast.expr) -> ast.expr:
-    if (
-        isinstance(value, ast.Call)
-        and (called_name(value) or "").rsplit(".", 1)[-1] == "MappingProxyType"
-        and len(value.args) == 1
-        and not value.keywords
-    ):
-        return value.args[0]
-    return value
-
-
-def _variant_table_slots(
-    value: ast.expr, name: str, bindings: _GeneralityPython,
-) -> dict[str, list[tuple[str, tuple[str, ...], int]]]:
-    if isinstance(value, ast.Dict):
-        entries = _variant_mapping_entries(value)
-        if entries:
-            return {name: entries}
-        return _record_table_slots(value, bindings) or {}
-    if isinstance(value, (ast.Tuple, ast.List, ast.Set)):
-        return {name: _variant_sequence_entries(value)}
-    return {}
-
-
-def _variant_binding(scope: _GeneralityScope, parts: tuple[str, ...]) -> tuple[str, ...]:
-    source, binding = scope.lookup(parts[0])
+def _lexical_name(scope: _GeneralityScope, name: tuple[str, ...]) -> tuple[str, ...]:
+    """Qualify NAME by the function that binds it, which keeps equal local names apart."""
+    source, binding = scope.lookup(name[0])
     if isinstance(binding, _GeneralityImport):
-        return parts
-    return (source.qualified(parts[0]), *parts[1:])
+        return name
+    return source.qualified(name[0]), *name[1:]
+
+
+def _table_entries(
+    value: ast.expr, scope: _GeneralityScope, bindings: _GeneralityPython,
+) -> Iterator[tuple[str | None, str, tuple[str, ...]]]:
+    match value:
+        case ast.Call(args=[display], keywords=[]) if called_name(value) == "MappingProxyType":
+            value = display
+    for key, row in _display_items(value):
+        for field_name, name in _row_callables(row, bindings):
+            yield field_name, key, _lexical_name(scope, name)
+
+
+def _line_span(node: ast.stmt) -> tuple[int, int]:
+    assert node.end_lineno is not None
+    return node.lineno, node.end_lineno
 
 
 def _python_variant_tables(
-    path: str, tree: ast.Module, bindings: _GeneralityPython, shapes: VariantShapes,
-) -> None:
+    path: str, tree: ast.Module, bindings: _GeneralityPython,
+) -> Iterator[VariantShapes.Table]:
     for statement in ast.walk(tree):
-        match statement:
-            case ast.Assign(value=ast.expr() as value) | ast.AnnAssign(value=ast.expr() as value):
-                names = _table_names(statement)
-            case _:
-                continue
-        if not names:
-            continue
-        scope = bindings.lexical[statement]
-        name = scope.qualified(names[0])
-        slots = _variant_table_slots(_variant_table_value(value), name, bindings)
-        assert statement.end_lineno is not None
-        shapes.add_variant_table(
-            path, name, statement.lineno, statement.end_lineno,
-            ((slot, [(key, _variant_binding(scope, parts), line) for key, parts, line in entries])
-             for slot, entries in slots.items()),
-        )
+        names = _table_names(statement)
+        if names and isinstance(statement, (ast.Assign, ast.AnnAssign)) and statement.value:
+            scope = bindings.lexical[statement]
+            yield VariantShapes.Table(
+                path, scope.qualified(names[0]), *_line_span(statement),
+                tuple(_table_entries(statement.value, scope, bindings)),
+            )
 
 
-def _lookup_parts(node: ast.AST) -> tuple[str, ...] | None:
-    if isinstance(node, ast.Subscript):
-        return _variant_reference_parts(node.value)
-    if (
-        isinstance(node, ast.Call)
-        and isinstance(node.func, ast.Attribute)
-        and node.func.attr in {"get", "pop", "setdefault"}
-        and node.args
-    ):
-        return _variant_reference_parts(node.func.value)
-    return None
+def _selection_origin(scope: _GeneralityScope, node: ast.expr) -> ast.expr:
+    """Follow a local name to the earlier selection that supplies its value."""
+    if isinstance(node, ast.Name):
+        _, value = scope.lookup(node.id)
+        if isinstance(value, (ast.Attribute, ast.Subscript, ast.Call)) and value.lineno < node.lineno:
+            return value if callee_parts(value) or _selection_parts(value)[0] else node
+    return node
 
 
-def _lookup_origin(scope: _GeneralityScope, target: ast.expr) -> ast.expr:
-    if isinstance(target, ast.Name):
-        _, value = scope.lookup(target.id)
-        if isinstance(value, ast.expr) and value.lineno < target.lineno:
-            return value
-    return target
-
-
-def _call_lookup_parts(
-    scope: _GeneralityScope, target: ast.expr,
-) -> tuple[tuple[str, ...] | None, str | None]:
-    expression = _lookup_origin(scope, target)
+def _called_entry(
+    scope: _GeneralityScope, called: ast.expr,
+) -> tuple[tuple[str, ...], str | None] | None:
+    """Name the table and the row field that supply a called value."""
     fields: list[str] = []
-    while (parts := _lookup_parts(expression)) is None:
-        match expression:
-            case (ast.Attribute(value=value, attr=name)
-                  | ast.Subscript(value=value, slice=ast.Constant(value=str(name)))):
-                fields.append(name)
-                expression = _lookup_origin(scope, value)
+    node = _selection_origin(scope, called)
+    while True:
+        match _selection_parts(node), node:
+            case (ast.expr() as source, ast.expr() as key), _:
+                if table := callee_parts(_selection_origin(scope, source)):
+                    return _lexical_name(scope, table), ".".join(reversed(fields)) or None
+                fields.append(_key_text(key))
+            case _, ast.Attribute(value=source, attr=label):
+                fields.append(label)
             case _:
-                return None, None
-    return _variant_binding(scope, parts), ".".join(reversed(fields)) or None
+                return None
+        node = _selection_origin(scope, source)
 
 
-def _variant_reference(
-    scope: _GeneralityScope, node: ast.expr, shapes: VariantShapes, *, called: bool,
-) -> None:
-    parts = _variant_reference_parts(node)
-    if not parts:
-        return
-    owner = scope.qualified("").removesuffix(".") or None
-    shapes.add_variant_reference(
-        scope.path, node.lineno, _variant_binding(scope, parts), owner, called=called,
-    )
+def _python_variant_references(
+    uses: Iterable[tuple[_GeneralityScope, ast.expr]], *, called: bool,
+) -> Iterator[VariantShapes.Reference]:
+    for scope, node in uses:
+        if name := callee_parts(node):
+            yield VariantShapes.Reference(
+                scope.path, node.lineno, _lexical_name(scope, name), scope.qualified("").removesuffix("."),
+                called=called,
+            )
 
 
 def _python_variant_calls(bindings: _GeneralityPython, shapes: VariantShapes) -> None:
     for definition, scope in bindings.positions.items():
-        kind = "class" if isinstance(definition, ast.ClassDef) else "function"
-        name = scope.qualified(definition.name)
-        assert definition.end_lineno is not None
-        shapes.add_variant_definition(
-            scope.path, name, definition.lineno, definition.end_lineno, kind,
-        )
-    for scope, node in bindings.value_references:
-        _variant_reference(scope, node, shapes, called=False)
-    for scope, expression in bindings.expressions:
-        if isinstance(expression, ast.Call):
-            _variant_reference(scope, expression.func, shapes, called=True)
-            parts, slot = _call_lookup_parts(scope, expression.func)
-            shapes.add_variant_lookup(scope.path, expression.lineno, parts, slot)
+        shapes.definitions[scope.path, scope.qualified(definition.name)] = _line_span(definition)
+    calls = [(scope, node.func) for scope, node in bindings.expressions if isinstance(node, ast.Call)]
+    shapes.references.extend(_python_variant_references(bindings.value_references, called=False))
+    shapes.references.extend(_python_variant_references(calls, called=True))
+    for scope, node in calls:
+        if entry := _called_entry(scope, node):
+            shapes.lookups.add((scope.path, *entry))
 
 
 def _variant_uses(
@@ -4583,7 +4479,7 @@ def measure_variant_shapes(
         shapes.owners.extend(_python_owners(path, tree, tables))
         _variant_uses(path, tree, tables, shapes)
         shapes.readers.update(_python_table_readers(path, tree))
-        _python_variant_tables(path, tree, bindings, shapes)
+        shapes.tables.extend(_python_variant_tables(path, tree, bindings))
     _python_variant_calls(bindings, shapes)
     return shapes
 

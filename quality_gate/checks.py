@@ -83,6 +83,7 @@ from .runner import (
     RunLimits,
     Scratch,
 )
+from .thresholds import ADVISORY
 from .tools import (
     ResolvedTool,
     RunTools,
@@ -1679,15 +1680,8 @@ def _result_row(text: str, identifier: str) -> JsonObject:
     return matching[0]
 
 
-def _exceeds_bound(finding: JsonObject) -> bool:
-    match finding:
-        case {"value": int() | float() as value, "threshold": int() | float() as threshold}:
-            return value > threshold
-    return False
-
-
 def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
-    """Read the rules whose findings block or exceed their bound, refusing a check with no verdict."""
+    """Read the rules whose findings block or are advisory, refusing a check with no verdict."""
     failed = row.get("outcome") == gate_result.CheckOutcome.FAIL
     rules: set[str] = set()
     blocked = False
@@ -1697,7 +1691,7 @@ def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
             item.get(ResultField.BLOCKING, failed), bool, f"{identifier}: finding blocking",
         )
         blocked |= blocking
-        if blocking or _exceeds_bound(item):
+        if blocking or item.get(ResultField.KIND) == ADVISORY:
             rules.add(json_field(item.get(RULE_FIELD), str, f"{identifier}: finding rule"))
     measured = (
         ExecutionOutcome.COMPLETED,

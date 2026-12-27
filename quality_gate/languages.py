@@ -230,68 +230,45 @@ class _LiteralUse:
 
 
 @dataclass(frozen=True)
-class _VariantDefinition:
-    path: str
-    name: str
-    start_line: int
-    end_line: int
-    kind: str
-
-
-@dataclass(frozen=True)
-class _VariantEntry:
-    key: str
-    parts: tuple[str, ...]
-    line: int
-
-
-@dataclass(frozen=True)
-class _VariantSlot:
-    name: str
-    entries: tuple[_VariantEntry, ...]
-
-
-@dataclass(frozen=True)
-class _VariantTable:
-    path: str
-    name: str
-    start_line: int
-    end_line: int
-    slots: tuple[_VariantSlot, ...]
-
-
-@dataclass(frozen=True)
-class _VariantReference:
-    path: str
-    line: int
-    parts: tuple[str, ...]
-    owner: str | None
-    called: bool = False
-
-
-@dataclass(frozen=True)
-class _VariantLookup:
-    path: str
-    line: int
-    parts: tuple[str, ...]
-    slot: str | None
-
-
-@dataclass(frozen=True)
 class VariantShapes:
     """Collect vocabulary declarations, external uses, variant tables, and format-probing trials.
 
     READERS holds the names read directly in the body of each callable, by its file and name.
+    DEFINITIONS holds the first and last line of each callable, by its file and name.
+    LOOKUPS holds the file, table name and row field of each call of a value looked up in a table.
     """
+
+    @dataclass(frozen=True)
+    class Table:
+        """Locate a declared table and the callables its rows name.
+
+        Each entry holds the field of the row that names the callable, or none when the callable is the
+        whole row, then the row's key and the callable's name.
+        """
+        path: str
+        name: str
+        start_line: int
+        end_line: int
+        entries: tuple[tuple[str | None, str, tuple[str, ...]], ...]
+
+    @dataclass(frozen=True)
+    class Reference:
+        """Locate a name read in executable code and the definition whose body reads it, if any."""
+        path: str
+        line: int
+        name: tuple[str, ...]
+        owner: str
+        called: bool = field(kw_only=True)
+
     owners: list[Owner] = field(default_factory=list)
     trials: list[_Trial] = field(default_factory=list)
     uses: list[_LiteralUse] = field(default_factory=list)
     readers: dict[tuple[str, str], frozenset[tuple[str, ...]]] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
-    variant_definitions: list[_VariantDefinition] = field(default_factory=list)
-    variant_tables: list[_VariantTable] = field(default_factory=list)
-    variant_references: list[_VariantReference] = field(default_factory=list)
-    variant_lookups: list[_VariantLookup] = field(default_factory=list)
+    definitions: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
+    tables: list[Table] = field(default_factory=list)
+    references: list[Reference] = field(default_factory=list)
+    lookups: set[tuple[str, tuple[str, ...], str | None]] = field(default_factory=set)
 
     @staticmethod
     def vocabulary(values: Iterable[str]) -> frozenset[str]:
@@ -303,7 +280,9 @@ class VariantShapes:
         return self.labels.get(value, value)
 
     def add_owner(self, owner: Owner) -> None:
-        """Record OWNER when it declares any vocabulary."""
+        """Record the span of a function, and OWNER itself when it declares any vocabulary."""
+        if not owner.table:
+            self.definitions[owner.path, owner.name] = (owner.start_line, owner.end_line)
         if owner.literals:
             self.owners.append(owner)
 
@@ -315,44 +294,6 @@ class VariantShapes:
         """Record a vocabulary literal used in an operand or an argument of CALLEE."""
         if self.vocabulary((self.label(literal),)):
             self.uses.append(_LiteralUse(path, line, literal, callee))
-
-    def add_variant_definition(
-        self, path: str, name: str, start_line: int, end_line: int, kind: str,
-    ) -> None:
-        """Record a project function or class available to variant dispatch."""
-        self.variant_definitions.append(
-            _VariantDefinition(path, name, start_line, end_line, kind)
-        )
-
-    def add_variant_table(
-        self, path: str, name: str, start_line: int, end_line: int,
-        slots: Iterable[tuple[str, Iterable[tuple[str, tuple[str, ...], int]]]],
-    ) -> None:
-        """Record a declared table of variants grouped by slot and entry key."""
-        recorded = tuple(
-            _VariantSlot(
-                slot,
-                tuple(_VariantEntry(key, parts, line) for key, parts, line in entries),
-            )
-            for slot, entries in slots
-        )
-        if any(slot.entries for slot in recorded):
-            self.variant_tables.append(
-                _VariantTable(path, name, start_line, end_line, recorded)
-            )
-
-    def add_variant_reference(self, path: str, line: int, parts: tuple[str, ...],
-                              owner: str | None, *, called: bool = False) -> None:
-        """Record a name reference made in executable code, owned by a definition or module."""
-        if parts:
-            self.variant_references.append(_VariantReference(path, line, parts, owner, called))
-
-    def add_variant_lookup(
-        self, path: str, line: int, parts: tuple[str, ...] | None, slot: str | None = None,
-    ) -> None:
-        """Record a call of a value looked up from the table named by PARTS."""
-        if parts:
-            self.variant_lookups.append(_VariantLookup(path, line, parts, slot))
 
     class Paths(list[str]):
         """Selected files and the repository context for resolving their imports."""
@@ -373,10 +314,10 @@ class VariantShapes:
         self.uses.extend(other.uses)
         self.readers.update(other.readers)
         self.labels.update(other.labels)
-        self.variant_definitions.extend(other.variant_definitions)
-        self.variant_tables.extend(other.variant_tables)
-        self.variant_references.extend(other.variant_references)
-        self.variant_lookups.extend(other.variant_lookups)
+        self.definitions.update(other.definitions)
+        self.tables.extend(other.tables)
+        self.references.extend(other.references)
+        self.lookups.update(other.lookups)
 
 
 type FixedPositions = Mapping[str, frozenset[str]]

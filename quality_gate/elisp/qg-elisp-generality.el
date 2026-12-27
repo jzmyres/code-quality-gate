@@ -155,7 +155,7 @@ whose read syntax strips symbol positions."
     (let ((name (caddr binding)))
       (list (qg-elisp-generality--row name "literal_lookup" (symbol-name name))))))
 
-(defconst qg-elisp-generality--lookups
+(defconst qg-elisp-generality-lookups
   '((assq 2 "alist") (assoc 2 "alist") (assq-default 2 "alist")
     (alist-get 2 "alist") (rassq 2 "alist") (rassoc 2 "alist")
     (plist-get 1 "plist") (plist-member 1 "plist") (lax-plist-get 1 "plist"))
@@ -252,7 +252,7 @@ whose read syntax strips symbol positions."
 
 (defun qg-elisp-generality--use (head form)
   "Record an ordinary call FORM and any table lookup at HEAD."
-  (let ((lookup (assq head qg-elisp-generality--lookups)))
+  (let ((lookup (assq head qg-elisp-generality-lookups)))
     (cons (qg-elisp-generality--call head (bare-symbol head) (cdr form))
           (when lookup
             (let* ((index (nth 1 lookup))

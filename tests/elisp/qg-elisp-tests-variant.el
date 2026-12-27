@@ -143,6 +143,30 @@
           (should owners))
       (qg-elisp-tests--delete directory)))))
 
+(ert-deftest qg-elisp-tests-variant-entries ()
+  "Read the functions of table rows and the field that a call reads."
+  (qg-elisp-tests--current
+   (let* ((directory (qg-elisp-tests--temporary-directory))
+          (source (qg-elisp-tests--write
+                   directory "entries.el"
+                   (concat "(defvar unset)\n(defconst texts '((red . \"r\")))\n"
+                           "(defconst rows '((red . paint) (blue mix) (3 . skip) (green \"g\" 1)\n"
+                           " (gray \"x\" (a b) :on (\"f\" . fade) :off nil)))\n"
+                           "(defun start (key)\n"
+                           "  (funcall (cdr (plist-get (cdr (assq key rows)) :on))))\n")))
+          (qg-elisp-variant--fixed-positions nil))
+     (unwind-protect
+         (let ((rows (append (qg-elisp-tests--batch-rows
+                              (qg-elisp-tests--batch-report (list source) #'qg-variant--main))
+                             nil)))
+           (should (member ["rows" 3 4 [[nil "red" "paint"] [nil "blue" "mix"]
+                                        [":on" "gray" "fade"]]]
+                           rows))
+           (should-not (seq-find (lambda (row) (and (= (length row) 4) (equal (aref row 0) "texts")))
+                                 rows))
+           (should (member ["rows" ":on"] rows)))
+       (qg-elisp-tests--delete directory)))))
+
 (ert-deftest qg-elisp-tests-variant-call-targets ()
   "Distinguish called entries from arguments and shadowed aliases."
   (with-temp-buffer
@@ -160,10 +184,11 @@
     (let* ((symbols-with-pos-enabled t)
            (form (read-positioning-symbols (current-buffer)))
            (rows (append (qg-variant-rows (list form)) nil)))
-      (should (equal (seq-filter (lambda (row) (equal (aref row 0) "variant-lookup")) rows)
-                     '(["variant-lookup" 3 "handlers"] ["variant-lookup" 6 "actions"])))
-      (should (member ["variant-reference" 9 "finish" "run" t] rows))
-      (should (member ["variant-reference" 9 "close" "run" t] rows)))))
+      (should (equal (seq-filter (lambda (row) (and (= (length row) 2) (not (vectorp (aref row 1)))))
+                                 rows)
+                     '(["handlers" nil] ["actions" nil])))
+      (should (member [9 "finish" "run" t] rows))
+      (should (member [9 "close" "run" t] rows)))))
 
 (provide 'qg-elisp-tests-variant)
 ;;; qg-elisp-tests-variant.el ends here

@@ -185,30 +185,29 @@ Ownership of a shared spelling follows the using language's `sourced_tables`, as
 
 ## Variant tables
 
-A declared table whose entries name project functions or classes is a dispatch table when the
-repository's own code looks an entry up and calls its result. Bindings handed to another component,
-such as an editor key map, menu, hook list or callback registry, declare no variants. Tables, their
-entries, and the project definitions come from the parsed source; no policy key declares them.
+A declared table whose rows name project functions is a dispatch table when the repository's own code
+looks an entry up and calls it. Bindings handed to another component, such as an editor key map, a
+menu, a hook list or a callback registry, declare no variants. Tables, rows and definitions come from
+the parsed source; no policy key declares them.
 
-Each table entry is a variant. A table can group entries into slots, as a record per key does.
-The `variant-use` rule blocks a production reference to a variant outside the table declaration, the
-variant's own definition span, and, for a structured table, the code of the same slot row. The
-finding names the table and the variant:
+A row holds one function, or a record whose fields hold functions. The functions of one field across
+the rows are the variants of one slot. Python records are mappings, sequences and constructor calls,
+and Lisp records are property lists. A called field makes every slot of its table a slot of variants.
+
+The `variant-use` rule blocks a production use of a variant outside the table, the variant itself, the
+other variants of its row, and a file that holds variants of its rows only. The finding names the
+table and the variant:
 
     variant-use variant-dispatch: FILE:LINE uses variant NAME outside its table TABLE_FILE:TABLE_LINE TABLE. Reach every variant through TABLE.
 
-Its measurement carries the table and variant locations and names, the entry key, and `message`.
-
-Repeated references to the same variant at one location contribute to one count.
+Its measurement carries the table, the variant and `message`. Its value counts the uses on one line.
 
 The `shared-steps` rule compares the project functions and classes that two variants of one slot call.
-The reader follows calls through helpers in each variant's file. It counts the first call into
-another file and leaves the implementation of that external step to its owner. Each finding names the
-slot, the variants and the shared steps and asks for the common steps to move to the caller:
+It follows calls through the helpers in each variant's file and counts the first call into another
+file without following it. Each finding names the slot, the variants and the shared steps:
 
-    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move them to the caller. Table: TABLE_FILE:TABLE_LINE.
+    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move them to the caller. Table: TABLE_FILE:TABLE_LINE TABLE.
 
-Its measurement carries the table, the slot, the variants, each shared step's path, line, name and
-kind, and `message`. Its value is the number of shared steps. The catalog marks this rule as
-advisory until a bound is agreed across the measured repositories. The check retains its zero
-threshold and reports these findings without blocking or recording an allowance.
+Its measurement carries the table, the slot, the variants, the location and name of each step, and
+`message`. Its value is the number of shared steps. The kind of the finding is `advisory`:
+it is reported and never blocks.

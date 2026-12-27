@@ -1050,48 +1050,41 @@ def _elisp_variant_literals(sets: Sequence[JsonValue]) -> frozenset[str]:
     return frozenset(literals)
 
 
-def _elisp_variant_entry(value: JsonValue) -> tuple[str, tuple[str, ...], int]:
-    match value:
-        case [str() as key, [str() as name], int() as line]:
-            return key, (name,), line
+def _elisp_variant_entry(entry: JsonValue) -> tuple[str | None, str, tuple[str, ...]]:
+    match entry:
+        case [(str() | None) as field_name, str() as key, str() as name]:
+            return field_name, key, (name,)
         case _:
             raise ValueError("invalid Emacs variant table entry")
 
 
-def _elisp_variant_row(path: str, row: JsonValue, shapes: VariantShapes) -> bool:
+def _elisp_variant_row(path: str, row: JsonValue, shapes: VariantShapes) -> None:
     match row:
-        case ["variant-definition", str() as name, int() as start, int() as end]:
-            shapes.add_variant_definition(path, name, start, end, "function")
-        case ["variant-table", str() as name, int() as start, int() as end, list() as entries]:
-            parsed = [_elisp_variant_entry(entry) for entry in entries]
-            shapes.add_variant_table(path, name, start, end, [(name, parsed)])
-        case [
-            "variant-reference", int() as line, str() as name,
-            (str() | None) as owner, bool() as called,
-        ]:
-            shapes.add_variant_reference(path, line, (name,), owner, called=called)
-        case ["variant-lookup", int() as line, str() as name]:
-            shapes.add_variant_lookup(path, line, (name,))
+        case [str() as name, int() as start, int() as end, list() as entries]:
+            shapes.tables.append(
+                VariantShapes.Table(path, name, start, end, tuple(map(_elisp_variant_entry, entries))),
+            )
+        case [int() as line, str() as name, str() as owner, bool() as called]:
+            shapes.references.append(VariantShapes.Reference(path, line, (name,), owner, called=called))
+        case [str() as name, (str() | None) as field_name]:
+            shapes.lookups.add((path, (name,), field_name))
         case _:
-            return False
-    return True
+            raise ValueError(f"{path}: invalid Emacs variant row")
 
 
 def _elisp_variant_shape(path: str, row: JsonValue, shapes: VariantShapes) -> None:
-    if _elisp_variant_row(path, row, shapes):
-        return
     match row:
         case [str() as name, str() as kind, int() as start, int() as end, list() as sets]:
             shapes.add_owner(
                 Owner(path, name, start, end, _elisp_variant_literals(sets), table=kind == "table"),
             )
         case [int() as line, str() as literal, (str() | None) as callee]:
-            shapes.add_use(path, line, literal, () if callee is None else (callee,))
+            shapes.add_use(path, line, literal, tuple(filter(None, [callee])))
         case [str() as name, list() as reads]:
             names = _elisp_text_list(reads, "table read")
             shapes.readers[path, name] = frozenset(zip(names))
         case _:
-            raise ValueError(f"{path}: invalid Emacs variant row")
+            _elisp_variant_row(path, row, shapes)
 
 
 def measure_variant_shapes(

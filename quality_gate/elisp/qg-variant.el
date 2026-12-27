@@ -4,6 +4,8 @@
 
 (require 'cl-lib)
 (require 'seq)
+(require 'qg-elisp-complexity)
+(require 'qg-elisp-generality)
 (require 'qg-elisp-index)
 (require 'qg-elisp-list)
 (require 'qg-elisp-walk)
@@ -174,74 +176,77 @@ SETS holds the vocabulary groups for the row."
           ((memq (car form) qg-variant--table-heads)
            (list (qg-variant--table-row form))))))
 
-(defun qg-variant--line (form)
-  "Return the source line of FORM."
-  (let ((head (if (consp form) (car form) form)))
-    (if (symbol-with-pos-p head)
-        (line-number-at-pos (symbol-with-pos-pos head))
-      (line-number-at-pos))))
+(defconst qg-variant--part-readers
+  '((gethash 2) (nth 2) (nthcdr 2)
+    (car 1) (cdr 1) (cadr 1) (cddr 1) (car-safe 1) (cdr-safe 1))
+  "Functions that read a part of the argument at a position.")
 
-(defun qg-variant--function-symbol (value)
-  "Return the function symbol named by VALUE, or nil."
-  (let ((item (pcase value
-                (`(function ,name) name)
-                (`(quote ,name) name)
-                (_ value))))
+(defconst qg-variant--form-readers
+  (append
+   (mapcar (lambda (head) (cons head #'qg-variant--definition)) qg-variant--function-heads)
+   (mapcar (lambda (head) (cons head #'qg-variant--call)) qg-elisp-complexity-indirect-call-forms)
+   (mapcar (lambda (head) (cons head #'qg-variant--assignments)) '(setq setq-local setq-default))
+   (mapcar (lambda (head) (cons head #'qg-variant--bindings))
+           '(if-let if-let* when-let when-let* and-let*))
+   (list (cons 'function #'qg-variant--quoted-function)))
+  "Readers of the forms that name a function, bind a name or call a value.")
+
+(defun qg-variant--function-name (value)
+  "Return the name of the function in the table data VALUE, or nil."
+  (let ((item (cond ((atom value) value)
+                    ((cdr value) (cdr (last value)))
+                    (t (car value)))))
     (and (qg-variant--named-p item) (symbol-name item))))
 
-(defun qg-variant--table-value (tail)
-  "Return the single value in table row TAIL, or nil."
-  (cond ((symbolp tail) tail)
-        ((and (proper-list-p tail) (= (length tail) 1)) (car tail))))
+(defun qg-variant--row-entries (row)
+  "Return the field, key and name of each function in table ROW."
+  (when-let ((key (qg-variant-atom (car-safe row))))
+    (let ((tail (cdr row))
+          (entries (list (vector nil key (qg-variant--function-name (cdr row))))))
+      (while (consp tail)
+        (let ((field (pop tail)))
+          (when (keywordp field)
+            (push (vector (symbol-name field) key (qg-variant--function-name (car-safe tail)))
+                  entries))))
+      (seq-filter (lambda (entry) (aref entry 2)) entries))))
 
-(defun qg-variant--table-entry (row)
-  "Return an entry row from table ROW, or nil."
-  (when (consp row)
-    (let* ((key (qg-variant--key-name (car row)))
-           (value (qg-variant--table-value (cdr row)))
-           (name (and value (qg-variant--function-symbol value))))
-      (when (and key name)
-        (vector key (vector name) (qg-variant--line row))))))
+(defun qg-variant--entries-row (form)
+  "Return the functions in the rows of table definition FORM, or nil."
+  (when (and (memq (car-safe form) qg-variant--table-heads) (qg-variant--quoted-p (caddr form)))
+    (when-let ((entries (mapcan #'qg-variant--row-entries
+                                (qg-elisp-walk-elements (cadr (caddr form)))))
+               (span (qg-variant--row form (cadr form) "table" nil)))
+      (vector (aref span 0) (aref span 2) (aref span 3) (vconcat entries)))))
 
-(defun qg-variant--key-name (key)
-  "Return the literal text of table KEY, or nil."
-  (cond ((stringp key) key)
-        ((qg-variant--named-p key) (symbol-name key))))
-
-(defun qg-variant--variant-definition-row (form)
-  "Return a definition row for FORM, or nil."
-  (when (and (memq (car-safe form) qg-variant--function-heads)
-             (symbolp (cadr form)))
-    (let ((span (qg-variant--row form (cadr form) "function" (vector))))
-      (vector "variant-definition" (symbol-name (cadr form)) (aref span 2) (aref span 3)))))
-
-(defun qg-variant--variant-table-row (form)
-  "Return a function table row for FORM, or nil."
-  (when (and (memq (car-safe form) qg-variant--table-heads)
-             (symbolp (cadr form)))
-    (let* ((span (qg-variant--row form (cadr form) "table" (vector)))
-           (quoted (caddr form))
-           (entries (when (qg-variant--quoted-p quoted)
-                      (delq nil (mapcar #'qg-variant--table-entry
-                                        (qg-elisp-walk-elements (cadr quoted)))))))
-      (when entries
-        (vector "variant-table" (symbol-name (cadr form))
-                (aref span 2) (aref span 3) (vconcat entries))))))
-
-(defun qg-variant--reference (form name owner called)
-  "Locate function NAME in FORM under OWNER and say whether it is CALLED."
-  (when (qg-variant--named-p name)
-    (list (vector "variant-reference" (qg-variant--line form) (symbol-name name)
-                  (and owner (symbol-name owner)) (if called t :json-false)))))
+(defun qg-variant--source (source aliases)
+  "Return the table and the field to read in SOURCE under ALIASES."
+  (if (consp source)
+      (qg-variant--lookup source aliases)
+    (gethash source aliases (list source))))
 
 (defun qg-variant--lookup (value aliases)
-  "Return the table whose entry supplies VALUE under ALIASES."
-  (let ((table
-         (pcase value
-           ((pred symbolp) (gethash value aliases))
-           (`(,(or 'alist-get 'gethash) ,_ ,name . ,_) name)
-           (`(,(or 'cdr 'cadr 'cdr-safe) (,(or 'assq 'assoc) ,_ ,name . ,_)) name))))
-    (and (qg-variant--named-p table) table)))
+  "Return the table and the field whose entry supplies VALUE under ALIASES."
+  (if-let ((reader (or (assq (car-safe value) qg-elisp-generality-lookups)
+                       (assq (car-safe value) qg-variant--part-readers))))
+      (let ((entry (qg-variant--source (nth (nth 1 reader) value) aliases))
+            (field (and (equal (nth 2 reader) "plist") (nth 2 value))))
+        (if (keywordp field) (cons (car entry) field) entry))
+    (and (symbolp value) (gethash value aliases))))
+
+(defun qg-variant--reference (target owner aliases called)
+  "Locate TARGET, a function CALLED or not, under OWNER and ALIASES."
+  (cond ((consp target) (qg-elisp-walk-later #'qg-variant--events target owner aliases))
+        ((symbol-with-pos-p target)
+         (list (vector (line-number-at-pos (symbol-with-pos-pos target)) (symbol-name target)
+                       (if owner (symbol-name owner) "") (if called t :json-false))))))
+
+(defun qg-variant--quoted-function (form owner aliases)
+  "Read the function quoted in FORM under OWNER and ALIASES."
+  (qg-variant--reference (cadr form) owner aliases nil))
+
+(defun qg-variant--definition (form _owner _aliases)
+  "Read the body of the definition FORM."
+  (qg-variant--children (cdddr form) (cadr form) (make-hash-table :test 'eq)))
 
 (defun qg-variant--children (forms owner aliases)
   "Collect function references from FORMS under OWNER and ALIASES."
@@ -249,71 +254,64 @@ SETS holds the vocabulary groups for the row."
           (qg-elisp-walk-elements forms)))
 
 (defun qg-variant--call (form owner aliases)
-  "Read a call through a named function or table in FORM under OWNER and ALIASES."
+  "Read the indirect call FORM under OWNER and ALIASES."
   (let* ((target (cadr form))
-         (table (qg-variant--lookup target aliases))
-         (literal (memq (car-safe target) '(quote function))))
+         (entry (qg-variant--lookup target aliases)))
     (append
-     (when table
-       (list (vector "variant-lookup" (qg-variant--line form) (symbol-name table))))
-     (if literal
-         (qg-variant--reference form (cadr target) owner t)
-       (qg-elisp-walk-later #'qg-variant--events target owner aliases))
+     (when (qg-variant--named-p (car entry))
+       (list (vector (symbol-name (car entry)) (and (cdr entry) (symbol-name (cdr entry))))))
+     (if (memq (car-safe target) '(quote function))
+         (qg-variant--reference (cadr target) owner aliases t)
+       (qg-variant--children (list target) owner aliases))
      (qg-variant--children (cddr form) owner aliases))))
+
+(defun qg-variant--assign (bindings owner scope target)
+  "Read BINDINGS under OWNER and SCOPE, and record each name in TARGET."
+  (let (rows)
+    (pcase-dolist (`(,name ,value) bindings)
+      (setq rows (nconc rows (qg-elisp-walk-rows #'qg-variant--events value owner scope)))
+      (puthash name (qg-variant--lookup value scope) target))
+    rows))
+
+(defun qg-variant--assignments (form owner aliases)
+  "Read the assignments in FORM under OWNER and record them in ALIASES."
+  (qg-variant--assign (seq-partition (qg-elisp-walk-elements (cdr form)) 2) owner aliases aliases))
 
 (defun qg-variant--bindings (form owner aliases)
   "Read local bindings in FORM under OWNER with scoped ALIASES."
   (let* ((inner (copy-hash-table aliases))
-         (order (qg-elisp-list-binding-order (car form)))
-         (scope (if (eq order 'sequential) inner aliases))
-         rows)
-    (dolist (binding (qg-elisp-walk-elements (cadr form)))
-      (let ((name (or (car-safe binding) binding))
-            (value (car-safe (cdr-safe binding))))
-        (setq rows (nconc rows (qg-elisp-walk-rows #'qg-variant--events value owner scope)))
-        (puthash name (qg-variant--lookup value scope) inner)))
-    (nconc rows (qg-variant--children (cddr form) owner inner))))
-
-(defun qg-variant--expression (form owner aliases)
-  "Read an evaluated expression FORM under OWNER and ALIASES."
-  (let ((head (car form)))
-    (cond
-     ((eq head 'function) (qg-variant--reference form (cadr form) owner nil))
-     ((qg-elisp-list-binding-order head) (qg-variant--bindings form owner aliases))
-     ((qg-elisp-list-body-reader head)
-      (qg-variant--children (qg-elisp-list-children form head) owner aliases))
-     (t (append (qg-variant--reference form head owner t)
-                (qg-variant--children (cdr form) owner aliases))))))
+         (parallel (eq (qg-elisp-list-binding-order (car form)) 'parallel))
+         (bindings (mapcar (lambda (binding)
+                             (if (consp binding) (list (car binding) (car-safe (cdr binding)))
+                               (list binding nil)))
+                           (qg-elisp-walk-elements (cadr form)))))
+    (nconc (qg-variant--assign bindings owner (if parallel aliases inner) inner)
+           (qg-variant--children (cddr form) owner inner))))
 
 (defun qg-variant--events (form owner aliases)
-  "Read dispatch and function references in FORM under OWNER and ALIASES."
+  "Read the lookups and function references in FORM under OWNER and ALIASES."
   (when (consp form)
-    (let ((head (car form)))
+    (let* ((head (car form))
+           (reader (alist-get head qg-variant--form-readers)))
       (cond
-       ((memq head qg-variant--function-heads)
-        (qg-variant--children (cdddr form) (cadr form) (make-hash-table :test 'eq)))
-       ((memq head '(funcall apply)) (qg-variant--call form owner aliases))
-       ((memq head '(setq setq-default setq-local))
-        (let ((items (cdr form)) rows)
-          (while (consp items)
-            (let ((name (pop items)) (value (car-safe items)))
-              (setq items (cdr-safe items)
-                    rows (nconc rows (qg-elisp-walk-rows #'qg-variant--events value owner aliases)))
-              (puthash name (qg-variant--lookup value aliases) aliases)))
-          rows))
-       (t (qg-variant--expression form owner aliases))))))
+       (reader (funcall reader form owner aliases))
+       ((qg-elisp-list-binding-order head) (qg-variant--bindings form owner aliases))
+       ((qg-elisp-list-body-reader head)
+        (qg-variant--children (qg-elisp-list-children form head) owner aliases))
+       (t (append (qg-variant--reference head owner aliases t)
+                  (qg-variant--children (cdr form) owner aliases)))))))
 
 (defun qg-variant-rows (forms)
   "Return vocabulary owner and variant rows for Lisp FORMS."
   (let ((owners (mapcan (lambda (form) (qg-elisp-walk-rows #'qg-variant--rows-form form)) forms))
-        (definitions (mapcar #'qg-variant--variant-definition-row forms))
-        (tables (mapcar #'qg-variant--variant-table-row forms))
+        (tables (mapcar #'qg-variant--entries-row forms))
         (events (qg-elisp-walk-rows #'qg-variant--children forms nil (make-hash-table :test 'eq))))
-    (vconcat (delq nil owners) (delq nil definitions) (delq nil tables) events)))
+    (vconcat (delq nil owners) (delq nil tables) events)))
 
 (defun qg-variant--main ()
   "Write vocabulary literals and dispatch shapes for the batch manifest."
-  (qg-elisp-list-report #'qg-variant-rows))
+  (qg-elisp-list-report (lambda (forms) (qg-variant-rows forms))))
+
 
 (provide 'qg-variant)
 ;;; qg-variant.el ends here

@@ -13,13 +13,13 @@ from __future__ import annotations
 import itertools
 import json
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
-from typing import Final, Protocol
+from typing import Final
 
 from . import languages, module_graph, policy, static_findings
 from .guidance import AdapterGuidance
@@ -33,7 +33,7 @@ from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import read_graph
 from .policy import GateError, Layer, ParsedSpec, RawTable
-from .thresholds import Finding, Location
+from .thresholds import ADVISORY, Finding, Location
 from .runner import CheckDeadline
 from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD
 
@@ -228,405 +228,181 @@ class _DeclaredTables:
         )
 
 
-class _RawEntry(Protocol):
-    @property
-    def key(self) -> str: ...
-    @property
-    def parts(self) -> tuple[str, ...]: ...
-    @property
-    def line(self) -> int: ...
-
-
-class _RawSlot(Protocol):
-    @property
-    def name(self) -> str: ...
-    @property
-    def entries(self) -> tuple[_RawEntry, ...]: ...
-
-
-class _RawNamed(Protocol):
-    @property
-    def path(self) -> str: ...
-    @property
-    def name(self) -> str: ...
-    @property
-    def start_line(self) -> int: ...
-    @property
-    def end_line(self) -> int: ...
-
-
-class _RawTable(_RawNamed, Protocol):
-    @property
-    def slots(self) -> tuple[_RawSlot, ...]: ...
-
-
-class _RawDefinition(_RawNamed, Protocol):
-    @property
-    def kind(self) -> str: ...
-
-
-class _RawReference(Protocol):
-    @property
-    def path(self) -> str: ...
-    @property
-    def line(self) -> int: ...
-    @property
-    def parts(self) -> tuple[str, ...]: ...
-    @property
-    def owner(self) -> str | None: ...
-    @property
-    def called(self) -> bool: ...
+def _place(path: str, line: int, name: str) -> dict[str, str | int]:
+    return {ResultField.PATH: path, ResultField.LINE: line, ResultField.NAME: name}
 
 
 @dataclass(frozen=True)
-class _Variant:
-    key: _Definition
-    path: str
-    name: str
-    start_line: int
-    end_line: int
-    kind: str
-    entry: str
+class _DispatchTable:
+    """Hold the definitions that a table's rows supply by slot, and the rows of each definition and file."""
+    declared: VariantShapes.Table
+    slots: Mapping[str, Mapping[_Definition, str]]
+    rows: Mapping[_Definition, AbstractSet[str]]
+    files: Mapping[str, AbstractSet[str]]
 
 
-@dataclass(frozen=True)
-class _Slot:
-    name: str
-    variants: tuple[_Variant, ...]
-
-
-@dataclass(frozen=True)
-class _VariantTable:
-    path: str
-    name: str
-    start_line: int
-    end_line: int
-    slots: tuple[_Slot, ...]
-
-
-def _place(path: str, line: int, name: str, kind: str | None = None) -> dict[str, str | int]:
-    row: dict[str, str | int] = {
-        ResultField.PATH: path, ResultField.LINE: line, ResultField.NAME: name,
-    }
-    if kind is not None:
-        row[ResultField.KIND] = kind
-    return row
-
-
-def _resolved_slots(
-    raw: _RawTable, references: _VocabularyReferences,
-    definitions: Mapping[_Definition, _RawDefinition], labels: Mapping[str, str],
-) -> tuple[_Slot, ...]:
-    slots: list[_Slot] = []
-    for raw_slot in raw.slots:
-        variants: dict[_Definition, _Variant] = {}
-        for entry in raw_slot.entries:
-            target = references.target(raw.path, entry.parts, definitions.keys())
-            if target is None:
-                continue
-            definition = definitions[target]
-            variant = _Variant(
-                target, definition.path, definition.name,
-                definition.start_line, definition.end_line, definition.kind,
-                labels.get(entry.key, entry.key),
-            )
-            variants.setdefault(variant.key, variant)
-        if variants:
-            slots.append(_Slot(raw_slot.name, tuple(variants.values())))
-    return tuple(slots)
+def _resolved_table(
+    declared: VariantShapes.Table, shapes: VariantShapes, references: _VocabularyReferences,
+) -> _DispatchTable:
+    slots: dict[str, dict[_Definition, str]] = defaultdict(dict)
+    rows: dict[_Definition, set[str]] = defaultdict(set)
+    files: dict[str, set[str]] = defaultdict(set)
+    for slot, key, name in declared.entries:
+        target = references.target(declared.path, name, shapes.definitions.keys())
+        if target is not None:
+            row = shapes.label(key)
+            slots[slot or declared.name].setdefault(target, row)
+            rows[target].add(row)
+            files[target[0]].add(row)
+    files.pop(declared.path, None)
+    return _DispatchTable(declared, slots, rows, files)
 
 
 def _called_slots(
     shapes: VariantShapes, references: _VocabularyReferences,
-) -> dict[_Definition, set[str]]:
-    names = {(raw.path, raw.name) for raw in shapes.variant_tables if raw.path in references.production}
-    calls: dict[_Definition, set[str]] = defaultdict(set)
-    for lookup in shapes.variant_lookups:
-        target = references.target(lookup.path, lookup.parts, names)
-        if target is not None:
-            calls[target].add(lookup.slot or target[1])
-    return calls
+) -> set[tuple[_Definition, str]]:
+    names = {(table.path, table.name) for table in shapes.tables}
+    return {
+        (table, slot or table[1]) for path, name, slot in shapes.lookups
+        if (table := references.target(path, name, names)) is not None
+    }
 
 
-def _variant_keys(slots: Iterable[_Slot]) -> set[_Definition]:
-    keys: set[_Definition] = set()
-    for slot in slots:
-        keys.update(variant.key for variant in slot.variants)
-    return keys
+def _dispatch_tables(shapes: VariantShapes, references: _VocabularyReferences) -> Iterator[_DispatchTable]:
+    """Resolve the tables that the code looks an entry up in to call it."""
+    called = _called_slots(shapes, references)
+    for declared in shapes.tables:
+        table = _resolved_table(declared, shapes, references)
+        name = (declared.path, declared.name)
+        if len(table.rows) > 1 and not called.isdisjoint((name, slot) for slot in table.slots):
+            yield table
 
 
-def _active_variant_tables(
-    shapes: VariantShapes, references: _VocabularyReferences,
-    definitions: Mapping[_Definition, _RawDefinition],
-) -> list[_VariantTable]:
-    used = _called_slots(shapes, references)
-    ordered = sorted(shapes.variant_tables, key=lambda row: (row.path, row.start_line, row.name))
-    tables: list[_VariantTable] = []
-    for raw in ordered:
-        called = used.get((raw.path, raw.name))
-        if not called:
-            continue
-        slots = _resolved_slots(raw, references, definitions, shapes.labels)
-        if called.isdisjoint(slot.name for slot in slots) or len(_variant_keys(slots)) < 2:
-            continue
-        tables.append(_VariantTable(raw.path, raw.name, raw.start_line, raw.end_line, slots))
-    return tables
+def _inside(use: VariantShapes.Reference, path: str, first: int, last: int) -> bool:
+    return use.path == path and first <= use.line <= last
 
 
-def _inside_span(ref: _RawReference, span: _RawNamed) -> bool:
+def _own_use(
+    use: VariantShapes.Reference, variant: _Definition, span: tuple[int, int], table: _DispatchTable,
+) -> bool:
+    """Tell whether USE stands in the table, in VARIANT at SPAN, or in the code of its rows only."""
+    declared = table.declared
+    holders = (table.rows.get((use.path, use.owner)), table.files.get(use.path))
     return (
-        ref.path == span.path
-        and span.start_line <= ref.line <= span.end_line
+        _inside(use, declared.path, declared.start_line, declared.end_line)
+        or _inside(use, variant[0], *span)
+        or any(rows and rows <= table.rows[variant] for rows in holders)
     )
 
 
-def _structured(table: _VariantTable) -> bool:
-    return any(slot.name != table.name for slot in table.slots)
-
-
-def _row_files(table: _VariantTable) -> dict[str, set[str]]:
-    files: dict[str, set[str]] = defaultdict(set)
-    for slot in table.slots:
-        for variant in slot.variants:
-            files[variant.entry].add(variant.path)
-    return files
-
-
-def _owner_same_row(
-    table: _VariantTable, variant: _Variant, ref: _RawReference,
-    owners: Mapping[_Definition, list[tuple[_VariantTable, _Variant]]],
-) -> bool:
-    if ref.owner is None:
-        return False
-    for owner_table, owner_variant in owners.get((ref.path, ref.owner), ()):
-        if owner_table is table and owner_variant.entry == variant.entry:
-            return True
-    return False
-
-
-def _exclusive_row_file(
-    variant: _Variant, ref: _RawReference, row_files: Mapping[str, set[str]],
-) -> bool:
-    rows = {row for row, paths in row_files.items() if ref.path in paths}
-    return rows == {variant.entry}
-
-
-def _allowed_use(
-    table: _VariantTable, variant: _Variant, ref: _RawReference,
-    owners: Mapping[_Definition, list[tuple[_VariantTable, _Variant]]],
-    row_files: Mapping[str, set[str]],
-) -> bool:
-    if _inside_span(ref, variant) or _inside_span(ref, table):
-        return True
-    if not _structured(table):
-        return False
-    return _owner_same_row(table, variant, ref, owners) or _exclusive_row_file(variant, ref, row_files)
-
-
-def _owner_index(
-    tables: list[_VariantTable],
-) -> dict[_Definition, list[tuple[_VariantTable, _Variant]]]:
-    owners: dict[_Definition, list[tuple[_VariantTable, _Variant]]] = defaultdict(list)
-    for table in tables:
-        for slot in table.slots:
-            for variant in slot.variants:
-                owners[variant.key].append((table, variant))
-    return owners
-
-
-def _use_finding(
-    ref: _RawReference, table: _VariantTable, variant: _Variant,
-) -> Finding:
-    location = Location(ref.path, ref.line, ref.line)
-    message = (
-        f"{_VARIANT_USE} variant-dispatch: {location} uses variant {variant.name} "
-        f"outside its table {table.path}:{table.start_line} {table.name}. "
-        f"Reach every variant through {table.name}."
-    )
-    variant_row = _place(variant.path, variant.start_line, variant.name)
-    variant_row["key"] = variant.entry
-    return Finding(
-        message, 1, str(location),
-        {
-            static_findings.DIAGNOSTIC_CODE_FIELD: _VARIANT_USE,
-            "table": _place(table.path, table.start_line, table.name),
-            "variant": variant_row,
-            "message": message,
-        },
-        (location,),
-        kind=_VARIANT_USE,
-        rule=f"{ADAPTER.name}/{_VARIANT_USE}",
-    )
-
-
-def _variant_use_findings(
-    shapes: VariantShapes, references: _VocabularyReferences,
-    tables: list[_VariantTable],
-) -> list[Finding]:
-    owners = _owner_index(tables)
-    row_files = {table: _row_files(table) for table in tables}
-    findings: list[Finding] = []
-    for ref in shapes.variant_references:
-        target = references.target(ref.path, ref.parts, owners.keys())
-        if target is None:
-            continue
-        findings.extend(
-            _use_finding(ref, table, variant)
-            for table, variant in owners[target]
-            if not _allowed_use(table, variant, ref, owners, row_files[table])
-        )
-    return findings
-
-
-def _reference_edge(
-    ref: _RawReference, references: _VocabularyReferences,
-    definitions: Mapping[_Definition, _RawDefinition],
-) -> tuple[_Definition, _Definition] | None:
-    if ref.owner is None or not ref.called:
-        return None
-    owner = (ref.path, ref.owner)
-    target = references.target(ref.path, ref.parts, definitions.keys())
-    if target is None or target == owner:
-        return None
-    return owner, target
-
-
-def _adjacency(
-    shapes: VariantShapes, references: _VocabularyReferences,
-    definitions: Mapping[_Definition, _RawDefinition],
-) -> dict[_Definition, set[_Definition]]:
-    adjacency: dict[_Definition, set[_Definition]] = defaultdict(set)
-    for ref in shapes.variant_references:
-        edge = _reference_edge(ref, references, definitions)
-        if edge is None:
-            continue
-        owner, target = edge
-        if owner not in definitions:
-            continue
-        adjacency[owner].add(target)
-    return adjacency
-
-
-def _reachable_for(
-    key: _Definition, cache: dict[_Definition, set[_Definition]],
-    adjacency: Mapping[_Definition, set[_Definition]],
+def _variant_steps(
+    variant: _Definition, calls: Mapping[_Definition, AbstractSet[_Definition]],
 ) -> set[_Definition]:
-    if key not in cache:
-        seen: set[_Definition] = set()
-        pending = [key]
-        while pending:
-            item = pending.pop()
-            if item[0] != key[0]:
-                continue
-            for target in adjacency.get(item, ()):
-                if target not in seen:
-                    seen.add(target)
-                    pending.append(target)
-        cache[key] = seen
-    return cache[key]
-
-
-def _variant_rows(items: tuple[_Variant, _Variant]) -> list[dict[str, str | int]]:
-    rows = []
-    for item in items:
-        row = _place(item.path, item.start_line, item.name, item.kind)
-        row["key"] = item.entry
-        rows.append(row)
-    return rows
-
-
-def _step_rows(
-    steps: list[_Definition], definitions: Mapping[_Definition, _RawDefinition],
-) -> list[dict[str, str | int]]:
-    rows = []
-    for path, name in steps:
-        definition = definitions[(path, name)]
-        rows.append(_place(path, definition.start_line, name, definition.kind))
-    return rows
+    """Follow calls through the variant's file up to the first definition of another file."""
+    steps: set[_Definition] = set()
+    pending = [variant]
+    while pending:
+        step = pending.pop()
+        if step not in steps:
+            steps.add(step)
+            if step[0] == variant[0]:
+                pending.extend(calls.get(step, ()))
+    return steps
 
 
 def _shared_finding(
-    table: _VariantTable, slot: _Slot, ordered: tuple[_Variant, _Variant],
-    steps: list[_Definition], definitions: Mapping[_Definition, _RawDefinition],
+    table: _DispatchTable, slot: str, variants: tuple[_Definition, _Definition],
+    shared: Iterable[_Definition], definitions: Mapping[_Definition, tuple[int, int]],
 ) -> Finding:
-    first = ordered[0]
-    slot_text = slot.name if slot.name == table.name else f"{slot.name} of {table.name}"
-    variant_text = " and ".join(f"{item.entry}:{item.name}" for item in ordered)
-    step_text = ", ".join(name for _path, name in steps)
-    subject = (
-        f"{_SHARED_STEPS} variant-dispatch: slot {slot_text} variants {variant_text} "
-        f"share steps {step_text}; move them to the caller. Table: {table.path}:{table.start_line}."
+    declared, keys = table.declared, table.slots[slot]
+    steps = sorted(shared, key=lambda step: (step[0], definitions[step], step[1]))
+    locations = tuple(Location(variant[0], *definitions[variant]) for variant in variants)
+    message = (
+        f"{_SHARED_STEPS} variant-dispatch: slot {slot} variants "
+        f"{' and '.join(f'{keys[variant]}:{variant[1]}' for variant in variants)} share steps "
+        f"{', '.join(name for _path, name in steps)}; move them to the caller. "
+        f"Table: {declared.path}:{declared.start_line} {declared.name}."
     )
-    value = len(steps)
     return Finding(
-        subject, value, f"{first.path}:{first.start_line}",
+        message, len(steps), f"{locations[0].path}:{locations[0].start_line}",
         {
             static_findings.DIAGNOSTIC_CODE_FIELD: _SHARED_STEPS,
-            "table": _place(table.path, table.start_line, table.name),
-            "slot": slot.name,
-            "variants": _variant_rows(ordered),
-            "steps": _step_rows(steps, definitions),
-            "message": subject,
+            "table": _place(declared.path, declared.start_line, declared.name),
+            "slot": slot,
+            "variants": [
+                _place(path, definitions[path, name][0], name) | {"key": keys[path, name]}
+                for path, name in variants
+            ],
+            "steps": [_place(path, definitions[path, name][0], name) for path, name in steps],
+            "message": message,
         },
-        tuple(Location(item.path, item.start_line, item.end_line) for item in ordered),
-        kind=_SHARED_STEPS,
+        locations,
+        kind=ADVISORY,
         rule=f"{ADAPTER.name}/{_SHARED_STEPS}",
-        advisory=True,
     )
 
 
-def _shared_pairs(
-    table: _VariantTable, slot: _Slot,
-    reachable: dict[_Definition, set[_Definition]],
-    adjacency: Mapping[_Definition, set[_Definition]],
-    definitions: Mapping[_Definition, _RawDefinition],
-) -> list[Finding]:
-    findings = []
-    for first, second in itertools.combinations(slot.variants, 2):
-        left = _reachable_for(first.key, reachable, adjacency)
-        right = _reachable_for(second.key, reachable, adjacency)
-        shared = left.intersection(right) - {first.key, second.key}
-        if shared:
-            steps = sorted(shared, key=lambda key: (key[0], definitions[key].start_line, key[1]))
-            findings.append(_shared_finding(table, slot, (first, second), steps, definitions))
-    return findings
+def _outside_uses(
+    uses: Iterable[tuple[VariantShapes.Reference, _Definition]], tables: list[_DispatchTable],
+    definitions: Mapping[_Definition, tuple[int, int]],
+) -> Iterator[Finding]:
+    for use, target in uses:
+        for table in tables:
+            if target not in table.rows or _own_use(use, target, definitions[target], table):
+                continue
+            declared = table.declared
+            location = Location(use.path, use.line, use.line)
+            message = (
+                f"{_VARIANT_USE} variant-dispatch: {location} uses variant {target[1]} "
+                f"outside its table {declared.path}:{declared.start_line} {declared.name}. "
+                f"Reach every variant through {declared.name}."
+            )
+            yield Finding(
+                message, 1, str(location),
+                {
+                    static_findings.DIAGNOSTIC_CODE_FIELD: _VARIANT_USE,
+                    "table": _place(declared.path, declared.start_line, declared.name),
+                    "variant": _place(target[0], definitions[target][0], target[1]),
+                    "message": message,
+                },
+                (location,),
+                kind=_VARIANT_USE,
+                rule=f"{ADAPTER.name}/{_VARIANT_USE}",
+            )
 
 
-def _shared_step_findings(
-    shapes: VariantShapes, references: _VocabularyReferences,
-    tables: list[_VariantTable], definitions: Mapping[_Definition, _RawDefinition],
-) -> list[Finding]:
-    adjacency = _adjacency(shapes, references, definitions)
-    reachable: dict[_Definition, set[_Definition]] = {}
-    findings: list[Finding] = []
+def _shared_steps(
+    calls: Mapping[_Definition, AbstractSet[_Definition]], tables: list[_DispatchTable],
+    definitions: Mapping[_Definition, tuple[int, int]],
+) -> Iterator[Finding]:
     for table in tables:
-        for slot in table.slots:
-            findings.extend(_shared_pairs(table, slot, reachable, adjacency, definitions))
-    return findings
+        for slot, variants in table.slots.items():
+            steps = {variant: _variant_steps(variant, calls) for variant in variants}
+            for pair in itertools.combinations(variants, 2):
+                if shared := (steps[pair[0]] & steps[pair[1]]).difference(pair):
+                    yield _shared_finding(table, slot, pair, shared, definitions)
 
 
-def _variant_findings(
-    shapes: VariantShapes, production: _Production,
-    dependencies: tuple[list[Edge], list[ImportBinding]],
-) -> list[Finding]:
-    if not shapes.variant_tables or not shapes.variant_lookups:
-        return []
-    edges, bindings = dependencies
-    references = _VocabularyReferences(edges, bindings, production)
-    definitions = {(item.path, item.name): item for item in shapes.variant_definitions}
-    tables = _active_variant_tables(shapes, references, definitions)
+def _variant_findings(shapes: VariantShapes, references: _VocabularyReferences) -> list[Finding]:
+    """Report the uses that bypass a dispatch table and the steps that its variants share."""
+    tables = list(_dispatch_tables(shapes, references))
     if not tables:
         return []
-    findings = _variant_use_findings(shapes, references, tables)
-    findings.extend(_shared_step_findings(shapes, references, tables, definitions))
-    return findings
+    uses = [
+        (use, target) for use in shapes.references
+        if (target := references.target(use.path, use.name, shapes.definitions.keys())) is not None
+    ]
+    calls: dict[_Definition, set[_Definition]] = defaultdict(set)
+    for use, target in uses:
+        if use.called:
+            calls[use.path, use.owner].add(target)
+    return [
+        *_outside_uses(uses, tables, shapes.definitions), *_shared_steps(calls, tables, shapes.definitions),
+    ]
 
 
-def _literal_candidates(
-    shapes: VariantShapes, production: _Production, dependencies: tuple[list[Edge], list[ImportBinding]],
-) -> list[Finding]:
-    edges, bindings = dependencies
-    tables = _DeclaredTables(shapes, _VocabularyReferences(edges, bindings, production))
+def _literal_candidates(shapes: VariantShapes, references: _VocabularyReferences) -> list[Finding]:
+    tables = _DeclaredTables(shapes, references)
     candidates = []
     for use in sorted(shapes.uses, key=lambda item: (item.path, item.line, item.literal)):
         owner = tables.owner(use.path, use.literal)
@@ -683,21 +459,6 @@ def _candidate_findings(shapes: VariantShapes) -> list[Finding]:
     return candidates
 
 
-def _collect_findings(
-    shapes: VariantShapes, production: _Production, context: AdapterContext,
-    edges_for: _DependencyEdges,
-) -> list[Finding]:
-    candidates = _candidate_findings(shapes)
-    literal_uses = bool(shapes.uses) and any(owner.table for owner in shapes.owners)
-    variant_tables = bool(shapes.variant_tables and shapes.variant_lookups)
-    if not (literal_uses or variant_tables):
-        return candidates
-    dependencies = edges_for(context)
-    candidates.extend(_literal_candidates(shapes, production, dependencies))
-    candidates.extend(_variant_findings(shapes, production, dependencies))
-    return candidates
-
-
 def _measure(
     context: AdapterContext, language_for: _VariantLanguages,
     edges_for: _DependencyEdges,
@@ -719,7 +480,14 @@ def _measure(
         missing=refuse_language,
     ))
     shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
-    return _collect_findings(shapes, production, context, edges_for), len(shapes.owners)
+    candidates = _candidate_findings(shapes)
+    literal_uses = bool(shapes.uses) and any(owner.table for owner in shapes.owners)
+    if literal_uses or shapes.lookups:
+        edges, bindings = edges_for(context)
+        references = _VocabularyReferences(edges, bindings, production)
+        candidates.extend(_literal_candidates(shapes, references))
+        candidates.extend(_variant_findings(shapes, references))
+    return candidates, len(shapes.owners)
 
 
 def _finish(
