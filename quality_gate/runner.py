@@ -49,10 +49,10 @@ from multiprocessing.connection import Connection, wait
 from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import FrameType
-from typing import IO, ClassVar, Generic, NotRequired, TypedDict, TypeVar
+from typing import IO, ClassVar, Generic, NotRequired, TypedDict, TypeVar, override
 
 from . import run_ledger
-from .json_input import JsonObject, JsonValue, array, field as json_field, load_json, mapping, optional_field
+from .json_input import JsonObject, field as json_field, load_json, mapping
 from .policy import UsageError
 
 CGROUP_ROOT = Path("/sys/fs/cgroup")
@@ -88,8 +88,6 @@ _RUN_PREFIX = "qg-run-"
 _STALE_AFTER_SECONDS = 6 * 60 * 60
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _READABLE, _EXECUTABLE = os.R_OK, os.X_OK
-_OUTPUT_SHAPE = re.compile(r"[\s()]")
-_wall_clock = time.time_ns
 
 
 @dataclass(frozen=True)
@@ -180,7 +178,7 @@ class Scratch:
     @contextlib.contextmanager
     def suite_environment(environment: Mapping[str, str]) -> Iterator[dict[str, str]]:
         """Isolate one test invocation under its configured temporary root."""
-        with Scratch.suite_directory(Path(environment["TMPDIR"])) as temporary:
+        with Scratch.suite_directory(Path(environment["TMPDIR"])) as temporary, run_ledger.changing_state():
             yield {**environment, "TMPDIR": str(temporary)}
 
     @staticmethod
@@ -256,24 +254,25 @@ class Scratch:
         parent = Path(tempfile.gettempdir() if parent is None else parent).resolve()
         try:
             with _owned_scratch(parent) as active:
+                ledger = run_ledger.current.set(run_ledger.Ledger(active.directory))
                 token = _scratch.set(active)
                 tempfile.tempdir = str(active.directory)
                 try:
-                    with run_ledger.activate(active.directory):
-                        signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
-                        cutoff = time.time() - _STALE_AFTER_SECONDS
-                        sizes = [
-                            size for path in parent.glob(f"{_RUN_PREFIX}*")
-                            if (size := _collect_root_or_report(path, cutoff)) is not None
-                        ]
-                        if sizes:
-                            noun = "root" if len(sizes) == 1 else "roots"
-                            count = f"{len(sizes)} stale scratch {noun} ({sum(sizes)} bytes)"
-                            print(f"check: removed {count}", file=sys.stderr)
-                        yield
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
+                    cutoff = time.time() - _STALE_AFTER_SECONDS
+                    sizes = [
+                        size for path in parent.glob(f"{_RUN_PREFIX}*")
+                        if (size := _collect_root_or_report(path, cutoff)) is not None
+                    ]
+                    if sizes:
+                        noun = "root" if len(sizes) == 1 else "roots"
+                        count = f"{len(sizes)} stale scratch {noun} ({sum(sizes)} bytes)"
+                        print(f"check: removed {count}", file=sys.stderr)
+                    yield
                 finally:
                     signal.pthread_sigmask(signal.SIG_BLOCK, interrupted)
                     _scratch.reset(token)
+                    run_ledger.current.reset(ledger)
                     tempfile.tempdir = previous_tempdir
         finally:
             try:
@@ -1274,18 +1273,46 @@ def _interpreter(path: str) -> str:
 
 def _require_executable(
     command: Sequence[str], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
-) -> None:
+) -> tuple[str, str]:
     """Refuse a COMMAND that cannot start, which '_LAUNCHER' reports only by its exit status.
 
     'Popen' itself refuses a null byte in any argument.
     """
     directory, program = cwd or "", command[0]
     if "\0" in program:
-        return
+        raise ValueError("embedded null byte")
     entries = [""] if "/" in program else os.get_exec_path(env)
     path = _executable_file(program, [os.path.join(directory, entry, program) for entry in entries])
     interpreter = _interpreter(path)
-    _executable_file(interpreter, [os.path.join(directory, interpreter)])
+    return path, _executable_file(interpreter, [os.path.join(directory, interpreter)])
+
+
+def _record(question: run_ledger.Question | None, started: float, seconds: float) -> None:
+    if question is not None:
+        scope = _check_deadline.get()
+        question.record(scope.check if scope is not None else None, started, seconds)
+
+
+class _SupervisedChild(subprocess.Popen[bytes]):
+    observation: tuple[run_ledger.Question, float] | None = None
+
+    def _observe(self) -> None:
+        if self.observation is not None and self.returncode is not None:
+            question, started = self.observation
+            self.observation = None
+            _record(question, started, time.monotonic() - started)
+
+    @override
+    def poll(self) -> int | None:
+        status = super().poll()
+        self._observe()
+        return status
+
+    @override
+    def wait(self, timeout: float | None = None) -> int:
+        status = super().wait(timeout)
+        self._observe()
+        return status
 
 
 class ProcessSupervisor:
@@ -1318,27 +1345,27 @@ class ProcessSupervisor:
         The child itself starts with the caller's signal mask.
         """
         routing = ProcessSupervisor.Options() if options is None else options
-        _require_executable(argv, routing.cwd, routing.env)
-        with run_ledger.changing_state():
-            question = run_ledger.ask(argv, routing.cwd, routing.env, None)
-            started_ns = _wall_clock() if question is not None else 0
-            with _blocked_worker_signals() as caller_mask:
-                child = subprocess.Popen(
-                    [_LAUNCHER, *_launch_options(), *argv],
-                    cwd=routing.cwd,
-                    env=routing.env,
-                    stdin=routing.stdin,
-                    stdout=routing.stdout,
-                    stderr=routing.stderr,
-                    start_new_session=self.mode is ProcessSupervisor.Mode.INDEPENDENT,
-                    preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
-                )
-                self.children.append(child)
-            if question is not None:
-                scope = _check_deadline.get()
-                run_ledger.record(
-                    question, scope.check if scope is not None else None, started_ns, 0.0,
-                )
+        tools = _require_executable(argv, routing.cwd, routing.env)
+        question = None
+        if ledger := run_ledger.current.get():
+            with run_ledger.changing_state():
+                question = ledger.ask(argv, routing.cwd, tools, None)
+        launch = subprocess.Popen if question is None else _SupervisedChild
+        with _blocked_worker_signals() as caller_mask:
+            started = time.monotonic()
+            child = launch(
+                [_LAUNCHER, *_launch_options(), *argv],
+                cwd=routing.cwd,
+                env=routing.env,
+                stdin=routing.stdin,
+                stdout=routing.stdout,
+                stderr=routing.stderr,
+                start_new_session=self.mode is ProcessSupervisor.Mode.INDEPENDENT,
+                preexec_fn=partial(signal.pthread_sigmask, signal.SIG_SETMASK, caller_mask),
+            )
+            self.children.append(child)
+            if question is not None and isinstance(child, _SupervisedChild):
+                child.observation = question, started
         return child
 
     @staticmethod
@@ -1656,8 +1683,8 @@ def _popen(
     active = _scratch.get()
     environment, prefix = _child_environment(env)
     try:
-        _require_executable(command, cwd, environment)
         if active is None:
+            _require_executable(command, cwd, environment)
             launched = command
             inherited: tuple[int, ...] = ()
         else:
@@ -1730,236 +1757,62 @@ def _capture_process(
 
 
 @dataclass(frozen=True)
-class _AnswerScope:
-    argv: tuple[str, ...]
-    cwd: os.PathLike[str] | str | None
-    root: Path
-
-
-@dataclass(frozen=True)
 class _CommandRequest:
     argv: tuple[str, ...]
     cwd: os.PathLike[str] | str | None
     env: dict[str, str] | Path | None
     stdin: bytes | None
-    limits: "RunLimits"
+    limits: RunLimits
 
-
-def _answer_document(result: RunResult, outputs: list[JsonObject]) -> JsonObject:
-    return {
-        "result": {
-            "execution": result.execution,
-            "returncode": result.returncode,
-            "stdout": base64.b64encode(result.stdout).decode("ascii"),
-            "stderr": base64.b64encode(result.stderr).decode("ascii"),
-            "output_bytes": result.output_bytes,
-            "output_tail": base64.b64encode(result.output_tail).decode("ascii"),
-            "output_truncated": result.output_truncated,
-            "error": result.error,
-            "timed_out": result.timed_out,
-            "memory_bytes": result.memory_bytes,
-            "stderr_tail": result.stderr_tail,
-        },
-        "outputs": outputs,
-    }
-
-
-def _decode_answer(document: JsonObject, argv: tuple[str, ...]) -> RunResult:
-    def decoded(key: str) -> bytes:
-        return base64.b64decode(json_field(document.get(key), str, f"shared answer {key}"))
-
-    return RunResult(
-        argv=argv,
-        execution=json_field(document.get("execution"), str, "shared answer execution"),
-        returncode=optional_field(document.get("returncode"), int, "shared answer returncode"),
-        stdout=decoded("stdout"),
-        stderr=decoded("stderr"),
-        output_bytes=json_field(document.get("output_bytes"), int, "shared answer output_bytes"),
-        output_tail=decoded("output_tail"),
-        output_truncated=json_field(document.get("output_truncated"), bool, "shared answer output_truncated"),
-        duration_seconds=0.0,
-        error=optional_field(document.get("error"), str, "shared answer error"),
-        timed_out=json_field(document.get("timed_out"), bool, "shared answer timed_out"),
-        memory_bytes=json_field(document.get("memory_bytes"), int, "shared answer memory_bytes"),
-        stderr_tail=json_field(document.get("stderr_tail"), str, "shared answer stderr_tail"),
-    )
-
-
-def _answer_outputs(value: JsonValue | None) -> list[JsonObject]:
-    return [mapping(item, "shared answer output") for item in array(value, "shared answer outputs")]
-
-
-def _inside_root(path: Path, root: Path) -> bool:
-    try:
-        return path.resolve(strict=False).is_relative_to(root)
-    except (OSError, ValueError):
-        return False
-
-
-def _output_candidates(argument: str) -> list[str]:
-    if argument.startswith("-"):
-        left, separator, right = argument.partition("=")
-        return [right] if separator and right else []
-    return [argument]
-
-
-def _output_candidate_ok(candidate: str) -> bool:
-    return bool(candidate) and _OUTPUT_SHAPE.search(candidate) is None
-
-
-def _output_file(scope: _AnswerScope, candidate: str) -> str | None:
-    folder = Path(scope.cwd or Path.cwd())
-    path = Path(candidate) if os.path.isabs(candidate) else folder / candidate
-    return str(path) if _inside_root(path, scope.root) else None
-
-
-def _output_path(scope: _AnswerScope, index: int, slot: int) -> str | None:
-    if not 0 < index < len(scope.argv):
-        return None
-    candidates = _output_candidates(scope.argv[index])
-    if slot >= len(candidates):
-        return None
-    candidate = candidates[slot]
-    if not _output_candidate_ok(candidate):
-        return None
-    return _output_file(scope, candidate)
-
-
-def _stat_optional(path: str, label: str) -> os.stat_result | None:
-    try:
-        return os.stat(path)
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise UsageError(f"{path}: cannot inspect {label}: {error}") from error
-
-
-def _read_optional(path: str, label: str) -> bytes | None:
-    try:
-        return Path(path).read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError as error:
-        raise UsageError(f"{path}: cannot read {label}: {error}") from error
-
-
-def _output_before(path: str) -> tuple[str, tuple[int, int] | None] | None:
-    info = _stat_optional(path, "command output before the run")
-    if info is None:
-        return (path, None)
-    if stat.S_ISREG(info.st_mode):
-        return (path, (info.st_size, info.st_mtime_ns))
-    return None
-
-
-def _output_snapshot(scope: _AnswerScope) -> dict[tuple[int, int], tuple[str, tuple[int, int] | None]]:
-    snapshot: dict[tuple[int, int], tuple[str, tuple[int, int] | None]] = {}
-    for index in range(1, len(scope.argv)):
-        for slot in range(2):
-            path = _output_path(scope, index, slot)
-            if path is None:
-                continue
-            before = _output_before(path)
-            if before is not None:
-                snapshot[index, slot] = before
-    return snapshot
-
-
-def _output_changed(path: str, before: tuple[int, int] | None) -> bytes | None:
-    info = _stat_optional(path, "command output after the run")
-    if info is None:
-        return None
-    if not stat.S_ISREG(info.st_mode):
-        return None
-    current = (info.st_size, info.st_mtime_ns)
-    if before is not None and before == current:
-        return None
-    return _read_optional(path, "command output after the run")
-
-
-def _collect_outputs(
-    snapshot: dict[tuple[int, int], tuple[str, tuple[int, int] | None]],
-) -> list[JsonObject]:
-    outputs: list[JsonObject] = []
-    for (index, slot), (path, before) in snapshot.items():
-        content = _output_changed(path, before)
-        if content is not None:
-            outputs.append({
-                "index": index,
-                "slot": slot,
-                "content": base64.b64encode(content).decode("ascii"),
-            })
-    return outputs
-
-
-def _write_output(scope: _AnswerScope, output: JsonObject) -> None:
-    index = json_field(output.get("index"), int, "shared answer output index")
-    slot = json_field(output.get("slot"), int, "shared answer output slot")
-    content = base64.b64decode(json_field(output.get("content"), str, "shared answer output content"))
-    path = _output_path(scope, index, slot)
-    if path is None:
-        raise UsageError(f"shared answer output argument {index}:{slot} is not inside the run directory")
-    try:
-        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    except OSError as error:
-        raise UsageError(f"{path}: cannot restore shared answer output: {error}") from error
-    with os.fdopen(descriptor, "wb") as stream:
-        stream.write(content)
-
-
-def _read_answer(path: Path, scope: _AnswerScope) -> RunResult | None:
-    if not path.is_file():
-        return None
-    try:
-        stored = mapping(load_json(path.read_text(encoding="utf-8")), "shared answer")
-        document = mapping(stored.get("result"), "shared answer result")
-        outputs = _answer_outputs(stored.get("outputs"))
-    except (OSError, ValueError) as error:
-        raise UsageError(f"{path}: cannot read shared answer: {error}") from error
-    for output in outputs:
-        _write_output(scope, output)
-    return _decode_answer(document, scope.argv)
-
-
-def _write_answer(path: Path, result: RunResult, outputs: list[JsonObject]) -> None:
-    staged = path.with_name(f"{path.name}.{os.getpid()}.tmp")
-    payload = json.dumps(
-        _answer_document(result, outputs), ensure_ascii=False, sort_keys=True, separators=(",", ":"),
-    )
-    try:
-        descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(payload.encode("utf-8"))
-        os.replace(staged, path)
-    except OSError as error:
-        staged.unlink(missing_ok=True)
-        raise UsageError(f"{path}: cannot write shared answer: {error}") from error
-
-
-def _shared_run(question: run_ledger.Question, request: _CommandRequest) -> RunResult:
-    key = f"{question.key}:{request.limits.capture_limit}"
-    answer, lock = run_ledger.answer_paths(question.root, key)
-    try:
-        answer.parent.mkdir(parents=True, exist_ok=True)
-        descriptor = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
-    except OSError as error:
-        raise UsageError(f"{lock}: cannot open shared answer lock: {error}") from error
-    scope = _AnswerScope(request.argv, request.cwd, question.root)
-    try:
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
-        cached = _read_answer(answer, scope)
-        if cached is not None:
-            return cached
-        snapshot = _output_snapshot(scope)
-        result = _run_command(request, question)
-        if result.execution == ExecutionOutcome.COMPLETED and result.returncode is not None:
-            _write_answer(answer, result, _collect_outputs(snapshot))
-        return result
-    finally:
+    def question(self) -> run_ledger.Question | None:
+        ledger = run_ledger.current.get()
+        if ledger is None:
+            return None
+        environment = self.env if isinstance(self.env, dict) else None
         try:
-            fcntl.flock(descriptor, fcntl.LOCK_UN)
-        finally:
-            os.close(descriptor)
+            tools = _require_executable(self.argv, self.cwd, environment)
+        except FileNotFoundError as error:
+            if error.filename == self.argv[0]:
+                _record_missing_command(self.argv[0], self.cwd, environment)
+            raise
+        return ledger.ask(self.argv, self.cwd, tools, self.stdin)
+
+
+def _read_answer(path: Path, argv: tuple[str, ...]) -> RunResult:
+    def decoded(key: str) -> bytes:
+        return base64.b64decode(json_field(document[key], str, key), validate=True)
+
+    try:
+        document = mapping(load_json(path.read_text(encoding="utf-8")), "shared answer")
+        return RunResult(
+            argv=argv, execution=ExecutionOutcome.COMPLETED,
+            returncode=json_field(document["returncode"], int, "returncode"),
+            stdout=decoded("stdout"), stderr=decoded("stderr"),
+            output_bytes=json_field(document["output_bytes"], int, "output_bytes"),
+            output_tail=decoded("output_tail"),
+            output_truncated=json_field(document["output_truncated"], bool, "output_truncated"),
+            stderr_tail=json_field(document["stderr_tail"], str, "stderr_tail"),
+        )
+    except (OSError, ValueError, KeyError) as error:
+        raise UsageError(f"{path}: cannot read shared answer: {error}") from error
+
+
+def _write_answer(path: Path, result: RunResult) -> None:
+    document: JsonObject = {
+        "returncode": result.returncode,
+        "stdout": base64.b64encode(result.stdout).decode("ascii"),
+        "stderr": base64.b64encode(result.stderr).decode("ascii"),
+        "output_bytes": result.output_bytes,
+        "output_tail": base64.b64encode(result.output_tail).decode("ascii"),
+        "output_truncated": result.output_truncated,
+        "stderr_tail": result.stderr_tail,
+    }
+    staged = path.with_suffix(".tmp")
+    try:
+        staged.write_text(json.dumps(document), encoding="utf-8")
+        staged.replace(path)
+    except OSError as error:
+        raise UsageError(f"{path}: cannot write shared answer: {error}") from error
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -2002,22 +1855,21 @@ def run(
     A directory as ENV overrides only TMPDIR in the inherited environment.
     """
     argv_tuple = tuple(argv)
-    question = run_ledger.ask(argv_tuple, cwd, env, stdin)
     request = _CommandRequest(argv_tuple, cwd, env, stdin, limits)
-    if question is not None and run_ledger.sharing() and not run_ledger.stateful():
-        return _shared_run(question, request)
-    return _run_command(request, question)
-
-
-def _record_question(
-    question: run_ledger.Question | None, started_ns: int, result: RunResult,
-) -> None:
-    if question is None:
-        return
-    scope = _check_deadline.get()
-    run_ledger.record(
-        question, scope.check if scope is not None else None, started_ns, result.duration_seconds,
-    )
+    started = time.monotonic()
+    try:
+        question = request.question()
+    except OSError as error:
+        return _empty(argv_tuple, error=f"cannot run command: {error}", started=started)
+    if question is None or not question.share:
+        return _run_command(request, question)
+    with question.answer(limits.capture_limit) as answer:
+        if answer.exists():
+            return _read_answer(answer, argv_tuple)
+        result = _run_command(request, question)
+        if result.execution == ExecutionOutcome.COMPLETED:
+            _write_answer(answer, result)
+        return result
 
 
 def _run_command(
@@ -2027,7 +1879,6 @@ def _run_command(
         request.argv, request.cwd, request.env, request.stdin, request.limits,
     )
     started = time.monotonic()
-    started_ns = _wall_clock()
     subreaper_failure = _subreaper_failure()
     if subreaper_failure is not None:
         return _empty(
@@ -2060,7 +1911,7 @@ def _run_command(
         returncode = process.poll()
         cleanup = _combine_cleanup(group_error, adopted_error, capture.close_error)
         execution, cleanup_detail, timed_out = _execution_fields(execution, returncode, cleanup)
-        result = RunResult(
+        return RunResult(
             argv=argv_tuple,
             execution=execution,
             returncode=returncode,
@@ -2074,9 +1925,9 @@ def _run_command(
             error=cleanup_detail,
             timed_out=timed_out,
         )
-        _record_question(question, started_ns, result)
-        return result
     except BaseException as error:
         diagnostics = _combine_cleanup(state.signal_failure, state.adopted_failure)
         _finish_interrupted(error, process, known, diagnostics)
         raise
+    finally:
+        _record(question, started, time.monotonic() - started)

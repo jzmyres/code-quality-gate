@@ -509,9 +509,8 @@ def _read_graph_elisp(
             manifest = state.write_source_manifest({"sources": files}, ensure_ascii=False)
             CheckDeadline.mark("Emacs module graph")
             command = graph_command()
-            with run_ledger.shared():
-                child = run([*command, str(manifest), str(report)], cwd=graph.root,
-                            limits=RunLimits(budget_seconds=graph.budget))
+            child = run([*command, str(manifest), str(report)], cwd=graph.root,
+                        limits=RunLimits(budget_seconds=graph.budget))
             if not ExecutionOutcome.from_execution(child.execution).completed or child.returncode != 0:
                 status = f"Emacs execution {child.execution}, exit code {child.returncode}"
                 raise ValueError(child.error or child.stderr_text.strip() or status)

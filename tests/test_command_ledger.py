@@ -1,13 +1,8 @@
 """Exercise the command question ledger and in-run answer sharing through the gate."""
 from __future__ import annotations
 
-import base64
 import dataclasses
 import os
-import re
-import importlib
-import importlib.util
-import shlex
 import subprocess
 import time
 import unittest
@@ -16,14 +11,16 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
-    FixtureCase, output, report_field, report_object, report_rows, report_strings,
+    DrivenClock, FixtureCase, output, report_field, report_object, report_rows, report_strings,
     stub_check_result,
 )
 
-from quality_gate import adapter_core, adapters, checks, policy, runner
+from support_adapters import STUB_ADAPTER
+
+from quality_gate import adapters, checks, policy, runner
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.gate_result import CheckResult
-from quality_gate.json_input import JsonObject
+from quality_gate.files import Repository
 
 __all__ = ()
 
@@ -36,23 +33,7 @@ def _parse(raw: policy.RawTable, _root: Path | None, path: Path, key: str) -> po
 
 
 def _descriptor(execute: Callable[[AdapterContext], CheckResult]) -> adapters.AdapterDescriptor:
-    return dataclasses.replace(
-        adapters.ADAPTERS["source_chars"],
-        name=_ADAPTER,
-        keys=(),
-        parse=_parse,
-        run=execute,
-        profile_rule=adapter_core.ProfileRule(required=False, repository_wide=True),
-        runs_suite=False,
-        budget=None,
-        layer=None,
-        full_measurement_reason=None,
-        can_skip_empty_selection=None,
-        location_coverage="none",
-        subject_noun="",
-        failure_wording="metric",
-        file_local=False,
-    )
+    return dataclasses.replace(STUB_ADAPTER, name=_ADAPTER, parse=_parse, run=execute)
 
 
 def _config(*names: str) -> str:
@@ -74,12 +55,12 @@ class CommandLedgerTests(FixtureCase):
     def test_report_lists_repeated_questions_costs_checks_and_the_costliest_ten(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
             if context.check.id == "alpha":
-                for index in range(12):
-                    command = ["sh", "-c", f"sleep 0.001; echo {index}"]
+                for index in range(10):
+                    command = ["echo", str(index)]
                     for _ in range(2):
                         runner.run(command, limits=runner.RunLimits(budget_seconds=10))
             runner.run(
-                ["sh", "-c", "sleep 0.02; echo shared"],
+                ["sleep", "0.02"],
                 limits=runner.RunLimits(budget_seconds=10),
             )
             return stub_check_result(context.check, 1)
@@ -93,9 +74,12 @@ class CommandLedgerTests(FixtureCase):
         repeated = report_rows(commands, "repeated")
         self.assertEqual(len(repeated), 10)
         self.assertTrue(all(report_field(row, int, "count") == 2 for row in repeated))
+        costs = [report_field(row, float, "seconds") for row in repeated]
+        self.assertEqual(costs, sorted(costs, reverse=True))
+        self.assertLessEqual(report_field(commands, float, "other_seconds"), min(costs))
         shared, = [
             row for row in repeated
-            if report_strings(row, "arguments") == ["-c", "sleep 0.02; echo shared"]
+            if report_strings(row, "arguments") == ["0.02"]
         ]
         self.assertEqual(report_strings(shared, "checks"), ["alpha", "beta"])
         self.assertGreater(report_field(shared, float, "seconds"), 0.0)
@@ -209,348 +193,120 @@ class CommandLedgerTests(FixtureCase):
             {report_field(tool_rows[0], str, "program")},
         )
 
-    def test_gate_check_fails_on_its_own_tree_only_when_repeats_exceed_a_tenth(self) -> None:
+    def test_gate_check_fails_on_its_own_tree_only_above_a_tenth(self) -> None:
+        marker = self.base / "tick"
+
         def run(context: AdapterContext) -> CheckResult:
-            for _ in range(2):
-                runner.run(
-                    ["sh", "-c", "sleep 0.03"],
-                    limits=runner.RunLimits(budget_seconds=10),
-                )
+            for duration in (9.0, repeated):
+                with DrivenClock((marker.exists, duration)).driving():
+                    runner.run(["touch", str(marker)], limits=runner.RunLimits(budget_seconds=20))
+                marker.unlink()
             return stub_check_result(context.check, 1)
 
-        descriptor = _descriptor(run)
         self.write_config(_config("repeat"))
         self.commit_all()
-        result, document = self._run_at_real_clock(descriptor, "repeat")
+        with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
+            repeated = 2.0
+            result, consumer = self.run_json("--only", "repeat")
+            self.assertEqual(result.returncode, 0, output(result))
+            with mock.patch.object(checks, "_GATE_CHECKOUT", self.repo):
+                rejected, own = self.run_json("--only", "repeat")
+                self.assertEqual(rejected.returncode, 1, output(rejected))
+                self.assertEqual((own["decision"], own["state"]), ("rejected", "rejected"))
+                self.assertEqual(report_object(consumer, "commands")["repeated_seconds"], repeated)
+                self.assertNotIn(str(marker), rejected.stderr)
+                repeated = 1.0
+                boundary, document = self.run_json("--only", "repeat")
+                self.assertEqual(boundary.returncode, 0, output(boundary))
+                commands = report_object(document, "commands")
+                self.assertEqual((commands["seconds"], commands["repeated_seconds"]), (10, 1))
+
+    def test_shared_git_answer_is_launched_once_and_expires_with_the_run(self) -> None:
+        self.commit_all()
+        repository = Repository(self.repo)
+        with mock.patch.object(runner, "_popen", wraps=runner._popen) as launch:
+            with runner.Scratch.run():
+                first = repository.commit("HEAD")
+                self.assertEqual(repository.commit("HEAD"), first)
+                self.assertEqual(launch.call_count, 1)
+            self.add_file("another.py", "value = 1\n")
+            self.commit_all()
+            with runner.Scratch.run():
+                self.assertNotEqual(repository.commit("HEAD"), first)
+                self.assertEqual(launch.call_count, 2)
+
+    def test_literal_arguments_and_changed_contents_are_distinct_questions(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            limits = runner.RunLimits(budget_seconds=10)
+            with runner.Scratch.directory(prefix="qg-input-") as directory:
+                path = Path(directory) / "manifest"
+                for value in ("11111111", "22222222"):
+                    runner.run(["echo", f"qg-file-{value}"], limits=limits)
+                    path.write_text(value, encoding="utf-8")
+                    os.utime(path, (1, 1))
+                    runner.run(["cat", str(path)], limits=limits)
+            return stub_check_result(context.check, 1)
+
+        self.write_config(_config("distinct"))
+        result, document = self._run_at_real_clock(_descriptor(run), "distinct")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("commands", document)
+        self.assertEqual(report_rows(report_object(document, "commands"), "repeated"), [])
+
+    def test_changed_script_interpreter_is_a_new_question(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            interpreter = self.base / "interpreter"
+            script = self.base / "script"
+            script.write_text(f"#!{interpreter}\n", encoding="utf-8")
+            script.chmod(0o755)
+            for program in ("/bin/true", "/bin/false"):
+                interpreter.symlink_to(program)
+                runner.run([str(script)], limits=runner.RunLimits(budget_seconds=10))
+                interpreter.unlink()
+            return stub_check_result(context.check, 1)
+
+        self.write_config(_config("interpreter"))
+        result, document = self._run_at_real_clock(_descriptor(run), "interpreter")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("commands", document)
+        self.assertEqual(report_rows(report_object(document, "commands"), "repeated"), [])
+
+    def test_unreadable_manifest_refuses_to_launch(self) -> None:
+        with runner.Scratch.run(), runner.Scratch.directory(prefix="qg-input-") as directory:
+            manifest = Path(directory) / "input"
+            manifest.write_text("data", encoding="utf-8")
+            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
+                with self.assertRaisesRegex(policy.UsageError, "cannot identify command inputs.*denied"):
+                    runner.run(["true", str(manifest)], limits=runner.RunLimits(budget_seconds=10))
+
+    def test_supervised_workers_contribute_time_without_becoming_repeats(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            supervisor = runner.ProcessSupervisor
+            with supervisor.supervise(supervisor.Mode.INHERITED) as workers:
+                for _ in range(2):
+                    marker = self.base / "worker"
+                    with DrivenClock((marker.exists, 2.0)).driving():
+                        child = workers.start(["touch", str(marker)])
+                        child.wait()
+                    marker.unlink()
+            return stub_check_result(context.check, 1)
+
+        self.write_config(_config("workers"))
+        with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
+            result, document = self.run_json("--only", "workers")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertIn("commands", document)
         commands = report_object(document, "commands")
-        repeated = report_rows(commands, "repeated")
-        self.assertEqual([report_field(row, int, "count") for row in repeated], [2])
-        from quality_gate import run_ledger as ledger_module
+        self.assertEqual(commands["seconds"], 4.0)
+        self.assertEqual(commands["repeated"], [])
 
-        forced = {
-            "seconds": 1.0, "question_seconds": 0.0, "repeated_seconds": 0.5,
-            "repeated": [], "other_seconds": 0.5,
-        }
-        with (
-            mock.patch.object(checks, "_GATE_CHECKOUT", self.repo),
-            mock.patch.object(ledger_module, "report", return_value=forced),
-        ):
-            rejected, rejected_document = self._run_at_real_clock(descriptor, "repeat")
-        self.assertEqual(rejected.returncode, 1, output(rejected))
-        self.assertEqual(rejected_document["decision"], "rejected")
-        self.assertEqual(rejected_document["state"], "rejected")
-        self.assertNotIn("sleep 0.03", rejected.stderr)
-
-    def test_ledger_and_cache_helpers_keep_their_contracts(self) -> None:
-        self.assertIsNotNone(importlib.util.find_spec("quality_gate.run_ledger"))
-        from quality_gate import run_ledger as ledger_module
-
-        try:
-            self.assertEqual(ledger_module.report()["seconds"], 0.0)
-            self.assertIsNone(ledger_module.ask(("sh",), None, None, None))
-            root = self.base.resolve()
-            with ledger_module.activate(root):
-                self.assertFalse(ledger_module.sharing())
-                with ledger_module.shared():
-                    self.assertTrue(ledger_module.sharing())
-                answer, lock = ledger_module.answer_paths(root, "question-key")
-                self.assertEqual(ledger_module.report()["repeated"], [])
-                self.assertEqual(ledger_module._active_root_or_cwd(), root)
-            self.assertEqual(answer, root / "command-answers" / "question-key.json")
-            self.assertEqual(lock, root / "command-answers" / "question-key.lock")
-            for name, value in (("tmpabcdefgh", "tmp*"), ("qg-git-abcdefgh", "qg-git-*")):
-                match = re.search(re.escape(name), name)
-                assert match is not None
-                self.assertEqual(ledger_module._normalize_component(match), value)
-            with ledger_module.activate(root):
-                script = root / "helper-tool"
-                script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-                script.chmod(0o755)
-                self.assertEqual(ledger_module._tool_search_directories("sh", None), os.get_exec_path())
-                self.assertEqual(
-                    ledger_module._tool_search_directories("sh", {"PATH": os.get_exec_path()[0]}),
-                    [os.get_exec_path()[0]],
-                )
-                self.assertEqual(ledger_module._tool_search_directories("./tool", None), [""])
-                self.assertIsNotNone(ledger_module._resolve_tool_path("sh", None, None))
-                self.assertIsNone(ledger_module._resolve_tool_path("missing-command-qg", str(root), None))
-                self.assertTrue(ledger_module._resolve_folder(None).is_absolute())
-                self.assertEqual(ledger_module._resolve_folder(root), root)
-                self.assertTrue(ledger_module._resolve_folder("relative").is_absolute())
-                self.assertEqual(ledger_module._normalize_arguments(("sh", "arg"), root), ["arg"])
-                self.assertIsNotNone(ledger_module._tool_identity("sh", None, None)[0])
-                self.assertIsNotNone(ledger_module._tool_identity(
-                    "sh", None, {"PATH": os.pathsep.join(os.get_exec_path())},
-                )[0])
-                self.assertIsNone(ledger_module._tool_identity("missing-command-qg", str(root), None)[0])
-                self.assertIsNotNone(ledger_module._tool_identity(str(script), str(root), Path(root))[0])
-                self.assertEqual(ledger_module._normalize_text(name, root), value)
-                self.assertEqual(ledger_module._normalize_text(str(root), root), "<run>")
-                self.assertEqual(
-                    ledger_module._normalize_text(root.parent.as_posix() + "/tmpabcdefgh/a", root),
-                    ledger_module._normalize_text(root.parent.as_posix(), root) + "/tmp*/a",
-                )
-                self.assertEqual(ledger_module._option_candidates("--out=value"), ["--out=value", "value"])
-                self.assertEqual(ledger_module._option_candidates("--flag"), ["--flag"])
-                self.assertEqual(ledger_module._argument_candidates("--out=value"), ["--out=value", "value"])
-                self.assertEqual(ledger_module._argument_candidates("--flag"), ["--flag"])
-                self.assertEqual(ledger_module._argument_candidates("key=value"), [])
-                self.assertEqual(ledger_module._argument_candidates("/abs/key=value"), ["/abs/key=value"])
-                manifest = root / "manifest-file"
-                manifest.write_text("input", encoding="utf-8")
-                self.assertEqual(ledger_module._argument_path("", root), None)
-                self.assertEqual(ledger_module._argument_path(chr(0), root), None)
-                self.assertEqual(ledger_module._argument_path(str(manifest), root), str(manifest))
-                self.assertEqual(ledger_module._argument_path("missing", root), None)
-                self.assertEqual(
-                    ledger_module._argument_paths("--out=" + str(manifest), root), [str(manifest)],
-                )
-                self.assertEqual(ledger_module._argument_paths("--flag", root), [])
-                self.assertEqual(ledger_module._argument_paths(chr(0), root), [])
-                tree = root / "tree-input"
-                tree.mkdir()
-                (tree / "member").write_text("member", encoding="utf-8")
-                link = root / "tree-link"
-                link.symlink_to("manifest-file")
-                fifo = root / "tree-fifo"
-                os.mkfifo(fifo)
-                for entry, expected_kind in (
-                    (manifest, "file"), (tree, "dir"), (link, "link"), (fifo, "nonregular"),
-                ):
-                    line, _size = ledger_module._tree_entry(entry, entry.name)
-                    self.assertEqual(line[0], expected_kind)
-                self.assertEqual(ledger_module._tree_digest(tree)[1], 6)
-                with self.assertRaises(OSError):
-                    ledger_module._raise_walk_error(OSError("walk failed"))
-                manifest_digest = ledger_module._file_digest(str(manifest))
-                assert manifest_digest is not None
-                self.assertEqual(
-                    ledger_module._stat_identity(os.stat(str(manifest))),
-                    (os.stat(str(manifest)).st_mode, 5, os.stat(str(manifest)).st_mtime_ns,
-                     os.stat(str(manifest)).st_ino),
-                )
-                self.assertTrue(ledger_module._written_scope(Path(manifest), str(manifest), root))
-                self.assertFalse(ledger_module._tree_input(tree, root, stateful=True))
-                self.assertTrue(ledger_module._tree_input(tree, root, stateful=False))
-                self.assertIsNotNone(ledger_module._folder_entry(root, root, stateful=False))
-                self.assertIsNone(ledger_module._folder_entry(root, root, stateful=True))
-                self.assertTrue(ledger_module._is_temporary_path(str(root), root))
-                self.assertFalse(ledger_module._is_temporary_path("/fixed/path", root))
-                self.assertEqual(
-                    ledger_module._written_entry(str(manifest), root, root, stateful=False),
-                    {
-                        "path": ledger_module._normalize_text(str(manifest), root), "kind": "file",
-                        "sha256": manifest_digest[0], "bytes": 5,
-                    },
-                )
-                self.assertIsNone(ledger_module._written_entry(str(tree), root, root, stateful=True))
-                self.assertIsNone(ledger_module._written_entry(
-                    str(Path.cwd() / "README.md"), root, root, stateful=False,
-                ))
-                with mock.patch.object(ledger_module, "_file_digest", return_value=None):
-                    self.assertIsNone(ledger_module._written_entry(
-                        str(manifest), root, root, stateful=False,
-                    ))
-                entries = ledger_module._written_entries(
-                    ("tool", str(manifest), str(tree), str(manifest)), root, root, stateful=False,
-                )
-                self.assertEqual([entry["kind"] for entry in entries], ["tree", "file", "tree"])
-                self.assertEqual(
-                    len(ledger_module._written_entries(
-                        ("tool", str(manifest)), root, root, stateful=True,
-                    )), 1,
-                )
-                self.assertIsNone(ledger_module.ask((), root, None, None))
-                self.assertIsNotNone(ledger_module.ask(("sh", "-c", "true"), root, None, None))
-                self.assertIsNotNone(ledger_module.ask(("sh",), root, None, b"stdin"))
-                question = ledger_module.ask(("sh", "-c", "true"), root, None, None)
-                assert question is not None
-                self.assertEqual(question.record["program"], "sh")
-                ledger_module.record(
-                    ledger_module.Question(root, "single-key", question.record), "single", 1, 1.0,
-                )
-                with self.assertRaises(ValueError):
-                    ledger_module._decode_question({"program": "sh"})
-                with ledger_module.changing_state():
-                    ledger_module.record(question, "ignored", 100, 5.0)
-                for index in range(12):
-                    synthetic = ledger_module.Question(root, f"key-{index}", question.record)
-                    ledger_module.record(synthetic, f"check-{index}", index * 3, 1.0)
-                    ledger_module.record(synthetic, f"check-{index}", index * 3 + 1, 1.0)
-                for path in (root / "command-ledger").glob("*.jsonl"):
-                    with path.open("a", encoding="utf-8") as stream:
-                        stream.write("\n")
-                ledger_path = sorted((root / "command-ledger").glob("*-commands.jsonl"))[0]
-                self.assertTrue(ledger_module._ledger_documents(ledger_path))
-                self.assertTrue(ledger_module._ledger_rows(ledger_path.parent, "commands"))
-                entry_rows = ledger_module._ledger_entries(root)[1]
-                grouped = ledger_module._grouped_entries(entry_rows)
-                repeated_rows = ledger_module._repeated_rows(grouped)
-                self.assertEqual(len(repeated_rows), 12)
-                self.assertGreater(ledger_module._entry_seconds(entry_rows), 0.0)
-                self.assertEqual(ledger_module._row_seconds(repeated_rows), 12.0)
-                self.assertEqual(ledger_module._repeated_row(entry_rows[:2])["count"], 2)
-                command_report = ledger_module.report()
-                self.assertEqual(len(command_report["repeated"]), 10)
-                self.assertEqual(command_report["other_seconds"], 2.0)
-                self.assertEqual(command_report["repeated_seconds"], 12.0)
-                self.assertGreaterEqual(command_report["question_seconds"], 0.0)
-                self.assertEqual(ledger_module._seconds_number({"seconds": 2}, "test"), 2.0)
-                with self.assertRaises(ValueError):
-                    ledger_module._seconds_number({"seconds": True}, "test")
-            question_document: JsonObject = {
-                "program": "sh", "tool": None, "tool_sha256": None, "arguments": ["-c"],
-                "folder": "/work", "input": None, "input_bytes": 0, "files": [],
-            }
-            decoded_question = ledger_module._decode_question(question_document)
-            decoded_json = ledger_module._question_json(decoded_question)
-            self.assertEqual(decoded_json["program"], "sh")
-            decoded_entry = ledger_module._decode_entry({
-                "key": "k", "question": decoded_json, "check": "c", "started_ns": 1,
-                "order": 1, "seconds": 2.0, "stateful": False, "pid": 1,
-            })
-            self.assertEqual(decoded_entry.key, "k")
-            result = runner.RunResult(("tool",), "completed", 0, stdout=b"answer\n")
-            output_path = self.base / "written.txt"
-            output_document: JsonObject = {
-                "index": 1, "slot": 0,
-                "content": base64.b64encode(b"stored").decode("ascii"),
-            }
-            scope = runner._AnswerScope(("tool", str(output_path)), None, root)
-            runner._write_output(scope, output_document)
-            self.assertEqual(output_path.read_bytes(), b"stored")
-            self.assertEqual(runner._answer_outputs([output_document]), [output_document])
-            stored = runner._answer_document(result, [output_document])
-            result_document = stored["result"]
-            assert isinstance(result_document, dict)
-            restored = runner._decode_answer(result_document, ("tool",))
-            self.assertEqual(
-                (restored.execution, restored.returncode, restored.stdout), ("completed", 0, b"answer\n"),
-            )
-            answer_file = root / "stored-answer.json"
-            runner._write_answer(answer_file, result, [output_document])
-            self.assertIsNotNone(runner._read_answer(answer_file, scope))
-            self.assertEqual(
-                runner._output_before(str(root / "missing-before")),
-                (str(root / "missing-before"), None),
-            )
-            self.assertIsNone(runner._output_before(str(root)))
-            before = runner._output_before(str(output_path))
-            assert before is not None
-            self.assertEqual(
-                before[1], (len(b"stored"), os.stat(output_path).st_mtime_ns),
-            )
-            self.assertTrue(runner._output_candidate_ok("target"))
-            self.assertFalse(runner._output_candidate_ok("bad name"))
-            self.assertFalse(runner._output_candidate_ok(""))
-            self.assertEqual(runner._output_candidates("--out=target"), ["target"])
-            self.assertEqual(runner._output_candidates("--flag"), [])
-            candidate_scope = runner._AnswerScope(
-                ("tool", str(output_path), "--out=" + str(output_path), "bad name", "--flag"),
-                root, root,
-            )
-            self.assertTrue(runner._inside_root(output_path, root))
-            self.assertFalse(runner._inside_root(Path.cwd() / "README.md", root))
-            self.assertEqual(runner._output_file(candidate_scope, str(output_path)), str(output_path))
-            self.assertEqual(
-                runner._output_file(
-                    runner._AnswerScope(("tool",), root, root), str(Path.cwd() / "README.md"),
-                ),
-                None,
-            )
-            self.assertEqual(runner._output_path(candidate_scope, 0, 0), None)
-            self.assertEqual(runner._output_path(candidate_scope, 5, 0), None)
-            self.assertEqual(runner._output_path(candidate_scope, 1, 1), None)
-            self.assertEqual(runner._output_path(candidate_scope, 2, 1), None)
-            self.assertEqual(runner._output_path(candidate_scope, 2, 0), str(output_path))
-            self.assertEqual(runner._output_path(candidate_scope, 3, 0), None)
-            self.assertEqual(runner._output_path(candidate_scope, 4, 0), None)
-            outside_scope = runner._AnswerScope(
-                ("tool", str(Path.cwd() / "README.md")), root, root,
-            )
-            self.assertEqual(runner._output_path(outside_scope, 1, 0), None)
-            with self.assertRaises(policy.UsageError):
-                runner._write_output(candidate_scope, {
-                    "index": 4, "slot": 0, "content": base64.b64encode(b"x").decode("ascii"),
-                })
-            self.assertIsNotNone(runner._stat_optional(str(output_path), "test"))
-            self.assertIsNone(runner._stat_optional(str(root / "missing-stat"), "test"))
-            self.assertEqual(runner._read_optional(str(output_path), "test"), b"stored")
-            self.assertIsNone(runner._read_optional(str(root / "missing-read"), "test"))
-            with mock.patch.object(os, "stat", side_effect=PermissionError("denied")):
-                with self.assertRaises(policy.UsageError):
-                    runner._stat_optional(str(output_path), "test")
-            with mock.patch.object(Path, "read_bytes", side_effect=PermissionError("denied")):
-                with self.assertRaises(policy.UsageError):
-                    runner._read_optional(str(output_path), "test")
-            missing_path = root / "missing-output"
-            changed_file = root / "changed-output"
-            changed_file.write_bytes(b"changed")
-            snapshot = {
-                (1, 0): (str(missing_path), None),
-                (2, 0): (str(root), None),
-                (3, 0): (str(output_path), (len(b"stored"), os.stat(output_path).st_mtime_ns)),
-                (4, 0): (str(changed_file), None),
-            }
-            self.assertIsNone(runner._output_changed(str(missing_path), None))
-            self.assertEqual(runner._output_changed(str(changed_file), None), b"changed")
-            self.assertIsNone(
-                runner._output_changed(str(output_path), (len(b"stored"), os.stat(output_path).st_mtime_ns)),
-            )
-            collected = runner._collect_outputs(snapshot)
-            self.assertEqual(len(collected), 1)
-            self.assertEqual(base64.b64decode(report_field(collected[0], str, "content")), b"changed")
-            with mock.patch.object(runner, "_read_optional", return_value=None):
-                self.assertEqual(runner._collect_outputs({(5, 0): (str(changed_file), None)}), [])
-            snapshot_scope = runner._AnswerScope(
-                ("tool", str(missing_path), str(output_path), str(root)), root, root,
-            )
-            self.assertEqual(set(runner._output_snapshot(snapshot_scope)), {(1, 0), (2, 0)})
-            with ledger_module.activate(root):
-                runner._record_question(None, 0, result)
-                runner._record_question(
-                    ledger_module.Question(root, "record-key", decoded_question), 0, result,
-                )
-        except NotImplementedError as error:
-            self.fail(f"command ledger helpers are not implemented: {error}")
-
-    def test_shared_answers_run_once_inside_a_run_and_not_between_runs(self) -> None:
-        self.assertIsNotNone(importlib.util.find_spec("quality_gate.run_ledger"))
-        run_ledger = importlib.import_module("quality_gate.run_ledger")
-        marker = self.base / "executions"
-        script = (
-            f"echo execution >> {shlex.quote(str(marker))}; "
-            'echo answer > "$1"; echo answer'
-        )
-
-        def run(context: AdapterContext) -> CheckResult:
-            outputs = []
-            for _ in range(2):
-                with runner.Scratch.directory(prefix="qg-output-") as directory:
-                    output = Path(directory) / "answer.txt"
-                    with run_ledger.shared():
-                        child = runner.run(
-                            ["sh", "-c", script, "sh", str(output)],
-                            limits=runner.RunLimits(budget_seconds=10),
-                        )
-                    outputs.append((child.stdout, output.read_text(encoding="utf-8")))
-            if outputs != [(b"answer\n", "answer\n"), (b"answer\n", "answer\n")]:
-                raise AssertionError(f"expected shared answers, got {outputs!r}")
-            return stub_check_result(context.check, 1)
-
-        self.write_config(_config("shared"))
-        self.commit_all()
-        with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
-            first, first_document = self.run_json("--only", "shared")
-            second, _second_document = self.run_json("--only", "shared")
-        self.assertEqual(first.returncode, 0, output(first))
-        self.assertEqual(second.returncode, 0, output(second))
-        self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["execution", "execution"])
-        commands = report_object(first_document, "commands")
-        self.assertEqual(report_rows(commands, "repeated"), [])
-        self.assertEqual(report_field(commands, float, "repeated_seconds"), 0.0)
+    def test_early_policy_error_keeps_commands_already_started(self) -> None:
+        self.write_config("schema = -1\n")
+        with mock.patch.object(time, "monotonic", _REAL_MONOTONIC):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertIn("commands", document)
+        self.assertGreater(report_field(report_object(document, "commands"), float, "seconds"), 0.0)
 
 
 if __name__ == "__main__":

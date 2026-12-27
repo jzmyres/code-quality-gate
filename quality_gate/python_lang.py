@@ -37,7 +37,6 @@ from itertools import filterfalse
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
-from . import run_ledger
 from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
@@ -6734,11 +6733,10 @@ def _run_one_test(attempt: MutationAttempt, relative: str, deadline: float) -> R
     if remaining <= 0:
         return _budget_result(argv)
     with Scratch.suite_environment(attempt.environment) as environment:
-        with run_ledger.changing_state():
-            result = run(
-                argv, cwd=attempt.copy_root, env=environment,
-                limits=RunLimits(budget_seconds=remaining),
-            )
+        result = run(
+            argv, cwd=attempt.copy_root, env=environment,
+            limits=RunLimits(budget_seconds=remaining),
+        )
         subject = (
             attempt.stage if attempt.function is None
             else f"{attempt.stage} for {attempt.function.identity}"
@@ -6946,18 +6944,17 @@ def _run_pytest(
         return CohortResult(completed=False, over_budget=True)
     subject = f"mutation: pytest {stage} for {session.subject_identity or target}"
     with Scratch.suite_environment(environment) as env:
-        with run_ledger.changing_state():
-            result = run(
-                ProcessSupervisor.script_command(
-                    Path(__file__).with_name("pytest_mutation_run.py"),
-                    [
-                        str(session.source_root), str(report), target,
-                        json.dumps(session.import_roots), *tests,
-                    ],
-                    prefix=(sys.executable, "-I", "-B", *python_tool_args(session.tools_dir)),
-                ),
-                cwd=copy_root, env=env, limits=RunLimits(budget_seconds=session.seconds),
-            )
+        result = run(
+            ProcessSupervisor.script_command(
+                Path(__file__).with_name("pytest_mutation_run.py"),
+                [
+                    str(session.source_root), str(report), target,
+                    json.dumps(session.import_roots), *tests,
+                ],
+                prefix=(sys.executable, "-I", "-B", *python_tool_args(session.tools_dir)),
+            ),
+            cwd=copy_root, env=env, limits=RunLimits(budget_seconds=session.seconds),
+        )
         session.leftovers.extend(result.leftovers(env, f"{subject} ({copy_root.name})"))
     return _pytest_result(result, report, subject, session)
 

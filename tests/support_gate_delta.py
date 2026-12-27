@@ -349,7 +349,10 @@ class GateDeltaFixture:
                 self.test.assertEqual([row["id"] for row in target_rows], [row["id"] for row in full_rows])
                 for left, right in zip(target_rows, full_rows, strict=True):
                     self.compare_check(case, left, right)
-            elif key not in _SCOPE_FIELDS and key != "commands":
+            elif key == "commands":
+                self.test.assertEqual(fixture_mapping(targeted[key], key).keys(),
+                                      fixture_mapping(complete[key], key).keys())
+            elif key not in _SCOPE_FIELDS:
                 self.test.assertEqual(key in targeted, key in complete, f"{case} {key}: missing field")
                 self.compare_fields(case, key, targeted[key], complete[key])
         return (target, targeted), complete

@@ -335,13 +335,16 @@ def _main(raw: list[str], args: _Options) -> int:
                 if recorded is not None:
                     return recorded
                 with runner.Scratch.run():
-                    _requested_check_scope(args, invocation)
-                    root = Repository.resolve(args.repo).root
-                    _resolve_check_scope(root, args, invocation)
-                    invocation.policy = candidate_policy(root)
-                    config = load_config(root, invocation.policy)
-                    with RunTools.pinned(default_lock_path()) as tools:
-                        return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
+                    try:
+                        _requested_check_scope(args, invocation)
+                        root = Repository.resolve(args.repo).root
+                        _resolve_check_scope(root, args, invocation)
+                        invocation.policy = candidate_policy(root)
+                        config = load_config(root, invocation.policy)
+                        with RunTools.pinned(default_lock_path()) as tools:
+                            return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
+                    except GateError as error:
+                        return _report_cli_error(error, args, raw, invocation)
     except runner.Scratch.CleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code

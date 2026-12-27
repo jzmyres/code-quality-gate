@@ -227,12 +227,6 @@ class ArchitectureTests(unittest.TestCase):
                             imported, core,
                             f"{path.relative_to(GATE)} imports quality_gate.{imported} outside the core",
                         )
-        try:
-            from quality_gate import run_ledger
-            report = run_ledger.report()
-        except NotImplementedError as error:
-            self.fail(f"command ledger module is not a working core module: {error}")
-        self.assertEqual(report["seconds"], 0.0)
         self._assert_language_drivers_belong_to_composition()
 
 

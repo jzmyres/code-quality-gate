@@ -15,7 +15,6 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar, Literal
 
-from . import run_ledger
 from .adapter_core import (
     AdapterContext, LanguageRegistry, language_measurement, refuse_language, run_readers,
 )
@@ -772,12 +771,10 @@ def _run_suite(
 ) -> tuple[RunResult, tuple[Scratch.RunLeftover, ...]]:
     environment = copy_environment(session.root, copy_root)
     with Scratch.suite_environment(environment) as child_environment:
-        with run_ledger.changing_state():
-            result = run(
-                bind_environment(suite.command, child_environment), cwd=copy_root,
-                env=child_environment,
-                limits=RunLimits(budget_seconds=max(0.0, allowance)),
-            )
+        result = run(
+            bind_environment(suite.command, child_environment), cwd=copy_root, env=child_environment,
+            limits=RunLimits(budget_seconds=max(0.0, allowance)),
+        )
         leftovers = result.leftovers(child_environment, f"{label} ({copy_root.name})")
     return result, leftovers
 
