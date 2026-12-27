@@ -41,7 +41,7 @@ import threading
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from enum import StrEnum
 from functools import partial
 from multiprocessing.connection import Connection, wait
@@ -1386,12 +1386,19 @@ class _Capture:
 class _DrainState:
     deadline: float
     grace_seconds: float
+    program: InitVar[str]
+    tail: bytearray = field(default_factory=bytearray)
     execution: str = "completed"
     terminated_at: float | None = None
     killed: bool = False
     hard_deadline: float | None = None
     signal_failure: str | None = None
     adopted_failure: str | None = None
+
+    def __post_init__(self, program: str) -> None:
+        if scope := _check_deadline.get():
+            scope.program = program
+            scope.output_tail = self.tail
 
     def advance(self, now: float, pid: int) -> None:
         if self.terminated_at is None and now >= self.deadline:
@@ -1687,9 +1694,7 @@ def _capture_process(
 ) -> tuple[str, _Capture]:
     assert process.stdout is not None and process.stderr is not None
     limit = 2**63 if capture_limit is None else max(0, capture_limit)
-    capture = _Capture(limit=limit)
-    if scope := _check_deadline.get():
-        scope.output_tail = capture.tail
+    capture = _Capture(limit=limit, tail=state.tail)
     streams = {"stdout": process.stdout, "stderr": process.stderr}
     selector = selectors.DefaultSelector()
     for name, stream in streams.items():
@@ -1771,9 +1776,7 @@ def run(
     if failure is not None:
         return failure
     assert process is not None
-    if scope := _check_deadline.get():
-        scope.program = argv_tuple[0]
-    state = _DrainState(deadline, grace_seconds)
+    state = _DrainState(deadline, grace_seconds, argv_tuple[0])
     try:
         execution, capture = _capture_process(process, state, limits.capture_limit, known | {process.pid})
         group_error = _combine_cleanup(_reap(process), state.signal_failure)

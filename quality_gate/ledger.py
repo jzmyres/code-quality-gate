@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import fields
 from functools import partial
 from itertools import filterfalse
 from pathlib import Path
@@ -298,23 +297,23 @@ _MEASURED_FIELDS = frozenset({
 
 
 def _fully_measured(value: MeasurementValue) -> bool:
+    if value in (None, [], {}):
+        return True
     if isinstance(value, list):
         return all(_fully_measured(row) for row in value)
-    return isinstance(value, Mapping) and value.get("status") == MEASURED and not value.get("unmeasured_tests")
+    return (
+        isinstance(value, Mapping) and value.get("status") == MEASURED and not value.get("unmeasured_tests")
+    )
 
 
 def _validate_measurement(result: CheckResult) -> None:
     """Require each additional quantity to be the evidence of a ledger row, regardless of its key."""
-    extra = sorted(vars(result).keys() - {item.name for item in fields(CheckResult)})
-    if extra:
-        raise GateError(f"check {result.id}: records fields outside the result contract: {', '.join(extra)}")
-    details = [row["detail"] for row in result.ledger if "detail" in row]
-    for name, value in (result.measurement or {}).items():
-        if name in _MEASURED_FIELDS or value in details or value in ([], {}, None):
-            continue
-        if name in ("suites", "changed_test_scope") and _fully_measured(value):
-            continue
-        raise GateError(f"check {result.id}: measurement records unmeasured values outside the ledger: {name}")
+    measurement = result.measurement or {}
+    details = {id(row.get("detail")) for row in result.ledger}
+    for name in measurement.keys() - _MEASURED_FIELDS:
+        value = measurement[name]
+        if id(value) not in details and not _fully_measured(value):
+            raise GateError(f"check {result.id}: measurement outside the ledger: {name}")
 
 
 def public_rows(results: Iterable[CheckResult]) -> list[LedgerEntry]:

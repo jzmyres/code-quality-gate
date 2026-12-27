@@ -213,7 +213,10 @@ class SuiteResultsTests(unittest.TestCase):
         result = self.judge([failing])
         self.assertEqual(self.measured(result), ("", ""))
         self.assertEqual(result.outcome, "fail")
-        self.assertIn("assertion failed: 1 != 2", str(result.finding_documents()))
+        finding, = result.finding_documents()
+        self.assertEqual(finding["measurement"], {
+            "failure": "assertion failed: 1 != 2", "outcome": "ert-test-failed",
+        })
         self.assertEqual(result.diagnostics.output_tail, "")
 
     def test_passing_suite_records_summary_and_resources_without_printing(self) -> None:

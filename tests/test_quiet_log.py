@@ -284,6 +284,69 @@ class Cases(unittest.TestCase):
             ]
             self.assertEqual(printed, [], f"{path}: check module prints")
 
+    def test_gap_writer_refuses_missing_reasons_and_nonpositive_counts(self) -> None:
+        from quality_gate.policy import GateError
+        from support import fixture_check, stub_check_result
+
+        result = stub_check_result(fixture_check(), 1)
+        for reason, count in (("", 1), ("unread", 0), ("unread", -1)):
+            with self.subTest(reason=reason, count=count):
+                with self.assertRaisesRegex(GateError, "gap needs a reason and positive count"):
+                    try:
+                        result.record_gap(reason, count)
+                    except (AttributeError, NotImplementedError) as error:
+                        self.fail(f"no validating gap writer: {error}")
+                self.assertEqual(result.ledger, ())
+
+    def test_report_publishes_only_ledger_counts_and_keeps_the_json_separate(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        from quality_gate.gate_result import RunDocument
+        from support import fixture_check, stub_check_result
+
+        result = stub_check_result(fixture_check(), 1, measurement={"files": 1})
+        document = RunDocument(
+            schema=3, gate_version="fixture", revision=None, dirty=False, policy_sha256=None,
+            decision="accepted", state="accepted", checks=[result.to_json()], scope="targeted",
+            widening_reasons=["base"], rules={"ran": ["one"], "not_run": []},
+            change_cost={"lines_added": 2, "lines_removed": 0},
+        )
+        stdout, stderr = io.StringIO(), io.StringIO()
+        try:
+            from quality_gate import report
+            result.record_gap("unread", 2)
+            result.record_gap("unread", 1)
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                report.publish_check(document, [result], [], json_output=True)
+        except (ImportError, AttributeError, NotImplementedError) as error:
+            self.fail(f"cannot publish the check's ledger: {error}")
+        self.assertEqual(json.loads(stdout.getvalue()), document)
+        self.assertEqual(stderr.getvalue().splitlines(), [
+            "check: change cost: lines_added=2",
+            "check: targeted widening (base)",
+            "check: fixture (source_chars): passed (0.000s); not measured: 3 (unread)",
+            "check: passed (1 checks); 1 rules ran: one; 0 rules not run: none",
+            "check: --json holds every detail this log leaves out",
+        ])
+
+    def test_unexpected_note_distinguishes_a_silent_child_from_no_child(self) -> None:
+        import time
+
+        from quality_gate import runner
+
+        with runner.CheckDeadline.scope("sample", time.monotonic(), 10) as deadline:
+            try:
+                from quality_gate import report
+                before = report.unexpected_note(deadline)
+                runner.run(["true"], limits=runner.RunLimits(budget_seconds=5))
+                after = report.unexpected_note(deadline)
+            except (ImportError, AttributeError, NotImplementedError) as error:
+                self.fail(f"cannot identify the check's last child: {error}")
+        self.assertEqual(before, "check: sample: failed while running the check")
+        self.assertEqual(after, "check: sample: last output of true: (no output)")
+
     def test_unexpected_error_shows_check_name_error_and_last_program_output(self) -> None:
         from dataclasses import replace
         import sys
@@ -321,7 +384,9 @@ class Cases(unittest.TestCase):
 
         for descriptor in (*adapters.ADAPTERS.values(), STUB_ADAPTER):
             check = fixture_check("sample", descriptor.name)
-            context = replace(fixture_context(check=check), classes=InventoryClasses({}, {}, set(), gitlinks=set()))
+            context = replace(
+                fixture_context(check=check), classes=InventoryClasses({}, {}, set(), gitlinks=set()),
+            )
             for field in ("left_out", "omitted_files"):
                 with self.subTest(adapter=descriptor.name, field=field):
                     result = stub_check_result(check, 1, measurement={field: {"unread": ["a.py"]}})
@@ -331,6 +396,22 @@ class Cases(unittest.TestCase):
                     },)
                     with self.assertRaisesRegex(policy.GateError, f"outside the ledger: {field}"):
                         ledger.record(context, descriptor, result, {})
+
+    def test_check_cannot_publish_a_gap_as_an_extra_result_field(self) -> None:
+        from quality_gate import policy
+        from support import fixture_check, stub_check_result
+        from support_adapters import STUB_ADAPTER
+
+        check = fixture_check("sample", STUB_ADAPTER.name)
+        for surface in ("result", "report"):
+            with self.subTest(surface=surface):
+                result = stub_check_result(check, 1)
+                if surface == "result":
+                    vars(result)["missed"] = ["a.py"]
+                else:
+                    vars(result)["report_fields"] = {"missed": ["a.py"]}
+                with self.assertRaisesRegex(policy.GateError, "outside the result contract: missed"):
+                    result.to_json()
 
     def test_unresolved_places_are_a_counted_gap_not_lines(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.module-graph]\nadapter = "module_graph"\n')

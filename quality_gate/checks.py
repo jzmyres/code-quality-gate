@@ -16,11 +16,11 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import (
-    Callable, Collection, Generator, Iterable, Iterator, Mapping, Sequence,
+    Callable, Collection, Iterable, Iterator, Mapping, Sequence,
 )
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import chain, groupby
+from itertools import groupby
 from pathlib import Path, PurePosixPath
 from types import FrameType, MappingProxyType
 from typing import Final, TypedDict
@@ -622,6 +622,11 @@ class CheckProgress:
                     self._pending[identifier] = time.monotonic()
                     self._write("start", check=identifier)
 
+    def start_unit(self, unit: _Unit) -> str:
+        """Announce each check at dispatch and identify the unit by its first check."""
+        self.start(*(check.id for check in unit))
+        return unit[0].id
+
     def _complete(self, identifier: str, state: str) -> None:
         assert self._pending is not None
         started = self._pending.pop(identifier)
@@ -752,12 +757,6 @@ def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> It
             yield from _independent_batches(group, closures)
 
 
-def _worker_jobs(batch: list[_Unit], progress: CheckProgress) -> Generator[tuple[str, _Unit]]:
-    for unit in batch:
-        progress.start(*(check.id for check in unit))
-        yield unit[0].id, unit
-
-
 def _exception_chain(error: BaseException) -> list[BaseException]:
     """The visible cause/context chain of ERROR, without repeating a link."""
     chain: list[BaseException] = []
@@ -802,7 +801,7 @@ def _dispatch_workers(
     execute = partial(_measure_unit_in_worker, dispatch=dispatch)
     with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
         deadline.step = "concurrent batch"
-        jobs = _worker_jobs(batch, progress)
+        jobs = ((progress.start_unit(unit), unit) for unit in batch)
         with runner.Workers.concurrent(jobs, execute) as deliveries:
             collected: list[_UnitDelivery] = []
             failures: list[_UnitDelivery] = []
@@ -838,7 +837,7 @@ def _emit_delivery(
 def _dispatch_in_process(
     dispatch: _ConfiguredDispatch, unit: _Unit, results: list[CheckResult], progress: CheckProgress,
 ) -> None:
-    progress.start(*(check.id for check in unit))
+    progress.start_unit(unit)
     for result in dispatch.measure(unit):
         progress.done(result)
         results.append(result)

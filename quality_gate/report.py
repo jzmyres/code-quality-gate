@@ -202,20 +202,6 @@ def _other_rule_suffix(result: CheckResult) -> str:
     return f"; other rules: {', '.join(missing)}" if missing else ""
 
 
-def _line_prefix(result: CheckResult) -> str:
-    if result.outcome == CheckOutcome.FAIL:
-        return f"check: {result.id}: failed"
-    label = "passed" if result.outcome == CheckOutcome.PASS else result.outcome.replace("_", " ")
-    return f"check: {result.id} ({result.adapter}): {label}"
-
-
-def _gap_suffix(gaps: dict[str, int]) -> str:
-    if not gaps:
-        return ""
-    listed = ", ".join(f"{count} ({reason})" for reason, count in sorted(gaps.items()))
-    return f"; not measured: {listed}"
-
-
 def _ledger_gaps(result: CheckResult) -> dict[str, int]:
     gaps: dict[str, int] = {}
     for entry in result.ledger:
@@ -228,20 +214,28 @@ def _ledger_gaps(result: CheckResult) -> dict[str, int]:
     return gaps
 
 
+def _line_prefix(result: CheckResult) -> str:
+    if result.outcome == CheckOutcome.FAIL:
+        return f"check: {result.id}: failed"
+    label = "passed" if result.outcome == CheckOutcome.PASS else result.outcome.replace("_", " ")
+    return f"check: {result.id} ({result.adapter}): {label}"
+
+
 def _summary_line(result: CheckResult) -> str:
     summary = _summary_override(result) or _measured_quantity(result)
-    parts = [
-        part for part in (summary, f"{result.duration_seconds:.3f}s", result.memory)
-        if part is not None
-    ]
-    gaps = _ledger_gaps(result)
-    return _one_line(
-        f"{_line_prefix(result)} ({', '.join(parts)}){_gap_suffix(gaps)}{_other_rule_suffix(result)}",
-    )
+    parts = filter(None, (summary, f"{result.duration_seconds:.3f}s", result.memory))
+    line = f"{_line_prefix(result)} ({', '.join(parts)})"
+    if gaps := _ledger_gaps(result):
+        line += "; not measured: " + ", ".join(
+            f"{count} ({reason})" for reason, count in sorted(gaps.items())
+        )
+    return _one_line(line + _other_rule_suffix(result))
 
 
-def _numeric_finding_line(result: CheckResult, finding: thresholds.FindingResult) -> str:
-    label, detail, limit = thresholds.failure_parts(finding, AdapterDescriptor.adapter_for(result.adapter))
+def _numeric_finding_line(
+    result: CheckResult, finding: thresholds.FindingResult, comparison: tuple[str, str, str],
+) -> str:
+    label, detail, limit = comparison
     prefix = f"check: {result.id}: {finding.rule}: "
     document = finding.to_json()
     message = finding.message
@@ -278,10 +272,12 @@ def _is_blocking(doc: JsonObject, outcome: str) -> bool:
 
 def _finding_lines(result: CheckResult) -> list[str]:
     lines = []
+    descriptor = AdapterDescriptor.adapter_for(result.adapter)
     for finding in result.findings:
         if isinstance(finding, thresholds.FindingResult):
             if finding.blocking:
-                lines.append(_numeric_finding_line(result, finding))
+                comparison = thresholds.failure_parts(finding, descriptor)
+                lines.append(_numeric_finding_line(result, finding, comparison))
         elif _is_blocking(finding, result.outcome):
             lines.append(_text_finding_line(result, finding))
     return lines

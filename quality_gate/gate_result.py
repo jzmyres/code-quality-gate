@@ -5,7 +5,7 @@ import json
 import os
 import time
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from enum import StrEnum
 from pathlib import Path
 from types import NoneType
@@ -351,6 +351,14 @@ class CheckResult:
         """Record a language whose evidence the adapter found unreadable while measuring."""
         self.reader_gaps = (*self.reader_gaps, _ReaderGap(language, driver))
 
+    def _validate_fields(self) -> None:
+        """Refuse extra result and JSON fields that bypass the evidence contract."""
+        extra = vars(self).keys() - {item.name for item in fields(CheckResult)}
+        extra.update(self.report_fields.keys() - _CheckReportFields.__annotations__.keys())
+        if extra:
+            names = ", ".join(sorted(extra))
+            raise GateError(f"check {self.id}: records fields outside the result contract: {names}")
+
     def record_gap(
         self, reason: str, count: int, *, source: str | None = None, excluded: bool = False,
     ) -> None:
@@ -368,6 +376,7 @@ class CheckResult:
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
+        self._validate_fields()
         document = _CheckReport(
             id=self.id,
             kind=self.kind,

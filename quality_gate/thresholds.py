@@ -119,28 +119,22 @@ def _display_number(value: float, descriptor: _ThresholdDescriptor | None) -> st
     return format_number(value)
 
 
-def _failure_detail(
-    finding: FindingResult, descriptor: _ThresholdDescriptor | None,
-) -> tuple[str, str]:
-    """Render a blocking measurement and its bound with the check's precision and units."""
-    value = _display_number(finding.value, descriptor)
-    limit = _display_number(finding.threshold, descriptor)
-    if descriptor is not None and descriptor.failure_wording == "occurrences":
-        times = "time" if finding.value == 1 else "times"
-        return f"occurs {value} {times}, exceeding threshold {limit}", limit
-    if value == limit:
-        value = repr(float(finding.value))
-    return f"value {value} exceeds threshold {limit}", limit
-
-
 def failure_parts(
     finding: FindingResult, descriptor: _ThresholdDescriptor | None,
 ) -> tuple[str, str, str]:
     """Name the subject, its comparison and the exact bound used in that comparison."""
     label = finding.subject
-    if descriptor is not None and descriptor.subject_noun:
-        label = f"new {descriptor.subject_noun} {label}"
-    return label, *_failure_detail(finding, descriptor)
+    value = _display_number(finding.value, descriptor)
+    limit = _display_number(finding.threshold, descriptor)
+    if descriptor is not None:
+        if descriptor.subject_noun:
+            label = f"new {descriptor.subject_noun} {label}"
+        if descriptor.failure_wording == "occurrences":
+            times = "time" if finding.value == 1 else "times"
+            return label, f"occurs {value} {times}, exceeding threshold {limit}", limit
+    if value == limit:
+        value = repr(float(finding.value))
+    return label, f"value {value} exceeds threshold {limit}", limit
 
 
 def _require_finite(value: float, message: str) -> None:

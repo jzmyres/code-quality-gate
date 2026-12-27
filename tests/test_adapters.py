@@ -218,7 +218,6 @@ class ArchitectureTests(unittest.TestCase):
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"
-            self.assertTrue(path.is_file(), f"{path.relative_to(GATE)} is missing")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for imported in _package_imports(tree):
                 if module != "adapters":
