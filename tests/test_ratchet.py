@@ -46,6 +46,15 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual(finding.threshold, 0)
         self.assertIn("new", " ".join(ratchet.failure_parts(finding, None)))
 
+    def test_a_kind_cannot_exempt_a_finding_above_its_threshold(self) -> None:
+        from quality_gate import thresholds as ratchet
+        finding = ratchet.Finding("step", 2, "app.py:1", kind="advisory", rule="crap/score")
+        result = ratchet.evaluate(
+            [finding], criteria=ratchet.ThresholdCriteria(threshold=0, prefix="check"),
+        )
+        self.assertTrue(result.findings[0].blocking)
+        self.assertEqual(result.outcome, "fail")
+
     def test_an_excess_below_the_display_step_is_exact(self) -> None:
         from quality_gate import thresholds as ratchet
         finding = self.decide("example.py:f", 6.0004, 6)

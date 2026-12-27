@@ -1488,7 +1488,7 @@ class VariantTableTests(VariantCase):
             if row["rule"] == f"variant_dispatch/{rule}"
         ]
 
-    def one(self, check: dict[str, object], rule: str, *, blocking: bool = True) -> JsonObject:
+    def one(self, check: dict[str, object], rule: str, *, blocking: bool) -> JsonObject:
         rows = self.findings(check, rule)
         self.assertEqual(len(rows), 1, rows)
         self.assertIs(rows[0]["blocking"], blocking)
@@ -1525,40 +1525,6 @@ class VariantTableTests(VariantCase):
         )
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
-    def test_python_variants_sharing_a_sequence_block(self) -> None:
-        self.add_file("service.py", (
-            "def prepare(value):\n"
-            "    return value\n\n\n"
-            "def save(value):\n"
-            "    return value\n"
-        ))
-        self.add_file("app.py", (
-            "from service import prepare, save\n\n\n"
-            "def alpha(value):\n"
-            "    return save(prepare(value))\n\n\n"
-            "def beta(value):\n"
-            "    return save(prepare(value))\n\n\n"
-            'TABLE = {"a": alpha, "b": beta}\n\n\n'
-            "def dispatch(kind, value):\n"
-            "    return TABLE[kind](value)\n"
-        ))
-        result, _document, check = self.run_variant()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "fail")
-        shared = self.one(check, "shared-steps")
-        self.assertEqual(shared["value"], 2)
-        subject = report_text(shared, "subject")
-        for word in (
-            "TABLE", "a:alpha", "b:beta", "prepare", "save",
-            "move the sequence to the caller of the table",
-        ):
-            self.assertIn(word, subject)
-        self.assertEqual(report_value(shared, "measurement", "slot"), "TABLE")
-        self.assertEqual(
-            [step["name"] for step in report_rows(shared, "measurement", "steps")],
-            ["prepare", "save"],
-        )
-
     def test_record_variants_stop_at_the_shared_service(self) -> None:
         self.add_file("service.py", (
             "class Receipt: pass\n"
@@ -1573,7 +1539,8 @@ class VariantTableTests(VariantCase):
             'OPTIONS = {"paper": {"send": post}, "email": {"send": mail}}\n'
             'def send(kind): return OPTIONS[kind]["send"]()\n'
         ))
-        check = self.run_variant()[2]
+        result, _document, check = self.run_variant()
+        self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
         shared = self.one(check, "shared-steps", blocking=True)
         self.assertEqual(report_value(shared, "measurement", "slot"), "send")
@@ -1657,7 +1624,6 @@ class VariantTableTests(VariantCase):
             "class Carrier:\n"
             "    book: object\n"
             "    labels: Labels\n"
-            "def weigh(): pass\n"
             "def road(): reserve(); confirm()\n"
             "def air(speed): reserve(); confirm()\n"
             "def paper(): pass\n"
@@ -1835,97 +1801,66 @@ class VariantTableTests(VariantCase):
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
     def test_three_variants_sharing_a_sequence_are_one_blocking_finding(self) -> None:
-        self.add_file("service.py", (
-            "def first_step(value):\n"
-            "    return value\n\n\n"
-            "def second_step(value):\n"
-            "    return value\n"
-        ))
+        self.add_file("service.py", "def prepare(): pass\ndef save(): pass\n")
         self.add_file("app.py", (
-            "from service import first_step, second_step\n\n\n"
-            "def alpha(value):\n"
-            "    first_step(value)\n"
-            "    return second_step(value)\n\n\n"
-            "def beta(value):\n"
-            "    first_step(value)\n"
-            "    return second_step(value)\n\n\n"
-            "def gamma(value):\n"
-            "    first_step(value)\n"
-            "    return second_step(value)\n\n\n"
-            'TABLE = {"a": alpha, "b": beta, "c": gamma}\n\n\n'
-            "def dispatch(kind, value):\n"
-            "    return TABLE[kind](value)\n"
+            "from service import prepare, save\n"
+            "def alpha(): prepare(); save()\n"
+            "def beta(): prepare(); save()\n"
+            "def gamma(): prepare(); save()\n"
+            'TABLE = {"a": alpha, "b": beta, "c": gamma}\n'
+            "def dispatch(kind): TABLE[kind]()\n"
         ))
         finding, = self.rejected()
         self.assertEqual(finding["rule"], "variant_dispatch/shared-steps")
+        self.assertEqual(finding["threshold"], 0)
         self.assertEqual(finding["value"], 2)
         self.assertTrue(finding["blocking"])
         subject = report_text(finding, "subject")
         for word in (
-            "TABLE", "a:alpha", "b:beta", "c:gamma", "first_step", "second_step",
+            "TABLE", "a:alpha", "b:beta", "c:gamma", "prepare", "save",
             "move the sequence to the caller of the table",
         ):
             self.assertIn(word, subject)
+        self.assertEqual(report_value(finding, "measurement", "slot"), "TABLE")
         self.assertEqual(
             [row["key"] for row in report_rows(finding, "measurement", "variants")],
             ["a", "b", "c"],
         )
-        self.assertEqual(
-            [row["name"] for row in report_rows(finding, "measurement", "steps")],
-            ["first_step", "second_step"],
-        )
+        self.assertEqual(report_value(finding, "measurement", "steps"), [
+            {"path": "service.py", "line": 1, "name": "prepare"},
+            {"path": "service.py", "line": 2, "name": "save"},
+        ])
 
     def test_good_sharing_is_accepted_in_python(self) -> None:
         self.add_file("service.py", (
-            "def first_step(value):\n"
-            "    return value\n\n\n"
-            "def second_step(value):\n"
-            "    return value\n\n\n"
+            "def prepare(): pass\n"
+            "def save(): pass\n"
             "class Receipt:\n"
-            "    pass\n\n\n"
-            "class Failure(Exception):\n"
-            "    pass\n"
+            "    @classmethod\n"
+            "    def empty(cls): return cls()\n"
+            "class Failure(Exception): pass\n"
         ))
         self.add_file("app.py", (
-            "from service import Failure, Receipt, first_step, second_step\n\n\n"
-            "def local_one(value):\n"
-            "    return value\n\n\n"
-            "def local_two(value):\n"
-            "    return value\n\n\n"
-            "def single_a(value):\n"
-            "    return first_step(value)\n\n\n"
-            "def single_b(value):\n"
-            "    return first_step(value)\n\n\n"
-            "def local_a(value):\n"
-            "    return local_two(local_one(value))\n\n\n"
-            "def local_b(value):\n"
-            "    return local_two(local_one(value))\n\n\n"
-            "def types_a():\n"
-            "    Receipt()\n"
-            "    raise Failure()\n\n\n"
-            "def types_b():\n"
-            "    Receipt()\n"
-            "    raise Failure()\n\n\n"
-            "def partial_a(value):\n"
-            "    first_step(value)\n"
-            "    return second_step(value)\n\n\n"
-            "def partial_b(value):\n"
-            "    first_step(value)\n"
-            "    return second_step(value)\n\n\n"
-            "def partial_c(value):\n"
-            "    return first_step(value)\n\n\n"
+            "from service import Failure, Receipt, prepare, save\n"
+            "def local_one(): pass\n"
+            "def local_two(): pass\n"
+            "def single_a(): prepare()\n"
+            "def single_b(): prepare()\n"
+            "def local_a(): local_one(); local_two()\n"
+            "def local_b(): local_one(); local_two()\n"
+            "def types_a(): Receipt(); raise Failure()\n"
+            "def types_b(): Receipt(); raise Failure()\n"
+            "def partial_a(): prepare(); save(); return Receipt.empty()\n"
+            "def partial_b(): prepare(); save(); return Receipt.empty()\n"
+            "def partial_c(): prepare(); return Receipt.empty()\n"
             'SINGLE = {"a": single_a, "b": single_b}\n'
             'LOCAL = {"a": local_a, "b": local_b}\n'
             'TYPES = {"a": types_a, "b": types_b}\n'
-            'PARTIAL = {"a": partial_a, "b": partial_b, "c": partial_c}\n\n\n'
-            "def run_single(kind, value):\n"
-            "    return SINGLE[kind](value)\n\n\n"
-            "def run_local(kind, value):\n"
-            "    return LOCAL[kind](value)\n\n\n"
-            "def run_types(kind):\n"
-            "    return TYPES[kind]()\n\n\n"
-            "def run_partial(kind, value):\n"
-            "    return PARTIAL[kind](value)\n"
+            'PARTIAL = {"a": partial_a, "b": partial_b, "c": partial_c}\n'
+            "def run_single(kind): SINGLE[kind]()\n"
+            "def run_local(kind): LOCAL[kind]()\n"
+            "def run_types(kind): TYPES[kind]()\n"
+            "def run_partial(kind): PARTIAL[kind]()\n"
         ))
         self.accepted()
 
@@ -1933,7 +1868,8 @@ class VariantTableTests(VariantCase):
         self.add_file("service.el", (
             "(defun service-one (value) value)\n"
             "(defun service-two (value) value)\n"
-            "(cl-defstruct record value)\n"
+            "(require 'cl-lib)\n"
+            "(cl-defstruct receipt value)\n"
             "(define-error 'failure \"Failure\")\n"
             "(provide 'service)\n"
         ))
@@ -1945,8 +1881,8 @@ class VariantTableTests(VariantCase):
             "(defun single-b (value) (service-one value))\n"
             "(defun local-a (value) (local-two (local-one value)))\n"
             "(defun local-b (value) (local-two (local-one value)))\n"
-            "(defun types-a () (make-record 1) (signal 'failure nil))\n"
-            "(defun types-b () (make-record 1) (signal 'failure nil))\n"
+            "(defun types-a () (make-receipt :value 1) (signal 'failure nil))\n"
+            "(defun types-b () (make-receipt :value 1) (signal 'failure nil))\n"
             "(defun partial-a (value) (service-one value) (service-two value))\n"
             "(defun partial-b (value) (service-one value) (service-two value))\n"
             "(defun partial-c (value) (service-one value))\n"
@@ -1954,10 +1890,10 @@ class VariantTableTests(VariantCase):
             "(defconst local-handlers '((a . local-a) (b . local-b)))\n"
             "(defconst type-handlers '((a . types-a) (b . types-b)))\n"
             "(defconst partial-handlers '((a . partial-a) (b . partial-b) (c . partial-c)))\n"
-            "(defun run-single (kind) (funcall (cdr (assq kind single-handlers))))\n"
-            "(defun run-local (kind) (funcall (cdr (assq kind local-handlers))))\n"
+            "(defun run-single (kind value) (funcall (cdr (assq kind single-handlers)) value))\n"
+            "(defun run-local (kind value) (funcall (cdr (assq kind local-handlers)) value))\n"
             "(defun run-types (kind) (funcall (cdr (assq kind type-handlers))))\n"
-            "(defun run-partial (kind) (funcall (cdr (assq kind partial-handlers))))\n"
+            "(defun run-partial (kind value) (funcall (cdr (assq kind partial-handlers)) value))\n"
             "(provide 'app)\n"
         ))
         self.accepted()
@@ -1976,18 +1912,18 @@ class VariantTableTests(VariantCase):
             "single_b() { service_one \"$1\"; }\n"
             "local_a() { local_one \"$1\"; local_two \"$1\"; }\n"
             "local_b() { local_one \"$1\"; local_two \"$1\"; }\n"
-            "types_a() { printf '%s' \"$1\"; logger \"$1\"; }\n"
-            "types_b() { printf '%s' \"$1\"; logger \"$1\"; }\n"
+            "error_a() { printf '%s' \"$1\" >&2; return 1; }\n"
+            "error_b() { printf '%s' \"$1\" >&2; return 1; }\n"
             "partial_a() { service_one \"$1\"; service_two \"$1\"; }\n"
             "partial_b() { service_one \"$1\"; service_two \"$1\"; }\n"
             "partial_c() { service_one \"$1\"; }\n"
             "declare -A single_handlers=([a]=single_a [b]=single_b)\n"
             "declare -A local_handlers=([a]=local_a [b]=local_b)\n"
-            "declare -A type_handlers=([a]=types_a [b]=types_b)\n"
+            "declare -A error_handlers=([a]=error_a [b]=error_b)\n"
             "declare -A partial_handlers=([a]=partial_a [b]=partial_b [c]=partial_c)\n"
             "run_single() { local handler=\"${single_handlers[$1]}\"; \"$handler\" \"$2\"; }\n"
             "run_local() { local handler=\"${local_handlers[$1]}\"; \"$handler\" \"$2\"; }\n"
-            "run_types() { local handler=\"${type_handlers[$1]}\"; \"$handler\" \"$2\"; }\n"
+            "run_error() { local handler=\"${error_handlers[$1]}\"; \"$handler\" \"$2\"; }\n"
             "run_partial() { local handler=\"${partial_handlers[$1]}\"; \"$handler\" \"$2\"; }\n"
         ))
         self.accepted()
