@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Never
@@ -42,15 +43,59 @@ _CATALOG_COMMAND = "catalog"
 _STANDARD_COMMAND = "standard"
 
 
-class _Parser(argparse.ArgumentParser):
-    """An argument parser whose errors are UsageError, not SystemExit."""
+_OPTION_SEEN = "_qg_option_seen"
+type _OptionValue = str | float | Sequence[str | float] | None
+
+
+class _OptionAction(argparse.Action):
+    """Apply list accumulation and single-value refusal to every option."""
+
+    def __call__(
+        self,
+        parser: argparse.ArgumentParser,
+        namespace: argparse.Namespace,
+        values: _OptionValue,
+        option_string: str | None = None,
+    ) -> None:
+        if self.nargs not in (None, "?"):
+            existing = vars(namespace).get(self.dest)
+            added = list(values) if isinstance(values, list) else [values]
+            items = [*existing, *added] if isinstance(existing, list) else added
+            setattr(namespace, self.dest, items)
+            return
+        seen: dict[str, tuple[str | None, _OptionValue]] = vars(namespace).setdefault(
+            _OPTION_SEEN, {}
+        )
+        if self.dest in seen:
+            earlier_option, earlier_value = seen[self.dest]
+            parser.error(
+                f"{option_string}: expected one value, got {values!r} "
+                f"after {earlier_option} {earlier_value!r}"
+            )
+        seen[self.dest] = (option_string, values)
+        setattr(namespace, self.dest, values)
+
+
+class _OptionParser(argparse.ArgumentParser):
+    """An argument parser whose repeated options follow one rule and whose errors are UsageError."""
 
     def error(self, message: str) -> Never:
         raise UsageError(f"{self.prog}: {message}")
 
+    def register(
+        self,
+        registry_name: str,
+        value: str | None,
+        object: type[argparse.Action] | Callable[[str], str],
+    ) -> None:
+        registered = (
+            _OptionAction if registry_name == "action" and value in (None, "store") else object
+        )
+        super().register(registry_name, value, registered)
+
 
 def _build_parser() -> argparse.ArgumentParser:
-    parser = _Parser(
+    parser = _OptionParser(
         prog="qg.py",
         description="Policy checks, inventory, hygiene and pinned tools.",
     )
@@ -61,12 +106,12 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--tools-dir", metavar="DIR", help=INTERFACE["--tools-dir"].question)
     commands = parser.add_subparsers(
-        dest="command", required=True, parser_class=_Parser
+        dest="command", required=True, parser_class=_OptionParser
     )
 
     tools = commands.add_parser(_TOOLS_COMMAND, help=INTERFACE["tools"].question)
     tool_commands = tools.add_subparsers(
-        dest="tools_command", required=True, parser_class=_Parser
+        dest="tools_command", required=True, parser_class=_OptionParser
     )
     fetch = tool_commands.add_parser("fetch", help=INTERFACE["tools fetch"].question)
     fetch.add_argument("--lock", metavar="FILE", help=INTERFACE["--lock"].question)

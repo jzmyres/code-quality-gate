@@ -478,6 +478,15 @@ class PartialRunArgumentTests(FixtureCase):
         self.assertIn("duplicate check id 'smoke'", text)
         self.assertNotIn("check: inventory", text)
 
+    def test_repeated_only_option_runs_every_named_check(self) -> None:
+        self.write_config(_two_check_config())
+        result, document = self.run_json("--only", "smoke", "--only", "lint")
+        text = output(result)
+        self.assertEqual(result.returncode, 0, text)
+        self.assertIn("check: smoke (source_chars)", text)
+        self.assertIn("check: lint (source_chars)", text)
+        self.assertEqual(document["selected"], ["smoke", "lint"])
+
 
 
 class RunDirectoryTests(FixtureCase):

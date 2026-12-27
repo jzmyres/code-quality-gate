@@ -1,6 +1,7 @@
 """Command-line interface tests."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import unittest
@@ -86,6 +87,66 @@ class RemovedInputTests(FixtureCase):
         check = self.run_qg_process("check", "--base", "HEAD")
         self.assertEqual(check.returncode, 2, output(check))
         self.assertIn("unrecognized arguments: --base HEAD", check.stderr)
+
+
+class CliOptionOccurrenceTests(unittest.TestCase):
+    """Check how every declared option handles repeated occurrences."""
+
+    def _declared_options(self) -> list[tuple[tuple[str, ...], argparse.Action]]:
+        found: list[tuple[tuple[str, ...], argparse.Action]] = []
+
+        def walk(parser: argparse.ArgumentParser, path: tuple[str, ...]) -> None:
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for name, child in action.choices.items():
+                        walk(child, (*path, name))
+                elif action.option_strings and action.dest != "help":
+                    found.append((path, action))
+
+        walk(cli._build_parser(), ())
+        return found
+
+    def test_every_list_option_collects_repeated_values(self) -> None:
+        cases = [
+            (path, action)
+            for path, action in self._declared_options()
+            if action.nargs in ("+", "*")
+            or isinstance(action.nargs, int) and action.nargs > 1
+        ]
+        self.assertTrue(cases)
+        for path, action in cases:
+            with self.subTest(option=action.option_strings[-1]):
+                option = action.option_strings[-1]
+                values = ["first", "second"]
+                args = [*path, option, values[0], option, values[1]]
+                if not path:
+                    args.append("check")
+                options, error = cli._read_options(args)
+                self.assertIsNone(error)
+                self.assertEqual(vars(options)[action.dest], values)
+
+    def test_every_single_value_option_refuses_a_second_value(self) -> None:
+        cases = [
+            (path, action)
+            for path, action in self._declared_options()
+            if action.nargs in (None, "?")
+        ]
+        self.assertTrue(cases)
+        for path, action in cases:
+            with self.subTest(option=action.option_strings[-1]):
+                option = action.option_strings[-1]
+                value = (
+                    str(next(iter(action.choices))) if action.choices
+                    else "1" if action.type in (int, float)
+                    else "value"
+                )
+                args = [*path, option, value, option, value]
+                if not path:
+                    args.append("check")
+                _, error = cli._read_options(args)
+                self.assertIsNotNone(error)
+                self.assertIn(option, str(error))
+                self.assertIn("expected one value", str(error))
 
 
 class RepoMapCliTests(FixtureCase):

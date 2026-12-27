@@ -514,7 +514,9 @@ summary spells it and `CAUSE` is a root check id. A consequence still rejects an
 requirements in policy order. It remains partial when combined with `--diff-base`, which selects
 the judged base and changed-file scope for diagnostics. The
 suite runner uses the policy's configured arguments in both cases. An unknown or repeated check id
-is a usage error. `--full` excludes `--only`.
+is a usage error. `--full` excludes `--only`. A repeated list option appends its values, so
+`--only A --only B` selects the same checks as `--only A B`; repeating an option that takes one
+value is a usage error naming the option.
 
 `make preflight DIFF_BASE=<sha>` runs the gate on changed files and never passes a change by
 itself.
