@@ -834,15 +834,6 @@ def _emit_delivery(
     dispatch.completed.update({result.id: result for result in delivery.results})
 
 
-def _dispatch_in_process(
-    dispatch: _ConfiguredDispatch, unit: _Unit, results: list[CheckResult], progress: CheckProgress,
-) -> None:
-    progress.start_unit(unit)
-    for result in dispatch.measure(unit):
-        progress.done(result)
-        results.append(result)
-
-
 def _add_worker_notes(error: BaseException, failures: Iterable[_UnitDelivery]) -> None:
     for failure in failures:
         detail = _chain_description(failure.failure)
@@ -900,7 +891,10 @@ def _apply_deliveries(
             _emit_delivery(delivery, dispatch, results, progress)
             continue
         with _replay_diagnostics(dispatch, unit, delivery, collected.failures, results):
-            _dispatch_in_process(dispatch, unit, results, progress)
+            progress.start_unit(unit)
+            for result in dispatch.measure(unit):
+                progress.done(result)
+                results.append(result)
     if collected.failures:
         first, *rest = collected.failures
         detail = _chain_description(first.failure)
