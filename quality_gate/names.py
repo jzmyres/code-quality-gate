@@ -32,7 +32,7 @@ def _problem(name: str) -> tuple[str, str] | None:
     spelling = name.strip("_")
     if name == "_":
         return None
-    if name in STANDARD_BANNED_NAMES or spelling in STANDARD_BANNED_NAMES:
+    if spelling in STANDARD_BANNED_NAMES:
         return "banned", "banned name"
     if len(spelling) < STANDARD_MIN_NAME_LENGTH:
         return "min_length", f"expected at least {STANDARD_MIN_NAME_LENGTH} characters"
@@ -76,12 +76,10 @@ def _prefix_finding(binding: Binding) -> _Finding | None:
     return None
 
 
-def _findings(
-    bindings: list[Binding], problem: Callable[[str], tuple[str, str] | None],
-) -> list[_Finding]:
+def _findings(bindings: list[Binding]) -> list[_Finding]:
     found = {
         _Finding(binding.path, binding.line, binding.name, *broken)
-        for binding in bindings if (broken := problem(binding.name)) is not None
+        for binding in bindings if (broken := _problem(binding.name)) is not None
     }
     prefixes = {row for binding in bindings if (row := _prefix_finding(binding)) is not None}
     return sorted(found | prefixes)
@@ -99,7 +97,7 @@ def _run(
     )
     if errors:
         return run.failed(GateError("\n".join(error.text for error in errors)))
-    return _report(run, _findings(bindings, _problem))
+    return _report(run, _findings(bindings))
 
 
 def _report(run: CheckRun, findings: list[_Finding]) -> CheckResult:

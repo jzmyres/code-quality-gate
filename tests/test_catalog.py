@@ -203,6 +203,21 @@ class CatalogFixtureTests(_CatalogCase):
             for expect in ("flag", "pass"):
                 self.assertIn(f"{rule} any {expect} {expect}", proven)
 
+    def test_a_profile_flag_fixture_needs_its_own_refusal(self) -> None:
+        fixture, = self.collect("profile-ruff-any-flag.toml")
+        path = self.cases() / fixture
+        path.write_text(
+            path.read_text(encoding="utf-8").replace("schema = 2", r"schema = 2\n[names]"),
+            encoding="utf-8",
+        )
+        result = self.catalog()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertRegex(
+            result.stderr,
+            rf"{re.escape(fixture)}: profile/ruff-floor: not measured: \S+quality-gate\.toml: "
+            r"names: unknown key; .*allowed keys: api_shape, checks",
+        )
+
     def test_unused_rules(self) -> None:
         self.prove("unused", *_LANGUAGES)
 

@@ -30,7 +30,7 @@ def _parse(
     raw: RawTable, root: Path, path: Path, key: str, *, drivers: Mapping[str, AdapterDescriptor],
 ) -> ParsedSpec:
     table = PolicyTable(raw, path, key)
-    language, fields = table.language(drivers, kind="CRAP language", shared_keys=ADAPTER.keys)
+    language, fields = table.language(drivers, kind="CRAP language")
     fields.check_keys(())
     driver = drivers[language]
     assert driver.metric_version is not None
@@ -185,10 +185,8 @@ ADAPTER = AdapterDescriptor(
     _run,
     location_coverage="complete",
     display=_display,
-    requires_adapter="tests",
     requires_tests=True,
     depends_on_prior_suite_coverage=False,
-    parser_validates_keys=True,
     runs_suite=True,
     can_skip_empty_selection=_suites_passed,
     judges_tests=False,
@@ -239,6 +237,6 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
         for language, driver in drivers.items()
     }
     return replace(
-        ADAPTER, keys=(*ADAPTER.keys, *drivers), parse=partial(_parse, drivers=descriptors),
+        ADAPTER, keys=tuple(drivers), parse=partial(_parse, drivers=descriptors),
         with_language=partial(_with_language, drivers=descriptors),
     )

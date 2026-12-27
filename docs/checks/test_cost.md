@@ -137,8 +137,8 @@ Set optional `requires` to limit it to one earlier suite check. The denominator 
 median CPU time of all measured tests in the original run. For a repeated native ID within a
 suite, its highest measured CPU time counts once. The check reports violations of the applicable
 ceiling.
-The parts of a split test also answer to the changed-test ceiling together, or to the general one when
-no changed-test ceiling is set. A test absent from the base is a part of a base test when it holds a
+The parts of a split test also answer to the changed-test ceiling together.
+A test absent from the base is a part of a base test when it holds a
 complete Python statement or ERT form that this base test alone held and no longer holds. Formatting
 changes, documentation and comments do not establish a move. The original test counts as a part
 while it retains some of its work. A missing part leaves the split unmeasured and names the test

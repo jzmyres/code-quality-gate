@@ -253,9 +253,9 @@ _ENTRIES = MappingProxyType({
     ),
     "reasons": _Entry(
         "policy",
-        "why does each configured numeric bound have its value?",
+        "why does each configured time budget have its value?",
         "person",
-        "give a reason for every configured nonzero numeric bound",
+        "explain each configured time budget",
     ),
     "requires": _Entry(
         "policy",

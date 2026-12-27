@@ -12,6 +12,7 @@ the keys that are allowed; the standard profile fixes the CRAP threshold, clone 
 hygiene size bound, shape bounds, module-depth bound and test-cost ceilings, and no policy key sets
 them.
 
+Each standard check has a reserved ID. A policy may configure its adapter only at that ID.
 Loading refuses a policy when a language with code has no suite that measures it, or when
 `api_shape` selects Python files and `[api_shape].error_root` is missing. The error names the
 language (`unknown language` when none is detected), one file and its class. A

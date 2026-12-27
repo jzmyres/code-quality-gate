@@ -106,11 +106,4 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     return replace(
         ADAPTER, keys=tuple(drivers), parse=partial(_parse, drivers=drivers),
         with_language=partial(_with_language, drivers=drivers),
-        suite_coverage_runners={
-            language: " or ".join(
-                sorted(name for name, driver in drivers.items()
-                       if language in driver.instrumented_languages)
-            ) + " runner"
-            for language in _traced_languages(registry)
-        },
     )

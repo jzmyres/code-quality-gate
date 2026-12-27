@@ -427,11 +427,11 @@ tests_pattern = '(\\d+)'
             ),
             (
                 '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n[checks.crap.python]\n',
-                "checks.crap.requires:", "adapter, reasons",
+                "checks.crap.requires:", "adapter, bash, lisp, python, reasons",
             ),
             (
                 '\n[checks.crap]\nadapter = "crap"\nthreshold = 6\n[checks.crap.python]\n',
-                "checks.crap.threshold:", "adapter, reasons",
+                "checks.crap.threshold:", "adapter, bash, lisp, python, reasons",
             ),
             (
                 '\n[checks.shape]\nadapter = "shape"\nmax_chain = 6\n',
@@ -482,19 +482,7 @@ tests_pattern = '(\\d+)'
                 self.assertIn(f"allowed keys: {allowed}", message)
 
     def test_requires_must_name_an_earlier_tests_check(self) -> None:
-        earlier = """\
-schema = 2
-
-[api_shape]
-error_root = "errors.PackageError"
-
-[checks.tests]
-adapter = "tests"
-
-[checks.tests.python]
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
-"""
+        earlier = self._minimal_policy()
         later = earlier.replace(
             "\n[checks.tests]",
             '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n\n[checks.tests]',
@@ -515,18 +503,35 @@ tests_pattern = '(\\d+)'
                 '[checks.crap.python]\n',
                 "checks.crap.requires: unknown key",
             ),
-            (
-                self._minimal_policy().replace(
-                    "[checks.tests]", "[checks.names]\nadapter = \"lint\"\n\n[checks.tests]",
-                ),
-                "checks.names.adapter: expected the standard adapter 'names', got 'lint'",
-            ),
         )
         for policy, expected in cases:
             with self.subTest(expected=expected):
                 self.write_config(policy)
                 with self.assertRaisesRegex(ConfigError, re.escape(expected)):
                     load_config(self.repo)
+
+    def test_standard_adapters_require_their_own_check_ids(self) -> None:
+        for name, expected in (
+            ("lint-extra", "expected check id 'lint' for adapter 'lint'"),
+            ("names", "expected the standard adapter 'names', got 'lint'"),
+            ("crap", "expected the standard adapter 'crap', got 'lint'"),
+        ):
+            with self.subTest(name=name):
+                self.write_config(self._minimal_policy() + f'\n[checks.{name}]\nadapter = "lint"\n')
+                with self.assertRaisesRegex(ConfigError, re.escape(f"checks.{name}.adapter: {expected}")):
+                    load_config(self.repo)
+
+    def test_sources_must_extend_the_builtin_parsers(self) -> None:
+        self.write_config(self._minimal_policy() + """
+[checks.untyped-interior]
+adapter = "untyped_interior"
+sources = ["custom.read", "json.loads"]
+""")
+        with self.assertRaisesRegex(
+            ConfigError,
+            r"checks\.untyped-interior\.sources\[1\]: expected an additional parser, got 'json.loads'",
+        ):
+            load_config(self.repo)
 
     def test_a_check_added_to_the_standard_later_needs_no_policy_edit(self) -> None:
         self.write_config(self._minimal_policy())

@@ -136,15 +136,12 @@ class SourceGap(NamedTuple):
 def _test_check_dependencies(
     requires: str | None, earlier: list[CheckDef], coverage: str | None = None,
 ) -> list[str]:
-    """Name the configured test check, or earlier checks producing tests or covering COVERAGE."""
+    """Use the named suite or all earlier suites providing the required evidence."""
     if requires is not None:
         return [requires]
-    matches: Callable[[CheckDef], bool] = (
-        (lambda check: coverage in check.suite_coverage) if coverage is not None
-        else (lambda check: check.produces_tests)
-    )
-    ids = [check.id for check in earlier if matches(check)]
-    return ids[:1] if coverage is not None else ids
+    if coverage is not None:
+        return [check.id for check in earlier if coverage in check.suite_coverage]
+    return [check.id for check in earlier if check.produces_tests]
 
 
 @dataclass(frozen=True)
@@ -161,7 +158,6 @@ class AdapterDescriptor:
     failure_wording: str = "metric"
     requires_adapter: str | None = None
     requires_suite_coverage: str | None = None
-    suite_coverage_runners: Mapping[str, str] = field(default_factory=dict)
     requires_tests: bool = False
     suite_evidence: bool = False
     budget: Callable[[AdapterSpec], int] | None = None

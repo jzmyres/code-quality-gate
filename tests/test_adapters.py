@@ -152,7 +152,7 @@ class ArchitectureTests(unittest.TestCase):
 
         suite = adapters.ADAPTERS["tests"]
         self.assertEqual(
-            dataclasses.replace(suite, keys=(), parse=None, suite_coverage_runners={}, with_language=None),
+            dataclasses.replace(suite, keys=(), parse=None, with_language=None),
             suites.ADAPTER,
         )
         coverage = adapters.ADAPTERS["crap"]
@@ -162,7 +162,7 @@ class ArchitectureTests(unittest.TestCase):
         )
         bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
         occurrence_adapters = {
-            "comments", "compat_shims", "embedded_programs", "swallowed_errors", "fails_first",
+            "comments", "compat_shims", "embedded_programs", "swallowed_errors", "fails_first", "source_chars",
         }
         for descriptor in adapters.ADAPTERS.values():
             with self.subTest(adapter=descriptor.name):
@@ -331,7 +331,11 @@ python = {}
 adapter = "verification"
 """)
         with mock.patch.object(crap, "DEFAULT_CRAP_THRESHOLD", 0):
-            return load_config(self.repo)
+            config = load_config(self.repo)
+        config.checks["other-measure"] = dataclasses.replace(
+            config.checks["other-measure"], required=("other-suite",),
+        )
+        return config
 
     def crap_evidence(
         self, config: policy.Config, suites: Iterable[str]

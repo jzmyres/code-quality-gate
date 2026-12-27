@@ -85,7 +85,7 @@ adapter = "crap"
         from quality_gate.adapters import load_config
         from quality_gate.policy import ConfigError
 
-        for tables in ("", "[checks.crap.python]\n[checks.crap.lisp]\n", "[checks.crap.toml]\n"):
+        for tables in ("", "[checks.crap.python]\n[checks.crap.lisp]\n"):
             with self.subTest(tables=tables):
                 self.write_config(BASE_CONFIG + CRAP_CHECK + tables)
                 with self.assertRaisesRegex(
@@ -98,9 +98,14 @@ adapter = "crap"
         from quality_gate.adapters import load_config
         from quality_gate.policy import ConfigError
 
-        self.write_config(BASE_CONFIG + CRAP_CHECK + "thresold = 7\n[checks.crap.python]\n")
-        with self.assertRaisesRegex(ConfigError, r"checks\.crap\.thresold: unknown key"):
-            load_config(self.repo)
+        for key, value in (("thresold", "7"), ("threshold", "{}"), ("toml", "{}")):
+            with self.subTest(key=key):
+                self.write_config(BASE_CONFIG + CRAP_CHECK + f"{key} = {value}\n[checks.crap.python]\n")
+                with self.assertRaisesRegex(
+                    ConfigError,
+                    rf"checks\.crap\.{key}: unknown key; .*allowed keys: adapter, bash, lisp, python, reasons",
+                ):
+                    load_config(self.repo)
 
     def test_retired_crap_adapters_report_an_unknown_adapter(self) -> None:
         from quality_gate.adapters import load_config

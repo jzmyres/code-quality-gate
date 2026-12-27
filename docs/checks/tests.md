@@ -12,8 +12,8 @@ reasons for numeric settings go inside that sub-table.
 
 A test check is evidence for its runner's language and for every language whose `crap` check
 requires it, because the suite is traced through that code. A Bash repository therefore names
-its suite command under `[checks.<id>.python]` and requires it from the Bash `crap` check; the
-ledger then records `tests/bash` as measured by that check.
+its suite command under `[checks.<id>.python]`. The Bash `crap` check automatically uses that
+suite and the ledger records `tests/bash` as measured by that check.
 
 Fails-first discovers base tests for the same check id using the candidate's runner and
 suite settings, regardless of the adapter declared on the base. A missing suite file,

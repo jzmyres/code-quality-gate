@@ -21,7 +21,8 @@ sources = ["argparse.ArgumentParser.parse_args"]
 ```
 
 The standard profile knows `json.loads`, `json.load`, `tomllib.loads` and `tomllib.load` for
-Python. A policy `sources` array adds dotted parser names beyond those.
+Python. A policy `sources` array adds dotted parser names beyond those. The gate refuses a
+built-in parser in this array and identifies its index.
 
 `object-annotation` flags bare `object` or `Any` in a parameter, return or variable
 annotation and in a type alias, including `dict[str, object]`, `list[object]` and

@@ -5,7 +5,6 @@ from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import replace
 from pathlib import Path
-from types import MappingProxyType
 
 from . import languages, lint
 from .adapter_core import ADAPTERS, AdapterDescriptor
@@ -20,9 +19,6 @@ _SUITE_ADAPTER = "tests"
 _CRAP_ADAPTER = "crap"
 _UNTYPED_ADAPTER = "untyped_interior"
 _KNOWN_SOURCES = ("json.loads", "json.load", "tomllib.loads", "tomllib.load")
-_SETTINGS: Mapping[str, RawTable] = MappingProxyType({
-    _UNTYPED_ADAPTER: {"sources": []},
-})
 
 
 def _standard_ids() -> dict[str, str]:
@@ -55,51 +51,51 @@ def _judged_languages(
             yield language
 
 
-def _crap_suites(
-    config: Config, drivers: Mapping[str, languages.Language], inventory: InventoryClasses,
-) -> dict[str, tuple[str, ...]]:
-    """Name every suite for each language with production code to score."""
-    scored = Counter(_judged_languages(ADAPTERS[_CRAP_ADAPTER], drivers, inventory))
-    suites = {
-        language: tuple(check.id for check in config.checks.values() if language in check.suite_coverage)
-        for language in scored
-    }
-    for language, measuring in suites.items():
-        if not measuring:
-            raise ConfigError(
-                f"{config.path}: checks: expected a tests check whose suite measures {language} code "
-                f"({scored[language]} files detected), got no suite that measures {language}"
-            )
-    return suites
+def _validate_check_ids(config: Config, drivers: Mapping[str, languages.Language]) -> None:
+    """Keep each standard check at its own id, including each language's coverage check."""
+    standard = _standard_ids()
+    coverage = _crap_check_ids(drivers)
+    owners = standard | dict.fromkeys(coverage.values(), _CRAP_ADAPTER)
+    ids = {adapter: name for name, adapter in standard.items()}
+    for check in config.checks.values():
+        key = f"{config.path}: checks.{check.id}.adapter"
+        owner = owners.get(check.id, check.adapter)
+        if owner != check.adapter:
+            raise ConfigError(f"{key}: expected the standard adapter {owner!r}, got {check.adapter!r}")
+        expected = ids.get(check.adapter, check.id)
+        if check.crap_language is not None:
+            expected = coverage[check.crap_language]
+        if check.id != expected:
+            raise ConfigError(f"{key}: expected check id {expected!r} for adapter {check.adapter!r}")
 
 
-def _standard_table(adapter: str, fields: RawTable, name: str, path: Path | str) -> RawTable:
-    chosen = fields.get("adapter", adapter)
-    if chosen != adapter:
-        raise ConfigError(
-            f"{path}: checks.{name}.adapter: expected the standard adapter "
-            f"{adapter!r}, got {chosen!r}"
-        )
-    table = {"adapter": adapter, **_SETTINGS.get(adapter, {}), **fields}
+def _standard_table(adapter: str, fields: PolicyTable) -> RawTable:
+    table = {"adapter": adapter, **fields.fields}
     if adapter == _UNTYPED_ADAPTER:
-        table["sources"] = [*_KNOWN_SOURCES, *PolicyTable(table, "").strings("sources")]
+        sources = fields.strings("sources", ())
+        for index, source in enumerate(sources):
+            if source in _KNOWN_SOURCES:
+                raise fields.error(f"sources[{index}]", "an additional parser", repr(source))
+        table["sources"] = [*_KNOWN_SOURCES, *sources]
     return table
 
 
 def _standard_tables(
-    declared: PolicyTable, suites: Mapping[str, tuple[str, ...]], applied: Iterable[str],
-    crap_ids: Mapping[str, str],
+    declared: PolicyTable, scored: Iterable[str], applied: Iterable[str], crap_ids: Mapping[str, str],
 ) -> RawTable:
     """Give the policy's own checks, then CRAP for each language, then the rest of the standard."""
     standard = _standard_ids()
-    own = {name: fields for name, fields in declared.fields.items() if name not in standard}
     crap: RawTable = {
         crap_ids[language]: {"adapter": _CRAP_ADAPTER, language: {}}
-        for language in suites
+        for language in scored
+    }
+    own = {
+        name: fields for name, fields in declared.fields.items()
+        if name not in standard and name not in crap
     }
     tables = replace(declared, fields=dict.fromkeys(applied, {}) | declared.fields)
     return own | crap | {
-        name: _standard_table(adapter, tables.table(name).fields, name, tables.path)
+        name: _standard_table(adapter, tables.table(name))
         for name, adapter in standard.items() if name in tables.fields
     }
 
@@ -109,18 +105,21 @@ def _standard_checks(
     inventory: InventoryClasses,
 ) -> dict[str, CheckDef]:
     crap_ids = _crap_check_ids(drivers)
-    suites = _crap_suites(config, drivers, inventory)
+    scored = Counter(_judged_languages(ADAPTERS[_CRAP_ADAPTER], drivers, inventory))
     applied = [
         name for name, adapter in _standard_ids().items()
         if ADAPTERS[adapter].profile_rule.repository_wide
         or any(_judged_languages(ADAPTERS[adapter], drivers, inventory))
     ]
-    tables = replace(declared, fields=_standard_tables(declared, suites, applied, crap_ids))
-    required = {crap_ids[language]: measuring for language, measuring in suites.items()}
-    return {
-        name: replace(check, required=required.get(name, check.required))
-        for name, check in tables.parse_checks(config.root, ADAPTERS).items()
-    }
+    tables = replace(declared, fields=_standard_tables(declared, scored, applied, crap_ids))
+    checks = tables.parse_checks(config.root, ADAPTERS)
+    for language, count in scored.items():
+        if not checks[crap_ids[language]].required:
+            raise ConfigError(
+                f"{config.path}: checks: expected a tests check whose suite measures {language} code "
+                f"({count} files detected), got no suite that measures {language}"
+            )
+    return checks
 
 
 def _apply_standard(
@@ -266,6 +265,7 @@ def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) 
 
 def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.Language]) -> Config:
     """Return POLICY with every check of the standard."""
+    _validate_check_ids(config, drivers)
     declared = PolicyTable.of(config.declared.get("checks", {}), config.path, "checks")
     standard = (
         _apply_standard(root, config, declared, drivers)

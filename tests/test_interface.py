@@ -16,7 +16,7 @@ from unittest import TestCase
 
 from support import GATE
 
-from quality_gate import adapters, cli, languages, policy, profile
+from quality_gate import adapters, cli, policy
 
 __all__ = ()
 
@@ -148,14 +148,10 @@ def _launch_tokens(command: ast.List | ast.Tuple, assigned: dict[str, set[str]])
 
 
 def _policy_keys() -> set[str]:
-    module = vars(policy)
-    groups = [
-        module[name] for name in ("_HYGIENE_KEYS", "NAMES_KEYS", "_API_SHAPE_KEYS")
-        if isinstance(module.get(name), tuple)
-    ]
     return {
         *(str(key) for key in policy._TOP_LEVEL_KEYS),
-        *(key for group in groups for key in group),
+        *policy._HYGIENE_KEYS,
+        *policy._API_SHAPE_KEYS,
         *policy.CheckDef.COMMON_KEYS,
         *(key for descriptor in adapters.ADAPTERS.values() for key in descriptor.keys),
         *(
@@ -412,90 +408,6 @@ def launch_violations(path: str, text: str, tracked: set[str]) -> list[tuple[str
     return violations
 
 
-def _probe_value(key: str) -> policy.RawValue:
-    """Return a placeholder policy value that only has to reach profile validation."""
-    if key in {"forbidden_paths", "load_path", "module_dirs", "programs", "settings_files", "sources"}:
-        return []
-    if key == "run":
-        return ["python3"]
-    if key in {"python", "lisp", "bash", "reasons"}:
-        return {}
-    if key == "schema":
-        return 2
-    return "value"
-
-
-def _policy_candidates(key: str) -> list[tuple[dict[str, policy.RawValue], list[tuple[str, str]]]]:
-    """Build accepted policy shapes that set KEY somewhere the parser allows it."""
-    candidates: list[tuple[dict[str, policy.RawValue], list[tuple[str, str]]]] = []
-    tables = {
-        "hygiene": policy._HYGIENE_KEYS,
-        "api_shape": policy._API_SHAPE_KEYS,
-    }
-    for table_name, children in tables.items():
-        if key == table_name:
-            for child in children:
-                candidates.append(({"schema": 2, key: {child: _probe_value(child)}}, []))
-        elif key in children:
-            candidates.append(({"schema": 2, table_name: {key: _probe_value(key)}}, []))
-    if key == "schema":
-        candidates.append(({"schema": 2}, []))
-    if key in {"module_dirs", "python_import_roots"}:
-        candidates.append(({"schema": 2, key: _probe_value(key)}, []))
-    if key == "checks":
-        candidates.append((
-            {"schema": 2, "checks": {"tests": {"adapter": "tests"}}},
-            [("tests", "tests")],
-        ))
-    for descriptor in adapters.ADAPTERS.values():
-        if key not in descriptor.allowed_keys():
-            continue
-        standard_id = descriptor.name.replace("_", "-")
-        check_id = (
-            standard_id
-            if descriptor.profile_rule.required and descriptor.name not in {"tests", "crap"}
-            else "probe"
-        )
-        fields: dict[str, policy.RawValue] = {"adapter": descriptor.name}
-        if key not in policy.CheckDef.COMMON_KEYS:
-            fields[key] = _probe_value(key)
-        candidates.append((
-            {"schema": 2, "checks": {check_id: fields}},
-            [(check_id, descriptor.name)],
-        ))
-    for language, driver in adapters.language_drivers().items():
-        if driver.suite is not None and key in driver.suite.keys:
-            fields = {"adapter": "tests", language: {key: _probe_value(key)}}
-            candidates.append((
-                {"schema": 2, "checks": {"tests": fields}},
-                [("tests", "tests")],
-            ))
-    return candidates
-
-
-def _policy_entry_accepted(key: str, drivers: Mapping[str, languages.Language]) -> bool:
-    """Report whether profile validation accepts a policy that sets KEY."""
-    for declared, raw_checks in _policy_candidates(key):
-        checks: dict[str, policy.CheckDef] = {}
-        for identifier, adapter_name in raw_checks:
-            descriptor = adapters.ADAPTERS[adapter_name]
-            checks[identifier] = policy.CheckDef(
-                identifier, adapter_name, "", (), None, None, descriptor=descriptor,
-            )
-        config = policy.Config(
-            path=Path("quality-gate.toml"), root=Path("."), checks=checks,
-            policy_sha256="", declared=declared,
-        )
-        rejected: list[str] = []
-        try:
-            profile.validate(None, config, drivers)
-        except policy.ConfigError as error:
-            rejected.append(str(error))
-        else:
-            return True
-    return False
-
-
 class InterfaceTests(TestCase):
     def table(self) -> Mapping[str, _EntryView]:
         values = cli.INTERFACE
@@ -586,22 +498,59 @@ class InterfaceTests(TestCase):
                 self.assertTrue(entry.purpose.strip())
 
     def test_every_offered_policy_key_is_accepted_with_a_settable_table(self) -> None:
-        table = self.table()
-        drivers = adapters.language_drivers()
-        unaccepted = [
-            key for key, entry in table.items()
-            if entry.kind == "policy" and not _policy_entry_accepted(key, drivers)
-        ]
-        self.assertEqual(unaccepted, [])
-        empty = dict(table)
-        empty["empty-table"] = table["hygiene"]
-        self.assertEqual(
-            [
-                key for key, entry in empty.items()
-                if entry.kind == "policy" and not _policy_entry_accepted(key, drivers)
-            ],
-            ["empty-table"],
-        )
+        example = rb"""
+schema = 2
+module_dirs = ["quality_gate"]
+hygiene.forbidden_paths = ["build/*"]
+api_shape.error_root = "quality_gate.policy.GateError"
+
+[checks.unit]
+adapter = "tests"
+python.run = ["{python}", "-m", "unittest"]
+python.tests_pattern = 'Ran (\d+) tests'
+python.skipped_pattern = 'skipped=(\d+)'
+
+[checks.ert]
+adapter = "tests"
+lisp.suite = "tests/elisp/qg-elisp-tests.el"
+
+[checks.cost]
+adapter = "test_cost"
+requires = "unit"
+
+[checks.lint]
+adapter = "lint"
+ruff_config = "ruff.toml"
+
+[checks.module-graph]
+adapter = "module_graph"
+programs = ["qg.py"]
+
+[checks.speculative-generality]
+adapter = "speculative_generality"
+settings_files = ["tests/elisp/qg-elisp-tests.el"]
+"""
+        shipped = adapters.candidate_policy(GATE)
+        coverage = b'\n[checks.shell-crap]\nadapter = "crap"\nbash = {}\n'
+        accepted: set[str] = set()
+        refusals: list[str] = []
+        for content in (shipped.raw, example, example + coverage):
+            document = policy.ConfigDocument(shipped.path, content)
+            try:
+                config = adapters.load_config(GATE, document)
+            except policy.ConfigError as error:
+                refusals.append(str(error))
+                continue
+            for key, value in config.declared.items():
+                if key == "checks":
+                    checks = document.table.table(key)
+                    for name in checks.fields:
+                        accepted.add(key)
+                        _collect_table_keys(checks.table(name).fields, accepted)
+                elif value:
+                    _collect_table_keys({key: value}, accepted)
+        offered = {key for key, entry in self.table().items() if entry.kind == "policy"}
+        self.assertEqual((offered - accepted, refusals), (set(), []))
 
     def test_every_table_question_is_unique(self) -> None:
         table = self.table()

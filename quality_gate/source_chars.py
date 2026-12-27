@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import bisect
 import re
+from functools import partial
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule,
+    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec,
 )
 from .files import Repository, select_files
 from .gate_result import CheckResult, CheckRun, ResultField
 from .json_input import mapping
-from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
+from .policy import ConfigError, GateError, Layer
 from .thresholds import Finding, Location
 from .runner import CheckDeadline
 
@@ -33,13 +34,6 @@ _REJECTED = re.compile(
 _REJECTED_BYTES = re.compile(
     rb"[\x00-\x08\x0b\x0e-\x1f\x7f]" + _CONTEXT.encode()
 )
-
-
-def _parse_spec(
-    _raw: RawTable, _root: Path, _path: Path, _full_key: str,
-) -> ParsedSpec:
-    """Give the fixed source-character rules."""
-    return ParsedSpec(None, METRIC_VERSION, ("static",), threshold=0)
 
 
 def _subject(relative: str, name: str) -> str:
@@ -180,7 +174,7 @@ def _run_source_chars(context: AdapterContext) -> CheckResult:
 ADAPTER = AdapterDescriptor(
     "source_chars",
     (),
-    _parse_spec,
+    partial(occurrence_spec, metric_version=METRIC_VERSION),
     _run_source_chars,
     location_coverage="complete",
     subject_noun="character",

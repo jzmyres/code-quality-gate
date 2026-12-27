@@ -304,18 +304,17 @@ class PolicyTable:
         return tuple(count if argument == _WORKERS_TOKEN else argument for argument in argv)
 
     def language(
-        self, languages: Collection[str], *, kind: str, shared_keys: tuple[str, ...] = (),
+        self, languages: Collection[str], *, kind: str,
     ) -> tuple[str, PolicyTable]:
         """Validate a check's own keys and return its single language table."""
-        allowed_keys = (*CheckDef.COMMON_KEYS, *shared_keys)
         tables: RawTable = {}
         check_fields: RawTable = {}
         for name, value in self.fields.items():
-            if isinstance(value, dict) and name not in allowed_keys:
+            if isinstance(value, dict) and name not in CheckDef.COMMON_KEYS:
                 tables[name] = value
             else:
                 check_fields[name] = value
-        replace(self, fields=check_fields).check_keys(allowed_keys)
+        replace(self, fields=check_fields).check_keys(CheckDef.COMMON_KEYS)
         match list(tables):
             case [language] if language in languages:
                 return language, self.table(language)
@@ -626,11 +625,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def suite_coverage_runners(self) -> Mapping[str, str]:
-        """Describe the configured adapter's runners for each coverage language."""
-        ...
-
-    @property
     def provides_suite_coverage(self) -> bool:
         """Indicate whether later checks can depend on this check for suite coverage."""
         ...
@@ -683,8 +677,6 @@ class PolicyAdapter(Protocol):
 
 
 def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str | None:
-    required_descriptor = required.descriptor
-    assert required_descriptor is not None
     actual = f"{required.id!r} is a {required.adapter} check"
     outcomes = (
         "expected the id of an earlier check that produces tests, "
@@ -695,13 +687,7 @@ def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str 
         return outcomes[required.produces_tests]
     if descriptor.requires_adapter not in (None, required.adapter):
         return f"expected the id of a {descriptor.requires_adapter} check declared earlier, got {actual}"
-    language = descriptor.requires_suite_coverage
-    if language in {*required.suite_coverage, None}:
-        return None
-    assert language is not None
-    runner = required_descriptor.suite_coverage_runners.get(language, "runner that provides it")
-    prefix = f"{required.id!r} runs {required.suite_language}; {language} coverage needs a tests check"
-    return f"{prefix} with a {runner}"
+    return None
 
 
 def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> CheckDef:
