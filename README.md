@@ -107,7 +107,7 @@ and driver types they exchange. `python_crap.py` joins coverage with `ast` compl
 `elisp/qg-elisp-complexity.el` joins Edebug coverage with the Emacs Lisp decision rules.
 `variant_dispatch.py` refuses a
 vocabulary listed in two places, a variant reached outside its dispatch table, and a format
-guessed by trial. It also reports shared steps without blocking. `elisp_tests.py` supplies the ERT
+guessed by trial. It also reports a sequence every variant of a slot repeats. `elisp_tests.py` supplies the ERT
 command and report reader, and `elisp/qg-elisp-child.el` runs an ERT suite with Edebug coverage,
 `elisp_lint.py` and `elisp/qg-elisp-lint.el` run byte compilation and checkdoc.
 The gate's own Emacs Lisp readers live as `.el` source files under `quality_gate/elisp/`

@@ -774,8 +774,7 @@ the check with a reason naming the worker and the directory.
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and
 finding lines print that rule id. A numeric finding has `subject`, `rule`, `value`, `threshold`,
 `blocking`, `location` and `locations`. `threshold` is the subject's own ceiling when it has one.
-An accepted finding also has `accepted: true`. A finding whose `kind` is `advisory` is
-reported and never blocks.
+An accepted finding also has `accepted: true`.
 `locations` is an array of objects with `path`, `start_line` and `end_line`, or null when source
 locations are incomplete. A finding may also carry a string `message` when its evidence states a
 caveat about what was measured.

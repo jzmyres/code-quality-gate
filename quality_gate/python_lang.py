@@ -2884,6 +2884,7 @@ class _GeneralityPython(AstWalker):
         self.classes: dict[ast.ClassDef, _GeneralityScope] = {}
         self.tables: dict[ast.Dict, generality.Definition] = {}
         self.expressions: list[tuple[_GeneralityScope, ast.expr]] = []
+        self.call_targets: list[tuple[_GeneralityScope, ast.expr]] = []
         self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
         self.lexical: dict[ast.AST, _GeneralityScope] = {}
@@ -3029,6 +3030,7 @@ class _GeneralityPython(AstWalker):
 
     def _call(self, node: ast.Call) -> None:
         self.expressions.append((self.scope, node))
+        self.call_targets.append((self.scope, node.func))
         match node.func:
             case ast.Attribute(value=receiver):
                 self.walk(receiver)
@@ -4428,7 +4430,9 @@ def _python_variant_references(
 def _python_variant_calls(bindings: _GeneralityPython, shapes: VariantShapes) -> None:
     for definition, scope in bindings.positions.items():
         shapes.definitions[scope.path, scope.qualified(definition.name)] = _line_span(definition)
-    calls = [(scope, node.func) for scope, node in bindings.expressions if isinstance(node, ast.Call)]
+        if isinstance(definition, ast.ClassDef) or isinstance(scope.owner, ast.ClassDef):
+            shapes.classes.add((scope.path, scope.qualified(definition.name)))
+    calls = bindings.call_targets
     shapes.references.extend(_python_variant_references(bindings.value_references, called=False))
     shapes.references.extend(_python_variant_references(calls, called=True))
     for scope, node in calls:

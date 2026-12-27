@@ -583,13 +583,6 @@ class CatalogCommandTests(_CatalogCase):
         with self.assertRaisesRegex(ValueError, "outcome 'pass'"):
             checks._reported_rules(contradictory, "module-graph")
 
-    def test_an_advisory_finding_flags_its_rule_in_a_passing_check(self) -> None:
-        passing: JsonObject = {
-            "id": "crap-python", "execution": "completed", "outcome": "pass",
-            "findings": [{"rule": "crap/score", "blocking": False, "kind": "advisory"}],
-        }
-        self.assertEqual(checks._reported_rules(passing, "crap-python"), {"crap/score"})
-
     def test_built_in_rule_is_measured(self) -> None:
         self.write_case(
             "classified.toml", "value = 1\n",

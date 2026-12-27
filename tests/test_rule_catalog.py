@@ -101,7 +101,7 @@ import os
 import subprocess
 from typing import Protocol, cast
 
-from other import _private
+from other import _private, shared_first, shared_second
 
 
 class GateError(Exception):
@@ -165,19 +165,14 @@ def first(kind: str) -> int:
     return 3
 
 
-def shared_step(value: object) -> object:
-    """Return the shared step value."""
-    return value
-
-
 def dispatch_first(value: object) -> object:
     """Run the first variant."""
-    return shared_step(value)
+    return shared_second(shared_first(value))
 
 
 def dispatch_second(value: object) -> object:
     """Run the second variant."""
-    return shared_step(value)
+    return shared_second(shared_first(value))
 
 
 HANDLERS = {"first": dispatch_first, "second": dispatch_second}
@@ -209,6 +204,16 @@ def _private(left: int, right: str, extra: int = 3) -> int:
 def caller() -> int:
     """Repeat the constant argument."""
     return _private(2, "same") + TABLE["alpha"]
+
+
+def shared_first(value: object) -> object:
+    """Return the first shared step value."""
+    return value
+
+
+def shared_second(value: object) -> object:
+    """Return the second shared step value."""
+    return value
 '''
 _FORMATS = '''"""Try each reader instead of choosing one."""
 from . import readers

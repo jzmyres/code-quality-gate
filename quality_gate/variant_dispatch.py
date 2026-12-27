@@ -33,7 +33,7 @@ from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import read_graph
 from .policy import GateError, Layer, ParsedSpec, RawTable
-from .thresholds import ADVISORY, Finding, Location
+from .thresholds import Finding, Location
 from .runner import CheckDeadline
 from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD
 
@@ -297,6 +297,7 @@ def _own_use(
 
 def _variant_steps(
     variant: _Definition, calls: Mapping[_Definition, AbstractSet[_Definition]],
+    classes: AbstractSet[_Definition],
 ) -> set[_Definition]:
     """Follow calls through the variant's file up to the first definition of another file."""
     steps: set[_Definition] = set()
@@ -307,11 +308,11 @@ def _variant_steps(
             steps.add(step)
             if step[0] == variant[0]:
                 pending.extend(calls.get(step, ()))
-    return steps
+    return {step for step in steps if step[0] != variant[0]} - classes
 
 
 def _shared_finding(
-    table: _DispatchTable, slot: str, variants: tuple[_Definition, _Definition],
+    table: _DispatchTable, slot: str, variants: tuple[_Definition, ...],
     shared: Iterable[_Definition], definitions: Mapping[_Definition, tuple[int, int]],
 ) -> Finding:
     declared, keys = table.declared, table.slots[slot]
@@ -320,7 +321,7 @@ def _shared_finding(
     message = (
         f"{_SHARED_STEPS} variant-dispatch: slot {slot} variants "
         f"{' and '.join(f'{keys[variant]}:{variant[1]}' for variant in variants)} share steps "
-        f"{', '.join(name for _path, name in steps)}; move them to the caller. "
+        f"{', '.join(name for _path, name in steps)}; move the sequence to the caller of the table. "
         f"Table: {declared.path}:{declared.start_line} {declared.name}."
     )
     return Finding(
@@ -337,7 +338,6 @@ def _shared_finding(
             "message": message,
         },
         locations,
-        kind=ADVISORY,
         rule=f"{ADAPTER.name}/{_SHARED_STEPS}",
     )
 
@@ -373,14 +373,14 @@ def _outside_uses(
 
 def _shared_steps(
     calls: Mapping[_Definition, AbstractSet[_Definition]], tables: list[_DispatchTable],
-    definitions: Mapping[_Definition, tuple[int, int]],
+    shapes: VariantShapes,
 ) -> Iterator[Finding]:
     for table in tables:
         for slot, variants in table.slots.items():
-            steps = {variant: _variant_steps(variant, calls) for variant in variants}
-            for pair in itertools.combinations(variants, 2):
-                if shared := (steps[pair[0]] & steps[pair[1]]).difference(pair):
-                    yield _shared_finding(table, slot, pair, shared, definitions)
+            if len(variants) > 1 and len(shared := set.intersection(*(
+                _variant_steps(variant, calls, shapes.classes) for variant in variants
+            ))) > 1:
+                yield _shared_finding(table, slot, tuple(variants), shared, shapes.definitions)
 
 
 def _variant_findings(shapes: VariantShapes, references: _VocabularyReferences) -> list[Finding]:
@@ -397,7 +397,7 @@ def _variant_findings(shapes: VariantShapes, references: _VocabularyReferences) 
         if use.called:
             calls[use.path, use.owner].add(target)
     return [
-        *_outside_uses(uses, tables, shapes.definitions), *_shared_steps(calls, tables, shapes.definitions),
+        *_outside_uses(uses, tables, shapes.definitions), *_shared_steps(calls, tables, shapes),
     ]
 
 

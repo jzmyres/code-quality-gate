@@ -83,7 +83,6 @@ from .runner import (
     RunLimits,
     Scratch,
 )
-from .thresholds import ADVISORY
 from .tools import (
     ResolvedTool,
     RunTools,
@@ -1663,23 +1662,17 @@ def _result_row(text: str, identifier: str) -> JsonObject:
 
 
 def _reported_rules(row: JsonObject, identifier: str) -> set[str]:
-    """Read the rules whose findings block or are advisory, refusing a check with no verdict."""
+    """Read the rules whose findings block, refusing a check with no verdict."""
     failed = row.get("outcome") == gate_result.CheckOutcome.FAIL
     rules: set[str] = set()
-    blocked = False
     for finding in array(row.get("findings"), f"{identifier}: findings"):
         item = mapping(finding, identifier)
-        blocking = json_field(
+        if json_field(
             item.get(ResultField.BLOCKING, failed), bool, f"{identifier}: finding blocking",
-        )
-        blocked |= blocking
-        if blocking or item.get(ResultField.KIND) == ADVISORY:
+        ):
             rules.add(json_field(item.get(RULE_FIELD), str, f"{identifier}: finding rule"))
-    measured = (
-        ExecutionOutcome.COMPLETED,
-        gate_result.CheckOutcome.FAIL if blocked else gate_result.CheckOutcome.PASS,
-    )
-    if (row.get("execution"), row.get("outcome")) != measured:
+    expected_outcome = gate_result.CheckOutcome.FAIL if rules else gate_result.CheckOutcome.PASS
+    if (row.get("execution"), row.get("outcome")) != (ExecutionOutcome.COMPLETED, expected_outcome):
         raise ValueError(
             f"check {identifier!r}: expected a measured verdict, "
             f"got execution {row.get('execution')!r} and outcome {row.get('outcome')!r}"

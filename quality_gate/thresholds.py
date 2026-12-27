@@ -11,7 +11,6 @@ from .policy import JsonValue, UnsupportedError
 
 
 DUPLICATE_LAUNCH = "duplicate launch"
-ADVISORY = "advisory"
 
 class _ThresholdDescriptor(Protocol):
     @property
@@ -152,12 +151,11 @@ class ThresholdCriteria:
 
 def _verdict(finding: Finding, policy_threshold: float) -> FindingResult:
     threshold = finding.threshold if finding.threshold is not None else policy_threshold
-    outside = finding.value > threshold and finding.kind != ADVISORY
     return FindingResult(
         subject=finding.subject,
         value=finding.value,
         threshold=threshold,
-        blocking=outside,
+        blocking=finding.value > threshold,
         location=finding.location,
         accepted=policy_threshold < finding.value <= threshold,
         measurement=finding.measurement,

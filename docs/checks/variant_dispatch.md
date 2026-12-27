@@ -202,12 +202,13 @@ table and the variant:
 
 Its measurement carries the table, the variant and `message`. Its value counts the uses on one line.
 
-The `shared-steps` rule compares the project functions and classes that two variants of one slot call.
-It follows calls through the helpers in each variant's file and counts the first call into another
-file without following it. Each finding names the slot, the variants and the shared steps:
+The `shared-steps` rule reports one slot whose every variant reaches the same two or more functions of
+the project outside the slot's variant files. It follows helpers in each variant's file and counts
+the first call into another file. A class is a type or an error the variants speak in, not a step.
+One common function is shared structure; two or more is a sequence every variant writes again. The
+finding names the table, slot, variants and common functions, and blocks:
 
-    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move them to the caller. Table: TABLE_FILE:TABLE_LINE TABLE.
+    shared-steps variant-dispatch: slot SLOT variants KEY:A and KEY:B share steps STEP, ...; move the sequence to the caller of the table. Table: TABLE_FILE:TABLE_LINE TABLE.
 
 Its measurement carries the table, the slot, the variants, the location and name of each step, and
-`message`. Its value is the number of shared steps. The kind of the finding is `advisory`:
-it is reported and never blocks.
+`message`. Its value is the number of shared steps.
