@@ -24,7 +24,6 @@ _CHECKS_KEY = "checks"
 _SCHEMA_KEY = "schema"
 _MODULE_DIRS_KEY = "module_dirs"
 _PYTHON_IMPORT_ROOTS_KEY = "python_import_roots"
-_NAMES_KEY = "names"
 _API_SHAPE_KEY = "api_shape"
 _ADAPTER_KEY = "adapter"
 _WORKERS_TOKEN = "{workers}"
@@ -81,8 +80,7 @@ class Layer(StrEnum):
     DETAIL = "detail", "hard-to-follow or poorly tested code"
 
 
-_HYGIENE_KEYS = ("max_bytes", "forbidden_paths")
-NAMES_KEYS = ("banned", "min_length")
+_HYGIENE_KEYS = ("forbidden_paths",)
 _API_SHAPE_KEYS = ("error_root",)
 
 _TOP_LEVEL_KEYS = (
@@ -91,7 +89,6 @@ _TOP_LEVEL_KEYS = (
     _PYTHON_IMPORT_ROOTS_KEY,
     Builtin.HYGIENE,
     _CHECKS_KEY,
-    _NAMES_KEY,
     _API_SHAPE_KEY,
 )
 
@@ -140,10 +137,6 @@ def _describe[Value](value: Value) -> str:
     if isinstance(value, (str, int, float, bool)):
         return f"{type(value).__name__} {value!r}"
     return type(value).__name__
-
-
-def _threshold_keys(raw: RawTable) -> set[str]:
-    return {key for key, value in raw.items() if type(value) in (int, float) and value != 0}
 
 
 @dataclass(frozen=True)
@@ -240,9 +233,9 @@ class PolicyTable:
         """Read the execution budget, which defaults to the allowance of a whole suite."""
         return self.integer("budget_seconds", _SUITE_BUDGET_SECONDS, minimum=1)
 
-    def number(self, field: str, default: float | None = None, *, minimum: float = -math.inf) -> float:
+    def number(self, field: str, *, minimum: float = -math.inf) -> float:
         """Read a finite number and enforce the lower bound."""
-        value = self.fields.get(field, default)
+        value = self.fields.get(field)
         if value is None:
             raise self.mismatch(field, "a number")
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
@@ -350,16 +343,16 @@ class PolicyTable:
         return checks
 
     def check_reasons(self) -> None:
-        """Require a reason for each nonzero numeric setting in current policy."""
+        """Require a reason for each integer setting in current policy."""
         reasons = PolicyTable.of(self.fields.get(_REASONS_KEY, {}), self.path, self.where(_REASONS_KEY))
-        thresholds = _threshold_keys(self.fields)
+        keys = {key for key, value in self.fields.items() if type(value) is int}
         for key in reasons.fields:
-            if key not in thresholds:
+            if key not in keys:
                 raise reasons.error(
-                    key, "a key with a nonzero numeric value", _describe(self.fields.get(key)),
+                    key, "a key with an integer value", _describe(self.fields.get(key)),
                 )
             reasons.string(key)
-        for key in sorted(thresholds - reasons.fields.keys()):
+        for key in sorted(keys - reasons.fields.keys()):
             raise self.error(key, f"a non-empty reason in {reasons.key}", repr(self.fields[key]))
 
 
@@ -429,24 +422,6 @@ class _HistorySpec:
 
 
 @dataclass(frozen=True)
-class NamesPolicy:
-    """Hold the disallowed source spellings and minimum length for binding validation."""
-    banned: frozenset[str]
-    min_length: int
-
-    def problem(self, name: str) -> tuple[str, str] | None:
-        """Name the rule a binding's spelling breaks and the reason, ignoring its outer underscores."""
-        spelling = name.strip("_")
-        if name == "_":
-            return None
-        if not self.banned.isdisjoint((name, spelling)):
-            return "banned", "banned name"
-        if len(spelling) < self.min_length:
-            return "min_length", f"expected at least {self.min_length} characters"
-        return None
-
-
-@dataclass(frozen=True)
 class Config:
     """Store the validated policy snapshot, repository root and all effective check selections."""
     path: Path
@@ -459,7 +434,6 @@ class Config:
     python_import_roots: tuple[str, ...] = (".",)
     forbidden_paths: tuple[str, ...] = ()
     history: _HistorySpec = _HistorySpec()
-    names: NamesPolicy | None = None
     error_root: str | None = None
     declared: RawTable = dataclass_field(default_factory=dict, repr=False, compare=False)
 
@@ -801,15 +775,14 @@ def _declared_schema(document: PolicyTable) -> int:
     return _SUPPORTED_SCHEMA
 
 
-def _parse_hygiene(document: PolicyTable) -> tuple[int, tuple[str, ...]]:
+def _parse_hygiene(document: PolicyTable) -> tuple[str, ...]:
     hygiene = document.optional_table(Builtin.HYGIENE) or replace(document, fields={})
-    max_bytes_key, forbidden_paths_key = _HYGIENE_KEYS
+    forbidden_paths_key, = _HYGIENE_KEYS
     hygiene.check_keys(_HYGIENE_KEYS)
-    max_bytes = hygiene.integer(max_bytes_key, Config.max_bytes, minimum=0)
     forbidden = hygiene.strings(forbidden_paths_key, ())
     for index, pattern in enumerate(forbidden):
         hygiene.relative_path(f"{forbidden_paths_key}[{index}]", pattern)
-    return max_bytes, forbidden
+    return forbidden
 
 
 def _validate_module_directory[Value](document: PolicyTable, key: str, directory: Value) -> str:
@@ -936,10 +909,7 @@ class ConfigDocument:
         document.check_keys(_TOP_LEVEL_KEYS)
         schema = _declared_schema(document)
         path = Path(self.path)
-        max_bytes, forbidden_paths = _parse_hygiene(document)
-        names = PolicyTable.of(document.fields.get(_NAMES_KEY, {}), path, _NAMES_KEY)
-        banned_key, min_length_key = NAMES_KEYS
-        names.check_keys(NAMES_KEYS)
+        forbidden_paths = _parse_hygiene(document)
         declared = PolicyTable.of(document.fields.get(_CHECKS_KEY, {}), document.path, _CHECKS_KEY)
         for name in declared.fields:
             if not name.strip():
@@ -954,13 +924,8 @@ class ConfigDocument:
             root=path.parent,
             schema=schema,
             policy_sha256=self.sha256,
-            max_bytes=max_bytes,
             forbidden_paths=forbidden_paths,
             checks=checks,
-            names=NamesPolicy(
-                frozenset(names.strings(banned_key, ())),
-                names.integer(min_length_key, 1, minimum=1),
-            ),
             error_root=_qualified_error_root(document.optional_table(_API_SHAPE_KEY)),
             module_dirs=module_dirs,
             python_import_roots=_parse_python_import_roots(document),

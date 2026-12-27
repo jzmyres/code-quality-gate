@@ -12,7 +12,7 @@ __all__ = ()
 
 class ChangeCostTests(FixtureCase):
     def test_reports_the_added_definition_import_key_and_environment_read(self) -> None:
-        config = BASE_CONFIG + "\n[hygiene]\nmax_bytes = 100000\n"
+        config = BASE_CONFIG + "\n[hygiene]\n"
         self.write_config(config)
         self.add_file("a.py", "import os\n")
         self.add_file("b.py", "")

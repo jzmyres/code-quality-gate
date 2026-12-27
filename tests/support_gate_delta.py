@@ -43,15 +43,11 @@ CRAP = """\
 [checks.crap]
 adapter = "crap"
 python = {}
-requires = "tests"
-threshold = 6
-reasons.threshold = "exercise CRAP at the standard threshold"
 """
 
 SHAPE_CONFIG = CONFIG + CRAP + """\
 [checks.shape]
 adapter = "shape"
-crap_check = "crap"
 """
 
 GRAPH_CHECKS = """

@@ -125,18 +125,11 @@ EXPECTED_COMPLEXITY = {
 }
 
 
-def crap_config(
-    *, threshold: float | None = 6, requires: str = "legacy-tests",
-) -> str:
-    threshold_line = f"threshold = {threshold}\n" if threshold is not None else ""
-    if threshold:
-        threshold_line += 'reasons.threshold = "exercise the configured CRAP cutoff"\n'
-    return (config()
-            + f'''\n[checks.crap]
+def crap_config() -> str:
+    return config() + '''\n[checks.crap]
 adapter = "crap"
-requires = "{requires}"
-{threshold_line}[checks.crap.lisp]
-''')
+[checks.crap.lisp]
+'''
 
 
 def simple_suite(body: str = "(should t)") -> str:
@@ -256,7 +249,7 @@ class ElispCrapTests(FixtureCase):
     def test_complexity_table_and_subjects(self) -> None:
         self.add_file("src/core.el", COMPLEXITY_SOURCE)
         self.add_file("tests/suite.el", simple_suite())
-        self.write_config(crap_config(threshold=10000))
+        self.write_config(crap_config())
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
@@ -274,7 +267,7 @@ class ElispCrapTests(FixtureCase):
                       "(defun outer (x) (funcall (lambda (v) (+ v 1)) x))\n")
         self.add_file("tests/suite.el", simple_suite(
             "(progn (reached 'yes) (reached 'no) (reached nil) (partial 'yes) (outer 1) (should t))"))
-        self.write_config(crap_config(threshold=100))
+        self.write_config(crap_config())
         result, document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         findings = by_subject(check)
@@ -434,29 +427,6 @@ class ElispCrapTests(FixtureCase):
 
 
 
-
-    def test_threshold_must_be_finite(self) -> None:
-        for value in ("nan", "inf", "-inf"):
-            with self.subTest(value=value):
-                self.write_config(crap_config().replace("threshold = 6", f"threshold = {value}"))
-                result, document = self.run_json()
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(document["decision"], "error")
-                self.assertIn("checks.crap.threshold", result.stderr)
-                self.assertIn("finite", result.stderr)
-
-    def test_requires_must_name_an_earlier_elisp_tests_check(self) -> None:
-        later = '''\n[checks.later]\nadapter = "tests"\n'''
-        later += '[checks.later.lisp]\nsuite = "tests/suite.el"\n'
-        for required, suffix in (("missing", ""), ("smoke", ""), ("later", later)):
-            with self.subTest(required=required):
-                self.write_config(crap_config(requires=required) + suffix)
-                result, document = self.run_json()
-                self.assertEqual(result.returncode, 2, output(result))
-                self.assertEqual(document["decision"], "error")
-                self.assertIn("checks.crap.requires", result.stderr)
-                self.assertIn(required, result.stderr)
-                self.assertIn("tests check declared earlier", result.stderr)
 
     def test_failed_required_check_is_unsupported(self) -> None:
         self.add_file("tests/suite.el", simple_suite("(should nil)"))

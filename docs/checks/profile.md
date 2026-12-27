@@ -7,16 +7,16 @@ Rules: `profile/ruff-floor` (repository-wide).
 The gate applies the standard profile to every repository for the languages detected in its
 inventory. Each [check document](.) states its adapter's standard profile rule; a required check
 reads every file its adapter judges whose language has a reader. A policy declares only what the
-standard cannot know, and one that sets a value the standard fixes is refused with the key named.
+standard cannot know. A key that a check table does not accept is refused as an unknown key, naming
+the keys that are allowed; the standard profile fixes the CRAP threshold, clone token floor,
+hygiene size bound, shape bounds, module-depth bound and test-cost ceilings, and no policy key sets
+them.
 
-Policy loading refuses a fixed key or value: `[names]` banned names and minimum length, CRAP
-thresholds and requires, clone `min_tokens`, `[hygiene].max_bytes`, the shape bounds and
-`crap_check`, the module-depth threshold, the test-cost ceilings, source-character `allow` and
-`deny`, and untyped-data sources the gate already knows. Loading also refuses a policy when a
-language with code has no suite that measures it, or when `api_shape` selects Python files and
-`[api_shape].error_root` is missing. The error names the language (`unknown language` when none is
-detected), one file and its class, or the setting and value. A programming-language file the gate
-has no reader for is refused by the inventory alone, not at policy load.
+Loading refuses a policy when a language with code has no suite that measures it, or when
+`api_shape` selects Python files and `[api_shape].error_root` is missing. The error names the
+language (`unknown language` when none is detected), one file and its class. A
+programming-language file the gate has no reader for is refused by the inventory alone, not at
+policy load.
 
 The standard profile owns the banned names and minimum length in
 [names](names.md#source-names).

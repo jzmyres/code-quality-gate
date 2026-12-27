@@ -51,7 +51,7 @@ and source resolution selects the defining file. Two definitions with one name c
 over the bound is one `module_depth/bound` finding, which names the file, its count, the bound, and
 each name with the files that use it, the most used name first.
 
-The bound is fixed by the standard; a policy that sets `threshold` is refused.
+The bound is fixed by the standard and is not a policy key; setting `threshold` is refused as an unknown key.
 
 ## The move rule
 

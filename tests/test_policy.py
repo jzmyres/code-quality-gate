@@ -27,20 +27,6 @@ MODULE_CHECK = """\
 adapter = "module_graph"
 """
 MODULE_POLICY = BASE_CONFIG + MODULE_CHECK
-THRESHOLD_POLICY = BASE_CONFIG + r"""
-[checks.tests]
-adapter = "tests"
-[checks.tests.python]
-run = ["{python}", "-m", "unittest"]
-tests_pattern = 'Ran (\d+) tests'
-
-[checks.crap]
-adapter = "crap"
-python = {}
-requires = "tests"
-"""
-
-
 class PolicyTests(FixtureCase):
     def test_removed_numeric_literals_check_is_refused(self) -> None:
         self.write_config(BASE_CONFIG + """
@@ -63,36 +49,41 @@ adapter = "tree_edges"
         ):
             load_config(self.repo)
 
-    def test_nonzero_check_threshold_requires_a_reason(self) -> None:
+    def test_configured_integer_requires_a_reason(self) -> None:
         fixture = BASE_CONFIG + """
-[checks.clones]
-adapter = "clones"
-min_tokens = 50
+[checks.lint]
+adapter = "lint"
+budget_seconds = 50
 """
         self.write_config(fixture)
-        with self.assertRaisesRegex(policy.ConfigError, r"checks\.clones\.min_tokens:.*reason.*50"):
+        with self.assertRaisesRegex(policy.ConfigError, r"checks\.lint\.budget_seconds:.*reason.*50"):
             load_config(self.repo)
 
         for reason in ('" "', '42'):
             with self.subTest(reason=reason):
-                self.write_config(fixture + f"reasons.min_tokens = {reason}\n")
-                with self.assertRaisesRegex(policy.ConfigError, r"checks\.clones\.reasons\.min_tokens:"):
+                self.write_config(fixture + f"reasons.budget_seconds = {reason}\n")
+                with self.assertRaisesRegex(policy.ConfigError, r"checks\.lint\.reasons\.budget_seconds:"):
                     load_config(self.repo)
 
-        history = fixture + 'reasons.min_tokens = "use the pinned tool default"\n\n[history]\ncommits = 17\n'
+        absent = BASE_CONFIG + """
+[checks.lint]
+adapter = "lint"
+reasons.budget_seconds = "fixture cutoff"
+"""
+        self.write_config(absent)
+        with self.assertRaisesRegex(
+            policy.ConfigError,
+            r"checks\.lint\.reasons\.budget_seconds: expected a key with an integer value",
+        ):
+            load_config(self.repo)
+
+        history = fixture + 'reasons.budget_seconds = "fixture cutoff"\n\n[history]\ncommits = 17\n'
         self.write_config(history)
         with self.assertRaisesRegex(policy.ConfigError, r"history: unknown key"):
             load_config(self.repo)
         self.write_config(history + 'reasons.commits = "include the fixture commits"\n')
         with self.assertRaisesRegex(policy.ConfigError, r"history: unknown key"):
             load_config(self.repo)
-
-    def test_reason_for_absent_or_zero_key_is_refused(self) -> None:
-        for threshold in ("", "threshold = 0\n"):
-            with self.subTest(threshold=threshold):
-                self.write_config(THRESHOLD_POLICY + threshold + 'reasons = {threshold = "fixture cutoff"}\n')
-                with self.assertRaisesRegex(policy.ConfigError, r"checks\.crap\.reasons\.threshold:"):
-                    load_config(self.repo)
 
     def test_module_graph_rejects_shared_base_as_an_unknown_key(self) -> None:
         self.write_config(MODULE_POLICY.replace(MODULE_CHECK, MODULE_CHECK + 'shared_base = "HEAD"\n'))
@@ -346,55 +337,6 @@ min_tokens = 50
             "0 capture groups",
         )
 
-    def test_python_crap_requires_a_known_check(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'requires = "missing"\n',
-            "checks.crap.requires",
-            "unknown check 'missing'",
-        )
-
-    def test_python_crap_requires_a_python_tests_check(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'requires = "smoke"\n',
-            "checks.crap.requires",
-            "'smoke' is a source_chars check",
-        )
-
-    def test_python_crap_requires_an_earlier_check(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-            'requires = "tests"\n'
-            '\n[checks.tests]\nadapter = "tests"\n'
-            '[checks.tests.python]\n'
-            'run = ["{python}", "-m", "unittest"]\n'
-            'tests_pattern = "Ran (\\\\d+) tests"\n',
-            "checks.crap.requires",
-            "'tests'",
-            "declared earlier",
-        )
-
-    def test_python_crap_threshold_must_be_finite(self) -> None:
-        for value in ("inf", "nan"):
-            with self.subTest(value=value):
-                self.config_error(
-                    BASE_CONFIG
-                    + '\n[checks.tests]\nadapter = "tests"\n'
-                    '[checks.tests.python]\n'
-                    'run = ["{python}", "-m", "unittest"]\n'
-                    'tests_pattern = "Ran (\\\\d+) tests"\n'
-                    '\n[checks.crap]\nadapter = "crap"\npython = {}\n'
-                    'requires = "tests"\n'
-                    f"threshold = {value}\n",
-                    "checks.crap.threshold",
-                    "finite",
-                )
-
-
     def test_scalar_reader_messages_match_the_pre_table_readers(self) -> None:
         path = Path("/policy.toml")
         cases: tuple[tuple[str, RawTable, dict[str, object], str], ...] = (
@@ -496,7 +438,7 @@ min_tokens = 50
     def test_elisp_decision_rules_are_an_unknown_key(self) -> None:
         prefix = (BASE_CONFIG + '\n[checks.legacy-tests]\nadapter = "tests"\n'
                   '[checks.legacy-tests.lisp]\nsuite = "tests/suite.el"\n'
-                  '[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
+                  '[checks.crap]\nadapter = "crap"\n'
                   '[checks.crap.lisp]\n')
         self.add_file("tests/suite.el", "")
         self.config_error(prefix + 'decision_rules = { branch = ["if"] }\n',
@@ -583,9 +525,6 @@ adapter = "comments"
 [checks.chars]
 adapter = "source_chars"
 
-[names]
-banned = []
-min_length = 1
 
 [api_shape]
 error_root = "app.errors.AppError"

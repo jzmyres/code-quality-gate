@@ -26,12 +26,10 @@ _MOVE_RULE = "move"
 
 
 def _parse_spec(
-    raw: policy.RawTable, _root: Path, path: Path, key: str,
+    _raw: policy.RawTable, _root: Path, _path: Path, _key: str,
 ) -> policy.ParsedSpec:
-    """Read the bound a production file's used names may not exceed."""
-    table = policy.PolicyTable(raw, path, key)
-    threshold = table.integer("threshold", _STANDARD_BOUND, minimum=0)
-    return policy.ParsedSpec(None, "module-depth/1", ("static",), threshold=threshold)
+    """Give the fixed bound a production file's used names may not exceed."""
+    return policy.ParsedSpec(None, "module-depth/1", ("static",), threshold=_STANDARD_BOUND)
 
 
 type _Binding = tuple[str, str, str]
@@ -286,7 +284,7 @@ _COMPARISON = "names moved from a base file to another file and still used by ot
 
 ADAPTER = AdapterDescriptor(
     "module_depth",
-    ("threshold",),
+    (),
     _parse_spec,
     _run,
     runs_suite=False,

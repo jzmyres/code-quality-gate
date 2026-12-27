@@ -35,12 +35,8 @@ SHAPE_CHECKS = (
     'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
     "\n[checks.crap]\n"
     'adapter = "crap"\npython = {}\n'
-    'requires = "tests"\n'
-    "threshold = 6\n"
-    'reasons.threshold = "exercise CRAP at the standard threshold"\n'
     "\n[checks.shape]\n"
     'adapter = "shape"\n'
-    'crap_check = "crap"\n'
 )
 
 BASE_FILES = {

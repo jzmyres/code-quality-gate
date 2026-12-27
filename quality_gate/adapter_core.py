@@ -133,11 +133,18 @@ class SourceGap(NamedTuple):
     driver: str
 
 
-def _test_check_dependencies(requires: str | None, earlier: list[CheckDef]) -> list[str]:
-    """Name the configured test check, or every earlier check producing tests."""
+def _test_check_dependencies(
+    requires: str | None, earlier: list[CheckDef], coverage: str | None = None,
+) -> list[str]:
+    """Name the configured test check, or earlier checks producing tests or covering COVERAGE."""
     if requires is not None:
         return [requires]
-    return [check.id for check in earlier if check.produces_tests]
+    matches: Callable[[CheckDef], bool] = (
+        (lambda check: coverage in check.suite_coverage) if coverage is not None
+        else (lambda check: check.produces_tests)
+    )
+    ids = [check.id for check in earlier if matches(check)]
+    return ids[:1] if coverage is not None else ids
 
 
 @dataclass(frozen=True)
@@ -175,7 +182,6 @@ class AdapterDescriptor:
     read_only_graph: bool = False
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
-    explicit_suite_only: bool = False
     depends_on_prior_suite_coverage: bool = True
     provides_suite_coverage: bool = False
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
@@ -281,9 +287,9 @@ class AdapterDescriptor:
         self, requires: str | None, earlier: list[CheckDef]
     ) -> tuple[str, ...]:
         """Return the required check ids from the validated earlier checks."""
-        if not self.requires_tests or self.explicit_suite_only:
+        if not self.requires_tests:
             return tuple(_test_check_dependencies(requires, []))
-        dependencies = _test_check_dependencies(requires, earlier)
+        dependencies = _test_check_dependencies(requires, earlier, self.requires_suite_coverage)
         if self.depends_on_prior_suite_coverage:
             for check in earlier:
                 descriptor = check.descriptor

@@ -270,13 +270,8 @@ else:
 """
 
 
-def with_clones(*, min_tokens: int = 50) -> str:
-    return BASE_CONFIG + (
-        "\n[checks.clones]\n"
-        'adapter = "clones"\n'
-        f"min_tokens = {min_tokens}\n"
-        'reasons.min_tokens = "exercise the configured minimum clone size"\n'
-    )
+def with_clones() -> str:
+    return BASE_CONFIG + "\n[checks.clones]\nadapter = \"clones\"\n"
 
 
 

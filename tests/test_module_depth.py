@@ -9,13 +9,12 @@ from support import (
     BASE_CONFIG, FixtureCase, only_finding, output, report_rows, report_text,
 )
 
-from quality_gate import adapters, checks, languages
+from quality_gate import adapters, checks, languages, module_depth
 from quality_gate.files import SourceLanguage
 
 __all__ = ()
 
 
-_BOUND_OF_ONE = 'threshold = 1\nreasons.threshold = "make two used names over the bound"\n'
 
 
 class ModuleDepthTests(FixtureCase):
@@ -31,9 +30,11 @@ class ModuleDepthTests(FixtureCase):
         self.write_config(BASE_CONFIG + """
 [checks.module-depth]
 adapter = "module_depth"
-""" + ("threshold = 0\n" if outcome is None else ""))
+""")
         self.git("add", "-A")
-        result = self.run_qg("check", "--only", "module-depth", "--json")
+        bound = module_depth._STANDARD_BOUND if outcome is not None else 0
+        with mock.patch.object(module_depth, "_STANDARD_BOUND", bound):
+            result = self.run_qg("check", "--only", "module-depth", "--json")
         check = self.check_by_id(self.parse_json(result), "module-depth")
         outcome = outcome or ("fail" if check["findings"] else "pass")
         self.assertEqual(result.returncode, 0 if outcome == "pass" else 1, output(result))
@@ -161,7 +162,7 @@ adapter = "module_depth"
                 "from a.defs import one\nimport c.moved\n"
                 "print(one(), local_value, attr_value, moved)\n"
             ),
-        }, _BOUND_OF_ONE)
+        }, 1)
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def _module_rows(self, check: dict[str, object]) -> dict[str, dict[str, object]]:
@@ -224,13 +225,13 @@ adapter = "module_depth"
         self.assertLess(message.index("extra_name"), message.index("entry_0"))
 
     def _judge_change(
-        self, base: dict[str, str], change: dict[str, str | None], policy: str = "",
+        self, base: dict[str, str], change: dict[str, str | None], bound: int | None = None,
     ) -> dict[str, object]:
         """Commit BASE, write CHANGE over it, where None deletes a file, and judge the change."""
         (self.repo / "a.py").unlink(missing_ok=True)
         for path, content in base.items():
             self.add_file(path, content)
-        self.write_config(BASE_CONFIG + "\n[checks.module-depth]\nadapter = \"module_depth\"\n" + policy)
+        self.write_config(BASE_CONFIG + "\n[checks.module-depth]\nadapter = \"module_depth\"\n")
         self.commit_all("base")
         for path, changed in change.items():
             if changed is None:
@@ -238,7 +239,9 @@ adapter = "module_depth"
             else:
                 self.add_file(path, changed)
         self.commit_all("change")
-        result = self.run_qg("check", "--only", "module-depth", "--json", "--diff-base", "HEAD^")
+        effective = module_depth._STANDARD_BOUND if bound is None else bound
+        with mock.patch.object(module_depth, "_STANDARD_BOUND", effective):
+            result = self.run_qg("check", "--only", "module-depth", "--json", "--diff-base", "HEAD^")
         return self.check_by_id(self.parse_json(result), "module-depth")
 
     def test_moving_used_names_to_a_new_file_still_counts_against_the_base_file(self) -> None:
@@ -299,7 +302,7 @@ adapter = "module_depth"
             "c/first.py": "def one(): return 1\n",
             "c/second.py": "def two(): return 2\n",
             "b/user.py": "from c.first import one\nfrom c.second import two\none()\ntwo()\n",
-        }, _BOUND_OF_ONE)
+        }, 1)
         finding = only_finding(check)
         self.assertEqual((finding["file"], finding["rule"]), ("a/defs.py", "module_depth/move"))
         self.assertIn("2 of them moved out by this change", report_text(finding, "message"))
@@ -312,7 +315,7 @@ adapter = "module_depth"
             "a/defs.py": "def one(): return 1\n",
             "c/moved.py": "def two(): return 1 + 1\n",
             "b/user.py": "from a.defs import one\nfrom c.moved import two\none()\ntwo()\n",
-        }, _BOUND_OF_ONE)
+        }, 1)
         finding = only_finding(check)
         self.assertEqual((finding["file"], finding["count"]), ("a/defs.py", 2))
 
@@ -323,7 +326,7 @@ adapter = "module_depth"
         }, {
             "a/defs.py": "from c.moved import helper\ndef one(): return helper()\n",
             "c/moved.py": "def helper(): return 1\n",
-        }, _BOUND_OF_ONE)
+        }, 1)
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def test_a_duplicate_deleted_in_favour_of_an_unchanged_file_is_not_a_move(self) -> None:
@@ -334,7 +337,7 @@ adapter = "module_depth"
         }, {
             "a/defs.py": "def one(): return 1\n",
             "b/user.py": "from a.defs import one\nfrom c.kept import two\none()\ntwo()\n",
-        }, _BOUND_OF_ONE)
+        }, 1)
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def test_names_moved_out_of_a_deleted_test_file_do_not_count_against_it(self) -> None:
@@ -346,7 +349,7 @@ adapter = "module_depth"
             "c/first.py": "def one(): return 1\n",
             "c/second.py": "def two(): return 2\n",
             "b/user.py": "from c.first import one\nfrom c.second import two\none()\ntwo()\n",
-        }, _BOUND_OF_ONE)
+        }, 1)
         self.assertEqual((check["outcome"], check["findings"]), ("pass", []), check["reason"])
 
     def test_a_changed_file_without_a_reader_leaves_the_move_rule_measured(self) -> None:
@@ -359,9 +362,7 @@ adapter = "module_depth"
         }
         for path, content in base_files.items():
             self.add_file(path, content)
-        self.write_config(
-            BASE_CONFIG + '\n[checks.module-depth]\nadapter = "module_depth"\n' + _BOUND_OF_ONE
-        )
+        self.write_config(BASE_CONFIG + '\n[checks.module-depth]\nadapter = "module_depth"\n')
         self.commit_all("base")
         self.add_file("a/defs.py", "def one(): return 1\n")
         self.add_file(
@@ -376,7 +377,9 @@ adapter = "module_depth"
             **adapters.language_drivers(),
             SourceLanguage.LISP: replace(lisp, shape_facts=None),
         }
-        with mock.patch.object(checks, "language_drivers", return_value=drivers):
+        with mock.patch.object(checks, "language_drivers", return_value=drivers), mock.patch.object(
+            module_depth, "_STANDARD_BOUND", 1,
+        ):
             result, document = self.run_json("--only", "module-depth", "--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 1, output(result))
         inventory = self.check_by_id(document, "inventory")

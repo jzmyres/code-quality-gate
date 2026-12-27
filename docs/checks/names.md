@@ -19,8 +19,8 @@ for the Ruff floor and exemption refusals.
 
 The `names` adapter uses Python's AST and the Emacs Lisp batch reader to
 measure source bindings. The standard profile owns the banned spellings `x`, `tmp`, `temp`, `data`,
-`obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s` and the minimum length 2. A policy
-that sets `[names]` is refused with the key named.
+`obj`, `res`, `val`, `ret`, `foo`, `bar`, `baz`, `l` and `s` and the minimum length 2. `[names]` is
+not a policy table; setting it is refused as an unknown key.
 Comprehension and loop index bindings and the discard name `_` are exempt.
 Leading and trailing underscores do not count toward length or hide a banned name.
 

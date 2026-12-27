@@ -54,7 +54,6 @@ def verification_with_crap_config() -> str:
     block = (
         "[checks.crap]\n"
         'adapter = "crap"\n'
-        'requires = "tests"\n'
         "[checks.crap.python]\n"
         "\n"
     )
@@ -65,7 +64,6 @@ def crap_check_block(identifier: str) -> str:
     return (
         f"[checks.{identifier}]\n"
         'adapter = "crap"\n'
-        'requires = "tests"\n'
         f"[checks.{identifier}.python]\n"
         "\n"
     )
@@ -92,10 +90,7 @@ def verification_with_later_tests_and_crap_config() -> str:
     text = text.replace(
         "[checks.verification]", tests2 + "[checks.audit]",
     )
-    crap = crap_check_block("risk").replace(
-        'requires = "tests"', 'requires = "tests2"'
-    )
-    return text + crap
+    return text + crap_check_block("risk")
 
 
 def verification_with_two_crap_config() -> str:

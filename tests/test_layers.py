@@ -34,9 +34,6 @@ tests_pattern = 'Ran (\d+) tests?'
 [checks.crap]
 adapter = "crap"
 python = {}
-requires = "tests"
-threshold = 6
-reasons.threshold = "exercise CRAP at the standard threshold"
 """
 class LayerOrderTests(FixtureCase):
     def setUp(self) -> None:

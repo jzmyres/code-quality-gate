@@ -55,8 +55,6 @@ from support import (
     FixtureCase,
     _FixtureSources,
     assert_base_measurement,
-    fixture_check,
-    fixture_config,
     fixture_context,
     output,
     report_array,
@@ -99,7 +97,6 @@ from quality_gate.shape import (
     _clone_pairs,
     _cpf_findings,
     _cpf_targets,
-    _crap_limit,
     _findings,
     _hunks,
     _longest_common_run,
@@ -118,11 +115,7 @@ __all__ = ()
 CallSite = partial(languages.CallSite, namespace=SourceLanguage.PYTHON.call_namespace)
 
 
-SHAPE_TABLE = (
-    "\n[checks.shape]\n"
-    'adapter = "shape"\n'
-    'crap_check = "crap"\n'
-)
+SHAPE_TABLE = "\n[checks.shape]\nadapter = \"shape\"\n"
 
 TEST_CHECK = (
     "\n[checks.tests]\n"
@@ -134,15 +127,12 @@ TEST_CHECK = (
 
 CRAP_CHECK = (
     "\n[checks.crap]\n"
-    'adapter = "crap"\npython = {}\n'
-    'requires = "tests"\n'
-    "threshold = 6\n"
-    'reasons.threshold = "exercise CRAP at the standard threshold"\n'
+    'adapter = "crap"\n'
+    "[checks.crap.python]\n"
 )
 
-
-def shape_config(*, extra: str = "", table: str = SHAPE_TABLE) -> str:
-    return BASE_CONFIG + TEST_CHECK + CRAP_CHECK + table + extra
+def shape_config(*, extra: str = "") -> str:
+    return BASE_CONFIG + TEST_CHECK + CRAP_CHECK + SHAPE_TABLE + extra
 
 
 COMPLEX_BASE = """\
@@ -1373,50 +1363,13 @@ class InputTests(ShapeCase):
 
 
 class KeyTests(ShapeCase):
-    def run_config(self, extra: str = "", table: str = SHAPE_TABLE) -> subprocess.CompletedProcess[str]:
-        self.write_config(shape_config(extra=extra, table=table))
+    def run_config(self, extra: str = "") -> subprocess.CompletedProcess[str]:
+        self.write_config(shape_config(extra=extra))
         return self.run_qg("check", "--only", "shape")
 
     def assert_config_error(self, result: subprocess.CompletedProcess[str], needle: str) -> None:
         self.assertEqual(result.returncode, 2, output(result))
         self.assertIn(needle, output(result))
-
-    def test_max_chain_must_be_a_positive_integer(self) -> None:
-        for value in ("0", '"seven"', "true", "2.5"):
-            with self.subTest(value=value):
-                result = self.run_config(extra=f"max_chain = {value}\n")
-                self.assert_config_error(result, "checks.shape.max_chain")
-
-    def test_clone_min_tokens_must_be_at_least_20(self) -> None:
-        self.base_commit()
-        for value in ("19", "0", '"thirty"'):
-            with self.subTest(value=value):
-                result = self.run_config(extra=f"clone_min_tokens = {value}\n")
-                self.assert_config_error(result, "checks.shape.clone_min_tokens")
-        result = self.run_config(
-            extra='clone_min_tokens = 50\nreasons.clone_min_tokens = "allow a larger minimum"\n'
-        )
-        self.assertEqual(result.returncode, 0, output(result))
-
-    def test_clone_similarity_must_be_a_finite_number_from_0_5_to_1(self) -> None:
-        for value in ("0.49", "1.01", "nan", "inf", '"high"'):
-            with self.subTest(value=value):
-                result = self.run_config(extra=f"clone_similarity = {value}\n")
-                self.assert_config_error(result, "checks.shape.clone_similarity")
-
-    def test_crap_check_must_name_a_declared_check(self) -> None:
-        result = self.run_config(table=SHAPE_TABLE.replace(
-            'crap_check = "crap"', 'crap_check = "mystery"'
-        ))
-        self.assert_config_error(result, "crap_check 'mystery'")
-        self.assertIn("unknown check", output(result))
-
-    def test_crap_check_must_name_a_crap_check(self) -> None:
-        table = SHAPE_TABLE.replace('crap_check = "crap"', 'crap_check = "smoke"')
-        self.write_config(shape_config(table=table))
-        result = self.run_qg("check", "--only", "shape")
-        self.assert_config_error(result, "crap_check 'smoke'")
-        self.assertIn("got source_chars check 'smoke'", output(result))
 
     def test_an_unknown_key_is_a_configuration_error(self) -> None:
         result = self.run_config(extra="max_chain_length = 3\n")
@@ -1436,7 +1389,7 @@ def function_node(source: str) -> ast.FunctionDef:
 
 
 def shape_spec() -> _ShapeSpec:
-    return _ShapeSpec(6, 30, 0.95, "crap")
+    return _ShapeSpec(6, 30, 0.95)
 
 
 CPF_HELPER_SOURCE = {
@@ -1623,29 +1576,6 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(_wrapper_call(
             syntax_node(ast.parse("f(data)", mode="eval").body, ast.Call), ["f"]
         ))
-
-    def test_crap_limit_returns_the_named_threshold(self) -> None:
-        from support_crap import crap_descriptor
-
-        check = fixture_check("crap", "crap", threshold=4.5)
-        crap_languages = sorted(
-            name for name, record in languages.Languages(language_drivers()).items()
-            if record.crap is not None
-        )
-        self.assertIn(SourceLanguage.BASH, crap_languages)
-        for language in crap_languages:
-            with self.subTest(language=language):
-                scored = replace(check, descriptor=crap_descriptor(language))
-                self.assertEqual(_crap_limit(fixture_config(checks={"crap": scored}), shape_spec()), 4.5)
-        expected = "expected the id of a crap check"
-        with self.assertRaises(policy.GateError) as unknown:
-            _crap_limit(fixture_config(), shape_spec())
-        self.assertIn(f"{expected}, got an unknown check", str(unknown.exception))
-
-        other = fixture_check("crap", "source_chars", threshold=4.5)
-        with self.assertRaises(policy.GateError) as unsupported:
-            _crap_limit(fixture_config(checks={"crap": other}), shape_spec())
-        self.assertIn(f"{expected}, got source_chars check 'crap'", str(unsupported.exception))
 
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(

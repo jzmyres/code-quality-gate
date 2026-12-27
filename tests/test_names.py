@@ -13,10 +13,6 @@ __all__ = ()
 
 
 NAMES_POLICY = BASE_CONFIG + '''
-[names]
-banned = ["data", "x"]
-min_length = 2
-
 [checks.names]
 adapter = "names"
 

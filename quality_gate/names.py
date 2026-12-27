@@ -6,7 +6,7 @@ from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path, PurePosixPath
 
-from . import comments, policy, static_findings, thresholds
+from . import comments, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
     skip_language,
@@ -25,6 +25,18 @@ from .runner import CheckDeadline
 
 STANDARD_BANNED_NAMES = tuple("x tmp temp data obj res val ret foo bar baz l s".split())
 STANDARD_MIN_NAME_LENGTH = 2
+
+
+def _problem(name: str) -> tuple[str, str] | None:
+    """Name the rule a binding's spelling breaks and the reason, ignoring its outer underscores."""
+    spelling = name.strip("_")
+    if name == "_":
+        return None
+    if name in STANDARD_BANNED_NAMES or spelling in STANDARD_BANNED_NAMES:
+        return "banned", "banned name"
+    if len(spelling) < STANDARD_MIN_NAME_LENGTH:
+        return "min_length", f"expected at least {STANDARD_MIN_NAME_LENGTH} characters"
+    return None
 
 
 @dataclass(frozen=True)
@@ -81,15 +93,13 @@ def _run(
 ) -> CheckResult:
     """Compare language binding evidence with naming constraints."""
     _, run, selected, _ = adapter_selection(context)
-    constraints = context.config.names
-    assert constraints is not None
     files = source_languages(context.root, selected, context.classes)
     bindings, errors = comments.measure_languages(
         source, files, driver_for=driver_for, missing=skip_language,
     )
     if errors:
         return run.failed(GateError("\n".join(error.text for error in errors)))
-    return _report(run, _findings(bindings, constraints.problem))
+    return _report(run, _findings(bindings, _problem))
 
 
 def _report(run: CheckRun, findings: list[_Finding]) -> CheckResult:
@@ -155,6 +165,6 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=CatalogRule.catalog(
-        ("python", "lisp"), *policy.NAMES_KEYS, "private_prefix", "file_prefix",
+        ("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix",
     ),
 )

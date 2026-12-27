@@ -65,7 +65,7 @@ class _SleepSpec:
 
 def _parse_sleep(raw: policy.RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
     table = policy.PolicyTable(raw, path, full_key)
-    threshold = table.number("threshold") if "threshold" in raw else None
+    threshold = table.number("threshold", minimum=0) if "threshold" in raw else None
     return ParsedSpec(
         _SleepSpec(
             table.integer("sleep_seconds"),

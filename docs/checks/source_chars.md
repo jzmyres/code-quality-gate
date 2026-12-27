@@ -15,7 +15,7 @@ never followed and never read, and that subject gates like any other.
 The table is fixed: TAB, LF, and CR only as part of CRLF are allowed; a form feed is allowed only at
 the start of a line as an Emacs page separator. NUL and the other C0 controls, bare CR, ESC, DEL,
 C1 controls (`U+0080`–`U+009F`), and bidi controls (`U+202A`–`U+202E`, `U+2066`–`U+2069`) are
-rejected. The two-character escape `\r` is text, not a CR byte, and is not flagged. The character table is gate data; a policy that sets `allow` or `deny` is refused with the key named. The check always scans the whole selected tree; policy `scope`, `base` and `include_untracked` settings are unknown keys and refused.
+rejected. The two-character escape `\r` is text, not a CR byte, and is not flagged. The character table is gate data; `allow` and `deny` are not policy keys and setting either is refused as an unknown key. The check always scans the whole selected tree; policy `scope`, `base` and `include_untracked` settings are unknown keys and refused.
 
 Each finding has a `subject` of `PATH:U+XXXX`, a `value` equal to the total number of occurrences, a
 `location` of `PATH:LINE:COLUMN` for the first occurrence, a `measurement` containing that first

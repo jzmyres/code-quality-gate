@@ -3713,7 +3713,7 @@ adapter = "clones"
             keys=("path", "replacement", "status"), parse=parse, run=run,
         )
         self.enterContext(mock.patch.dict(adapters.ADAPTERS, {descriptor.name: descriptor}))
-        reason = 'reasons.status = "exercise a failing rewrite check"\n' if status else ""
+        reason = 'reasons.status = "exercise a rewrite check"\n'
         self.write_config(self.read_file("quality-gate.toml") + f"""
 [checks.rewrite]
 adapter = "rewrite-fixture"

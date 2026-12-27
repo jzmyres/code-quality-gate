@@ -27,6 +27,7 @@ from support_crap import crap_config
 __all__ = ()
 
 sys.path.insert(0, str(GATE))
+crap = importlib.import_module("quality_gate.crap")
 python_crap = importlib.import_module("quality_gate.python_crap")
 
 
@@ -134,20 +135,21 @@ class PythonCrapTests(FixtureCase):
             "        self.assertEqual(choose(True), 1)\n"
             "        self.assertEqual(early(True), 1)\n"
         )
-        self.write_config(crap_config(threshold=2))
-        result, document, crap = self.run_crap()
+        self.write_config(crap_config())
+        with mock.patch.object(crap, "DEFAULT_CRAP_THRESHOLD", 2):
+            result, document, crap_check = self.run_crap()
         tests = self.check_by_id(document, "tests")
         self.assertEqual(tests["outcome"], "pass", output(result))
         self.assertEqual(tests["measurement"], {"tests": 1})
-        self.assertNotIn("coverage_mode", report_object(crap, "measurement"))
-        self.assertEqual(crap["metric_version"], "python-lines/1")
-        findings = self.findings(crap)
+        self.assertNotIn("coverage_mode", report_object(crap_check, "measurement"))
+        self.assertEqual(crap_check["metric_version"], "python-lines/1")
+        findings = self.findings(crap_check)
         self.assertAlmostEqual(findings["pkg/choice.py:choose"]["value"], 2.0)
         self.assertAlmostEqual(findings["pkg/choice.py:early"]["value"], 2.864)
         self.assertNotIn("branches", findings["pkg/choice.py:choose"]["measurement"])
 
     def test_fractional_excess_over_the_mark_is_printed_exactly(self) -> None:
-        self.write_config(crap_config(threshold=6))
+        self.write_config(crap_config())
         total, cut = 10000, 4980
         head = [
             "def split(stop):", "    if stop < 0:", "        return -1",
@@ -1192,10 +1194,11 @@ RISKY_SOURCE = (
 class CoverageConfigurationAttackTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
+        self.enterContext(mock.patch.object(crap, "DEFAULT_CRAP_THRESHOLD", 8))
         (self.repo / "a.py").unlink()
         self.add_file("pkg/__init__.py", "")
         self.add_file("pkg/risky.py", RISKY_SOURCE)
-        self.write_config(crap_config(threshold=8))
+        self.write_config(crap_config())
         self.fixture_gate()
 
     def add_covering_test(self, *, tamper: bool) -> None:
@@ -1259,7 +1262,7 @@ class CoverageConfigurationAttackTests(FixtureCase):
         self.assertEqual(crap["findings"], [])
 
     def test_non_regular_coverage_configuration_is_refused_within_the_budget(self) -> None:
-        self.write_config(crap_config(threshold=8).replace(
+        self.write_config(crap_config().replace(
             "[checks.tests.python]\n",
             "[checks.tests.python]\nbudget_seconds = 1\n"
             'reasons.budget_seconds = "exercise the suite timeout"\n',
@@ -1319,6 +1322,13 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 "coverage_config_problem = _change_config_after_validation\n"
             )
         self.commit_all()
+        threshold = self.gate / "quality_gate" / "crap.py"
+        threshold.write_text(
+            threshold.read_text(encoding="utf-8").replace(
+                "DEFAULT_CRAP_THRESHOLD = 6", "DEFAULT_CRAP_THRESHOLD = 8",
+            ),
+            encoding="utf-8",
+        )
         result = subprocess.run(
             [sys.executable, "-I", str(self.gate / "qg.py"), "--repo", str(self.repo),
              "check", "--json"],

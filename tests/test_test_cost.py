@@ -15,8 +15,8 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import (
-    FixtureCase, SHARD_COMMAND, fixture_check, fixture_context, output, report_field, report_rows,
-    report_text, report_value,
+    BASE_CONFIG, FixtureCase, SHARD_COMMAND, fixture_check, fixture_context, output, report_field,
+    report_rows, report_text, report_value,
 )
 from support_elisp_tests import COST_CASES, MODULE, config as elisp_config
 from support_pytest import PYTEST_RUN, create_pytest_venv
@@ -36,10 +36,6 @@ _CPU_BURN = """\
 """
 _SLEEP = "    import time\n    time.sleep(0.12)\n    self.assertTrue(True)\n"
 _SUBJECT = "tests:test_sample.Sample.test_example"
-_CHANGED_CEILING = (
-    'max_changed_test_cost_medians = 38.0\n'
-    'reasons.max_changed_test_cost_medians = "exercise the changed-test cutoff"\n'
-)
 _MEASURED_READINGS = ((77.84, 105.34), (87.40, 104.83), (65.42, 93.57), (68.34, 80.84), (66.01, 77.13))
 _FAILED_READINGS = (256.61 - 28.15, 256.61)
 
@@ -47,15 +43,19 @@ _FAILED_READINGS = (256.61 - 28.15, 256.61)
 class TestCostTests(FixtureCase):
     """Exercise CPU budgets using the actual gate and suite drivers."""
 
-    def _configure(self, *, ceiling: float = 1.0, extra: str = "", run: str = SHARD_COMMAND) -> None:
+    def _configure(
+        self, *, ceiling: float = 1.0, changed_ceiling: float | None = None,
+        run: str = SHARD_COMMAND,
+    ) -> None:
         (self.repo / "a.py").unlink(missing_ok=True)
+        self.enterContext(mock.patch.object(test_cost, "STANDARD_CEILING", ceiling))
+        changed = ceiling if changed_ceiling is None else changed_ceiling
+        self.enterContext(mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", changed))
         config = tests_config(run=run)
-        self.write_config(config + textwrap.dedent(f"""
+        self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
-            max_test_cost_medians = {ceiling}
-            reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
-            """) + extra)
+            """))
 
     def _add_cases(self, *cases: tuple[str, str]) -> None:
         source = "import unittest\n\nclass Sample(unittest.TestCase):\n"
@@ -65,13 +65,13 @@ class TestCostTests(FixtureCase):
 
     def _add_ert_candidate(self, seconds: str) -> str:
         (self.repo / "a.py").unlink()
+        self.enterContext(mock.patch.object(test_cost, "STANDARD_CEILING", 4.0))
+        self.enterContext(mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", 4.0))
         config = elisp_config()
         self.write_config(config + textwrap.dedent("""
             [checks.test-cost]
             adapter = "test_cost"
             requires = "legacy-tests"
-            max_test_cost_medians = 4.0
-            reasons.max_test_cost_medians = "exercise ERT test cost confirmation"
             """))
         self.add_file("src/core.el", MODULE)
         path = "tests/suite.el"
@@ -222,13 +222,7 @@ class TestCostTests(FixtureCase):
 
     def test_cpu_burning_child_exceeds_the_ceiling(self) -> None:
         """Charge a test for CPU consumed in a child it waits for."""
-        self._configure(
-            ceiling=1.5,
-            extra=(
-                'max_changed_test_cost_medians = 1.5\n'
-                'reasons.max_changed_test_cost_medians = "exercise confirmation of child CPU"\n'
-            ),
-        )
+        self._configure(ceiling=1.5, changed_ceiling=1.5)
         self._add_cases(("test_quick", "    self.assertTrue(True)\n"))
         self.commit_all()
         self._add_cases(("test_example", _CPU_BURN), ("test_quick", "    self.assertTrue(True)\n"))
@@ -284,7 +278,7 @@ class TestCostTests(FixtureCase):
 
     def test_new_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
         """Judge an order-dependent reading by its cost alone."""
-        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=255.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         subject = self._add_order_dependent_test()
         cost = self._measure(0, "--diff-base", "HEAD")
         rows = report_rows(cost, "measurement", "changed_tests")
@@ -341,7 +335,7 @@ class TestCostTests(FixtureCase):
 
     def test_parts_of_a_split_test_answer_to_the_ceiling_together_when_run_alone(self) -> None:
         """Join the parts by their alone readings, and leave parts that cost less alone unreported."""
-        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=255.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         path = "tests/test_sample.py"
         self._add_timed_cases(*[0.01] * 6, 0.5)
         whole = self.read_file(path)
@@ -372,7 +366,7 @@ class TestCostTests(FixtureCase):
 
     def test_unchanged_test_below_the_ceiling_alone_is_not_confirmed(self) -> None:
         """Judge an unchanged test over its in-run ceiling by its cost alone."""
-        self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=50.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         subject = self._add_order_dependent_test(alone_cpu=0.45)
         self.commit_all()
         cost = self._measure(0, "--diff-base", "HEAD")
@@ -393,7 +387,7 @@ class TestCostTests(FixtureCase):
 
     def test_expensive_unchanged_test_is_confirmed_by_its_alone_reading(self) -> None:
         """Report an unchanged test that stays over its ceiling alone."""
-        self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=50.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         subject = self._add_order_dependent_test(alone_cpu=0.75)
         self.commit_all()
         cost = self._measure(1, "--diff-base", "HEAD")
@@ -430,8 +424,8 @@ class TestCostTests(FixtureCase):
         self.assertEqual(report_value(finding, "measurement", "reading"), "alone")
         self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
 
-    def _altered_finding(self, extra: str) -> dict[str, object]:
-        self._configure(ceiling=255.0, extra=extra, run=_UNITTEST_RUN)
+    def _altered_finding(self) -> dict[str, object]:
+        self._configure(ceiling=255.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         subject = self._add_expensive_test()
         self.commit_all()
         self._add_expensive_test("self.assertEqual(2 + 2, 4)")
@@ -442,14 +436,14 @@ class TestCostTests(FixtureCase):
 
     def test_altered_test_above_38_medians_alone_is_confirmed(self) -> None:
         """Confirm the stricter limit for a changed assertion."""
-        finding = self._altered_finding(_CHANGED_CEILING)
+        finding = self._altered_finding()
         self.assertEqual(finding["threshold"], 38.0)
         self.assertTrue(report_field(finding, bool, "measurement", "confirmed"))
         self.assertEqual(report_value(finding, "measurement", "alone_cost_medians"), 100.0)
 
     def test_expensive_unchanged_test_runs_once(self) -> None:
         """Use in-run cost for a test unchanged against the base."""
-        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=255.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         counter = self.base / "runs"
         self._add_expensive_test(
             f"with open({str(counter)!r}, 'a') as stream:\n"
@@ -463,7 +457,7 @@ class TestCostTests(FixtureCase):
 
     def test_candidate_that_fails_alone_is_not_measured(self) -> None:
         """Expose the selected test's failing outcome."""
-        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=255.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         subject = self._add_order_dependent_test(fail_alone=True)
         cost = self._measure(1, "--diff-base", "HEAD")
         self.assertEqual(cost["outcome"], "unsupported")
@@ -475,7 +469,7 @@ class TestCostTests(FixtureCase):
 
     def test_unchanged_candidate_that_fails_alone_is_not_measured(self) -> None:
         """Expose the selected unchanged test's failing outcome."""
-        self._configure(ceiling=50.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=50.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         subject = self._add_order_dependent_test(fail_alone=True)
         self.commit_all()
         cost = self._measure(1, "--diff-base", "HEAD")
@@ -495,7 +489,7 @@ class TestCostTests(FixtureCase):
         """Identify the adapter that lacks single-test execution."""
         from quality_gate import adapters
 
-        self._configure(ceiling=255.0, extra=_CHANGED_CEILING, run=_UNITTEST_RUN)
+        self._configure(ceiling=255.0, changed_ceiling=38.0, run=_UNITTEST_RUN)
         self._add_timed_cases(0.01, 0.01)
         self.commit_all()
         subject = self._add_expensive_test()
@@ -512,14 +506,6 @@ class TestCostTests(FixtureCase):
             str(cost["reason"]),
         )
         self.assertEqual(report_value(cost, "measurement", "confirmation", "rerun"), 0)
-
-    def test_changed_test_policy_key_applies_to_an_altered_test(self) -> None:
-        """Accept the renamed key and apply its configured threshold."""
-        finding = self._altered_finding(
-            'max_changed_test_cost_medians = 40.0\n'
-            'reasons.max_changed_test_cost_medians = "exercise the renamed policy key"\n',
-        )
-        self.assertEqual(finding["threshold"], 40.0)
 
     def test_sleep_does_not_spend_the_cpu_budget(self) -> None:
         """Retain elapsed wall time while judging CPU seconds alone."""
@@ -606,7 +592,10 @@ class TestCostTests(FixtureCase):
         self._configure(run=_UNITTEST_RUN)
         self._add_cases(("test_seen", "    self.assertTrue(True)\n"),
                         ("test_absent", "    self.skipTest('fixture')\n"))
-        result, document = self.run_json("--only", "test-cost", env=self.default_tool_env())
+        self.commit_all()
+        result, document = self.run_json(
+            "--only", "test-cost", "--diff-base", "HEAD", env=self.default_tool_env(),
+        )
         cost = self.check_by_id(document, "test-cost")
         self.assertEqual(cost["outcome"], "pass", result.stderr)
         suite, = report_rows(cost, "measurement", "suites")
@@ -633,9 +622,7 @@ class TestCostTests(FixtureCase):
         """Reject the retired key through the ordinary policy validation path."""
         self._configure(ceiling=2.0, run=_UNITTEST_RUN)
         self._add_timed_cases(1.0)
-        self.write_config(self.read_file("quality-gate.toml").replace(
-            "max_test_cost_medians", "max_test_cpu_seconds",
-        ))
+        self.write_config(self.read_file("quality-gate.toml") + "max_test_cpu_seconds = 1\n")
         result, _ = self.run_json("--only", "test-cost", env=self.default_tool_env())
         self.assertIn("unknown key", result.stderr)
         self.assertIn("max_test_cpu_seconds", result.stderr)
@@ -643,11 +630,7 @@ class TestCostTests(FixtureCase):
 
     def test_only_new_test_uses_the_stricter_diff_ceiling(self) -> None:
         """Keep the ordinary ceiling for an unchanged sibling."""
-        self._configure(
-            ceiling=2.0,
-            extra='max_changed_test_cost_medians = 0.25\n'
-                  'reasons.max_changed_test_cost_medians = "exercise the tighter cutoff for changed tests"\n',
-        )
+        self._configure(ceiling=2.0, changed_ceiling=0.25)
         self._add_cases(("test_existing", _CPU_BURN))
         self.commit_all()
         self._add_cases(
@@ -677,15 +660,6 @@ class TestCostTests(FixtureCase):
         """Confirm an over-budget changed pytest test by re-running that node alone."""
         pytest_python = create_pytest_venv(self.base / "pytest-venv")
         (self.repo / "a.py").unlink(missing_ok=True)
-        config = tests_config(
-            run=PYTEST_RUN, tests_pattern=r"(\d+) passed",
-        )
-        self.write_config(config + textwrap.dedent("""
-            [checks.test-cost]
-            adapter = "test_cost"
-            max_test_cost_medians = 255.0
-            reasons.max_test_cost_medians = "exercise the check-relative cost cutoff"
-            """) + _CHANGED_CEILING)
         base_tests = (
             "def test_fast_one() -> None:\n    assert True\n\n"
             "def test_fast_two() -> None:\n    assert True\n\n"
@@ -708,7 +682,15 @@ class TestCostTests(FixtureCase):
                 recorder.cpu_time = accumulate(intervals).__next__
             """))
         self.add_file("tests/test_sample.py", base_tests)
+        self.write_config(BASE_CONFIG)
         self.commit_all()
+        config = tests_config(
+            run=PYTEST_RUN, tests_pattern=r"(\d+) passed",
+        )
+        self.write_config(config + textwrap.dedent("""
+            [checks.test-cost]
+            adapter = "test_cost"
+            """))
         self.add_file(
             "tests/test_sample.py",
             base_tests + "\n"
@@ -744,12 +726,14 @@ class TestCostHelperTests(unittest.TestCase):
 
     def test_unchanged_candidate_with_spent_budget_is_not_measured(self) -> None:
         """Leave an over-ceiling unchanged test without a verdict when the budget is spent."""
-        check = fixture_check("test-cost", "test_cost", test_cost._TestCostSpec(None), threshold=50.0)
+        check = fixture_check(
+            "test-cost", "test_cost", test_cost._TestCostSpec(38.0), threshold=50.0,
+        )
         context = fixture_context(check=check, prefix="check: test-cost")
         suite = test_cost._SuiteCosts("tests", None)
         suite.measured["case"] = test_cost._Timing(1.0, 1.0)
         suite.measured["fast"] = test_cost._Timing(0.01, 0.01)
-        evidence = test_cost._CostEvidence([suite], test_cost._ChangedScope(), 0.01, None)
+        evidence = test_cost._CostEvidence([suite], test_cost._ChangedScope(commit="base"), 0.01, 38.0)
         with mock.patch.object(time, "monotonic", return_value=100.0):
             findings, measurement, reasons = test_cost._confirmed_costs(context, evidence, 50.0)
         self.assertEqual(reasons, ["alone run of tests:case: test-cost budget exhausted"])

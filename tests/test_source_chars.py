@@ -223,17 +223,6 @@ class SourceCharsCheckTests(FixtureCase):
         self.assertEqual(finding["location"], "pkg/mod.py:1:10")
         self.assertEqual(report_value(finding, "measurement", "codepoint"), "U+0000")
 
-    def test_fixed_allow_and_deny_tables_are_accepted(self) -> None:
-        self.write_config(
-            source_chars_config(
-                extra=f"allow = {ALLOW}\ndeny = {DENY}\n"
-            )
-        )
-        self.add_file("pkg/mod.py", "VALUE = 1\t\n")
-        result, document, check = self.run_source_check()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check["outcome"], "pass")
-
     def test_allow_or_deny_cannot_change_the_character_table(self) -> None:
         for key, value in (
             ("allow", '["tab"]'),

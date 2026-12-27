@@ -42,9 +42,6 @@ tests_pattern = '^Ran (\\d+) tests? in'
 [checks.crap]
 adapter = "crap"
 python = {}
-requires = "tests"
-threshold = 2
-reasons.threshold = "make the small coverage fixture produce a finding"
 
 [checks.tree]
 adapter = "module_graph"

@@ -408,140 +408,124 @@ tests_pattern = '(\\d+)'
         ))
         self.assertNotIn("scope", vars(shape))
         self.assertNotIn("base", vars(shape))
-        self.assertIsNotNone(config.names)
-        assert config.names is not None
-        self.assertEqual(set(config.names.banned), set(names.STANDARD_BANNED_NAMES))
-        self.assertEqual(config.names.min_length, names.STANDARD_MIN_NAME_LENGTH)
+        self.assertEqual(config.checks["names"].adapter, "names")
+        self.assertEqual(names.STANDARD_MIN_NAME_LENGTH, 2)
+        self.assertNotIn("names", vars(config))
         self.assertEqual(config.max_bytes, 10485760)
         self.assertEqual(config.history.commits, 500)
         untyped = config.checks["untyped-interior"].spec
         assert isinstance(untyped, _Policy)
         self.assertIn("json.loads", untyped.sources)
 
-    def test_fixed_standard_values_are_refused_with_the_key_named(self) -> None:
-        standard_names = (
-            '["x", "tmp", "temp", "data", "obj", "res", "val", "ret", "foo", "bar", "baz", '
-            '"l", "s"]'
-        )
+    def test_removed_standard_keys_are_unknown_with_the_allowed_keys(self) -> None:
         cases = (
-            (f'\n[names]\nbanned = {standard_names}\nmin_length = 2\n', "names.banned"),
-            (f'\n[names]\nbanned = {standard_names}\nmin_length = 3\n', "names.banned"),
-            ('\n[names]\nbanned = ["tmp"]\nmin_length = 2\n', "names.banned"),
-            (f'\n[names]\nbanned = {standard_names}\nmin_length = 1\n', "names.min_length"),
-            ('\n[hygiene]\nmax_bytes = 10485760\n', "hygiene.max_bytes"),
-            ('\n[hygiene]\nmax_bytes = 2048\n', "hygiene.max_bytes"),
-            ('\n[hygiene]\nmax_bytes = 20000000\n', "hygiene.max_bytes"),
+            ('\n[names]\nbanned = []\nmin_length = 2\n', "names:", "api_shape, checks"),
+            ('\n[hygiene]\nmax_bytes = 10485760\n', "hygiene.max_bytes:", "forbidden_paths"),
             (
-                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 50\n'
-                'reasons.min_tokens = "fixture reason"\n',
-                "checks.clones.min_tokens",
-            ),
-            (
-                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 51\n'
-                'reasons.min_tokens = "fixture reason"\n',
-                "checks.clones.min_tokens",
-            ),
-            (
-                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 49\n'
-                'reasons.min_tokens = "fixture reason"\n',
-                "checks.clones.min_tokens",
-            ),
-            (
-                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\nthreshold = 6\n'
-                'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
-                "checks.crap.threshold",
-            ),
-            (
-                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\nthreshold = 7\n'
-                'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
-                "checks.crap.threshold",
-            ),
-            (
-                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\nthreshold = 5\n'
-                'reasons.threshold = "fixture reason"\n[checks.crap.python]\n',
-                "checks.crap.threshold",
-            ),
-            ('\n[checks.lint-extra]\nadapter = "lint"\n', "checks.lint-extra.adapter"),
-            (
-                '\n[checks.shape]\nadapter = "shape"\n'
-                'max_chain = 6\nreasons.max_chain = "fixture reason"\n',
-                "checks.shape.max_chain",
-            ),
-            (
-                '\n[checks.shape]\nadapter = "shape"\n'
-                'max_chain = 7\nreasons.max_chain = "fixture reason"\n',
-                "checks.shape.max_chain",
-            ),
-            (
-                '\n[checks.shape]\nadapter = "shape"\n'
-                'clone_min_tokens = 30\nreasons.clone_min_tokens = "fixture reason"\n',
-                "checks.shape.clone_min_tokens",
-            ),
-            (
-                '\n[checks.shape]\nadapter = "shape"\n'
-                'clone_similarity = 0.95\nreasons.clone_similarity = "fixture reason"\n',
-                "checks.shape.clone_similarity",
-            ),
-            (
-                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 18\n'
-                'reasons.threshold = "fixture reason"\n',
-                "checks.module-depth.threshold",
-            ),
-            (
-                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 19\n'
-                'reasons.threshold = "fixture reason"\n',
-                "checks.module-depth.threshold",
-            ),
-            (
-                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_test_cost_medians = 153.0\nreasons.max_test_cost_medians = "fixture reason"\n',
-                "checks.test-cost.max_test_cost_medians",
-            ),
-            (
-                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_test_cost_medians = 154.0\nreasons.max_test_cost_medians = "fixture reason"\n',
-                "checks.test-cost.max_test_cost_medians",
-            ),
-            (
-                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_changed_test_cost_medians = 38.0\n'
-                'reasons.max_changed_test_cost_medians = "fixture reason"\n',
-                "checks.test-cost.max_changed_test_cost_medians",
-            ),
-            (
-                '\n[checks.untyped-interior]\nadapter = "untyped_interior"\n'
-                'sources = ["json.loads"]\n',
-                "checks.untyped-interior.sources[0]",
+                '\n[checks.clones]\nadapter = "clones"\nmin_tokens = 50\n',
+                "checks.clones.min_tokens:", "adapter, reasons",
             ),
             (
                 '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n[checks.crap.python]\n',
-                "checks.crap.requires",
+                "checks.crap.requires:", "adapter, reasons",
             ),
             (
-                '\n[checks.crap]\nadapter = "lint"\n',
-                "checks.crap.adapter",
+                '\n[checks.crap]\nadapter = "crap"\nthreshold = 6\n[checks.crap.python]\n',
+                "checks.crap.threshold:", "adapter, reasons",
             ),
             (
-                '\n[checks.names]\nadapter = "lint"\n',
-                "checks.names.adapter",
+                '\n[checks.shape]\nadapter = "shape"\nmax_chain = 6\n',
+                "checks.shape.max_chain:", "adapter, reasons",
             ),
             (
-                '\n[checks.source-chars]\nadapter = "source_chars"\n'
-                'allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]\n',
-                "checks.source-chars.allow",
+                '\n[checks.shape]\nadapter = "shape"\nclone_min_tokens = 30\n',
+                "checks.shape.clone_min_tokens:", "adapter, reasons",
             ),
             (
-                '\n[checks.source-chars]\nadapter = "source_chars"\n'
-                'deny = ["nul", "bare-cr", "esc", "del", "c1", "bidi"]\n',
-                "checks.source-chars.deny",
+                '\n[checks.shape]\nadapter = "shape"\nclone_similarity = 0.95\n',
+                "checks.shape.clone_similarity:", "adapter, reasons",
+            ),
+            (
+                '\n[checks.shape]\nadapter = "shape"\ncrap_check = "crap"\n',
+                "checks.shape.crap_check:", "adapter, reasons",
+            ),
+            (
+                '\n[checks.module-depth]\nadapter = "module_depth"\nthreshold = 18\n',
+                "checks.module-depth.threshold:", "adapter, reasons",
+            ),
+            (
+                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
+                'max_test_cost_medians = 153.0\n',
+                "checks.test-cost.max_test_cost_medians:", "adapter, reasons, requires",
+            ),
+            (
+                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
+                'max_changed_test_cost_medians = 38.0\n',
+                "checks.test-cost.max_changed_test_cost_medians:", "adapter, reasons, requires",
+            ),
+            (
+                '\n[checks.source-chars]\nadapter = "source_chars"\nallow = ["tab"]\n',
+                "checks.source-chars.allow:", "adapter, reasons",
+            ),
+            (
+                '\n[checks.source-chars]\nadapter = "source_chars"\ndeny = ["nul"]\n',
+                "checks.source-chars.deny:", "adapter, reasons",
             ),
         )
-        for addition, key in cases:
+        for addition, key, allowed in cases:
             with self.subTest(key=key, addition=addition):
                 self.write_config(self._minimal_policy() + addition)
-                with self.assertRaisesRegex(
-                    ConfigError, rf"{re.escape(key)}: fixed by the standard",
-                ):
+                with self.assertRaises(ConfigError) as raised:
+                    load_config(self.repo)
+                message = str(raised.exception)
+                self.assertIn(f"{key} unknown key", message)
+                self.assertIn(f"allowed keys: {allowed}", message)
+
+    def test_requires_must_name_an_earlier_tests_check(self) -> None:
+        earlier = """\
+schema = 2
+
+[api_shape]
+error_root = "errors.PackageError"
+
+[checks.tests]
+adapter = "tests"
+
+[checks.tests.python]
+run = ["python3", "-c", "print(1)"]
+tests_pattern = '(\\d+)'
+"""
+        later = earlier.replace(
+            "\n[checks.tests]",
+            '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n\n[checks.tests]',
+        )
+        cases = (
+            (
+                earlier + '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "missing"\n',
+                "unknown check 'missing'",
+            ),
+            (
+                earlier + '\n[checks.source-chars]\nadapter = "source_chars"\n'
+                '[checks.test-cost]\nadapter = "test_cost"\nrequires = "source-chars"\n',
+                "produces no tests",
+            ),
+            (later, "unknown check 'tests'"),
+            (
+                earlier + '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n'
+                '[checks.crap.python]\n',
+                "checks.crap.requires: unknown key",
+            ),
+            (
+                self._minimal_policy().replace(
+                    "[checks.tests]", "[checks.names]\nadapter = \"lint\"\n\n[checks.tests]",
+                ),
+                "checks.names.adapter: expected the standard adapter 'names', got 'lint'",
+            ),
+        )
+        for policy, expected in cases:
+            with self.subTest(expected=expected):
+                self.write_config(policy)
+                with self.assertRaisesRegex(ConfigError, re.escape(expected)):
                     load_config(self.repo)
 
     def test_a_check_added_to_the_standard_later_needs_no_policy_edit(self) -> None:

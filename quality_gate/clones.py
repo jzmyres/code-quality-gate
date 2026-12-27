@@ -25,7 +25,6 @@ from .policy import (
     GateError,
     Layer,
     ParsedSpec,
-    PolicyTable,
     RawTable,
     UnsupportedError,
 )
@@ -55,13 +54,11 @@ class _CloneSpec:
 
 
 def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str
+    _raw: RawTable, _root: Path, _path: Path, _full_key: str,
 ) -> ParsedSpec:
-    """Validate the clone threshold before invoking the detector."""
-    table = PolicyTable(raw, path, full_key)
-    min_tokens = table.integer(_MIN_TOKENS_FIELD, DEFAULT_MIN_TOKENS, minimum=1)
+    """Give the fixed clone threshold before invoking the detector."""
     return ParsedSpec(
-        _CloneSpec(min_tokens),
+        _CloneSpec(DEFAULT_MIN_TOKENS),
         "jscpd-clone-occurrences/1",
         ("duplication",),
         threshold=0,
@@ -701,7 +698,7 @@ def _run_clones(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "clones",
-    (_MIN_TOKENS_FIELD,),
+    (),
     _parse_spec,
     _run_clones,
     location_coverage="complete",
@@ -712,7 +709,8 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
-        0, required=True, repository_wide=True, coverage_priority=2, limits=(("min_tokens", 50),),
+        0, required=True, repository_wide=True, coverage_priority=2,
+        limits=((_MIN_TOKENS_FIELD, DEFAULT_MIN_TOKENS),),
         limit_reasons={
             "min_tokens": (
                 "jscpd's default minimum clone size (its --min-tokens default); the gate pins jscpd"

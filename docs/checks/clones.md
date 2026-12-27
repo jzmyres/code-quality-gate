@@ -19,7 +19,7 @@ excludes a code file from a clone check, and giving
 a `classes` key is refused as an unknown key. Each clone check runs jscpd with its JSON and SARIF reporters
 in a temporary directory, groups the SARIF clone fingerprints into subjects, and sends every fingerprint
 occurrence count through threshold evaluation. The adapter owns the detection configuration with
-filename format mappings from inventory, the configured `--min-tokens`, `--min-lines 5`, `--max-size` at the hygiene limit, an ignore
+filename format mappings from inventory, the standard `--min-tokens`, `--min-lines 5`, `--max-size` at the hygiene limit, an ignore
 pattern that matches nothing, `--no-gitignore` and a format list based on the languages recorded by
 inventory when they are all known. A selected file whose inventory language has no jscpd format is
 reported `not measured`, naming the file and language, and the check's outcome is `error`. Inline

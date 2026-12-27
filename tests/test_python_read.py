@@ -35,7 +35,7 @@ _CHECKS = {
     "variant-dispatch": "variant_dispatch",
     "unused": "unused",
 }
-_SHAPE_OPTIONS = 'crap_check = "fixture-crap"\n'
+_SHAPE_OPTIONS = ""
 _OPTIONS = {
     "untyped-interior": 'sources = []\n',
     "shape": _SHAPE_OPTIONS,
@@ -51,17 +51,10 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
 adapter = "crap"
-requires = "fixture-tests"
-threshold = 6
-reasons.threshold = "Set the shape measurement's CRAP limit"
 [checks.fixture-crap.python]
 
 [api_shape]
 error_root = "builtins.Exception"
-
-[names]
-banned = []
-min_length = 1
 """
 _BROKEN_PATH = "broken.py"
 _TERMS = 200_000

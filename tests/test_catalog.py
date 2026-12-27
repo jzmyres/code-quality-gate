@@ -49,10 +49,6 @@ _NOT_PROVEN = {
 _POLICY = """\
 schema = 2
 
-[names]
-banned = ["tmp"]
-min_length = 2
-
 [checks.names]
 adapter = "names"
 """
@@ -206,26 +202,6 @@ class CatalogFixtureTests(_CatalogCase):
         for rule in ("profile/ruff-floor",):
             for expect in ("flag", "pass"):
                 self.assertIn(f"{rule} any {expect} {expect}", proven)
-
-    def test_a_profile_flag_fixture_needs_its_own_refusal(self) -> None:
-        fixture = self.collect("profile-ruff-any-pass.toml")[0]
-        path = self.cases() / fixture
-        replacement = (
-            r'schema = 2\n\n[names]\nbanned = [\"x\", \"tmp\", \"temp\", \"data\", \"obj\", '
-            r'\"res\", \"val\", \"ret\", \"foo\", \"bar\", \"baz\", \"l\", \"s\"]\n'
-            r'min_length = 2'
-        )
-        path.write_text(
-            path.read_text(encoding="utf-8").replace("schema = 2", replacement),
-            encoding="utf-8",
-        )
-        result = self.catalog()
-        self.assertEqual(result.returncode, 1, output(result))
-        self.assertRegex(
-            result.stderr,
-            rf"{re.escape(fixture)}: profile/ruff-floor: not measured: \S+quality-gate\.toml: "
-            r"names\.banned: fixed by the standard",
-        )
 
     def test_unused_rules(self) -> None:
         self.prove("unused", *_LANGUAGES)

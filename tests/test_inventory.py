@@ -884,21 +884,16 @@ adapter = "path_scope"
                 self.assertIn("top-level key 'code'", text)
                 self.assertIn("inventory alone decides", text)
 
-    def test_hygiene_max_bytes_wrong_type_exits_2(self) -> None:
-        self.write_config(BASE_CONFIG + '\n[hygiene]\nmax_bytes = "big"\n')
-        result = self.run_qg("standard")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("hygiene.max_bytes", text)
-        self.assertIn("expected an integer", text)
-
-    def test_hygiene_max_bytes_negative_exits_2(self) -> None:
-        self.write_config(BASE_CONFIG + "\n[hygiene]\nmax_bytes = -1\n")
-        result = self.run_qg("standard")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("hygiene.max_bytes", text)
-        self.assertIn(">= 0", text)
+    def test_hygiene_max_bytes_is_an_unknown_key(self) -> None:
+        for value in ('"big"', "-1"):
+            with self.subTest(value=value):
+                self.write_config(BASE_CONFIG + f"\n[hygiene]\nmax_bytes = {value}\n")
+                result = self.run_qg("standard")
+                text = output(result)
+                self.assertEqual(result.returncode, 2, text)
+                self.assertIn("hygiene.max_bytes", text)
+                self.assertIn("unknown key", text)
+                self.assertIn("allowed keys: forbidden_paths", text)
 
     def test_other_invalid_config_values_exit_2(self) -> None:
         cases = [
@@ -922,24 +917,24 @@ adapter = "path_scope"
                 self.assertIn(key, text)
                 self.assertIn("expected", text)
 
-    def test_check_min_tokens_zero_exits_2(self) -> None:
-        self.write_config(
-            BASE_CONFIG
-            + '\n[checks.bad]\nadapter = "clones"\n'
-            'min_tokens = 0\n'
-        )
-        result = self.run_qg("standard")
-        text = output(result)
-        self.assertEqual(result.returncode, 2, text)
-        self.assertIn("checks.bad.min_tokens", text)
-        self.assertIn(">= 1", text)
-
-    def test_check_without_baseline_is_accepted(self) -> None:
+    def test_check_min_tokens_is_an_unknown_key(self) -> None:
         self.write_config(
             BASE_CONFIG
             + '\n[checks.bad]\nadapter = "clones"\n'
             'min_tokens = 50\n'
             'reasons.min_tokens = "exercise the standard minimum clone size"\n'
+        )
+        result = self.run_qg("standard")
+        text = output(result)
+        self.assertEqual(result.returncode, 2, text)
+        self.assertIn("checks.bad.min_tokens", text)
+        self.assertIn("unknown key", text)
+        self.assertIn("allowed keys: adapter, reasons", text)
+
+    def test_check_without_baseline_is_accepted(self) -> None:
+        self.write_config(
+            BASE_CONFIG
+            + '\n[checks.bad]\nadapter = "clones"\n'
         )
         result = self.run_qg("standard")
         text = output(result)

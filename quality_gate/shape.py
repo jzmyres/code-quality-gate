@@ -49,9 +49,7 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import (
-    Config, ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RULE_FIELD, RawTable,
-)
+from .policy import GateError, Layer, ParsedSpec, RULE_FIELD, RawTable
 from .consumers import measure_consumers
 from .thresholds import Finding, Location
 from .runner import CheckDeadline, RunResult, Scratch, Workers
@@ -90,25 +88,14 @@ class _ShapeSpec:
     max_chain: int
     clone_min_tokens: int
     clone_similarity: float
-    crap_check: str | None
 
 
 def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str
+    _raw: RawTable, _root: Path, _path: Path, _full_key: str,
 ) -> ParsedSpec:
-    """Validate the complexity prerequisite and structural cutoffs."""
-    table = PolicyTable(raw, path, full_key)
-    similarity = table.number("clone_similarity", DEFAULT_CLONE_SIMILARITY, minimum=0.5)
-    if similarity > 1.0:
-        raise ConfigError(
-            f"{path}: {full_key}.clone_similarity: expected a finite number "
-            f"in [0.5, 1.0], got {similarity:g}"
-        )
+    """Give the fixed structural cutoffs."""
     spec = _ShapeSpec(
-        table.integer("max_chain", DEFAULT_MAX_CHAIN, minimum=1),
-        table.integer("clone_min_tokens", DEFAULT_CLONE_MIN_TOKENS, minimum=20),
-        similarity,
-        table.string("crap_check") if "crap_check" in raw else None,
+        DEFAULT_MAX_CHAIN, DEFAULT_CLONE_MIN_TOKENS, DEFAULT_CLONE_SIMILARITY,
     )
     return ParsedSpec(spec, METRIC_VERSION, ("duplication",), threshold=0, diff_reference=DEFAULT_BASE)
 
@@ -670,25 +657,6 @@ def _shape_inputs(
         ), language=language, test_paths=context.test_paths)
         for language in sorted(active)
     ]
-
-
-def _crap_limit(config: Config, spec: _ShapeSpec) -> float:
-    if spec.crap_check is None:
-        return crap.DEFAULT_CRAP_THRESHOLD
-    expected = "expected the id of a crap check"
-    check = config.checks.get(spec.crap_check)
-    if check is None:
-        known = ", ".join(config.checks)
-        raise GateError(
-            f"crap_check {spec.crap_check!r}: {expected}, got an unknown check; known checks: {known}"
-        )
-    descriptor = check.descriptor
-    if descriptor is None or not descriptor.coverage_scored_functions or check.threshold is None:
-        raise GateError(
-            f"crap_check {spec.crap_check!r}: {expected}, "
-            f"got {check.adapter_label} check {check.id!r}"
-        )
-    return check.threshold
 
 
 def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:
@@ -2237,7 +2205,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
     spec = context.check.spec
     assert isinstance(spec, _ShapeSpec)
     try:
-        limit = _crap_limit(context.config, spec)
+        limit = crap.DEFAULT_CRAP_THRESHOLD
         base = context.base_override.for_scope(context.root, DEFAULT_BASE)
         CheckDeadline.mark("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
@@ -2360,7 +2328,7 @@ _SHAPE_REASON = "not derived: no recorded origin; derivation is queue row GTD"
 
 ADAPTER = AdapterDescriptor(
     "shape",
-    ("max_chain", "clone_min_tokens", "clone_similarity", "crap_check"),
+    (),
     _parse_spec,
     _run_shape,
     location_coverage="complete",
@@ -2375,7 +2343,11 @@ ADAPTER = AdapterDescriptor(
     ),
     profile_rule=ProfileRule(
         0, "shape_facts", required=True, coverage_priority=16,
-        limits=(("max_chain", 6), ("clone_min_tokens", 30), ("clone_similarity", 0.95)),
+        limits=(
+            ("max_chain", DEFAULT_MAX_CHAIN),
+            ("clone_min_tokens", DEFAULT_CLONE_MIN_TOKENS),
+            ("clone_similarity", DEFAULT_CLONE_SIMILARITY),
+        ),
         limit_reasons={
             "max_chain": _SHAPE_REASON,
             "clone_min_tokens": _SHAPE_REASON,

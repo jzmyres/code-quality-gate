@@ -770,7 +770,6 @@ requires = "legacy-tests"
 [checks.crap]
 adapter = "crap"
 lisp = {}
-requires = "legacy-tests"
 '''
         text += """
 [checks.lint]

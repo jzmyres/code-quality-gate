@@ -7,11 +7,11 @@ from dataclasses import replace
 from pathlib import Path
 from types import MappingProxyType
 
-from . import languages, lint, names
+from . import languages, lint
 from .adapter_core import ADAPTERS, AdapterDescriptor
 from .files import Inventory, InventoryClasses, Repository, select_files, source_languages
 from .policy import (
-    CheckDef, Config, ConfigDocument, ConfigError, NamesPolicy, PolicyTable, RawTable, RawValue,
+    CheckDef, Config, ConfigDocument, ConfigError, PolicyTable, RawTable,
 )
 
 _RUFF_FLOOR = "profile/ruff-floor"
@@ -22,15 +22,6 @@ _UNTYPED_ADAPTER = "untyped_interior"
 _KNOWN_SOURCES = ("json.loads", "json.load", "tomllib.loads", "tomllib.load")
 _SETTINGS: Mapping[str, RawTable] = MappingProxyType({
     _UNTYPED_ADAPTER: {"sources": []},
-})
-_FIXED_TABLES = MappingProxyType({"names": ("banned", "min_length"), "hygiene": ("max_bytes",)})
-_FIXED_SETTINGS = MappingProxyType({
-    _CRAP_ADAPTER: ("threshold", "requires"),
-    "clones": ("min_tokens",),
-    "shape": ("max_chain", "clone_min_tokens", "clone_similarity", "crap_check"),
-    "module_depth": ("threshold",),
-    "test_cost": ("max_test_cost_medians", "max_changed_test_cost_medians"),
-    "source_chars": ("allow", "deny"),
 })
 
 
@@ -52,36 +43,6 @@ def _crap_check_ids(drivers: Mapping[str, languages.Language]) -> dict[str, str]
         for language, record in drivers.items()
         if record.crap is not None
     }
-
-
-def _fixed_keys(check: CheckDef, crap_checks: Iterable[str]) -> tuple[str, ...]:
-    """Name the keys of a check's table that the standard fixes."""
-    owners = {**_standard_ids(), **dict.fromkeys(crap_checks, _CRAP_ADAPTER)}
-    reserved = owners.get(check.id) != (check.adapter if check.adapter in owners.values() else None)
-    return (
-        *_FIXED_SETTINGS.get(check.adapter, ()),
-        *(("adapter",) if reserved else ()),
-    )
-
-
-def _given(table: PolicyTable, keys: Iterable[str]) -> list[tuple[str, RawValue]]:
-    return [(table.where(key), table.fields[key]) for key in keys if key in table.fields]
-
-
-def _fixed_settings(
-    config: Config, declared: PolicyTable, crap_checks: Iterable[str],
-) -> Iterator[tuple[str, RawValue]]:
-    """List each setting of the policy that the standard fixes, with the value it gives."""
-    for section, keys in _FIXED_TABLES.items():
-        yield from _given(PolicyTable.of(config.declared.get(section, {}), config.path, section), keys)
-    for name in declared.fields:
-        table = declared.table(name)
-        yield from _given(table, _fixed_keys(config.checks[name], crap_checks))
-        if config.checks[name].adapter == _UNTYPED_ADAPTER:
-            yield from (
-                (table.where(f"sources[{index}]"), source)
-                for index, source in enumerate(table.strings("sources")) if source in _KNOWN_SOURCES
-            )
 
 
 def _judged_languages(
@@ -112,7 +73,13 @@ def _crap_suites(
     return suites
 
 
-def _standard_table(adapter: str, fields: RawTable) -> RawTable:
+def _standard_table(adapter: str, fields: RawTable, name: str, path: Path | str) -> RawTable:
+    chosen = fields.get("adapter", adapter)
+    if chosen != adapter:
+        raise ConfigError(
+            f"{path}: checks.{name}.adapter: expected the standard adapter "
+            f"{adapter!r}, got {chosen!r}"
+        )
     table = {"adapter": adapter, **_SETTINGS.get(adapter, {}), **fields}
     if adapter == _UNTYPED_ADAPTER:
         table["sources"] = [*_KNOWN_SOURCES, *PolicyTable(table, "").strings("sources")]
@@ -127,12 +94,12 @@ def _standard_tables(
     standard = _standard_ids()
     own = {name: fields for name, fields in declared.fields.items() if name not in standard}
     crap: RawTable = {
-        crap_ids[language]: {"adapter": _CRAP_ADAPTER, "requires": measuring[0], language: {}}
-        for language, measuring in suites.items()
+        crap_ids[language]: {"adapter": _CRAP_ADAPTER, language: {}}
+        for language in suites
     }
     tables = replace(declared, fields=dict.fromkeys(applied, {}) | declared.fields)
     return own | crap | {
-        name: _standard_table(adapter, tables.table(name).fields)
+        name: _standard_table(adapter, tables.table(name).fields, name, tables.path)
         for name, adapter in standard.items() if name in tables.fields
     }
 
@@ -172,10 +139,7 @@ def _apply_standard(
                 f"{config.path}: api_shape.error_root: expected a fully qualified Python class name, "
                 "got missing"
             )
-    return replace(
-        config, checks=standard,
-        names=NamesPolicy(frozenset(names.STANDARD_BANNED_NAMES), names.STANDARD_MIN_NAME_LENGTH),
-    )
+    return replace(config, checks=standard)
 
 
 def _ruff_tables(settings: RawTable) -> tuple[RawTable, ...]:
@@ -301,12 +265,8 @@ def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) 
 
 
 def validate(root: Path | None, config: Config, drivers: Mapping[str, languages.Language]) -> Config:
-    """Return POLICY with every check of the standard, refusing the settings that the standard fixes."""
+    """Return POLICY with every check of the standard."""
     declared = PolicyTable.of(config.declared.get("checks", {}), config.path, "checks")
-    crap_checks = _crap_check_ids(drivers).values()
-    if fixed := list(_fixed_settings(config, declared, crap_checks)):
-        refusals = "; ".join(f"{key}: fixed by the standard, got {value!r}" for key, value in fixed)
-        raise ConfigError(f"{config.path}: {refusals}")
     standard = (
         _apply_standard(root, config, declared, drivers)
         if root is not None and (root / ".git").exists() else config

@@ -22,7 +22,7 @@ from .gate_result import CheckResult, CheckRun, ResultField, measurement_payload
 from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
 from .runner import Diagnostics, ExecutionOutcome
 
-DEFAULT_CRAP_THRESHOLD = 6.0
+DEFAULT_CRAP_THRESHOLD = 6
 _NO_SUBJECTS = "no subjects measured by the required suite"
 
 
@@ -38,8 +38,7 @@ def _parse(
         None,
         driver.metric_version,
         ("crap",),
-        threshold=table.number("threshold", DEFAULT_CRAP_THRESHOLD, minimum=0),
-        requires=table.string("requires"),
+        threshold=DEFAULT_CRAP_THRESHOLD,
         descriptor=driver,
     )
 
@@ -181,12 +180,14 @@ def _display(value: float) -> str:
 
 ADAPTER = AdapterDescriptor(
     "crap",
-    ("requires", "threshold"),
+    (),
     None,
     _run,
     location_coverage="complete",
     display=_display,
     requires_adapter="tests",
+    requires_tests=True,
+    depends_on_prior_suite_coverage=False,
     parser_validates_keys=True,
     runs_suite=True,
     can_skip_empty_selection=_suites_passed,
@@ -194,7 +195,7 @@ ADAPTER = AdapterDescriptor(
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(
-        6, "crap", required=True, coverage_priority=6,
+        DEFAULT_CRAP_THRESHOLD, "crap", required=True, coverage_priority=6,
         threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
         spread_rules={"threshold": "shape/RC"},
     ),

@@ -97,7 +97,6 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.python-measure]
 adapter = "crap"
 python = {}
-requires = "python-suite"
 
 [checks.elisp-suite]
 adapter = "tests"
@@ -107,7 +106,6 @@ suite = "suite.el"
 [checks.elisp-measure]
 adapter = "crap"
 lisp = {}
-requires = "elisp-suite"
 
 [checks.bridge]
 adapter = "coverage-bridge"
@@ -319,8 +317,6 @@ reasons.min_cross_module_changes = "configure the retired check on main"
     def crap_policy(self) -> policy.Config:
         text = COVERAGE_CONFIG.split("[checks.elisp-suite]")[0]
         self.write_config(text + r"""
-threshold = 0
-
 [checks.other-suite]
 adapter = "tests"
 [checks.other-suite.python]
@@ -330,12 +326,12 @@ tests_pattern = 'Ran (\d+) tests'
 [checks.other-measure]
 adapter = "crap"
 python = {}
-requires = "other-suite"
 
 [checks.verify]
 adapter = "verification"
 """)
-        return load_config(self.repo)
+        with mock.patch.object(crap, "DEFAULT_CRAP_THRESHOLD", 0):
+            return load_config(self.repo)
 
     def crap_evidence(
         self, config: policy.Config, suites: Iterable[str]

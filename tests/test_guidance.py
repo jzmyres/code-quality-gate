@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Mapping
 from unittest import mock
 
-from quality_gate import adapters, checks, gate_result
+from quality_gate import adapters, checks, gate_result, module_depth
 from quality_gate.adapters import ADAPTERS
 from quality_gate.json_input import JsonObject, load_json, mapping
 from support import (
@@ -267,11 +267,11 @@ class GuidanceTests(FixtureCase):
     def test_standard_bounds_come_from_policy_threshold_and_limits(self) -> None:
         """State a lowered threshold and a configured limit as the enabled checks' bounds."""
         self.write_config(
-            with_clones(min_tokens=50)
+            with_clones()
             + '\n[checks.module-depth]\nadapter = "module_depth"\n'
-            'threshold = 2\nreasons.threshold = "exercise a lowered bound"\n'
         )
-        result = self.run_qg("standard")
+        with mock.patch.object(module_depth, "_STANDARD_BOUND", 2):
+            result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
         lines = result.stdout.splitlines()
         self.assertIn(

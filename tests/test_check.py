@@ -109,8 +109,7 @@ def _sleep_config(entries: list[tuple[str, int, int]]) -> str:
             f"budget_seconds = {budget}",
             'reasons.budget_seconds = "exercise the per-check timeout"',
         ])
-        if sleep:
-            lines.append('reasons.sleep_seconds = "run long enough to exercise interruption"')
+        lines.append('reasons.sleep_seconds = "exercise interruption"')
         lines.append("")
     return "\n".join(lines)
 
@@ -300,10 +299,14 @@ class CheckTests(FixtureCase):
         )
 
     def test_check_reports_hygiene_failure(self) -> None:
-        self.write_config(
-            BASE_CONFIG + "\n[hygiene]\nmax_bytes = 10\n"
-        )
-        result = self.run_qg("check")
+        self.write_config(BASE_CONFIG)
+        original = cli.load_config
+
+        def bounded(root: Path, document: object = None) -> object:
+            return dataclasses.replace(original(root, document), max_bytes=10)
+
+        with mock.patch.object(cli, "load_config", side_effect=bounded):
+            result = self.run_qg("check")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("inventory: 4 files classified", text)
@@ -668,8 +671,7 @@ class ConcurrentCheckTests(FixtureCase):
 
     def test_test_cost_runs_alone_in_the_parent(self) -> None:
         self.configure_checks({
-            "cost": 'adapter = "test_cost"\nmax_test_cost_medians = 4.0'
-                    '\nreasons.max_test_cost_medians = "exercise test cost dispatch"',
+            "cost": 'adapter = "test_cost"',
             "first": 'adapter = "pooled-stub"',
             "second": 'adapter = "pooled-stub"',
         }, lambda context: stub_check_result(context.check, 60))

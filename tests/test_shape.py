@@ -141,17 +141,11 @@ tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
 adapter = "crap"
-requires = "fixture-tests"
-threshold = 6
-reasons.threshold = "exercise CRAP at the standard threshold"
 
 [checks.fixture-crap.python]
 
 [checks.shape]
 adapter = "{adapter}"
-crap_check = "fixture-crap"
-max_chain = 2
-reasons.max_chain = "make the fixture chain exceed the cutoff"
 """
 
 
@@ -167,6 +161,10 @@ def word_functions(sources: languages.ShapeSources) -> dict[str, FileIndex[Funct
 
 
 class SharedShapeTests(FixtureCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.enterContext(mock.patch.object(shape, "DEFAULT_MAX_CHAIN", 2))
+
     def test_unused_definitions_read_the_selected_files_and_their_suite(self) -> None:
         self.add_file("sample.py", "def helper():\n    return 1\n\n\ndef used():\n    return 2\n\n\nused()\n")
         self.add_file("tests/test_sample.py", "from sample import helper\nhelper()\n")

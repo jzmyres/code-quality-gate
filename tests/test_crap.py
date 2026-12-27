@@ -27,7 +27,6 @@ __all__ = ()
 CRAP_CHECK = """
 [checks.crap]
 adapter = "crap"
-requires = "python-tests"
 """
 
 
@@ -66,7 +65,6 @@ suite = "tests/suite.el"
 
 [checks.lisp-crap]
 adapter = "crap"
-requires = "lisp-tests"
 [checks.lisp-crap.lisp]
 """)
         result, document = self.run_json("--only", "crap", "lisp-crap", env=self.default_tool_env())

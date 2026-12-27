@@ -296,10 +296,7 @@ class ResultTests(FixtureCase):
             'run = ["{python}", "-m", "unittest"]\n'
             f"tests_pattern = {pattern}\n"
         )
-        crap = (
-            "\n[checks.crap]\nadapter = \"crap\"\npython = {}\n"
-            "requires = \"tests\"\n"
-        )
+        crap = "\n[checks.crap]\nadapter = \"crap\"\npython = {}\n"
         return {
             "source_chars": BASE_CONFIG,
             "clones": with_clones(),

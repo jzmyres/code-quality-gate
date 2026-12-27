@@ -780,7 +780,7 @@ The gate uses the same order for every repository.
    [Module depth](docs/checks/module_depth.md) allows a production file at most 18 names that other
    files use: only module-level definitions count, and a use counts only when it resolves to the
    defining file through an import or sibling path load (existing feature and source resolution for
-   Emacs Lisp and shell). The bound is fixed by the standard; a policy that sets `threshold` is refused. Names that a change
+   Emacs Lisp and shell). The bound is fixed by the standard and is not a policy key; setting `threshold` is refused as an unknown key. Names that a change
    moves out of a file still count toward that file. The rule judges one change, so it does not catch
    a split followed by growth in a later change. A file over the bound fails the check.
 4. **Shape** (`shape`, `speculative_generality`). Function boundaries and signatures determine the units measured by detail checks.
@@ -1016,7 +1016,8 @@ and the allowed keys. The smallest policy that works supplies the suite and the 
     tests_pattern = "^Ran (\\d+) tests? in"
 
 Every standard check applies at its standard settings with no declaration. A policy holds only what
-the gate cannot know, and one that sets a value the standard fixes is refused with the key named.
+the gate cannot know; a key that a check table does not accept is refused as an unknown key, naming
+the keys that are allowed, and no policy key changes a standard value.
 
 The rules are in [`docs/SCHEMA.md`](docs/SCHEMA.md#policy-quality-gatetoml).
 

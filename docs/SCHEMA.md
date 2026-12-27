@@ -59,8 +59,9 @@ Rules:
 - A policy declares only what the gate cannot know: test suites and their commands, time limits
   with a reason, import and load paths, the package error root, untyped-data sources beyond the
   gate's own for a language, and checks outside the standard (`module_depth`, `test_cost`).
-- A value the standard fixes is refused with its key named, whether it repeats the standard value
-  or is looser or stricter. [profile](checks/profile.md) lists the fixed values and required checks.
+- The standard profile fixes the gate's own values. A key that a check table does not accept is
+  refused as an unknown key, naming the keys that are allowed; no policy key changes those fixed
+  values. [profile](checks/profile.md) lists the fixed values and required checks.
 - Test suites are declared as `[checks.<id>]` with one `[checks.<id>.python]` or
   `[checks.<id>.lisp]` table. Python runners require `run` and `tests_pattern`; Lisp runners require
   a repository-relative `suite`. `load_path`, `budget_seconds` with a reason and
@@ -72,8 +73,8 @@ Rules:
   measures that language; a language with code and no such suite is refused by its name. CRAP,
   clones, shape and test-cost bounds and their reasons are gate data.
 - An optional check outside the standard keeps its adapter keys except the gate-owned bounds.
-- `reasons` gives each explicitly configured nonzero numeric key in a check table a non-empty
-  reason. Zero thresholds need none, and a reason for an absent or zero key is refused.
+- `reasons` gives each configured integer key in a check table a non-empty reason. A reason for an
+  absent key is refused.
 - File classes and the `refactor (` prefix are gate constants. `[classes]`, `[[rule]]`, `[code]`,
   `[modules]`, `[capabilities]`, `[protect]`, `[history]`, a check's `classes` key and a
   `preserving_subjects` key are refused by name.
@@ -899,8 +900,8 @@ Each production file over the bound adds one finding with `subject` and `file` (
 files use, with `name` and its using `files`, the most used name first. The rule is
 `module_depth/bound`, or `module_depth/move` when the file exceeds the bound only with the names
 that the judged change moved out of it. Only module-level names count, and a use counts only when
-it resolves to the defining file. The bound of 18 is fixed by the standard; a policy that sets
-`checks.ID.threshold` is refused.
+it resolves to the defining file. The bound of 18 is fixed by the standard and is not a policy
+key; setting `threshold` is refused as an unknown key.
 
 Python supplies values for classes and assigned names in module and class scope. Emacs Lisp
 and Bash supply value bindings in a namespace distinct from functions. The runner records

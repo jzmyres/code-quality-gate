@@ -63,9 +63,6 @@ tests_pattern = '^Ran (\d+) tests? in'
 [checks.crap]
 adapter = "crap"
 python = {}
-requires = "tests"
-threshold = 2
-reasons.threshold = "make the small coverage fixture produce a finding"
 """)
         self.add_file("tests/test_sample.py", PYTHON_TEST_HEADER + """
 from pkg.sample import choose, stable

@@ -15,7 +15,6 @@ __all__ = ()
 SHELL_CHECK = '''
 [checks.shell-crap]
 adapter = "crap"
-requires = "tests"
 [checks.shell-crap.bash]
 '''
 
@@ -290,7 +289,6 @@ class BashOnlySuiteTests(FixtureCase):
         self.write_config(BASH_SUITE_CONFIG + source + """
 [checks.shape]
 adapter = "shape"
-crap_check = "shell-crap"
 """)
         result, document = self.run_bash_only_example(commit=True)
         self.assertEqual(result.returncode, 0, output(result))

@@ -191,23 +191,11 @@ _ENTRIES = MappingProxyType({
         "person",
         "declare the adapter for a check table",
     ),
-    "allow": _Entry(
-        "policy",
-        "which code points may appear in source text?",
-        "maintainer",
-        "permit explicit source characters; the standard fixes it",
-    ),
     "api_shape": _Entry(
         "policy",
         "which exception-root table configures API shape?",
         "person",
         "name the repository's API exception root",
-    ),
-    "banned": _Entry(
-        "policy",
-        "which source names does the repository forbid?",
-        "maintainer",
-        "declare forbidden names; the standard fixes the list",
     ),
     "budget_seconds": _Entry(
         "policy",
@@ -220,30 +208,6 @@ _ENTRIES = MappingProxyType({
         "which check tables does the policy declare?",
         "person",
         "declare the repository's configured checks in order",
-    ),
-    "clone_min_tokens": _Entry(
-        "policy",
-        "how many tokens qualify a clone for shape eligibility?",
-        "maintainer",
-        "set the shape clone token floor; the standard fixes it",
-    ),
-    "clone_similarity": _Entry(
-        "policy",
-        "how similar must two functions be to count as a shape clone?",
-        "maintainer",
-        "set the shape similarity cutoff; the standard fixes it",
-    ),
-    "crap_check": _Entry(
-        "policy",
-        "which CRAP check supplies shape scores?",
-        "maintainer",
-        "name the CRAP check shape reads; the standard fixes it",
-    ),
-    "deny": _Entry(
-        "policy",
-        "which code points does the repository reject in source text?",
-        "maintainer",
-        "reject explicit source characters; the standard fixes it",
     ),
     "error_root": _Entry(
         "policy",
@@ -261,7 +225,7 @@ _ENTRIES = MappingProxyType({
         "policy",
         "which hygiene settings apply to tracked files?",
         "person",
-        "set forbidden paths; the standard fixes the size bound",
+        "declare forbidden artifact path patterns",
     ),
     "load_path": _Entry(
         "policy",
@@ -269,53 +233,11 @@ _ENTRIES = MappingProxyType({
         "person",
         "name repository Lisp load directories",
     ),
-    "max_bytes": _Entry(
-        "policy",
-        "what is the largest file hygiene allows?",
-        "maintainer",
-        "state the size bound; the standard fixes it",
-    ),
-    "max_chain": _Entry(
-        "policy",
-        "what is the longest shape call chain allowed?",
-        "maintainer",
-        "set the shape chain bound; the standard fixes it",
-    ),
-    "max_changed_test_cost_medians": _Entry(
-        "policy",
-        "what is the cost ceiling for a changed test?",
-        "maintainer",
-        "state the changed-test ceiling; the standard fixes it",
-    ),
-    "max_test_cost_medians": _Entry(
-        "policy",
-        "what is the cost ceiling for an unchanged test?",
-        "maintainer",
-        "state the absolute test-cost ceiling; the standard fixes it",
-    ),
-    "min_length": _Entry(
-        "policy",
-        "what is the shortest source binding name allowed?",
-        "maintainer",
-        "state the minimum name length; the standard fixes it",
-    ),
-    "min_tokens": _Entry(
-        "policy",
-        "how many tokens must a clone span to be reported?",
-        "maintainer",
-        "set the clone detector token floor; the standard fixes it",
-    ),
     "module_dirs": _Entry(
         "policy",
         "which directories may hold production code?",
         "person",
         "declare where inventory expects production modules",
-    ),
-    "names": _Entry(
-        "policy",
-        "which name-policy table applies to source bindings?",
-        "person",
-        "declare source-name policy; the standard fixes its settings",
     ),
     "programs": _Entry(
         "policy",
@@ -388,12 +310,6 @@ _ENTRIES = MappingProxyType({
         "which output pattern reads executed test counts?",
         "person",
         "capture the executed test count reported by a suite",
-    ),
-    "threshold": _Entry(
-        "policy",
-        "what is the repository's numeric bound for a measured quantity?",
-        "maintainer",
-        "set a check's numeric threshold; the standard fixes it",
     ),
 })
 

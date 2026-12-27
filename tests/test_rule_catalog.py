@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from dataclasses import replace
 from unittest import mock
 
@@ -11,7 +12,7 @@ from support import (
 )
 from support_adapters import CATALOG, STUB_ADAPTER
 
-from quality_gate import files
+from quality_gate import adapters, files, module_depth, policy, shape, test_cost
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import ADAPTERS
 from quality_gate.gate_result import CheckResult
@@ -40,10 +41,6 @@ adapter = "source_chars"
 _SOURCE_CONFIG = _UNCHECKED_CONFIG + SECRETS_CHECK + """
 [api_shape]
 error_root = "app.GateError"
-
-[names]
-banned = ["tmp"]
-min_length = 2
 
 [checks.api]
 adapter = "api_shape"
@@ -98,6 +95,7 @@ _APP = '''"""Hold the fixture definitions."""
 # a comment
 import json
 import os
+from pathlib import Path
 import subprocess
 from typing import Protocol, cast
 
@@ -277,14 +275,10 @@ _SUITE_CHECKS = _UNCHECKED_CONFIG + TEST_CHECK.replace(
 ) + """
 [checks.crap]
 adapter = "crap"
-requires = "tests"
 [checks.crap.python]
 
 [checks.shape]
 adapter = "shape"
-crap_check = "crap"
-max_chain = 1
-reasons.max_chain = "make the shortest chain a finding"
 
 [checks.unused]
 adapter = "unused"
@@ -297,8 +291,6 @@ adapter = "module_graph"
 
 [checks.depth]
 adapter = "module_depth"
-threshold = 2
-reasons.threshold = "make two used names over the bound"
 
 [checks.lint]
 adapter = "lint"
@@ -306,8 +298,6 @@ adapter = "lint"
 _COST_CONFIG = _UNCHECKED_CONFIG + TEST_CHECK + """
 [checks.cost]
 adapter = "test_cost"
-max_test_cost_medians = 1.0
-reasons.max_test_cost_medians = "make every slower test a finding"
 """
 _COSTLY_TESTS = PYTHON_TEST_HEADER + """
 import tempfile
@@ -495,14 +485,20 @@ class RuleCatalogTests(FixtureCase):
         self.add_file(".gitignore", "kept.md\n")
         reported = self.reported_rules()
         self.add_file(".gitignore", "")
-        self.write_config(BASE_CONFIG + '\n[hygiene]\nmax_bytes = 2000\nforbidden_paths = ["drop.md"]\n')
+        self.write_config(BASE_CONFIG + '\n[hygiene]\nforbidden_paths = ["drop.md"]\n')
         self.add_file("big.md", "x" * 2001)
         (self.repo / "pipe.md").unlink()
         os.mkfifo(self.repo / "pipe.md")
         entries = files.Repository.entries
-        with mock.patch.object(
-            files.Repository, "entries",
-            lambda repository: [*entries(repository), files._GitFile("vanished.md", None)],
+        def bounded(root: Path, document: policy.ConfigDocument | None = None) -> policy.Config:
+            return replace(adapters.load_config(root, document), max_bytes=2000)
+
+        with (
+            mock.patch.object(
+                files.Repository, "entries",
+                lambda repository: [*entries(repository), files._GitFile("vanished.md", None)],
+            ),
+            mock.patch("quality_gate.cli.load_config", side_effect=bounded),
         ):
             reported["hygiene"] |= self.reported_rules()["hygiene"]
         self.assert_every_rule(("hygiene",), reported)
@@ -526,7 +522,8 @@ class RuleCatalogTests(FixtureCase):
             "    def test_leak(self):\n        os.environ['LEAKED_FIXTURE'] = '1'\n"
             "        self.assertTrue(True)\n"
         ))
-        failures = self.reported_rules("--only", "tests")["tests"]
+        self.commit_all("record fixture inputs")
+        failures = self.measure_rules("--only", "tests")["tests"]
         self.write_config(_SUITE_CHECKS)
         self.add_file("pkg/app.py", "def branchy(value):\n    if value:\n        return 1\n    return 0\n")
         base_mover = "def moved_one():\n    return 1\n\ndef moved_two():\n    return 2\n"
@@ -550,7 +547,11 @@ class RuleCatalogTests(FixtureCase):
             "print(moved_one(), moved_two(), added_three())\n"
         ))
         self.commit_all("refactor (add the suite fixtures)")
-        reported = self.reported_rules("--diff-base", base)
+        with (
+            mock.patch.object(shape, "DEFAULT_MAX_CHAIN", 1),
+            mock.patch.object(module_depth, "_STANDARD_BOUND", 2),
+        ):
+            reported = self.reported_rules("--diff-base", base)
         reported["tests"].update(failures)
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 
@@ -564,7 +565,11 @@ class RuleCatalogTests(FixtureCase):
             "        self.assertEqual(1 + 4", "\n    def test_part(self):\n        self.assertEqual(1 + 4",
         ))
         self.commit_all("split the test")
-        reported = self.reported_rules("--only", "cost", "--diff-base", base)
+        with (
+            mock.patch.object(test_cost, "STANDARD_CEILING", 1.0),
+            mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", 1.0),
+        ):
+            reported = self.reported_rules("--only", "cost", "--diff-base", base)
         self.assertIn("test_cost/split", reported["test_cost"])
         self.assert_every_rule(("test_cost",), reported)
 
@@ -611,7 +616,11 @@ class RuleCatalogTests(FixtureCase):
             return result
 
         stub = replace(STUB_ADAPTER, keys=("count",), run=report_unknown)
-        self.write_config(_UNCHECKED_CONFIG + '\n[checks.stub]\nadapter = "stub"\ncount = 0\n')
+        self.write_config(
+            _UNCHECKED_CONFIG
+            + '\n[checks.stub]\nadapter = "stub"\ncount = 0\n'
+            'reasons.count = "report no stub tests"\n'
+        )
         with mock.patch.dict(ADAPTERS, {stub.name: stub}):
             result, document = self.run_json()
         self.assertEqual(document["decision"], "error", result.stderr)

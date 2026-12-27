@@ -22,7 +22,7 @@ from support_gate_delta import (
 )
 from support_elisp_tests import config as elisp_config
 
-from quality_gate import adapter_core, adapters, checks, graph_evidence, module_graph
+from quality_gate import adapter_core, adapters, checks, graph_evidence, module_graph, test_cost
 from quality_gate import variant_dispatch, verification
 from quality_gate.files import SourceLanguage
 from quality_gate.graph_evidence import (
@@ -39,13 +39,12 @@ VERIFICATION = '\n[checks.verification]\nadapter = "verification"\n'
 SHELL_CRAP = """
 [checks.shell-crap]
 adapter = "crap"
-requires = "tests"
 [checks.shell-crap.bash]
 """
 FILE_LOCAL = {
     "comments": ("", "# note\n"),
     "embedded_programs": ("", 'PROGRAM = "def embedded_check():\\n    return 1\\n"\n'),
-    "names": ('\n[names]\nbanned = ["x"]\nmin_length = 1\n', "x = 2\n"),
+    "names": ("", "x = 2\n"),
     "source_chars": ("", f'mark = "{ESCAPE}"\n'),
     "swallowed_errors": ("", "try:\n    pass\nexcept Exception:\n    pass\n"),
     "untyped_interior": (
@@ -234,13 +233,11 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.assertIn("pkg/a.py:branch", [row["subject"] for row in report_rows(check, "findings")])
 
     def test_preflight_rejects_a_new_test_over_the_test_cost_limit(self) -> None:
+        self.enterContext(mock.patch.object(test_cost, "STANDARD_CEILING", 100.0))
+        self.enterContext(mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", 1.0))
         policy = suite_policy() + """
 [checks.test-cost]
 adapter = "test_cost"
-max_test_cost_medians = 100.0
-max_changed_test_cost_medians = 1.0
-reasons.max_test_cost_medians = "allow the selected suite"
-reasons.max_changed_test_cost_medians = "hold a new test to the selected suite median"
 """
         self.delta.seed_suite_selection(policy)
         result, document = self._preflight()
@@ -370,8 +367,6 @@ reasons.max_changed_test_cost_medians = "hold a new test to the selected suite m
         self.delta.seed_suite_selection(suite_policy() + """
 [checks.test-cost]
 adapter = "test_cost"
-max_test_cost_medians = 100.0
-reasons.max_test_cost_medians = "allow the selected suite"
 """)
         self.add_file("pkg/d.py", "value = 5\n")
         result, document = self._preflight()
@@ -868,8 +863,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def test_preflight_elisp_suite_evidence_judges_the_selected_run(self) -> None:
         base = self._seed_elisp_selection(extra=(
-            '\n[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
-            'threshold = 6\nreasons.threshold = "exercise the configured cutoff"\n'
+            '\n[checks.crap]\nadapter = "crap"\n'
             '[checks.crap.lisp]\n'
             '\n[checks.verification]\nadapter = "verification"\n'
         ))
@@ -947,8 +941,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def test_preflight_elisp_selected_files_without_tests_run_nothing(self) -> None:
         self._seed_elisp_selection(extra=(
-            '\n[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
-            'threshold = 6\nreasons.threshold = "exercise the configured cutoff"\n'
+            '\n[checks.crap]\nadapter = "crap"\n'
             '[checks.crap.lisp]\n'
         ))
         self.add_file("src/helper.el", '(defun helper () "Helper." 4)\n(provide \'helper)\n')
@@ -984,8 +977,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def test_preflight_scores_lisp_code_only_a_python_test_reaches(self) -> None:
         self._seed_elisp_selection(extra=(
-            '\n[checks.crap]\nadapter = "crap"\nrequires = "legacy-tests"\n'
-            'threshold = 6\nreasons.threshold = "exercise the configured cutoff"\n'
+            '\n[checks.crap]\nadapter = "crap"\n'
             '[checks.crap.lisp]\n'
             f'\n[checks.tests]\nadapter = "tests"\n\n[checks.tests.python]\nrun = {UNITTEST_COMMAND}\n'
             "tests_pattern = '^Ran (\\d+) tests? in'\n"

@@ -6,6 +6,8 @@ import unittest
 from unittest import mock
 
 from support import BASE_CONFIG, FixtureCase, output
+from dataclasses import replace
+
 from quality_gate import files, runner
 from quality_gate.files import _HygieneResult
 from quality_gate.policy import UsageError
@@ -14,10 +16,13 @@ __all__ = ()
 
 
 class HygieneTests(FixtureCase):
-    def result(self) -> _HygieneResult:
+    def result(self, *, max_bytes: int | None = None) -> _HygieneResult:
         from quality_gate.adapters import load_config
 
-        return files.Inventory(self.repo, load_config(self.repo)).hygiene()
+        config = load_config(self.repo)
+        if max_bytes is not None:
+            config = replace(config, max_bytes=max_bytes)
+        return files.Inventory(self.repo, config).hygiene()
 
     def refused(self) -> None:
         result = self.run_qg("hygiene")
@@ -64,11 +69,8 @@ class HygieneTests(FixtureCase):
         self.refused()
 
     def test_file_exceeding_max_bytes_fails(self) -> None:
-        self.write_config(
-            BASE_CONFIG + "\n[hygiene]\nmax_bytes = 5000\n"
-        )
         self.add_file("big.txt", "x" * 5001)
-        result = self.result()
+        result = self.result(max_bytes=5000)
         text = "\n".join(result.messages)
         self.assertIn("big.txt", text)
         self.assertIn("5001 bytes exceeds max_bytes 5000", text)
@@ -104,13 +106,10 @@ class HygieneTests(FixtureCase):
         self.assertIn("hygiene/unreadable-file: missing.txt: cannot measure size", str(violations[0]))
 
     def test_symlink_size_is_not_followed(self) -> None:
-        self.write_config(
-            BASE_CONFIG + "\n[hygiene]\nmax_bytes = 5000\n"
-        )
         target = self.base / "big-outside"
         target.write_text("x" * 6000, encoding="utf-8")
         (self.repo / "link.txt").symlink_to(target)
-        result = self.result()
+        result = self.result(max_bytes=5000)
         self.assertEqual(result.messages, [])
         self.refused()
 

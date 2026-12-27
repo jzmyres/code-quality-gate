@@ -20,13 +20,11 @@ from .adapter_core import (
 from .files import Repository, select_files
 from .gate_result import CheckResult, CheckRun, ResultField
 from .json_input import mapping
-from .policy import ConfigError, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .thresholds import Finding, Location
 from .runner import CheckDeadline
 
 METRIC_VERSION = "source-chars/1"
-ALLOW_NAMES = ("tab", "lf", "crlf", "form-feed-at-line-start")
-DENY_NAMES = ("nul", "bare-cr", "esc", "del", "c1", "bidi")
 _CONTEXT = r"|(?<=[^\n])\x0c|\r(?!\n)"
 _REJECTED = re.compile(
     r"[\x00-\x08\x0b\x0e-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069]"
@@ -37,23 +35,10 @@ _REJECTED_BYTES = re.compile(
 )
 
 
-def _validated_names(table: PolicyTable, key: str, expected: tuple[str, ...]) -> None:
-    """Read a name array and reject missing, duplicate or blank entries."""
-    values = table.strings(key, expected)
-    if set(values) != set(expected) or len(values) != len(expected):
-        raise ConfigError(
-            f"{table.path}: {table.where(key)}: expected exactly "
-            f"{', '.join(expected)}; got {', '.join(values) or 'nothing'}"
-        )
-
-
 def _parse_spec(
-    raw: RawTable, root: Path, path: Path, full_key: str
+    _raw: RawTable, _root: Path, _path: Path, _full_key: str,
 ) -> ParsedSpec:
-    """Validate any allowed code points in policy."""
-    table = PolicyTable(raw, path, full_key)
-    _validated_names(table, "allow", ALLOW_NAMES)
-    _validated_names(table, "deny", DENY_NAMES)
+    """Give the fixed source-character rules."""
     return ParsedSpec(None, METRIC_VERSION, ("static",), threshold=0)
 
 
@@ -194,7 +179,7 @@ def _run_source_chars(context: AdapterContext) -> CheckResult:
 
 ADAPTER = AdapterDescriptor(
     "source_chars",
-    ("allow", "deny"),
+    (),
     _parse_spec,
     _run_source_chars,
     location_coverage="complete",

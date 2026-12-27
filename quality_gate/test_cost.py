@@ -19,7 +19,6 @@ from .runner import Scratch
 from .test_results import Outcome, SuiteDriver, reported_test_rows
 
 
-_CEILING_FIELD = "max_test_cost_medians"
 _CHANGED_CEILING_FIELD = "max_changed_test_cost_medians"
 STANDARD_CEILING = 153
 STANDARD_CHANGED_CEILING = 38
@@ -28,21 +27,15 @@ _SPLIT_RULE = "split"
 
 @dataclass(frozen=True)
 class _TestCostSpec:
-    changed_ceiling: float | None
+    changed_ceiling: float
 
 
 def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     table = PolicyTable(raw, path, key)
-    ceiling = table.number(_CEILING_FIELD, STANDARD_CEILING, minimum=0)
-    changed_ceiling = None
-    if _CHANGED_CEILING_FIELD in raw or _CEILING_FIELD not in raw:
-        changed_ceiling = table.number(_CHANGED_CEILING_FIELD, STANDARD_CHANGED_CEILING, minimum=0)
-        if changed_ceiling > ceiling:
-            raise table.error(_CHANGED_CEILING_FIELD, f"a number at most {ceiling}", repr(changed_ceiling))
     requires = table.string("requires") if "requires" in raw else None
     return ParsedSpec(
-        _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
-        threshold=ceiling, requires=requires,
+        _TestCostSpec(STANDARD_CHANGED_CEILING), "test-cost/4", ("static",),
+        threshold=STANDARD_CEILING, requires=requires,
     )
 
 
@@ -160,19 +153,17 @@ class _ChangedScope:
     commit: str | None = None
     reason: str | None = None
 
-    def report(self) -> dict[str, str] | None:
+    def report(self) -> dict[str, str]:
         if self.reason is not None:
             return {"status": "not measured", "reason": self.reason}
-        if self.commit is not None:
-            return {"status": "measured", "base": self.commit}
-        return None
+        assert self.commit is not None
+        return {"status": "measured", "base": self.commit}
 
 
-def _changed_scope(context: AdapterContext, changed_ceiling: float | None) -> _ChangedScope:
+def _changed_scope(context: AdapterContext) -> _ChangedScope:
     base = context.base_override.base
     if base is None:
-        reason = "no judged diff base for the changed-test ceiling" if changed_ceiling is not None else None
-        return _ChangedScope(reason=reason)
+        return _ChangedScope(reason="no judged diff base for the changed-test ceiling")
     try:
         changes = discover_changed_tests(context, base.commit, names=context.check.required)
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
@@ -279,29 +270,22 @@ class _Split:
 @dataclass(frozen=True)
 class _CostLimits:
     median_cpu: float | None
-    changed_ceiling: float | None
+    changed_ceiling: float
     changed_subjects: frozenset[str]
     splits: list[_Split]
 
-    def split_ceiling(self, context: AdapterContext) -> float:
-        """Judge the parts of a split under the ceiling that each part answers to."""
-        ceiling = context.check.threshold if self.changed_ceiling is None else self.changed_ceiling
-        assert ceiling is not None
-        return ceiling
-
     def candidates(self, context: AdapterContext, rows: list[_Cost]) -> set[str]:
         """Name the tests to confirm alone: each over its ceiling and each part of a split over it."""
-        ceiling = self.split_ceiling(context)
         return self.violations(context, rows) | {
-            row["subject"] for split in self.splits if split.total > ceiling for row in split.parts
+            row["subject"] for split in self.splits
+            if split.total > self.changed_ceiling for row in split.parts
         }
 
-    def judged(self, context: AdapterContext, rows: list[_Cost]) -> list[Finding]:
+    def judged(self, rows: list[_Cost]) -> list[Finding]:
         """Report each test and each split test, except those with a cost that could not be confirmed."""
-        ceiling = self.split_ceiling(context)
         return [
             *(_finding(row, self) for row in rows if "alone" not in row),
-            *(split.finding(ceiling) for split in self.splits
+            *(split.finding(self.changed_ceiling) for split in self.splits
               if all("alone_cost_medians" in row for row in split.parts)),
         ]
 
@@ -373,8 +357,8 @@ class _Measurement(TypedDict):
     changed_tests: list[_Cost]
     measured_tests: int
     median_cpu_seconds: float | None
-    max_changed_test_cost_medians: float | None
-    changed_test_scope: dict[str, str] | None
+    max_changed_test_cost_medians: float
+    changed_test_scope: dict[str, str]
     confirmation: _Confirmation
 
 
@@ -383,7 +367,7 @@ class _CostEvidence:
     suites: list[_SuiteCosts]
     scope: _ChangedScope
     median_cpu: float | None
-    changed_ceiling: float | None
+    changed_ceiling: float
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
 
     def costs(self) -> tuple[list[_Cost], frozenset[str]]:
@@ -473,7 +457,7 @@ def _confirmed_costs(
     confirmation = _confirm(context, costs, limits, deadline) if costs else _ConfirmedCosts()
     evidence.leftovers.extend(confirmation.leftovers)
     return (
-        limits.judged(context, costs),
+        limits.judged(costs),
         measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
         [*missing, *confirmation.reasons],
     )
@@ -486,7 +470,7 @@ def _run(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _TestCostSpec)
     suites = [_suite_costs(context, name) for name in check.required]
     median_cpu, median_reason = _check_median(check, suites)
-    scope = _changed_scope(context, spec.changed_ceiling)
+    scope = _changed_scope(context)
     evidence = _CostEvidence(suites, scope, median_cpu, spec.changed_ceiling)
     findings, measurement, confirmation_reasons = _confirmed_costs(
         context, evidence, run.start + ADAPTER.budget_seconds(spec),
@@ -510,7 +494,7 @@ _SPLIT_COMPARISON = "statements that moved from a base test to new tests, whose 
 
 ADAPTER = AdapterDescriptor(
     "test_cost",
-    (_CEILING_FIELD, _CHANGED_CEILING_FIELD, "requires"),
+    ("requires",),
     _parse_spec,
     _run,
     subject_noun="test",

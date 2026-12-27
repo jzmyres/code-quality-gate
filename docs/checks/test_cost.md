@@ -16,8 +16,8 @@ per-case setup, teardown and cleanup when they run inside the case. ERT needs
 `current-cpu-time` and a waited-child CPU counter.
 
 Declare a `test_cost` check after the suite checks it consumes. Its two ceilings belong to the
-gate: 153 check medians for unchanged tests and 38 for changed tests. A policy that sets either is
-refused. In `check --preflight`, test-cost reads the
+gate: 153 check medians for unchanged tests and 38 for changed tests. Neither ceiling is a policy
+key; setting either ceiling key is refused as an unknown key. In `check --preflight`, test-cost reads the
 selected suite run and judges only the changed files and selected tests.
 
 ```toml
@@ -135,9 +135,8 @@ printed any, are in `diagnostics.output_tail`.
 `test_cost` consumes the existing result of every earlier check producing `tests` evidence.
 Set optional `requires` to limit it to one earlier suite check. The denominator is the pooled
 median CPU time of all measured tests in the original run. For a repeated native ID within a
-suite, its highest measured CPU time counts once. Both ceilings must be finite and nonnegative.
-`max_changed_test_cost_medians` is optional and must be at most `max_test_cost_medians`.
-The check reports violations of the applicable ceiling.
+suite, its highest measured CPU time counts once. The check reports violations of the applicable
+ceiling.
 The parts of a split test also answer to the changed-test ceiling together, or to the general one when
 no changed-test ceiling is set. A test absent from the base is a part of a base test when it holds a
 complete Python statement or ERT form that this base test alone held and no longer holds. Formatting
@@ -153,8 +152,8 @@ native case ID.
 `measurement.median_cpu_seconds` is the check median, or null when there are no CPU measurements.
 `measurement.suites` lists each suite, its status, reason, `measured_tests` count and known
 `unmeasured_tests` IDs. `measurement.changed_test_scope` gives the judged base or the reason
-it could not be measured. It is null when neither a diff base nor a changed-test ceiling is set.
-`measurement.max_changed_test_cost_medians` gives the configured ceiling or null.
+it could not be measured. `measurement.max_changed_test_cost_medians` gives the fixed
+changed-test ceiling.
 
 `measurement.slowest_tests` contains up to ten rows ranked by `cost_medians`.
 `measurement.changed_tests` lists every measured changed test in subject order. Test rows carry

@@ -70,25 +70,6 @@ class Sample(unittest.TestCase):
                 with self.assertRaisesRegex(policy.ConfigError, rf"checks\.tests\.{key}: unknown key"):
                     adapters.load_config(self.repo)
 
-    def test_coverage_requirement_names_the_missing_evidence(self) -> None:
-        """Refuse a suite that cannot provide the requested coverage language."""
-        self.add_file("src/core.el", MODULE)
-        self.add_file("tests/suite.el", SUITE)
-        for language in ("python", "bash"):
-            with self.subTest(language=language):
-                self.write_config(elisp_config() + f"""
-[checks.crap]
-adapter = "crap"
-requires = "legacy-tests"
-[checks.crap.{language}]
-""")
-                with self.assertRaisesRegex(
-                    policy.ConfigError,
-                    rf"checks\.crap\.requires: 'legacy-tests' runs lisp; "
-                    rf"{language} coverage needs a tests check with a python runner",
-                ):
-                    adapters.load_config(self.repo)
-
     def test_retired_suite_adapters_report_an_unknown_adapter(self) -> None:
         """Report retired runner names with the standard unknown-adapter error."""
         config = tests_config()
