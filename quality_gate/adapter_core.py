@@ -150,7 +150,6 @@ class AdapterDescriptor:
     prerequisites: Prerequisites | None = None
     suite_evidence: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
-    parser_validates_keys: bool = False
     runs_suite: bool = field(kw_only=True)
     measures: MeasurementSource = field(kw_only=True)
     profile_rule: ProfileRule = field(kw_only=True)

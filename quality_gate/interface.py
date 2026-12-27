@@ -61,9 +61,9 @@ _ENTRIES = MappingProxyType({
     ),
     "standard": _Entry(
         "command",
-        "what code standard does the gate judge by?",
+        "what code standard does the gate judge by, and what does each check not see?",
         "worker",
-        "print the general principles and each enabled check's standard before a change",
+        "print the general principles and each enabled check's standard, limits and guidance before a change",
     ),
     "--repo": _Entry(
         "option",

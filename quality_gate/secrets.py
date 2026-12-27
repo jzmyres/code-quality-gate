@@ -274,6 +274,16 @@ ADAPTER = AdapterDescriptor(
             "Exempting a value or an entire file from the scanner.",
             "Tracking checksums or declaring a digest as public to excuse a finding.",
         ),
+        limits=(
+            'The scanner cannot tell a checksum from a credential and reports every match, '
+            'including hexadecimal digests in tracked content.',
+            'The scanner runs offline with credential validation disabled, so it does not '
+            'prove that a match is a live credential.',
+            'The check prints paths, so a credential in a filename is visible, but a finding '
+            'never holds the value.',
+            'Undecodable filename bytes can make a scanner path ambiguous. All matching '
+            'paths are reported.',
+        ),
     ),
     rules=CatalogRule.catalog((), "secret"),
 )

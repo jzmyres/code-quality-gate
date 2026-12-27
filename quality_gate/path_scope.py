@@ -176,6 +176,13 @@ ADAPTER = AdapterDescriptor(
             "Substituting a different user's or machine's absolute path.",
             "Obscuring a hard-coded location with string construction.",
         ),
+        limits=(
+            'Test files and fixtures are listed as left out and are not scanned for paths.',
+            'Only regular text files are scanned; binary files are not read for paths.',
+            'Absolute paths outside the home roots are allowed, as are URLs with a scheme.',
+            'The walk follows symlinks, and a cycle in a link target stops the check with an '
+            'error naming the link.',
+        ),
     ),
     rules=CatalogRule.catalog((), "path-scope"),
 )

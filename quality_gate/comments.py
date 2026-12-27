@@ -194,6 +194,13 @@ ADAPTER = AdapterDescriptor(
             "Moving the same comment to another place to avoid the check.",
             "Preserving disabled code in comments.",
         ),
+        limits=(
+            'Recognised interpreter lines and required Emacs library headers and markers '
+            'do not count as comments.',
+            'Make comments outside recipes and literal shell comments in recipes are read '
+            'without expanding Make variables.',
+            'A language without a comment reader is not measured.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash", "make", "toml", "yaml"), "comment"),
 )

@@ -70,8 +70,8 @@ def _one_group_pattern(table: PolicyTable, key: str) -> tuple[str | None, re.Pat
     text = table.string(key)
     try:
         compiled = re.compile(text, re.MULTILINE)
-    except re.error as error:
-        raise table.error(key, "a valid regular expression", str(error)) from error
+    except (re.error, OverflowError, RecursionError, ValueError) as error:
+        raise table.error(key, "a valid regular expression with one capture group", str(error)) from error
     if compiled.groups != 1:
         raise table.error(
             key, "a regular expression with one capture group", f"{compiled.groups} capture groups",

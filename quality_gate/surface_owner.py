@@ -128,6 +128,23 @@ ADAPTER = AdapterDescriptor(
             "Adding a second owner for the same surface.",
             "Using an open-ended ownership declaration to preserve a bypass.",
         ),
+        limits=(
+            'The shell reader does not read the state-path or data-format roles.',
+            'Shell built-ins, measured shell functions and POSIX utilities do not count '
+            'as external commands.',
+            'For a joined state path only the last literal segment identifies the surface.',
+            'The check does not judge which role may call an owning module; it only proves '
+            'each program has one owning module.',
+            'A launch whose program the source does not spell out is not measured and the '
+            'check does not pass.',
+            'An unknown subscript or key reads every row of its table, and a container change '
+            'made through another name is not seen.',
+            'Python shell text such as shell=True, getoutput and getstatusoutput is unknown.',
+            'In Emacs Lisp, a variable that the file assigns, changes in place or defines '
+            'twice is unknown.',
+            'It reads the program that a launch names, not what that program starts in turn.',
+            'Test files and strings used only as messages do not count as owners.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp", "bash"), *languages.Surface.ROLES, thresholds.DUPLICATE_LAUNCH,

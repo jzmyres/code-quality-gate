@@ -243,6 +243,19 @@ ADAPTER = AdapterDescriptor(
             "Adding plugin layers, hooks or settings for hypothetical needs.",
             "Keeping a test-only consumer to justify an unnecessary feature.",
         ),
+        limits=(
+            'Bash has no reader, so shell files are outside this check.',
+            'A function referenced as a value is exempt from constant_argument and '
+            'unused_default even when other callers invoke it directly.',
+            'Python Protocol methods have fixed signatures and are outside both argument rules.',
+            'Without a resolved call the argument rules are unmeasured. One call cannot '
+            'establish a constant argument.',
+            'Unpacked Python calls and computed Emacs Lisp calls leave affected definitions '
+            'unmeasured.',
+            'Python implementation counts use declared bases and protocol implementations '
+            'evidenced by annotated assignments.',
+            'Unmeasured subjects do not contribute to the threshold.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"),

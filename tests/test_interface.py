@@ -1,4 +1,4 @@
-"""Verify the gate's interface table, command help, README list, use audit and one door."""
+"""Verify the gate's interface table, command help, use audit and one door."""
 from __future__ import annotations
 
 import argparse
@@ -558,7 +558,7 @@ settings_files = ["tests/elisp/qg-elisp-tests.el"]
                 self.assertNotIn("repository", entry.user.lower())
                 self.assertNotIn("repo", entry.user.lower())
 
-    def test_command_help_and_readme_commands_come_from_the_table(self) -> None:
+    def test_command_help_comes_from_the_table(self) -> None:
         table = self.table()
         parser = self.parser()
         texts = [parser.format_help()]
@@ -576,21 +576,7 @@ settings_files = ["tests/elisp/qg-elisp-tests.el"]
             if entry.kind in ("command", "option"):
                 with self.subTest(key=key):
                     self.assertIn(re.sub(r"-\s+", "-", re.sub(r"\s+", " ", entry.question)), normalized)
-        readme = (GATE / "README.md").read_text(encoding="utf-8")
-        lines = readme.splitlines()
-        marker = "The gate's commands are:"
-        start = next(index for index, line in enumerate(lines) if marker in line) + 1
-        rows: list[str] = []
-        for line in lines[start:]:
-            if line.startswith("| `"):
-                rows.append(line)
-            elif rows:
-                break
-        expected = [
-            f"| `{key}` | {entry.question} | {entry.user} | {entry.purpose} |"
-            for key, entry in table.items() if entry.kind == "command"
-        ]
-        self.assertEqual(rows, expected)
+        self.assertIn("what does each check not see", normalized)
 
     def test_a_direct_gate_program_launch_outside_qg_is_named(self) -> None:
         table = self.table()

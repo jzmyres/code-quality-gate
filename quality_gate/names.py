@@ -161,6 +161,14 @@ ADAPTER = AdapterDescriptor(
             "Padding a vague name to reach the required length.",
             "Using a spelling that hides private intent.",
         ),
+        limits=(
+            'Bash has no names reader, so shell files are not measured by this check.',
+            'The Emacs Lisp file prefix rule applies only to global definitions; local '
+            'bindings are measured for banned names and length only.',
+            'Comprehension and loop index bindings and the discard name _ are exempt at their '
+            'binding sites.',
+            'Leading and trailing underscores do not count toward length or hide a banned name.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix",

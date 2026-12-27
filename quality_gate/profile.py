@@ -10,7 +10,7 @@ from . import languages, lint
 from .adapter_core import ADAPTERS, AdapterDescriptor
 from .files import Inventory, InventoryClasses, Repository, select_files, source_languages
 from .policy import (
-    CheckDef, Config, ConfigDocument, ConfigError, PolicyTable, RawTable,
+    CheckDef, Config, ConfigDocument, ConfigError, GateError, PolicyTable, RawTable,
 )
 
 _RUFF_FLOOR = "profile/ruff-floor"
@@ -66,7 +66,10 @@ def _validate_check_ids(config: Config, drivers: Mapping[str, languages.Language
         if check.crap_language is not None:
             expected = coverage[check.crap_language]
         if check.id != expected:
-            raise ConfigError(f"{key}: expected check id {expected!r} for adapter {check.adapter!r}")
+            raise ConfigError(
+                f"{key}: expected check id {expected!r} for adapter {check.adapter!r}, "
+                f"got {check.id!r}"
+            )
 
 
 def _standard_table(adapter: str, fields: PolicyTable) -> RawTable:
@@ -245,14 +248,30 @@ def _validate_ruff_limits(
             )
 
 
+def _ruff_settings(
+    config: Config, check: CheckDef, spec: lint.LintSpec, root: Path,
+) -> RawTable | None:
+    key = f"{config.path}: checks.{check.id}.ruff_config"
+    try:
+        content = Repository(root).read_input(spec.ruff_path)
+        if content is not None:
+            return ConfigDocument(spec.ruff_path, content).ruff_settings()
+    except GateError as error:
+        raise ConfigError(f"{key}: {error}") from error
+    if spec.ruff_config is not None:
+        raise ConfigError(
+            f"{key}: {spec.ruff_path}: expected a readable TOML configuration file, got missing"
+        )
+    return None
+
+
 def _validate_ruff_standard(config: Config, check: CheckDef, root: Path | None) -> None:
     spec = check.spec
     if root is None or not isinstance(spec, lint.LintSpec):
         return
-    content = Repository(root).read_input(spec.ruff_path)
-    if content is None:
+    settings = _ruff_settings(config, check, spec, root)
+    if settings is None:
         return
-    settings = ConfigDocument(spec.ruff_path, content).ruff_settings()
     _validate_no_name_exemptions(config, check, spec.ruff_path, settings)
     _validate_no_rule_exemptions(config, check, spec.ruff_path, settings)
     selection = _ruff_selection(settings)

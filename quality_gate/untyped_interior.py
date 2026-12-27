@@ -134,6 +134,13 @@ ADAPTER = AdapterDescriptor(
             "Passing unchecked untyped values through the implementation.",
             "Using a cast or alias to disguise an unvalidated shape.",
         ),
+        limits=(
+            'Only Python is measured; Emacs Lisp and shell have no reader.',
+            'Resolution covers direct dotted calls, import aliases and method receivers with '
+            'visible constructors or type annotations.',
+            'A bare container annotation or guard says nothing about its members and validates '
+            'nothing.',
+        ),
     ),
     rules=CatalogRule.catalog(("python",), "object-annotation", "untyped-source"),
 )

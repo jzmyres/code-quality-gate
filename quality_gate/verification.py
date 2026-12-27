@@ -399,6 +399,21 @@ ADAPTER = AdapterDescriptor(
             "Searching for text or implementation details in place of executing the surface.",
             "Claiming a guarantee backed only by a test that would also pass on the defect.",
         ),
+        limits=(
+            'Only Python CRAP supplies excluded-line evidence.',
+            'A missing or unmatched suite summary leaves counts unmeasured and makes '
+            'verification unsupported, regardless of file selection.',
+            'Without per-test results, the suite declaration supplies the known test paths.',
+            'A passing suite can account for a file through a dependency edge. That does '
+            'not establish which cases in the file ran.',
+            'Preflight leaves test files outside the selection out of the not-run rule.',
+            'A suite whose executed tests do not all name their defining file is not measured.',
+            'A passing test check whose suite files name no test-flagged file is not measured.',
+            'Matching text inside a string does not count as a suppression directive.',
+            "A test defined outside the suite's test files produces no not-run finding.",
+            'A missing input is never treated as a value, so an unmeasured suite never passes '
+            'the not-run rule.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp", "bash"),

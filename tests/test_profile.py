@@ -501,6 +501,25 @@ sources = ["custom.read", "json.loads"]
         ):
             load_config(self.repo)
 
+    def test_ruff_config_refusals_name_the_key_and_expected_value(self) -> None:
+        self.write_config(
+            self._minimal_policy()
+            + '\n[checks.lint]\nadapter = "lint"\nruff_config = "pyproject.toml"\n'
+        )
+        for content, expected in (
+            (None, "expected a readable TOML configuration file, got missing"),
+            ('[project]\nname = "example"\n', "expected a [tool.ruff] table, got missing"),
+            ("tool = false\n", "tool: expected a table, got bool False"),
+            ('[tool]\nruff = "bad"\n', "expected a [tool.ruff] table, got str 'bad'"),
+        ):
+            with self.subTest(content=content):
+                if content is not None:
+                    self.add_file("pyproject.toml", content)
+                result = self.run_qg("standard")
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertIn("checks.lint.ruff_config: pyproject.toml", result.stderr)
+                self.assertIn(expected, result.stderr)
+
     def test_a_check_added_to_the_standard_later_needs_no_policy_edit(self) -> None:
         self.write_config(self._minimal_policy())
         added = replace(adapters.ADAPTERS["names"], name="later_names")

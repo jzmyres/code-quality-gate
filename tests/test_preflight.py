@@ -4,7 +4,6 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
-import re
 import subprocess
 import tempfile
 import unittest
@@ -1011,36 +1010,29 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(self._ran(runs["--preflight"][1]), [THROUGH])
 
 
-DELTA_CASES = Path(__file__).parents[1] / "docs" / "GATE-DELTA-CASES.md"
-ANSWER = "Preflight answer"
-KINDS = {"Caught": 2, "Not caught": 0}
-
-
 def _preflight_answers() -> dict[str, tuple[str, list[str]]]:
-    lines = DELTA_CASES.read_text(encoding="utf-8").splitlines()
-    header, _, *rows = [
-        [cell.strip().strip("`").strip() for cell in line.strip().strip("|").split("|")]
-        for line in lines if line.strip().startswith("|")
-    ]
-    if ANSWER not in header:
-        raise AssertionError(
-            f"{DELTA_CASES.name}: the case table has no {ANSWER!r} column; its columns are {header}",
-        )
-    column = header.index(ANSWER)
-    answers: dict[str, tuple[str, list[str]]] = {}
-    for row in rows:
-        case = row[0]
-        if case in answers:
-            raise AssertionError(f"{DELTA_CASES.name}: row {case!r} appears twice; expected one row per case")
-        kind, _, rest = row[column].partition(":")
-        names = re.findall(r"`([^`]+)`", rest) if kind == "Caught" else []
-        if kind not in KINDS or not rest.strip() or len(names) < KINDS[kind]:
-            raise AssertionError(
-                f"{DELTA_CASES.name}: row {case!r} needs `Caught:` with a quoted check and finding, or "
-                f"`Not caught:` with a reason; got {row[column]!r}",
-            )
-        answers[case] = (kind, names)
-    return answers
+    return {
+        "coverage-loss-on-untouched-code": ("Not caught", []),
+        "new-clone-with-untouched-peer": (
+            "Caught", ["clones", "c2b2c51d3926a135", "a.py:1-10; b.py:1-10"],
+        ),
+        "last-caller-deletion": (
+            "Caught", ["unused", "UNUSED pkg/a.py:helper", "unused/definition"],
+        ),
+        "new-cycle-through-untouched-nodes": (
+            "Caught", ["graph", "component [pkg/a.py, pkg/b.py, pkg/c.py]"],
+        ),
+        "runtime-data-reads": ("Not caught", []),
+        "policy-change": ("Caught", ["lint", "path_scope/path-scope"]),
+        "tool-change": ("Caught", ["lint", "ruff missing-fixture-version is not installed"]),
+        "gate-change": ("Not caught", []),
+        "newly-resolved-import": (
+            "Caught", ["graph", "component [pkg/b.py, pkg/new_provider.py]"],
+        ),
+        "dependency-sensitive-lint": (
+            "Caught", ["lint", "byte-compile", "src/lint-sample.el:12", "fixture-variable"],
+        ),
+    }
 
 
 def _finding_text(row: dict[str, object]) -> str:

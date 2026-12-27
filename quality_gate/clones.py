@@ -734,6 +734,14 @@ ADAPTER = AdapterDescriptor(
             "Renaming, reordering or splitting copies to escape detection.",
             "Replacing two copies with two wrappers that still implement the same rule.",
         ),
+        limits=(
+            'Clone detection compares text and cannot establish equivalent behaviour.',
+            'A copy below the minimum line or token count is outside the scan.',
+            'A selected file whose inventory language has no jscpd format is not measured.',
+            'Inline jscpd ignore directives are refused, and an unproved source-count deficit is '
+            'unsupported.',
+            'A report with an absent, malformed or foreign run is unsupported, never zero clones.',
+        ),
     ),
     rules=CatalogRule.catalog((), "clone"),
 )

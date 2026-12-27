@@ -1275,7 +1275,7 @@ class SupervisedProcessTests(FixtureCase):
             "os": ("system", "popen", "fork", "spawn", "posix_spawn"),
             "pty": ("",), "multiprocessing": ("",),
         }
-        self.assertFalse((GATE / "docs" / "checks" / "mutation.md").exists())
+        self.assertFalse((GATE / "docs").exists())
         offenders: list[str] = []
         sources = {*(GATE / "quality_gate").glob("*.py"), GATE / "qg.py"}
         for path in sorted(sources - {GATE / "quality_gate" / "runner.py"}):

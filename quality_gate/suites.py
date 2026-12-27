@@ -73,7 +73,6 @@ ADAPTER = AdapterDescriptor(
     None,
     _run_tests,
     budget=spec_budget,
-    parser_validates_keys=True,
     runs_suite=True,
     judges_tests=False,
     judges_non_code=False,
@@ -94,6 +93,32 @@ ADAPTER = AdapterDescriptor(
         refused=(
             "Counting skipped or undiscovered tests as evidence.",
             "Swallowing runner failures or supplying fabricated totals.",
+        ),
+        limits=(
+            'An assertion implemented in C and called directly is not observed.',
+            'The leak reader covers Python unittest cases only; other suites report no test '
+            'leaks reader and do not pass that rule silently.',
+            'A runner that cannot report which test is running leaves running tests unnamed.',
+            'When per-test assertion measurement is unavailable, the result names the language '
+            'and driver test assertions and records a missing reader.',
+            'Python preflight narrows supported unittest discovery, the shared sharder and '
+            'pytest. Other commands run the whole suite.',
+            'An empty preflight selection can pass without running a test.',
+            'Emacs Lisp selects by file and still loads the suite.',
+            'Per-case leaks cover changes to Python arguments, import paths and the '
+            'environment. Temporary leftovers are reported only after a passing run.',
+            'Python coverage is line-only. Repository coverage configuration and COVERAGE_* '
+            'variables have no effect.',
+            'Python coverage cannot safely represent roots containing commas, dollar signs, '
+            'line separators or leading or trailing whitespace.',
+            'Python coverage exclude_lines matches the whole source text, so the comment form '
+            'inside a string is excluded too.',
+            'A Python interpreter other than the pinned 3.12 or 3.13 leaves coverage-backed '
+            'checks unsupported, naming the running version and pinned tools.',
+            'Pytest refuses remote or proxied xdist workers and accepts only local popen '
+            'transports.',
+            'Sampled memory can miss short peaks. A test without a sample has no memory reading.',
+            'Resident size gives only an upper bound when smaps_rollup cannot be read.',
         ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "failure", "unasserted", "leak"),

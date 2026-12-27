@@ -1897,9 +1897,14 @@ def _read_fixtures(directory: str | None) -> dict[str, _CatalogFixture]:
     return fixtures
 
 
-def _measures_text(descriptor: AdapterDescriptor) -> str:
+def _measures_text(descriptor: AdapterDescriptor | Builtin) -> str:
     """Name the quantities DESCRIPTOR measures, one catalog rule per quantity."""
-    return ", ".join(f"{descriptor.name}/{rule.id}" for rule in descriptor.rules)
+    name: str
+    if isinstance(descriptor, Builtin):
+        name, rules = descriptor, BUILTIN_RULES[descriptor]
+    else:
+        name, rules = descriptor.name, descriptor.rules
+    return ", ".join(f"{name}/{rule.id}" for rule in rules)
 
 
 def _policy_bound(check: CheckDef, descriptor: AdapterDescriptor) -> str:
@@ -1914,15 +1919,20 @@ def _policy_bound(check: CheckDef, descriptor: AdapterDescriptor) -> str:
 
 
 def command_standard(root: Path) -> int:
-    """Print the general principles, then each policy-enabled check's measures, bound and guidance."""
+    """Print the general principles, then each check's measures, bound and guidance."""
     config = load_config(root)
     guidance = load_guidance(ADAPTERS)
     lines = general_lines(guidance)
+    entries: list[tuple[str, str, str, str]] = [
+        (name, name, _measures_text(name), "no threshold") for name in Builtin
+    ]
     for check in config.checks.values():
         descriptor = ADAPTERS[check.adapter]
         bound = _policy_bound(check, descriptor)
-        lines.append(f"{check.id}: measures {_measures_text(descriptor)}; bound: {bound}")
-        lines.extend(advice_lines(check.id, guidance["adapters"][check.adapter]))
+        entries.append((check.id, check.adapter, _measures_text(descriptor), bound))
+    for identifier, adapter, measures, bound in entries:
+        lines.append(f"{identifier}: measures {measures}; bound: {bound}")
+        lines.extend(advice_lines(identifier, guidance["adapters"][adapter]))
     print("\n".join(lines))
     return 0
 

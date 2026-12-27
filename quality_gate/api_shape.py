@@ -135,6 +135,14 @@ ADAPTER = AdapterDescriptor(
             "Making internals public solely for a test or a bypass.",
             "Adding a docstring that repeats the definition's name.",
         ),
+        limits=(
+            'A (defvar NAME) declaration without a value is not read as a definition.',
+            'An unresolved launch cannot establish use of an entry it does not spell out.',
+            'A Python script or module launch alone establishes no use of its definitions.',
+            'Test references cannot establish a production consumer.',
+            'An unresolved launch is not a finding.',
+            'Bash has no api_shape reader, so shell files are not measured by this check.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"),

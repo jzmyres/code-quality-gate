@@ -77,6 +77,14 @@ ADAPTER = AdapterDescriptor(
             "Using an unchecked cast to silence a mismatch.",
             "Widening a type or ignoring diagnostics to hide invalid cases.",
         ),
+        limits=(
+            'Only Python is measured; Bash and Emacs Lisp have no types reader.',
+            'The dynamic-attribute rule only sees literal attribute names in getattr and hasattr.',
+            'Mypy notes are omitted. Errors without a usable location or rule appear as '
+            'blockers on the first line.',
+            'Imports need every package base declared in python_import_roots; an undeclared '
+            'base surfaces as an import error or duplicate-module blocker.',
+        ),
     ),
     rules=(
         CatalogRule(MYPY, ("python",), delegated=True),

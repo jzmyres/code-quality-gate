@@ -10,6 +10,7 @@ from unittest import mock
 from pathlib import Path
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
+from support_python_tests import tests_config
 from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.python_tests import _PythonTestsSpec
@@ -247,6 +248,23 @@ reasons.budget_seconds = "fixture cutoff"
             "one of clones, source_chars",
         )
 
+    def test_policy_errors_list_the_available_choices(self) -> None:
+        for declaration, actual in (("", "missing"), ("adapter = 3", "int 3")):
+            with self.subTest(declaration=declaration):
+                self.config_error(
+                    f"schema = 2\n[checks.x]\n{declaration}\n",
+                    "checks.x.adapter: expected one of clones, source_chars", f"got {actual}",
+                )
+        self.config_error(
+            BASE_CONFIG + '\n[checks.lint]\nadapter = "lint"\nbudget_seconds = 10\n'
+            'reasons.budget_seconds = "fixture limit"\nreasons.extra = "fixture"\n',
+            "checks.lint.reasons.extra", "allowed keys: budget_seconds",
+        )
+        self.config_error(
+            BASE_CONFIG + '\n[checks.inventory]\nadapter = "source_chars"\n',
+            "checks.inventory", "expected a check id other than a built-in check",
+        )
+
     def test_owners_adapter_is_unknown(self) -> None:
         self.config_error(
             BASE_CONFIG.replace('adapter = "source_chars"', 'adapter = "owners"'),
@@ -324,6 +342,15 @@ reasons.budget_seconds = "fixture cutoff"
             "checks.tests.python.tests_pattern",
             "missing",
         )
+
+    def test_patterns_beyond_the_regex_compiler_limits_are_policy_errors(self) -> None:
+        for key, config in (
+            ("tests_pattern", tests_config(tests_pattern="(a){99999999999}")),
+            ("tests_pattern", tests_config(tests_pattern="(a){" + "9" * 5000 + "}")),
+            ("skipped_pattern", tests_config(skipped_pattern="(" * 1000 + ")" * 1000)),
+        ):
+            with self.subTest(key=key):
+                self.config_error(config, f"checks.tests.python.{key}: expected a valid regular expression")
 
     def test_python_tests_pattern_needs_one_capture_group(self) -> None:
         self.config_error(

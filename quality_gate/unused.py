@@ -66,6 +66,12 @@ ADAPTER = AdapterDescriptor(
         refused=(
             "Adding a test or production call solely to silence the finding.",
         ),
+        limits=(
+            'Tests do not make a definition live; a test only explains a reported definition.',
+            'Static analysis can miss names built at runtime.',
+            'A production string naming a definition can keep it live even across languages.',
+            'Protocol methods and declared external interfaces need no visible caller.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "definition"),
 )

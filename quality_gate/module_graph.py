@@ -903,6 +903,37 @@ ADAPTER = AdapterDescriptor(
             "Bypassing an interface through a private import or dynamic load.",
             "Moving every implementation file into the interface to preserve the edges.",
         ),
+        limits=(
+            'Runtime dispatch and expansion, runtime search paths and working directories, '
+            'arbitrary Lisp evaluation, unrecognized forms, and endpoints outside the measured '
+            'inventory are outside static resolution.',
+            'A Python path loader cannot resolve a path passed through a variable.',
+            'A computed module name or unresolved loader binding produces an unresolved dynamic '
+            'import diagnostic.',
+            'Loader references in annotations, type aliases and type parameter bounds and '
+            'defaults are always unresolved.',
+            'Later references using only an assigned loader alias and dynamic namespace writes '
+            'are outside the static analysis.',
+            'Missing or ambiguous targets and unsupported arguments produce one located '
+            'unresolved row per occurrence.',
+            'Shell source operands with expansions, unproved escapes or line continuations '
+            'can remain unresolved. Commands read from standard input have no script edge.',
+            'Only a statically named call back to a unique definition in the direct loader '
+            'gives a sourcer-call edge. Python has no such edge.',
+            'Bash has no test definition, so a Bash file is never a suite.',
+            'A command that runs a program found by name, -c code or a -m module has no script '
+            'and leaves no launch row.',
+            'An unresolved launch is located, does not widen preflight selection and marks the '
+            'graph incomplete.',
+            'A runpy path load or module load with run_name __main__ on an unresolved location '
+            'is still unresolved, and its loaded names are not used by the caller.',
+            'Emacs Lisp process launches are unresolved even when the command is literal.',
+            'Deferred Emacs Lisp requires can resolve. Deferred provides and loads outside '
+            'the file-relative form are unresolved.',
+            'The Emacs Lisp reader skips quoted data, binding names and opaque forms.',
+            'Python path loaders need a unique direct import before the call. Star imports, '
+            'rebinding and argument unpacking prevent resolution.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), *_GRAPH_RULES),
 )

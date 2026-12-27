@@ -217,6 +217,15 @@ ADAPTER = AdapterDescriptor(
         refused=(
             "Keeping a program in a string literal so source checks read it as data.",
         ),
+        limits=(
+            'A program in a string of a language the repository neither holds nor visibly '
+            'launches is not looked for.',
+            'Only parsed programs with a function or class definition count.',
+            'String literals in test and fixture files are not measured.',
+            'A Bash string the pinned parser refuses counts as no program, and only texts '
+            'containing a function form are checked.',
+            'A language without a string-literal reader is reported not measured.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "embedded-program"),
 )

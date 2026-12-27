@@ -135,6 +135,13 @@ ADAPTER = AdapterDescriptor(
             "Keeping old behavior through a fallback, shim, alias or migration.",
             "Using compatibility as the rationale for a default.",
         ),
+        limits=(
+            'A target whose name binding cannot be read is listed in measurement.not_measured '
+            'and named there.',
+            'A resolved symbol defined outside the measured files passes as external.',
+            'Python assignments of computed values and type expressions such as unions '
+            'and subscripted generics are outside the alias rule.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "compat-shim"),
 )

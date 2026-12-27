@@ -576,6 +576,28 @@ ADAPTER = AdapterDescriptor(
             "Repeating the same variant tests across scattered conditionals.",
             "Using a silent default to hide a missing case.",
         ),
+        limits=(
+            'Python assertion analysis cannot see catches in callers or predict the runtime '
+            'behaviour of handlers and context managers.',
+            'TRIAL only sees Python reader pairs in the same module with matching return '
+            'annotations and a declared format distinguishing their names.',
+            'TRIAL recognises an or-return, a guarded reassignment followed by return, '
+            'or a try-return with a single returning handler. Other fallbacks are outside it.',
+            "Cross-file use is recognized only where the using module reaches the table's "
+            'module through module_graph dependencies.',
+            'Test files, docstrings, and text inside a larger string or f-string are excluded '
+            'from vocabulary-literal findings.',
+            'A literal must have at least two characters and contain a letter; Emacs Lisp '
+            'keyword symbols, t and nil are excluded.',
+            'In Python, vocabulary-literal counts comparison operands, match patterns and dict '
+            'keys; arguments, fields, defaults and return values are not dispatch.',
+            'Emacs Lisp and Bash ignore literals in recognised message, module and command '
+            'positions. Lisp also skips process options and tabulated list labels.',
+            'A literal passed directly to a function that reads its owning table is allowed.',
+            'Callback registries without a project lookup and call do not declare variants.',
+            'shared-steps follows helpers only inside each variant file and stops at the first '
+            'call into another file; only standalone functions count.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL, _VARIANT_USE, _SHARED_STEPS,

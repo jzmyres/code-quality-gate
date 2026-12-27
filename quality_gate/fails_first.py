@@ -940,6 +940,22 @@ ADAPTER = AdapterDescriptor(
             "Treating a string search as evidence that an executable surface works.",
             "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
         ),
+        limits=(
+            'Aggregate shell summary counts are unmeasured.',
+            'An unsupported Python test launcher leaves the check unmeasured and names the '
+            'supported launcher kinds.',
+            'The public-name comparison for preserving changes cannot measure a changed '
+            'language without a public-name reader, such as Bash.',
+            'A test-only behaviour change is counted without replay against production code.',
+            'A change to setup alone is reported separately and does not prove a test red.',
+            'Under a strict change, new variables get no stub, so a test that only fails to '
+            'find a new variable does not prove the change.',
+            'Under a strict change, only an assertion failure proves a test red; a missing '
+            'definition, import, other error, skip or startup failure leaves it unmeasured.',
+            'A configured suite file, load directory or discovery root absent on the base '
+            'gives the check no base tests.',
+            'Without an explicit diff base there is no change to judge.',
+        ),
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"),

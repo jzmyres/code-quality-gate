@@ -132,6 +132,10 @@ class ConfigError(UsageError):
         self.rule = rule
 
 
+def _key_list(keys: Collection[str]) -> str:
+    return ", ".join(sorted(keys)) or "none"
+
+
 def _describe[Value](value: Value) -> str:
     """Render a policy value with enough type and content detail to explain a validation error."""
     if isinstance(value, (str, int, float, bool)):
@@ -177,7 +181,7 @@ class PolicyTable:
         for key in self.fields:
             if key in allowed:
                 continue
-            names = ", ".join(sorted(allowed))
+            names = _key_list(allowed)
             raise ConfigError(
                 f"{self.path}: {self.where(key)}: unknown key; expected an allowed key; "
                 f"allowed keys: {names}; got {key!r}"
@@ -306,21 +310,13 @@ class PolicyTable:
     def language(
         self, languages: Collection[str], *, kind: str,
     ) -> tuple[str, PolicyTable]:
-        """Validate a check's own keys and return its single language table."""
-        tables: RawTable = {}
-        check_fields: RawTable = {}
-        for name, value in self.fields.items():
-            if isinstance(value, dict) and name not in CheckDef.COMMON_KEYS:
-                tables[name] = value
-            else:
-                check_fields[name] = value
-        replace(self, fields=check_fields).check_keys(CheckDef.COMMON_KEYS)
-        match list(tables):
-            case [language] if language in languages:
-                return language, self.table(language)
-        allowed_languages = ", ".join(sorted(languages))
+        """Return the single language table after check key validation."""
+        tables = self.fields.keys() & languages
+        if len(tables) == 1:
+            language, = tables
+            return language, self.table(language)
         raise self.error(
-            None, f"exactly one {kind} table ({allowed_languages})", ", ".join(sorted(tables)) or "none",
+            None, f"exactly one {kind} table ({_key_list(languages)})", _key_list(tables),
         )
 
     def parse_checks(self, root: Path, adapters: Mapping[str, PolicyAdapter]) -> dict[str, CheckDef]:
@@ -331,8 +327,7 @@ class PolicyTable:
             table = self.table(name)
             descriptor = check.descriptor
             assert descriptor is not None
-            if not descriptor.parser_validates_keys:
-                table.check_keys((*CheckDef.COMMON_KEYS, *descriptor.keys))
+            table.check_keys((*CheckDef.COMMON_KEYS, *descriptor.keys))
             parse = descriptor.parse
             assert parse is not None
             parsed = parse(table.fields, root, Path(table.path), table.key)
@@ -360,7 +355,7 @@ class PolicyTable:
         for key in reasons.fields:
             if key not in keys:
                 raise reasons.error(
-                    key, "a key with an integer value", _describe(self.fields.get(key)),
+                    key, f"a key with an integer value (allowed keys: {_key_list(keys)})", repr(key),
                 )
             reasons.string(key)
         for key in sorted(keys - reasons.fields.keys()):
@@ -562,11 +557,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def parser_validates_keys(self) -> bool:
-        """Indicate whether the parser validates keys against its selected configuration."""
-        ...
-
-    @property
     def layer(self) -> str | None:
         """Provide the layer assigned to this adapter for debt ordering."""
         ...
@@ -676,10 +666,11 @@ class PolicyAdapter(Protocol):
 
 
 def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> CheckDef:
-    descriptor = adapters.get(table.string(_ADAPTER_KEY))
-    if descriptor is None or descriptor.parse is None:
-        names = ", ".join(item.name for item in adapters.values() if item.parse is not None)
-        raise table.mismatch(_ADAPTER_KEY, f"one of {names}")
+    available = {key: item for key, item in adapters.items() if item.parse is not None}
+    value = table.fields.get(_ADAPTER_KEY)
+    descriptor = available.get(value) if isinstance(value, str) else None
+    if descriptor is None:
+        raise table.mismatch(_ADAPTER_KEY, f"one of {', '.join(available)}")
     layer = None if descriptor.layer == "no_debt" else descriptor.layer
     return CheckDef(
         id=name, adapter=descriptor.name,
@@ -834,11 +825,13 @@ class ConfigDocument:
         document = self.table.fields
         if self.path != self.PROJECT_NAME:
             return document
-        match document:
-            case {"tool": {"ruff": dict(settings)}}:
-                return settings
-            case _:
-                raise GateError(f"{self.path}: expected a [tool.ruff] table")
+        tool = self.table.optional_table("tool")
+        if tool is None or "ruff" not in tool.fields:
+            raise GateError(f"{self.path}: expected a [tool.ruff] table, got missing")
+        settings = tool.fields["ruff"]
+        if not isinstance(settings, dict):
+            raise GateError(f"{self.path}: expected a [tool.ruff] table, got {_describe(settings)}")
+        return settings
 
     def config(self, adapters: Mapping[str, PolicyAdapter]) -> Config:
         """Validate the policy against the supplied adapter registry."""
@@ -858,7 +851,11 @@ class ConfigDocument:
                 raise declared.error("", "a non-empty check id", "an empty key")
             if name in Builtin:
                 configured = f"configured check {name!r} conflicts with built-in check {name!r}"
-                raise ConfigError(f"{document.path}: checks.{name}: {configured}")
+                builtins = _key_list(Builtin)
+                raise ConfigError(
+                    f"{document.path}: checks.{name}: {configured}; expected a check id other "
+                    f"than a built-in check (built-in checks: {builtins}), got {name!r}"
+                )
         checks = declared.parse_checks(path.parent, adapters)
         module_dirs = _parse_module_dirs(document)
         return Config(

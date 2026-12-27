@@ -200,6 +200,11 @@ ADAPTER = AdapterDescriptor(
             "Replacing a flagged character with another visually deceptive character.",
             "Disabling source scanning to preserve ambiguous text.",
         ),
+        limits=(
+            'A tracked symlink, FIFO, socket or device is reported as PATH:not-scanned and is '
+            'never followed or read.',
+            'A file that does not decode as UTF-8 is a finding, never a pass.',
+        ),
     ),
     rules=CatalogRule.catalog((), "character", "decode", "not-scanned"),
 )

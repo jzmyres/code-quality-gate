@@ -101,6 +101,16 @@ ADAPTER = AdapterDescriptor(
             "Inventing or renaming a private environment variable.",
             "Using a broad declaration to hide undeclared access.",
         ),
+        limits=(
+            'The shell analysis is static and does not cover eval, computed declare operands, '
+            'or writes from printf -v.',
+            'The Python reader follows direct local aliases and single module-level string '
+            'constants; other dynamic names keep computed inventory behavior.',
+            'A dynamic name blocks child-environment recognition wherever it can reach the '
+            'names the pair is judged by.',
+            'Shell parameter expansion ignores variables assigned in any measured shell file '
+            'and Bash built-ins. An explicit printenv read still counts.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "read", "write", "computed"),
 )

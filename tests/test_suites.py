@@ -52,6 +52,8 @@ class Sample(unittest.TestCase):
                 self.write_config(f"{header}\n{tables}")
                 with self.assertRaisesRegex(
                     policy.ConfigError,
+                    r"checks\.tests\.bash: unknown key; .*allowed keys: adapter, lisp, python, reasons"
+                    if tables == "[checks.tests.bash]\n" else
                     r"checks\.tests: expected exactly one suite runner table \(lisp, python\)",
                 ):
                     adapters.load_config(self.repo)
@@ -67,7 +69,12 @@ class Sample(unittest.TestCase):
         ):
             with self.subTest(key=key):
                 self.write_config(invalid)
-                with self.assertRaisesRegex(policy.ConfigError, rf"checks\.tests\.{key}: unknown key"):
+                with self.assertRaisesRegex(
+                    policy.ConfigError,
+                    r"checks\.tests\.python: expected a table, got str 'unittest'"
+                    if key == "python" else
+                    rf"checks\.tests\.{key}: unknown key; .*allowed keys: adapter, lisp, python, reasons",
+                ):
                     adapters.load_config(self.repo)
 
     def test_retired_suite_adapters_report_an_unknown_adapter(self) -> None:

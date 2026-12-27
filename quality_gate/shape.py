@@ -2377,6 +2377,26 @@ ADAPTER = AdapterDescriptor(
             "Moving lines into untested single-use helpers to qualify on complexity.",
             "Relabelling a refactor commit as a behaviour change to let its total complexity rise.",
         ),
+        limits=(
+            'CPF skips helpers with a direct test or more than one production call site.',
+            'An outside value reference can introduce an unseen caller, so CPF, PTW-SU and '
+            'SCC cannot establish a single call site.',
+            'Calls and test references are matched by name within one language.',
+            'Test files contribute no candidate definitions or production calls.',
+            'SCC reports only the deepest path from a branching chain head.',
+            'RFB compares normalised body tokens and skips pairs where one function '
+            'contains the other. It cannot establish semantic equivalence.',
+            'GSPLIT tracks surviving single-caller helpers. Preflight looks only for '
+            'splits made by the change.',
+            'RC compares only labelled refactor commits with their first parent. '
+            'Uncommitted changes have no subject and are outside this comparison.',
+            'A program or production file whose host, text or language has no readable '
+            'complexity measurement is reported as not measured and is never counted as zero.',
+            'Code moved from a place the gate cannot read counts as new code.',
+            'Programs in test strings count as test code.',
+            'Shell has no suite runner, so direct shell tests come only from test-flagged '
+            'shell files.',
+        ),
     ),
     rules=(
         *CatalogRule.catalog(

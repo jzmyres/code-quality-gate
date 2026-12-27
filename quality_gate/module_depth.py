@@ -314,6 +314,16 @@ ADAPTER = AdapterDescriptor(
             "Treating unavailable source evidence as a measured interface of zero.",
             "Moving names into another file that the same callers then use.",
         ),
+        limits=(
+            'Dynamic access, such as getattr with a computed name, is not counted.',
+            "A loaded module's uses are not counted when they pass through a function's return "
+            'value or a container, and neither is a subscript of the namespace runpy.run_path '
+            'returns.',
+            'The move rule judges one change and does not catch a split landed in one change '
+            'and followed by growth in a later one, nor a definition renamed while it moves.',
+            'Test files contribute neither definitions nor uses.',
+            'A language without a dependency graph reader leaves its files unmeasured.',
+        ),
     ),
     rules=(
         *CatalogRule.catalog(("python", "lisp", "bash"), _BOUND_RULE),

@@ -1144,4 +1144,4 @@ class RemovedMutationCheckTests(unittest.TestCase):
     def test_the_second_mutation_mechanism_and_its_check_are_gone(self) -> None:
         self.assertNotIn("mutation", adapters.ADAPTERS)
         self.assertFalse((GATE / "tests" / "mutate_gate.py").exists())
-        self.assertFalse((GATE / "docs" / "checks" / "mutation.md").exists())
+        self.assertFalse((GATE / "docs").exists())

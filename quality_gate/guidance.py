@@ -30,8 +30,9 @@ _PRINCIPLES = "principles"
 _PRINCIPLE = "principle"
 _FIXES = "fixes"
 _REFUSED = "refused"
+_LIMITS = "limits"
 _GENERAL_KEYS = (_ORDER, _PRINCIPLES, _REFUSED)
-_ADAPTER_KEYS = (_PRINCIPLE, _FIXES, _REFUSED)
+_ADAPTER_KEYS = (_PRINCIPLE, _FIXES, _REFUSED, _LIMITS)
 _FIELD = "guidance"
 _GAMING = re.compile(
     r"baseline|threshold|suppress|exclu|reclassif|fragment|\bskip|test.only|only to satisfy",
@@ -46,10 +47,11 @@ class _GeneralGuidance(TypedDict):
 
 
 class AdapterGuidance(TypedDict):
-    """Describe one adapter's principle, recommended fixes and refused remedies."""
+    """Describe one adapter's principle, recommended fixes, refused remedies and known limits."""
     principle: str
     fixes: tuple[str, ...]
     refused: tuple[str, ...]
+    limits: tuple[str, ...]
 
 
 class Guidance(TypedDict):
@@ -114,6 +116,14 @@ BUILTIN_CHECKS = (
             "Using the ordinary-file class to conceal code the gate cannot read.",
             "Classifying executable source as documentation or data to avoid its checks.",
         ),
+        limits=(
+            "Only the first 4096 bytes of a file with a shared suffix decide whether it is code "
+            "or another format.",
+            "A file with no known language suffix or name, no interpreter line and no executable "
+            "mode is recorded as an ordinary file, not as code, even when its content is binary.",
+            "Binary content does not trigger a programming-suffix refusal.",
+            "A gitlink is never opened or measured as a file.",
+        ),
     )),
     _BuiltinCheck(Builtin.HYGIENE, Inventory.HYGIENE_RULES, AdapterGuidance(
         principle=(
@@ -128,6 +138,12 @@ BUILTIN_CHECKS = (
         refused=(
             "Raising the size limit to admit a file that does not belong.",
             "Renaming or relocating a file only to bypass its scope rule.",
+        ),
+        limits=(
+            "Hygiene judges tracked and stageable paths only; an untracked file excluded by "
+            "Git ignore rules is not examined.",
+            "A file's size is measured with lstat, so a symlink's own length counts, not its target's.",
+            "An ignored-file finding stops the check before it measures the other hygiene rules.",
         ),
     )),
 )
@@ -151,10 +167,12 @@ def _read_general(table: PolicyTable) -> _GeneralGuidance:
 
 def _read_adapter(table: PolicyTable) -> AdapterGuidance:
     table.check_keys(_ADAPTER_KEYS)
-    principle_key, *list_keys = _ADAPTER_KEYS
-    principle = table.string(principle_key)
-    fixes, refused = (_required_list(table, key) for key in list_keys)
-    return AdapterGuidance(principle=principle, fixes=fixes, refused=refused)
+    return AdapterGuidance(
+        principle=table.string(_PRINCIPLE),
+        fixes=_required_list(table, _FIXES),
+        refused=_required_list(table, _REFUSED),
+        limits=_required_list(table, _LIMITS),
+    )
 
 
 def _refuse_gaming(texts: Iterable[str], table: PolicyTable) -> None:
@@ -218,10 +236,11 @@ def general_lines(guidance: Guidance) -> list[str]:
 
 
 def advice_lines(check_id: str, advice: AdapterGuidance) -> list[str]:
-    """Format one check's principle, recommended fixes and refusals under its id."""
+    """Format one check's principle, fixes, refusals and limits under its id."""
     lines = [f"{check_id}: {advice['principle']}"]
     lines.extend(f"  {index}. {fix}" for index, fix in enumerate(advice["fixes"], 1))
     lines.extend(_refusal_lines(advice["refused"], "  "))
+    lines.extend(["  Does not see:", *(f"    - {limit}" for limit in advice["limits"])])
     return lines
 
 

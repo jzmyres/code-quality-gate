@@ -239,6 +239,32 @@ ADAPTER = AdapterDescriptor(
             "Fragmenting a function to move complexity outside its reported span.",
             "Exercising lines without asserting behavior.",
         ),
+        limits=(
+            'Python coverage is line-only.',
+            'Python decisions are recognised by called name, not resolved imports: a user '
+            'function with a measured name counts and an aliased import is not recognised.',
+            'Python decision tables are not scope-resolved: a local or parameter reusing a '
+            "module table's name is counted as that table.",
+            'A starred element of unwritten length counts as one element, and each dictionary '
+            'unpack counts as one key.',
+            'Python nested functions have their own scores but also contribute to the '
+            'enclosing complexity.',
+            'Overload and Protocol stubs with ellipsis bodies have no runtime score.',
+            'A Python function whose body begins on its declaration line is unmeasured.',
+            'A separately scored lambda needs body lines after its declaration for coverage.',
+            'A Python function with zero measurable statements is unmeasured.',
+            'Emacs Lisp CRAP scores only top-level function and macro definitions.',
+            'An Emacs Lisp subject with no Edebug stop point is unmeasured, and entries outside '
+            'every subject are ignored.',
+            'A shell file with no Bash trace, including a script run under sh or dash, is not '
+            'measured.',
+            'Preflight looks only at changed files and can miss coverage loss elsewhere.',
+            'With unresolved dependencies a test outside the selection may cover the code.',
+            'A changed shell script that no selected test starts is not measured under preflight.',
+            'Emacs Lisp CRAP uses the Emacs found on PATH and measures only when the selection '
+            'contains Emacs Lisp files.',
+            'A failed required suite leaves CRAP unsupported rather than scored.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "score"),
 )

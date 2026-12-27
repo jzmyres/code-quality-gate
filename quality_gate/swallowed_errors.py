@@ -111,6 +111,11 @@ ADAPTER = AdapterDescriptor(
             "Catching broadly to return an empty or default result.",
             "Continuing silently after a required operation fails.",
         ),
+        limits=(
+            'A shell fallback that is not a literal simple command is unmeasurable and fails '
+            'with its location.',
+            'A language without a swallowed-error reader is not measured by this check.',
+        ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "swallowed-error"),
 )

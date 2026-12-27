@@ -270,6 +270,14 @@ ADAPTER = AdapterDescriptor(
             "Disabling or suppressing the diagnostic.",
             "Treating an unavailable tool or unreadable report as a pass.",
         ),
+        limits=(
+            'ShellCheck is taken from PATH and is not pinned or version-checked; neither '
+            '.shellcheckrc nor SHELLCHECK_OPTS has an effect.',
+            'Emacs Lisp lint uses the Emacs found on PATH, and directory-local variables such '
+            'as .dir-locals.el have no effect.',
+            'Emacs Lisp data files with suffix .eld are never compiled or checkdoced.',
+            'A language without a lint reader is not measured by this check.',
+        ),
     ),
     rules=(
         CatalogRule("ruff", ("python",), delegated=True),

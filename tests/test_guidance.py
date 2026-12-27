@@ -9,12 +9,13 @@ import subprocess
 from collections.abc import Mapping
 from unittest import mock
 
-from quality_gate import adapters, checks, gate_result, module_depth
-from quality_gate.adapters import ADAPTERS
-from quality_gate.json_input import JsonObject, load_json, mapping
 from support import (
     BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, with_clones,
 )
+
+from quality_gate import adapters, checks, gate_result, module_depth
+from quality_gate.adapters import ADAPTERS
+from quality_gate.json_input import JsonObject, load_json, mapping
 
 __all__ = ()
 
@@ -286,6 +287,41 @@ class GuidanceTests(FixtureCase):
             "clones: measures clones/clone; bound: at most 0; min_tokens at most 50", lines,
         )
 
+    def test_standard_prints_each_check_limits_from_its_guidance(self) -> None:
+        """Print every known limit with its check, one line each, from the guidance data."""
+        self.write_config(
+            BASE_CONFIG + '\n[checks.env-surface]\nadapter = "env_surface"\n'
+        )
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        lines = result.stdout.splitlines()
+        from quality_gate.guidance import load_guidance
+
+        guidance = load_guidance(ADAPTERS)
+        for identifier, adapter in (
+            ("inventory", "inventory"), ("hygiene", "hygiene"),
+            ("smoke", "source_chars"), ("env-surface", "env_surface"),
+        ):
+            with self.subTest(check=identifier):
+                advice = guidance["adapters"][adapter]
+                self.assertIn("limits", advice)
+                limits = advice["limits"]
+                self.assertTrue(limits)
+                start = lines.index(f"{identifier}: {advice['principle']}")
+                end = next(
+                    (index for index in range(start + 1, len(lines)) if not lines[index].startswith(" ")),
+                    len(lines),
+                )
+                self.assertEqual(
+                    lines[end - len(limits) - 1:end],
+                    ["  Does not see:", *(f"    - {limit}" for limit in limits)],
+                )
+        self.assertIn(
+            "The shell analysis is static and does not cover eval, computed declare operands, "
+            "or writes from printf -v.",
+            result.stdout,
+        )
+
     def test_command_standard_prints_the_standard_without_the_cli(self) -> None:
         """Print the standard directly, naming the command that renders it."""
         self.assertTrue("command_standard" in vars(checks))
@@ -394,8 +430,7 @@ class GuidanceTests(FixtureCase):
 
         descriptor = replace(ADAPTERS["source_chars"], name="guidance-fixture")
         vars(descriptor)["guidance"] = {
-            "principle": "Fix the cause.", "fixes": ("Fix the cause.",),
-            "refused": ("Raise the threshold.",), **defect,
+            **descriptor.guidance, **defect,
         }
         with mock.patch.dict(ADAPTERS):
             with self.assertRaisesRegex(ValueError, f"guidance-fixture.*{expected}"):

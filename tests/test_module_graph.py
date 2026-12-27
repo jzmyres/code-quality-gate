@@ -3195,7 +3195,7 @@ adapter = "clones"
         assert isinstance(spec, module_graph._GraphSpec)
         self.assertNotIn("suites", spec.__dataclass_fields__)
         self.assertEqual(spec.programs, ())
-        self.assertFalse((GATE / "docs" / "checks" / "mutation.md").exists())
+        self.assertFalse((GATE / "docs").exists())
         pairs = (
             ("tests/test_adapters.py", "tests/support_python_tests.py"),
             ("tests/test_cli.py", "tests/support.py"),
