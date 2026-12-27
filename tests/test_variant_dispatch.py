@@ -1488,10 +1488,10 @@ class VariantTableTests(VariantCase):
             if row["rule"] == f"variant_dispatch/{rule}"
         ]
 
-    def one(self, check: dict[str, object], rule: str, *, blocking: bool) -> JsonObject:
+    def one(self, check: dict[str, object], rule: str) -> JsonObject:
         rows = self.findings(check, rule)
         self.assertEqual(len(rows), 1, rows)
-        self.assertIs(rows[0]["blocking"], blocking)
+        self.assertIs(rows[0]["blocking"], True)
         return rows[0]
 
     def test_python_direct_variant_use_blocks_and_callback_table_is_ignored(self) -> None:
@@ -1516,7 +1516,7 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertIn("first", report_text(use, "subject"))
         self.assertIn("TABLE", report_text(use, "subject"))
         self.assertEqual(
@@ -1542,7 +1542,7 @@ class VariantTableTests(VariantCase):
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        shared = self.one(check, "shared-steps", blocking=True)
+        shared = self.one(check, "shared-steps")
         self.assertEqual(report_value(shared, "measurement", "slot"), "send")
         self.assertEqual(
             [step["name"] for step in report_rows(shared, "measurement", "steps")],
@@ -1567,7 +1567,7 @@ class VariantTableTests(VariantCase):
             "    chosen()\n"
             "BYPASS = [first]\n"
         ))
-        use = self.one(self.run_variant()[2], "variant-use", blocking=True)
+        use = self.one(self.run_variant()[2], "variant-use")
         self.assertEqual(report_value(use, "measurement", "variant", "name"), "first")
         self.assertEqual(use["location"], "app.py:17")
 
@@ -1607,7 +1607,7 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertEqual(report_value(use, "measurement", "variant", "name"), "render.tall")
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
@@ -1639,9 +1639,9 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertEqual(report_value(use, "measurement", "variant", "name"), "paper")
-        shared = self.one(check, "shared-steps", blocking=True)
+        shared = self.one(check, "shared-steps")
         self.assertEqual(report_value(shared, "measurement", "slot"), "book")
         self.assertIn("b'road':road and b'air':air", report_text(shared, "subject"))
 
@@ -1686,7 +1686,7 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertIn("fry", report_text(use, "subject"))
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
@@ -1708,7 +1708,7 @@ class VariantTableTests(VariantCase):
             "(defun agents-direct () (mapcar #'agents-red nil))\n"
         ))
         check = self.run_variant()[2]
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertEqual(use["location"], "agents.el:14")
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
@@ -1731,7 +1731,7 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertIn("owner.py:3 TABLE", report_text(use, "subject"))
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
@@ -1752,7 +1752,7 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertIn("app-handlers", report_text(use, "subject"))
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
@@ -1796,7 +1796,7 @@ class VariantTableTests(VariantCase):
         ))
         result, _document, check = self.run_variant()
         self.assertEqual(result.returncode, 1, output(result))
-        use = self.one(check, "variant-use", blocking=True)
+        use = self.one(check, "variant-use")
         self.assertIn("handlers", report_text(use, "subject"))
         self.assertEqual(self.findings(check, "shared-steps"), [])
 
@@ -1807,8 +1807,12 @@ class VariantTableTests(VariantCase):
             "def alpha(): prepare(); save()\n"
             "def beta(): prepare(); save()\n"
             "def gamma(): prepare(); save()\n"
-            'TABLE = {"a": alpha, "b": beta, "c": gamma}\n'
-            "def dispatch(kind): TABLE[kind]()\n"
+            'TABLE = {\n'
+            '    "a": {"send": alpha, "retry": alpha},\n'
+            '    "b": {"send": beta, "retry": alpha},\n'
+            '    "c": {"send": gamma, "retry": alpha},\n'
+            '}\n'
+            'def dispatch(kind): TABLE[kind]["send"]()\n'
         ))
         finding, = self.rejected()
         self.assertEqual(finding["rule"], "variant_dispatch/shared-steps")
@@ -1817,11 +1821,11 @@ class VariantTableTests(VariantCase):
         self.assertTrue(finding["blocking"])
         subject = report_text(finding, "subject")
         for word in (
-            "TABLE", "a:alpha", "b:beta", "c:gamma", "prepare", "save",
+            "TABLE", "send", "a:alpha", "b:beta", "c:gamma", "prepare", "save",
             "move the sequence to the caller of the table",
         ):
             self.assertIn(word, subject)
-        self.assertEqual(report_value(finding, "measurement", "slot"), "TABLE")
+        self.assertEqual(report_value(finding, "measurement", "slot"), "send")
         self.assertEqual(
             [row["key"] for row in report_rows(finding, "measurement", "variants")],
             ["a", "b", "c"],
