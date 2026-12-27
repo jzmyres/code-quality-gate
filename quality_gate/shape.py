@@ -1992,18 +1992,18 @@ class _SplitReader:
         ), reasons)
         return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
 
-    def mentions(self, commit: str, names: set[str], paths: set[str]) -> set[str]:
-        """Ask Git which changed blobs can supply a caller in another file."""
+    def mentions(self, commit: str, parent: str, names: set[str], paths: set[str]) -> set[str]:
+        """Find callers in the new tree and moved definitions in the parent."""
         if not paths:
             return set()
         patterns = itertools.chain.from_iterable(("-e", name) for name in sorted(names))
         matches = self.repository.run(
-            ["grep", "--threads=1", "-lzF", *patterns, commit, "--", *sorted(paths)],
+            ["grep", "--threads=1", "-lzF", *patterns, commit, parent, "--", *sorted(paths)],
             f"GSPLIT callers at {commit}", expected=(0, 1),
         )
         if matches.output_truncated:
             raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
-        return {row.removeprefix(f"{commit}:") for row in matches.stdout_text.rstrip("\0").split("\0")} - {""}
+        return {row.partition(":")[2] for row in matches.stdout_text.split("\0") if row}
 
     def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
         entries = _diff_entries(self.repository, parent, commit)
@@ -2016,7 +2016,7 @@ class _SplitReader:
                 new.add(entry.path)
             if entry.old_mode.startswith("100"):
                 old.add(entry.path)
-        paths.update(self.mentions(commit, names, new - paths))
+        paths.update(self.mentions(commit, parent, names, new - paths))
         return old & paths | (old - new), paths
 
     def judge(self, commit: str, traces: list[_Trace], result: _History) -> None:

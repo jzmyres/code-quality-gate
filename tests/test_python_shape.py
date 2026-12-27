@@ -2677,6 +2677,15 @@ class SplitTests(ShapeCase):
         )
         self.assertIn("2 -> 4", report_text(finding, "subject"))
 
+    def test_moving_a_helper_out_of_a_surviving_module_keeps_the_split(self) -> None:
+        library = "pkg/library.py"
+        retained = "def keep():\n    return 7\n"
+        self.base_commit({self.path: self.original, library: retained})
+        self.commit({self.path: self.caller, library: retained + self.moved})
+        origin = self.policy_base("HEAD")["commit"]
+        self.commit({library: retained, "pkg/other.py": self.moved})
+        self.assertEqual(report_value(self.rejected(), "measurement", "commit"), origin)
+
     def test_an_old_split_is_released_by_simplification_without_counting_unrelated_helpers(self) -> None:
         unrelated = "def other():\n    return 3\n"
         suffix = "\n    return other() + other()\n"
