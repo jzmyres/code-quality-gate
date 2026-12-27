@@ -118,30 +118,37 @@ def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tup
     return parsed
 
 
-def read_suite_evidence(
-    report: Path, child: RunResult, *, temporary: Path,
-) -> SuiteEvidence:
-    """Validate a persisted suite receipt against the subprocess evidence."""
-    if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
-        raise MeasurementUnavailableError(f"suite could not start or complete: {_suite_probe_error(child)}")
-    try:
-        document = read_result(report, load_json)
-        if not isinstance(document, dict):
-            raise ValueError("expected a suite evidence object")
-        outcomes = _suite_text_fields(document["outcomes"], "outcomes")
-        evidence = SuiteEvidence(
-            _suite_text_fields(document[ResultField.TESTS], ResultField.TESTS),
-            {name: Outcome(status) for name, status in outcomes.items()},
-            _suite_text_fields(document["collection_errors"], "collection_errors"),
-            _suite_text_fields(document["definitions"], "definitions"),
-            _suite_text_fields(document.get("assertions", {}), "assertions"),
-            _suite_failures(document, "failures"),
-            _suite_failures(document, "collection_failures"),
-            input_missing=json_field(document.get("input_missing", False), bool, "input_missing"),
-        )
-    except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
-        raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
-    return evidence._inspect_replay(temporary)
+def run_probe(command: list[str], root: Path, report: Path, budget_seconds: int) -> SuiteEvidence:
+    """Run discovery or replay and inspect its evidence before removing the temporary directory."""
+    with Scratch.suite_directory() as temporary:
+        environment = explicit_environment() | {"TMPDIR": str(temporary)}
+        with Scratch.changing_state():
+            child = run(
+                bind_environment(command, environment),
+                cwd=root, env=environment, limits=RunLimits(budget_seconds=budget_seconds),
+            )
+        if (child.execution, child.returncode) != (ExecutionOutcome.COMPLETED, 0):
+            raise MeasurementUnavailableError(
+                f"suite could not start or complete: {_suite_probe_error(child)}"
+            )
+        try:
+            document = read_result(report, load_json)
+            if not isinstance(document, dict):
+                raise ValueError("expected a suite evidence object")
+            outcomes = _suite_text_fields(document["outcomes"], "outcomes")
+            evidence = SuiteEvidence(
+                _suite_text_fields(document[ResultField.TESTS], ResultField.TESTS),
+                {name: Outcome(status) for name, status in outcomes.items()},
+                _suite_text_fields(document["collection_errors"], "collection_errors"),
+                _suite_text_fields(document["definitions"], "definitions"),
+                _suite_text_fields(document.get("assertions", {}), "assertions"),
+                _suite_failures(document, "failures"),
+                _suite_failures(document, "collection_failures"),
+                input_missing=json_field(document.get("input_missing", False), bool, "input_missing"),
+            )
+        except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
+            raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
+        return evidence._inspect_replay(temporary)
 
 
 @dataclass(frozen=True)

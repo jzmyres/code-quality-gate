@@ -31,7 +31,6 @@ from quality_gate.policy import (
 from quality_gate.elisp import BATCH_PREFIX, suite_command
 from quality_gate.run_state import RunState, read_result
 from quality_gate.runner import (
-    explicit_environment,
     CheckDeadline,
     ExecutionOutcome,
     ProcessSupervisor,
@@ -833,11 +832,4 @@ def probe_suite(
             f'(error "Minimum required is Emacs %s" {minimum})) '
             f"(qg-elisp-child--probe-run {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
-    with Scratch.suite_directory() as temporary:
-        environment = explicit_environment() | {"TMPDIR": str(temporary)}
-        with Scratch.changing_state():
-            child = run(
-                suite_command(form, spec.load_path), cwd=root, env=environment,
-                limits=RunLimits(budget_seconds=spec.budget_seconds),
-            )
-        return test_results.read_suite_evidence(report, child, temporary=temporary)
+    return test_results.run_probe(suite_command(form, spec.load_path), root, report, spec.budget_seconds)

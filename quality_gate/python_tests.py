@@ -42,10 +42,9 @@ from .policy import (
 from .python_crap import is_docstring
 from .python_syntax import read_python
 from .run_state import RunState
-from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunLimits, RunResult, Workers, Scratch
+from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunResult, Workers
 from .runner import CheckDeadline
-from .runner import bind_environment, environment_option, explicit_environment
-from .runner import run as run
+from .runner import environment_option
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
 
 
@@ -822,14 +821,7 @@ def probe_suite(
             ["--_qg-unittest-probe", *environment_option(), kind, str(request), str(report), *arguments],
             prefix=python,
         )
-    with Scratch.suite_directory() as temporary:
-        environment = explicit_environment() | {"TMPDIR": str(temporary)}
-        with Scratch.changing_state():
-            child = run(
-                bind_environment(command, environment),
-                cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
-            )
-        evidence = test_results.read_suite_evidence(report, child, temporary=temporary)
+    evidence = test_results.run_probe(command, root, report, spec.budget_seconds)
     if kind not in suite_probe.PROBES:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence

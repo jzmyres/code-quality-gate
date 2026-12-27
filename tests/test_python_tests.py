@@ -804,7 +804,7 @@ class PackageOrigin(unittest.TestCase):
         directory.mkdir()
 
         (directory / "repository-files.json").write_text(json.dumps(["tests/test_worker_probe.py"]))
-        with mock.patch.object(python_tests, "run", wraps=python_tests.run) as launch:
+        with mock.patch.object(test_results, "run", wraps=test_results.run) as launch:
             evidence = python_tests.probe_suite(self.repo, spec, directory, None)
 
         self.assertEqual(launch.call_args.args[0][-2:], ["--workers", str(runner.Workers.default())])
