@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -14,7 +14,7 @@ from . import compat_shims, embedded_programs, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
-from .definition_identity import assign_definition_identities
+from .definition_identity import distinguish
 from .api_contract import ApiFinding, InterfaceDeclarations
 from .api_shape import placeholder_docstring
 from .comments import CommentSource, Finding, ReadError, read_files, shebang_words
@@ -1115,23 +1115,17 @@ def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
     raise ValueError(f"{path}: invalid Emacs function shape report")
 
 
-def _elisp_shape_call(path: str, row: JsonValue) -> CallSite:
+def _elisp_shape_site(path: str, functions: Sequence[NativeFunction], row: JsonValue) -> CallSite:
     match row:
         case [str(name), int(line), list(owners), bool(direct_callee)]:
-            enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "call owner"))
-            return CallSite(name, name, path, line, next(iter(enclosing), None),
-                            enclosing=enclosing, direct_callee=direct_callee,
-                            namespace=SourceLanguage.LISP.call_namespace)
-    raise ValueError(f"{path}: invalid Emacs call site")
-
-
-def _elisp_shape_reference(path: str, row: JsonValue) -> CallSite:
-    match row:
+            namespace = SourceLanguage.LISP.call_namespace
         case [str(name), int(line), list(owners), str(namespace), bool(direct_callee)]:
-            enclosing = tuple(f"{path}:{owner}" for owner in _elisp_text_list(owners, "reference owner"))
-            return CallSite(name, name, path, line, next(iter(enclosing), None),
-                            enclosing=enclosing, namespace=namespace, direct_callee=direct_callee)
-    raise ValueError(f"{path}: invalid Emacs reference site")
+            pass
+        case _:
+            raise ValueError(f"{path}: invalid Emacs call or reference site")
+    enclosing = tuple(functions[json_field(index, int, "owner")].identity for index in owners)
+    return CallSite(name, name, path, line, next(iter(enclosing), None),
+                    enclosing=enclosing, namespace=namespace, direct_callee=direct_callee)
 
 
 def _elisp_shape_rows[Item](
@@ -1155,16 +1149,9 @@ def _elisp_shape_index[Value](
     match array(report, "Emacs function shape reports"):
         case [str(path), list(rows), list(calls), list(values), None | "", list(references), list(strings)]:
             is_test = path in suites
-            parsed_calls = _elisp_shape_rows(path, calls, _elisp_shape_call)
-            parsed_references = _elisp_shape_rows(path, references, _elisp_shape_reference)
-            functions = _elisp_shape_rows(path, rows, _elisp_shape_function)
-            identities = assign_definition_identities([
-                (path, function.name, function.start_line) for function in functions
-            ])
-            functions = tuple(
-                replace(function, identity=identity)
-                for function, identity in zip(functions, identities, strict=True)
-            )
+            functions = tuple(distinguish(_elisp_shape_rows(path, rows, _elisp_shape_function)))
+            parsed_calls = tuple(_elisp_shape_site(path, functions, row) for row in calls)
+            parsed_references = tuple(_elisp_shape_site(path, functions, row) for row in references)
             index = FileIndex(
                 functions,
                 parsed_calls,

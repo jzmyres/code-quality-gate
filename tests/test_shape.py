@@ -481,6 +481,22 @@ steps=(cleanup)
             ["src/same-line.sh:same@1#1", "src/same-line.sh:same@1#2"],
         )
 
+    def test_same_line_lisp_definitions_keep_their_calls_and_references(self) -> None:
+        path = "sample.el"
+        source = b"(defun same () (first) #'alpha) (defun same () (second) #'beta)\n"
+        index = elisp_lang.measure_shape_facts(languages.ShapeSources(
+            self.repo, {path: source}, python_import_roots=(),
+        ))[path]
+        self.assertEqual(
+            [(site.name, site.caller, site.enclosing) for site in (*index.calls, *index.references)],
+            [
+                (name, owner, (owner,)) for name, owner in (
+                    ("first", "sample.el:same@1#1"), ("second", "sample.el:same@1#2"),
+                    ("alpha", "sample.el:same@1#1"), ("beta", "sample.el:same@1#2"),
+                )
+            ],
+        )
+
     def test_shell_complexity_excludes_a_nonfinal_catch_all(self) -> None:
         path = "sample.sh"
         source = b"""sample() {

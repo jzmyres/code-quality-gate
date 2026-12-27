@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
 
 from . import comments
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
-from .definition_identity import assign_definition_identities
+from .definition_identity import Definition
 from .crap_evidence import CrapDriver
 from .files import DynamicEvaluation, MeasurementUnavailableError, SourceLanguage
 from .gate_result import ResultField
@@ -369,11 +369,8 @@ class FunctionShape(Protocol):
 
 
 @dataclass(frozen=True)
-class NativeFunction:
+class NativeFunction(Definition):
     """Retain function spans and normalized tokens from a non-Python reader."""
-    path: str
-    name: str
-    start_line: int
     end_line: int
     cc: int
     definition: str
@@ -382,14 +379,6 @@ class NativeFunction:
     is_method: bool = False
     namespace: str = field(kw_only=True)
     binding_scope: str | None = ""
-    identity: str = ""
-
-    def __post_init__(self) -> None:
-        if not self.identity:
-            object.__setattr__(
-                self, "identity",
-                assign_definition_identities([(self.path, self.name, self.start_line)])[0],
-            )
 
     @property
     def final_name(self) -> str:

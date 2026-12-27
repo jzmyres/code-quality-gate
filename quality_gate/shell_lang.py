@@ -17,7 +17,7 @@ from types import NoneType
 from . import comments, compat_shims, embedded_programs
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
-from .definition_identity import assign_definition_identities
+from .definition_identity import Definition, distinguish
 from .crap_evidence import EXECUTED, STATEMENTS
 from .comments import Finding, shebang_words
 from .make_lang import make_recipes
@@ -1950,6 +1950,7 @@ class _ShellBody:
 class _ShellShape:
     fields: _ShellFields
     callbacks: Mapping[bytes, int]
+    declarations: Mapping[int, Definition] = field(default_factory=dict)
     functions: list[NativeFunction] = field(default_factory=list)
     calls: list[CallSite] = field(default_factory=list)
     strings: list[tuple[str, int]] = field(default_factory=list)
@@ -1957,7 +1958,6 @@ class _ShellShape:
     invocations: dict[int, _ShellInvocation] = field(default_factory=dict)
     values: list[tuple[str, str]] = field(default_factory=list)
     references: list[CallSite] = field(default_factory=list)
-    identities: Mapping[int, str] = field(default_factory=dict)
 
     def record_values(self, node: JsonObject, kind: str, *, top: bool) -> None:
         if not top:
@@ -2024,40 +2024,22 @@ class _ShellShape:
     def function(
         self, node: JsonObject, enclosing: tuple[str, ...], *, top: bool,
     ) -> NativeFunction:
-        name = self.fields.read(node, "Name.Value", str)
-        line = self.fields.read(node, "Pos.Line", int)
-        identity = self.identities[id(node)]
+        declaration = self.declarations[id(node)]
         body_node = self.fields.node(node, "Body")
-        body = self.walk(body_node, "Stmt", (identity, *enclosing), top=False)
+        body = self.walk(body_node, "Stmt", (declaration.identity, *enclosing), top=False)
         forwarding = _shell_forward_call(body_node, self.fields)
         invocation = self.invocations.get(id(forwarding))
         function = NativeFunction(
-            self.fields.source, name, line,
+            declaration.path, declaration.name, declaration.start_line,
             self.fields.read(node, "End.Line", int), 1 + body.decisions,
             json.dumps(_shell_structure(node), sort_keys=True), body.tokens,
             invocation.wrapper() if invocation is not None else None,
             namespace=SourceLanguage.BASH.call_namespace,
             binding_scope="" if top else None,
-            identity=identity,
+            suffix=declaration.suffix,
         )
         self.functions.append(function)
         return function
-
-
-def _shell_function_identities(
-    path: str, fields: _ShellFields, tree: JsonObject,
-) -> dict[int, str]:
-    declarations = [
-        (node, fields.read(node, "Name.Value", str), fields.read(node, "Pos.Line", int))
-        for node, kind in _shell_nodes(tree, fields) if kind == "FuncDecl"
-    ]
-    identities = assign_definition_identities([
-        (path, name, line) for _, name, line in declarations
-    ])
-    return {
-        id(node): identity
-        for (node, _, _), identity in zip(declarations, identities, strict=True)
-    }
 
 
 def measure_shape_facts(
@@ -2072,8 +2054,12 @@ def measure_shape_facts(
         callbacks = _SHELL_SUITE_CALLBACKS if is_suite else _SHELL_CALLBACKS
         fields = _ShellFields(path, content)
         tree = parse_shell(content, path)
+        declarations = {
+            id(node): Definition(path, fields.read(node, "Name.Value", str), fields.read(node, "Pos.Line", int))
+            for node, kind in _shell_nodes(tree, fields) if kind == "FuncDecl"
+        }
         shell = _ShellShape(
-            fields, callbacks, identities=_shell_function_identities(path, fields, tree),
+            fields, callbacks, dict(zip(declarations, distinguish(list(declarations.values())), strict=True)),
         )
         shell.walk(tree, _SHELL_FILE)
         tests = frozenset(site.name for site in shell.calls) if is_suite else frozenset()
@@ -2109,9 +2095,9 @@ class _ShellCoverage:
     lines: set[int] = field(default_factory=set)
     cc: int = 1
 
-    def measurement(self, path: str, executed: set[int], identity: str) -> Measurement:
+    def measurement(self, definition: Definition, executed: set[int]) -> Measurement:
         return Measurement(
-            identity, path, self.start, self.end, self.cc,
+            definition.identity, definition.path, self.start, self.end, self.cc,
             len(self.lines), len(self.lines & executed), _SHELL_REPORTING,
             requires_execution=self.name != "<module>",
         )
@@ -2150,18 +2136,15 @@ def measure_coverage(
     coverage = _ShellCoverageTree(_ShellFields(path, content))
     module = _ShellCoverage("<module>", 1, len(content.splitlines()))
     coverage.walk(tree, _SHELL_FILE, module)
-    owners = [*coverage.owners]
-    if module.lines:
-        owners.append(module)
-    identities = assign_definition_identities([
-        (path, owner.name, owner.start) for owner in owners
-    ])
-    module_executed = set().union(*executed.values())
-    return [
-        owner.measurement(path, module_executed if owner is module else executed.get(owner.name, set()),
-                          identity)
-        for owner, identity in zip(owners, identities, strict=True)
+    definitions = distinguish([Definition(path, owner.name, owner.start) for owner in coverage.owners])
+    records = [
+        owner.measurement(definition, executed.get(owner.name, set()))
+        for owner, definition in zip(coverage.owners, definitions, strict=True)
     ]
+    if module.lines:
+        subject = Definition(path, module.name, module.start)
+        records.append(module.measurement(subject, set().union(*executed.values())))
+    return records
 
 
 _SHELL_TEST_SWAPS = {

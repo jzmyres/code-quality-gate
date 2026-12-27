@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TypedDict, TypeGuard
 
 from .adapter_core import AdapterContext, Measurement, Reporting
-from .definition_identity import assign_definition_identities
+from .definition_identity import Definition, distinguish
 from .crap_evidence import (
     HITS,
     POINTS,
@@ -129,15 +129,15 @@ type _FileKey = tuple[int, int] | str
 
 
 def _identities(definitions: Sequence[_Definition]) -> tuple[str, ...]:
-    items: list[tuple[str, str, int]] = []
+    items = []
     for definition in definitions:
         identity = definition["identity"]
         name = identity[0]
         assert isinstance(name, str)
         if len(identity) != 1 or name.startswith("["):
             name = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).replace(":", "\\u003a")
-        items.append((definition["file"], name, definition["line"]))
-    return assign_definition_identities(items)
+        items.append(Definition(definition["file"], name, definition["line"]))
+    return tuple(item.identity for item in distinguish(items))
 
 
 def _file_key(root: Path, name: str) -> _FileKey:

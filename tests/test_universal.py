@@ -52,36 +52,25 @@ def _sample(files: Iterable[Path], root: Path, step: int) -> dict[str, bytes]:
 
 def _complexity_failures(root: Path, language: str, paths: list[str]) -> list[str]:
     failures: list[str] = []
-    if language == "python":
-        for path in paths:
-            try:
-                parsed = python_crap._parse_selected(root, [path])
-                functions = parsed[path][1]
-            except Exception as error:
-                failures.append(f"{path}: {error}")
-                continue
-            identities = Counter(function.identity for function in functions)
-            duplicates = sorted(identity for identity, count in identities.items() if count > 1)
-            if duplicates:
-                failures.append(f"{path}: duplicate complexity identity {duplicates[0]}")
-        return failures
-    try:
-        definitions, reason = elisp_crap._complexity(root, paths)
-    except Exception as error:
-        name = next((path for path in paths if path in str(error)), ", ".join(paths))
-        return [f"{name}: {error}"]
-    if reason is not None:
-        name = next((path for path in paths if path in reason), ", ".join(paths))
-        return [f"{name}: {reason}"]
-    try:
-        records = elisp_crap._measure_records(root, definitions, [])
-    except Exception as error:
-        return [f"{', '.join(paths)}: {error}"]
-    identities = Counter(record.identity for record in records)
-    for identity, count in sorted(identities.items()):
-        if count > 1:
-            path = next((item for item in paths if identity.startswith(f"{item}:")), paths[0])
-            failures.append(f"{path}: duplicate complexity identity {identity}")
+    for path in paths:
+        try:
+            if language == "python":
+                _, functions = python_crap._parse_selected(root, [path])[path]
+                identities = Counter(function.identity for function in functions)
+            else:
+                definitions, reason = elisp_crap._complexity(root, [path])
+                if reason is not None:
+                    failures.append(f"{path}: {reason}")
+                    continue
+                records = elisp_crap._measure_records(root, definitions, [])
+                identities = Counter(record.identity for record in records)
+        except Exception as error:
+            failures.append(f"{path}: {error}")
+            continue
+        failures.extend(
+            f"{path}: duplicate complexity identity {identity}"
+            for identity, count in identities.items() if count > 1
+        )
     return failures
 
 

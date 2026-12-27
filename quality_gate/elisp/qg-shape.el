@@ -12,6 +12,8 @@
 
 (defvar qg-shape--functions nil
   "Function shape rows collected from the current source file.")
+(defvar qg-shape--next-index 0
+  "Index of the next function in the file report.")
 (defvar qg-shape--calls nil
   "Call site rows collected from the current source file.")
 (defvar qg-shape--values nil
@@ -101,6 +103,7 @@
 (defun qg-shape-definition (form head enclosing)
   "Record the function definition FORM headed by HEAD near ENCLOSING."
   (let* ((report (qg-elisp-complexity-definition nil form (cdr (qg-elisp-index-list head))))
+         (index qg-shape--next-index)
          (name (alist-get 'name report))
          (body (cdddr form))
          (statements (if (stringp (car body)) (cdr body) body)))
@@ -110,7 +113,8 @@
                   (when (= (length statements) 1)
                     (qg-shape--forwarding (car statements) (qg-shape--parameters (nth 2 form)))))
           qg-shape--functions)
-    (qg-shape--each #'qg-shape--walk body (cons name enclosing))))
+    (cl-incf qg-shape--next-index)
+    (qg-shape--each #'qg-shape--walk body (cons index enclosing))))
 
 (defun qg-shape--indirect-target (head form)
   "Return the quoted callable symbol targeted by FORM headed by HEAD, or nil."
@@ -352,6 +356,7 @@ Include DIRECT references when set."
              (car input)
              (lambda ()
                (let ((qg-shape--functions nil)
+                     (qg-shape--next-index 0)
                      (qg-shape--calls nil)
                      (qg-shape--values nil)
                      (qg-shape--references nil))

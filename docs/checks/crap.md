@@ -45,7 +45,8 @@ that spelling and a runtime body keeps its subject. Every other function's ident
 `PATH:Qualified.name`, for example `quality_gate/policy.py:ConfigDocument.config` or
 `quality_gate/files.py:Repository.read`. When one file defines a name more than once, each definition
 keeps its own subject and line, `PATH:Qualified.name@LINE`; a name defined once keeps its unchanged
-identity.
+identity. Across languages, coincident lines and conflicts with literal names use numbered
+suffixes such as `@3#1` and `@3#2`, reserving all original names first.
 
 Executable code outside every function - module and class bodies - is one subject per file,
 `PATH:<module>`. Its CC is the complexity of those statements and its coverage is their combined

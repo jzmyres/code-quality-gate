@@ -19,7 +19,7 @@ from .adapter_core import (
     Measurement,
     Reporting,
 )
-from .definition_identity import assign_definition_identities
+from .definition_identity import Definition, distinguish
 from .crap_evidence import (
     EXCLUDED_LINES,
     EXECUTED,
@@ -36,12 +36,8 @@ from .runner import CheckDeadline
 
 
 @dataclass(frozen=True)
-class _MeasuredFunction:
-    identity: str
-    path: str
-    name: str
+class _MeasuredFunction(Definition):
     node: ast.AST
-    start_line: int
     end_line: int
     cc: int
     lines: tuple[int, ...] | None = None
@@ -54,14 +50,11 @@ class _MeasuredFunction:
         prefix: str,
         module_tables: dict[str, int] | None = None,
     ) -> _MeasuredFunction:
-        name = function_identity(node, prefix)
-        line = start_line(node)
         return cls(
-            identity=assign_definition_identities([(path, name, line)])[0],
             path=path,
-            name=name,
+            name=function_identity(node, prefix),
             node=node,
-            start_line=line,
+            start_line=start_line(node),
             end_line=node.end_lineno or node.lineno,
             cc=_function_complexity(node, module_tables),
         )
@@ -789,7 +782,6 @@ def _module_subject(
             ends.append(node_end)
     end = max(ends) if ends else lines[-1]
     return _MeasuredFunction(
-        identity=assign_definition_identities([(relative, "<module>", lines[0])])[0],
         path=relative,
         name="<module>",
         node=tree,
@@ -823,9 +815,6 @@ def _lambda_subject(
     if not lines and (not outside or cc == 1):
         return None
     return _MeasuredFunction(
-        identity=assign_definition_identities([
-            (relative, f"<lambda@{node.lineno}>", node.lineno)
-        ])[0],
         path=relative,
         name=f"<lambda@{node.lineno}>",
         node=node,
@@ -872,14 +861,7 @@ def _collect_all_functions(
     module = _module_subject(tree, relative, module_tables)
     if module is not None:
         found.append(module)
-    identities = assign_definition_identities([
-        (relative, item.name, item.start_line) for item in found
-    ])
-    found = [
-        replace(item, identity=identity)
-        for item, identity in zip(found, identities, strict=True)
-    ]
-    return sorted(found, key=lambda item: (item.start_line, item.identity))
+    return sorted(distinguish(found), key=lambda item: (item.start_line, item.identity))
 
 
 def _lines_in(values: list[int], allowed: set[int]) -> list[int]:

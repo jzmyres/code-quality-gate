@@ -520,6 +520,24 @@ class ElispCrapTests(FixtureCase):
         )
         self.assertNotIn("duplicate function identity", result.stderr)
 
+    def test_repeated_names_cannot_take_another_symbols_identity(self) -> None:
+        self.add_file("src/core.el", (
+            "(defun same () 1)\n(defun same () 2)\n(defun same@1 () 3)\n"
+            "(defun same@1\\#1 () 4)\n"
+        ))
+        self.add_file("tests/suite.el", simple_suite("(should (= (same@1) 3))"))
+        result, _, check = self.run_crap()
+        self.assertEqual(
+            {name: row["location"] for name, row in by_subject(check).items()},
+            {
+                "src/core.el:same@1#2": "src/core.el:1",
+                "src/core.el:same@1#1": "src/core.el:4",
+                "src/core.el:same@2": "src/core.el:2",
+                "src/core.el:same@1": "src/core.el:3",
+            },
+            result.stderr,
+        )
+
     def test_reader_failure_names_file(self) -> None:
         cases = (
             ('(with-temp-file "src/core.el" (insert "(defun broken ("))', "End of file"),

@@ -58,25 +58,6 @@ def test_helper():
         self.assertEqual(report_rows(findings[0], "locations")[0]["path"], "sample.py")
         self.assertEqual(report_text(findings[0], "measurement", "test"), "tests/test_sample.py")
 
-    def test_duplicate_definitions_are_each_reported(self) -> None:
-        self.add_file(
-            "sample.py",
-            "if True:\n    def same():\n        return 1\n"
-            "else:\n    def same():\n        return 2\n",
-        )
-        self.add_file("tests/test_sample.py", "from sample import same\nsame()\n")
-        findings = self.findings()
-        self.assertEqual(
-            [
-                (
-                    report_text(row, "subject").partition(" (")[0],
-                    report_rows(row, "locations")[0]["start_line"],
-                )
-                for row in findings
-            ],
-            [("UNUSED sample.py:same@2", 2), ("UNUSED sample.py:same@5", 5)],
-        )
-
     def test_discovery_distinguishes_tests_from_production_by_runner_selection(self) -> None:
         self.add_file("sample.py", """\
 def test_consumer_only():

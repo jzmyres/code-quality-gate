@@ -2205,6 +2205,18 @@ class DispatchResolutionTests(ShapeCase):
                          suites=frozenset(path for path in sources if path.startswith("tests/")))
         )
 
+    def test_repeated_factories_link_their_own_constructors(self) -> None:
+        index = self.measured({"factory.py": (
+            "def make():\n    class Item:\n        def __init__(self): pass\n    return Item()\n"
+        ) * 2})["factory.py"]
+        self.assertEqual(
+            [(site.caller, site.definition) for site in index.calls],
+            [
+                ("factory.py:make@1", "factory.py:make.Item.__init__@3"),
+                ("factory.py:make@5", "factory.py:make.Item.__init__@7"),
+            ],
+        )
+
     def test_super_init_links_to_its_own_base_across_files(self) -> None:
         indexes = self.measured({
             "base.py": "class Parent:\n    def __init__(self): pass\n",
