@@ -187,7 +187,6 @@ class _PlanState:
 @dataclass(frozen=True, kw_only=True)
 class _FunctionWork:
     function: FunctionShape
-    definitions: tuple[FunctionShape, ...]
     inputs: _Inputs
     harness: _Harness
     tests: tuple[str, ...]
@@ -467,16 +466,14 @@ def _fresh_copy(session: _Session, number: int) -> Path:
     return _copy_tree(session.snapshot, session.work / f"copy-{number:04d}")
 
 
-def _apply_edits(
-    copy_root: Path, relative: str, mutations: Sequence[Mutation], expected: bytes,
+def _apply_edit(
+    copy_root: Path, relative: str, mutation: Mutation, expected: bytes,
 ) -> None:
     path = copy_root / relative
     source = path.read_bytes()
     if source != expected:
         raise GateError(f"mutate: selected source changed while copying {relative}")
-    for mutation in sorted(mutations, key=lambda edit: edit.start, reverse=True):
-        source = mutation.apply(source)
-    path.write_bytes(source)
+    path.write_bytes(mutation.apply(source))
 
 
 def _read_source(root: Path, relative: str) -> str:
@@ -923,7 +920,7 @@ def _unit_outcome(task: _FileTask, session: _Session) -> _FileResult:
 
 
 def _reach(
-    task: _PrepareTask, session: _Session, probes: list[Callable[[Path], Mutation]],
+    task: _PrepareTask, session: _Session, probe: Callable[[Path], Mutation],
 ) -> _Prepared:
     function, harness = task.state.work.function, task.state.work.harness
     copy_root = _fresh_copy(session, task.number)
@@ -933,8 +930,8 @@ def _reach(
     leftovers: list[Scratch.RunLeftover] = []
     try:
         try:
-            _apply_edits(
-                copy_root, function.path, [probe(marker) for probe in probes],
+            _apply_edit(
+                copy_root, function.path, probe(marker),
                 _session_source(session, function.path),
             )
         except GateError as error:
@@ -960,22 +957,15 @@ def _reach(
 def _prepare(task: _PrepareTask, session: _Session) -> _Prepared:
     work = task.state.work
     drive = work.inputs.drivers[work.inputs.languages[work.function.path]]
-    mutations: list[Mutation] = []
-    probes: list[Callable[[Path], Mutation]] = []
     try:
-        source = _session_source(session, work.function.path)
-        for definition in work.definitions:
-            batch = drive(definition, source)
-            mutations.extend(batch.changes)
-            if batch.reach is not None:
-                probes.append(batch.reach)
+        batch = drive(work.function, _session_source(session, work.function.path))
     except (GateError, ValueError, OSError, SyntaxError) as failure:
         return _Prepared(
             error=f"mutate: cannot generate mutants for {work.function.identity}: {failure}",
             systemic=isinstance(failure, (OSError, UnsupportedError)),
         )
-    outcome = _reach(task, session, probes) if probes else _Prepared(reached=True)
-    return replace(outcome, mutations=tuple(mutations))
+    outcome = _reach(task, session, batch.reach) if batch.reach is not None else _Prepared(reached=True)
+    return replace(outcome, mutations=tuple(batch.changes))
 
 
 def _session_source(session: _Session, relative: str) -> bytes:
@@ -1062,8 +1052,8 @@ def _job_outcome(job: _Job, session: _Session) -> _JobResult:
     leftovers: list[Scratch.RunLeftover] = []
     try:
         try:
-            _apply_edits(
-                copy_root, job.function.path, (job.mutation,),
+            _apply_edit(
+                copy_root, job.function.path, job.mutation,
                 _session_source(session, job.function.path),
             )
         except GateError as error:
@@ -1134,23 +1124,16 @@ def _finish_states(states: list[_FunctionState]) -> list[_Record]:
     return records
 
 
-def _definitions(functions: Sequence[FunctionShape]) -> dict[str, tuple[FunctionShape, ...]]:
-    definitions: dict[str, tuple[FunctionShape, ...]] = {}
-    for function in functions:
-        definitions[function.identity] = (*definitions.get(function.identity, ()), function)
-    return definitions
-
-
 def _initial_states(
     inputs: _Inputs, session: _Session, store: _Store,
 ) -> list[_FunctionState]:
     states: list[_FunctionState] = []
-    for identity, definitions in _definitions(inputs.functions).items():
-        function = definitions[-1]
+    for function in inputs.functions:
+        identity = function.identity
         language = inputs.languages[function.path]
         cached = store.function(identity)
         work = _FunctionWork(
-            function=function, definitions=definitions, inputs=inputs,
+            function=function, inputs=inputs,
             harness=inputs.harnesses[language], tests=inputs.tests.get(identity, ()),
             preferred=inputs.preferred.get(identity, ()),
             cached=cached, session=session, store=store,
@@ -1438,10 +1421,8 @@ def _execute(
     if options.seconds - (time.monotonic() - started) <= 0:
         return _MutationResult(
             revision=revision, elapsed_seconds=time.monotonic() - started,
-            records=tuple(
-                _function_record(definitions[-1], NOT_REACHED)
-                for definitions in _definitions(inputs.functions).values()
-            ), errors=(),
+            records=tuple(_function_record(function, NOT_REACHED) for function in inputs.functions),
+            errors=(),
         )
     snapshot = work / "source"
     _snapshot(root, snapshot, inputs.sources)
