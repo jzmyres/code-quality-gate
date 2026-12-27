@@ -111,7 +111,12 @@
                   (qg-elisp-walk-print form)
                   (vconcat (qg-elisp-walk-rows #'qg-shape--each #'qg-shape--tokens statements))
                   (when (= (length statements) 1)
-                    (qg-shape--forwarding (car statements) (qg-shape--parameters (nth 2 form)))))
+                    (qg-shape--forwarding (car statements) (qg-shape--parameters (nth 2 form))))
+                  (vconcat
+                   (mapcar (lambda (statement)
+                             (vconcat (qg-elisp-walk-rows #'qg-shape--tokens statement)))
+                           (qg-elisp-walk-rows #'qg-shape--each
+                                               #'qg-elisp-complexity-decision-forms statements))))
           qg-shape--functions)
     (cl-incf qg-shape--next-index)
     (qg-shape--each #'qg-shape--walk body (cons index enclosing))))

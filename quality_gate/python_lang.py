@@ -5052,6 +5052,15 @@ class _PythonFunction:
         """Return normalized body tokens for duplicate-fragment detection."""
         return _normalised_tokens(self.node)
 
+    @cached_property
+    def decision_statements(self) -> tuple[tuple[str, ...], ...]:
+        """Preserve multiplicity when only one of several equivalent decisions moves."""
+        return tuple(
+            _normalised_tokens(statement)
+            for statement in ast.walk(ast.Module(body=self.node.body, type_ignores=[]))
+            if isinstance(statement, ast.stmt) and cyclomatic_complexity(statement) > 1
+        )
+
 
 @dataclass(frozen=True)
 class _DefinitionScope:
@@ -5363,15 +5372,12 @@ def _wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Wrapper | None:
     return _wrapper_call(value, _own_names(node))
 
 
-def _normalised_tokens(
-    node: ast.FunctionDef | ast.AsyncFunctionDef
-) -> tuple[str, ...]:
-    """The body's tokens with identifiers, numbers and strings normalised."""
-    body = (
-        node.body[1:]
-        if node.body and is_docstring(node.body[0]) else node.body
-    )
-    text = ast.unparse(ast.Module(body=body, type_ignores=[]))
+def _normalised_tokens(node: ast.AST) -> tuple[str, ...]:
+    """Compare structure independently of literal values and variable spelling."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        body = node.body[1:] if node.body and is_docstring(node.body[0]) else node.body
+        node = ast.Module(body=body, type_ignores=[])
+    text = ast.unparse(node)
     return tuple(
         _token_text(token)
         for token in tokenize.generate_tokens(io.StringIO(text).readline)
@@ -5903,6 +5909,8 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFun
         path: read_python(path, sources.root / path if content is None else content).tree
         for path, content in sources.contents.items()
     }
+    if sources.local:
+        return {path: _file_index(path, tree) for path, tree in trees.items()}
     bindings = _lexical_bindings(sources, trees)
     indexes = {
         path: _file_index(path, tree, is_test=path in sources.suites)

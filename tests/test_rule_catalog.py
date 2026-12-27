@@ -354,7 +354,13 @@ _SHAPED = """def branchy(value):
     if value == 2: return 2
     if value == 3: return 3
     if value == 4: return 4
-    return forwarded(value) + head() + left([value]) + right([value])
+    return forwarded(value) + head() + left([value]) + right([value]) + positive(value)
+
+
+def positive(value):
+    if value:
+        return 1
+    return 0
 
 
 def forwarded(value):
@@ -557,7 +563,7 @@ class RuleCatalogTests(FixtureCase):
     def test_suite_checks_name_every_rule(self) -> None:
         self.write_config(_SUITE_CHECKS)
         (self.repo / "a.py").unlink()
-        self.add_file("pkg/app.py", "")
+        self.add_file("pkg/app.py", "def branchy(value):\n    if value:\n        return 1\n    return 0\n")
         base_mover = "def moved_one():\n    return 1\n\ndef moved_two():\n    return 2\n"
         base_user = (
             "from pkg.mover import moved_one, moved_two\n\nprint(moved_one(), moved_two())\n"

@@ -1,7 +1,7 @@
 # shape
 
 Standard profile: required; threshold 0; `max_chain` at most 6; `clone_min_tokens` at most 30; `clone_similarity` at most 0.95; skips test files; skips files the inventory does not decide are code.
-Rules: `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/RFB` (python, lisp, bash); `shape/RC` (python, lisp, bash).
+Rules: `shape/GSPLIT` (python, lisp, bash); `shape/CPF` (python, lisp, bash); `shape/PTW-SU` (python, lisp, bash); `shape/SCC` (python, lisp, bash); `shape/RFB` (python, lisp, bash); `shape/RC` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Function shape
@@ -52,6 +52,17 @@ threshold of `0`.
   identifiers to `ID`, numbers to `N` and strings to `S`, and keeps keywords and operators; an
   f-string's data is not structure. The clone check compares text anywhere, while this rule compares
   the meaning of a function body.
+* **GSPLIT**, extracted decisions. A new helper with one production caller counts when it
+  contains a whole decision statement that disappeared from that caller. The comparison
+  normalises names and literals and follows calls through new helpers across files. Multiple
+  calls in the same function still have one caller. The caller and its extracted helpers must
+  together have lower cyclomatic complexity than the caller had before the commit. The commit
+  subject, a direct test and the CRAP limit do not affect this comparison.
+  A full check starts at surviving helpers and traces their declarations through Git.
+  An older split remains a finding while its total exceeds the original complexity and
+  the helpers still have that one caller. Preflight judges only the change.
+  The report names the commit, caller, helpers and totals. The `split_helpers` counts by
+  language include single-caller helpers that pass both CPF and GSPLIT.
 * **RC**, refactor total complexity. Each commit in the judged `BASE..HEAD` range whose subject
   starts with the gate constant `refactor (` is judged against its own first parent. The total holds
   the complexity of every production function, including the functions of programs held in strings

@@ -593,7 +593,7 @@ class AdapterRegistrationTests(unittest.TestCase):
                 "setup_changed", "exempted", "leftover",
             },
             "module_depth": {"move"},
-            "shape": {"CPF", "RC"},
+            "shape": {"CPF", "RC", "GSPLIT"},
             "test_cost": {"test-cost", "split", "leftover"},
         }
         for name, descriptor in adapters.ADAPTERS.items():

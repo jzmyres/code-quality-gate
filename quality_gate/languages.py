@@ -402,6 +402,11 @@ class FunctionShape(Protocol):
         """Normalize body tokens for comparisons across renamed variables and formatting."""
         ...
 
+    @property
+    def decision_statements(self) -> tuple[tuple[str, ...], ...]:
+        """Normalize each whole statement that holds a decision for moved-code comparison."""
+        ...
+
 
 @dataclass(frozen=True)
 class NativeFunction(Definition):
@@ -414,6 +419,7 @@ class NativeFunction(Definition):
     is_method: bool = False
     namespace: str = field(kw_only=True)
     binding_scope: str | None = ""
+    decision_statements: tuple[tuple[str, ...], ...] = field(default=(), kw_only=True)
 
     @property
     def final_name(self) -> str:
@@ -527,6 +533,7 @@ class ShapeSources:
     contents: Mapping[str, bytes | None]
     python_import_roots: tuple[str, ...] = field(kw_only=True)
     suites: frozenset[str] = frozenset()
+    local: bool = field(default=False, kw_only=True)
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]

@@ -476,6 +476,7 @@ def _run_check(
             language_drivers=language_drivers(),
             graph_cache=execution.graph_cache,
             changed_only=check.id in narrowing.checks,
+            preflight=narrowing.report is not None,
             selection_note=narrowing.selection_note(check),
         )
         selected_descriptor = narrowing.descriptor(check.id, descriptor)

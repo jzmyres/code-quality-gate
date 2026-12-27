@@ -2031,6 +2031,7 @@ def _shell_value_words(syntax: _ShellShapeSyntax, fields: _ShellFields) -> Itera
 class _ShellBody:
     decisions: int
     tokens: tuple[str, ...]
+    statements: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2102,13 +2103,18 @@ class _ShellShape:
             self.calls.extend(_shell_call_sites(invocation, self.fields.source, enclosing, self.callbacks))
         decisions = syntax.decisions
         tokens = list(syntax.prefix)
+        statements: list[tuple[str, ...]] = []
         child_top = top and not syntax.child_shell
         for child, role in syntax.children:
             part = self.walk(child, role, enclosing, top=child_top)
             decisions += part.decisions
             tokens.extend(part.tokens)
+            statements.extend(part.statements)
         tokens.extend(syntax.suffix)
-        return _ShellBody(decisions, tuple(tokens))
+        whole = tuple(tokens)
+        if (kind, bool(decisions)) == ("Stmt", True):
+            statements.append(whole)
+        return _ShellBody(decisions, whole, tuple(statements))
 
     def literals(self, node: JsonObject, syntax: _ShellShapeSyntax) -> Iterator[tuple[str, int]]:
         """Read the literal portions of shell quotes from the parsed syntax."""
@@ -2139,6 +2145,7 @@ class _ShellShape:
             namespace=SourceLanguage.BASH.call_namespace,
             binding_scope="" if top else None,
             suffix=declaration.suffix, occurrence=declaration.occurrence,
+            decision_statements=body.statements,
         )
         self.functions.append(function)
         return function

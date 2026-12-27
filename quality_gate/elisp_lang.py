@@ -1122,10 +1122,23 @@ def _elisp_shape_manifest(
     return entries
 
 
+def _elisp_shape_tokens(value: JsonValue, label: str) -> tuple[str, ...]:
+    match value:
+        case list(items):
+            return tuple(json_field(token, str, label) for token in items)
+    raise ValueError(f"invalid Emacs {label}")
+
+
 def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
     match row:
-        case [str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding]:
-            shape = tuple(json_field(token, str, "shape token") for token in tokens)
+        case [
+            str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding,
+            list(statement_rows),
+        ]:
+            shape = _elisp_shape_tokens(tokens, "shape token")
+            statements = tuple(
+                _elisp_shape_tokens(statement, "decision statement") for statement in statement_rows
+            )
             match forwarding:
                 case None:
                     wrapper = None
@@ -1137,6 +1150,7 @@ def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
             return NativeFunction(
                 path, name, start, end, cc, definition, shape, wrapper,
                 namespace=SourceLanguage.LISP.call_namespace,
+                decision_statements=statements,
             )
     raise ValueError(f"{path}: invalid Emacs function shape report")
 

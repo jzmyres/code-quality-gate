@@ -1,4 +1,4 @@
-"""Tests for the shape adapter on Python: its five rules, keys, scope and messages.
+"""Tests for the shape adapter on Python: its six rules, keys, scope and messages.
 
 COMPLEX_BASE has complexity seven from a for, three ifs, an elif and
 a while. CPF_FRAGMENT splits it into a complexity-three function and
@@ -80,9 +80,6 @@ from quality_gate.languages import (
 )
 from quality_gate.python_lang import (
     _PythonFunction,
-    _arguments,
-    _body_value,
-    _forwarded,
     _inside_test,
     _normalised_tokens,
     _own_names,
@@ -1345,7 +1342,7 @@ class CallSiteTests(ShapeCase):
         check = self.accepted()
         self.assertEqual(
             check["measurement"],
-            {"functions": 2, "added": 1, "base": self.policy_base()},
+            {"functions": 2, "added": 1, "base": self.policy_base(), "split_helpers": {"python": 0}},
         )
 
     def test_the_helper_without_the_caller_is_single_use(self) -> None:
@@ -1555,15 +1552,6 @@ class HelperTests(unittest.TestCase):
         plain = function_node("def plain(value, data):\n    return data\n")
         self.assertEqual(_own_names(plain), ["value", "data"])
 
-    def test_a_body_is_its_one_expression_or_return(self) -> None:
-        expression = function_node('def f(a):\n    """Doc."""\n    g(a)\n')
-        self.assertIsInstance(_body_value(expression), ast.Call)
-        returning = function_node("def f(a):\n    return g(a)\n")
-        self.assertIsInstance(_body_value(returning), ast.Call)
-        self.assertIsNone(_body_value(function_node("def f(a):\n    pass\n")))
-        two = function_node("def f(a):\n    g(a)\n    return a\n")
-        self.assertIsNone(_body_value(two))
-
     def test_a_wrapper_forwards_each_own_parameter_once(self) -> None:
         wrapper = _wrapper(function_node(
             "def f(data, flag):\n    return g(data, flag, 2)\n"
@@ -1575,20 +1563,6 @@ class HelperTests(unittest.TestCase):
         self.assertIsNone(_wrapper(function_node(
             "def f(data, flag):\n    return g(data)\n"
         )))
-
-    def test_forwarded_values_are_the_own_names_and_constants(self) -> None:
-        def values(source: str) -> list[ast.AST]:
-            return list(syntax_node(ast.parse(source, mode="eval").body, ast.Call).args)
-
-        self.assertEqual(
-            _forwarded(values("f(data, flag, 2)"), ["data", "flag"], 1),
-            ["data", "flag"],
-        )
-        self.assertIsNone(
-            _forwarded(values("f(data)"), ["data", "flag"], 0)
-        )
-        self.assertIsNone(_forwarded(values("f(data, data)"), ["data"], 0))
-        self.assertIsNone(_forwarded(values("f(data, flag)"), ["data"], 0))
 
     def test_a_test_class_keeps_a_walk_inside_a_test(self) -> None:
         suite = syntax_node(ast.parse("class SpecialTests:\n    pass\n").body[0], ast.ClassDef)
@@ -1632,15 +1606,6 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(
             _hunks(raw),
             ({"pkg/app.py"}, {"pkg/app.py": {2, 3}}),
-        )
-
-    def test_arguments_include_keyword_values_and_reject_unpacking(self) -> None:
-        call = syntax_node(ast.parse("f(data, flag=2)", mode="eval").body, ast.Call)
-        values = _arguments(call)
-        assert values is not None
-        self.assertEqual([ast.unparse(value) for value in values], ["data", "2"])
-        self.assertIsNone(
-            _arguments(syntax_node(ast.parse("f(data, **options)", mode="eval").body, ast.Call))
         )
 
     def test_wrapper_call_needs_a_named_callee_and_no_unpacking(self) -> None:
@@ -1698,10 +1663,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(uses.tests, frozenset({"render_json", "helper"}))
 
     def test_cpf_targets_need_a_payoff_within_the_limit(self) -> None:
-        paid = shape_function("def paid():\n    return 1\n", cc=2)
-        still_complex = shape_function(
-            "def still_complex():\n    return 2\n", cc=7
-        )
+        paid = shape_function(RC_BASE.replace("target", "paid"))
+        still_complex = shape_function(RC_SPLIT_BASE.replace("target", "still_complex"))
         facts = _ShapeInput(
             (paid, still_complex),
             {"pkg/app.py": {paid.identity: 7, still_complex.identity: 7}},
@@ -1808,7 +1771,7 @@ class HelperInputTests(ShapeCase):
     """Direct tests of the adapter's git-backed steps."""
 
     def test_base_complexities_reduces_the_definitions(self) -> None:
-        function = shape_function("def f():\n    return 1\n", cc=7)
+        function = shape_function(RC_SPLIT_BASE)
         self.assertEqual(
             _base_complexities({"pkg/app.py": {function.identity: function}}),
             {"pkg/app.py": {function.identity: 7}},
@@ -2046,8 +2009,8 @@ MUTATIONS = {
         "forwarding = False",
     ),
     "PTW-SU zero parameters": (
-        "if not named or forwarding or plain:",
-        "if forwarding or plain:",
+        "if not named or forwarding:",
+        "if forwarding:",
     ),
     "PTW-SU callee is a parameter": (
         "if values is None or callee is None or callee in own:",
@@ -2667,6 +2630,160 @@ def moved(value):
 """
 
 RC_EMBEDDED = f"PROGRAM = {RC_PROGRAM!r}\n"
+
+
+
+class SplitTests(ShapeCase):
+    path = "pkg/app.py"
+    moved = "def step(item):\n    if item:\n        return 2\n    return 0\n"
+    caller = "def target(value):\n    return step(value) + step(value)\n"
+    original = "def target(value):\n    if value:\n        return 1\n    return 0\n"
+
+    def test_a_tested_split_over_the_limit_still_names_the_commit_and_totals(self) -> None:
+        self.base_commit({self.path: RC_SPLIT_BASE})
+        self.commit({self.path: RC_SPLIT_AFTER, "tests/test_app.py": self.names_test("step")})
+        finding = self.rejected()
+        self.assertEqual(finding["rule"], "shape/GSPLIT")
+        self.assertEqual(report_value(finding, "measurement", "commit"), self.policy_base("HEAD")["commit"])
+        self.assertIn("pkg/app.py:target", report_text(finding, "subject"))
+        self.assertIn("pkg/app.py:step", report_text(finding, "subject"))
+        self.assertIn("7 -> 8", report_text(finding, "subject"))
+
+    def test_equal_total_fails_for_a_new_split_but_releases_an_old_one(self) -> None:
+        self.base_commit({self.path: RC_RISEN})
+        self.commit({self.path: self.caller + RC_BASE.replace("target", "step")})
+        finding = self.rejected()
+        self.assertIn("3 -> 3", report_text(finding, "subject"))
+        self.commit({"notes.md": "published\n"})
+        self.assertEqual(report_value(self.accepted(), "measurement", "split_helpers"), {"python": 1})
+
+    def test_one_small_renamed_decision_across_a_chain_and_a_file_move(self) -> None:
+        self.base_commit({self.path: self.original})
+        middle = "def middle(number):\n    return step(number) + step(number)\n"
+        self.commit({
+            self.path: self.caller.replace("step", "middle") + middle,
+            "pkg/util.py": self.moved,
+        })
+        origin = self.policy_base("HEAD")["commit"]
+        self.git("mv", "pkg/util.py", "pkg/new.py")
+        self.commit_all("move module")
+        renamed = self.moved.replace("item", "quantity").replace("step", "renamed")
+        self.commit({"pkg/new.py": renamed, self.path: self.caller.replace("step", "middle")
+                     + middle.replace("step", "renamed")})
+        finding = self.rejected()
+        self.assertEqual(report_value(finding, "measurement", "commit"), origin)
+        self.assertEqual(
+            report_value(finding, "measurement", "helpers"), ["pkg/app.py:middle", "pkg/util.py:step"],
+        )
+        self.assertIn("2 -> 4", report_text(finding, "subject"))
+
+    def test_an_old_split_is_released_by_simplification_without_counting_unrelated_helpers(self) -> None:
+        unrelated = "def other():\n    return 3\n"
+        suffix = "\n    return other() + other()\n"
+        self.base_commit({self.path: RC_RISEN.rstrip() + suffix + unrelated})
+        caller = self.caller.rstrip() + suffix
+        self.commit({self.path: caller + RC_RISEN.replace("target", "step") + unrelated})
+        self.commit({"notes.md": "other change\n"})
+        self.assertIn("3 -> 4", report_text(self.rejected(), "subject"))
+        self.commit({self.path: caller + RC_BASE.replace("target", "step") + unrelated})
+        self.assertEqual(report_value(self.accepted(), "measurement", "split_helpers"), {"python": 2})
+
+    def test_an_unreadable_split_parent_names_the_file_instead_of_passing(self) -> None:
+        self.base_commit({self.path: "def target(:\n"})
+        self.commit({self.path: self.caller + self.moved})
+        self.commit({"notes.md": "later\n"})
+        result, _document, check = self.run_shape()
+        self.assertEqual(check["outcome"], "unsupported", output(result))
+        self.assertIn("pkg/app.py: not measured", report_text(check, "reason"))
+
+    def test_reassigning_one_helper_keeps_the_sibling_split_with_its_caller(self) -> None:
+        branch = "    if value:\n        return 1\n"
+        self.base_commit({self.path: "def target(value):\n" + branch * 2 + "    return 0\n"})
+        helpers = self.moved + self.moved.replace("step", "other")
+        self.commit({self.path: "def target(value):\n    return step(value) or other(value)\n" + helpers})
+        other = self.caller.replace("step", "other").replace("target", "separate")
+        self.commit({self.path: self.caller.replace("+", "or") + other + helpers})
+        finding = self.rejected()
+        self.assertEqual(report_value(finding, "measurement", "helpers"), ["pkg/app.py:step"])
+
+    def test_preflight_judges_only_new_splits_even_when_old_callers_change(self) -> None:
+        self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
+        untouched = self.original.replace("target", "next_target")
+        self.base_commit({self.path: self.original + untouched})
+        split = self.caller + self.moved
+        self.commit({self.path: split + untouched})
+        new = split.replace("target", "next_target").replace("step", "other")
+        self.commit({self.path: split.replace("+", "-") + new})
+        result, document = self.run_json("--preflight", "--diff-base", "HEAD^")
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertIn("GSPLIT preflight judges only the change", output(result))
+        finding, = report_rows(self.check_by_id(document, "shape"), "findings")
+        self.assertEqual(report_value(finding, "measurement", "function"), "pkg/app.py:next_target")
+
+    def test_a_renamed_helper_keeps_its_origin_when_its_caller_also_takes_its_value(self) -> None:
+        self.base_commit({self.path: self.original})
+        self.commit({self.path: self.caller + self.moved})
+        origin = self.policy_base("HEAD")["commit"]
+        caller = self.caller.replace("    return", "    callback = step\n    return")
+        self.commit({self.path: (caller + self.moved).replace("step", "renamed")})
+        self.assertEqual(report_value(self.rejected(), "measurement", "commit"), origin)
+
+    def test_incomplete_blame_never_reports_a_clean_history(self) -> None:
+        self.base_commit({self.path: self.original})
+        self.commit({self.path: self.caller + self.moved})
+        run = files.Repository.run
+        with mock.patch.object(
+            files.Repository, "run",
+            lambda repo, args, what, expected=(0,): (
+                SimpleNamespace(stdout_text="", output_truncated=True)
+                if args[0] == "blame" else run(repo, args, what, expected=expected)
+            ),
+        ):
+            result, _document, check = self.run_shape()
+        self.assertEqual(check["outcome"], "unsupported", output(result))
+        self.assertIn("pkg/app.py: not measured (incomplete blame", report_text(check, "reason"))
+
+    def historical_reads(self) -> tuple[int, int]:
+        from weakref import WeakSet
+        from quality_gate import python_syntax
+
+        alive: WeakSet[ast.stmt] = WeakSet()
+        versions = peak = 0
+
+        def observe(path: str, source: bytes | Path | str) -> python_syntax._PythonSource:
+            nonlocal versions, peak
+            parsed = python_syntax.read_python(path, source)
+            if path == self.path and isinstance(source, bytes):
+                versions += 1
+                alive.add(parsed.tree.body[0])
+                peak = max(peak, len(alive))
+            return parsed
+
+        with mock.patch.object(python_lang, "read_python", observe):
+            result, _document, check = self.run_shape("--diff-base", "HEAD")
+        self.assertGreaterEqual(peak, 2)
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(report_value(report_rows(check, "findings")[0], "rule"), "shape/GSPLIT")
+        return versions, peak
+
+    def test_the_same_files_keep_the_same_peak_of_trees_through_signature_edits(self) -> None:
+        self.base_commit({self.path: self.original})
+        self.commit({self.path: self.caller + self.moved})
+        short_reads, short_peak = self.historical_reads()
+        for name in ("number", "value", "data"):
+            self.commit({self.path: self.caller + self.moved.replace("item", name)})
+        long_reads, long_peak = self.historical_reads()
+        self.assertGreater(long_reads, short_reads)
+        self.assertEqual(long_peak, short_peak)
+
+    def test_unrelated_edits_in_the_same_file_add_no_version_reads(self) -> None:
+        self.base_commit({self.path: self.original})
+        split = self.caller + self.moved
+        self.commit({self.path: split})
+        short_reads, _peak = self.historical_reads()
+        for number in range(5):
+            self.commit({self.path: split + f"OTHER = {number}\n"})
+        self.assertEqual(self.historical_reads()[0], short_reads)
 
 
 class RefactorComplexityTests(ShapeCase):

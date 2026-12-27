@@ -12,11 +12,13 @@ from __future__ import annotations
 import itertools
 import os
 import re
-from collections import Counter, defaultdict, deque
+from collections import ChainMap, Counter, defaultdict, deque
 from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
 from dataclasses import dataclass, field, replace
+from functools import cached_property
+from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
 
@@ -52,7 +54,7 @@ from .policy import (
 )
 from .consumers import measure_consumers
 from .thresholds import Finding, Location
-from .runner import CheckDeadline, Scratch
+from .runner import CheckDeadline, Scratch, Workers
 
 METRIC_VERSION = "python-shape/1"
 DEFAULT_BASE = "HEAD"
@@ -135,6 +137,7 @@ class _ShapeUses:
     calls: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     tests: frozenset[str] = frozenset()
     references: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
+    unresolved: tuple[CallSite, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -148,6 +151,7 @@ class _ShapeInput:
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
     affected: frozenset[str] | None = None
+    language: str = ""
 
     def judges(self, identities: Iterable[str]) -> bool:
         """Select a tree predicate when any of its inputs changed in preflight."""
@@ -329,12 +333,17 @@ def _sites_by_name(
 
 def _uses[Function: FunctionShape](indexes: _ShapeIndexes[Function], names: set[str] | None) -> _ShapeUses:
     """Group production calls, direct-test names and function value references by name."""
-    files = indexes.values()
-    calls = (site for index in files if not index.is_test for site in index.calls)
+    calls = []
+    unresolved = []
+    tests: set[str] = set()
+    for index in indexes.values():
+        tests.update(index.tests)
+        if not index.is_test:
+            calls.extend(index.calls)
+        unresolved.extend(site for site in index.calls if site.unresolved)
     return _ShapeUses(
-        _sites_by_name(calls, names),
-        frozenset().union(*(index.tests for index in files)),
-        _sites_by_name(indexes.references, names),
+        _sites_by_name(calls, names), frozenset(tests),
+        _sites_by_name(indexes.references, names), tuple(unresolved),
     )
 
 
@@ -396,20 +405,13 @@ def _shape_input(
     scoped = corpus.production
     previous = corpus.historical
     indexes = corpus.current
-    selected = {path: indexes[path] for path in scoped if not indexes[path].is_test}
+    selected = dict(_production_indexes({path: indexes[path] for path in scoped}))
     base_functions = _index_definitions(previous, sorted(diff.paths.intersection(scoped)))
     functions, added = _tree_selection(selected, diff)
-    names = {function.final_name for function in functions}
-    current = _uses(indexes, names)
-    unresolved = _unresolved_sites(indexes)
+    current = _uses(indexes, None)
     affected = _affected_identities(corpus, functions, base_functions) if corpus.changed_only else None
     return _ShapeInput(functions, _base_complexities(base_functions), added,
-                      current, spec, limit, tuple(scoped), unresolved, affected)
-
-
-def _unresolved_sites(indexes: _ShapeIndexes[FunctionShape]) -> tuple[CallSite, ...]:
-    sites = itertools.chain.from_iterable(index.calls for index in indexes.values())
-    return tuple(site for site in sites if site.unresolved)
+                      current, spec, limit, tuple(scoped), current.unresolved, affected)
 
 
 _STRING_NAME = re.compile(r"[\w-]+(?:\.[\w-]+)*")
@@ -655,7 +657,7 @@ def _shape_inputs(
     current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     previous = _historical_indexes(context, readers, historical, current)
     return [
-        _shape_input(
+        replace(_shape_input(
             spec, limit,
             corpus=_ShapeCorpus(
                 production=selected_paths.get(language, []),
@@ -664,7 +666,7 @@ def _shape_inputs(
                 diff=diff,
                 changed_only=context.changed_only,
             ),
-        )
+        ), language=language)
         for language in sorted(active)
     ]
 
@@ -1353,6 +1355,7 @@ class _RefactorReport:
     rows: tuple[JsonObject, ...] = ()
     dirty: bool = False
     active: bool = False
+    counts: dict[str, int] = field(default_factory=dict)
 
 
 type _RefactorEntry = tuple[JsonObject, str, _CodeFunction]
@@ -1821,8 +1824,373 @@ def _unvisited_needed(
     ]
 
 
+_SPLIT_RULE = "GSPLIT"
+
+
+@dataclass(frozen=True)
+class _Trace:
+    path: str
+    line: int
+    current: str
+    name: str
+
+
+@dataclass(frozen=True)
+class _Extraction:
+    commit: str
+    caller: str
+    before: int
+    after: int
+    helpers: dict[str, int]
+    standing: str
+
+
+@dataclass
+class _History:
+    origins: dict[str, list[_Trace]] = field(default_factory=lambda: defaultdict(list))
+    splits: list[_Extraction] = field(default_factory=list)
+    missing: list[_RefactorUnmeasured] = field(default_factory=list)
+
+    def extend(self, other: _History) -> None:
+        for commit, traces in other.origins.items():
+            self.origins[commit].extend(traces)
+        self.splits.extend(other.splits)
+        self.missing.extend(other.missing)
+
+    def attribute(self, text: str, wanted: dict[int, list[_Trace]]) -> None:
+        """Translate requested declaration lines through the ranges in incremental blame."""
+        for match in _BLAME_BLOCK.finditer(text):
+            commit, original, start, length, source = match.groups()
+            first = int(start)
+            for line in wanted.keys() & range(first, first + int(length)):
+                for trace in wanted.pop(line):
+                    self.origins[commit].append(replace(
+                        trace, path=source, line=int(original) + line - first,
+                    ))
+
+    def trace(self, repository: Repository, revision: str, traces: Iterable[_Trace]) -> None:
+        """Follow declaration lines to their last edit, including across file renames."""
+        files: dict[str, dict[int, list[_Trace]]] = defaultdict(lambda: defaultdict(list))
+        for trace in traces:
+            files[trace.path][trace.line].append(trace)
+        for path, wanted in files.items():
+            lines = [f"-L{line},{line}" for line in sorted(wanted)]
+            result = repository.run(
+                ["blame", "--incremental", *lines, revision, "--", path], f"GSPLIT blame {revision}:{path}",
+            )
+            self.attribute(result.stdout_text, wanted)
+            if wanted or result.output_truncated:
+                self.missing.append(_RefactorUnmeasured(
+                    path, revision, ("commit",), f"incomplete blame for lines {sorted(wanted)}",
+                ))
+
+
+_BLAME_BLOCK = re.compile(
+    r"^([0-9a-f]+) (\d+) (\d+) (\d+)\n(?:[a-z-]+ .*\n|boundary\n)*?filename (.+)$",
+    re.MULTILINE,
+)
+
+
+def _sole_caller(function: FunctionShape, uses: _ShapeUses) -> str | None:
+    """Count distinct callers, including repeated calls from the same body."""
+    name = function.final_name
+    sites = _outside_sites(uses.calls.get(name, ()), function)
+    callers = {site.caller for site in sites}
+    return callers.pop() if len(callers) == 1 else None
+
+
+@dataclass(frozen=True)
+class _SplitTrees:
+    before: Mapping[str, FunctionShape]
+    after: Mapping[str, FunctionShape]
+    uses: _ShapeUses
+
+    @cached_property
+    def removed(self) -> list[FunctionShape]:
+        """Only a definition absent from the new tree can have moved."""
+        return [item for key, item in self.before.items() if key not in self.after]
+
+    def previous(self, function: FunctionShape) -> FunctionShape | None:
+        """Match surviving definitions first, then moves and renamed bodies."""
+        if function.identity in self.before:
+            return self.before[function.identity]
+        for key in (attrgetter("name"), attrgetter("tokens")):
+            matches = [item for item in self.removed if key(item) == key(function)]
+            if len(matches) == 1:
+                return matches[0]
+        return None
+
+    def follow(self, commit: str, traces: list[_Trace], result: _History) -> list[_Trace]:
+        """Continue through signature edits and judge new declarations at their origin."""
+        signatures = {(item.path, item.signature_line): item for item in self.after.values()}
+        earlier = []
+        for trace in traces:
+            target = signatures.get((trace.path, trace.line))
+            if target is None:
+                result.missing.append(_RefactorUnmeasured(
+                    trace.path, commit, ("commit",), f"no declaration at line {trace.line}",
+                ))
+            elif (prior := self.previous(target)) is not None:
+                earlier.append(_Trace(prior.path, prior.signature_line, trace.current, prior.final_name))
+            else:
+                result.splits.extend(self.extraction(commit, target, trace.current))
+        return earlier
+
+    def extraction(self, commit: str, target: FunctionShape, current: str) -> Iterator[_Extraction]:
+        """Trace a new helper through other new helpers to the first existing caller."""
+        helpers: dict[str, int] = {}
+        child = target
+        while child.identity not in helpers:
+            helpers[child.identity] = child.cc
+            owner = _sole_caller(child, self.uses)
+            if owner is None or owner not in self.after:
+                break
+            child = self.after[owner]
+            before = self.previous(child)
+            if before is not None:
+                lost = Counter(before.decision_statements) - Counter(child.decision_statements)
+                if not lost.keys().isdisjoint(target.decision_statements):
+                    yield _Extraction(commit, owner, before.cc, child.cc, helpers, current)
+                return
+
+
+@dataclass(frozen=True)
+class _SplitReader:
+    repository: Repository
+    context: AdapterContext
+    driver: ShapeDriver
+    language: str
+    fresh: set[str]
+
+    def indexes(
+        self, revision: str, paths: Iterable[str], reasons: dict[str, str],
+    ) -> _ShapeIndexes[FunctionShape]:
+        """Only production files of the helper's language can supply callers."""
+        contents = {}
+        for path in paths:
+            blob = _base_blob(self.repository, revision, path)
+            if _blob_kind(self.context, path, blob) == ("production", self.language):
+                contents[path] = blob
+        files = read_shapes(self.driver, ShapeSources(
+            self.context.root, contents, python_import_roots=self.context.config.python_import_roots,
+            local=True,
+        ), reasons)
+        return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
+
+    def mentions(self, commit: str, names: set[str], paths: set[str]) -> set[str]:
+        """Ask Git which changed blobs can supply a caller in another file."""
+        if not paths:
+            return set()
+        patterns = itertools.chain.from_iterable(("-e", name) for name in sorted(names))
+        matches = self.repository.run(
+            ["grep", "--threads=1", "-lzF", *patterns, commit, "--", *sorted(paths)],
+            f"GSPLIT callers at {commit}", expected=(0, 1),
+        )
+        if matches.output_truncated:
+            raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
+        return {row.removeprefix(f"{commit}:") for row in matches.stdout_text.rstrip("\0").split("\0")} - {""}
+
+    def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
+        entries = _diff_entries(self.repository, parent, commit)
+        paths = set(map(attrgetter("path"), traces))
+        names = set(map(attrgetter("name"), traces))
+        new = set()
+        old = set()
+        for entry in entries:
+            if entry.new_mode.startswith("100"):
+                new.add(entry.path)
+            if entry.old_mode.startswith("100"):
+                old.add(entry.path)
+        paths.update(self.mentions(commit, names, new - paths))
+        return old & paths | (old - new), paths
+
+    def judge(self, commit: str, traces: list[_Trace], result: _History) -> None:
+        """Release both source indexes before inspecting another commit."""
+        lineage = self.repository.run(
+            ["rev-list", "--parents", "-1", commit], f"GSPLIT parent of {commit}",
+        ).stdout_text.split()
+        if len(lineage) == 1:
+            return
+        parent = lineage[1]
+        old_paths, paths = self.comparison(commit, parent, traces)
+        old_errors: dict[str, str] = {}
+        new_errors: dict[str, str] = {}
+        after = self.indexes(commit, paths, new_errors)
+        before = self.indexes(parent, old_paths, old_errors)
+        record = _CommitRecord(commit, (parent,), "")
+        result.missing.extend(_unmeasured_records(record, old_errors, new_errors))
+        trees = _SplitTrees(
+            ChainMap(*_index_definitions(before, list(before)).values()),
+            ChainMap(*_index_definitions(after, list(after)).values()),
+            _uses(after, None),
+        )
+        result.trace(self.repository, parent, trees.follow(commit, traces, result))
+
+    def batch(self, batch: list[tuple[str, list[_Trace]]]) -> _History:
+        result = _History()
+        for commit, traces in batch:
+            if not self.context.preflight or commit in self.fresh:
+                self.judge(commit, traces, result)
+        return result
+
+    def history(self, head: str, traces: list[_Trace]) -> _History:
+        result = _History()
+        result.trace(self.repository, head, traces)
+        while result.origins:
+            pending = list(result.origins.items())
+            result.origins.clear()
+            workers = min(Workers.default(), len(pending))
+            if workers == 1:
+                result.extend(self.batch(pending))
+            else:
+                jobs = ((pending[index][0], pending[index::workers]) for index in range(workers))
+                with Workers.concurrent(jobs, self.batch, limit=workers) as batches:
+                    for batch in batches:
+                        result.extend(batch)
+        return result
+
+
+@dataclass
+class _Standing:
+    functions: dict[str, FunctionShape]
+    callers: dict[str, str]
+    fresh: set[str]
+
+    @classmethod
+    def read(cls, shape: _ShapeInput, fresh: set[str]) -> _Standing:
+        functions = {item.identity: item for item in shape.functions}
+        callers = {
+            item.identity: caller for item in shape.functions
+            if (caller := _sole_caller(item, shape.uses)) is not None
+            and caller in functions
+        }
+        return cls(functions, callers, fresh)
+
+    def candidates(self, shape: _ShapeInput) -> list[_Trace]:
+        return [
+            _Trace(item.path, item.signature_line, item.identity, item.final_name)
+            for item in shape.functions if item.identity in self.callers
+            and shape.judges((item.identity, self.callers[item.identity]))
+        ]
+
+    def committed(
+        self, traces: list[_Trace], dirty: set[str], indexes: _ShapeIndexes[FunctionShape],
+    ) -> list[_Trace]:
+        """Locate surviving declarations in HEAD before asking Git for their origins."""
+        lines = {
+            item.identity: item.signature_line for index in indexes.values() for item in index.functions
+        }
+        return [
+            replace(trace, line=lines.get(trace.current, trace.line))
+            for trace in traces if trace.path not in dirty or trace.current in lines
+        ]
+
+    def groups(self, history: _History) -> Iterator[tuple[list[_Extraction], list[FunctionShape]]]:
+        """Group the surviving parts of each extraction by their present caller."""
+        groups: dict[tuple[str, str, str], list[_Extraction]] = defaultdict(list)
+        chains: dict[tuple[str, str, str], dict[str, FunctionShape]] = defaultdict(dict)
+        for split in history.splits:
+            identity = split.standing
+            chain = {}
+            for _name in split.helpers:
+                if identity not in self.callers:
+                    break
+                chain[identity] = self.functions[identity]
+                identity = self.callers[identity]
+            else:
+                key = split.commit, split.caller, identity
+                groups[key].append(split)
+                chains[key].update(chain)
+        for key, group in groups.items():
+            members = [self.functions[key[2]], *sorted(chains[key].values(), key=attrgetter("identity"))]
+            yield group, members
+
+    def finding(
+        self, group: list[_Extraction], members: list[FunctionShape], passing: set[str],
+    ) -> Finding | None:
+        first = group[0]
+        helpers: dict[str, int] = {}
+        for item in group:
+            helpers.update(item.helpers)
+        total = first.after + sum(helpers.values())
+        today = 0
+        locations = []
+        identities = []
+        for member in members:
+            today += member.cc
+            locations.append(_location(member))
+            identities.append(member.identity)
+        if self.functions.get(first.caller, members[0]) is not members[0]:
+            return None
+        if first.commit in self.fresh:
+            fails = total >= first.before
+        else:
+            fails = min(today, total) > first.before
+        if not fails:
+            return None
+        passing.difference_update(identities[1:])
+        subject = (
+            f"GSPLIT commit {first.commit}: function {first.caller} total complexity "
+            f"{first.before} -> {total}; helpers {', '.join(sorted(helpers))}; "
+            "simplify the split and add new branches in a separate commit"
+        )
+        measurement: JsonObject = {
+            RULE_FIELD: _SPLIT_RULE, "commit": first.commit, "function": first.caller,
+            "helpers": sorted(helpers), "current_helpers": identities[1:],
+            "total_before": first.before, "total_after": total, "current_total": today,
+        }
+        return Finding(
+            subject, 1, _span(members[0]), measurement, tuple(locations),
+            rule=f"{ADAPTER.name}/{_SPLIT_RULE}",
+        )
+
+
+def _judge_extractions(
+    standing: _Standing, history: _History, shape: _ShapeInput, findings: list[Finding],
+) -> int:
+    """Count distinct helpers that pass both rules and group findings by extraction."""
+    passing = {trace.current for trace in standing.candidates(shape)}
+    for item in _cpf_findings(shape):
+        findings.append(item)
+        assert item.measurement is not None
+        passing.discard(str(item.measurement[HELPER_FIELD]))
+    for group, members in standing.groups(history):
+        if (finding := standing.finding(group, members, passing)) is not None:
+            findings.append(finding)
+    return len(passing)
+
+
+def _splits(
+    context: AdapterContext, shapes: list[_ShapeInput], head: str, commits: list[_CommitRecord],
+    report: _RefactorReport,
+) -> _RefactorReport:
+    findings = list(report.findings)
+    missing = list(report.unmeasured)
+    counts: dict[str, int] = {}
+    repository = Repository(context.root)
+    fresh = set(map(attrgetter("sha"), commits))
+    if context.preflight:
+        print(f"{context.prefix}: GSPLIT preflight judges only the change", flush=True)
+    driver = _shape_driver(context.language_drivers)
+    for shape in shapes:
+        standing = _Standing.read(shape, fresh)
+        reader = _SplitReader(repository, context, driver(shape.language), shape.language, fresh)
+        traces = standing.candidates(shape)
+        if report.dirty:
+            dirty = _dirty_paths(repository, head)
+            source = BaseSources(context.root, head)
+            reasons: dict[str, str] = {}
+            previous = reader.indexes(head, dirty & set(shape.paths) & source.regular_paths, reasons)
+            missing.extend(_unmeasured_records(_CommitRecord(head, (), ""), {}, reasons))
+            traces = standing.committed(traces, dirty, previous)
+        history = reader.history(head, traces)
+        missing.extend(history.missing)
+        counts[shape.language] = _judge_extractions(standing, history, shape, findings)
+    return replace(report, findings=tuple(findings), unmeasured=tuple(missing), counts=counts)
+
+
 RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
-    _cpf_findings, _ptw_findings, _scc_findings, _rfb_findings,
+    _ptw_findings, _scc_findings, _rfb_findings,
 )
 
 
@@ -1843,17 +2211,13 @@ def _run_shape(context: AdapterContext) -> CheckResult:
         base = context.base_override.for_scope(context.root, DEFAULT_BASE)
         CheckDeadline.mark("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
-        shapes = _shape_inputs(
-                     context,
-                     limit,
-                     base,
-                     driver_for=driver_for)
+        shapes = _shape_inputs(context, limit, base, driver_for=driver_for)
         repository = Repository(context.root)
         committed = _range_commits(context.root, base.commit)
         head = repository.run(
             ["rev-parse", "--verify", "HEAD^{commit}"], "shape refactor HEAD",
         ).stdout_text.strip()
-        if not any(commit.subject.startswith(REFACTOR_PREFIX) for commit in committed):
+        if not _needed_commits(committed):
             dirty = not repository.worktree_clean(head, "shape refactor working tree")
             refactor = _RefactorReport(dirty=dirty, active=dirty)
         else:
@@ -1868,53 +2232,9 @@ def _run_shape(context: AdapterContext) -> CheckResult:
                 findings=tuple(findings), unmeasured=tuple(unmeasured), rows=tuple(rows),
                 dirty=dirty, active=True,
             )
+        refactor = _splits(context, shapes, head, committed, refactor)
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
-    return _finish_shape(run, shapes, base, refactor)
-
-
-_WORKING_TREE_REASON = "working tree changes have no commit subject"
-
-
-def _refactor_fields(report: _RefactorReport) -> Measurement:
-    """Expose the refactor range rows, unmeasured files and dirty-tree note."""
-    fields: dict[str, MeasurementValue] = {}
-    if report.active:
-        fields["refactor_commits"] = list(report.rows)
-        if report.unmeasured:
-            fields["refactor_unmeasured"] = [
-                {
-                    "path": item.path,
-                    "commit": item.commit,
-                    "trees": list(item.trees),
-                    "reason": item.reason,
-                }
-                for item in report.unmeasured
-            ]
-    if report.dirty:
-        fields["working_tree"] = {
-            "judged": False,
-            "reason": _WORKING_TREE_REASON,
-        }
-    return fields
-
-
-def _record_shape_gaps(
-    result: CheckResult, shapes: Sequence[_ShapeInput], refactor: _RefactorReport,
-) -> None:
-    if refactor.dirty:
-        result.record_gap(_WORKING_TREE_REASON, 1, source="working_tree")
-    for item in refactor.unmeasured:
-        result.record_gap(item.reason, 1, source="refactor_unmeasured")
-    count = sum(len(shape.unresolved_calls) for shape in shapes)
-    if count:
-        result.record_gap("unresolved calls", count, source="unresolved_calls")
-
-
-def _finish_shape(
-    run: CheckRun, shapes: list[_ShapeInput], base: DiffBase,
-    refactor: _RefactorReport,
-) -> CheckResult:
     CheckDeadline.mark("shape rules")
     functions = set(itertools.chain.from_iterable(shape.functions for shape in shapes))
     findings = sorted(
@@ -1935,6 +2255,44 @@ def _finish_shape(
     return result
 
 
+_WORKING_TREE_REASON = "working tree changes have no commit subject"
+
+
+def _refactor_fields(report: _RefactorReport) -> Measurement:
+    """Expose the refactor range rows, unmeasured files and dirty-tree note."""
+    fields: dict[str, MeasurementValue] = {"split_helpers": report.counts}
+    if report.active:
+        fields["refactor_commits"] = list(report.rows)
+    if report.unmeasured:
+        fields["refactor_unmeasured"] = [
+            {
+                "path": item.path,
+                "commit": item.commit,
+                "trees": list(item.trees),
+                "reason": item.reason,
+            }
+            for item in report.unmeasured
+        ]
+    if report.dirty:
+        fields["working_tree"] = {
+            "judged": False,
+            "reason": _WORKING_TREE_REASON,
+        }
+    return fields
+
+
+def _record_shape_gaps(
+    result: CheckResult, shapes: Sequence[_ShapeInput], refactor: _RefactorReport,
+) -> None:
+    if refactor.dirty:
+        result.record_gap(_WORKING_TREE_REASON, 1, source="working_tree")
+    for item in refactor.unmeasured:
+        result.record_gap(item.reason, 1, source="refactor_unmeasured")
+    count = sum(len(shape.unresolved_calls) for shape in shapes)
+    if count:
+        result.record_gap("unresolved calls", count, source="unresolved_calls")
+
+
 def _shape_measurement(
     shapes: list[_ShapeInput], base: DiffBase, count: int,
     report: _RefactorReport,
@@ -1945,7 +2303,7 @@ def _shape_measurement(
         "base": base.measurement(),
         **_refactor_fields(report),
     }
-    sites = itertools.chain.from_iterable(shape.unresolved_calls for shape in shapes)
+    sites = itertools.chain.from_iterable(map(attrgetter("unresolved_calls"), shapes))
     unresolved: list[Measurement] = [
         {"file": site.path, "line": site.line, "target": site.target} for site in sites
     ]
@@ -1975,7 +2333,7 @@ ADAPTER = AdapterDescriptor(
     affected_by_change=True,
     compares=(
         "CPF compares a caller's complexity with the base, and RC compares each refactor commit "
-        "with its parent"
+        "with its parent. GSPLIT compares extractions against their original caller"
     ),
     profile_rule=ProfileRule(
         0, "shape_facts", required=True, coverage_priority=16,
@@ -2011,6 +2369,10 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
+        *CatalogRule.catalog(
+            ("python", "lisp", "bash"), _SPLIT_RULE,
+            compares="the caller plus new helpers against the original caller before the split",
+        ),
         *CatalogRule.catalog(
             ("python", "lisp", "bash"), "CPF",
             compares="an added helper's caller above the limit in the base and at or below it now",
