@@ -148,12 +148,12 @@ def _header_lines(
     return lines
 
 
-def _rejection_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
-    model = guidance.ranked_items(mapping(document, "check result"))
-    roots, consequences = _failure_summary(results)
+def _rejection_lines(
+    document: gate_result.RunDocument, model: JsonObject, roots: list[str], headers: list[str],
+) -> list[str]:
     raw_items = model.get(guidance.ITEMS)
     items = [mapping(raw, "next item") for raw in array(raw_items or [], "next_items")]
-    lines = _header_lines(model, _later_line(model), consequences)
+    lines = list(headers)
     if items:
         lines.append("check: fix first:")
         for rank, item in enumerate(items, 1):
@@ -387,9 +387,15 @@ def _print_results(results: list[CheckResult]) -> None:
                 print(f"check: {result.id}: {line}", file=sys.stderr, flush=True)
 
 
+def _rejection_report(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
+    model = guidance.ranked_items(mapping(document, "check result"))
+    roots, consequences = _failure_summary(results)
+    return _rejection_lines(document, model, roots, _header_lines(model, _later_line(model), consequences))
+
+
 _FAILURE_LINES = {
     ExecutionOutcome.RUN_ERROR: _error_lines,
-    runner.REJECTED: _rejection_lines,
+    runner.REJECTED: _rejection_report,
 }
 
 

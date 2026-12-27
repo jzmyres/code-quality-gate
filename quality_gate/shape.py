@@ -2275,14 +2275,19 @@ def _run_shape(context: AdapterContext) -> CheckResult:
     summary = f"{len(functions)} functions measured"
     result = run.judge(findings, summary, measurement)
     _record_shape_gaps(result, shapes, refactor)
-    if refactor.unmeasured and result.outcome == CheckOutcome.PASS:
+    _withhold_pass(result, refactor)
+    return result
+
+
+def _withhold_pass(result: CheckResult, report: _RefactorReport) -> None:
+    """Report a clean result as unsupported when a judged commit could not be measured."""
+    if report.unmeasured and result.outcome == CheckOutcome.PASS:
         result.outcome = "unsupported"
         result.execution = "not_run"
         result.satisfied = False
         result.reason = "; ".join(
-            f"{item.path}: not measured ({item.reason})" for item in refactor.unmeasured
+            f"{item.path}: not measured ({item.reason})" for item in report.unmeasured
         )
-    return result
 
 
 _WORKING_TREE_REASON = "working tree changes have no commit subject"
@@ -2315,15 +2320,15 @@ def _refactor_fields(report: _RefactorReport) -> Measurement:
 def _record_shape_gaps(
     result: CheckResult, shapes: Sequence[_ShapeInput], refactor: _RefactorReport,
 ) -> None:
-    if refactor.dirty:
-        result.record_gap(_WORKING_TREE_REASON, 1, source="working_tree")
-    for item in refactor.unmeasured:
-        result.record_gap(item.reason, 1, source="refactor_unmeasured")
-    if refactor.outside:
-        result.record_gap(_OUTSIDE_REASON, refactor.outside)
-    count = sum(len(shape.unresolved_calls) for shape in shapes)
-    if count:
-        result.record_gap("unresolved calls", count, source="unresolved_calls")
+    gaps = (
+        (_WORKING_TREE_REASON, int(refactor.dirty), "working_tree"),
+        *((item.reason, 1, "refactor_unmeasured") for item in refactor.unmeasured),
+        (_OUTSIDE_REASON, refactor.outside, "split_helpers"),
+        ("unresolved calls", sum(len(shape.unresolved_calls) for shape in shapes), "unresolved_calls"),
+    )
+    for reason, count, source in gaps:
+        if count:
+            result.record_gap(reason, count, source=source)
 
 
 def _shape_measurement(

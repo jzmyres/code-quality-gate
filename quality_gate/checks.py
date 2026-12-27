@@ -21,7 +21,6 @@ from collections.abc import (
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import groupby
-from operator import itemgetter
 from pathlib import Path, PurePosixPath
 from types import FrameType, MappingProxyType
 from typing import Final, TypedDict
@@ -1361,6 +1360,13 @@ def _change_cost_base(scope: CheckScope) -> str | None:
     return scope.commit
 
 
+def _repeat_failure(root: Path, decision: str, total_seconds: float, repeated_seconds: float) -> bool:
+    """Fail the gate's own completed run when repeated commands cost more than a tenth of command time."""
+    if decision == ExecutionOutcome.RUN_ERROR or root.resolve() != _GATE_CHECKOUT.resolve():
+        return False
+    return repeated_seconds > total_seconds / 10
+
+
 def _attach_run_measurements(
     root: Path,
     document: gate_result.RunDocument,
@@ -1374,6 +1380,11 @@ def _attach_run_measurements(
         document["change_cost"] = measure_change_cost(root, base, revision)
     if selection.json_output or selection.map_requested or document["decision"] == REJECTED:
         document["worklist_churn"] = gate_result.measure_worklist_churn(root, revision, results)
+    commands = Scratch.command_report()
+    document["commands"] = measurement_payload(commands)
+    if _repeat_failure(root, document["decision"], commands["seconds"], commands["repeated_seconds"]):
+        document["decision"] = REJECTED
+        document["state"] = REJECTED
 
 
 def _run_check_engine(
@@ -1384,6 +1395,7 @@ def _run_check_engine(
     results: list[CheckResult],
     progress: CheckProgress = _NO_PROGRESS,
 ) -> tuple[int, gate_result.RunDocument]:
+    catalog = load_guidance(ADAPTERS)
     scope = selection.scope
     selected: list[str] | None
     preflight: _PreflightReport | None = None
@@ -1428,6 +1440,7 @@ def _run_check_engine(
             **document, **scope.report(), **gate_result.LayerLedger.measure(config, results).report(),
         }
         document["history"] = measure_history(config, document["revision"], results)
+        document["guidance"] = run_guidance(catalog, (result.adapter for result in results))
         return code, document
 
 
@@ -1442,19 +1455,18 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     )
 
 
+def _configuration_inputs(config: Config) -> set[str]:
+    return set[str]().union(*(
+        check_descriptor(check).configuration_inputs(check) for check in config.checks.values()
+    ))
+
+
 def _record_next_items(document: gate_result.RunDocument) -> None:
     if document["decision"] == REJECTED:
         model = guidance.ranked_items(mapping(document, "check result"))
         document["next_items"] = [
             mapping(row, "next item") for row in array(model[guidance.ITEMS], "next_items")
         ]
-
-
-def _repeat_failure(root: Path, decision: str, total_seconds: float, repeated_seconds: float) -> bool:
-    """Fail the gate's own completed run when repeated commands cost more than a tenth of command time."""
-    if decision == ExecutionOutcome.RUN_ERROR or root.resolve() != _GATE_CHECKOUT.resolve():
-        return False
-    return repeated_seconds > total_seconds / 10
 
 
 def command_check(
@@ -1470,24 +1482,14 @@ def command_check(
     results: list[CheckResult] = []
     progress = CheckProgress(enabled=options.progress)
     try:
-        inputs = set[str]().union(*(
-            check_descriptor(check).configuration_inputs(check) for check in config.checks.values()
-        ))
+        inputs = _configuration_inputs(config)
         identity = RunIdentity.start(root, config, tools, [config.path.name, *sorted(inputs)])
-        catalog = load_guidance(ADAPTERS)
-        code, document = _run_check_engine(
+        _code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
         )
         _attach_run_measurements(root, document, results, selection=selection)
-        commands = Scratch.command_report()
-        document["commands"] = measurement_payload(commands)
-        code, document = identity.finish(code, document)
-        if _repeat_failure(root, document["decision"], commands["seconds"], commands["repeated_seconds"]):
-            document["decision"] = REJECTED
-            document["state"] = REJECTED
-            code = _decision_exit_code(REJECTED)
+        code, document = identity.finish(_decision_exit_code(document["decision"]), document)
         ReadRecord.current().require_complete()
-        document["guidance"] = run_guidance(catalog, map(itemgetter("adapter"), document["checks"]))
         _record_next_items(document)
         if options.map_path is not None:
             snapshot = gate_result.project_repository_map(

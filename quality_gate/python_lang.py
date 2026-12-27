@@ -3767,13 +3767,11 @@ def _table_names(statement: ast.AST) -> list[str]:
 type _DeclaredTable = tuple[str, ast.Assign | ast.AnnAssign, frozenset[str]]
 
 
-def _declared_tables(tree: ast.Module, rewriter: ast.NodeTransformer) -> list[_DeclaredTable]:
-    """Read the module's literal tables after replacing the enum members they hold."""
+def _declared_tables(tree: ast.Module) -> list[_DeclaredTable]:
     tables: dict[str, _DeclaredTable] = {}
     for statement in tree.body:
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
             continue
-        rewriter.visit(statement)
         for name in _table_names(statement):
             literals = _declared_literals(statement.value)
             if literals is not None and len(literals) >= 2:
@@ -4449,7 +4447,10 @@ def measure_variant_shapes(
     shapes.labels.update(analysis.labels)
     rewriter = _EnumLiteralRewriter(analysis)
     for path, tree in trees.items():
-        tables = _declared_tables(tree, rewriter)
+        for statement in tree.body:
+            if _table_names(statement):
+                rewriter.visit(statement)
+        tables = _declared_tables(tree)
         _add_trials(path, tree, _format_literals(tables), shapes)
         rewriter.visit(tree)
         shapes.owners.extend(_python_owners(path, tree, tables))
@@ -5304,11 +5305,12 @@ def _own_names(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[str]:
 
 def _arguments(call: ast.Call) -> tuple[list[str], int] | None:
     """Collect forwarded names and constants, rejecting unpacking and computed arguments."""
-    if any(keyword.arg is None for keyword in call.keywords):
+    options = {option.arg: option.value for option in call.keywords}
+    if None in options:
         return None
     named = []
     constants = 0
-    for value in [*call.args, *(named_value.value for named_value in call.keywords)]:
+    for value in [*call.args, *options.values()]:
         match value:
             case ast.Name(id=name):
                 named.append(name)
