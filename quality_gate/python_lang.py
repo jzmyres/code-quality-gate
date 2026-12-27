@@ -2884,7 +2884,6 @@ class _GeneralityPython(AstWalker):
         self.classes: dict[ast.ClassDef, _GeneralityScope] = {}
         self.tables: dict[ast.Dict, generality.Definition] = {}
         self.expressions: list[tuple[_GeneralityScope, ast.expr]] = []
-        self.call_targets: list[tuple[_GeneralityScope, ast.expr]] = []
         self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
         self.lexical: dict[ast.AST, _GeneralityScope] = {}
@@ -3030,7 +3029,6 @@ class _GeneralityPython(AstWalker):
 
     def _call(self, node: ast.Call) -> None:
         self.expressions.append((self.scope, node))
-        self.call_targets.append((self.scope, node.func))
         match node.func:
             case ast.Attribute(value=receiver):
                 self.walk(receiver)
@@ -4416,28 +4414,27 @@ def _called_entry(
         node = _selection_origin(scope, source)
 
 
-def _python_variant_references(
-    uses: Iterable[tuple[_GeneralityScope, ast.expr]], *, called: bool,
-) -> Iterator[VariantShapes.Reference]:
-    for scope, node in uses:
+def _python_variant_definitions(bindings: _GeneralityPython, shapes: VariantShapes) -> None:
+    for definition, scope in bindings.positions.items():
+        key = scope.path, scope.qualified(definition.name)
+        shapes.definitions[key] = _line_span(definition)
+        if isinstance(definition, ast.ClassDef) or isinstance(scope.owner, ast.ClassDef):
+            shapes.class_definitions.add(key)
+
+
+def _python_variant_references(bindings: _GeneralityPython, shapes: VariantShapes) -> None:
+    for scope, expression in itertools.chain(bindings.value_references, bindings.expressions):
+        if isinstance(expression, ast.Call):
+            node, called = expression.func, True
+            if entry := _called_entry(scope, node):
+                shapes.lookups.add((scope.path, *entry))
+        else:
+            node, called = expression, False
         if name := callee_parts(node):
-            yield VariantShapes.Reference(
+            shapes.references.append(VariantShapes.Reference(
                 scope.path, node.lineno, _lexical_name(scope, name), scope.qualified("").removesuffix("."),
                 called=called,
-            )
-
-
-def _python_variant_calls(bindings: _GeneralityPython, shapes: VariantShapes) -> None:
-    for definition, scope in bindings.positions.items():
-        shapes.definitions[scope.path, scope.qualified(definition.name)] = _line_span(definition)
-        if isinstance(definition, ast.ClassDef) or isinstance(scope.owner, ast.ClassDef):
-            shapes.classes.add((scope.path, scope.qualified(definition.name)))
-    calls = bindings.call_targets
-    shapes.references.extend(_python_variant_references(bindings.value_references, called=False))
-    shapes.references.extend(_python_variant_references(calls, called=True))
-    for scope, node in calls:
-        if entry := _called_entry(scope, node):
-            shapes.lookups.add((scope.path, *entry))
+            ))
 
 
 def measure_variant_shapes(
@@ -4462,7 +4459,8 @@ def measure_variant_shapes(
             shapes.add_use(path, line, literal, ())
         shapes.readers.update(_python_table_readers(path, tree))
         shapes.tables.extend(_python_variant_tables(path, tree, bindings))
-    _python_variant_calls(bindings, shapes)
+    _python_variant_definitions(bindings, shapes)
+    _python_variant_references(bindings, shapes)
     return shapes
 
 _FILE_OPEN_PARAMETERS = {

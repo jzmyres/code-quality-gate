@@ -297,7 +297,6 @@ def _own_use(
 
 def _variant_steps(
     variant: _Definition, calls: Mapping[_Definition, AbstractSet[_Definition]],
-    classes: AbstractSet[_Definition],
 ) -> set[_Definition]:
     """Follow calls through the variant's file up to the first definition of another file."""
     steps: set[_Definition] = set()
@@ -308,19 +307,19 @@ def _variant_steps(
             steps.add(step)
             if step[0] == variant[0]:
                 pending.extend(calls.get(step, ()))
-    return {step for step in steps if step[0] != variant[0]} - classes
+    return {step for step in steps if step[0] != variant[0]}
 
 
 def _shared_finding(
-    table: _DispatchTable, slot: str, variants: tuple[_Definition, ...],
+    table: _DispatchTable, slot: str,
     shared: Iterable[_Definition], definitions: Mapping[_Definition, tuple[int, int]],
 ) -> Finding:
-    declared, keys = table.declared, table.slots[slot]
+    declared, variants = table.declared, table.slots[slot]
     steps = sorted(shared, key=lambda step: (step[0], definitions[step], step[1]))
     locations = tuple(Location(variant[0], *definitions[variant]) for variant in variants)
     message = (
         f"{_SHARED_STEPS} variant-dispatch: slot {slot} variants "
-        f"{' and '.join(f'{keys[variant]}:{variant[1]}' for variant in variants)} share steps "
+        f"{' and '.join(f'{key}:{name}' for (_, name), key in variants.items())} share steps "
         f"{', '.join(name for _path, name in steps)}; move the sequence to the caller of the table. "
         f"Table: {declared.path}:{declared.start_line} {declared.name}."
     )
@@ -331,8 +330,8 @@ def _shared_finding(
             "table": _place(declared.path, declared.start_line, declared.name),
             "slot": slot,
             "variants": [
-                _place(path, definitions[path, name][0], name) | {"key": keys[path, name]}
-                for path, name in variants
+                _place(path, definitions[path, name][0], name) | {"key": key}
+                for (path, name), key in variants.items()
             ],
             "steps": [_place(path, definitions[path, name][0], name) for path, name in steps],
             "message": message,
@@ -377,10 +376,12 @@ def _shared_steps(
 ) -> Iterator[Finding]:
     for table in tables:
         for slot, variants in table.slots.items():
-            if len(variants) > 1 and len(shared := set.intersection(*(
-                _variant_steps(variant, calls, shapes.classes) for variant in variants
-            ))) > 1:
-                yield _shared_finding(table, slot, tuple(variants), shared, shapes.definitions)
+            if len(variants) < 2:
+                continue
+            common = set.intersection(*(_variant_steps(variant, calls) for variant in variants))
+            steps = common - shapes.class_definitions
+            if len(steps) >= 2:
+                yield _shared_finding(table, slot, steps, shapes.definitions)
 
 
 def _variant_findings(shapes: VariantShapes, references: _VocabularyReferences) -> list[Finding]:
