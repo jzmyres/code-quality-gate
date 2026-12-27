@@ -23,3 +23,11 @@ class EdebugDefinition(TypedDict):
     reached: int
     visits: list[int]
     entered: bool
+
+
+class PhaseTiming(TypedDict):
+    """CPU and elapsed time for an invoked test phase."""
+
+    cpu_seconds: float
+    wall_seconds: float
+    waited_child_cpu_seconds: float

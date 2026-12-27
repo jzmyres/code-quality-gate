@@ -215,6 +215,118 @@ class TestCostTests(FixtureCase):
         self.assertIn(f"expected one executed pytest row for {name!r}", error)
         self.assertIn(repr([(name, "passed"), (sibling, "failed")]), error)
 
+    def test_cpu_totals_rank_files_by_their_share_of_the_suite(self) -> None:
+        """Group suite-run CPU costs by source file, including cheap tests."""
+        self._configure(ceiling=100)
+        self._add_timed_cases(1.0, 2.0)
+        self._add_timed_cases(4.0, filename="test_other.py")
+        result, document = self.run_json("--only", "test-cost", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        check = self.check_by_id(document, "test-cost")
+        self.assertIn("files", report_field(check, dict, "measurement"))
+        groups = report_rows(check, "measurement", "files")
+        self.assertEqual([(row["name"], row["test_count"], row["cpu_seconds"]) for row in groups], [
+            ("tests/test_other.py", 1, 4.0), ("tests/test_sample.py", 2, 3.0),
+        ])
+        self.assertTrue(all(row["suite"] == "tests" for row in groups))
+        self.assertAlmostEqual(sum(report_field(row, float, "suite_cpu_share") for row in groups), 1.0)
+        self.assertIn("test file tests:tests/test_other.py", result.stderr)
+
+    def test_pytest_fixture_cost_counts_executions_and_excludes_nested_setup(self) -> None:
+        """Report reused fixtures once and charge dynamically requested work to its own fixture."""
+        (self.repo / "a.py").unlink()
+        self.write_config(tests_config(run=PYTEST_RUN, tests_pattern=r"(\d+) passed") + textwrap.dedent("""
+            [checks.test-cost]
+            adapter = "test_cost"
+            """))
+        self.add_file("tests/test_fixture.py", textwrap.dedent("""
+            import time
+            import pytest
+
+            @pytest.fixture(scope="module")
+            def expensive():
+                deadline = time.process_time() + 0.07
+                while time.process_time() < deadline:
+                    pass
+                return 1
+
+            @pytest.fixture
+            def outer(request):
+                return request.getfixturevalue("expensive")
+
+            @pytest.mark.parametrize("expected", [1, 1])
+            def test_use(outer, expected):
+                assert outer == expected
+            """))
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        with mock.patch.object(sys, "executable", str(pytest_python)):
+            cost = self._measure(0)
+        fixtures = {row["name"]: row for row in report_rows(cost, "measurement", "fixtures")}
+        expensive = fixtures["tests/test_fixture.py::expensive"]
+        outer = fixtures["tests/test_fixture.py::outer"]
+        self.assertEqual(expensive["test_count"], 1)
+        self.assertEqual(outer["test_count"], 2)
+        self.assertGreater(report_field(expensive, float, "cpu_seconds"), 0.06)
+        self.assertLess(report_field(outer, float, "cpu_seconds"), 0.04)
+
+    def test_pytest_reports_phase_wall_time_and_waited_child_cpu(self) -> None:
+        """Separate subprocess CPU in setup from a delay inside the test body."""
+        (self.repo / "a.py").unlink()
+        self.write_config(tests_config(run=PYTEST_RUN, tests_pattern=r"(\d+) passed"))
+        self.add_file("tests/test_phase.py", textwrap.dedent("""
+            import subprocess
+            import sys
+            import time
+            import pytest
+
+            @pytest.fixture
+            def started():
+                command = "from time import process_time as now; end = now() + 0.06"
+                command += chr(10) + "while now() < end: pass"
+                subprocess.run([sys.executable, "-c", command], check=True)
+                yield
+                time.sleep(0.02)
+
+            def test_sleep(started):
+                time.sleep(0.09)
+                assert started is None
+            """))
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        with mock.patch.object(sys, "executable", str(pytest_python)):
+            result, document = self.run_json("--only", "tests", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        row, = report_rows(self.check_by_id(document, "tests"), "test_results")
+        self.assertGreater(report_field(row, float, "phases", "setup", "waited_child_cpu_seconds"), 0.05)
+        self.assertGreater(report_field(row, float, "phases", "call", "wall_seconds"), 0.08)
+        self.assertLess(report_field(row, float, "phases", "call", "cpu_seconds"), 0.05)
+        self.assertGreater(report_field(row, float, "phases", "teardown", "wall_seconds"), 0.015)
+        self.assertGreater(report_field(row, float, "waited_child_cpu_seconds"), 0.05)
+
+    def test_pytest_setup_error_reports_setup_and_teardown_without_a_call(self) -> None:
+        """Keep measured fixture work when it prevents the test body from running."""
+        (self.repo / "a.py").unlink()
+        self.write_config(tests_config(run=PYTEST_RUN, tests_pattern=r"(\d+) passed"))
+        self.add_file("tests/test_setup_error.py", textwrap.dedent("""
+            import pytest
+
+            @pytest.fixture
+            def unavailable():
+                raise RuntimeError("fixture setup failed")
+
+            def test_no_call(unavailable):
+                assert unavailable
+            """))
+        pytest_python = create_pytest_venv(self.base / "pytest-venv")
+        with mock.patch.object(sys, "executable", str(pytest_python)):
+            result, document = self.run_json("--only", "tests", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        row, = report_rows(self.check_by_id(document, "tests"), "test_results")
+        self.assertEqual(row["outcome"], "errored")
+        self.assertIn("phases", row)
+        self.assertEqual(set(report_field(row, dict, "phases")), {"setup", "teardown"})
+        fixture = "tests/test_setup_error.py::unavailable"
+        self.assertGreater(report_field(row, float, "fixture_cpu_seconds", fixture), 0.0)
+
     def test_cpu_burning_child_exceeds_the_ceiling(self) -> None:
         """Charge a test for CPU consumed in a child it waits for."""
         self._configure(
@@ -667,6 +779,7 @@ class TestCostHelperTests(unittest.TestCase):
         )
         self.assertEqual(row["in_run_cost_medians"], 100.0)
         self.assertFalse(report_field(row, bool, "confirmed"))
+
 
 
 class PytestWorkerNodeTests(unittest.TestCase):

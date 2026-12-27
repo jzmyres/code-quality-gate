@@ -219,7 +219,7 @@ when two files in its inputs provide the same dotted name.
 
 ### Test cost measurement
 
-The `test_cost` adapter reports `metric_version = "test-cost/4"`. It uses the pooled
+The `test_cost` adapter reports `metric_version = "test-cost/5"`. It uses the pooled
 `measurement.median_cpu_seconds` of the original suite runs as the denominator for all readings.
 The gate allows 153 check medians for an unchanged test, and 38 for a new, assertion-altered or
 setup-changed native test ID as classified by fails-first. Whether a test changed selects its ceiling and nothing else.
@@ -243,6 +243,15 @@ candidate, changed or not, includes its in-run reading in `in_run_cost_medians` 
 `in_run_cpu_seconds`, and `alone_cost_medians` when a re-run yields usable evidence. `confirmed`
 is true when the alone cost exceeds the applicable limit. When a candidate cannot be judged, its
 `alone` object carries a `status` of `not measured` and a reason.
+
+`measurement.files` and `measurement.fixtures` contain the suite-run CPU totals grouped by file
+and by executed pytest fixture setup. Each row carries `suite`, `name`, `test_count`,
+`cpu_seconds` and `suite_cpu_share`, a fraction of that suite's measured test CPU, or null when
+the total is zero. Rows descend by CPU cost, then suite and name. A null file name denotes tests
+with CPU evidence and no source location. A fixture test count includes only contributing tests
+that executed its setup, so cached fixtures do not create additional charges. The highest-CPU
+occurrence represents a repeated test ID for both rankings. The first five rows of each ranking
+are printed to stderr.
 
 | `measurement.confirmation` field | Count |
 |---|---|
@@ -680,6 +689,16 @@ Check keys:
   of the worker and the children it reaped during the case. The wall duration is a finite,
   nonnegative number for an invoked test
   (including a skip) and null for a unittest occurrence prevented from starting by a fixture.
+  `source_file` gives the repository-relative defining file when available.
+  Invoked pytest rows also record `phases`, keyed by the phases that ran (`setup`, `call`,
+  and `teardown`). Each phase records `wall_seconds`, combined `cpu_seconds`, and its included
+  `waited_child_cpu_seconds`. The latter is also reported for the entire test protocol.
+  The protocol includes reporting and instrumentation between phases, so the phase times need
+  not sum to the protocol time. Child CPU is charged when reaped and supplies no separate wall
+  time. `fixture_cpu_seconds` maps fixture names to the CPU seconds charged for their setup
+  executions within the test protocol. Nested fixture setup is charged exclusively to the nested
+  fixture. The fixture name combines pytest's fixture base ID (or the defining module when empty)
+  with the fixture argument name.
   Unittest outcomes are `passed`, `skipped`, `expected failure`, `unexpected success`,
   `failure`, `error`, `leak`, `blocked`, and `fixture skipped`. ERT outcomes are `ert-test-passed`,
   `ert-test-failed`, `ert-test-skipped`, `ert-test-quit`, or `ert-test-aborted-with-non-local-exit`.

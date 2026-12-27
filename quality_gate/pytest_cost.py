@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import resource
 import sys
 import time
 from argparse import Namespace
@@ -13,13 +14,25 @@ from pathlib import Path
 from typing import NotRequired, Protocol, TypedDict
 
 from .coverage_tool import coverage_config_path
+from .suite_evidence import PhaseTiming
 from .test_shards import assertion_counter, cpu_time
+from .test_shards import cpu_time as fixture_cpu_time
 
 
 class _Item(Protocol):
     nodeid: str
     path: Path
     location: tuple[str, int | None, str]
+
+
+class _FixtureFunction(Protocol):
+    __module__: str
+
+
+class _Fixture(Protocol):
+    argname: str
+    baseid: str
+    func: _FixtureFunction
 
 
 class _ExcInfo(Protocol):
@@ -98,6 +111,9 @@ class _Timing(TypedDict):
     ended_at: float | None
     condition: str | None
     memory_exhausted: NotRequired[bool]
+    fixture_cpu_seconds: NotRequired[dict[str, float]]
+    phases: NotRequired[dict[str, PhaseTiming]]
+    waited_child_cpu_seconds: NotRequired[float]
     assertions: int | None
 
 
@@ -106,6 +122,11 @@ class _WorkerOutput(TypedDict, total=False):
 
 
 _LOCAL_WORKER = re.compile(r"(?:[1-9][0-9]*\*)?popen")
+
+
+def _waited_child_cpu_time() -> float:
+    children = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return children.ru_utime + children.ru_stime
 
 
 class _Recorder:
@@ -119,6 +140,9 @@ class _Recorder:
         self.outcome = "not run"
         self.condition: str | None = None
         self.memory_exhausted = False
+        self.fixture_cpu: dict[str, float] = {}
+        self.phases: dict[str, PhaseTiming] = {}
+        self.nested_fixture_cpu = 0.0
 
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
@@ -131,6 +155,9 @@ class _Recorder:
         pytest = import_module("pytest")
         pytest.hookimpl(trylast=True)(cls.pytest_collection_modifyitems)
         pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_runtest_protocol)
+        pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_fixture_setup)
+        for hook in (cls.pytest_runtest_setup, cls.pytest_runtest_call, cls.pytest_runtest_teardown):
+            pytest.hookimpl(hookwrapper=True, tryfirst=True)(hook)
         pytest.hookimpl(hookwrapper=True)(cls.pytest_runtest_makereport)
         pytest.hookimpl(optionalhook=True)(cls.pytest_testnodedown)
         pytest.hookimpl(optionalhook=True)(cls.pytest_xdist_node_collection_finished)
@@ -195,11 +222,15 @@ class _Recorder:
         self.outcome = "not run"
         self.condition = None
         self.memory_exhausted = False
+        self.fixture_cpu.clear()
+        self.phases.clear()
+        self.nested_fixture_cpu = 0.0
         path, line = self.source(item)
         counter = assertion_counter()
         counter.start()
         started_at = time.time()
         start = time.monotonic()
+        child_cpu = _waited_child_cpu_time()
         cpu = cpu_time()
         try:
             yield
@@ -211,10 +242,50 @@ class _Recorder:
             "cpu_seconds": cpu_time() - cpu, "duration_seconds": time.monotonic() - start,
             "worker_pid": os.getpid(), "xdist_worker": self.worker,
             "started_at": started_at, "ended_at": time.time(), "assertions": assertions,
+            "fixture_cpu_seconds": self.fixture_cpu.copy(), "phases": self.phases.copy(),
+            "waited_child_cpu_seconds": _waited_child_cpu_time() - child_cpu,
         }
         if self.memory_exhausted:
             row["memory_exhausted"] = True
         self.timing.append(row)
+
+    def pytest_runtest_setup(self) -> Iterator[None]:
+        yield from self._phase("setup")
+
+    def pytest_runtest_call(self) -> Iterator[None]:
+        yield from self._phase("call")
+
+    def pytest_runtest_teardown(self) -> Iterator[None]:
+        yield from self._phase("teardown")
+
+    def _phase(self, name: str) -> Iterator[None]:
+        wall = time.monotonic()
+        child = _waited_child_cpu_time()
+        process = time.process_time()
+        try:
+            yield
+        finally:
+            children = _waited_child_cpu_time() - child
+            self.phases[name] = {
+                "cpu_seconds": time.process_time() - process + children,
+                "waited_child_cpu_seconds": children,
+                "wall_seconds": time.monotonic() - wall,
+            }
+
+    def pytest_fixture_setup(self, fixturedef: _Fixture) -> Iterator[None]:
+        """Charge a new fixture setup exclusively, including when its setup raises."""
+        parent_nested = self.nested_fixture_cpu
+        self.nested_fixture_cpu = 0.0
+        start = fixture_cpu_time()
+        try:
+            yield
+        finally:
+            elapsed = fixture_cpu_time() - start
+            exclusive = max(0.0, elapsed - self.nested_fixture_cpu)
+            self.nested_fixture_cpu = parent_nested + elapsed
+            origin = fixturedef.baseid or fixturedef.func.__module__
+            name = f"{origin}::{fixturedef.argname}"
+            self.fixture_cpu[name] = self.fixture_cpu.get(name, 0.0) + exclusive
 
     def pytest_runtest_makereport(self, call: _Call) -> Iterator[None]:
         if call.excinfo is not None and isinstance(call.excinfo.value, MemoryError):

@@ -40,6 +40,7 @@ from .policy import (
 from .run_state import RunState
 from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunLimits, RunResult, Workers, Scratch
 from .runner import CheckDeadline
+from .suite_evidence import PhaseTiming
 from .runner import bind_environment, environment_option, explicit_environment
 from .runner import run as run
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
@@ -380,6 +381,41 @@ def _pytest_source(row: JsonObject, label: str, name: str) -> tuple[str, int]:
     return path, line
 
 
+def _pytest_fixture_cpu(row: JsonObject, label: str) -> dict[str, float] | None:
+    if "fixture_cpu_seconds" not in row:
+        return None
+    fixture_cpu: dict[str, float] = {}
+    for name, seconds in mapping(row["fixture_cpu_seconds"], f"{label}.fixture_cpu_seconds").items():
+        if not name or not test_shards.valid_duration(seconds):
+            raise ValueError(f"{label}.fixture_cpu_seconds: expected a named finite nonnegative timing")
+        fixture_cpu[name] = float(seconds)
+    return fixture_cpu
+
+
+def _pytest_seconds(value: JsonValue, label: str) -> float:
+    if not test_shards.valid_duration(value):
+        raise ValueError(f"{label}: expected finite nonnegative seconds, got {value!r}")
+    return float(value)
+
+
+def _pytest_phases(row: JsonObject, label: str) -> dict[str, PhaseTiming] | None:
+    if "phases" not in row:
+        return None
+    timings: dict[str, PhaseTiming] = {}
+    for phase, value in mapping(row["phases"], f"{label}.phases").items():
+        if phase not in ("setup", "call", "teardown"):
+            raise ValueError(f"{label}.phases: unknown phase {phase!r}")
+        fields = mapping(value, f"{label}.phases.{phase}")
+        timings[phase] = {
+            "cpu_seconds": _pytest_seconds(fields["cpu_seconds"], f"{label}.{phase}.cpu_seconds"),
+            "wall_seconds": _pytest_seconds(fields["wall_seconds"], f"{label}.{phase}.wall_seconds"),
+            "waited_child_cpu_seconds": _pytest_seconds(
+                fields["waited_child_cpu_seconds"], f"{label}.{phase}.waited_child_cpu_seconds",
+            ),
+        }
+    return timings
+
+
 def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     label = f"pytest result {position}"
     name = field(row["id"], str, label)
@@ -402,11 +438,14 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     source = _pytest_source(row, label, name)
     if not test_shards.valid_duration(cpu) or not test_shards.valid_duration(duration):
         raise ValueError(f"{label} ({name!r}): expected finite nonnegative CPU and wall seconds")
+    child_field = "waited_child_cpu_seconds"
+    child_cpu = _pytest_seconds(row[child_field], f"{label}.{child_field}") if child_field in row else None
     interval = resources.boundary(row["worker_pid"], row["started_at"], row["ended_at"])
     return test_results.TestRecord(
         name, outcome, duration, condition, outcome.value, position, interval,
         memory_exhausted=memory_exhausted, cpu_seconds=cpu,
-        source=source, assertions=assertions,
+        source=source, assertions=assertions, fixture_cpu_seconds=_pytest_fixture_cpu(row, label),
+        phases=_pytest_phases(row, label), waited_child_cpu_seconds=child_cpu,
     )
 
 

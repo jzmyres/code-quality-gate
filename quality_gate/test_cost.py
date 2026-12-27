@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import median
@@ -41,7 +42,7 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
             raise table.error(_CHANGED_CEILING_FIELD, f"a number at most {ceiling}", repr(changed_ceiling))
     requires = table.string("requires") if "requires" in raw else None
     return ParsedSpec(
-        _TestCostSpec(changed_ceiling), "test-cost/4", ("static",),
+        _TestCostSpec(changed_ceiling), "test-cost/5", ("static",),
         threshold=ceiling, requires=requires,
     )
 
@@ -50,6 +51,8 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 class _Timing:
     cpu_seconds: float
     wall_seconds: float
+    source_file: str | None = None
+    fixture_cpu_seconds: dict[str, float] | None = None
 
 
 class _Cost(TypedDict):
@@ -122,7 +125,7 @@ def _case_timing(row: TestResultRow) -> _Timing | None:
     outcome = row["outcome"]
     if cpu is None or wall is None or Outcome.unexecuted(outcome) or outcome == "ert-test-skipped":
         return None
-    return _Timing(cpu, wall)
+    return _Timing(cpu, wall, row.get("source_file"), row.get("fixture_cpu_seconds"))
 
 
 def _cpu_reason(result: CheckResult) -> str:
@@ -330,8 +333,38 @@ def _confirm(
     return confirmation
 
 
+class _GroupCost(TypedDict):
+    suite: str
+    name: str | None
+    cpu_seconds: float
+    suite_cpu_share: float | None
+    test_count: int
+
+
+def _group_costs(suites: list[_SuiteCosts], *, fixtures: bool) -> list[_GroupCost]:
+    rows: list[_GroupCost] = []
+    for suite in suites:
+        groups: dict[str | None, list[float]] = defaultdict(list)
+        for timing in suite.measured.values():
+            for name, cpu in (
+                (timing.fixture_cpu_seconds or {}).items() if fixtures
+                else ((timing.source_file, timing.cpu_seconds),)
+            ):
+                groups[name].append(cpu)
+        total = sum(timing.cpu_seconds for timing in suite.measured.values())
+        for name, times in groups.items():
+            cpu = sum(times)
+            rows.append({
+                "suite": suite.name, "name": name, "cpu_seconds": cpu,
+                "suite_cpu_share": cpu / total if total else None, "test_count": len(times),
+            })
+    return sorted(rows, key=lambda row: (-row["cpu_seconds"], row["suite"], row["name"] or ""))
+
+
 class _Measurement(TypedDict):
     suites: list[_SuiteReport]
+    files: list[_GroupCost]
+    fixtures: list[_GroupCost]
     slowest_tests: list[_Cost]
     changed_tests: list[_Cost]
     measured_tests: int
@@ -370,10 +403,15 @@ class _CostEvidence:
                 rows.append(row)
         return rows, frozenset(changed_subjects)
 
-    def measurement(self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation) -> _Measurement:
+    def measurement(
+        self, costs: list[_Cost], changed: list[_Cost], counts: _Confirmation,
+        files: list[_GroupCost], fixtures: list[_GroupCost],
+    ) -> _Measurement:
         ranked = sorted(costs, key=lambda row: (-row["cost_medians"], row["subject"]))
         return {
             "suites": [suite.report() for suite in self.suites],
+            "files": files,
+            "fixtures": fixtures,
             "slowest_tests": ranked[:10],
             "changed_tests": changed,
             "measured_tests": sum(len(suite.measured) for suite in self.suites),
@@ -397,9 +435,24 @@ def _report_unmeasured(
     return run.report_leftovers(result, leftovers)
 
 
+def _print_group_costs(prefix: str, label: str, groups: list[_GroupCost]) -> None:
+    for row in groups[:5]:
+        share = row["suite_cpu_share"]
+        fraction = f", {share:.1%} of suite CPU" if share is not None else ""
+        print(
+            f"{prefix}: {label} {row['suite']}:{row['name'] or '(unknown)'}: "
+            f"{row['cpu_seconds']:.3f} CPU s{fraction}, {row['test_count']} tests",
+            file=sys.stderr,
+        )
+
+
 def _confirmed_costs(
     context: AdapterContext, evidence: _CostEvidence, deadline: float,
 ) -> tuple[list[Finding], Measurement, list[str]]:
+    files = _group_costs(evidence.suites, fixtures=False)
+    fixtures = _group_costs(evidence.suites, fixtures=True)
+    _print_group_costs(context.prefix, "test file", files)
+    _print_group_costs(context.prefix, "fixture", fixtures)
     costs, changed_subjects = evidence.costs()
     changed = sorted(
         (row for row in costs if row["subject"] in changed_subjects), key=lambda row: row["subject"],
@@ -410,7 +463,7 @@ def _confirmed_costs(
     evidence.leftovers.extend(confirmation.leftovers)
     return (
         [_finding(row, limits) for row in costs if "alone" not in row],
-        measurement_payload(evidence.measurement(costs, changed, confirmation.counts)),
+        measurement_payload(evidence.measurement(costs, changed, confirmation.counts, files, fixtures)),
         confirmation.reasons,
     )
 

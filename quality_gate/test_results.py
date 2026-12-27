@@ -16,7 +16,7 @@ from .files import MeasurementUnavailableError
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload,
 )
-from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition
+from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition, PhaseTiming
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
@@ -163,6 +163,9 @@ class TestRecord:
     cpu_seconds: float | None = field(default=None, kw_only=True)
     source: tuple[str, int | None] | None = field(default=None, kw_only=True)
     assertions: int | None = field(default=None, kw_only=True)
+    fixture_cpu_seconds: dict[str, float] | None = field(default=None, kw_only=True)
+    phases: dict[str, PhaseTiming] | None = field(default=None, kw_only=True)
+    waited_child_cpu_seconds: float | None = field(default=None, kw_only=True)
 
 
 class _CountFields(TypedDict, total=False):
@@ -304,6 +307,14 @@ def _native_row(record: TestRecord, sampler: Sampler | None) -> TestResultRow:
             row["condition"] = record.failure_text
     if record.cpu_seconds is not None:
         row["cpu_seconds"] = record.cpu_seconds
+    if record.source is not None:
+        row["source_file"] = record.source[0]
+    if record.fixture_cpu_seconds is not None:
+        row["fixture_cpu_seconds"] = record.fixture_cpu_seconds
+    if record.phases is not None:
+        row["phases"] = record.phases
+    if record.waited_child_cpu_seconds is not None:
+        row["waited_child_cpu_seconds"] = record.waited_child_cpu_seconds
     return row
 
 

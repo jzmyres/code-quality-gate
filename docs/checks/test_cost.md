@@ -49,6 +49,13 @@ test ID and outcome in the reason. A candidate from an adapter without single-te
 also leaves the check `not measured` and names the adapter. Once the
 test-cost budget has elapsed, remaining candidates are reported as `not measured`.
 
+Before confirmation, stderr ranks the top five files and the top five pytest fixtures by CPU
+time, showing measured test counts and each group's share of its suite's measured CPU. The JSON
+contains the complete rankings. A fixture is charged for setup when it runs, including work
+done by reaped children, without charging it again for a cached use. Nested setup is attributed
+to the fixture that does the work. Pytest's suite rows also carry CPU and wall time for every phase
+that ran, alongside the child CPU included in that phase.
+
 A zero median leaves the
 check `not measured` with a reason naming the check. A suite with no measured tests reports
 `not measured` with a reason naming the suite.

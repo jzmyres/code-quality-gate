@@ -30,6 +30,7 @@ from . import guidance, runner
 from .files import CheckScope, DynamicEvaluation, Repository
 from .graph_evidence import GRAPH_EDGES_FIELD, GRAPH_MODULES_FIELD, Extraction, SourceReadError
 from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition as EdebugDefinition
+from .suite_evidence import PhaseTiming
 from .guidance import Guidance
 from .json_input import field as json_field
 from .json_input import (
@@ -152,6 +153,10 @@ class TestResultRow(TypedDict):
     outcome: str
     duration_seconds: float | None
     cpu_seconds: NotRequired[float | None]
+    source_file: NotRequired[str]
+    fixture_cpu_seconds: NotRequired[dict[str, float]]
+    phases: NotRequired[dict[str, PhaseTiming]]
+    waited_child_cpu_seconds: NotRequired[float]
     worker_pid: int | None
     started_at: float | None
     ended_at: float | None
