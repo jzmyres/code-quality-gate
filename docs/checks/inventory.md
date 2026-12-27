@@ -59,16 +59,26 @@ Unambiguous suffixes for supported languages select their readers, including `.s
 `.slurm` for Shell. A suffix shared by multiple programming languages without a clear reader
 still needs a recognized interpreter. Inventory names the file and suffix when it cannot
 classify text with a programming suffix. Of those programming suffixes, 62 are also used by a
-format that is not code. Their rules come from github-linguist's
-[`heuristics.yml`](https://github.com/github-linguist/linguist/blob/main/lib/linguist/heuristics.yml),
-taken 2026-12-25 under the same MIT licence, and are kept with the suffixes in
-`quality_gate/files.py`; 50 shared suffixes have rules and 12 have none. Only the bounded head of
-the file is read. JSON and XML are recognized by parsing them for any shared suffix. A rule without
-a pattern is a fallback and settles nothing; content that matches a rule for a format that is not
-code passes, while code content or unsettled content is refused by name and its message says the
-suffix is shared and which kinds were considered. A shared suffix without rules passes only when
-its content is XML or JSON. A suffix used only by programming languages is refused whatever its
-content unless the gate has a reader for it.
+format that is not code. Only the first 4096 bytes of such a file decide it:
+
+- JSON objects and arrays, and XML, are recognized under every shared suffix by parsing them. When the
+  file is longer, what was read must be the beginning of such a document. XML that holds a `<?php`
+  instruction is code.
+- Otherwise the first matching rule decides. The rules come from github-linguist's
+  [`heuristics.yml`](https://github.com/github-linguist/linguist/blob/main/lib/linguist/heuristics.yml),
+  taken 2026-12-25 under the same MIT licence, and stand with the suffixes in `quality_gate/files.py`.
+  That file has rules for 50 of the suffixes and none for 12. Whether a kind is code follows its type
+  in `languages.yml`.
+- A rule carries its pattern only where a match can change the decision. The other kinds are listed
+  by name for the message and settle nothing. This includes the project's own JSON and XML patterns
+  where parsing decides, because `<TS` or a leading `[` also occurs in code, and StringTemplate,
+  whose pattern also matches Smalltalk file-outs.
+
+Content that matches a rule for code, or no rule, is refused by name. The message says that the suffix
+is shared and which kinds were considered. Where the gate has a reader for the suffix, the reader still
+applies: `.spec` stays Python unless its content shows another format, and `.cls` and `.bst` are TeX
+when the opening content identifies a document. A suffix that only programming languages use is
+refused whatever its content unless the gate has a reader for it.
 
 TeX documents use the TeX extensions from [Linguist](https://github.com/github-linguist/linguist/blob/main/lib/linguist/languages.yml)
 (`.tex`, `.aux`, `.bbx`, `.cbx`, `.cls`, `.dtx`, `.ins`, `.lbx`, `.ltx`, `.mkii`, `.mkiv`, `.mkvi`,

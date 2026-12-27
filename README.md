@@ -268,12 +268,11 @@ language selects its reader, so Shell jobs ending in `.sbatch` or `.slurm` need 
 For a TeX suffix on the programming list, the opening content must identify the document.
 An Apex or Visual Basic `.cls` file therefore remains unclassified. Inventory fails and names
 the file and suffix for unrecognized text with a programming suffix and no reader.
-Some programming suffixes are also used by formats that are not code. For those shared suffixes the
-bounded head of the file is decided by the rules from github-linguist's `heuristics.yml`, taken
-2026-12-25 under the same MIT licence, and by parsing JSON and XML; a decisive non-code format
-passes, while code content or content that settles nothing stays unclassified and its message names
-the shared suffix and the kinds considered. A text file whose suffix only programming languages use
-is refused whatever its content unless the gate has a reader for it.
+Some programming suffixes are also used by formats that are not code. Such a file passes when its
+first 4096 bytes are JSON or XML, or match a github-linguist rule for a format that is not code.
+Otherwise it is refused, and the message names the shared suffix and the kinds considered; a `.spec`
+file is then read as Python. Text whose suffix only programming languages use is refused whatever
+its content unless the gate has a reader for it.
 A file whose content is code is placed in a code class and nowhere else, so a classification cannot
 hide code. A file is the repository's own when the inventory lists it, including a new file that
 Git does not track yet while no ignore rule excludes it. A file with an unknown interpreter or
@@ -331,7 +330,7 @@ need it. A check that requests an unavailable
 measurement reports the language and measurement as unmeasured. Programming-language suffixes the
 gate has no reader for are declared once in `quality_gate/files.py`, the `programming`
 entries of github-linguist's `languages.yml`, taken 2026-12-25, in lower case under the MIT licence.
-The rules that decide a suffix shared with a non-code format are data there too, from
+The rules for a suffix shared with a format that is not code stand there too, from
 github-linguist's `heuristics.yml` under the same licence.
 
 To add a language, bind one record in the language registry and put its readers and facts in

@@ -6,6 +6,7 @@ import stat
 import subprocess
 import unittest
 from collections.abc import Callable
+from pathlib import PurePosixPath
 from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows, report_text
@@ -234,7 +235,7 @@ adapter = "path_scope"
             "bash": ("bats", "command", "ksh", "pacscript", "sh.in", "tmux", "tool"),
             "lisp": ("emacs", "emacs.desktop"),
             "python": (
-                "gyp", "gypi", "lmi", "py3", "pyde", "pyp", "pyt", "tac", "vpy", "wsgi", "xpy",
+                "gyp", "gypi", "lmi", "py3", "pyde", "pyp", "pyt", "spec", "tac", "vpy", "wsgi", "xpy",
             ),
             "make": ("mak", "make", "makefile", "mkfile"),
         }
@@ -243,42 +244,63 @@ adapter = "path_scope"
         }
         for path in expected:
             self.add_file(path, "")
-        self.add_file("script.spec", "")
         _, classes, violations = self.classified()
         self.assertEqual({path: classes.languages[path] for path in expected}, expected)
-        self.assertEqual(
-            [violation.message for violation in violations],
-            [
-                "script.spec: unclassified (programming language suffix .spec is shared; "
-                "considered RPM Spec, JSON, XML; content identifies no readable format; "
-                "move or rename it)",
-            ],
-        )
+        self.assertEqual(violations, [])
 
-    def test_shared_suffixes_pass_for_public_keys_xml_and_json(self) -> None:
+    def test_shared_suffixes_pass_for_xml_and_json_of_any_length(self) -> None:
+        members = b", ".join(b'"key %d": [-1.5e3, null, "a b"]' % number for number in range(400))
+        documents = (
+            b'<?xml version="1.0"?>\n<root/>\n',
+            b"<root>" + b"<item>text</item>\n" * 400 + b"</root>\n",
+            b'{"key": 1}\n',
+            b"{" + members + b"}\n",
+        )
+        for suffix in SHARED_SUFFIXES:
+            expected = "doc" if suffix in {".bst", ".cls"} else "other"
+            for document in documents:
+                path = f"sample{suffix}"
+                with self.subTest(path=path, document=document[:20]):
+                    source = files.Source.of_blob(path, document)
+                    self.assertEqual(source.file_class(path, discovery=()), expected)
+
+    def test_a_long_document_is_recognized_by_its_beginning_alone(self) -> None:
+        pattern = b'{"a\\u00e9\\"": [-1.5e+3, true, null, {}], "b": "c d"}'
+        document = b"[" + b", ".join([pattern] * 100) + b"]"
+        source = files.Source.of_blob("long.rs", document)
+        self.assertEqual(source.file_class("long.rs", discovery=()), "other")
+        shared = files._SharedSuffixes
+        for padding in range(len(pattern) + 1):
+            with self.subTest(padding=padding):
+                self.assertTrue(shared._json((b" " * padding + document)[:4096]))
+        self.assertFalse(shared._json(b"[1, 2]; fn main() {}" + b"\n" * 4076))
+        self.assertFalse(shared._json(b"[1, "))
+        self.assertTrue(shared._xml(b"<root>".ljust(4096)))
+        self.assertFalse(shared._xml(b"<root></root>fn main() {}".ljust(4096)))
+        self.assertFalse(shared._xml(b"<root>"))
+
+    def test_shared_suffixes_pass_for_formats_that_are_not_code(self) -> None:
         formats = {
             "release-key.asc": b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n",
-            "manifest.spec": b"Name: demo\nVersion: 1\n%description\ndemo\n",
+            "manual.asc": b"= Manual\n",
+            "demo.spec": b"Name: demo\nVersion: 1\n%description\ndemo\n",
             "demo.pc": b"Name: demo\nDescription: demo\nVersion: 1\n",
+            "entities.mod": b'<!ENTITY % text "CDATA">\n',
+            "room.yy": b'{"name": "room",}\n',
+            "manual.l": b".TH demo 1\n",
+            "goal.msg": b"std_msgs/Header header\nfloat64 x\n",
+            "chart.tpl": b"{{- if .Values.on }}\n",
+            "highlights.scm": b"(identifier) @variable\n",
+            "board.sch": b"EESchema Schematic File Version 4\n",
         }
         for path, content in formats.items():
             with self.subTest(path=path):
                 source = files.Source.of_blob(path, content)
-                self.assertFalse(source.code)
                 self.assertEqual(source.file_class(path, discovery=()), "other")
-        for suffix in SHARED_SUFFIXES:
-            for document in (
-                b'<?xml version="1.0"?>\n<root/>\n',
-                b'{"key": 1}\n',
-            ):
-                path = f"sample{suffix}"
-                with self.subTest(path=path, document=document[:1]):
-                    source = files.Source.of_blob(path, document)
-                    self.assertFalse(source.code)
-                    self.assertIsNotNone(source.file_class(path, discovery=()))
+                self.assertTrue(files._SharedSuffixes.names_other_format(PurePosixPath(path).suffix, content))
 
     def test_undersettled_shared_suffixes_stay_refused_with_considered_kinds(self) -> None:
-        for suffix in SHARED_SUFFIXES:
+        for suffix in set(SHARED_SUFFIXES) - {".spec"}:
             path = f"sample{suffix}"
             with self.subTest(path=path):
                 source = files.Source.of_blob(path, b" \n")
@@ -286,35 +308,41 @@ adapter = "path_scope"
                 refusal = source._refusal
                 assert refusal is not None
                 self.assertIn(f"suffix {suffix} is shared", refusal)
-                self.assertIn("considered", refusal)
         kinds = {
-            ".asc": ("Public Key", "AsciiDoc", "AGS Script"),
-            ".rs": ("Rust", "RenderScript", "XML"),
-            ".cls": ("Visual Basic 6.0", "VBA", "TeX", "ObjectScript", "OpenEdge ABL"),
-            ".cue": ("JSON", "XML"),
+            ".asc": "Public Key, AsciiDoc, AGS Script, JSON, XML;",
+            ".rs": "Rust, RenderScript, JSON, XML;",
+            ".mod": "XML, NMODL, Modula-2, Linux Kernel Module, AMPL, JSON;",
+            ".cue": "JSON, XML;",
         }
         for suffix, expected in kinds.items():
             refusal = files.Source.of_blob(f"sample{suffix}", b" \n")._refusal
-            assert refusal is not None
-            for kind in expected:
-                self.assertIn(kind, refusal)
+            self.assertIn(f"considered {expected}", refusal or "")
 
     def test_shared_suffixes_keep_code_content_refused(self) -> None:
         samples = {
-            ".rs": b"fn main() {}\n",
-            ".ts": b"const value = 1;\n",
-            ".sol": b"contract Demo {}\n",
-            ".scm": b"(define value 1)\n",
-            ".msg": b"std_msgs/Header header\n!\n",
+            "main.rs": b"fn main() {}\n",
+            "long.rs": b"[1, 2]; fn main() {}\n" + b"\n" * 5000,
+            "generic.ts": b"export class Store<TS> { state: TS }\n",
+            "directive.ts": b'"use strict"\n',
+            "banner.tsx": b"const banner = `\n<?xml version='1.0'?>`;\n",
+            "demo.ice": b'[["cpp:include:list"]]\nmodule Demo {}\n',
+            "header.inc": b"<?php include 'menu.inc'; ?>\n<p>text</p>\n",
+            "encoded.inc": b"<?xml version='1.0' encoding='unknown'?>\n<root/>\n",
+            "Counter.st": b"value\n\t^ 1! !\n\n!Counter methodsFor: 'x'!\n",
+            "page.tpl": b"{if $name}{$name}{/if}\n",
+            "paper.typ": b"#import \"theme.typ\": *\n",
+            "demo.sol": b"contract Demo {}\n",
+            "demo.scm": b"(define value 1)\n",
+            "demo.msg": b"std_msgs/Header header\n!\n",
+            "scan.l": b"<state>\n.TH rule\n",
         }
-        for suffix, content in samples.items():
-            path = f"sample{suffix}"
+        for path, content in samples.items():
             with self.subTest(path=path):
                 source = files.Source.of_blob(path, content)
                 self.assertIsNone(source.file_class(path, discovery=()))
-                refusal = source._refusal
-                assert refusal is not None
-                self.assertIn(f"suffix {suffix} is shared", refusal)
+                suffix = PurePosixPath(path).suffix
+                self.assertIn(f"suffix {suffix} is shared", source._refusal or "")
+                self.assertFalse(files._SharedSuffixes._matches_other_format(suffix, content))
 
     def test_shared_shell_suffixes_select_shell_and_shebang_still_wins(self) -> None:
         jobs = {

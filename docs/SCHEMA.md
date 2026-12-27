@@ -98,10 +98,9 @@ class. A file that is not code, including an ordinary file of no known kind, is 
 failing inventory. The decision uses the file's content, mode, interpreter line and known language
 suffixes. An unambiguous suffix for a supported language selects its reader. A TeX suffix shared with
 a programming language selects TeX only when the opening content identifies a document. A suffix
-shared with a non-code format is decided from the bounded head by github-linguist's
-`heuristics.yml` rules (taken 2026-12-25 under the MIT licence) and by parsing JSON and XML: a
-decisive non-code format passes, a rule without a pattern settles nothing, and code content or
-unsettled content is refused by name, naming the shared suffix and the kinds considered.
+shared with a format that is not code is decided by the first 4096 bytes: JSON, XML and content that
+matches a github-linguist rule for such a format pass. Other content is refused, naming the shared
+suffix and the kinds considered, unless the gate has a reader for the suffix.
 Inventory names the file and suffix when it cannot classify text with a programming suffix.
 An unknown interpreter or
 malformed shebang, or an executable non-binary file, without a known code language fails as
