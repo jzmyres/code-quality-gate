@@ -168,12 +168,11 @@ def _shard_arguments(root: Path, arguments: tuple[str, ...]) -> tuple[str, ...] 
 
 
 def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
-    plugin = suite_probe.plugin_spelling("--files")
     repository = "--repository-files"
-    plugin_repository = suite_probe.plugin_spelling(repository)
+    plugins = [suite_probe.plugin_spelling(name) for name in ("--files", "--not-files", repository)]
     spellings = {
-        **suite_probe.selection_spellings(abbreviated=shards), plugin: plugin,
-        repository: repository, plugin_repository: plugin_repository,
+        **suite_probe.selection_spellings(abbreviated=shards), repository: repository,
+        **dict(zip(plugins, plugins, strict=True)),
     }
     for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
         option, equals, inline = argument.partition("=")
@@ -593,18 +592,18 @@ def selection_refusal(context: AdapterContext, chosen: tuple[str, ...]) -> str |
 
 
 def _selection_arguments(
-    context: AdapterContext, request: test_results.SuiteRequest,
+    context: AdapterContext, cases: test_results.CaseSelection,
 ) -> tuple[str, ...]:
-    if request.only is not None:
+    if cases.only is not None:
         runner = _selection_runner(context)
         if isinstance(runner, str):
             raise MeasurementUnavailableError(
                 f"expected a suite that can run one test alone, got tests with python runner using {runner}"
             )
-        return "--only", request.only
-    if request.files is not None:
-        return "--files", *request.files
-    return ()
+        return "--only", cases.only
+    if cases.files is not None:
+        return "--files", *cases.files
+    return ("--not-files", *cases.excluded) if cases.excluded else ()
 
 
 def _scored_language_roles(scored: frozenset[str]) -> tuple[bool, bool]:
@@ -627,7 +626,7 @@ def _no_test_launch(
     if coverage:
         settings = coverage_config_text(context.root)
         combined = context.evidence_dir / "combined" / ".coverage"
-        unexecuted = [str(context.root / path) for path in sorted(request.reached)]
+        unexecuted = [str(context.root / path) for path in sorted(request.cases.reached)]
         write_unexecuted_coverage(combined, unexecuted)
         evidence_path = combined
         adapter_data = test_results.CoverageEvidence(
@@ -656,12 +655,12 @@ class _PythonReadState:
 
     def records(self, child: RunResult) -> _Report:
         if self.location == "pytest":
-            return _pytest_result_report(self.report, only=self.request.only, coverage=self.coverage)
+            return _pytest_result_report(self.report, only=self.request.cases.only, coverage=self.coverage)
         report = self.report
         if report is not None and report.name == "unittest-results.json":
             if child.returncode and not report.exists():
                 return None, None
-        return _result_report(report, only=self.request.only)
+        return _result_report(report, only=self.request.cases.only)
 
 
 def _read_python_suite(
@@ -675,7 +674,7 @@ def _read_python_suite(
         coverage = partial(
             _tests_evidence, state.data_dir.parent, state.root, state.data_dir, child.diagnostics(),
         )
-    if state.request.files is not None and (child.returncode, records) == (5, []):
+    if state.request.cases.by_file and (child.returncode, records) == (5, []):
         summary = None
     else:
         summary = _tests_summary(child, deadline, state.spec)
@@ -695,13 +694,13 @@ def prepare_suite(
     context: AdapterContext, request: test_results.SuiteRequest,
 ) -> test_results.SuiteLaunch | test_results.SuiteRead:
     """Prepare the configured Python suite command and the reader of its evidence."""
-    if request.files == ():
+    if request.cases.files == ():
         return _no_test_launch(context, request)
     root, check = context.root, context.check
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
     data_dir = context.evidence_dir / "data"
-    selection = _selection_arguments(context, request)
+    selection = _selection_arguments(context, request.cases)
     try:
         command, result_report = _test_command(root, spec.run, data_dir, selection=selection)
         argv = tuple(PolicyTable.expand_workers(command, Workers.default))

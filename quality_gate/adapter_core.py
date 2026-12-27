@@ -123,7 +123,6 @@ class SelectedRun:
     """Hold a suite run on selected files and the files handed to its runner."""
     result: CheckResult
     files: list[str]
-    remaining: bool
 
 
 class SourceGap(NamedTuple):

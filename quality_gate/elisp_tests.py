@@ -221,6 +221,10 @@ def _ert_records(rows: list[_ErtResult]) -> list[test_results.TestRecord]:
     return [_ert_record(row) for row in rows]
 
 
+def _lisp_vector(names: tuple[str, ...]) -> str:
+    return f"[{' '.join(map(lisp_string, names))}]"
+
+
 @dataclass(frozen=True)
 class _Shards:
     spec: ElispTestsSpec
@@ -231,6 +235,7 @@ class _Shards:
     only: str | None = None
     limit: int = 1
     test_files: tuple[str, ...] | None = None
+    excluded: tuple[str, ...] = ()
 
     @property
     def ready(self) -> Path:
@@ -243,9 +248,9 @@ class _Shards:
         paths = " ".join(lisp_string(name) for name in self.selected)
         shard = f"'({index} {self.limit} {lisp_string(str(self.ready))})"
         only = "nil" if self.only is None else lisp_string(self.only)
-        chosen = "nil" if self.test_files is None else (
-            f"[{' '.join(lisp_string(name) for name in self.test_files)}]"
-        )
+        chosen = "nil" if self.test_files is None else _lisp_vector(self.test_files)
+        if self.excluded:
+            chosen = f"'(not . {_lisp_vector(self.excluded)})"
         return suite_command(
             f"(qg-elisp-child--run {lisp_string(str(self.root) + os.sep)} '({paths}) "
             f"{lisp_string(self.spec.suite)} {lisp_string(str(RunState(self.workdir(index)).result))} "
@@ -713,7 +718,7 @@ def _shard_reports(
 
 
 def _read_shards(
-    group: RunResult, _deadline: float, *, shards: _Shards, version: str,
+    group: RunResult, _deadline: float, *, shards: _Shards, version: str, by_file: bool,
 ) -> test_results.SuiteRead:
     CheckDeadline.mark("Emacs result validation")
     try:
@@ -732,7 +737,7 @@ def _read_shards(
             names_test=chosen.names_test,
         )
     document = _merge_documents(documents)
-    selection_empty = shards.test_files is not None and (group.returncode, document["selected"]) == (0, 0)
+    selection_empty = by_file and (group.returncode, document["selected"]) == (0, 0)
     evidence = RunState(shards.directory).write_merged_result(document)
     reported_version = document["emacs_version"]
     assert isinstance(reported_version, str)
@@ -763,7 +768,8 @@ def prepare_suite(
     selected, _classes = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    if request.files == () and request.reached.isdisjoint(selected):
+    cases = request.cases
+    if cases.files == () and cases.reached.isdisjoint(selected):
         return test_results.SuiteRead(records=None, location=spec.suite, selection_empty=True)
     version = _probe_version(context)
     collision = _suite_collision(context, selected)
@@ -772,7 +778,7 @@ def prepare_suite(
     limit = request.worker_limit()
     shards = _Shards(
         spec, context.root, selected, context.evidence_dir, request.temporary,
-        only=request.only, limit=limit, test_files=request.files,
+        only=cases.only, limit=limit, test_files=cases.files, excluded=cases.excluded,
     )
     argv = ProcessSupervisor.script_command(
         Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),
@@ -784,7 +790,7 @@ def prepare_suite(
     request_document = [str(shards.directory), str(shards.temporary), commands]
     return test_results.SuiteLaunch(
         command=tuple(argv),
-        read=partial(_read_shards, shards=shards, version=version),
+        read=partial(_read_shards, shards=shards, version=version, by_file=cases.by_file),
         stdin=json.dumps(request_document).encode("utf-8"),
         journal=shards.directory,
     )

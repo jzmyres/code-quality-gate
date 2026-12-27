@@ -418,5 +418,20 @@ Record nil when the counter for children is unavailable."
             (should (= (alist-get 'selected report) 1))))
       (qg-elisp-tests--delete directory))))
 
+(ert-deftest qg-elisp-tests-child-excluded-files ()
+  "Keep every ERT case outside the excluded files, also one without a file."
+  (let ((excluded (make-ert-test :name 'qg-excluded :body #'ignore))
+        (other (make-ert-test :name 'qg-other :body #'ignore))
+        (generated (make-ert-test :name 'qg-generated :body #'ignore))
+        (default-directory (file-name-as-directory temporary-file-directory)))
+    (setf (ert-test-file-name excluded) (expand-file-name "a.el"))
+    (setf (ert-test-file-name other) (expand-file-name "b.el"))
+    (let ((qg-elisp-child--selected-files '(not . ["a.el"])))
+      (should (equal (condition-case failure
+                         (qg-elisp-child--selected-tests
+                          (list excluded other generated))
+                       (error (list 'error failure)))
+                     (list other generated))))))
+
 (provide 'qg-elisp-tests-child)
 ;;; qg-elisp-tests-child.el ends here

@@ -282,6 +282,56 @@ class UnittestSelectionTests(_ShardFixture):
             self.assertEqual(shards.main(arguments), 0, stderr.getvalue())
             self.assert_selected_files_ran()
 
+    def test_excluded_files_leave_every_other_discovered_test(self) -> None:
+        package = self.root / "tests" / "pkg"
+        package.mkdir()
+        case = "import unittest\n\n\nclass {0}(unittest.TestCase):\n    def test_it(self):\n        pass\n"
+        (package / "__init__.py").write_text(case.format("Package"), encoding="utf-8")
+        (package / "test_inner.py").write_text(case.format("Inner"), encoding="utf-8")
+        excluded = ("--not-files", "tests/test_b.py", "tests/pkg/__init__.py")
+        shard = ("-s", "tests", "--result-report", str(self.report))
+        program = ("--_qg-unittest-run", str(self.report))
+        discovery = ("discover", "-s", "tests", *excluded)
+
+        def in_process(run: Callable[[list[str]], int], *arguments: str) -> Callable[[], str]:
+            def execute() -> str:
+                try:
+                    return f"exit status {run([*arguments])}"
+                except SystemExit as error:
+                    return f"usage error {error.code}"
+            return execute
+
+        repository = self.repository_arguments()
+        entries: dict[str, Callable[[], str]] = {
+            "shard workers": lambda: self.run_selection(*shard, "-j", "2", *excluded)[1],
+            "unittest program": lambda: self.run_selection(*program, *discovery)[1],
+            "shards in process": in_process(
+                shards.main, *shard, "-j", "1", "--environment", "{}", *repository, *excluded,
+            ),
+            "unittest in process": in_process(
+                shards._run_unittest, str(self.report), "--environment", "{}", *discovery,
+            ),
+        }
+        self.enter_runner_process()
+        for entry, execute in entries.items():
+            with self.subTest(entry=entry):
+                shown = execute()
+                self.assertTrue(self.report.exists(), shown)
+                ids = json.loads(self.report.read_text(encoding="utf-8"))["ids"]
+                self.assertIn("test_c.Other.test_other", ids)
+                self.assertIn("pkg.test_inner.Inner.test_it", ids)
+                self.assertFalse({"test_b.Target.test_selected", "pkg.Package.test_it"}.intersection(ids))
+                self.report.unlink()
+
+    def test_shard_runner_refuses_an_excluded_path_that_is_not_text(self) -> None:
+        namespace = argparse.Namespace(
+            start="tests", pattern="test*.py", workers=1, only=None, worker=None, files=[], excluded=[1],
+            result_report=None, repository_files=None, python_prefix=None, environment=None,
+        )
+        with mock.patch.object(argparse.ArgumentParser, "parse_args", return_value=namespace):
+            with self.assertRaisesRegex(ValueError, "invalid shard options"):
+                shards._read_options(argparse.ArgumentParser(), [])
+
     def selected_ids(self, files: str | tuple[str, ...]) -> dict[str, tuple[int, list[str]]]:
         names = (files,) if isinstance(files, str) else files
         runs = {}
@@ -478,6 +528,8 @@ class UnittestSelectionTests(_ShardFixture):
             )),
             ("--qg-files", ("{python}", "-m", "pytest", "--qg-files", "tests/test_b.py", "tests")),
             ("--qg-files", ("{python}", "-m", "pytest", "--qg-files=tests/test_b.py", "tests")),
+            ("--not-files", ("{python}", str(SCRIPT), "-s", "tests", "--not=tests/test_b.py")),
+            ("--qg-not-files", ("{python}", "-m", "pytest", "--qg-not-files=tests/test_b.py", "tests")),
         ):
             with self.subTest(run=run):
                 with self.assertRaises(python_tests.UsageError) as caught:

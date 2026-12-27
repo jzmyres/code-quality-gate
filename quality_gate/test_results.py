@@ -416,17 +416,29 @@ def _record_memory_failures(
 
 
 @dataclass(frozen=True, kw_only=True)
-class SuiteRequest:
-    """Describe one request to a language suite command."""
-    temporary: Path
+class CaseSelection:
+    """Choose one named case, the cases of some files, or every case outside the excluded files."""
     files: tuple[str, ...] | None = None
     only: str | None = None
     reached: frozenset[str] = frozenset()
+    excluded: tuple[str, ...] = ()
+
+    @property
+    def by_file(self) -> bool:
+        """Report whether the selection may leave the suite no case to run."""
+        return self.files is not None or bool(self.excluded)
+
+
+@dataclass(frozen=True, kw_only=True)
+class SuiteRequest:
+    """Describe one request to a language suite command."""
+    temporary: Path
+    cases: CaseSelection
 
     def worker_limit(self) -> int:
         """Reserve one worker for an isolated test and the configured pool for a suite."""
         try:
-            return Workers.default() if self.only is None else 1
+            return Workers.default() if self.cases.only is None else 1
         except OSError as error:
             raise SuiteConfigurationError(str(error)) from error
 
@@ -570,15 +582,12 @@ class SuiteDriver:
     merge_evidence: Callable[[SuiteCoverage, SuiteCoverage, Path], None]
     sharded_sampling: bool = False
 
-    def run(
-        self, context: AdapterContext, *, only: str | None,
-        files: tuple[str, ...] | None, reached: frozenset[str],
-    ) -> CheckResult:
-        """Run the configured suite, a single named case, or the tests selected by file."""
+    def run(self, context: AdapterContext, cases: CaseSelection) -> CheckResult:
+        """Run the selected cases of the configured suite."""
         sampler = Sampler()
         check_run = CheckRun(context.check, context.prefix)
         with Scratch.suite_directory() as temporary:
-            request = SuiteRequest(temporary=temporary, only=only, files=files, reached=reached)
+            request = SuiteRequest(temporary=temporary, cases=cases)
             deadline = check_run.start + check_run.budget_seconds
             output = None
             child: RunResult | None = None
@@ -635,25 +644,21 @@ def run_selection(context: AdapterContext, reached: frozenset[str]) -> SelectedR
     if reason is not None:
         return reason
     chosen = sorted(reached.intersection(files))
-    result = driver.run(context, only=None, files=tuple(chosen), reached=reached)
-    rest = tuple(sorted(set(files).difference(chosen)))
-    if rest or result.tests_ran == 0:
-        context.continuations[context.check.id] = partial(
-            _remaining_tests, first=result, driver=driver, files=rest,
-        )
-    return SelectedRun(result, chosen, context.check.id in context.continuations)
+    result = driver.run(context, CaseSelection(files=tuple(chosen), reached=reached))
+    context.continuations[context.check.id] = partial(
+        _remaining_tests, first=result, driver=driver,
+        excluded=tuple(chosen) if result.tests_ran else (),
+    )
+    return SelectedRun(result, chosen)
 
 
 def _remaining_tests(
-    context: AdapterContext, *, first: CheckResult, driver: SuiteDriver, files: tuple[str, ...],
+    context: AdapterContext, *, first: CheckResult, driver: SuiteDriver, excluded: tuple[str, ...],
 ) -> CheckResult:
     """Complete one suite, preserving the original budget and requiring a nonempty full run."""
     directory = context.evidence_dir / "remaining"
     directory.mkdir()
-    remaining = replace(context, evidence_dir=directory)
-    second = driver.run(
-        remaining, only=None, files=files if first.tests_ran else None, reached=frozenset(),
-    )
+    second = driver.run(replace(context, evidence_dir=directory), CaseSelection(excluded=excluded))
     if second.tests_ran == 0 and second.is_satisfied():
         return replace(first, test_selection=None, ledger=())
     if second.is_satisfied():

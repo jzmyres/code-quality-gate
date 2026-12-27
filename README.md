@@ -533,7 +533,9 @@ it finishes all its checks, reports what did not start as `not run` with the fir
 reason in the print and JSON result, and rejects. When it passes, the second stage runs the
 remaining tests, joins their evidence and coverage with the first stage, and runs each check once;
 a test-cost confirmation rerun keeps its reading. A suite that cannot run a part of its tests runs
-whole in the second stage and the result records which suite it was. When the change can affect
+whole in the second stage and the result records which suite it was. The second stage runs what the
+suite's own discovery finds outside the files of the first, so a test the inventory does not list
+still runs. When the change can affect
 every test file, its own tests still run first and the others in the second stage. Without a diff
 base the first stage is the checks that read no suite. Within a stage checks run side by side as
 before. A passing run keeps the verdict and findings of the full run.

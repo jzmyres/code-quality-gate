@@ -13,7 +13,7 @@ from .adapter_core import (
     CatalogRule,
 )
 from .gate_result import CheckResult
-from .test_results import SuiteDriver, run_selection
+from .test_results import CaseSelection, SuiteDriver, run_selection
 
 NAME = "tests"
 
@@ -42,7 +42,7 @@ def run_tests(context: AdapterContext, only: str | None = None) -> CheckResult:
     driver = SuiteDriver.declared(context.language_drivers, language)
     if driver is None:
         raise policy.GateError(f"check {context.check.id}: no suite driver for {language}")
-    return driver.run(context, only=only, files=None, reached=frozenset())
+    return driver.run(context, CaseSelection(only=only))
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:

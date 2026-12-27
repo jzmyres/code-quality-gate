@@ -753,7 +753,28 @@ class _SelectingLoader(_FileSelection, unittest.TestLoader):
         self.files, self.directories = _selected_files(files)
 
 
-def _loader(files: Sequence[str]) -> unittest.TestLoader:
+class _ExcludingLoader(unittest.TestLoader):
+    """Load everything discovery would load outside the excluded files."""
+
+    def __init__(self, excluded: Iterable[str]) -> None:
+        super().__init__()
+        self.excluded, _directories = _selected_files(excluded)
+
+    def _find_test_path(
+        self, full_path: str, pattern: str, **options: bool,
+    ) -> tuple[unittest.TestSuite | None, bool]:
+        path = Path(full_path).resolve()
+        if not self.excluded.isdisjoint((path, path / "__init__.py")):
+            return None, path.is_dir()
+        suite: tuple[unittest.TestSuite | None, bool] = _find_test_path(super())(
+            full_path, pattern, **options
+        )
+        return suite
+
+
+def _loader(files: Sequence[str], excluded: Sequence[str]) -> unittest.TestLoader:
+    if excluded:
+        return _ExcludingLoader(excluded)
     return _SelectingLoader(files) if files else unittest.TestLoader()
 
 
@@ -1254,7 +1275,7 @@ def _worker(options: _ShardOptions) -> None:
     plan_file, index = options.worker
     path = Path(plan_file).with_name(f"worker-{index}.json")
     plan = _read_worker_plan(Path(plan_file))
-    tests = _discover(options.start, options.pattern, _loader(options.files))
+    tests = _discover(options.start, options.pattern, _loader(options.files, options.excluded))
     ids = _test_ids(tests)
     with path.with_suffix(".jsonl").open("w", encoding="utf-8") as journal:
         if ids == plan["ids"]:
@@ -1383,6 +1404,8 @@ def _spawn_worker(
 def _worker_command(options: _ShardOptions, environment: dict[str, str]) -> list[str]:
     prefix = options.python_prefix or [sys.executable, "-I", "-B"]
     selection = ["--files", *options.files] if options.files else []
+    if options.excluded:
+        selection = ["--not-files", *options.excluded]
     if options.repository_files is None:
         raise ValueError("starting workers requires --repository-files PATH")
     return [
@@ -1520,6 +1543,7 @@ def _build_parser() -> argparse.ArgumentParser:
     selection.add_argument("--only", metavar="ID")
     selection.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--files", nargs="+", default=[], metavar="PATH")
+    parser.add_argument("--not-files", nargs="+", default=[], dest="excluded", metavar="PATH")
     parser.add_argument("--result-report", type=Path, metavar="PATH")
     parser.add_argument("--repository-files", type=Path, metavar="PATH")
     parser.add_argument("--python-prefix", type=_worker_prefix, metavar="JSON")
@@ -1535,6 +1559,7 @@ class _ShardOptions:
     only: str | None
     worker: list[str] | None
     files: list[str]
+    excluded: list[str]
     result_report: Path | None
     repository_files: Path | None
     python_prefix: list[str] | None
@@ -1558,16 +1583,17 @@ def _read_options(
         case argparse.Namespace(
             start=str() as start, pattern=str() as pattern,
             workers=int() | None as workers, only=str() | None as only,
-            worker=worker, files=files, result_report=Path() | None as result_report,
+            worker=worker, files=files, excluded=excluded, result_report=Path() | None as result_report,
             repository_files=Path() | None as repository_files,
             python_prefix=python_prefix, environment=environment,
         ) if (
-            _optional_texts(worker) and valid_ids(files) and _optional_texts(python_prefix)
+            _optional_texts(worker) and valid_ids(files) and valid_ids(excluded)
+            and _optional_texts(python_prefix)
             and _optional_environment(environment)
         ):
             return _ShardOptions(
                 start=start, pattern=pattern, workers=workers, only=only,
-                worker=worker, files=files, result_report=result_report,
+                worker=worker, files=files, excluded=excluded, result_report=result_report,
                 repository_files=repository_files,
                 python_prefix=python_prefix, environment=environment,
             )
@@ -1610,7 +1636,7 @@ def _parallel_blocks(
 
 def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
-        tests = _discover(options.start, options.pattern, _loader(options.files))
+        tests = _discover(options.start, options.pattern, _loader(options.files, options.excluded))
         ids = _test_ids(tests)
         blocks = _parallel_blocks(tests, ids, options.processes)
         if blocks is None and options.environment is not None:
@@ -1665,11 +1691,12 @@ class _TimedUnittestRunner(unittest.TextTestRunner):
 
 
 def _run_unittest_selection(
-    report: Path, arguments: list[str], *, only: str | None = None, files: Sequence[str] = (),
+    report: Path, arguments: list[str], *, only: str | None = None,
+    files: Sequence[str] = (), excluded: Sequence[str] = (),
 ) -> int:
     start = time.monotonic()
     try:
-        tests = _unittest_discovery(UNITTEST_KIND, arguments, _loader(files))
+        tests = _unittest_discovery(UNITTEST_KIND, arguments, _loader(files, excluded))
         ids = _test_ids(tests)
         with open_journal(journal_for(report), "main.jsonl") as journal:
             reports = [_execute(tests, ids, _selected_positions(ids, only), journal)]
@@ -1691,10 +1718,15 @@ def _run_unittest(argv: list[str]) -> int:
         group = parser.add_mutually_exclusive_group(required=True)
         group.add_argument("--only", metavar="ID")
         group.add_argument("--files", nargs="+", default=[], metavar="PATH")
+        group.add_argument("--not-files", nargs="+", default=[], dest="excluded", metavar="PATH")
         match parser.parse_args(selection):
-            case argparse.Namespace(only=str() | None as only, files=files) if valid_ids(files):
+            case argparse.Namespace(only=str() | None as only, files=files, excluded=excluded) if (
+                valid_ids(files) and valid_ids(excluded)
+            ):
                 with child_inventory(repository_path):
-                    return _run_unittest_selection(Path(report), arguments, only=only, files=files)
+                    return _run_unittest_selection(
+                        Path(report), arguments, only=only, files=files, excluded=excluded,
+                    )
         raise ValueError("invalid unittest selection")
     with child_inventory(repository_path):
         with open_journal(journal_for(Path(report)), "main.jsonl") as journal:

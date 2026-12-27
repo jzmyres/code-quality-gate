@@ -154,6 +154,22 @@ adapter = "test_cost"
              "test_through.Through.test_through"],
         )
 
+    def test_second_stage_runs_the_tests_that_the_inventory_does_not_list(self) -> None:
+        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
+        self.add_file(".gitignore", "test_a_generated.py\n")
+        base = self._base()
+        self.add_file("tests/test_a_generated.py", PYTHON_TEST_HEADER + (
+            "\n\nclass Generated(unittest.TestCase):\n    def test_generated(self):\n        self.fail('x')\n"
+        ))
+        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        result, document = self.delta.run_gate("--full", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        rows = report_rows(self.check_by_id(document, "tests"), "test_results")
+        self.assertEqual([row["id"] for row in rows], [
+            "test_through.Through.test_through",
+            "test_a_generated.Generated.test_generated", "test_cases.Example.test_value",
+        ])
+
     def test_progress_reports_the_final_verdict_when_a_remaining_case_fails(self) -> None:
         self.write_config(CONFIG)
         self.delta.write_case("", "self.fail('later failure')")

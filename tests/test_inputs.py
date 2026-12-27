@@ -207,7 +207,7 @@ class IdentityTests(FixtureCase):
 
     def append_to(self, path: Path) -> str:
         return (
-            f"with open({str(path)!r}, 'a') as stream:\n"
+            f"with open({os.path.relpath(path, self.repo)!r}, 'a') as stream:\n"
             "    stream.write('\\n;; changed\\n')\nprint(1)"
         )
 
@@ -250,7 +250,8 @@ class IdentityTests(FixtureCase):
         cache = path.parent / "__pycache__"
         cache.mkdir()
         self.write_config(self.smoke_running(
-            f"open({str(cache / 'cached.pyc')!r}, 'w').close()\n{self.append_to(path)}",
+            f"open({os.path.relpath(cache / 'cached.pyc', self.repo)!r}, 'w').close()\n"
+            f"{self.append_to(path)}",
         ))
         with mock.patch.object(self, "fixture_runner", return_value=self.gate / "qg.py"):
             result = self.run_qg_process("check", "--json")

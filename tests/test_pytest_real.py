@@ -9,6 +9,7 @@ import subprocess
 import sys
 import sysconfig
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
@@ -244,6 +245,27 @@ class PytestRealTests(FixtureCase):
         self.add_file(other, "def test_other() -> None:\n    raise AssertionError('must not run')\n")
         selection = self._select("selection", [other, selected], {selected, "a.py"})
         self._assert_ran(selection, [selected], [f"{selected}::test_selected"])
+
+    def test_pytest_runs_the_tests_outside_the_test_files_in_the_second_stage(self) -> None:
+        run = '["{python}", "-m", "pytest", "-q", "--basetemp=pytest-tmp", "tests"]'
+        self.write_config(pytest_config(run=run))
+        selected, unlisted = "tests/test_selected.py", "tests/test_generated.py"
+        self.add_file(selected, "def test_selected() -> None:\n    assert True\n")
+        self.add_file(unlisted, "def test_generated() -> None:\n    assert True\n")
+        context = replace(
+            self._tests_context("rest", [selected, unlisted]),
+            classes={selected: "python-test", unlisted: "python"},
+        )
+        with mock.patch.object(sys, "executable", str(self.pytest_python)):
+            first = test_results.run_selection(context, frozenset({selected}))
+            self._assert_ran(first, [selected], [f"{selected}::test_selected"])
+            self.assertIn("continuations", vars(context))
+            result = context.continuations["tests"](context)
+        self.assertEqual(result.outcome, "pass", result.reason)
+        self.assertEqual(
+            [row["id"] for row in reported_test_rows(result)],
+            [f"{selected}::test_selected", f"{unlisted}::test_generated"],
+        )
 
     def test_unittest_selection_keeps_the_commands_own_discovery(self) -> None:
         """Select a changed file that the command's own -s and -p discover, whatever its name."""
@@ -633,7 +655,7 @@ class PytestRealTests(FixtureCase):
                     mock.patch.object(sys, "executable", str(self.pytest_python)),
                     contextlib.redirect_stderr(stderr),
                 ):
-                    result = suite.run(context, only=None, files=None, reached=frozenset())
+                    result = suite.run(context, test_results.CaseSelection())
                 expected = f"process memory bound 64 MiB exceeded while running {name}"
                 self.assertEqual(result.outcome, "fail", stderr.getvalue())
                 self.assertIn(expected, result.reason or "")

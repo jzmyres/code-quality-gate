@@ -20,7 +20,8 @@
   "Name of the test to run alone.")
 
 (defvar qg-elisp-child--selected-files nil
-  "Vector of repository-relative files whose ERT cases run, or nil for all.")
+  "Vector of repository-relative files whose ERT cases run, or nil for all.
+A cons (not . FILES) runs the cases defined outside the vector FILES.")
 
 (defvar qg-elisp-child--assignment nil
   "Test positions, worker index and worker count for the active shard.")
@@ -286,14 +287,16 @@ The worker with INDEX zero publishes it to READY."
     (list 'and selector '(satisfies qg-elisp-child--assigned-p))))
 
 (defun qg-elisp-child--selected-tests (selection)
-  "Return SELECTION's ERT cases defined in `qg-elisp-child--selected-files'."
-  (if qg-elisp-child--selected-files
-      (cl-remove-if-not
-       (lambda (test)
-         (seq-contains-p qg-elisp-child--selected-files
-                         (qg-elisp-child--test-file test)))
-       selection)
-    selection))
+  "Return SELECTION's ERT cases that `qg-elisp-child--selected-files' chooses."
+  (pcase-let ((`(,remove . ,files)
+               (pcase qg-elisp-child--selected-files
+                 ('nil '(cl-remove-if . []))
+                 (`(not . ,excluded) (cons #'cl-remove-if excluded))
+                 (chosen (cons #'cl-remove-if-not chosen)))))
+    (funcall remove
+             (lambda (test)
+               (seq-contains-p files (qg-elisp-child--test-file test)))
+             selection)))
 
 (defun qg-elisp-child--run-alone (selector)
   "Run the test `qg-elisp-child--only' names if it belongs to SELECTOR."
@@ -345,7 +348,7 @@ Edebug stop-point counts.  SHARD lists the worker index, the worker limit
 and the path that receives the worker count.
 ONLY names the one test to run, or is nil for the whole selection.
 SELECTED-FILES is a vector of the repository-relative test files whose
-tests run, or nil for every test."
+tests run, (not . FILES) for the tests outside FILES, or nil for every test."
   (let ((default-directory root)
         (cross (qg-elisp-child--crossing))
         (qg-elisp-child--shard shard)

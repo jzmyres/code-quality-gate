@@ -129,6 +129,7 @@ class _Recorder:
         parser.addoption("--qg-cost-report")
         parser.addoption("--qg-only")
         parser.addoption("--qg-files", action="append")
+        parser.addoption("--qg-not-files", action="append")
 
     @classmethod
     def configure(cls, config: _Config) -> None:
@@ -183,15 +184,21 @@ class _Recorder:
 
     def pytest_collection_modifyitems(self, items: list[_Item]) -> None:
         only = self.config.getoption("--qg-only")
-        files = self.config.getoption("--qg-files")
         selected: list[_Item] = []
         deselected: list[_Item] = []
         for item in items:
-            if files is None or self._repo_relative(item.path) in files:
+            if self._runs_file(item):
                 (selected if only in (None, item.nodeid) else deselected).append(item)
         if deselected:
             self.config.hook.pytest_deselected(items=deselected)
         items[:] = selected
+
+    def _runs_file(self, item: _Item) -> bool:
+        files = self.config.getoption("--qg-files")
+        excluded = self.config.getoption("--qg-not-files")
+        if excluded is not None:
+            return self._repo_relative(item.path) not in excluded
+        return files is None or self._repo_relative(item.path) in files
 
     def _journal(self) -> Journal | None:
         """Open this process's journal once, or report that the report path is unavailable."""

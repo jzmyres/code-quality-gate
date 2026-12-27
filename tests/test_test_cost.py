@@ -146,7 +146,10 @@ class TestCostTests(FixtureCase):
         pytest_cost.pytest_addoption(parser)
         self.assertEqual(
             parser.addoption.call_args_list,
-            [mock.call("--qg-cost-report"), mock.call("--qg-only"), mock.call("--qg-files", action="append")],
+            [
+                mock.call("--qg-cost-report"), mock.call("--qg-only"),
+                mock.call("--qg-files", action="append"), mock.call("--qg-not-files", action="append"),
+            ],
         )
         with mock.patch.object(pytest_cost, "import_module", return_value=pytest):
             pytest_cost.pytest_configure(worker)

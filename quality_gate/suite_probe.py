@@ -455,16 +455,16 @@ def _probe_main(argv: list[str]) -> None:
 
 
 def selection_spellings(*, abbreviated: bool) -> dict[str, str]:
-    """Map the spellings of --only and --files to their option, adding argparse prefixes when ABBREVIATED."""
+    """Map each selection spelling to its option, adding argparse prefixes when ABBREVIATED."""
     return {
         name[:end]: name
-        for name in ("--only", "--files")
+        for name in ("--only", "--files", "--not-files")
         for end in range(3 if abbreviated else len(name), len(name) + 1)
     }
 
 
 def split_selection(arguments: list[str]) -> tuple[list[str], list[str]]:
-    """Split a run's own arguments from the trailing --only ID or --files PATH... that the adapter appends."""
+    """Split a run's own arguments from the trailing selection that the adapter appends."""
     spellings = selection_spellings(abbreviated=False)
     marks = [index for index, argument in enumerate(arguments) if argument in spellings]
     end = marks[0] if marks else len(arguments)

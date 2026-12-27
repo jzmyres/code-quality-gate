@@ -322,12 +322,9 @@ class _ChangedOnly:
         self.report["selected"].append(_PreflightSelected(id=identifier, files=outcome.files))
         self.selected_unresolved[identifier] = self.report["graph"]["unresolved"]
         outcome.result.test_selection = frozenset(outcome.files)
-        if outcome.remaining:
-            self.pending.add(identifier)
-            if self.selected_unresolved[identifier]:
-                self.uncertain.add(identifier)
-        else:
-            self.uncertain.discard(identifier)
+        self.pending.add(identifier)
+        if self.selected_unresolved[identifier]:
+            self.uncertain.add(identifier)
         return outcome.result
 
 
