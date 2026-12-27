@@ -972,7 +972,7 @@ def _judge_growth(
     context: AdapterContext, base: Path, evidence: _Evidence, production: list[str],
 ) -> None:
     """Record unproven growth when production complexity exceeds the base total."""
-    if not production or evidence.red:
+    if not production or evidence.red or evidence.errors:
         return
     before, _ = shape.production_totals(base_context(context, base))
     after, _ = shape.production_totals(context)

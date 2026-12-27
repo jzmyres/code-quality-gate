@@ -43,6 +43,7 @@ from . import (
     python_tests,
     python_types,
     secrets,
+    change,
     shape,
     shell_crap,
     shell_facts,
@@ -71,6 +72,7 @@ from .crap_evidence import CrapDriver
 from .files import InventoryClasses, Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
+from .shape import shared_shapes as shared_shapes
 from .languages import EnvironmentFinding
 from .launches import ContractLookup, Launch
 from .mutation import MutationOptions as MutationOptions
@@ -462,6 +464,7 @@ _SHIPPED = (
     lint.ADAPTER,
     type_check.ADAPTER,
     crap.bind(LANGUAGE_DRIVERS),
+    change.ADAPTER,
     shape.ADAPTER,
     unused.ADAPTER,
     variant_dispatch.ADAPTER,

@@ -14,7 +14,11 @@ shattering a duplicate. The registered Python, Emacs Lisp and shell
 readers supply facts to four shared structural rules. Every finding has value `1` against a
 threshold of `0`.
 
-* **CPF**, CRAP-payoff fragmentation and an untested single-use helper. Every production
+* **CPF**. Delete an unnecessary helper first. Inline it or move its work back beside
+  the caller. Merge overlapping implementations. A test written solely for this threshold
+  supplies no reason to keep the split.
+
+  **CPF**, CRAP-payoff fragmentation and an untested single-use helper. Every production
   function with exactly one production call site, no direct test and no outside function value
   reference is an untested single-use helper. A method, or a function whose only call site is in
   another module, fails as one. A non-method function whose only call site is in its own file fails
@@ -35,7 +39,10 @@ threshold of `0`.
   occurrences such as `#'helper`, `'helper`, or a bare symbol in data. A direct callee occurrence
   counts once as a call. CPF counts direct calls from production files, and a direct test names
   the function. The unused check reports functions with no live production consumer. CPF takes its
-  CRAP limit from the gate's CRAP threshold.
+  CRAP limit from the gate's CRAP threshold. CPF and PTW-SU share the
+  [unused definition](unused.md) rules for string references. A bare module path does
+  not consume its definitions. Keep the caller's work together by deleting unnecessary
+  helpers, inlining them or moving them back to the caller, and merging related code.
 * **PTW-SU**, pass-through wrapper, single-use, untested. A function's body, after an
   optional docstring, is exactly one call (or `return CALL`, with or without `await`) that forwards
   each of its own parameters exactly once and whose other values are constants, the callee is not
@@ -161,14 +168,8 @@ working tree also adds `working_tree` stating that it has no commit subject and 
 metric version is `python-shape/1`.
 
 The standard's one `shape` check reads Python, Emacs Lisp and shell and judges every function of
-the selected production files with or without a diff base. The comparison base defaults to `HEAD`
-for local changes and can be overridden with `--diff-base`. The landing harness judges each change
-on its exact range with `make check DIFF_BASE=REV`, with `REV` set to the main commit it lands on,
-before `main` moves. A caller can also pass `--diff-base` directly. A runner gates one item from
-the item's base commit, and the pre-push hook of a repository without the landing harness supplies
-the destination's advertised commit as the base. Push CI runs the full check on the whole pushed
-tree without a diff base; the shape check judges that tree, and `fails-first` reports that there is
-no change to judge. When the judged range has no refactor commit, RC adds one log query and no source
+the selected production files with or without a diff base. The [shared base](change.md) applies to both CPF and RC.
+An unresolved comparison requires `--diff-base REV`. When the judged range has no refactor commit, RC adds one log query and no source
 read; only files touched by a refactor commit are read from both its parent and its tree, while
 intervening non-refactor commits along the path to a refactor commit read only their parent blobs.
 A gate run resolves the caller's base once before any adapter runs, and every
@@ -188,3 +189,6 @@ tree or blob is a configuration error that names the flag and its value.
   can introduce another caller. A direct callee occurrence counts once as a call. PTW-SU and
   SCC use call-site counts. [Unused definitions](unused.md) states the use evidence shared
   with the unused check.
+
+A history comparison can read two full revisions. The reader has two standard check
+budgets for that work. Both measurements remain necessary to judge a preserving commit.

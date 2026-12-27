@@ -162,6 +162,7 @@ class ArchitectureTests(unittest.TestCase):
         )
         bound_adapters = {"tests": suites.ADAPTER, "crap": crap.ADAPTER}
         occurrence_adapters = {
+            "change",
             "comments", "compat_shims", "embedded_programs", "swallowed_errors",
             "fails_first", "source_chars",
         }
@@ -592,7 +593,9 @@ class AdapterRegistrationTests(unittest.TestCase):
 
     def test_rules_declare_their_base_comparison_where_their_verdict_needs_the_base(self) -> None:
         compared = {
+            "change": {"findings", "intermediate"},
             "fails_first": {
+                "unproven_growth",
                 "passed_on_base", "hidden_behaviour_change", "not_runnable_on_base",
                 "setup_changed", "exempted", "leftover",
             },

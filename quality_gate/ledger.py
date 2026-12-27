@@ -16,7 +16,7 @@ from .files import (
     source_languages,
 )
 from .gate_result import (
-    CheckOutcome, CheckResult, LedgerEntry, MeasurementValue, measurement_payload,
+    CheckOutcome, CheckResult, LedgerEntry, MeasurementValue, ResultField, measurement_payload,
 )
 from .policy import GateError, UnsupportedError
 from .runner import ExecutionOutcome
@@ -26,7 +26,7 @@ MEASURED = "measured"
 NOT_MEASURED = "not measured"
 EXCLUDED = "excluded"
 _DYNAMIC_EVALUATIONS = "dynamic_evaluations"
-_DYNAMIC_KIND = "dynamic-evaluation"
+DYNAMIC_KIND = "dynamic-evaluation"
 
 type _Paths = Mapping[str | None, Sequence[str]]
 
@@ -186,7 +186,7 @@ def _dynamic_entry(context: AdapterContext, language: str | None, site: DynamicE
     subject = f"{site.path}:{site.line}"
     reason = f"{subject}: dynamic evaluation {site.construct} not measured"
     entry = _entry(context, language, (NOT_MEASURED, reason), [site.path])
-    entry["kind"] = _DYNAMIC_KIND
+    entry["kind"] = DYNAMIC_KIND
     entry["subject"] = subject
     return entry
 
@@ -214,8 +214,12 @@ def _site_entries(
     ]
 
 
-def _dynamic_entries(context: AdapterContext, read: _Paths) -> list[LedgerEntry]:
+def _dynamic_entries(
+    context: AdapterContext, read: _Paths, descriptor: AdapterDescriptor,
+) -> list[LedgerEntry]:
     """Record each dynamic evaluation in the files a check reads that are present after it ran."""
+    if descriptor.compares_static:
+        return []
     reader_for: Callable[[str | None], _DynamicReader] = partial(
         language_measurement, context.language_drivers, _DYNAMIC_EVALUATIONS,
     )
@@ -288,7 +292,9 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[
 _MEASURED_FIELDS = frozenset({
     "files", "tests", "functions", "function_measurements", "definitions", "owners",
     "findings", "diagnostics", "child_environments", "evidence", "added", "base", "refactor_commits",
-    "split_helpers", "unreachable", "production_complexity", "lines", "not_compared", "unmeasured_on_both",
+    "split_helpers", "unreachable",
+    ResultField.PRODUCTION_COMPLEXITY, ResultField.LINES,
+    ResultField.NOT_COMPARED, ResultField.UNMEASURED_ON_BOTH,
     "modules", "edges", "providers", "python_import_roots", "outside_extractor", "fan_in", "fan_out",
     "value", "threshold", "rules", "tree", "directory_rollups",
     "slowest_tests", "changed_tests", "measured_tests", "median_cpu_seconds",
@@ -363,8 +369,10 @@ def record(
     gaps.languages(descriptor, read)
     gaps.evidence(descriptor, result)
     _add_measurement(result, "missing_readers", gaps.readers)
+    result.measured_before_gaps = result.is_measured() and not missing
     language_rows = (
-        *_entries(context, descriptor, result, read, gaps), *_dynamic_entries(context, read),
+        *_entries(context, descriptor, result, read, gaps),
+        *_dynamic_entries(context, read, descriptor),
         *_site_entries(context, read, result.unmeasured_sites),
     )
     result.ledger = (*language_rows, *result.ledger)

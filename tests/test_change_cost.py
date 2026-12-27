@@ -68,14 +68,14 @@ reason = "Licence text"
         cost = report_object(result, "change_cost")
         self.assertEqual((cost["policy_keys_added"], cost["policy_keys_removed"]), (0, 11))
 
-    def test_omits_change_cost_without_a_base(self) -> None:
+    def test_auto_base_has_same_change_cost_as_head_on_main(self) -> None:
         self.commit_all()
         run, result = self.run_json("--full")
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertNotIn("change_cost", result)
-        self.assertNotIn("check: change cost:", run.stderr)
+        self.assertIn("change_cost", result)
+        self.assertIn("check: change cost:", run.stderr)
         _, with_base = self.run_json("--full", "--diff-base", "HEAD")
-        self.assertIn("change_cost", with_base)
+        self.assertEqual(result["change_cost"], with_base["change_cost"])
 
     def test_may_be_code_files_are_measured_by_change_cost(self) -> None:
         self.add_file("launch", "#!/usr/bin/env mystery\n")

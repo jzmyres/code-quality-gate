@@ -96,6 +96,7 @@ class _Scratch:
     directory: Path
     fd: int
     names: dict[str, str] = field(default_factory=dict, init=False)
+    fixed: dict[Path, JsonObject] = field(default_factory=dict, init=False)
 
     def __post_init__(self) -> None:
         self.names[str(self.directory)] = "<run>"
@@ -122,7 +123,7 @@ class _Scratch:
         if normalized != text:
             path = _operand(text)
             if path.is_absolute() and path not in files and path.exists():
-                files[path] = _command_input(path, self._normalize(str(path)))
+                files[path] = self.fixed.get(path) or _command_input(path, self._normalize(str(path)))
         return normalized
 
     def ask(
@@ -345,6 +346,20 @@ class Scratch:
         def message(self, reference: str, entry: str) -> str:
             """Identify both the offending entry and the run that left it."""
             return f"{self.location(reference)}: {entry} left in the suite's TMPDIR"
+
+    @staticmethod
+    @contextlib.contextmanager
+    def fixed_input(root: Path) -> Iterator[None]:
+        """Identify the exact root of a private, read-only checkout once, before forking readers."""
+        active = _scratch.get()
+        if active is None:
+            yield
+            return
+        active.fixed[root] = _command_input(root, active._normalize(str(root)))
+        try:
+            yield
+        finally:
+            del active.fixed[root]
 
     @staticmethod
     @contextlib.contextmanager

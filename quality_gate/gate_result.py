@@ -90,6 +90,10 @@ class ResultField:
     KIND: Final = "kind"
     LINE: Final = "line"
     NAME: Final = "name"
+    PRODUCTION_COMPLEXITY: Final = "production_complexity"
+    LINES: Final = "lines"
+    NOT_COMPARED: Final = "not_compared"
+    UNMEASURED_ON_BOTH: Final = "unmeasured_on_both"
     OWNERS: Final = "owners"
     PATH: Final = "path"
     SUBJECT: Final = "subject"
@@ -262,6 +266,7 @@ class CheckResult:
     reader_gaps: tuple[_ReaderGap, ...] = ()
     leftovers: tuple[runner.Scratch.RunLeftover, ...] = ()
     partial_evidence: Mapping[str, str] = field(default_factory=dict)
+    measured_before_gaps: bool = False
     unmeasured_sites: tuple[DynamicEvaluation, ...] = ()
     ledger: tuple[LedgerEntry, ...] = ()
     graph: Extraction | None = None

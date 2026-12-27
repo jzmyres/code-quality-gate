@@ -245,8 +245,7 @@ class IsolatedLanguageTests(_AcceptanceCase):
                 if language is None:
                     self.assertEqual(report_rows(document, "ledger"), [])
                 else:
-                    expected = UNREAD[language] if base else UNREAD[language] | {"fails_first"}
-                    self.assertEqual(_unmeasured(document, (language,)), {language: expected})
+                    self.assertEqual(_unmeasured(document, (language,)), {language: UNREAD[language]})
 
 
 class AcceptanceTests(_AcceptanceCase):

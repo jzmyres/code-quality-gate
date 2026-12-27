@@ -15,10 +15,11 @@ from quality_gate import files, module_depth, shape, test_cost
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.gate_result import CheckResult
+from quality_gate.tools import RunTools, default_lock_path
 
 __all__ = ()
 
-_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first", "test_cost")
+_OTHER_ADAPTERS = ("change", "inventory", "hygiene", "profile", "module_graph", "fails_first", "test_cost")
 _SOURCE_ADAPTERS = (
     "api_shape", "clones", "comments", "compat_shims", "embedded_programs", "env_surface",
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
@@ -253,6 +254,7 @@ adapter = "module_graph"
 programs = ["library/cli.py"]
 """
 _GRAPH_FILES = {
+    "solo/__init__.py": "value = 1\n",
     "app/api.py": "import app.other\n",
     "app/other.py": "import app.api\n",
     "app/helper.py": "",
@@ -366,6 +368,7 @@ def skipped_lines(value):
     return 2
 """
 _SUITE_FILES = {
+    "pkg/dead.py": "def leave():\n    return\n    print(1)\n",
     "pkg/app.py": _SHAPED + _COPIED.format(name="left") + _COPIED.format(name="right"),
     "main.py": "# ruff: noqa\nfrom pkg import app\nprint(app.branchy(1), app.skipped_lines, app.left([]))\n",
     "ruff.toml": '[lint]\nignore = ["E501"]\n',
@@ -591,7 +594,33 @@ class RuleCatalogTests(FixtureCase):
         self.commit_all("refactor (move the answer)")
         replayed = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD^")
         reported["fails_first"] |= replayed["fails_first"]
+        self.add_file("a.py", "answer = 2\nadded = 2\ndef moved():\n    return 2\ndef growth(): return 3\n")
+        grown = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD")
+        reported["fails_first"] |= grown["fails_first"]
         self.assert_every_rule(("fails_first",), reported)
+
+    def test_change_names_every_rule(self) -> None:
+        """Compare production references and static findings across a multi-commit range."""
+        self.assertIn("change", CATALOG)
+        self.write_config(
+            'schema = 2\n[checks.change]\nadapter = "change"\n[checks.unused]\nadapter = "unused"\n'
+        )
+        self.add_file("a.py", "print(1)\n")
+        self.commit_all("base")
+        old = self.add_file("old.txt", "old\n")
+        self.commit_all("feat (record old file)")
+        old.unlink()
+        self.add_file("a.py", "print('old.txt')\ndef dead(): return 0\n")
+        self.commit_all("fix (remove old file)")
+
+        from quality_gate import checks
+
+        with RunTools.pinned(default_lock_path()):
+            introduced = checks._run_this_gate(self.repo, ["change"], "HEAD^^")
+            existing = checks._run_this_gate(self.repo, ["change"], "HEAD")
+        rules = checks._reported_rules(checks._result_row(introduced, "change"), "change")
+        self.assert_every_rule(("change",), {"change": set(rules)})
+        self.assertEqual(checks._reported_rules(checks._result_row(existing, "change"), "change"), set())
 
     def test_rule_ran_reads_only_measured_language_rows(self) -> None:
         from quality_gate import checks

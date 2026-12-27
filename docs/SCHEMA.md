@@ -529,7 +529,7 @@ Top-level keys:
   The requested scope survives widening and errors.
 * `base`, `resolved_base`, `changed_paths` - the selected scope reference spelling,
   its resolved base, and the sorted path union against that base.
-  The default reference for targeted runs is `main`, resolved to its merge base with HEAD.
+  Targeted runs share the resolved default branch comparison with full runs.
   With `--diff-base REV`, a targeted or partial run uses that commit as its resolved base and
   leaves `base` null. The union includes committed, staged,
   and unstaged changes, both names of a rename, and inventory-visible untracked paths.
@@ -587,9 +587,7 @@ the rule flags every instance of its defect kind.
 
 ### Change cost
 
-A finalized check compares the candidate revision with the resolved `diff_base` override,
-the pinned `HEAD` that the shape check compares with when no override is given, or the
-scope's resolved merge base, in that order. The field is absent when none is available. Git
+A finalized check compares the candidate revision with the resolved `diff_base` commit. Git
 supplies the changed paths and both versions of each changed blob. Staged, unstaged, and
 untracked worktree changes are outside this commit-to-commit measurement.
 
@@ -651,9 +649,8 @@ Check keys:
 * `satisfied` - whether the policy requirement is met. A failed check has
   `satisfied = false`. A `not_applicable` check has
   `satisfied = true` and contributes no evidence.
-  When no `--diff-base` was requested, a change check reports `not_applicable`
-  with the reason `no diff base: there is no change to judge`. Its result satisfies
-  the landing decision. Fails-first is marked as a change check by its adapter.
+  Every comparison uses the [shared revision](checks/change.md). Missing comparison
+  history is a configuration error. A clean checkout at the base measures an empty change.
 * `caused_by` - the root check ids this failure follows from, or null for a
   root and for a satisfied entry; see [Roots and consequences](#roots-and-consequences).
 * `duration_seconds`, `budget_seconds`. The module graph reports 600 seconds when it attempts
@@ -963,8 +960,9 @@ or `require` over a coincident `path-load`, and `path-load` over a coincident `l
 sequence breaking ties. A component with a sourcer cycle chooses among cycles with
 a `sourcer-call` edge. Cycle findings cover components with at least two files and
 each self-dependency. Suite and program findings include their offending `edge`.
+A single-module package records its `package`, lone production `module` and sorted external `consumers`.
 The reported structural rule IDs are `ancestor-internal`, `cycle`, `folder-cycle`,
-`program-dependency`, `subtree-internal`, and
+`program-dependency`, `single-module-package`, `subtree-internal`, and
 `suite-import`; each finding's top-level `rule` prefixes these with `module_graph/`. The
 `measurement.rules` array lists the local structural rule IDs.
 
@@ -1458,3 +1456,14 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
   `jscpd-clone-occurrences/1`, `python-lines/1`, `elisp-edebug/1`, `shell-xtrace/1`,
   `elisp-lint/1`, `verification/1`,
   `inventory/1`, `hygiene/1`, `module-graph/4`.
+
+## Change evidence
+
+The required [change](checks/change.md) measurement records `production_complexity` and `lines` as
+two-element arrays ordered base then candidate, and `not_compared` as suite check IDs.
+`change/findings` identifies a regressed or unmeasured reader. Its threshold is fixed at zero.
+
+The comparison checks share the commit in `diff_base.commit`. A named revision wins,
+followed by the fork point with the default remote branch, or local main or master
+in a repository without remotes. If those references are missing pass `--diff-base REV`.
+The additional comparison rules are `change/intermediate` and `fails_first/unproven_growth`.

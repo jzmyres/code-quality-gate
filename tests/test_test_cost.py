@@ -536,6 +536,7 @@ class TestCostTests(FixtureCase):
         """Retain elapsed wall time while judging CPU seconds alone."""
         self._configure(run=_UNITTEST_RUN)
         self._add_cases(("test_example", _SLEEP))
+        self.commit_all("suite cost baseline")
         cost = self._measure(0)
         row, = report_rows(cost, "measurement", "slowest_tests")
         self.assertEqual(row["cost_medians"], 1.0)
@@ -545,6 +546,7 @@ class TestCostTests(FixtureCase):
     def test_equal_cpu_times_have_equal_costs_across_suites(self) -> None:
         """Normalize equal CPU times by the pooled median even when suite medians differ."""
         self._configure_two_suites(ceiling=60.0)
+        self.commit_all("suite cost baseline")
         cost = self._measure(0)
         rows = report_rows(cost, "measurement", "slowest_tests")
         equal_cpu = {row["suite"]: row["cost_medians"] for row in rows if row["cpu_seconds"] == 1.0}
@@ -562,6 +564,7 @@ class TestCostTests(FixtureCase):
     def test_one_ceiling_applies_to_equal_cpu_times_across_suites(self) -> None:
         """Flag both one-second tests at a ceiling between their former suite-relative costs."""
         self._configure_two_suites(ceiling=3.0)
+        self.commit_all("suite cost baseline")
         cost = self._measure(1)
         blocking = {row["subject"] for row in report_rows(cost, "findings") if row["blocking"]}
         self.assertEqual(blocking, {
@@ -581,6 +584,7 @@ class TestCostTests(FixtureCase):
         for spreads in (0, 1, 2):
             with self.subTest(spreads=spreads):
                 self._add_timed_cases(*typical, *(low + spreads * (high - low) for low, high in tests))
+                self.commit_all("suite cost baseline")
                 cost = self._measure(1)
                 blocking = [row["subject"] for row in report_rows(cost, "findings") if row["blocking"]]
                 self.assertEqual(blocking, [f"tests:test_sample.Sample.test_case_{2 * len(tests)}"])
@@ -588,6 +592,8 @@ class TestCostTests(FixtureCase):
     def test_scaling_suite_cpu_preserves_findings_and_verdict(self) -> None:
         """Keep the finding identities, costs and verdict under uniform CPU scaling."""
         timings = (0.25, 0.5, 0.75, 1.0)
+        self._add_timed_cases(*timings)
+        self.commit_all("unscaled suite")
         for ceiling, exit_code in ((2.0, 0), (1.5, 1)):
             with self.subTest(ceiling=ceiling):
                 self._configure(ceiling=ceiling, run=_UNITTEST_RUN)
@@ -634,6 +640,7 @@ class TestCostTests(FixtureCase):
         """Report a zero median even when some of the tests consumed CPU."""
         self._configure(ceiling=2.0, run=_UNITTEST_RUN)
         self._add_timed_cases(0.0, 0.0, 1.0)
+        self.commit_all("suite cost baseline")
         cost = self._measure(1)
         self.assertEqual(cost["outcome"], "unsupported")
         suite, = report_rows(cost, "measurement", "suites")
@@ -677,6 +684,7 @@ class TestCostTests(FixtureCase):
         run = json.dumps(["{python}", "tests/count.py"])
         self._configure(run=run)
         self.add_file("tests/count.py", "print('Ran 1 test in 0.1s')\n")
+        self.commit_all("suite cost baseline")
         cost = self._measure(1)
         self.assertEqual(cost["outcome"], "unsupported")
         suite, = report_rows(cost, "measurement", "suites")

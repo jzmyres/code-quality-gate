@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from support import (
-    BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value,
+    BASE_CONFIG, FixtureCase, _FixtureSources, fixture_check, fixture_context, output,
+    report_rows, report_text, report_value,
 )
+
+from quality_gate import shape
 
 __all__ = ()
 
@@ -66,6 +69,26 @@ visit([])
         self.add_file("tests/test_sample.py", "visit([])\n")
         rows = self.findings()
         self.assertEqual([report_text(row, "rule") for row in rows], ["unused/unreachable"] * 4)
+
+    def test_dead_statements_and_unused_definitions_share_one_snapshot(self) -> None:
+        """A second inspection must see a replacement made after the first inspection."""
+        self.add_file("sample.py", "def f():\n    return 1\n    print(2)\n\nf()\n")
+        evidence = self.findings()
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(report_text(evidence[0], "rule"), "unused/unreachable")
+        context = fixture_context(
+            root=self.repo, check=fixture_check("unused", "unused"),
+            sources=_FixtureSources(files=["sample.py"], classes={"sample.py": "python"}),
+        )
+        with shape.shared_shapes():
+            dead, = shape.unreachable_statements(context)
+            self.assertEqual((dead.path, dead.start_line), ("sample.py", 3))
+            self.add_file("sample.py", "def lost(): return 2\n")
+            self.assertEqual(list(shape.unused_definitions(context)), [])
+        result, document = self.run_json("--only", "unused", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 1, output(result))
+        row, = report_rows(self.check_by_id(document, "unused"), "findings")
+        self.assertEqual(report_text(row, "rule"), "unused/definition")
 
     def test_conditional_exit_and_generator_marker_are_live(self) -> None:
         self.add_file("sample.py", """\

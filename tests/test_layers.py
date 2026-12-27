@@ -68,15 +68,20 @@ class LayerOrderTests(FixtureCase):
         self.add_file("left.py", "import right\n")
         self.add_file("right.py", "import left\n")
         self.break_detail_crap()
-        completed, _report = self.check()
+        completed, document = self.check()
         self.assertIn(
             "tree left.py:1, right.py:1: module_graph/cycle: Cyclic import "
             "(left.py -> right.py -> left.py), component [left.py, right.py]: value 1 exceeds bound 0",
             completed.stderr,
         )
-        self.assertIn("check: tests (tests): not run", completed.stderr)
-        self.assertIn("check: crap (crap): not run", completed.stderr)
-        self.assertNotIn("later work waits", completed.stderr)
+        self.assertEqual(document["decision"], "rejected")
+        suite = self.check_by_id(document, "tests")
+        self.assertEqual(suite["outcome"], "pass")
+        self.assertIn("remaining tests not run", str(suite["summary"]))
+        self.assertIn("remaining tests not run", completed.stderr)
+        self.assertEqual(self.check_by_id(document, "crap")["outcome"], "fail")
+        self.assertIn("check: crap: failed", completed.stderr)
+        self.assertIn("detail 1 finding", completed.stderr)
         self.assertNotIn(adapters.ADAPTERS["crap"].guidance["principle"], completed.stderr)
 
 

@@ -1,0 +1,24 @@
+rule = "change/intermediate"
+language = "any"
+expect = "flag"
+
+[files]
+"README.md" = "# fixture\n"
+".gitignore" = "__pycache__/\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks]\n[checks.tests-python]\nadapter = \"tests\"\n\n[checks.tests-python.python]\nrun = [\"{python}\", \"-m\", \"doctest\", \"-v\", \"tests/test_programs.py\"]\ntests_pattern = \"^(\\\\d+) passed\"\n\n[checks.change]\nadapter = \"change\"\n"
+"src/mod.py" = "print(1)\n"
+
+[[commits]]
+message = "feat (stage a file)"
+[commits.files]
+"temporary.txt" = "first"
+
+[[commits]]
+message = "fix (replace contents)"
+[commits.files]
+"temporary.txt" = "second"
+
+[[commits]]
+message = "feat (update output)"
+[commits.files]
+"src/mod.py" = "print('a7937b64b8caa58f03721bb6bacf5c78cb235febe0e70b1b84cd99541461a08e')\n"

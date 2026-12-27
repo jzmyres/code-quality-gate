@@ -477,9 +477,9 @@ corpus membership, runtime inputs, dependency binding, and input identity change
 and their Preflight answer column says what `check --preflight` answers for each case.
 
 A plain `qg.py check` gives the tree's compliance status in the JSON result's
-`state` field. The gate judges a change only with `--diff-base REV`. Without that flag,
-fails-first reports `not_applicable` and shape compares with `HEAD`. The same `--diff-base REV`
-sets the changed-file scope of a targeted or partial run.
+`state` field. The gate pins the comparison commit once. Pass `--diff-base REV` to
+choose it explicitly and set the changed-file scope of a targeted or partial run.
+See [whole-tree comparison](docs/checks/change.md) for the default.
 A rejected run ends with up to three fix-first items before the final verdict line. Each item names
 its check, file and lines, what is wrong, its value and bound. Findings of the same diagnostic in
 one file are one item with their count. Failed or unmeasured checks without a layer come before
@@ -522,7 +522,7 @@ value is a usage error naming the option.
 `make preflight DIFF_BASE=<sha>` runs the gate on changed files and never passes a change by
 itself.
 
-A full check with a diff base starts with the preflight as its first stage. The first stage holds
+A full check starts with the preflight as its first stage. The first stage holds
 inventory and hygiene, every check that reads no suite, `fails-first`, the tests the change can
 affect, and the test, cost, complexity and verification findings those tests settle. Tests the
 change adds or alters run first also when the module graph cannot narrow the rest. Only findings
@@ -536,9 +536,7 @@ a test-cost confirmation rerun keeps its reading. A suite that cannot run a part
 whole in the second stage and the result records which suite it was. The second stage runs what the
 suite's own discovery finds outside the files of the first, so a test the inventory does not list
 still runs. When the change can affect
-every test file, its own tests still run first and the others in the second stage. Without a diff
-base the first stage is the checks that read no suite. Within a stage checks run side by side as
-before. A passing run keeps the verdict and findings of the full run.
+every test file, its own tests still run first and the others in the second stage. Within a stage checks run side by side. A passing run keeps the verdict and findings of the full run.
 
 `check --preflight --diff-base REV` is that first stage by itself: one definition for both. It
 runs inventory and hygiene, the module graph, which the suites select their tests from, the
@@ -1144,8 +1142,8 @@ ownership, so read-only payloads stay read-only.
 For every push to `main`, both check matrix entries wait for the owner's approval
 in the GitHub environment `judge-change`. After approval, the candidate gate
 fetches its own pinned tools and runs `make -k check` on the pushed tree, with no
-diff base. Every check of the tree runs; checks that judge a change report that
-there is no change to judge. Each landing is judged on its exact range by the
+explicit revision. The default branch determines the comparison. At its tip
+a clean checkout gives an empty range. Each landing is judged on its exact range by the
 landing harness before `main` moves, and a repository without the harness judges a
 pushed change in its pre-push hook with `DIFF_BASE`. A push needs that record, and
 CI adds a run of the whole tree on the other systems. Approval lets the candidate
@@ -1168,7 +1166,7 @@ make -k check DIFF_BASE=origin/main
 The gate judges the candidate tree with that tree's own program and policy. A
 change is judged on its exact range by the landing harness before `main` moves,
 or by the pre-push hook in a repository without the harness. The approved push
-run judges the whole pushed tree after it lands on `main`, without a diff base.
+run judges the whole pushed tree after it lands on `main`. Its comparison starts at HEAD.
 
 On manual dispatch the matrix runs `make -k check` on the checked-out tree without
 a diff base. The separate Debian 13 mutation job runs only on manual dispatch and
@@ -1194,3 +1192,10 @@ Reproduce the manual self-check locally with the same tools cache. The workflow 
     python3 -I qg.py tools fetch
     make -k check
 
+
+## Whole-tree comparison
+
+Run `python3 -I qg.py check --only change` for the [whole change](docs/checks/change.md).
+The shared comparison defaults to the merge base with the remote default branch or,
+without a remote, local main or master. On that branch only working edits differ.
+Use `--diff-base REV` to pin another commit or supply missing history.

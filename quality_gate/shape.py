@@ -10,6 +10,8 @@ or invalid input is a configuration error, never a skipped rule.
 from __future__ import annotations
 
 import itertools
+from contextlib import contextmanager
+from contextvars import ContextVar
 import os
 import re
 from collections import ChainMap, Counter, defaultdict, deque
@@ -17,7 +19,7 @@ from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
 from dataclasses import dataclass, field, replace
-from functools import cached_property, partial
+from functools import partial, cached_property
 from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
@@ -588,11 +590,36 @@ def _read_shape_revision(
     ))
 
 
+type _CurrentShapes = dict[
+    tuple[Path, tuple[tuple[str, _ShapeReader, tuple[str, ...]], ...]],
+    dict[str, _ShapeIndexes[FunctionShape]],
+]
+_current_shapes: ContextVar[_CurrentShapes | None] = ContextVar("current_shapes", default=None)
+
+
+@contextmanager
+def shared_shapes() -> Iterator[None]:
+    """Share the same source and test facts only within a read-only check group."""
+    token = _current_shapes.set({})
+    try:
+        yield
+    finally:
+        _current_shapes.reset(token)
+
+
 def _read_current_shape(
     root: Path, readers: Mapping[str, _ShapeReader], paths: Mapping[str, list[str]],
 ) -> dict[str, _ShapeIndexes[FunctionShape]]:
-    sources = {language: dict.fromkeys(files) for language, files in paths.items()}
-    return _read_shape_revision(root, readers, sources)
+    cache = _current_shapes.get()
+    sources: dict[str, dict[str, bytes | None]] = {
+        language: dict.fromkeys(files) for language, files in paths.items()
+    }
+    if cache is None:
+        return _read_shape_revision(root, readers, sources)
+    key = root, tuple((name, reader, tuple(paths.get(name, ()))) for name, reader in readers.items())
+    if key not in cache:
+        cache[key] = _read_shape_revision(root, readers, sources)
+    return cache[key]
 
 
 def _historical_indexes(
@@ -2341,7 +2368,9 @@ ADAPTER = AdapterDescriptor(
     (),
     _parse_spec,
     _run_shape,
+    budget=lambda _spec: 2 * CHECK_BUDGET_SECONDS,
     location_coverage="complete",
+    read_only_shapes=True,
     runs_suite=False,
     judges_tests=False,
     judges_non_code=False,
@@ -2407,14 +2436,25 @@ ADAPTER = AdapterDescriptor(
 )
 
 
+def added_literals(context: AdapterContext, base: str) -> Iterator[tuple[str, int, str]]:
+    """Yield exact production string values that start on a line added since the base."""
+    diff = _diff_lines(context.root, base)
+    kinds = context.registered_languages(sorted(diff.paths.intersection(context.inventory_files)))
+    drivers = _shape_drivers(kinds.values(), _shape_driver(context.language_drivers))
+    readers = _shape_readers(context, drivers)
+    for indexes in _read_current_shape(context.root, readers, _current_paths(kinds, drivers)).values():
+        for path, index in _production_indexes(indexes):
+            for value, line in index.strings:
+                if path in diff.whole or line in diff.added.get(path, ()):
+                    yield path, line, value
+
+
 def production_totals(context: AdapterContext) -> tuple[int, int]:
     """Count production complexity including embedded programs and physical lines of host files."""
     repository = Repository(context.root)
     environment = _build_refactor_env(context, repository, _shape_driver(context.language_drivers))
     blobs = {}
-    for path, kind in context.classes.items():
-        if not InventoryClasses.is_code(kind) or InventoryClasses.is_test(kind):
-            continue
+    for path in context.production_paths:
         content = repository.read_input(path)
         if content is None:
             raise MeasurementUnavailableError(f"{path}: missing production file")

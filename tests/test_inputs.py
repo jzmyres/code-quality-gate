@@ -104,23 +104,31 @@ class RemovedOptionTests(FixtureCase):
         self.assertIn("protect: unknown key", report_text(document, "error"))
 
 
-JUDGED_POLICY = (
-    "schema = 2\n\n"
-    + SMOKE_SUITE
-    + """
+JUDGED_POLICY = r"""schema = 2
+
+[checks.smoke]
+adapter = "tests"
+[checks.smoke.python]
+run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
+tests_pattern = 'Ran (\d+) tests? in'
+
 [api_shape]
 error_root = "errors.PackageError"
 """
-)
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
-    "tests/probe.py": (
+    "tests/test_probe.py": (
         '\"\"\"Check the fixture value against the candidate floor.\"\"\"\n'
-        "import tomllib\n\n"
-        "with open('review/baseline.toml', 'rb') as source:\n"
-        "    floor = tomllib.load(source)['floor']\n"
-        "print(1)\n"
-        "raise SystemExit(5 < floor)\n"
+        "import tomllib\n"
+        "import unittest\n\n\n"
+        "class Baseline(unittest.TestCase):\n"
+        '    """Check the candidate floor in the suite working tree."""\n\n'
+        "    def test_floor(self) -> None:\n"
+        '        """Verify the changed baseline still permits five."""\n'
+        "        import a as sample\n\n"
+        "        self.assertEqual(sample.__name__, 'a')\n"
+        "        with open('review/baseline.toml', 'rb') as source:\n"
+        "            self.assertGreaterEqual(5, tomllib.load(source)['floor'])\n"
     ),
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
@@ -139,7 +147,7 @@ class CandidateJudgedTests(FixtureCase):
     enforce_profile = True
 
     def write_tree(self, changes: dict[str, str]) -> None:
-        self.accept_types_of(["tests/a.py", "tests/probe.py"])
+        self.accept_types_of(["tests/a.py", "tests/test_probe.py"])
         (self.repo / "a.py").unlink()
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
@@ -178,10 +186,13 @@ class CandidateJudgedTests(FixtureCase):
         self.assert_candidate_judged("review/baseline.toml", "floor = 10\n", "floor = 1\n", [])
 
     def test_the_candidate_is_refused_for_its_own_violation(self) -> None:
-        self.assert_candidate_judged("tests/a.py", JUDGED_TREE["tests/a.py"], "import os\n", ["lint"])
+        self.assert_candidate_judged(
+            "tests/a.py", JUDGED_TREE["tests/a.py"], "import os\n", ["lint", "verification", "change"],
+        )
 
     def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
         self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "tests/a.py": "import os\n"})
+        self.commit_all("base with lint settings")
         (self.repo / "ruff.toml").unlink()
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))

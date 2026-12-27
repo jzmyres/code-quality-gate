@@ -1,7 +1,7 @@
 """Describe checks and validate adapter registrations."""
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, ClassVar, NamedTuple, Never, Protocol, TypedDict, runtime_checkable
@@ -178,6 +178,8 @@ class AdapterDescriptor:
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None = None
     full_measurement_reason: str | None = None
     read_only_graph: bool = False
+    read_only_shapes: bool = False
+    compares_static: bool = False
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
     depends_on_prior_suite_coverage: bool = True
@@ -430,6 +432,10 @@ class AdapterContext:
     base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
+    measure_static: Callable[
+        [AdapterContext, AdapterContext, list[str], Callable[[CheckResult], bool]],
+        tuple[dict[str, CheckResult], dict[str, CheckResult]],
+    ] | None = field(default=None, kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
     changed_only: bool = field(default=False, kw_only=True)
     preflight: bool = field(default=False, kw_only=True)
@@ -439,6 +445,14 @@ class AdapterContext:
     continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(
         default_factory=dict, kw_only=True,
     )
+
+    @property
+    def production_paths(self) -> Iterator[str]:
+        """Yield all inventoried code paths outside the suite."""
+        return (
+            path for path, kind in self.classes.items()
+            if InventoryClasses.is_code(kind) and not InventoryClasses.is_test(kind)
+        )
 
     @property
     def test_paths(self) -> frozenset[str]:

@@ -92,6 +92,10 @@ def _measure(example: checks._CatalogFixture) -> tuple[set[str], list[JsonObject
         root = Path(directory)
         base = checks._build_fixture(root, example)
         config = adapters.load_config(root)
+        if example.rule.startswith("change/"):
+            config = replace(config, checks={
+                name: item for name, item in config.checks.items() if name in ("change", "unused")
+            })
         paths, classes, violations = Inventory(root, config).classify()
         if violations:
             raise ValueError(f"{example.rule}: {violations}")

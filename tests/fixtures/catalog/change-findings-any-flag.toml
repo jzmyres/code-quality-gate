@@ -1,0 +1,14 @@
+rule = "change/findings"
+language = "any"
+expect = "flag"
+
+[files]
+"README.md" = "# fixture\n"
+".gitignore" = "__pycache__/\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks]\n[checks.tests-python]\nadapter = \"tests\"\n\n[checks.tests-python.python]\nrun = [\"{python}\", \"-m\", \"doctest\", \"-v\", \"tests/test_programs.py\"]\ntests_pattern = \"^(\\\\d+) passed\"\n\n[checks.change]\nadapter = \"change\"\n\n[checks.unused]\nadapter = \"unused\"\n"
+"src/mod.py" = "print(1)\n"
+
+[[commits]]
+message = "feat (update output)"
+[commits.files]
+"src/mod.py" = "def abandoned(): return 1\n"

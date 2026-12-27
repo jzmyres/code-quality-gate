@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import GATE, DrivenClock, FixtureCase, output
 
-from quality_gate import adapters, checks, clones, crap, module_depth, shape, test_cost
+from quality_gate import adapters, checks, clones, crap, module_depth, profile, shape, test_cost
 from quality_gate.json_input import JsonObject
 from quality_gate.policy import UsageError
 
@@ -217,6 +217,11 @@ class CatalogFixtureTests(_CatalogCase):
             rf"{re.escape(fixture)}: profile/ruff-floor: not measured: \S+quality-gate\.toml: "
             r"names: unknown key; .*allowed keys: api_shape, checks",
         )
+
+    def test_change_rules(self) -> None:
+        self.enterContext(mock.patch.object(profile, "validate", self.adapter_policy))
+        self.prove("change", "any")
+        self.prove_files("fails_first-unproven_growth-*.toml")
 
     def test_unused_rules(self) -> None:
         self.prove("unused", *_LANGUAGES)

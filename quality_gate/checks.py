@@ -14,7 +14,7 @@ import signal
 import sys
 import tempfile
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import (
     Callable, Collection, Iterable, Iterator, Mapping, Sequence,
 )
@@ -39,6 +39,7 @@ from .adapters import (
     load_config,
     measure_change_cost,
     measure_history,
+    shared_shapes,
 )
 from .files import (
     CheckScope,
@@ -493,7 +494,7 @@ def _run_check(
             execution.base_override,
             inventory_files=workspace.files,
             language_drivers=language_drivers(),
-            graph_cache=execution.graph_cache,
+            graph_cache=execution.graph_cache, measure_static=_measure_static,
             changed_only=narrowed,
             preflight=narrowing.standalone,
             pending=not narrowing.unfinished.isdisjoint(check.required),
@@ -562,16 +563,6 @@ def _builtin_result(
     )
 
 
-def _run_limit(selected_checks: Iterable[CheckDef]) -> float:
-    """In-process analysis takes time even over bounded inputs, so the run
-    allowance lets a subprocess exhaust its own budget and end the check.
-    The run timer starts before any subprocess, so a limit of exactly the
-    check budgets would always fire first for a hanging last check.
-    """
-    return (
-        sum(check_descriptor(check).budget_seconds(check.spec) for check in selected_checks)
-        + RUN_ALLOWANCE_SECONDS
-    )
 
 
 _SignalHandler = Callable[[int, FrameType | None], None] | int | None
@@ -751,11 +742,17 @@ class _ConfiguredDispatch:
         return not plan.standalone and not needed.isdisjoint(plan.unfinished)
 
     def measure(self, unit: _Unit) -> Iterator[CheckResult]:
+        with shared_shapes():
+            yield from self._measure_checks(unit)
+
+    def _measure_checks(self, unit: _Unit) -> Iterator[CheckResult]:
         self.dependencies.graph_cache.clear()
         for check in unit:
             plan = self.dependencies.changed_only
             plan.select(check.id, self.completed, self.workspace.classes)
             visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
+            if check_descriptor(check).compares_static:
+                visible = set(self.completed) - set(plan.checks) - plan.deferred
             prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
             if check.id in plan.deferred:
                 continue
@@ -779,7 +776,9 @@ class _ConfiguredDispatch:
 
 
 def _unit_runs_alone(unit: _Unit) -> bool:
-    return any(check_descriptor(check).runs_suite for check in unit)
+    return any(
+        check_descriptor(check).compares_static or check_descriptor(check).runs_suite for check in unit
+    )
 
 
 def _independent_batches(units: Iterator[_Unit], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
@@ -795,8 +794,18 @@ def _independent_batches(units: Iterator[_Unit], closures: dict[str, set[str]]) 
         yield batch
 
 
+def _reader_group(check: CheckDef) -> tuple[str, ...]:
+    """Keep adjacent readers of the same evidence in one worker."""
+    descriptor = check_descriptor(check)
+    if descriptor.read_only_shapes:
+        return ("shared", "shapes")
+    if descriptor.read_only_graph:
+        return ()
+    return (check.id,)
+
+
 def _policy_batches(checks: list[CheckDef], closures: dict[str, set[str]]) -> Iterator[list[_Unit]]:
-    groups = groupby(checks, lambda check: True if check_descriptor(check).read_only_graph else check.id)
+    groups = groupby(checks, _reader_group)
     units = (tuple(group) for _, group in groups)
     for alone, group in groupby(units, _unit_runs_alone):
         if alone:
@@ -954,7 +963,7 @@ def _apply_deliveries(
 
 def _pinned_diff_base(root: Path, selection: _PolicySelection) -> DiffBaseOverride:
     """Resolve what the selected checks compare with, before any of them can move a reference."""
-    judged = selection.base_override or DiffBaseOverride()
+    judged = selection.base_override or DiffBaseOverride.requested(root, None)
     judged.pin(root, (check.diff_reference for check in selection.selected_checks if check.diff_reference))
     return judged
 
@@ -972,9 +981,121 @@ def _prepare_dispatch(
             diff=_pinned_diff_base(workspace.root, selection), graph_cache=GraphCache(),
             changed_only=selection.changed_only or _NO_NARROWING,
         ),
-        {result.id: result for result in results if result.id == Builtin.INVENTORY},
+        {result.id: result for result in results if result.id in (Builtin.INVENTORY, Builtin.HYGIENE)},
         _requirement_closures(workspace.config),
     )
+
+
+def _static_dispatch(
+    folder: Path, tree: AdapterContext, checks: list[CheckDef], prior: dict[str, CheckResult],
+) -> _ConfiguredDispatch:
+    """Use the classified tree with its own evidence directory and inventory outcome."""
+    if Builtin.INVENTORY not in prior or Builtin.HYGIENE not in prior:
+        results: list[CheckResult] = []
+        _run_builtins(tree.root, tree.config, results, _NO_PROGRESS)
+        prior.update((result.id, result) for result in results)
+    code = int(prior[Builtin.INVENTORY].execution == ExecutionOutcome.RUN_ERROR)
+    folder.mkdir()
+    dispatch = _prepare_dispatch(
+        folder, results=list(prior.values()),
+        workspace=CheckInventory(
+            root=tree.root, config=tree.config, files=tree.inventory_files,
+            classes=tree.classes, inventory_code=code,
+        ),
+        selection=_PolicySelection(selected_checks=checks, base_override=tree.base_override),
+    )
+    dispatch.completed.update(prior)
+    return dispatch
+
+
+_StaticJob = tuple[_ConfiguredDispatch, _Unit]
+
+
+def _measure_static_job(job: _StaticJob) -> tuple[Path, str, _UnitDelivery]:
+    """Keep nested check output off the comparison worker's result stream."""
+    dispatch, unit = job
+    with contextlib.redirect_stdout(sys.stderr):
+        return dispatch.directory, unit[0].id, _measure_unit_in_worker(unit, dispatch=dispatch)
+
+
+@dataclass
+class _ComparisonQueue:
+    """Pair completed deliveries with their checkout and prioritize newly requested history."""
+
+    candidate: _ConfiguredDispatch
+    base: _ConfiguredDispatch
+    needs_base: Callable[[CheckResult], bool]
+    pending: deque[_StaticJob] = field(default_factory=deque)
+    started: dict[tuple[Path, str], _StaticJob] = field(default_factory=dict)
+
+    def compare(self, unit: _Unit) -> None:
+        """Reuse completed checks, scheduling only missing evidence on either side."""
+        missing: list[CheckDef] = []
+        ready: list[CheckDef] = []
+        for check in unit:
+            result = self.candidate.completed.get(check.id)
+            if result is None:
+                missing.append(check)
+            elif self.needs_base(result):
+                ready.append(check)
+        if missing:
+            self.pending.append((self.candidate, tuple(missing)))
+        if ready:
+            self.pending.appendleft((self.base, tuple(ready)))
+
+    def next_job(self) -> tuple[str, _StaticJob] | None:
+        """Supply work whenever a slot opens, including history added during delivery."""
+        if not self.pending:
+            return None
+        job = self.pending.popleft()
+        dispatch, unit = job
+        self.started[dispatch.directory, unit[0].id] = job
+        return unit[0].id, job
+
+    def collect(self, job: _StaticJob, delivery: _UnitDelivery | None) -> None:
+        """Apply worker or local evidence before scheduling its historical counterpart."""
+        dispatch, unit = job
+        failures: tuple[_UnitDelivery, ...] = ()
+        if delivery is not None:
+            ReadRecord.current().failures.extend(delivery.failed_reads)
+            if delivery.failure:
+                failures = (delivery,)
+        _apply_deliveries(dispatch, [unit], _BatchDelivery([delivery], failures=failures), [], _NO_PROGRESS)
+        side = dispatch.directory.name
+        for check in unit:
+            print(f"change: {side} {check.id} finished", file=sys.stderr or sys.__stderr__, flush=True)
+        if dispatch is self.candidate:
+            self.compare(unit)
+
+    def run(self, checks: list[CheckDef]) -> None:
+        """Finish both sides of each dependency batch before starting its dependents."""
+        for batch in _policy_batches(checks, self.candidate.closures):
+            for unit in batch:
+                self.compare(unit)
+            if runner.Workers.pool() == 1:
+                while self.pending:
+                    self.collect(self.pending.popleft(), None)
+            else:
+                with runner.Workers.concurrent(
+                    self.next_job, _measure_static_job, ordered=False,
+                ) as deliveries:
+                    for directory, name, delivery in deliveries:
+                        self.collect(self.started.pop((directory, name)), delivery)
+
+
+def _measure_static(
+    context: AdapterContext, historic: AdapterContext, selected: list[str],
+    needs_base: Callable[[CheckResult], bool],
+) -> tuple[dict[str, CheckResult], dict[str, CheckResult]]:
+    """Schedule base readers as soon as candidate evidence requires them, in one pool."""
+    checks = [context.config.checks[name] for name in selected]
+    with Scratch.directory(prefix="qg-static-") as directory:
+        candidate = _static_dispatch(Path(directory) / "candidate", context, checks, dict(context.prior))
+        base = _static_dispatch(Path(directory) / "base", historic, checks, {})
+        _ComparisonQueue(candidate, base, needs_base).run(checks)
+        return candidate.completed, {
+            name: result for name, result in base.completed.items() if needs_base(candidate.completed[name])
+        }
 
 
 def _not_run(check: CheckDef, reason: str) -> CheckResult:
@@ -1063,21 +1184,14 @@ def _run_batches(
         _apply_deliveries(dispatch, batch, collected, results, progress)
 
 
-def run_policy_checks(
-    *,
-    workspace: CheckInventory,
-    selection: CheckSelectionPlan = _DEFAULT_CHECK_SELECTION_PLAN,
-    results: list[CheckResult] | None = None,
-    progress: CheckProgress = _NO_PROGRESS,
-) -> list[CheckResult]:
-    """Execute selected adapters in the selection's order inside a temporary evidence directory."""
-    config = workspace.config
-    selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
-    selected_checks = [config.checks[identifier] for identifier in selected]
-    if results is None:
-        results = []
+@contextlib.contextmanager
+def _policy_run(selected_checks: list[CheckDef]) -> Iterator[Path]:
+    """Bound the entire run, including scratch cleanup, and restore the caller's alarm handler."""
     run_directory = Scratch.directory(prefix="qg-run-")
-    limit = _run_limit(selected_checks)
+    limit = (
+        sum(check_descriptor(check).budget_seconds(check.spec) for check in selected_checks)
+        + RUN_ALLOWANCE_SECONDS
+    )
 
     def handler(_signum: int, _frame: FrameType | None) -> None:
         raise CheckDeadline.TimeoutError(limit, RUN_ALLOWANCE_SECONDS)
@@ -1086,18 +1200,7 @@ def run_policy_checks(
     signal.setitimer(signal.ITIMER_REAL, limit)
     try:
         try:
-            directory = Path(run_directory.name)
-            dispatch = _prepare_dispatch(
-                directory,
-                workspace=workspace,
-                selection=_PolicySelection(
-                    selected_checks=selected_checks, base_override=selection.base_override,
-                    changed_only=selection.changed_only,
-                ),
-                results=results,
-            )
-            execute = _run_batches if selection.changed_only is None else _run_stages
-            execute(dispatch, selected_checks, results, progress)
+            yield Path(run_directory.name)
         except BaseException:
             _remove_run_directory(run_directory, report=True)
             raise
@@ -1106,6 +1209,36 @@ def run_policy_checks(
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0.0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def run_policy_checks(
+    *,
+    workspace: CheckInventory,
+    selection: CheckSelectionPlan = _DEFAULT_CHECK_SELECTION_PLAN,
+    results: list[CheckResult] | None = None,
+    progress: CheckProgress = _NO_PROGRESS,
+) -> list[CheckResult]:
+    """Run static comparisons last and return results in selection order."""
+    config = workspace.config
+    selected = list(config.checks) if selection.selected_ids is None else selection.selected_ids
+    selected_checks = [config.checks[identifier] for identifier in selected]
+    order = {check.id: index for index, check in enumerate(selected_checks)}
+    selected_checks.sort(key=lambda check: check_descriptor(check).compares_static)
+    if results is None:
+        results = []
+    with _policy_run(selected_checks) as directory:
+        dispatch = _prepare_dispatch(
+            directory,
+            workspace=workspace,
+            selection=_PolicySelection(
+                selected_checks=selected_checks, base_override=selection.base_override,
+                changed_only=selection.changed_only,
+            ),
+            results=results,
+        )
+        execute = _run_batches if selection.changed_only is None else _run_stages
+        execute(dispatch, selected_checks, results, progress)
+    results.sort(key=lambda result: order.get(result.id, -1))
     return results
 
 
