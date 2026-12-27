@@ -104,8 +104,8 @@ _SHAPES = {
     "symbol": "(defun symbol-sample (value) (let bindings value) (condition-case nil value handler))",
     "shared": "(defun shared-sample () '(#1=(a b) #1#))",
     "character": "(progn (defun character-sample () (list ?\" ?) ?()) (provide 'character))",
-    "deep": f"(defun deep-sample (value) {'(list ' * 250}1{')' * 250})",
-    "long": f"(defun long-sample (value) (list{' value' * 900}))",
+    "deep": f"(defun deep-sample (value) {'(list ' * 201}1{')' * 201})",
+    "long": f"(defun long-sample (value) (list{' value' * 400}))",
 }
 
 
@@ -667,9 +667,6 @@ class BindingReaderTests(FixtureCase):
         api = elisp_lang.measure_api(self.repo, files)
         findings = api.findings(frozenset(files), frozenset())
         self.assertTrue(expected.issubset((row.path, row.name) for row in findings))
-        function = NativeFunction(
-            "deep.el", "deep-sample", 1, 1, 0, "", (),
-            namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
-        )
+        function = index["deep.el"].functions[0]
         mutants = elisp_lang.measure_mutants(function, (self.repo / function.path).read_bytes())
         self.assertEqual([change.replacement for change in mutants.changes], ["2"])

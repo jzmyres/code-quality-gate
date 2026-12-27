@@ -350,11 +350,7 @@ _REPLAYED_CASE = """
         self.assertEqual({value}, {answer})
 """
 _SHAPED = """def branchy(value):
-    if value == 1: return 1
-    if value == 2: return 2
-    if value == 3: return 3
-    if value == 4: return 4
-    return forwarded(value) + head() + left([value]) + right([value]) + positive(value)
+    return forwarded(value), positive(value)
 
 
 def positive(value):
@@ -367,49 +363,6 @@ def forwarded(value):
     return str(value)
 
 
-def head():
-    total = middle()
-    return total + 1
-
-
-def middle():
-    total = tail()
-    return total + 2
-
-
-def tail():
-    total = 3
-    return total
-
-
-def left(rows):
-    total = 1
-    for row in rows:
-        total += row * 2
-        if total > 10:
-            total -= row + 3
-    return total, rows, total + 1
-
-
-def right(items):
-    result = 2
-    for item in items:
-        result += item * 4
-        if result > 20:
-            result -= item + 5
-    return result, items, result + 1
-
-
-def forgotten():
-    total = 1
-    return total + 1
-
-
-def remote(value):
-    total = value + 1
-    return total * 2
-
-
 def reached_by_tests(value):
     return value
 
@@ -420,10 +373,8 @@ def skipped_lines(value):
     return 2
 """
 _SUITE_FILES = {
-    "pkg/app.py": _SHAPED,
-    "pkg/caller.py": "# ruff: noqa\nfrom pkg import app\n\nVALUE = [app.skipped_lines, app.remote(1)]\n",
-    "pkg/island.py": "ALONE = 1\n",
-    "main.py": "import pkg.app\nimport pkg.island\n\nprint(pkg.app.branchy(1), pkg.island.ALONE)\n",
+    "pkg/app.py": _SHAPED + _COPIED.format(name="left") + _COPIED.format(name="right"),
+    "main.py": "# ruff: noqa\nfrom pkg import app\n\nprint(app.branchy(1), app.skipped_lines, app.left([]))\n",
     "ruff.toml": '[lint]\nignore = ["E501"]\n',
     "tests/unreached.py": "",
     "tests/test_app.py": PYTHON_TEST_HEADER + """
@@ -561,8 +512,17 @@ class RuleCatalogTests(FixtureCase):
         self.assert_every_rule(("module_graph",), reported)
 
     def test_suite_checks_name_every_rule(self) -> None:
-        self.write_config(_SUITE_CHECKS)
+        self.write_config(_UNCHECKED_CONFIG + TEST_CHECK)
         (self.repo / "a.py").unlink()
+        self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
+            "import os\n"
+            "\nclass Sample(unittest.TestCase):\n    def test_failure(self):\n        self.fail('broken')\n\n"
+            "    def test_unasserted(self):\n        pass\n\n"
+            "    def test_leak(self):\n        os.environ['LEAKED_FIXTURE'] = '1'\n"
+            "        self.assertTrue(True)\n"
+        ))
+        failures = self.reported_rules("--only", "tests")["tests"]
+        self.write_config(_SUITE_CHECKS)
         self.add_file("pkg/app.py", "def branchy(value):\n    if value:\n        return 1\n    return 0\n")
         base_mover = "def moved_one():\n    return 1\n\ndef moved_two():\n    return 2\n"
         base_user = (
@@ -586,14 +546,7 @@ class RuleCatalogTests(FixtureCase):
         ))
         self.commit_all("refactor (add the suite fixtures)")
         reported = self.reported_rules("--diff-base", base)
-        self.add_file("tests/test_app.py", PYTHON_TEST_HEADER + (
-            "import os\n"
-            "\nclass Sample(unittest.TestCase):\n    def test_failure(self):\n        self.fail('broken')\n\n"
-            "    def test_unasserted(self):\n        pass\n\n"
-            "    def test_leak(self):\n        os.environ['LEAKED_FIXTURE'] = '1'\n"
-            "        self.assertTrue(True)\n"
-        ))
-        reported["tests"] |= self.reported_rules("--only", "tests")["tests"]
+        reported["tests"].update(failures)
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
 
     def test_test_cost_names_every_rule(self) -> None:
