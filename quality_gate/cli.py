@@ -43,12 +43,13 @@ _CATALOG_COMMAND = "catalog"
 _STANDARD_COMMAND = "standard"
 
 
-_OPTION_SEEN = "_qg_option_seen"
 type _OptionValue = str | float | Sequence[str | float] | None
 
 
-class _OptionAction(argparse.Action):
-    """Apply list accumulation and single-value refusal to every option."""
+class _StoreOnce(argparse.Action):
+    """Store the value of an option and refuse a second occurrence."""
+
+    given = False
 
     def __call__(
         self,
@@ -57,27 +58,15 @@ class _OptionAction(argparse.Action):
         values: _OptionValue,
         option_string: str | None = None,
     ) -> None:
-        if self.nargs not in (None, "?"):
-            existing = vars(namespace).get(self.dest)
-            added = list(values) if isinstance(values, list) else [values]
-            items = [*existing, *added] if isinstance(existing, list) else added
-            setattr(namespace, self.dest, items)
-            return
-        seen: dict[str, tuple[str | None, _OptionValue]] = vars(namespace).setdefault(
-            _OPTION_SEEN, {}
-        )
-        if self.dest in seen:
-            earlier_option, earlier_value = seen[self.dest]
-            parser.error(
-                f"{option_string}: expected one value, got {values!r} "
-                f"after {earlier_option} {earlier_value!r}"
-            )
-        seen[self.dest] = (option_string, values)
+        if self.given:
+            earlier = vars(namespace)[self.dest]
+            raise argparse.ArgumentError(self, f"expected one value, got {earlier!r} and {values!r}")
+        self.given = True
         setattr(namespace, self.dest, values)
 
 
 class _OptionParser(argparse.ArgumentParser):
-    """An argument parser whose repeated options follow one rule and whose errors are UsageError."""
+    """An argument parser whose options store once by default and whose errors are UsageError."""
 
     def error(self, message: str) -> Never:
         raise UsageError(f"{self.prog}: {message}")
@@ -88,10 +77,8 @@ class _OptionParser(argparse.ArgumentParser):
         value: str | None,
         object: type[argparse.Action] | Callable[[str], str],
     ) -> None:
-        registered = (
-            _OptionAction if registry_name == "action" and value in (None, "store") else object
-        )
-        super().register(registry_name, value, registered)
+        stores = registry_name == "action" and value in (None, "store")
+        super().register(registry_name, value, _StoreOnce if stores else object)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -144,6 +131,7 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     check.add_argument(
         "--only",
+        action="extend",
         metavar="CHECK",
         nargs="+",
         help=INTERFACE["--only"].question,
