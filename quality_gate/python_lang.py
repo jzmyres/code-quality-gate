@@ -4965,9 +4965,7 @@ def _shape_children(
 ) -> Iterator[tuple[ast.AST, str | None, tuple[str, ...]]]:
     body: set[ast.stmt] | tuple[()] = ()
     inner = enclosing
-    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        if id(node) not in identities:
-            return
+    if isinstance(node, _Function) and id(node) in identities:
         caller = identities[id(node)]
         body = set(node.body)
         inner = (caller, *enclosing)
@@ -5042,7 +5040,7 @@ class _PythonShapeSites:
         match node:
             case ast.Constant(value=str(value)):
                 self.strings.append((value, node.lineno))
-            case ast.FunctionDef() | ast.AsyncFunctionDef():
+            case ast.FunctionDef() | ast.AsyncFunctionDef() if id(node) in self.identities:
                 self.references.extend(
                     CallSite(node.name, node.name, self.path, decorator.lineno, caller, enclosing,
                              definition=self.identities[id(node)],

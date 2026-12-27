@@ -2205,6 +2205,19 @@ class DispatchResolutionTests(ShapeCase):
                          suites=frozenset(path for path in sources if path.startswith("tests/")))
         )
 
+    def test_overload_registration_does_not_belong_to_the_implementation(self) -> None:
+        index = self.measured({"convert.py": (
+            "from typing import overload\n"
+            "@overload\n@dispatch.register(int)\ndef convert(value: int = initial()) -> int: ...\n"
+            "@overload\ndef convert(value: str) -> str: ...\n"
+            "def convert(value):\n    return value\n"
+        )})["convert.py"]
+        self.assertEqual(
+            [(site.target, site.caller) for site in index.calls],
+            [("initial", None), ("dispatch.register", None)],
+        )
+        self.assertEqual([item.identity for item in index.functions], ["convert.py:convert"])
+
     def test_repeated_factories_link_their_own_constructors(self) -> None:
         index = self.measured({"factory.py": (
             "def make():\n    class Item:\n        def __init__(self): pass\n    return Item()\n"
