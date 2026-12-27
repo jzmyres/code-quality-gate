@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import compat_shims, embedded_programs, module_graph, run_ledger
+from . import compat_shims, embedded_programs, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -60,6 +60,7 @@ from .files import DynamicEvaluation, SourceLanguage
 from .module_graph import Edge, GraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import GateError, CHECK_BUDGET_SECONDS, UnsupportedError
 from .run_state import RunState, read_result
+from .runner import CommandLedger
 from .runner import RunLimits, RunResult, ExecutionOutcome, CheckDeadline, read_child, run, Scratch
 
 _ELISP_SHAPE_READER_BUDGET_SECONDS = 30
@@ -80,7 +81,7 @@ def _elisp_reports(root: Path, files: list[str], budget: int) -> list[_CommentRe
         command = [
             *comments_command(), str(manifest),
         ]
-        with run_ledger.shared():
+        with CommandLedger.shared():
             stdout = read_child(command, cwd=root, budget=budget)
     document = load_json(stdout.decode("utf-8"))
     return [_elisp_comment_report(row) for row in array(document, "Emacs comment report")]
@@ -158,7 +159,7 @@ def _form_batch(context: CommentSource, files: list[str], command: list[str]) ->
 def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
     with Scratch.directory(prefix="qg-elisp-reader-") as directory:
         manifest = RunState(Path(directory)).write_source_manifest(files, ensure_ascii=False)
-        with run_ledger.shared():
+        with CommandLedger.shared():
             result = run(
                 [*command, str(manifest)], cwd=root,
                 limits=RunLimits(budget_seconds=budget, capture_limit=None),
@@ -325,7 +326,7 @@ def measure_program_definitions(
     safe_texts = [text.encode("utf-8", "replace").decode("utf-8") for text in texts]
     with Scratch.directory(prefix="qg-elisp-programs-") as directory:
         manifest = RunState(Path(directory)).write_source_manifest(safe_texts, ensure_ascii=False)
-        with run_ledger.shared():
+        with CommandLedger.shared():
             result = run(
                 [*list_command("(qg-elisp-list--program-counts-main)"), str(manifest)],
                 cwd=context.root,
@@ -1188,7 +1189,7 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
         )
         CheckDeadline.mark("Emacs Lisp function shapes")
         command = shape_command()
-        with run_ledger.shared():
+        with CommandLedger.shared():
             child = run(
                 [*command, str(manifest)], cwd=sources.root,
                 limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),

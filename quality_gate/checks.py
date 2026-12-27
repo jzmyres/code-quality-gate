@@ -26,7 +26,7 @@ from types import FrameType, MappingProxyType
 from typing import Final, TypedDict
 
 from . import gate_result as gate_result
-from . import guidance, ledger, report, run_ledger, runner
+from . import guidance, ledger, report, runner
 from .adapter_core import AdapterContext, CatalogRule, ProfileRule
 from .adapters import (
     ADAPTERS,
@@ -1495,7 +1495,7 @@ def command_check(
             root, config, selection=selection, results=results, progress=progress,
         )
         _attach_run_measurements(root, document, results, selection=selection)
-        commands = run_ledger.report()
+        commands = runner.CommandLedger.report()
         document["commands"] = measurement_payload(commands)
         code, document = identity.finish(code, document, notices)
         if (
@@ -1609,7 +1609,7 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
 
 def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
     repository = Repository(root)
-    with run_ledger.changing_state():
+    with runner.CommandLedger.changing_state():
         repository.run(["init", "-q", "--template="], "catalog fixture repository")
         settings = ("user.name=catalog", "user.email=catalog@example.invalid", "commit.gpgsign=false")
         identity = [argument for setting in settings for argument in ("-c", setting)]

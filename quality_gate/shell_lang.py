@@ -14,7 +14,7 @@ from itertools import dropwhile, takewhile
 from pathlib import Path
 from types import NoneType
 
-from . import comments, compat_shims, embedded_programs, run_ledger
+from . import comments, compat_shims, embedded_programs
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .definition_identity import Definition, distinguish
@@ -33,7 +33,7 @@ from .languages import (
     ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
 )
 from .module_graph import Edge, GraphRows, GraphSource, measured_path, unresolved
-from .runner import ExecutionOutcome, RunLimits, explicit_environment, run
+from .runner import CommandLedger, ExecutionOutcome, RunLimits, explicit_environment, run
 
 
 type _ShellScalar = str | bool | int | float | None
@@ -1328,7 +1328,7 @@ _SHELL_SYNTAX_BUDGET_SECONDS = 30
 
 
 def _bash_accepts(text: str, path: str) -> bool:
-    with run_ledger.shared():
+    with CommandLedger.shared():
         child = run(
             ["bash", "-n"],
             stdin=text.encode("utf-8", "replace"),

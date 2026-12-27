@@ -4,11 +4,11 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Never
 
-from . import checks, run_ledger, runner
+from . import checks, runner
 from .adapters import (
     MutationOptions, candidate_policy, language_drivers, load_config,
 )
@@ -17,7 +17,7 @@ from .files import (
     ReadRecord,
     Repository,
 )
-from .gate_result import RESULT_SCHEMA, RunDocument, measurement_payload
+from .gate_result import RESULT_SCHEMA, Measurement, RunDocument, measurement_payload
 from .interface import table
 from .policy import Config, ConfigDocument, GateError, UsageError
 from .survey import command_survey
@@ -171,6 +171,7 @@ class _Options:
 class _Invocation:
     scope: CheckScope | None = None
     policy: ConfigDocument | None = None
+    commands: Measurement = field(default_factory=lambda: measurement_payload(runner.CommandLedger.report()))
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -196,7 +197,6 @@ def _error_document(message: str, policy_sha256: str | None) -> RunDocument:
         decision=runner.ExecutionOutcome.RUN_ERROR,
         state=runner.ExecutionOutcome.RUN_ERROR,
         checks=[],
-        commands=measurement_payload(run_ledger.report()),
         history={"status": "not measured", "reason": message},
         error=message,
     )
@@ -207,7 +207,7 @@ def _print_error_document(message: str, options: _Options, invocation: _Invocati
     document = _error_document(message, policy.sha256 if policy is not None else None)
     scope = invocation.scope or options.check_scope()
     if scope is not None:
-        document = {**document, **scope.report()}
+        document = {**document, **scope.report(), "commands": invocation.commands}
     print(
         json.dumps(
             document,
@@ -343,8 +343,9 @@ def _main(raw: list[str], args: _Options) -> int:
                         config = load_config(root, invocation.policy)
                         with RunTools.pinned(default_lock_path()) as tools:
                             return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
-                    except GateError as error:
-                        return _report_cli_error(error, args, raw, invocation)
+                    except GateError:
+                        invocation.commands = measurement_payload(runner.CommandLedger.report())
+                        raise
     except runner.Scratch.CleanupError as error:
         print(error, file=sys.stderr)
         return error.exit_code
