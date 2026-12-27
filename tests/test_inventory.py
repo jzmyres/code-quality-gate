@@ -19,6 +19,14 @@ LOCKFILE = (GATE / "tests" / "fixtures" / "inventory" / "straight-lockfile.eld")
     encoding="utf-8",
 )
 PLAIN_DATA_PATHS = ("requirements.txt", "upstream.patch", "changes.diff", "versions.env", "settings.conf")
+SHARED_SUFFIXES = (
+    ".asc", ".asy", ".bs", ".bst", ".cls", ".cue", ".ddl", ".dsc", ".dsp", ".for", ".fr", ".frm",
+    ".gml", ".gst", ".gts", ".ice", ".inc", ".ks", ".l", ".mc", ".mm", ".mod", ".mojo", ".ms",
+    ".msg", ".n", ".nb", ".ncl", ".nl", ".nr", ".odin", ".pbt", ".pc", ".pkl", ".pluginspec",
+    ".pm", ".prc", ".pro", ".res", ".rs", ".scd", ".sch", ".scm", ".sip", ".sol", ".spec", ".sql",
+    ".ss", ".st", ".star", ".sw", ".tact", ".tl", ".tpl", ".ts", ".tsp", ".tsx", ".typ", ".wlt",
+    ".workflow", ".x", ".yy",
+)
 
 
 class InventoryTests(FixtureCase):
@@ -178,7 +186,9 @@ adapter = "path_scope"
                 (
                     path,
                     f"{path}: unclassified "
-                    "(programming language suffix .cls has no reader; move or rename it)",
+                    "(programming language suffix .cls is shared; considered "
+                    "Visual Basic 6.0, VBA, TeX, ObjectScript, OpenEdge ABL, JSON, XML; "
+                    "content identifies no readable format; move or rename it)",
                 )
                 for path in ("Apex.cls", "Vba.cls", "ambiguous.cls")
             ],
@@ -195,7 +205,7 @@ adapter = "path_scope"
     def test_only_a_document_preamble_identifies_a_shared_suffix(self) -> None:
         notice = b"\n" * 4097 + b"% licence\n"
         samples = {
-            "article.cls": (notice + b"\\ProvidesClass{article}\n", "doc"),
+            "article.cls": (notice + b"\\ProvidesClass{article}\n", None),
             "author.bst": (b"\xef\xbb\xbfentry % fields\n{ author } {} {}\n", "doc"),
             "Apex.cls": (b"public class Apex {\n/*\n% done\n\\ProvidesClass{demo}\n*/\n}\n", None),
             "Basic.cls": (b"VERSION 1.0 CLASS\nSub Count()\n    READ = 1\nEnd Sub\n", None),
@@ -224,7 +234,7 @@ adapter = "path_scope"
             "bash": ("bats", "command", "ksh", "pacscript", "sh.in", "tmux", "tool"),
             "lisp": ("emacs", "emacs.desktop"),
             "python": (
-                "gyp", "gypi", "lmi", "py3", "pyde", "pyp", "pyt", "spec", "tac", "vpy", "wsgi", "xpy",
+                "gyp", "gypi", "lmi", "py3", "pyde", "pyp", "pyt", "tac", "vpy", "wsgi", "xpy",
             ),
             "make": ("mak", "make", "makefile", "mkfile"),
         }
@@ -233,9 +243,78 @@ adapter = "path_scope"
         }
         for path in expected:
             self.add_file(path, "")
+        self.add_file("script.spec", "")
         _, classes, violations = self.classified()
         self.assertEqual({path: classes.languages[path] for path in expected}, expected)
-        self.assertEqual(violations, [])
+        self.assertEqual(
+            [violation.message for violation in violations],
+            [
+                "script.spec: unclassified (programming language suffix .spec is shared; "
+                "considered RPM Spec, JSON, XML; content identifies no readable format; "
+                "move or rename it)",
+            ],
+        )
+
+    def test_shared_suffixes_pass_for_public_keys_xml_and_json(self) -> None:
+        formats = {
+            "release-key.asc": b"-----BEGIN PGP PUBLIC KEY BLOCK-----\n",
+            "manifest.spec": b"Name: demo\nVersion: 1\n%description\ndemo\n",
+            "demo.pc": b"Name: demo\nDescription: demo\nVersion: 1\n",
+        }
+        for path, content in formats.items():
+            with self.subTest(path=path):
+                source = files.Source.of_blob(path, content)
+                self.assertFalse(source.code)
+                self.assertEqual(source.file_class(path, discovery=()), "other")
+        for suffix in SHARED_SUFFIXES:
+            for document in (
+                b'<?xml version="1.0"?>\n<root/>\n',
+                b'{"key": 1}\n',
+            ):
+                path = f"sample{suffix}"
+                with self.subTest(path=path, document=document[:1]):
+                    source = files.Source.of_blob(path, document)
+                    self.assertFalse(source.code)
+                    self.assertIsNotNone(source.file_class(path, discovery=()))
+
+    def test_undersettled_shared_suffixes_stay_refused_with_considered_kinds(self) -> None:
+        for suffix in SHARED_SUFFIXES:
+            path = f"sample{suffix}"
+            with self.subTest(path=path):
+                source = files.Source.of_blob(path, b" \n")
+                self.assertIsNone(source.file_class(path, discovery=()))
+                refusal = source._refusal
+                assert refusal is not None
+                self.assertIn(f"suffix {suffix} is shared", refusal)
+                self.assertIn("considered", refusal)
+        kinds = {
+            ".asc": ("Public Key", "AsciiDoc", "AGS Script"),
+            ".rs": ("Rust", "RenderScript", "XML"),
+            ".cls": ("Visual Basic 6.0", "VBA", "TeX", "ObjectScript", "OpenEdge ABL"),
+            ".cue": ("JSON", "XML"),
+        }
+        for suffix, expected in kinds.items():
+            refusal = files.Source.of_blob(f"sample{suffix}", b" \n")._refusal
+            assert refusal is not None
+            for kind in expected:
+                self.assertIn(kind, refusal)
+
+    def test_shared_suffixes_keep_code_content_refused(self) -> None:
+        samples = {
+            ".rs": b"fn main() {}\n",
+            ".ts": b"const value = 1;\n",
+            ".sol": b"contract Demo {}\n",
+            ".scm": b"(define value 1)\n",
+            ".msg": b"std_msgs/Header header\n!\n",
+        }
+        for suffix, content in samples.items():
+            path = f"sample{suffix}"
+            with self.subTest(path=path):
+                source = files.Source.of_blob(path, content)
+                self.assertIsNone(source.file_class(path, discovery=()))
+                refusal = source._refusal
+                assert refusal is not None
+                self.assertIn(f"suffix {suffix} is shared", refusal)
 
     def test_shared_shell_suffixes_select_shell_and_shebang_still_wins(self) -> None:
         jobs = {

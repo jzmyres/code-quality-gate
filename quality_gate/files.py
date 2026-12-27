@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import hashlib
-import io
 import os
 import re
 import shlex
@@ -21,8 +20,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import islice
 from pathlib import Path, PurePath, PurePosixPath
-from typing import BinaryIO, ClassVar, Final, NamedTuple, TypedDict
+from typing import ClassVar, Final, NamedTuple, TypedDict
+from xml.etree import ElementTree
 
+from .json_input import load_json
 from .policy import (
     Builtin,
     CheckDef,
@@ -86,18 +87,1247 @@ def _hygiene_violation(rule: str, path: str, message: str) -> Violation:
 
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
 
+_TEX_CLASS_SUFFIX = ".cls"
+_TEX_STYLE_SUFFIX = ".bst"
+
+@dataclass(frozen=True)
+class _HeuristicCondition:
+    """Hold the regex patterns that one heuristic condition requires or forbids."""
+    pattern: tuple[str, ...] = ()
+    named_pattern: str | None = None
+    negative_pattern: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class _HeuristicRule:
+    """Name the languages of one rule and the conditions that identify it."""
+    languages: tuple[str, ...]
+    conditions: tuple[_HeuristicCondition, ...] = ()
+    non_code: bool = field(default=False, kw_only=True)
+
+
+_HEURISTIC_NAMED_PATTERNS: Final = {
+    'fortran': ('^(?i:[c*][^abd-z]|      (subroutine|program|end|data)\\s|\\s*!)',),
+    'json': ('\\A\\s*[{\\[]',),
+    'm68k': (
+        '(?im)\\bmoveq(?:\\.l)?\\s+#(?:\\$-?[0-9a-f]{1,3}|%[0-1]{1,8}|-?[0-9]{1,3}),\\s*d[0-7]\\b',
+        '(?im)^\\s*move(?:\\.[bwl])?\\s+(?:sr|usp),\\s*[^\\s]+',
+        '(?im)^\\s*move\\.[bwl]\\s+.*\\b[ad]\\d',
+        '(?im)^\\s*movem\\.[bwl]\\b',
+        '(?im)^\\s*move[mp](?:\\.[wl])?\\b',
+        '(?im)^\\s*btst\\b',
+        '(?im)^\\s*dbra\\b',
+    ),
+    'perl': (
+        '\\buse\\s+(?:strict\\b|v?5\\b)',
+        '^\\s*use\\s+(?:constant|overload)\\b',
+        '^\\s*(?:\\*|(?:our\\s*)?@)EXPORT\\s*=',
+        '^\\s*package\\s+[^\\W\\d]\\w*(?:::\\w+)*\\s*(?:[;{]|\\sv?\\d)',
+        '[\\s$][^\\W\\d]\\w*(?::\\w+)*->[a-zA-Z_\\[({]',
+    ),
+    'raku': ('^\\s*(?:use\\s+v6\\b|\\bmodule\\b|\\b(?:my\\s+)?class\\b)',),
+    'vb-class': ('^[ ]*VERSION [0-9]\\.[0-9] CLASS',),
+    'vb-form': ('^[ ]*VERSION [0-9]\\.[0-9]{2}',),
+}
+
+_HEURISTIC_RULES: Final = {
+    '.asc': (
+        _HeuristicRule(
+            ('Public Key',),
+            (
+                _HeuristicCondition(pattern=('^(----[- ]BEGIN|ssh-(rsa|dss)) ',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('AsciiDoc',),
+            (
+                _HeuristicCondition(pattern=('^[=-]+\\s|\\{\\{[A-Za-z]',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('AGS Script',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '^(\\/\\/.+|((import|export)\\s+)?'
+                            '(function|int|float|char)\\s+(('
+                            'room|repeatedly|on|game)_)?([A'
+                            '-Za-z]+[A-Za-z_0-9]+)\\s*[;\\(])'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    '.asy': (
+        _HeuristicRule(
+            ('LTspice Symbol',),
+            (
+                _HeuristicCondition(pattern=('^SymbolType[ \\t]',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Asymptote',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.bs': (
+        _HeuristicRule(
+            ('Bikeshed',),
+            (
+                _HeuristicCondition(
+                    pattern=('^(?i:<pre\\s+class)\\s*=\\s*(\'|\\"|\\b)metadata\\b(\'|\\"|\\b)[^>\\r\\n]*>',),
+                ),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('BrighterScript',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        '(?i:^\\s*(?:sub\\s*\\w+\\(.*?\\))|(?::\\s*sub\\(.*?\\))$)',
+                        '(?i:^\\s*(end\\ssub)$)',
+                        (
+                            '(?i:^\\s*(?:function\\s*\\w+\\(.*?'
+                            '\\)\\s*as\\s*\\w*)|(?::\\s*function'
+                            '\\(.*?\\)\\s*as\\s*\\w*)$)'
+                        ),
+                        '(?i:^\\s*(end\\sfunction)$)',
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Bluespec BH',),
+            (
+                _HeuristicCondition(pattern=("^package\\s+[A-Za-z_][A-Za-z0-9_']*(?:\\s*\\(|\\s+where)",)),
+            ),
+        ),
+    ),
+    _TEX_STYLE_SUFFIX: (
+        _HeuristicRule(
+            ('BibTeX Style',),
+            (
+                _HeuristicCondition(pattern=('ENTRY\\s*\\{',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('BuildStream',),
+            (
+                _HeuristicCondition(),
+            ),
+            non_code=True,
+        ),
+    ),
+    _TEX_CLASS_SUFFIX: (
+        _HeuristicRule(
+            ('Visual Basic 6.0',),
+            (
+                _HeuristicCondition(named_pattern='vb-class'),
+                _HeuristicCondition(
+                    pattern=(
+                        '^\\s*BEGIN(?:\\r?\\n|\\r)\\s*MultiUse\\s*=.*(?:\\r?\\n|\\r)\\s*Persistable\\s*=',
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('VBA',),
+            (
+                _HeuristicCondition(named_pattern='vb-class'),
+            ),
+        ),
+        _HeuristicRule(
+            ('TeX',),
+            (
+                _HeuristicCondition(pattern=('^\\s*\\\\(?:NeedsTeXFormat|ProvidesClass)\\{',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('ObjectScript',),
+            (
+                _HeuristicCondition(pattern=('^Class\\s',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('OpenEdge ABL',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '(?i)^\\s*(?:end\\s+(?:class|inte'
+                            'rface)\\.|(?:class|interface)\\s'
+                            '+[a-z_][a-z0-9_#$%&-]*:)'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    '.cue': (),
+    '.ddl': (),
+    '.dsc': (),
+    '.dsp': (
+        _HeuristicRule(
+            ('Microsoft Developer Studio Project',),
+            (
+                _HeuristicCondition(pattern=('# Microsoft Developer Studio Generated Build File',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Faust',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '\\bprocess\\s*[(=]|\\b(library|im'
+                            'port)\\s*\\(\\s*"|\\bdeclare\\s+(na'
+                            'me|version|author|copyright|li'
+                            'cense)\\s+"'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    '.for': (
+        _HeuristicRule(
+            ('Forth',),
+            (
+                _HeuristicCondition(pattern=('^: ',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Fortran',),
+            (
+                _HeuristicCondition(named_pattern='fortran'),
+            ),
+        ),
+    ),
+    '.fr': (
+        _HeuristicRule(
+            ('Forth',),
+            (
+                _HeuristicCondition(pattern=('^(: |also |new-device|previous )',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Frege',),
+            (
+                _HeuristicCondition(pattern=('^\\s*(import|module|package|data|type) ',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Text',),
+            (
+                _HeuristicCondition(),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.frm': (
+        _HeuristicRule(
+            ('VBA',),
+            (
+                _HeuristicCondition(named_pattern='vb-form'),
+                _HeuristicCondition(pattern=('^\\s*Begin\\s+\\{[0-9A-Z\\-]*\\}\\s?',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Visual Basic 6.0',),
+            (
+                _HeuristicCondition(named_pattern='vb-form'),
+                _HeuristicCondition(pattern=('^\\s*Begin\\s+VB\\.Form\\s+',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('INI',),
+            (
+                _HeuristicCondition(pattern=('\\ATYPE=VIEW',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.gml': (
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('(?i:^\\s*(<\\?xml|xmlns))',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Graph Modeling Language',),
+            (
+                _HeuristicCondition(pattern=('(?i:^\\s*(graph|node)\\s+\\[$)',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Gerber Image',),
+            (
+                _HeuristicCondition(pattern=('^[DGMT][0-9]{2}\\*$',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Game Maker Language',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.gst': (),
+    '.gts': (
+        _HeuristicRule(
+            ('Gerber Image',),
+            (
+                _HeuristicCondition(pattern=('^G0.',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Glimmer TS',),
+            (
+                _HeuristicCondition(negative_pattern=('^G0.',)),
+            ),
+        ),
+    ),
+    '.ice': (
+        _HeuristicRule(
+            ('JSON',),
+            (
+                _HeuristicCondition(named_pattern='json'),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Slice',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.inc': (
+        _HeuristicRule(
+            ('Motorola 68K Assembly',),
+            (
+                _HeuristicCondition(named_pattern='m68k'),
+            ),
+        ),
+        _HeuristicRule(
+            ('PHP',),
+            (
+                _HeuristicCondition(pattern=('^<\\?(?:php)?',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('SourcePawn',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '^public\\s+(?:SharedPlugin(?:\\s'
+                            '+|:)__pl_\\w+\\s*=(?:\\s*\\{)?|(?:'
+                            'void\\s+)?__pl_\\w+_SetNTVOption'
+                            'al\\(\\)(?:\\s*\\{)?)'
+                        ),
+                        '^methodmap\\s+\\w+\\s+<\\s+\\w+',
+                        '^\\s*MarkNativeAsOptional\\s*\\(',
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('NASL',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '^\\s*include\\s*\\(\\s*(?:"|\')[\\\\/'
+                            '\\w\\-\\.:\\s]+\\.(?:nasl|inc)\\s*(?'
+                            ':"|\')\\s*\\)\\s*;'
+                        ),
+                        (
+                            '^\\s*(?:global|local)_var\\s+(?:'
+                            '\\w+(?:\\s*=\\s*[\\w\\-"\']+)?\\s*)(?'
+                            ':,\\s*\\w+(?:\\s*=\\s*[\\w\\-"\']+)?\\'
+                            's*)*\\s*;'
+                        ),
+                        '^\\s*namespace\\s+\\w+\\s*\\{',
+                        '^\\s*object\\s+\\w+\\s*(?:extends\\s+\\w+(?:::\\w+)?)?\\s*\\{',
+                        '^\\s*(?:public\\s+|private\\s+|\\s*)function\\s+\\w+\\s*\\([\\w\\s,]*\\)\\s*\\{',
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('POV-Ray SDL',),
+            (
+                _HeuristicCondition(pattern=('^\\s*#(declare|local|macro|while)\\s',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Pascal',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        '(?i:^\\s*\\{\\$(?:mode|ifdef|undef|define)[ ]+[a-z0-9_]+\\})',
+                        '^\\s*end[.;]\\s*$',
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('BitBake',),
+            (
+                _HeuristicCondition(pattern=('^inherit(\\s+[\\w.-]+)+\\s*$',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Assembly',),
+            (
+                _HeuristicCondition(pattern=('^(?i)[^"m]*mov\\s+[^\\s]+,', '^\\s+(?i)db\\s+[a-z\\d]')),
+            ),
+        ),
+    ),
+    '.ks': (),
+    '.l': (
+        _HeuristicRule(
+            ('Common Lisp',),
+            (
+                _HeuristicCondition(pattern=('\\(def(un|macro)\\s',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Lex',),
+            (
+                _HeuristicCondition(pattern=('^(%[%{}]xs|<.*>)',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Roff',),
+            (
+                _HeuristicCondition(pattern=('^\\.[A-Za-z]{2}(\\s|$)',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('PicoLisp',),
+            (
+                _HeuristicCondition(pattern=('^\\((de|class|rel|code|data|must)\\s',)),
+            ),
+        ),
+    ),
+    '.mc': (
+        _HeuristicRule(
+            ('Win32 Message File',),
+            (
+                _HeuristicCondition(pattern=('(?i)^[ \\t]*(\\/\\*\\s*)?MessageId=|^\\.$',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('M4',),
+            (
+                _HeuristicCondition(pattern=("^dnl|^divert\\((?:-?\\d+)?\\)|^\\w+\\(`[^\\r\\n]*?'[),]",)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Monkey C',),
+            (
+                _HeuristicCondition(pattern=('\\b(?:using|module|function|class|var)\\s+\\w',)),
+            ),
+        ),
+    ),
+    '.mm': (),
+    '.mod': (
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('<!ENTITY ',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('NMODL',),
+            (
+                _HeuristicCondition(pattern=('\\b(NEURON|INITIAL|UNITS)\\b',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Modula-2',),
+            (
+                _HeuristicCondition(pattern=('^\\s*(?i:MODULE|END) [\\w\\.]+;',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Linux Kernel Module', 'AMPL'),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.mojo': (
+        _HeuristicRule(
+            ('Mojo',),
+            (
+                _HeuristicCondition(pattern=('^\\s*(alias|def|from|fn|import|struct|trait)\\s',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('^\\s*<\\?xml',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.ms': (
+        _HeuristicRule(
+            ('Roff',),
+            (
+                _HeuristicCondition(pattern=("^[.'][A-Za-z]{2}(\\s|$)",)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Unix Assembly',),
+            (
+                _HeuristicCondition(negative_pattern=('/\\*',)),
+                _HeuristicCondition(pattern=('^\\s*\\.(?:include\\s|globa?l\\s|[A-Za-z][_A-Za-z0-9]*:)',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('MiniScript',),
+            (
+                _HeuristicCondition(
+                    pattern=('^\\s*\\bend (?:function|while|if|for)\\b|\\s\\b(?:isa)\\b\\s',),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('MAXScript',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.msg': (
+        _HeuristicRule(
+            ('OMNeT++ MSG',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '^cplusplus\\(?[\\S]*\\)?[\\s]*\\{?\\'
+                            '{?|^namespace[\\s]+([^.\\s]*\\.)*'
+                            '[^.\\s]*;|^struct[\\s]+[\\S]+|^me'
+                            'ssage[\\s]+[\\S]+(extends )?[\\S]'
+                            '*[\\s]*|^packet[\\s]+[\\S]+|^clas'
+                            's[\\s]+[\\S]+(extends )?[\\S]*[\\s'
+                            ']*|^enum[\\s]+[\\S]+|^import ([^'
+                            '.\\s]*\\.)*[^.\\s]*;'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('ROS Interface',),
+            (
+                _HeuristicCondition(
+                    pattern=('(?i)^[a-z]\\w*(?:\\/[a-z]\\w*)?(?:<=\\d+)?(?:\\[(?:<=\\d+)?\\])?\\s+\\w+\\b',),
+                ),
+                _HeuristicCondition(negative_pattern=('^\\s*[^\\s@#\\w-]',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.n': (
+        _HeuristicRule(
+            ('Roff',),
+            (
+                _HeuristicCondition(pattern=("^[.']",)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Nemerle',),
+            (
+                _HeuristicCondition(pattern=('^(module|namespace|using)\\s',)),
+            ),
+        ),
+    ),
+    '.nb': (),
+    '.ncl': (
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('^\\s*<\\?xml\\s+version',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Gerber Image',),
+            (
+                _HeuristicCondition(pattern=('^[DGMT][0-9]{2}\\*(?:\\r?\\n|\\r)',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Nickel',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        '^let(?:\\srec)?(?:\\s[a-zA-Z_][a-zA-Z0-9_]*)?',
+                        '^import\\s"[^"]+"\\s+as\\s',
+                        'std\\.[a-zA-Z_][a-zA-Z0-9_]*\\.',
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Text',),
+            (
+                _HeuristicCondition(pattern=('THE_TITLE',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('NCL',),
+            (
+                _HeuristicCondition(pattern=('^load "', '^begin$', '[0-9]\\.$', '^;')),
+            ),
+        ),
+    ),
+    '.nl': (
+        _HeuristicRule(
+            ('NL',),
+            (
+                _HeuristicCondition(pattern=('^(b|g)[0-9]+ ',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('NewLisp',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.nr': (
+        _HeuristicRule(
+            ('Roff',),
+            (
+                _HeuristicCondition(pattern=('^\\.',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Noir',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.odin': (
+        _HeuristicRule(
+            ('Object Data Instance Notation',),
+            (
+                _HeuristicCondition(pattern=('(?:^|<)\\s*[A-Za-z0-9_]+\\s*=\\s*<',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Odin',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            'package\\s+\\w+|\\b(?:im|ex)port\\'
+                            's*"[\\w:./]+"|\\w+\\s*::\\s*(?:pro'
+                            'c|struct)\\s*\\(|^\\s*//\\s'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    '.pbt': (),
+    '.pc': (
+        _HeuristicRule(
+            ('Pro*C',),
+            (
+                _HeuristicCondition(pattern=('^\\s*EXEC\\s+SQL\\s',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('pkg-config',),
+            (
+                _HeuristicCondition(pattern=('^Name:[ \\t]+\\S',)),
+                _HeuristicCondition(pattern=('^Description:[ \\t]+\\S',)),
+                _HeuristicCondition(pattern=('^Version:[ \\t]+\\S',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.pkl': (
+        _HeuristicRule(
+            ('Pkl',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '\\A[ \\t-\\r]*(?:(?://[^\\r\\n]*(?:'
+                            '\\r\\n?|\\n)|/\\*(?:[^*]|\\*+[^*/])'
+                            '*\\*+/)[ \\t-\\r]*)*(?:(?:module|'
+                            'import|amends|extends|class|ty'
+                            'pealias|function|external|abst'
+                            'ract|open|local|hidden|fixed|c'
+                            'onst)\\b|@|(?:[a-z_$][A-Za-z0-9'
+                            '_$]*|`[^`\\r\\n]+`)[ \\t-\\r]*(?:='
+                            '|\\{|:))'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Pickle',),
+            (
+                _HeuristicCondition(),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.pluginspec': (),
+    '.pm': (
+        _HeuristicRule(
+            ('Perl',),
+            (
+                _HeuristicCondition(negative_pattern=('^\\s*use\\s+v6\\b',)),
+                _HeuristicCondition(named_pattern='perl'),
+            ),
+        ),
+        _HeuristicRule(
+            ('Raku',),
+            (
+                _HeuristicCondition(named_pattern='raku'),
+            ),
+        ),
+        _HeuristicRule(
+            ('X PixMap',),
+            (
+                _HeuristicCondition(pattern=('^\\s*\\/\\* XPM \\*\\/',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.prc': (),
+    '.pro': (
+        _HeuristicRule(
+            ('Proguard',),
+            (
+                _HeuristicCondition(
+                    pattern=('^-(include\\b.*\\.pro$|keep\\b|keepclassmembers\\b|keepattributes\\b)',),
+                ),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Prolog',),
+            (
+                _HeuristicCondition(pattern=('^[^\\[#]+:-',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('INI',),
+            (
+                _HeuristicCondition(pattern=('last_client=',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('QMake',),
+            (
+                _HeuristicCondition(pattern=('HEADERS',)),
+                _HeuristicCondition(pattern=('SOURCES',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('IDL',),
+            (
+                _HeuristicCondition(pattern=('^\\s*(?i:function|pro|compile_opt) \\w[ \\w,:]*$',)),
+            ),
+        ),
+    ),
+    '.res': (
+        _HeuristicRule(
+            ('ReScript',),
+            (
+                _HeuristicCondition(
+                    pattern=('^\\s*(let|module|type)\\s+\\w*\\s+=\\s+', '^\\s*(?:include|open)\\s+\\w+\\s*$'),
+                ),
+            ),
+        ),
+    ),
+    '.rs': (
+        _HeuristicRule(
+            ('Rust',),
+            (
+                _HeuristicCondition(pattern=('^(use |fn |mod |pub |macro_rules|impl|#!?\\[)',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('RenderScript',),
+            (
+                _HeuristicCondition(pattern=('#include|#pragma\\s+(rs|version)|__attribute__',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('^\\s*<\\?xml',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.scd': (
+        _HeuristicRule(
+            ('SuperCollider',),
+            (
+                _HeuristicCondition(pattern=('(?i:\\^(this|super)\\.|^\\s*(~\\w+\\s*=\\.|SynthDef\\b))',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Markdown',),
+            (
+                _HeuristicCondition(pattern=('^#+\\s+(NAME|SYNOPSIS|DESCRIPTION)',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.sch': (
+        _HeuristicRule(
+            ('KiCad Schematic',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        '\\AEESchema Schematic File Version[ \\t]+[0-9]+[ \\t]*(?:\\r?\\n|\\r|\\z)',
+                        '\\Av[ \\t]+[0-9]{8}[ \\t]+[0-9]+[ \\t]*(?:\\r?\\n|\\r|\\z)',
+                    ),
+                ),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.scm': (
+        _HeuristicRule(
+            ('Tree-sitter Query',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        '\\(#[\\w-]+[!\\?]',
+                        '(?:[\\)\\]]\\s*[\\*\\+\\?](?:\\s|$))',
+                        '(?:^\\s*\\w+:\\s*[\\(\\[\\"])',
+                        '\\(#(?:set!|(?:not-)?(?:any-of|match)\\?)',
+                        '@[\\w.-]+(?:\\)\\s|$)',
+                    ),
+                    negative_pattern=('\\([+\\-:<>\\/=~\\)]',),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Scheme',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        "(?:'[\\(\\*#]|\\w->\\w|\\.\\.\\.[\\s\\)]|\\([+\\-:<>\\/=~\\)]|~>|[#`]\\(|#:\\w)",
+                        '^\\s*\\((?:define\\*?|import|library|lambda)',
+                    ),
+                    negative_pattern=(
+                        '\\(#[\\w-]+[!\\?]',
+                        '(?:[\\)\\]]\\s*[\\*\\+\\?](?:\\s|$))',
+                        '@[\\w.-]+(?:\\)\\s|$)',
+                    ),
+                ),
+            ),
+        ),
+    ),
+    '.sip': (
+        _HeuristicRule(
+            ('Quartus Simulation IP',),
+            (
+                _HeuristicCondition(pattern=('^[ \\t]*set_global_assignment\\b',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('SIP',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.sol': (
+        _HeuristicRule(
+            ('Solidity',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '\\bpragma\\s+solidity\\b|\\b(?:abs'
+                            'tract\\s+)?contract\\s+[a-zA-Z$_'
+                            '][a-zA-Z0-9$_]*(?:\\s+is\\s+(?:['
+                            'a-zA-Z0-9$_][^\\{]*?)?)?\\s*\\{'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Gerber Image',),
+            (
+                _HeuristicCondition(pattern=('^[DGMT][0-9]{2}\\*(?:\\r?\\n|\\r)',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.spec': (
+        _HeuristicRule(
+            ('RPM Spec',),
+            (
+                _HeuristicCondition(pattern=('^[ \\t]*(?i:Name):[ \\t]*[^ \\t\\r\\n]',)),
+                _HeuristicCondition(pattern=('^[ \\t]*(?i:Version|Release):[ \\t]*[^ \\t\\r\\n]',)),
+                _HeuristicCondition(
+                    pattern=('^[ \\t]*%(?:description|prep|build|install|files|changelog)(?:[ \\t]|\\r?$)',),
+                ),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.sql': (
+        _HeuristicRule(
+            ('PLpgSQL',),
+            (
+                _HeuristicCondition(
+                    pattern=("(?i:^\\\\i\\b|^\\s*DO\\s+\\$|LANGUAGE\\s+'?plpgsql'?|BEGIN(\\s+WORK)?\\s*;)",),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('SQLPL',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '(?i:ALTER\\s+MODULE|MODE\\s+DB2S'
+                            'QL|\\bSYS(CAT|PROC)\\.|ASSOCIATE'
+                            '\\s+RESULT\\s+SET|\\bEND!\\s*$)'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('PLSQL',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '(?i:\\$\\$PLSQL_|XMLTYPE|systime'
+                            'stamp|\\.nextval|CONNECT\\s+BY|A'
+                            'UTHID\\s+(DEFINER|CURRENT_USER)'
+                            '|constructor\\W+function)'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('TSQL',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '(?i:^\\s*GO\\b|BEGIN(\\s+TRY|\\s+C'
+                            'ATCH)|OUTPUT\\s+INSERTED|DECLAR'
+                            'E\\s+@|\\[dbo\\])'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('SQL',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.ss': (),
+    '.st': (
+        _HeuristicRule(
+            ('StringTemplate',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '\\$\\w+[($]|.!\\s*.+?\\s*!.|<!\\s*.'
+                            '+?\\s*!>|\\[!\\s*.+\\s*!\\]|\\{!\\s*.'
+                            '+?\\s*!\\}'
+                        ),
+                    ),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Smalltalk',),
+            (
+                _HeuristicCondition(
+                    pattern=(
+                        (
+                            '\\A\\s*[\\[{(^"\'\\w#]|[a-zA-Z_]\\w*'
+                            '\\s*:=\\s*[a-zA-Z_]\\w*|class\\s*>'
+                            '>\\s*[a-zA-Z_]\\w*|^[a-zA-Z_]\\w*'
+                            '\\s+[a-zA-Z_]\\w*:|^Class\\s*\\{|i'
+                            'f(?:True|False):\\s*\\['
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+    '.star': (
+        _HeuristicRule(
+            ('STAR',),
+            (
+                _HeuristicCondition(pattern=('^loop_\\s*$',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Starlark',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.sw': (
+        _HeuristicRule(
+            ('Sway',),
+            (
+                _HeuristicCondition(pattern=('^\\s*(?:(?:abi|dep|fn|impl|mod|pub|trait)\\s|#\\[)',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('^\\s*<\\?xml\\s+version',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.tact': (
+        _HeuristicRule(
+            ('JSON',),
+            (
+                _HeuristicCondition(pattern=('\\A\\s*\\{\\"',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Tact',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.tl': (
+        _HeuristicRule(
+            ('Teal',),
+            (
+                _HeuristicCondition(pattern=('--.*',)),
+                _HeuristicCondition(pattern=('\\b(local|function|end|record|interface|enum)\\b',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Type Language',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.tpl': (
+        _HeuristicRule(
+            ('Go Template',),
+            (
+                _HeuristicCondition(pattern=('\\{\\{-?\\s*(\\`?\\"\\\\?\\"?|\\/\\*\\s|\\w*)\\b',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Smarty',),
+            (
+                _HeuristicCondition(pattern=('(\\A|[^{])\\{(\\*\\s|\\$|\\/)?\\w*\\b',)),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.ts': (
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('<TS\\b',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('TypeScript',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.tsp': (
+        _HeuristicRule(
+            ('TypeSpec',),
+            (
+                _HeuristicCondition(
+                    pattern=('^(import|using|namespace|interface|op|model|scalar|alias|union|enum)\\s',),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('TSPLIB data',),
+            (
+                _HeuristicCondition(
+                    pattern=('^(NAME|TYPE|DIMENSION|EDGE_WEIGHT_TYPE|EDGE_WEIGHT_FORMAT)\\s*:',),
+                ),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.tsx': (
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(pattern=('(?i:^\\s*<\\?xml\\s+version)',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('TSX',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.typ': (
+        _HeuristicRule(
+            ('Typst',),
+            (
+                _HeuristicCondition(pattern=('^#(import|show|let|set)',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('XML',),
+            (
+                _HeuristicCondition(),
+            ),
+            non_code=True,
+        ),
+    ),
+    '.wlt': (
+        _HeuristicRule(
+            ('Unity3D Asset',),
+            (
+                _HeuristicCondition(pattern=('^%TAG !u! tag:unity3d\\.com,',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Wolfram Language',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+    '.workflow': (),
+    '.x': (
+        _HeuristicRule(
+            ('DirectX 3D File',),
+            (
+                _HeuristicCondition(pattern=('^xof 030(2|3)(?:txt|bin|tzip|bzip)\\b',)),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('RPC',),
+            (
+                _HeuristicCondition(
+                    pattern=('\\b(program|version)\\s+\\w+\\s*\\{|\\bunion\\s+\\w+\\s+switch\\s*\\(',),
+                ),
+            ),
+        ),
+        _HeuristicRule(
+            ('Logos',),
+            (
+                _HeuristicCondition(pattern=('^%(end|ctor|hook|group)\\b',)),
+            ),
+        ),
+        _HeuristicRule(
+            ('Linker Script',),
+            (
+                _HeuristicCondition(pattern=('OUTPUT_ARCH\\(|OUTPUT_FORMAT\\(|SECTIONS',)),
+            ),
+        ),
+    ),
+    '.yy': (
+        _HeuristicRule(
+            ('JSON',),
+            (
+                _HeuristicCondition(named_pattern='json'),
+            ),
+            non_code=True,
+        ),
+        _HeuristicRule(
+            ('Yacc',),
+            (
+                _HeuristicCondition(),
+            ),
+        ),
+    ),
+}
+
+
 _TEX_SUFFIXES: Final = (
-    ".tex", ".aux", ".bbx", ".cbx", ".cls", ".dtx", ".ins", ".lbx", ".ltx", ".mkii",
-    ".mkiv", ".mkvi", ".sty", ".toc", ".bib", ".bst",
+    ".tex", ".aux", ".bbx", ".cbx", _TEX_CLASS_SUFFIX, ".dtx", ".ins", ".lbx", ".ltx",
+    ".mkii", ".mkiv", ".mkvi", ".sty", ".toc", ".bib", _TEX_STYLE_SUFFIX,
 )
 _TEX_OPENING = re.compile(
     rb"\\[A-Za-z@]+|(?i:ENTRY|FUNCTION|MACRO|EXECUTE|ITERATE|REVERSE|INTEGERS|STRINGS)\s*\{"
 )
 
 
-def _tex_document(content: BinaryIO) -> bool:
+def _tex_document(content: bytes) -> bool:
     """Recognize a control word or a braced style command before any other material."""
-    lines = (line.removeprefix(b"\xef\xbb\xbf").partition(b"%")[0].strip() for line in content)
+    lines = (
+        line.removeprefix(b"\xef\xbb\xbf").partition(b"%")[0].strip()
+        for line in content.splitlines()
+    )
     opening = b" ".join(islice(filter(None, lines), 2))
     return _TEX_OPENING.match(opening) is not None
 
@@ -275,6 +1505,96 @@ class _ProgrammingSuffixes:
                 return suffix
             position = name.find(".", position + 1)
         return path.suffix.lower()
+
+
+def _patterns_match(patterns: tuple[str, ...], text: str) -> bool:
+    """Report whether any heuristic PATTERN in PATTERNS matches TEXT."""
+    return any(
+        re.compile(
+            (
+                "(?i)" + pattern.replace("(?i)", "")
+                if "(?i)" in pattern
+                else pattern
+            ).replace(r"\z", r"\Z"),
+            re.MULTILINE,
+        ).search(text)
+        for pattern in patterns
+    )
+
+
+def _condition_matches(condition: _HeuristicCondition, text: str) -> bool:
+    """Report whether TEXT satisfies every positive and no negative part of CONDITION."""
+    positives = condition.pattern + (
+        _HEURISTIC_NAMED_PATTERNS[condition.named_pattern]
+        if condition.named_pattern is not None
+        else ()
+    )
+    if positives and not _patterns_match(positives, text):
+        return False
+    return not _patterns_match(condition.negative_pattern, text) and bool(
+        positives or condition.negative_pattern
+    )
+
+
+def _heuristic_match(suffix: str, head: bytes) -> tuple[str, ...] | None:
+    """Name the languages of the first decisive non-code heuristic rule for SUFFIX in HEAD."""
+    text = head.decode("utf-8-sig", "replace")
+    for rule in _HEURISTIC_RULES.get(suffix, ()):
+        if all(_condition_matches(condition, text) for condition in rule.conditions):
+            return rule.languages if rule.non_code else None
+    return None
+
+
+def _shared_kinds(suffix: str) -> tuple[str, ...]:
+    """List the language kinds considered for a shared SUFFIX, including JSON and XML."""
+    kinds = tuple(
+        dict.fromkeys(language for rule in _HEURISTIC_RULES[suffix] for language in rule.languages)
+    )
+    return kinds + tuple(kind for kind in ("JSON", "XML") if kind not in kinds)
+
+
+def _json_document(head: bytes) -> bool:
+    """Recognize a complete JSON document in the bounded file HEAD."""
+    try:
+        load_json(head.decode("utf-8-sig", "replace"))
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
+def _xml_document(head: bytes) -> bool:
+    """Recognize a complete XML document in the bounded file HEAD."""
+    try:
+        ElementTree.fromstring(head)
+    except ElementTree.ParseError:
+        return False
+    return True
+
+
+def _data_language(language: str) -> str | None:
+    """Return the recognized data language spelling of LANGUAGE, or None for an unnamed format."""
+    candidate = language.lower()
+    return candidate if _is_data_language(candidate) else None
+
+
+def _shared_suffix_language(
+    suffix: str, head: bytes, suffix_language: str | None,
+) -> tuple[str | None, bool]:
+    """Decide a shared SUFFIX from HEAD, returning its language and whether it stays refused."""
+    if _json_document(head):
+        return _data_language("JSON"), False
+    if _xml_document(head):
+        return _data_language("XML"), False
+    if suffix in _DOCUMENT_READERS:
+        return (
+            (suffix_language, False)
+            if _DOCUMENT_READERS[suffix](head)
+            else (None, True)
+        )
+    matched = _heuristic_match(suffix, head)
+    if matched is not None:
+        return _data_language(matched[0]), False
+    return None, True
 
 
 def _is_data_language(language: str | None) -> bool:
@@ -1074,9 +2394,20 @@ class Source:
         return self.language is not None and not _is_data_language(self.language)
 
     @property
+    def code_or_may_be_code(self) -> bool:
+        """Report whether the file is code or a signal cannot rule out that it is code."""
+        return self.code or self._refusal is not None
+
+    @property
     def _refusal(self) -> str | None:
         """Name the kind of file that may be code when language signals cannot decide."""
         if self.programming_suffix is not None:
+            if self.programming_suffix in _HEURISTIC_RULES:
+                kinds = ", ".join(_shared_kinds(self.programming_suffix))
+                return (
+                    f"programming language suffix {self.programming_suffix} is shared; "
+                    f"considered {kinds}; content identifies no readable format"
+                )
             return f"programming language suffix {self.programming_suffix} has no reader"
         if self.interpreter is not None:
             return f"unknown interpreter {self.interpreter!r} may run code"
@@ -1092,7 +2423,8 @@ class Source:
     @classmethod
     def of_blob(cls, relative: str, content: bytes) -> Source:
         """Classify a regular Git blob by the decision of_file makes for a regular file."""
-        return cls._of_regular(cls.first_line(content), PurePosixPath(relative), io.BytesIO(content))
+        head = content[:_SHEBANG_LIMIT]
+        return cls._of_regular(cls.first_line(head), PurePosixPath(relative), head)
 
     @classmethod
     def of_file(cls, path: Path) -> Source:
@@ -1102,8 +2434,10 @@ class Source:
         if stat.S_ISREG(mode) or linked_file:
             target_mode = mode if stat.S_ISREG(mode) else path.stat().st_mode
             first_line = _shebang_line(path)
-            with path.open("rb") as content:
-                return cls._of_regular(first_line, path, content, executable=bool(target_mode & 0o111))
+            head = _read_head(path)
+            return cls._of_regular(
+                first_line, path, head, executable=bool(target_mode & 0o111),
+            )
         return cls(cls._path_language(path, path.suffix.lower()))
 
     @classmethod
@@ -1127,7 +2461,7 @@ class Source:
         if self.code:
             suffix = _TEST_SUFFIX if _is_test_name(name, discovery) else ""
             return f"{self.language}{suffix}"
-        if self._refusal is not None:
+        if self.code_or_may_be_code:
             return None
         return _non_code_class(name, self.language)
 
@@ -1148,36 +2482,47 @@ class Source:
 
     @classmethod
     def _of_regular(
-        cls, first_line: str, path: PurePosixPath | Path, content: BinaryIO, *, executable: bool = False,
+        cls, first_line: str, path: PurePosixPath | Path, head: bytes, *, executable: bool = False,
     ) -> Source:
         language, unknown = cls._interpret(first_line, path)
-        binary = b"\x00" in content.read(_SHEBANG_LIMIT)
+        binary = b"\x00" in head
         if language is not None:
             return cls(language, executable=executable, binary=binary)
         suffix = _ProgrammingSuffixes.suffix(path)
         suffix_language = cls._path_language(path, suffix)
         if unknown is not None and _is_data_language(suffix_language):
             return cls(None, interpreter=unknown, executable=executable, binary=binary)
-        if not binary and _refused_suffix(suffix, content):
-            return cls(
-                None, interpreter=unknown, executable=executable, binary=binary,
-                programming_suffix=suffix,
-            )
-        return cls(suffix_language, interpreter=unknown, executable=executable, binary=binary)
+        outcome_language: str | None
+        programming_suffix: str | None
+        if binary:
+            outcome_language, programming_suffix = suffix_language, None
+        else:
+            outcome_language, programming_suffix = _suffix_outcome(suffix, suffix_language, head)
+        return cls(
+            outcome_language, interpreter=unknown, executable=executable, binary=binary,
+            programming_suffix=programming_suffix,
+        )
 
 
-def _refused_suffix(suffix: str, content: BinaryIO) -> bool:
-    if suffix not in _ProgrammingSuffixes.SUFFIXES:
-        return False
-    if recognize := _DOCUMENT_READERS.get(suffix):
-        content.seek(0)
-        return not recognize(content)
-    return suffix not in _LANGUAGE_BY_SUFFIX
+def _suffix_outcome(
+    suffix: str, suffix_language: str | None, head: bytes,
+) -> tuple[str | None, str | None]:
+    """Return the suffix language and any refused programming suffix for HEAD."""
+    if suffix in _HEURISTIC_RULES:
+        language, refused = _shared_suffix_language(suffix, head, suffix_language)
+        return (None, suffix) if refused else (language, None)
+    if suffix in _ProgrammingSuffixes.SUFFIXES and suffix not in _LANGUAGE_BY_SUFFIX:
+        return None, suffix
+    return suffix_language, None
+
+
+def _read_head(path: Path) -> bytes:
+    with path.open("rb") as stream:
+        return stream.read(_SHEBANG_LIMIT)
 
 
 def _shebang_line(path: Path) -> str:
-    with path.open("rb") as stream:
-        return Source.first_line(stream.read(_SHEBANG_LIMIT))
+    return Source.first_line(_read_head(path))
 
 
 _TEST_SUFFIX: Final = "-test"

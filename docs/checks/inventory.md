@@ -58,7 +58,17 @@ The longest listed suffix wins, so `.sh.in` selects Shell and `.coffee.md` remai
 Unambiguous suffixes for supported languages select their readers, including `.sbatch` and
 `.slurm` for Shell. A suffix shared by multiple programming languages without a clear reader
 still needs a recognized interpreter. Inventory names the file and suffix when it cannot
-classify text with a programming suffix.
+classify text with a programming suffix. Of those programming suffixes, 62 are also used by a
+format that is not code. Their rules come from github-linguist's
+[`heuristics.yml`](https://github.com/github-linguist/linguist/blob/main/lib/linguist/heuristics.yml),
+taken 2026-12-25 under the same MIT licence, and are kept with the suffixes in
+`quality_gate/files.py`; 50 shared suffixes have rules and 12 have none. Only the bounded head of
+the file is read. JSON and XML are recognized by parsing them for any shared suffix. A rule without
+a pattern is a fallback and settles nothing; content that matches a rule for a format that is not
+code passes, while code content or unsettled content is refused by name and its message says the
+suffix is shared and which kinds were considered. A shared suffix without rules passes only when
+its content is XML or JSON. A suffix used only by programming languages is refused whatever its
+content unless the gate has a reader for it.
 
 TeX documents use the TeX extensions from [Linguist](https://github.com/github-linguist/linguist/blob/main/lib/linguist/languages.yml)
 (`.tex`, `.aux`, `.bbx`, `.cbx`, `.cls`, `.dtx`, `.ins`, `.lbx`, `.ltx`, `.mkii`, `.mkiv`, `.mkvi`,

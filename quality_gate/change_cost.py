@@ -81,6 +81,8 @@ class _Endpoint:
         target = self.stage / path
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(self.blob(path))
+        if self.modes.get(path) == "100755":
+            target.chmod(0o755)
         return target
 
     @cached_property
@@ -91,7 +93,7 @@ class _Endpoint:
                 continue
             target = self.stage_blob(path)
             source = Source.of_file(target)
-            if source.code or source.programming_suffix is not None:
+            if source.code_or_may_be_code:
                 sources[path] = source.language
         return sources
 

@@ -77,6 +77,15 @@ reason = "Licence text"
         _, with_base = self.run_json("--full", "--diff-base", "HEAD")
         self.assertIn("change_cost", with_base)
 
+    def test_may_be_code_files_are_measured_by_change_cost(self) -> None:
+        self.add_file("launch", "#!/usr/bin/env mystery\n")
+        self.add_file("run", "echo hello\n").chmod(0o755)
+        self.commit_all()
+        endpoint = change_cost._Endpoint(
+            self.repo, "HEAD", self.base / "stage", {"launch": "100644", "run": "100755"},
+        )
+        self.assertEqual(set(endpoint.sources), {"launch", "run"})
+
     def test_missing_language_driver_marks_source_counts_unavailable(self) -> None:
         self.commit_all()
         self.add_file("unsupported.js", "const example = 1;\n")
