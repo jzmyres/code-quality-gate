@@ -262,7 +262,7 @@ class FileHelperContractTests(unittest.TestCase):
         with mock.patch.object(
             files.Repository, "commit", return_value=(None, "got no such revision"),
         ):
-            automatic.resolve(Path("/fixture"), None)
+            automatic._resolve_reference(files.Repository(Path("/fixture")), None)
         self.assertEqual(
             automatic.reason, "scope base unavailable: 'missing-ref' got no such revision",
         )

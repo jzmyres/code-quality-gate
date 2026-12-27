@@ -254,7 +254,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
         self.commit_all()
         launch = files.run
         cases = (
-            (("rev-parse", "main^{commit}"), ()),
+            (("rev-parse", "refs/heads/main^{commit}"), ()),
             (("rev-parse", "HEAD^{commit}"), ("--full", "--diff-base", "HEAD")),
             (("merge-base",), ()),
             (("ls-files", "-v", "-z"), ()),

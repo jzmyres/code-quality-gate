@@ -62,7 +62,7 @@ the move changes nothing. The other files whose uses resolve to a moved name sti
 file it came from; a moved binding inside a function or class body does not count. A name moved into
 its only user's file is no longer used by another file and stops counting. A file over the bound
 only with its moved names is a `module_depth/move` finding. The base is the commit that
-`--diff-base` names; a run without one judges no moves.
+the [shared comparison](change.md) selects.
 
 Proof boundary: the rule judges one change. It does not catch a split landed in one change and
 followed by growth in a later one, nor a definition renamed while it moves. Dynamic access, such as

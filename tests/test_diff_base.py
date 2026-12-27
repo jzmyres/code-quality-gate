@@ -115,7 +115,7 @@ class OneResolutionTests(FixtureCase):
         self.assertEqual(document["scope"], "full")
         self.assertIn("cannot be combined", report_text(document, "error"))
 
-    def test_policy_diff_base_is_pinned_before_dispatch(self) -> None:
+    def test_shared_diff_base_is_pinned_before_dispatch(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()
         dispatch = checks._run_selected_check
 
@@ -132,8 +132,8 @@ class OneResolutionTests(FixtureCase):
         with mock.patch.object(checks, "_run_selected_check", side_effect=move_reference):
             result, document = self.run_all()
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(document["policy_diff_bases"], {"HEAD": head})
-        self.assertEqual(self.measurements(document), [{"commit": head, "source": "base"}])
+        self.assertEqual(document["policy_diff_bases"], {})
+        self.assertEqual(self.measurements(document), [{"commit": head, "source": "refs/heads/main"}])
 
     def test_an_existing_tree_is_not_a_base_commit(self) -> None:
         tree = self.git("rev-parse", "HEAD^{tree}").stdout.strip()

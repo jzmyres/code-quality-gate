@@ -462,17 +462,17 @@ def _confirmed_costs(
 def _run(context: AdapterContext) -> CheckResult:
     base = context.base_override.base
     if base is None:
-        scope = _ChangedScope(reason="no judged diff base for the changed-test ceiling")
+        reason = context.base_override.error or "pass --diff-base REV"
+        return CheckRun(context.check, context.prefix).not_measured(str(reason))
+    try:
+        required = context.config.checks[context.check.id].required
+        changes = discover_changed_tests(context, base.commit, names=required)
+    except (OSError, GateError, ValueError, KeyError, TypeError) as error:
+        scope = _ChangedScope(commit=base.commit, reason=str(error))
     else:
-        try:
-            required = context.config.checks[context.check.id].required
-            changes = discover_changed_tests(context, base.commit, names=required)
-        except (OSError, GateError, ValueError, KeyError, TypeError) as error:
-            scope = _ChangedScope(commit=base.commit, reason=str(error))
-        else:
-            scope = _ChangedScope(
-                commit=base.commit, ids=changes.ids, new_ids=changes.new_ids(), splits=changes.splits,
-            )
+        scope = _ChangedScope(
+            commit=base.commit, ids=changes.ids, new_ids=changes.new_ids(), splits=changes.splits,
+        )
     measure = partial(_measure_costs, scope=scope, readings={})
     if context.pending:
         context.continuations[context.check.id] = measure
