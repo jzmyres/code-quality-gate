@@ -496,19 +496,23 @@ class VerificationTests(FixtureCase):
             list(config.checks), ["tests", "crap", "verification"]
         )
 
-    def test_a_crap_check_without_a_measurement_leaves_no_cover_unmeasured(
+    def test_a_crap_check_with_duplicate_definitions_measures_its_exclusions(
         self,
     ) -> None:
         self.enable_crap()
         self.add_test()
         self.add_file(
-            "pkg/broken.py",
+            "pkg/dupes.py",
             "def same():\n    return 1\n\n\ndef same():\n    return 2\n",
         )
         result, _document, check = self.run_verification()
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("crap reported no measurement", _field(check["reason"], str))
+        self.assertEqual(check["outcome"], "pass")
+        self.assertIn(
+            "exclusions:pkg/dupes.py:no-cover",
+            {report_text(row, "subject") for row in report_rows(check, "findings")},
+        )
+        self.assertNotIn("crap reported no measurement", result.stderr)
 
     def test_two_crap_checks_count_an_excluded_line_once(self) -> None:
         self.enable_crap(verification_with_two_crap_config())

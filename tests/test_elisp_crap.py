@@ -495,14 +495,30 @@ class ElispCrapTests(FixtureCase):
         self.assertEqual(check["outcome"], "unsupported")
         self.assertIn("coverage unreliable: legacy-tests did not pass", report_text(check, "reason"))
 
-    def test_duplicate_identity_names_both_lines(self) -> None:
-        self.add_file("src/core.el", "(defun same () (+ 1 2))\n\n(defun same () (+ 3 4))\n")
+    def test_duplicate_definitions_are_scored_separately(self) -> None:
+        self.add_file(
+            "src/core.el",
+            "(defun same () (+ 1 2))\n\n(defun same () (if t (+ 3 4) (+ 5 6)))\n",
+        )
         self.add_file("tests/suite.el", simple_suite())
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        for text in ("duplicate function identity src/core.el:same", "src/core.el:1", "src/core.el:3"):
-            self.assertIn(text, result.stderr)
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            {
+                report_text(row, "subject"): (
+                    report_text(row, "location"),
+                    report_field(row, int, "measurement", "cc"),
+                )
+                for row in findings
+            },
+            {
+                "src/core.el:same@1": ("src/core.el:1", 1),
+                "src/core.el:same@3": ("src/core.el:3", 2),
+            },
+        )
+        self.assertNotIn("duplicate function identity", result.stderr)
 
     def test_reader_failure_names_file(self) -> None:
         cases = (

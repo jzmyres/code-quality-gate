@@ -10,6 +10,7 @@ import subprocess
 import sys
 import sysconfig
 import unittest
+from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import ModuleType
@@ -20,7 +21,7 @@ from support import (
     tests_config_lines,
 )
 
-from quality_gate import adapters, python_tests
+from quality_gate import adapters, elisp_crap, python_crap, python_tests
 
 __all__ = ()
 
@@ -47,6 +48,41 @@ def _sample(files: Iterable[Path], root: Path, step: int) -> dict[str, bytes]:
                 contents[name] = content
     chosen = set(sorted(contents)[::step]) | _READER_REGRESSIONS.intersection(contents)
     return {f"outside/{name}": contents[name] for name in sorted(chosen)}
+
+
+def _complexity_failures(root: Path, language: str, paths: list[str]) -> list[str]:
+    failures: list[str] = []
+    if language == "python":
+        for path in paths:
+            try:
+                parsed = python_crap._parse_selected(root, [path])
+                functions = parsed[path][1]
+            except Exception as error:
+                failures.append(f"{path}: {error}")
+                continue
+            identities = Counter(function.identity for function in functions)
+            duplicates = sorted(identity for identity, count in identities.items() if count > 1)
+            if duplicates:
+                failures.append(f"{path}: duplicate complexity identity {duplicates[0]}")
+        return failures
+    try:
+        definitions, reason = elisp_crap._complexity(root, paths)
+    except Exception as error:
+        name = next((path for path in paths if path in str(error)), ", ".join(paths))
+        return [f"{name}: {error}"]
+    if reason is not None:
+        name = next((path for path in paths if path in reason), ", ".join(paths))
+        return [f"{name}: {reason}"]
+    try:
+        records = elisp_crap._measure_records(root, definitions, [])
+    except Exception as error:
+        return [f"{', '.join(paths)}: {error}"]
+    identities = Counter(record.identity for record in records)
+    for identity, count in sorted(identities.items()):
+        if count > 1:
+            path = next((item for item in paths if identity.startswith(f"{item}:")), paths[0])
+            failures.append(f"{path}: duplicate complexity identity {identity}")
+    return failures
 
 
 def _file_counts(document: dict[str, object], paths: set[str]) -> list[str]:
@@ -98,16 +134,23 @@ class OutsideCodeTests(SharedRepoCase):
         self.write_config("\n".join(policy) + "\n")
         for path, content in files.items():
             self.add_file(path, content)
+        failures = _complexity_failures(self.repo, language, sorted(files))
         self.git("add", "-A")
         result = self.run_qg_process("check", "--json", env=self.default_tool_env())
         if result.returncode not in (0, 1) or not result.stdout:
-            return [f"{sorted(checks)} on {sorted(files)}: exit {result.returncode}: {result.stderr[-2000:]}"]
+            return [
+                *failures,
+                f"{sorted(checks)} on {sorted(files)}: exit {result.returncode}: {result.stderr[-2000:]}",
+            ]
         try:
             document = report_object(json.loads(result.stdout))
         except json.JSONDecodeError as error:
-            return [f"{sorted(checks)} on {sorted(files)}: {error}: {result.stderr[-2000:]}"]
+            return [
+                *failures,
+                f"{sorted(checks)} on {sorted(files)}: {error}: {result.stderr[-2000:]}",
+            ]
         ran = {report_text(row, "id") for row in report_rows(document, "checks")}
-        failures = _file_counts(document, set(files))
+        failures.extend(_file_counts(document, set(files)))
         if absent := checks - ran:
             failures.append(f"checks missing on {sorted(files)}: {sorted(absent)}")
         return failures

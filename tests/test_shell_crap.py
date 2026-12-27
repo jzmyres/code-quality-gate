@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 from subprocess import CompletedProcess
 
-from support import SHARD_RUNNER, FixtureCase, output, report_rows, report_text, report_value
+from support import (
+    SHARD_RUNNER, FixtureCase, output, report_field, report_rows, report_text, report_value,
+)
 from support_python_tests import tests_config
 
 __all__ = ()
@@ -82,16 +84,29 @@ class ShellCrapTests(FixtureCase):
             "status": "not measured", "reason": "no public-name rule for shell-crap",
         })
 
-    def test_duplicate_identity_names_both_lines(self) -> None:
-        self.add_file("example.sh", SIMPLE_SCRIPT + "hello() {\n    :\n}\n").chmod(0o755)
+    def test_duplicate_definitions_are_scored_separately(self) -> None:
+        self.add_file(
+            "example.sh",
+            SIMPLE_SCRIPT
+            + "hello() {\n    if true; then\n        printf 'again\\n'\n    fi\n}\n",
+        ).chmod(0o755)
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         check = self.check_by_id(document, "shell-crap")
         self.assertEqual(check["outcome"], "fail")
-        for text in (
-            "duplicate function identity example.sh:hello", "example.sh:2", "example.sh:6",
-        ):
-            self.assertIn(text, result.stderr)
+        findings = {
+            report_text(row, "subject"): (
+                report_text(row, "location"),
+                report_field(row, int, "measurement", "cc"),
+            )
+            for row in report_rows(check, "findings")
+        }
+        self.assertEqual(findings, {
+            "example.sh:<module>": ("example.sh:1-10", 1),
+            "example.sh:hello@2": ("example.sh:2-4", 1),
+            "example.sh:hello@6": ("example.sh:6-10", 2),
+        })
+        self.assertNotIn("duplicate function identity", result.stderr)
 
     def add_branchy_file(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT + """

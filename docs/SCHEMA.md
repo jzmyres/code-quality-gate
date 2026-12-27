@@ -590,7 +590,7 @@ untracked worktree changes are outside this commit-to-commit measurement.
 | Measure | Counted items |
 | --- | --- |
 | `lines` | Git numstat additions and deletions. Replacements count in both directions. Binary content makes the line counts unavailable. Attributes files and repository diff settings do not change the counts. |
-| `definitions` | Changed named Python and Emacs Lisp definitions identified by the language registry's CRAP readers. Identity includes the file and qualified name. |
+| `definitions` | Changed named Python and Emacs Lisp definitions identified by the language registry's CRAP readers. Identity includes the file and qualified name, with the defining line when a file repeats a name. |
 | `files` | Paths in the two commit trees, including gitlinks. A move removes the old path and adds the new path. |
 | `modules` | Top-level folder names that gain or lose their first regular file in the tree. Top-level files count under `root`. |
 | `import_edges` | Distinct outgoing dependency references from changed source files. The registry reads declared targets locally, including external targets, with no target-file measurements. |

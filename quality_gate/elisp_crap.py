@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Sequence
 from copy import deepcopy
 from pathlib import Path
 from typing import TypedDict, TypeGuard
 
-from .adapter_core import Measurement, Reporting, AdapterContext
+from .adapter_core import AdapterContext, Measurement, Reporting
+from .definition_identity import assign_definition_identities
 from .crap_evidence import (
     HITS,
     POINTS,
@@ -126,13 +128,16 @@ def _read_result(path: Path, selected: list[str]) -> tuple[list[_Definition], st
 type _FileKey = tuple[int, int] | str
 
 
-def _identity(definition: _Definition) -> str:
-    identity = definition["identity"]
-    name = identity[0]
-    assert isinstance(name, str)
-    if len(identity) != 1 or name.startswith("["):
-        name = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).replace(":", "\\u003a")
-    return f"{definition['file']}:{name}"
+def _identities(definitions: Sequence[_Definition]) -> tuple[str, ...]:
+    items: list[tuple[str, str, int]] = []
+    for definition in definitions:
+        identity = definition["identity"]
+        name = identity[0]
+        assert isinstance(name, str)
+        if len(identity) != 1 or name.startswith("["):
+            name = json.dumps(identity, ensure_ascii=True, separators=(",", ":")).replace(":", "\\u003a")
+        items.append((definition["file"], name, definition["line"]))
+    return assign_definition_identities(items)
 
 
 def _file_key(root: Path, name: str) -> _FileKey:
@@ -205,9 +210,10 @@ def _measure_records(
 ) -> list[Measurement]:
     """Join reader definitions with Edebug evidence, reporting missing or mismatched coverage."""
     counts, own_hits = _counts(root, definitions, evidence)
+    identities = _identities(definitions)
     return [
         Measurement(
-            _identity(definition), definition["file"], definition["line"], definition["end_line"],
+            identities[index], definition["file"], definition["line"], definition["end_line"],
             definition["cc"], points if index in own_hits else 0, hits, _REPORTING,
             own_hits=own_hits.get(index),
         )
@@ -262,7 +268,7 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
         definitions, decode_error = _read_result(result, selected)
     if decode_error is not None:
         raise GateError(decode_error)
-    return [_identity(definition) for definition in definitions]
+    return list(_identities(definitions))
 
 
 def _edebug_evidence[Value](rows: Value) -> TypeGuard[list[EdebugDefinition]]:

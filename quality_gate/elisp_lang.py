@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -14,6 +14,7 @@ from . import compat_shims, embedded_programs, module_graph
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
+from .definition_identity import assign_definition_identities
 from .api_contract import ApiFinding, InterfaceDeclarations
 from .api_shape import placeholder_docstring
 from .comments import CommentSource, Finding, ReadError, read_files, shebang_words
@@ -1156,8 +1157,16 @@ def _elisp_shape_index[Value](
             is_test = path in suites
             parsed_calls = _elisp_shape_rows(path, calls, _elisp_shape_call)
             parsed_references = _elisp_shape_rows(path, references, _elisp_shape_reference)
+            functions = _elisp_shape_rows(path, rows, _elisp_shape_function)
+            identities = assign_definition_identities([
+                (path, function.name, function.start_line) for function in functions
+            ])
+            functions = tuple(
+                replace(function, identity=identity)
+                for function, identity in zip(functions, identities, strict=True)
+            )
             index = FileIndex(
-                _elisp_shape_rows(path, rows, _elisp_shape_function),
+                functions,
                 parsed_calls,
                 _elisp_suite_tests((*parsed_calls, *parsed_references), is_test=is_test),
                 is_test,

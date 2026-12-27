@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, ClassVar, Generic, Protocol, TypeVar
 
 from . import comments
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
+from .definition_identity import assign_definition_identities
 from .crap_evidence import CrapDriver
 from .files import DynamicEvaluation, MeasurementUnavailableError, SourceLanguage
 from .gate_result import ResultField
@@ -381,11 +382,14 @@ class NativeFunction:
     is_method: bool = False
     namespace: str = field(kw_only=True)
     binding_scope: str | None = ""
+    identity: str = ""
 
-    @property
-    def identity(self) -> str:
-        """Combine the source path and callable name into a cross-file key."""
-        return f"{self.path}:{self.name}"
+    def __post_init__(self) -> None:
+        if not self.identity:
+            object.__setattr__(
+                self, "identity",
+                assign_definition_identities([(self.path, self.name, self.start_line)])[0],
+            )
 
     @property
     def final_name(self) -> str:

@@ -876,7 +876,16 @@ class SharedBaselineTests(MutationCommandCase):
         self.commit_all()
         result, document = self.mutate("src", env=self.default_tool_env())
         self.assertNotEqual(result.returncode, 2, output(result))
-        self.assertEqual(self.counts(document)["untested"], 0)
+        self.assertEqual(self.counts(document)["untested"], 1)
+        untested = document.get("untested_functions")
+        self.assertIsInstance(untested, list)
+        assert isinstance(untested, list)
+        self.assertTrue(any(
+            isinstance(row, dict)
+            and row.get("subject") == "src/first.sh:first@6"
+            and row.get("line") == 6
+            for row in untested
+        ))
         kinds = events.read_text(encoding="utf-8").splitlines()
         self.assertEqual(kinds.count("unchanged"), 1)
         self.assertEqual(kinds[:4], ["unchanged", "probe", "mutant", "probe"])

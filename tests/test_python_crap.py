@@ -39,6 +39,7 @@ class _CrapMeasurement(TypedDict):
 
 class _CrapFinding(TypedDict):
     subject: str
+    location: str
     value: float
     threshold: float | None
     blocking: bool
@@ -58,6 +59,7 @@ def _crap_finding(value: object) -> TypeGuard[_CrapFinding]:
     return (
         isinstance(value, dict)
         and isinstance(value.get("subject"), str)
+        and isinstance(value.get("location"), str)
         and isinstance(value.get("value"), (int, float))
         and isinstance(value.get("blocking"), bool)
         and ("measurement" not in value or _crap_measurement(value["measurement"]))
@@ -495,7 +497,40 @@ class PythonCrapTests(FixtureCase):
         assert isinstance(reason, str)
         self.assertIn("cannot read", reason)
 
-    def test_duplicate_identity_fails(self) -> None:
+    def test_duplicate_definitions_are_scored_separately(self) -> None:
+        self.add_tests(
+            "    def test_same(self):\n"
+            "        from pkg.dupes import first, same\n"
+            "        self.assertEqual(first(), 1)\n"
+            "        self.assertEqual(same(True), 1)\n"
+        )
+        self.add_file(
+            "pkg/dupes.py",
+            "flag = True\n"
+            "\n"
+            "def same():\n    return 1\n"
+            "\n"
+            "first = same\n"
+            "\n"
+            "def same(flag):\n    return 1 if flag else 2\n",
+        )
+        result, _document, check = self.run_crap()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(check["outcome"], "pass")
+        findings = self.findings(check)
+        self.assertEqual(
+            {
+                subject: (row["location"], row["measurement"]["cc"], row["value"])
+                for subject, row in findings.items()
+                if subject.startswith("pkg/dupes.py:same")
+            },
+            {
+                "pkg/dupes.py:same@3": ("pkg/dupes.py:3-4", 1, 1.0),
+                "pkg/dupes.py:same@8": ("pkg/dupes.py:8-9", 2, 2.0),
+            },
+        )
+
+    def test_a_duplicate_definition_that_cannot_run_is_still_reported(self) -> None:
         self.add_default_test()
         self.add_file(
             "pkg/dupes.py",
@@ -507,9 +542,12 @@ class PythonCrapTests(FixtureCase):
         result, _document, check = self.run_crap()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail")
-        self.assertIn("duplicate function identity", result.stderr)
-        self.assertIn("pkg/dupes.py:2", result.stderr)
-        self.assertIn("pkg/dupes.py:5", result.stderr)
+        self.assertIn("pkg/dupes.py:same@5: unmeasured", result.stderr)
+        self.assertIn("pkg/dupes.py:5-6", result.stderr)
+        self.assertEqual(
+            [row["subject"] for row in report_rows(check, "measurement", "function_measurements")],
+            ["pkg/dupes.py:<module>", "pkg/dupes.py:same@2"],
+        )
 
     def test_unmeasured_function_fails(self) -> None:
         self.add_default_test()

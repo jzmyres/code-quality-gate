@@ -43,8 +43,9 @@ Declarations decorated with `typing.overload`, an `overload` imported from `typi
 `typing_extensions`, or `typing.overload` are skipped only when the body is `...`; a decorator with
 that spelling and a runtime body keeps its subject. Every other function's identity is
 `PATH:Qualified.name`, for example `quality_gate/policy.py:ConfigDocument.config` or
-`quality_gate/files.py:Repository.read`; two remaining functions with the same identity in one file fail
-the check, naming both lines.
+`quality_gate/files.py:Repository.read`. When one file defines a name more than once, each definition
+keeps its own subject and line, `PATH:Qualified.name@LINE`; a name defined once keeps its unchanged
+identity.
 
 Executable code outside every function - module and class bodies - is one subject per file,
 `PATH:<module>`. Its CC is the complexity of those statements and its coverage is their combined
@@ -110,8 +111,8 @@ evidence recorded by that run.
 
 Subjects are top-level `defun`, `defsubst`, `defmacro` and `cl-defun` forms in the selected files.
 The subject is `PATH:NAME`, using Emacs `symbol-name`, and the location is the form's first line.
-Other top-level forms are not subjects. Two definitions with the same identity in one file fail,
-with both lines reported. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
+Other top-level forms are not subjects. A repeated definition keeps its own subject,
+`PATH:NAME@LINE`, and a name defined once keeps `PATH:NAME`. Emacs Lisp checks run the `emacs` found on PATH, and only when the selection
 contains Emacs Lisp files. The complexity reader reads the source without evaluating or instrumenting
 it. An unreadable form fails the check and names the file and error.
 
@@ -166,8 +167,8 @@ comments are excluded. Cyclomatic complexity starts at 1.
 
 A selected file with no Bash trace is reported as `not measured` with its shebang if
 present, including scripts run under `sh` or `dash`, and the ledger row for Bash names it. Only
-files with trace evidence are scored. Two functions with the same identity in one file fail the
-check, naming both lines. Within a traced file, a function whose statement lines never ran has
+files with trace evidence are scored. A repeated function keeps its own subject,
+`PATH:NAME@LINE`, and a name defined once keeps `PATH:NAME`. Within a traced file, a function whose statement lines never ran has
 zero coverage.
 The [shared CRAP scorer](#scoring) reports `cc`, `statements` and `executed`.
 The metric version is `shell-xtrace/1`.

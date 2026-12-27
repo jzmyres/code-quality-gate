@@ -19,6 +19,7 @@ from .adapter_core import (
     Measurement,
     Reporting,
 )
+from .definition_identity import assign_definition_identities
 from .crap_evidence import (
     EXCLUDED_LINES,
     EXECUTED,
@@ -53,13 +54,14 @@ class _MeasuredFunction:
         prefix: str,
         module_tables: dict[str, int] | None = None,
     ) -> _MeasuredFunction:
-        identity = function_identity(node, prefix)
+        name = function_identity(node, prefix)
+        line = start_line(node)
         return cls(
-            identity=f"{path}:{identity}",
+            identity=assign_definition_identities([(path, name, line)])[0],
             path=path,
-            name=identity,
+            name=name,
             node=node,
-            start_line=start_line(node),
+            start_line=line,
             end_line=node.end_lineno or node.lineno,
             cc=_function_complexity(node, module_tables),
         )
@@ -488,11 +490,24 @@ def _ellipsis_body(body: list[ast.stmt]) -> bool:
     )
 
 
-def _is_overload(
+def overload_bindings(tree: ast.Module) -> tuple[set[str], set[str]]:
+    """Read the imported names and modules that can spell typing.overload."""
+    names: set[str] = set()
+    modules: set[str] = set()
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom):
+            names.update(_imported_from(statement, "overload"))
+        elif isinstance(statement, ast.Import):
+            modules.update(_imported_modules(statement))
+    return names, modules
+
+
+def is_overload(
     node: ast.FunctionDef | ast.AsyncFunctionDef,
     names: set[str],
     modules: set[str],
 ) -> bool:
+    """Recognize a typing.overload declaration whose body is ellipsis."""
     return _ellipsis_body(node.body) and any(
         _overload_decorator(decorator, names, modules)
         for decorator in node.decorator_list
@@ -657,7 +672,7 @@ def _measured_definition(
     body = node.body[1:] if is_docstring(node.body[0]) else node.body
     if protocol and _ellipsis_body(body):
         return None
-    if _is_overload(node, bindings.overload_names, bindings.typing_modules):
+    if is_overload(node, bindings.overload_names, bindings.typing_modules):
         return None
     return _MeasuredFunction.from_node(node, bindings.path, prefix, bindings.module_tables)
 
@@ -774,7 +789,7 @@ def _module_subject(
             ends.append(node_end)
     end = max(ends) if ends else lines[-1]
     return _MeasuredFunction(
-        identity=f"{relative}:<module>",
+        identity=assign_definition_identities([(relative, "<module>", lines[0])])[0],
         path=relative,
         name="<module>",
         node=tree,
@@ -808,7 +823,9 @@ def _lambda_subject(
     if not lines and (not outside or cc == 1):
         return None
     return _MeasuredFunction(
-        identity=f"{relative}:<lambda@{node.lineno}>",
+        identity=assign_definition_identities([
+            (relative, f"<lambda@{node.lineno}>", node.lineno)
+        ])[0],
         path=relative,
         name=f"<lambda@{node.lineno}>",
         node=node,
@@ -836,13 +853,7 @@ def _collect_all_functions(
     relative: str, source: str | ast.Module
 ) -> list[_MeasuredFunction]:
     tree = read_python(relative, source).tree if isinstance(source, str) else source
-    overload_names: set[str] = set()
-    typing_modules: set[str] = set()
-    for statement in tree.body:
-        if isinstance(statement, ast.ImportFrom):
-            overload_names.update(_imported_from(statement, "overload"))
-        elif isinstance(statement, ast.Import):
-            typing_modules.update(_imported_modules(statement))
+    overload_names, typing_modules = overload_bindings(tree)
     module_tables = _boolean_tables(tree.body, scoped=True)
     found: list[_MeasuredFunction] = []
     _collect_functions(
@@ -861,6 +872,13 @@ def _collect_all_functions(
     module = _module_subject(tree, relative, module_tables)
     if module is not None:
         found.append(module)
+    identities = assign_definition_identities([
+        (relative, item.name, item.start_line) for item in found
+    ])
+    found = [
+        replace(item, identity=identity)
+        for item, identity in zip(found, identities, strict=True)
+    ]
     return sorted(found, key=lambda item: (item.start_line, item.identity))
 
 

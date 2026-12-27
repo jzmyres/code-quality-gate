@@ -439,6 +439,48 @@ steps=(cleanup)
             [("shape/CPF", "step"), ("shape/CPF", "cleanup"), ("unused/definition", "install")],
         )
 
+    def test_duplicate_definitions_keep_each_finding_with_its_line(self) -> None:
+        self.configure_shape("shape")
+        self.commit_all("fixture base")
+        self.add_file(
+            "src/dupes.py",
+            "def same():\n    return 1\n\n\ndef same():\n    return 2\n\n\n"
+            "def caller():\n    return same()\n",
+        )
+        self.add_file(
+            "src/dupes.el",
+            "(defun same () 1)\n(defun same () 2)\n(defun caller () (same))\n(caller)\n",
+        )
+        self.add_file(
+            "src/dupes.sh", "same() { :; }\nsame() { :; }\ncaller() { same; }\ncaller\n",
+        )
+        result, document = self.run_json("--only", "shape", env=self.default_tool_env())
+        check = self.check_by_id(document, "shape")
+        self.assertEqual(check["outcome"], "fail", output(result))
+        expected = {
+            "src/dupes.py": {"src/dupes.py:same@1": 1, "src/dupes.py:same@5": 5},
+            "src/dupes.el": {"src/dupes.el:same@1": 1, "src/dupes.el:same@2": 2},
+            "src/dupes.sh": {"src/dupes.sh:same@1": 1, "src/dupes.sh:same@2": 2},
+        }
+        reported: dict[str, dict[str, int]] = {path: {} for path in expected}
+        for row in report_rows(check, "findings"):
+            helper = report_text(row, "measurement", "helper")
+            location = report_rows(row, "locations")[-1]
+            path = report_text(location, "path")
+            self.assertTrue(report_text(row, "subject").startswith(f"CPF {helper} ->"))
+            reported[path][helper] = report_field(location, int, "start_line")
+        self.assertEqual(reported, expected, output(result))
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
+        with caller_environment(self.default_tool_env()):
+            index = driver(languages.ShapeSources(
+                self.repo, {"src/same-line.sh": b"same() { :; }; same() { :; }\n"},
+                python_import_roots=(),
+            ))["src/same-line.sh"]
+        self.assertEqual(
+            [function.identity for function in index.functions],
+            ["src/same-line.sh:same@1#1", "src/same-line.sh:same@1#2"],
+        )
+
     def test_shell_complexity_excludes_a_nonfinal_catch_all(self) -> None:
         path = "sample.sh"
         source = b"""sample() {

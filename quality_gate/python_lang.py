@@ -41,6 +41,7 @@ from . import comments, compat_shims, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
+from .definition_identity import assign_definition_identities
 from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
 from .run_state import current_inventory
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
@@ -91,7 +92,9 @@ from .python_crap import (
     cyclomatic_complexity,
     function_identity,
     is_docstring,
+    is_overload,
     literal_flags,
+    overload_bindings,
     start_line,
 )
 from .python_data import DataScope, binding_name
@@ -4934,12 +4937,13 @@ def _collect_definitions(
     for node in nodes:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             name = function_identity(node, scope.prefix)
+            line = start_line(node)
             function = _PythonFunction(
-                identity=f"{path}:{name}",
+                identity=assign_definition_identities([(path, name, line)])[0],
                 path=path,
                 name=name,
                 node=node,
-                start_line=start_line(node),
+                start_line=line,
                 end_line=node.end_lineno or node.lineno,
                 cc=cyclomatic_complexity(
                     ast.Module(body=node.body, type_ignores=[])
@@ -4976,6 +4980,8 @@ def _shape_children(
     body: set[ast.stmt] | tuple[()] = ()
     inner = enclosing
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        if id(node) not in identities:
+            return
         caller = identities[id(node)]
         body = set(node.body)
         inner = (caller, *enclosing)
@@ -5137,6 +5143,23 @@ def _indexing_shape(path: str) -> Iterator[None]:
         raise GateError(f"cannot index {path}: {error}") from error
 
 
+def _shape_functions(
+    relative: str, tree: ast.Module, functions: list[_PythonFunction],
+) -> list[_PythonFunction]:
+    overload_names, typing_modules = overload_bindings(tree)
+    kept = [
+        item for item in functions
+        if not is_overload(item.node, overload_names, typing_modules)
+    ]
+    identities = assign_definition_identities([
+        (relative, item.name, item.start_line) for item in kept
+    ])
+    return [
+        replace(item, identity=identity)
+        for item, identity in zip(kept, identities, strict=True)
+    ]
+
+
 def _file_index(
     relative: str, source: str | ast.Module, *, is_test: bool = False,
     links: Mapping[ast.Call, _ShapeLink] | None = None,
@@ -5146,6 +5169,7 @@ def _file_index(
     functions: list[_PythonFunction] = []
     with _indexing_shape(relative):
         _collect_definitions(tree.body, relative, functions, _DefinitionScope())
+        functions = _shape_functions(relative, tree, functions)
         sites = _PythonShapeSites(
             relative, {id(item.node): item.identity for item in functions}, links or {},
         )
@@ -5365,7 +5389,9 @@ def _shape_identity(scope: _GeneralityScope, method: _Function) -> str:
         assert scope.parent is not None
         scope = scope.parent
     prefix = "".join(f"{name}." for name in reversed(owners))
-    return f"{scope.path}:{function_identity(method, prefix)}"
+    return assign_definition_identities([
+        (scope.path, function_identity(method, prefix), method.lineno)
+    ])[0]
 
 
 def _shape_imported_package(scope: _GeneralityScope | None, package: str) -> bool:
