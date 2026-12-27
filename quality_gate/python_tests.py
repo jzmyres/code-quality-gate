@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import ClassVar, TypedDict, TypeGuard
 
+from . import run_ledger
 from . import output_patterns, resources, shell_syntax, suite_probe, test_results
 from .suite_journal import journal_for
 from . import test_shards as test_shards
@@ -824,10 +825,11 @@ def probe_suite(
         )
     with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
-        child = run(
-            bind_environment(command, environment),
-            cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
-        )
+        with run_ledger.changing_state():
+            child = run(
+                bind_environment(command, environment),
+                cwd=root, env=environment, limits=RunLimits(budget_seconds=spec.budget_seconds),
+            )
         evidence = test_results.read_suite_evidence(report, child, temporary=temporary)
     if kind not in suite_probe.PROBES:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))

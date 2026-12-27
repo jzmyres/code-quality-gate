@@ -23,6 +23,7 @@ from itertools import islice
 from pathlib import Path, PurePath, PurePosixPath
 from typing import BinaryIO, ClassVar, Final, NamedTuple, TypedDict
 
+from . import run_ledger
 from .policy import (
     Builtin,
     CheckDef,
@@ -450,7 +451,8 @@ class Repository:
             *args,
         ]
         launch = run if self.execute is None else self.execute
-        result = launch(argv, env=self.env, limits=self.limits)
+        with run_ledger.shared():
+            result = launch(argv, env=self.env, limits=self.limits)
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed and result.returncode in expected:
             return result

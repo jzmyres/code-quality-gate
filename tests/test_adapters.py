@@ -214,10 +214,11 @@ class ArchitectureTests(unittest.TestCase):
             "graph_evidence", "guidance", "interface", "json_input", "ledger", "map_derived",
             "map_rows", "output_patterns", "payload", "policy",
             "report", "thresholds", "regexrun", "runner", "shell_syntax", "static_findings", "survey",
-            "tools", "identity", "launches", "suite_evidence",
+            "tools", "identity", "launches", "suite_evidence", "run_ledger",
         }
         for module in sorted(core | {"qg"}):
             path = GATE / "qg.py" if module == "qg" else GATE / "quality_gate" / f"{module}.py"
+            self.assertTrue(path.is_file(), f"missing core module {path}")
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for imported in _package_imports(tree):
                 if module != "adapters":
@@ -226,6 +227,12 @@ class ArchitectureTests(unittest.TestCase):
                             imported, core,
                             f"{path.relative_to(GATE)} imports quality_gate.{imported} outside the core",
                         )
+        try:
+            from quality_gate import run_ledger
+            report = run_ledger.report()
+        except NotImplementedError as error:
+            self.fail(f"command ledger module is not a working core module: {error}")
+        self.assertEqual(report["seconds"], 0.0)
         self._assert_language_drivers_belong_to_composition()
 
 

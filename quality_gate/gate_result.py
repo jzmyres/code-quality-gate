@@ -867,6 +867,7 @@ class RunDocument(CheckScope.Report, total=False):
     selected: list[str]
     preflight: Measurement
     change_cost: dict[str, int | dict[str, str]]
+    commands: Measurement
     ledger: list[LedgerEntry]
     rules: Measurement
 

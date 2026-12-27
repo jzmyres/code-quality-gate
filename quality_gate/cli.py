@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
-from . import checks, runner
+from . import checks, run_ledger, runner
 from .adapters import (
     MutationOptions, candidate_policy, language_drivers, load_config,
 )
@@ -17,7 +17,7 @@ from .files import (
     ReadRecord,
     Repository,
 )
-from .gate_result import RESULT_SCHEMA, RunDocument
+from .gate_result import RESULT_SCHEMA, RunDocument, measurement_payload
 from .interface import table
 from .policy import Config, ConfigDocument, GateError, UsageError
 from .survey import command_survey
@@ -196,6 +196,7 @@ def _error_document(message: str, policy_sha256: str | None) -> RunDocument:
         decision=runner.ExecutionOutcome.RUN_ERROR,
         state=runner.ExecutionOutcome.RUN_ERROR,
         checks=[],
+        commands=measurement_payload(run_ledger.report()),
         history={"status": "not measured", "reason": message},
         error=message,
     )

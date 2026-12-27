@@ -26,7 +26,7 @@ from types import FrameType, MappingProxyType
 from typing import Final, TypedDict
 
 from . import gate_result as gate_result
-from . import guidance, ledger, report, runner
+from . import guidance, ledger, report, run_ledger, runner
 from .adapter_core import AdapterContext, CatalogRule, ProfileRule
 from .adapters import (
     ADAPTERS,
@@ -1465,6 +1465,13 @@ def _record_next_items(document: gate_result.RunDocument) -> None:
         ]
 
 
+def _repeat_failure(root: Path, total_seconds: float, repeated_seconds: float) -> bool:
+    """Fail the gate's own tree when repeated commands cost more than a tenth of command time."""
+    if root.resolve() != _GATE_CHECKOUT.resolve():
+        return False
+    return repeated_seconds > total_seconds / 10
+
+
 def command_check(
     root: Path,
     config: Config,
@@ -1488,7 +1495,16 @@ def command_check(
             root, config, selection=selection, results=results, progress=progress,
         )
         _attach_run_measurements(root, document, results, selection=selection)
+        commands = run_ledger.report()
+        document["commands"] = measurement_payload(commands)
         code, document = identity.finish(code, document, notices)
+        if (
+            _repeat_failure(root, commands["seconds"], commands["repeated_seconds"])
+            and document["decision"] != ExecutionOutcome.RUN_ERROR
+        ):
+            document["decision"] = REJECTED
+            document["state"] = REJECTED
+            code = _decision_exit_code(REJECTED)
         ReadRecord.current().require_complete()
         document["guidance"] = run_guidance(catalog, (row["adapter"] for row in document["checks"]))
         _record_next_items(document)
@@ -1593,19 +1609,20 @@ def _catalog_languages() -> dict[str, tuple[str, ...]]:
 
 def _build_fixture(root: Path, fixture: _CatalogFixture) -> str | None:
     repository = Repository(root)
-    repository.run(["init", "-q", "--template="], "catalog fixture repository")
-    settings = ("user.name=catalog", "user.email=catalog@example.invalid", "commit.gpgsign=false")
-    identity = [argument for setting in settings for argument in ("-c", setting)]
-    for message, files in fixture.commits:
-        for relative, content in files.items():
-            target = root / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
-        repository.run(["add", "--all"], "catalog fixture files")
-        repository.run([*identity, "commit", "-q", "-m", message], "catalog fixture commit")
-    if len(fixture.commits) > 1:
-        base = repository.run(["rev-list", "--max-parents=0", "HEAD"], "catalog fixture base commit")
-        return base.stdout_text.strip()
+    with run_ledger.changing_state():
+        repository.run(["init", "-q", "--template="], "catalog fixture repository")
+        settings = ("user.name=catalog", "user.email=catalog@example.invalid", "commit.gpgsign=false")
+        identity = [argument for setting in settings for argument in ("-c", setting)]
+        for message, files in fixture.commits:
+            for relative, content in files.items():
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(content, encoding="utf-8")
+            repository.run(["add", "--all"], "catalog fixture files")
+            repository.run([*identity, "commit", "-q", "-m", message], "catalog fixture commit")
+        if len(fixture.commits) > 1:
+            base = repository.run(["rev-list", "--max-parents=0", "HEAD"], "catalog fixture base commit")
+            return base.stdout_text.strip()
     return None
 
 

@@ -10,6 +10,7 @@ from pathlib import Path
 
 from .graph_evidence import SourceReadError
 from .json_input import JsonObject, JsonValue, array, load_json, mapping
+from . import run_ledger
 from .policy import GateError, UnsupportedError
 from .runner import (
     CheckDeadline,
@@ -187,6 +188,13 @@ def _parse(
     return tree
 
 
+def _run_shfmt(argv: list[str], stdin: bytes, budget: int) -> RunResult:
+    with run_ledger.shared():
+        return run(
+            argv, stdin=stdin, limits=RunLimits(budget_seconds=budget, capture_limit=None),
+        )
+
+
 def parse_shell(
     content: bytes, filename: str, required_fields: ShellFields,
     *, verify_reproduction: bool = False,
@@ -200,9 +208,7 @@ def parse_shell(
             required_fields,
             parser=_ShellParserRuntime(
                 tool_binary=tool_binary,
-                run=lambda argv, stdin, budget: run(
-                    argv, stdin=stdin, limits=RunLimits(budget_seconds=budget, capture_limit=None)
-                ),
+                run=_run_shfmt,
                 execution_outcome=ExecutionOutcome.from_execution,
                 remaining_budget=CheckDeadline.remaining,
                 verify_reproduction=verify_reproduction,

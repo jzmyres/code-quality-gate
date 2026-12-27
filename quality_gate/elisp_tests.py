@@ -13,7 +13,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import ClassVar, NotRequired, TypedDict, TypeGuard
 
-from quality_gate import lint, resources, test_results
+from quality_gate import lint, resources, run_ledger, test_results
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.elisp_shards import lisp_string as lisp_string
 from quality_gate.elisp_shards import child_temporary, selected_worker_count
@@ -118,8 +118,9 @@ def _probe_version(context: AdapterContext) -> str:
     assert descriptor is not None
     budget = descriptor.budget_seconds(context.check.spec)
     CheckDeadline.mark("Emacs version check")
-    child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
-                cwd=context.root, limits=RunLimits(budget_seconds=budget))
+    with run_ledger.shared():
+        child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
+                    cwd=context.root, limits=RunLimits(budget_seconds=budget))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)
     if reason is not None:
         if child.execution == ExecutionOutcome.COMPLETED:
@@ -834,8 +835,9 @@ def probe_suite(
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
     with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
-        child = run(
-            suite_command(form, spec.load_path), cwd=root, env=environment,
-            limits=RunLimits(budget_seconds=spec.budget_seconds),
-        )
+        with run_ledger.changing_state():
+            child = run(
+                suite_command(form, spec.load_path), cwd=root, env=environment,
+                limits=RunLimits(budget_seconds=spec.budget_seconds),
+            )
         return test_results.read_suite_evidence(report, child, temporary=temporary)

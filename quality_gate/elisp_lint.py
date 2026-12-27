@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 from typing import Literal, TypedDict, TypeGuard
 
+from . import run_ledger
 from .elisp import BATCH_PREFIX, lint_command
 from .elisp_lang import definitions
 from .elisp_tests import (
@@ -138,8 +139,9 @@ def _batch_diagnostics(
 def measure(root: Path, files: list[str], spec: LintSpec) -> list[Diagnostic]:
     """Run isolated byte compilation and Checkdoc, returning diagnostics with file and line information."""
     CheckDeadline.mark("Emacs lint version check")
-    child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
-                cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
+    with run_ledger.shared():
+        child = run([*BATCH_PREFIX, "--eval", "(princ emacs-version)"],
+                    cwd=root, limits=RunLimits(budget_seconds=spec.budget_seconds))
     reason = version_reason(child, ELISP_MINIMUM_VERSION)
     if reason is not None:
         raise LintToolError("Emacs", files, reason)

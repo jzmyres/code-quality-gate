@@ -536,6 +536,8 @@ Top-level keys:
   reported separately.
 * `change_cost` - additions and removals against a resolved base. See [change cost](#change-cost).
 * `history` - Git churn and change coupling for the measured revision. See [history measurement](#history-measurement).
+* `commands` - the run's command ledger, including repeated questions, their cost and the total command
+  time. See [command ledger](#command-ledger).
 * `worklist_churn` - saved ranking input for the repository map and next items. `files` maps
   each rankable finding's path to its complete rename-following Git revision count, or null
   when Git reports zero revisions. `errors` maps paths whose churn could not be read to their
@@ -1131,6 +1133,42 @@ reason.
 | `functions[].stopped` | Null when mapping can continue through the window. Otherwise an object with `commit` and `reason`. A deletion, whole-range replacement or binary change can end mapping. The stopping commit counts when a hunk touches the span. A null `commit` marks a stop in the uncommitted changes used to align CRAP to the measured revision. |
 | `coupling` | Array of pairs meeting all thresholds, sorted by the `left` and `right` paths. `shared_revisions` counts eligible commits touching both paths. `degree` is `floor(100 × shared revisions / mean(revisions of left, revisions of right))`. |
 | `skipped_large_changesets` | Number of commits touching more than `max_changeset_size` files. Coupling excludes these commits. Churn includes them. |
+
+## Command ledger
+
+Every command the gate starts is identified by its question: its program, its arguments, its folder,
+its input and the content of the files the gate wrote for it. The random part of temporary names is
+left out: the run directory becomes `<run>`, and a temporary name becomes its prefix followed by `*`.
+File and tree arguments the gate wrote are identified by their content digest; a different input,
+manifest, tree or resolved tool or interpreter makes another question. The tool identity is the
+resolved executable and interpreter path with their file identities, and the content digest is the
+SHA-256 of that identity. The cost of taking each question is measured separately and reported as
+`question_seconds`.
+
+The `commands` object has these fields:
+
+| Field | Contents |
+| --- | --- |
+| `seconds` | Total elapsed seconds of every command started in the run, including commands marked as judging changing state. |
+| `question_seconds` | Seconds spent taking the questions of all commands, including shared answers served from the run cache. |
+| `repeated_seconds` | Sum of the elapsed seconds of every occurrence after the first of each repeated question. |
+| `repeated` | Up to ten repeated questions with the greatest `seconds`, ordered by descending `seconds`, then `program`, `arguments` and `folder`. |
+| `other_seconds` | Sum of the `seconds` of all repeated questions beyond the ten listed in `repeated`. |
+
+Each `repeated` entry has `program`, `tool`, `tool_sha256`, `arguments`, `folder`, `input`,
+`input_bytes`, `files`, `count`, `seconds` and `checks`. `input` is the SHA-256 of standard input or
+null, and `input_bytes` is its length. `files` lists each file or tree the gate wrote for the
+command, with `path`, `kind` (`file` or `tree`), its content `sha256` and total `bytes`. `count` is
+how often the question was asked, `seconds` is the elapsed seconds of all occurrences after the
+first, and `checks` lists the check IDs that asked, sorted and without duplicates; commands started
+outside a check have an empty list. Commands marked as judging changing state on purpose, such as a
+suite or a timing run, are never counted as repeats and occur neither in `repeated` nor in
+`repeated_seconds`.
+
+Shared answers live only in the run directory and are discarded when the run ends; nothing is cached
+between runs. The printed log does not list the command ledger. When the checked tree is the gate's
+own checkout, more repeated command seconds than one tenth of `seconds` makes the decision and state
+`rejected` (exit 1); other repositories report the ledger without changing the decision.
 
 ## Repository map
 

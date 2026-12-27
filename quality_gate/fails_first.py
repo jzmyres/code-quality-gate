@@ -10,6 +10,7 @@ from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, Never, NotRequired, TypedDict
 
+from . import run_ledger
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec, run_readers,
@@ -106,13 +107,14 @@ def _checkout(root: Path, base: str, target: Path) -> None:
     CheckDeadline.mark("fails-first base checkout")
     env = explicit_environment() | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     operation = f"checkout of base {base}"
-    Repository(root, env=env).run(
-        ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
-         "--", str(root), str(target)], operation,
-    )
-    Repository(target, env=env).run(
-        ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", base], operation,
-    )
+    with run_ledger.changing_state():
+        Repository(root, env=env).run(
+            ["clone", "--quiet", "--local", "--no-hardlinks", "--no-checkout", "--template=",
+             "--", str(root), str(target)], operation,
+        )
+        Repository(target, env=env).run(
+            ["-c", "core.hooksPath=/dev/null", "checkout", "--quiet", "--detach", base], operation,
+        )
 
 
 def _collection_failure(errors: Mapping[str, str]) -> str:

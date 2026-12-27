@@ -794,7 +794,7 @@ adapter = "lint"
                 check = self.check_by_id(document, name)
                 self.assertEqual((check["outcome"], report_text(check, "reason")), refusal, output(result))
         self.assertEqual(log.read_text().splitlines(),
-                         ["-Q --batch --eval (princ emacs-version)"] * 2)
+                         ["-Q --batch --eval (princ emacs-version)"])
 
     def test_oversized_emacs_versions_are_refused_by_every_elisp_check(self) -> None:
         """Exercise the integer limit, component bound and total text bound separately."""
@@ -816,7 +816,7 @@ adapter = "lint"
                         self.assertIn(repr(shown), reason)
                         self.assertLess(len(reason), len("emacs") + 288)
                 self.assertEqual(log.read_text().splitlines(),
-                                 ["-Q --batch --eval (princ emacs-version)"] * 2)
+                                 ["-Q --batch --eval (princ emacs-version)"])
 
     def assert_crap_names_the_refused_suite(
         self, document: dict[str, object], result: subprocess.CompletedProcess[str],
@@ -831,7 +831,7 @@ adapter = "lint"
                             *, truncated: bool = False, exit_code: int = 0) -> None:
         result, document = self.run_json()
         self.assertEqual(log.read_text().splitlines(),
-                         ["-Q --batch --eval (princ emacs-version)"] * 2)
+                         ["-Q --batch --eval (princ emacs-version)"])
         self.assertEqual(result.returncode, 1, output(result))
         self.assert_crap_names_the_refused_suite(document, result)
         for name in ("legacy-tests", "lint"):

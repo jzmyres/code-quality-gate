@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
-from . import compat_shims, embedded_programs, module_graph
+from . import compat_shims, embedded_programs, module_graph, run_ledger
 from . import swallowed_errors
 from . import names as naming
 from . import speculative_generality as generality
@@ -80,7 +80,8 @@ def _elisp_reports(root: Path, files: list[str], budget: int) -> list[_CommentRe
         command = [
             *comments_command(), str(manifest),
         ]
-        stdout = read_child(command, cwd=root, budget=budget)
+        with run_ledger.shared():
+            stdout = read_child(command, cwd=root, budget=budget)
     document = load_json(stdout.decode("utf-8"))
     return [_elisp_comment_report(row) for row in array(document, "Emacs comment report")]
 
@@ -157,9 +158,11 @@ def _form_batch(context: CommentSource, files: list[str], command: list[str]) ->
 def _run_reader(root: Path, files: list[str], command: list[str], budget: float) -> bytes:
     with Scratch.directory(prefix="qg-elisp-reader-") as directory:
         manifest = RunState(Path(directory)).write_source_manifest(files, ensure_ascii=False)
-        result = run(
-            [*command, str(manifest)], cwd=root, limits=RunLimits(budget_seconds=budget, capture_limit=None)
-        )
+        with run_ledger.shared():
+            result = run(
+                [*command, str(manifest)], cwd=root,
+                limits=RunLimits(budget_seconds=budget, capture_limit=None),
+            )
     return _reader_output(result)
 
 
@@ -322,11 +325,12 @@ def measure_program_definitions(
     safe_texts = [text.encode("utf-8", "replace").decode("utf-8") for text in texts]
     with Scratch.directory(prefix="qg-elisp-programs-") as directory:
         manifest = RunState(Path(directory)).write_source_manifest(safe_texts, ensure_ascii=False)
-        result = run(
-            [*list_command("(qg-elisp-list--program-counts-main)"), str(manifest)],
-            cwd=context.root,
-            limits=RunLimits(budget_seconds=context.budget, capture_limit=None),
-        )
+        with run_ledger.shared():
+            result = run(
+                [*list_command("(qg-elisp-list--program-counts-main)"), str(manifest)],
+                cwd=context.root,
+                limits=RunLimits(budget_seconds=context.budget, capture_limit=None),
+            )
     values = array(load_json(_reader_output(result).decode("utf-8")), "Emacs program counts")
     return _elisp_program_counts(values, len(texts))
 
@@ -505,8 +509,9 @@ def _read_graph_elisp(
             manifest = state.write_source_manifest({"sources": files}, ensure_ascii=False)
             CheckDeadline.mark("Emacs module graph")
             command = graph_command()
-            child = run([*command, str(manifest), str(report)], cwd=graph.root,
-                        limits=RunLimits(budget_seconds=graph.budget))
+            with run_ledger.shared():
+                child = run([*command, str(manifest), str(report)], cwd=graph.root,
+                            limits=RunLimits(budget_seconds=graph.budget))
             if not ExecutionOutcome.from_execution(child.execution).completed or child.returncode != 0:
                 status = f"Emacs execution {child.execution}, exit code {child.returncode}"
                 raise ValueError(child.error or child.stderr_text.strip() or status)
@@ -1184,10 +1189,11 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[FunctionSh
         )
         CheckDeadline.mark("Emacs Lisp function shapes")
         command = shape_command()
-        child = run(
-            [*command, str(manifest)], cwd=sources.root,
-            limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),
-        )
+        with run_ledger.shared():
+            child = run(
+                [*command, str(manifest)], cwd=sources.root,
+                limits=RunLimits(budget_seconds=_ELISP_SHAPE_READER_BUDGET_SECONDS, capture_limit=None),
+            )
     rows = array(load_json(_reader_output(child).decode("utf-8")), "Emacs function shape reports")
     indexes = dict(_elisp_shape_index(row, sources.suites) for row in rows)
     if len(indexes) != len(rows) or indexes.keys() != sources.contents.keys():

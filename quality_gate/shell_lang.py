@@ -14,7 +14,7 @@ from itertools import dropwhile, takewhile
 from pathlib import Path
 from types import NoneType
 
-from . import comments, compat_shims, embedded_programs
+from . import comments, compat_shims, embedded_programs, run_ledger
 from . import shell_syntax, swallowed_errors
 from .adapter_core import Measurement, Reporting
 from .definition_identity import Definition, distinguish
@@ -1328,12 +1328,13 @@ _SHELL_SYNTAX_BUDGET_SECONDS = 30
 
 
 def _bash_accepts(text: str, path: str) -> bool:
-    child = run(
-        ["bash", "-n"],
-        stdin=text.encode("utf-8", "replace"),
-        env=explicit_environment(),
-        limits=RunLimits(budget_seconds=_SHELL_SYNTAX_BUDGET_SECONDS),
-    )
+    with run_ledger.shared():
+        child = run(
+            ["bash", "-n"],
+            stdin=text.encode("utf-8", "replace"),
+            env=explicit_environment(),
+            limits=RunLimits(budget_seconds=_SHELL_SYNTAX_BUDGET_SECONDS),
+        )
     match child.execution, child.returncode:
         case ExecutionOutcome.COMPLETED, 0:
             return True

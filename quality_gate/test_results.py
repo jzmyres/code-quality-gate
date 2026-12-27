@@ -10,6 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, TypedDict
 
+from . import run_ledger
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
@@ -585,7 +586,7 @@ class SuiteDriver:
                 environment = explicit_environment() | dict(launch.environment) | {"TMPDIR": str(temporary)}
                 sampler.worker_argument = launch.worker_argument
                 CheckDeadline.mark("suite command")
-                with sampler:
+                with sampler, run_ledger.changing_state():
                     child = run(
                         bind_environment(launch.command, environment), cwd=context.root,
                         env=environment, stdin=launch.stdin,

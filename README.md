@@ -864,6 +864,19 @@ in `skipped_large_changesets` and includes those changesets in churn. Each `coup
 `left` and `right` paths, `shared_revisions` and `degree`. See the
 [history measurement fields](docs/SCHEMA.md#history-measurement).
 
+### Command ledger
+
+`check --json` reports a `commands` object for the run. It identifies every started command by its
+question (program, arguments, folder, input and the content of files the gate wrote for it), with
+random temporary names left out. Repeated questions list their count, the seconds of all but the
+first occurrence, the checks that asked and up to ten costliest rows, with the remaining cost in
+`other_seconds`; `seconds` is the total command time and `question_seconds` is the cost of taking the
+questions. Commands that judge changing state on purpose, such as suites and timing runs, are not
+repeats. Answers are shared only inside one run, never between runs. The printed log does not list
+the ledger. The gate's own checkout is rejected when repeated seconds exceed one tenth of its command
+time; other repositories only report the ledger. See the
+[command ledger fields](docs/SCHEMA.md#command-ledger).
+
 ### Repository map
 
 ```sh
