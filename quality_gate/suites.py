@@ -36,13 +36,13 @@ def _parse(
     )
 
 
-def run_tests(context: AdapterContext, only: str | None = None) -> CheckResult:
-    """Resolve the configured driver for a whole suite or one named test."""
+def _run_tests(context: AdapterContext) -> CheckResult:
+    """Resolve the configured driver for a whole suite."""
     language = context.check.suite_language
     driver = SuiteDriver.declared(context.language_drivers, language)
     if driver is None:
         raise policy.GateError(f"check {context.check.id}: no suite driver for {language}")
-    return driver.run(context, CaseSelection(only=only))
+    return driver.run(context, CaseSelection())
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
@@ -71,7 +71,7 @@ ADAPTER = AdapterDescriptor(
     NAME,
     (),
     None,
-    run_tests,
+    _run_tests,
     budget=spec_budget,
     parser_validates_keys=True,
     runs_suite=True,

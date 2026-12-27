@@ -880,26 +880,6 @@ class PackageOrigin(unittest.TestCase):
                 self.assertIn(detail, result.stderr)
                 self.assertIn("the adapter supplies the worker count", result.stderr)
 
-    def test_python_tests_refuses_a_policy_selection(self) -> None:
-        test_id = "test_sample.Sample.test_passes"
-        self.add_test("test_sample", "    def test_passes(self):\n        pass\n")
-        for command, selection in (
-            ([SHARD_RUNNER, "-s", "tests"], ["--only", test_id]),
-            ([SHARD_RUNNER, "-s", "tests"], [f"--only={test_id}"]),
-            ([SHARD_RUNNER, "-s", "tests"], ["--on", test_id]),
-            (["-m", "unittest"], ["--only", test_id, "discover", "-s", "tests"]),
-        ):
-            with self.subTest(command=command, selection=selection):
-                argv = ["{python}", *command, *selection]
-                self.write_config(tests_config(run=json.dumps(argv)))
-                result, document = self.run_tests()
-                self.assertEqual(document["decision"], "error")
-                self.assertIn(
-                    f"checks.tests.python.run: --only {test_id!r}: the adapter supplies the selection",
-                    result.stderr,
-                )
-                self.assertEqual(result.returncode, 2, output(result))
-
     def test_shard_suite_reports_unittest_import_error_id(self) -> None:
         self.use_shard_runner()
         self.add_file("tests/test_broken.py", "raise ImportError('broken fixture import')\n")
@@ -1772,7 +1752,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             mock.patch.object(test_results, "run", return_value=child),
             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
         ):
-            return suites.run_tests(context)
+            return suites._run_tests(context)
 
     def counts(self, combined: str) -> CheckResult:
         data_dir = self.result_report_path().parent
@@ -1916,19 +1896,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
         self.assertIsNone(error)
         assert records is not None
         self.assertEqual([record.assertions for record in records], [2])
-
-    def test_pytest_selection_with_an_invalid_xdist_worker_is_refused(self) -> None:
-        name = "tests/test_sample.py::test_good"
-        path = self.result_report_path()
-        path.write_text(json.dumps([{
-            "id": name, "outcome": "passed", "condition": None,
-            "path": "tests/test_sample.py", "line": 1, "cpu_seconds": 0.1, "duration_seconds": 0.1,
-            "worker_pid": 1234, "xdist_worker": 0, "started_at": 10.0, "ended_at": 10.5,
-        }]), encoding="utf-8")
-        records, error = python_tests._pytest_result_report(path, only=name)
-        self.assertIsNone(records)
-        self.assertIn(f"expected one executed pytest row for {name!r}", error or "")
-        self.assertIn("pytest result 0: expected str", error or "")
 
     def test_pytest_row_of_a_worker_without_a_saved_dataset_is_refused(self) -> None:
         path = self.result_report_path()
@@ -2198,7 +2165,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                 mock.patch.object(test_results, "run", return_value=child),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
-                result = suites.run_tests(context)
+                result = suites._run_tests(context)
                 rows = result.report_fields.get("running_tests")
                 self.assertEqual(None if rows is None else [row["id"] for row in rows], names)
                 self.assertIn(reason, result.reason or "")
@@ -2215,7 +2182,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             mock.patch.object(python_tests, "_coverage_prefix", side_effect=error),
             contextlib.redirect_stderr(io.StringIO()),
         ):
-            return suites.run_tests(context)
+            return suites._run_tests(context)
 
     def test_setup_reports_an_unsupported_coverage_install(self) -> None:
         setup = self.setup_failure(
@@ -2280,7 +2247,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
                     mock.patch.object(python_tests, "_result_report") as read_report,
                     contextlib.redirect_stderr(io.StringIO()),
                 ):
-                    result = suites.run_tests(context)
+                    result = suites._run_tests(context)
                 read_report.assert_not_called()
             assert result is not None
             self.assertEqual(result.outcome, outcome)
@@ -2511,18 +2478,6 @@ class SuiteProbeEntryTests(unittest.TestCase):
             record, = json.loads(report.read_text(encoding="utf-8"))
             self.assertEqual(record["assertions"], expected)
 
-    def test_pytest_run_writes_the_cost_report_for_the_selected_test(self) -> None:
-        report = self.root / "cost.json"
-        selected = "tests/test_probe.py::PassingTest::test_passes"
-        with contextlib.redirect_stdout(io.StringIO()):
-            status = suite_probe._pytest_run([str(report), "--capture=no", "tests", "--only", selected])
-        self.assertEqual(status, 0)
-        records = json.loads(report.read_text(encoding="utf-8"))
-        outcomes = {record["id"]: record["outcome"] for record in records}
-        self.assertEqual(outcomes, {
-            "tests/test_probe.py::PassingTest::test_other": "not run",
-            selected: "passed",
-        })
 
 
 class SuiteProbeHelperTests(unittest.TestCase):

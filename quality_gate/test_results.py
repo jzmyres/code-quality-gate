@@ -14,7 +14,7 @@ from typing import Literal, NamedTuple, Protocol, TypedDict
 from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
-    CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload,
+    CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload, reported_test_rows,
 )
 from .suite_evidence import CoverageEvidence as CoverageEvidence, EdebugDefinition, SuiteCoverage
 from .suite_journal import read as read_journal
@@ -26,7 +26,7 @@ from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result
 from .runner import (
-    CheckDeadline, Diagnostics, ExecutionOutcome, RunLimits, RunResult, Scratch, Workers,
+    CheckDeadline, Diagnostics, ExecutionOutcome, RunLimits, RunResult, Scratch,
     bind_environment, explicit_environment,
 )
 from .runner import run as run
@@ -342,11 +342,6 @@ def _sampled_workers(rows: list[TestResultRow], sampler: Sampler, *, sharded: bo
     return pids or None
 
 
-def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
-    """Retrieve the test rows produced by a suite adapter, if it records individual cases."""
-    return result.report_fields.get("test_results", [])
-
-
 def _report_resources(
     context: AdapterContext, result: CheckResult, sampler: Sampler, *, sharded: bool = False,
 ) -> CheckResult:
@@ -417,9 +412,8 @@ def _record_memory_failures(
 
 @dataclass(frozen=True, kw_only=True)
 class CaseSelection:
-    """Choose one named case, the cases of some files, or every case outside the excluded files."""
+    """Choose the cases of some files, or every case outside the excluded files."""
     files: tuple[str, ...] | None = None
-    only: str | None = None
     reached: frozenset[str] = frozenset()
     excluded: tuple[str, ...] = ()
 
@@ -434,13 +428,6 @@ class SuiteRequest:
     """Describe one request to a language suite command."""
     temporary: Path
     cases: CaseSelection
-
-    def worker_limit(self) -> int:
-        """Reserve one worker for an isolated test and the configured pool for a suite."""
-        try:
-            return Workers.default() if self.cases.only is None else 1
-        except OSError as error:
-            raise SuiteConfigurationError(str(error)) from error
 
 
 @dataclass
@@ -568,11 +555,9 @@ class SuiteDriver:
     keys: tuple[str, ...]
     parse: Callable[[RawTable, Path | None, Path, str], SuiteSpec]
     command: Callable[[AdapterContext, SuiteRequest], SuiteLaunch | SuiteRead]
-    run_alone: Callable[[AdapterContext, str], CheckResult] | None
     instrumented_languages: frozenset[str]
     missing_test_cpu_reason: str
     probe: _SuiteProbe
-    statements: Callable[[str], set[str]]
     definitions: Callable[[AdapterSpec, Path, list[str]], Iterable[Definition]] | None = None
     location_coverage: str = "none"
     full_measurement_reason: str | None = None

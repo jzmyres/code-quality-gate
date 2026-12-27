@@ -23,6 +23,7 @@ from .policy import (
     MeasurementSource,
     ParsedSpec,
     PolicyParser,
+    Prerequisites,
     PolicyTable,
     CHECK_BUDGET_SECONDS,
     RawTable,
@@ -133,22 +134,9 @@ class SourceGap(NamedTuple):
     driver: str
 
 
-def _test_check_dependencies(
-    requires: str | None, earlier: list[CheckDef], coverage: str | None = None,
-) -> list[str]:
-    """Use the named suite or all earlier suites providing the required evidence."""
-    if requires is not None:
-        return [requires]
-    matches: Callable[[CheckDef], bool] = (
-        (lambda check: coverage in check.suite_coverage) if coverage is not None
-        else (lambda check: check.produces_tests)
-    )
-    return [check.id for check in earlier if matches(check)]
-
-
 @dataclass(frozen=True)
 class AdapterDescriptor:
-    """Describe an adapter. A sampled measurement can vary on reruns of the same tree."""
+    """Declare the evidence a check provides and the prerequisites it needs."""
 
     name: str
     keys: tuple[str, ...]
@@ -158,9 +146,8 @@ class AdapterDescriptor:
     display: Callable[[float], str] = thresholds.format_number
     subject_noun: str = ""
     failure_wording: str = "metric"
-    requires_adapter: str | None = None
     requires_suite_coverage: str | None = None
-    requires_tests: bool = False
+    prerequisites: Prerequisites | None = None
     suite_evidence: bool = False
     budget: Callable[[AdapterSpec], int] | None = None
     parser_validates_keys: bool = False
@@ -174,14 +161,11 @@ class AdapterDescriptor:
     layer: str | None = None
     map_fields: tuple[str, ...] = ()
     change_check: bool = False
-    sampled: bool = False
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None = None
     full_measurement_reason: str | None = None
     read_only_graph: bool = False
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
-    depends_on_prior_suite_coverage: bool = True
-    provides_suite_coverage: bool = False
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
     declaration_evidence: str | None = None
     declared_after: tuple[str, ...] = ()
@@ -264,33 +248,13 @@ class AdapterDescriptor:
         return tuple(ADAPTERS)
 
     @property
-    def needs_suite_evidence(self) -> bool:
-        """Report whether the adapter consumes suite evidence: test outcomes or another adapter's result."""
-        return self.requires_tests or self.requires_adapter is not None or self.suite_evidence
-
-    @property
     def needs_suite(self) -> bool:
         """Report whether the adapter runs a test suite or consumes a suite's evidence."""
-        return self.runs_suite or self.needs_suite_evidence
+        return self.runs_suite or self.suite_evidence
 
     def budget_seconds(self, spec: AdapterSpec) -> int:
         """Return the configured execution limit or the standard budget."""
         return CHECK_BUDGET_SECONDS if self.budget is None else self.budget(spec)
-
-    def required_checks(
-        self, requires: str | None, earlier: list[CheckDef]
-    ) -> tuple[str, ...]:
-        """Return the required check ids from the validated earlier checks."""
-        if not self.requires_tests:
-            return tuple(_test_check_dependencies(requires, []))
-        dependencies = _test_check_dependencies(requires, earlier, self.requires_suite_coverage)
-        if self.depends_on_prior_suite_coverage:
-            for check in earlier:
-                descriptor = check.descriptor
-                assert descriptor is not None
-                if descriptor.provides_suite_coverage:
-                    dependencies.append(check.id)
-        return tuple(dependencies)
 
 
 @runtime_checkable

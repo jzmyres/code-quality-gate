@@ -12,7 +12,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import TypedDict, Unpack
 from unittest import mock
@@ -36,7 +36,7 @@ from support import (
     stub_check_result,
     with_clones,
 )
-from support_adapters import STUB_ADAPTER
+from support_adapters import STUB_ADAPTER, chain_adapter
 from support_crap import crap_config
 
 from quality_gate import python_tests, runner
@@ -74,33 +74,20 @@ class _SelectedCheckOptions(TypedDict):
     dependencies: _DispatchDependencies
 
 
-@dataclass(frozen=True)
-class _ChainSpec:
-    requires: str
-
-
-def _parse_chain(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
-    requires = policy.PolicyTable(raw, path, full_key).string("requires")
-    return ParsedSpec(
-        _ChainSpec(requires=requires), "chain/1", ("static",),
-        requires=requires,
-    )
+def _parse_chain(_raw: RawTable, _root: Path, _path: Path, _full_key: str) -> ParsedSpec:
+    return ParsedSpec(None, "chain/1", ("static",))
 
 
 def _run_chain(context: AdapterContext) -> CheckResult:
     result: CheckResult = stub_check_result(context.check, 60)
-    spec = context.check.spec
-    assert isinstance(spec, _ChainSpec)
-    required = spec.requires
+    required, = context.check.required
     if not context.prior[required].is_satisfied():
         result.outcome = "unsupported"
         result.reason = f"{required} did not pass"
     return result
 
 
-CHAIN_STUB = replace(
-    STUB_ADAPTER, name="chain-stub", keys=("requires",), parse=_parse_chain, run=_run_chain,
-)
+CHAIN_STUB = replace(STUB_ADAPTER, name="chain-stub", parse=_parse_chain, run=_run_chain)
 
 
 GRAPH_BASE = BASE_CONFIG
@@ -123,31 +110,19 @@ def _chars_block(identifier: str) -> str:
     ])
 
 
-def _chain_block(identifier: str, requires: str) -> str:
-    return "\n".join([
-        f"[checks.{identifier}]",
-        'adapter = "chain-stub"',
-        f'requires = "{requires}"',
-    ])
+def _chain_block(identifier: str) -> str:
+    return f'[checks.{identifier}]\nadapter = "chain-stub"'
 
 
-def _parse_test_chain(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
-    requires = policy.PolicyTable(raw, path, full_key).string("requires")
-    return ParsedSpec(
-        _ChainSpec(requires=requires), "chain/1", ("tests",),
-        requires=requires,
-    )
+def _parse_test_chain(_raw: RawTable, _root: Path, _path: Path, _full_key: str) -> ParsedSpec:
+    return ParsedSpec(None, "chain/1", ("tests",))
 
 
 TEST_CHAIN_STUB = replace(CHAIN_STUB, name="test-chain-stub", parse=_parse_test_chain)
 
 
-def _test_chain_block(identifier: str, requires: str) -> str:
-    return "\n".join([
-        f"[checks.{identifier}]",
-        'adapter = "test-chain-stub"',
-        f'requires = "{requires}"',
-    ])
+def _test_chain_block(identifier: str) -> str:
+    return f'[checks.{identifier}]\nadapter = "test-chain-stub"'
 
 
 def _suite_block(identifier: str) -> str:
@@ -333,17 +308,7 @@ adapter = "module_graph"
 
     def expected_ids(self) -> set[str]:
         declared = tomllib.loads(self.read_file("quality-gate.toml"))["checks"]
-        builtins = {"inventory", "hygiene"}
-        pending = list(declared)
-        expected = set(builtins)
-        while pending:
-            identifier = pending.pop()
-            if identifier in expected:
-                continue
-            expected.add(identifier)
-            if "requires" in declared[identifier]:
-                pending.append(declared[identifier]["requires"])
-        return expected
+        return {"inventory", "hygiene", *declared}
 
     def assert_result_identity(self, document: _Record) -> None:
         revision = self.git("rev-parse", "HEAD").stdout.strip()
@@ -514,7 +479,7 @@ class Discovery(unittest.TestCase):
 
     def test_dirty_only_run_records_prerequisites_and_the_policy_bytes_used(self) -> None:
         original = _policy_with([
-            _chain_block("first", "smoke"), _chain_block("last", "first"),
+            _chain_block("first"), _chain_block("last"),
             _chars_block("unselected"),
         ])
         self.write_config(original)
@@ -530,7 +495,7 @@ class Discovery(unittest.TestCase):
             return result
 
         with (
-            mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}),
+            mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: chain_adapter(CHAIN_STUB)}),
             mock.patch.object(checks, "_run_selected_check", side_effect=replace_policy),
         ):
             result, document = self.run_json("--only", "last")
@@ -715,14 +680,14 @@ tests_pattern = '(NOMATCH)'
 
     def test_configured_and_builtin_rows_follow_fixture_order(self) -> None:
         text = _policy_with([
-            _chain_block("later", "smoke"), _chain_block("last", "later"),
+            _chain_block("later"), _chain_block("last"),
             _chars_block("outside"),
             '[checks.comments]\nadapter = "comments"',
         ]) + self.module_policy
         self.write_config(text)
         self.commit_all()
         self.add_file("a.py", "print('a')\n# private fixture marker\n")
-        with mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}):
+        with mock.patch.dict(adapters.ADAPTERS, {CHAIN_STUB.name: chain_adapter(CHAIN_STUB)}):
             result, _ = self.run_json("--diff-base", "HEAD", "--only", "last", "comments", "module-graph")
         self.assertEqual(result.returncode, 1, output(result))
 
@@ -837,7 +802,7 @@ class FailureCauseTests(FixtureCase):
 
     def run_with_test_chain(self) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
         with mock.patch.dict(
-            adapters.ADAPTERS, {TEST_CHAIN_STUB.name: TEST_CHAIN_STUB}
+            adapters.ADAPTERS, {TEST_CHAIN_STUB.name: chain_adapter(TEST_CHAIN_STUB)}
         ):
             return self.run_json()
 
@@ -891,11 +856,11 @@ class FailureCauseTests(FixtureCase):
         self.add_file("bad.py", "\x00\n")
         self.write_config(_policy_only([
             _chars_block("a"),
-            _chain_block("b", "a"),
-            _chain_block("c", "b"),
+            _chain_block("b"),
+            _chain_block("c"),
         ]))
         with mock.patch.dict(
-            adapters.ADAPTERS, {CHAIN_STUB.name: CHAIN_STUB}
+            adapters.ADAPTERS, {CHAIN_STUB.name: chain_adapter(CHAIN_STUB)}
         ):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
@@ -952,9 +917,9 @@ class FailureCauseTests(FixtureCase):
         self.add_file("bad.py", "\x00\n")
         self.write_config(_policy_only([
             _suite_block("a"),
-            _test_chain_block("b", "a"),
+            _test_chain_block("b"),
             _chars_block("d"),
-            _test_chain_block("c", "d"),
+            _test_chain_block("c"),
             _verification_block(),
         ]))
         result, document = self.run_with_test_chain()

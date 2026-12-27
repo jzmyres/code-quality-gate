@@ -13,7 +13,7 @@ from unittest import mock
 
 from support import GATE, DrivenClock, FixtureCase, output
 
-from quality_gate import adapters, checks, clones, crap, module_depth, shape, test_cost
+from quality_gate import adapters, checks, clones, crap, module_depth, shape
 from quality_gate.json_input import JsonObject
 from quality_gate.policy import UsageError
 
@@ -25,11 +25,6 @@ _CODE_SHAPE = (
     "swallowed_errors", "comments", "names",
 )
 _ANALYSER_AND_POLICY = ("lint", "types", "unused", "inventory", "hygiene")
-_MEASURED_AND_OWNERSHIP = (
-    "crap", "clones", "source_chars", "path_scope", "module_graph", "module_depth", "surface_owner",
-    "env_surface", "secrets",
-)
-_EVIDENCE_ADAPTERS = ("tests", "test_cost", "fails_first", "verification")
 _LANGUAGES = ("python", "lisp", "bash")
 _NEEDS_PATH_TYPE = "fixture data holds regular files only"
 _NEEDS_PERMISSION = "fixture data holds readable files only"
@@ -262,11 +257,10 @@ class CatalogFixtureTests(_CatalogCase):
             "verification-skipped-python-*.toml", "verification-not-run-python-*.toml",
         )
 
-    def test_evidence_rules_for_bash_suites_and_test_cost(self) -> None:
-        self.prove_files("tests-*-bash-*.toml", "test_cost-*.toml")
-
     def test_evidence_rules_for_lisp_suites_and_passing_tests(self) -> None:
-        self.prove_files("tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml")
+        self.prove_files(
+            "tests-*-bash-*.toml", "tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml",
+        )
 
     def test_evidence_rules_for_lisp_red_and_unrunnable_tests(self) -> None:
         self.prove_files(
@@ -343,12 +337,12 @@ class CatalogBoundTests(_CatalogCase):
             "crap": (crap, "DEFAULT_CRAP_THRESHOLD", {"flag": 7.0, "pass": 5.999}),
             "clones": (clones, "DEFAULT_MIN_TOKENS", {"flag": 51, "pass": 49}),
         }
-        profiles = {
-            name: adapters.ADAPTERS[name].profile_rule
-            for name in (*_MEASURED_AND_OWNERSHIP, *_EVIDENCE_ADAPTERS)
+        bounded = {
+            name for name, adapter in adapters.ADAPTERS.items()
+            if name not in (*_CODE_SHAPE, *_ANALYSER_AND_POLICY)
+            and (adapter.profile_rule.threshold or adapter.profile_rule.limits)
         }
-        bounded = {name for name, rule in profiles.items() if rule.threshold or rule.limits}
-        self.assertEqual(bounded, set(bounds) | {"module_depth", "test_cost"})
+        self.assertEqual(bounded, set(bounds) | {"module_depth"})
         for adapter, (module, default, moves) in bounds.items():
             for expect, moved in moves.items():
                 with self.subTest(adapter=adapter, bound=moved):
@@ -377,20 +371,6 @@ class CatalogBoundTests(_CatalogCase):
                     self.assertRegex(
                         result.stderr, rf"{fixture}: module_depth/\w+: expected {expect}, got ",
                     )
-
-    def test_a_moved_test_cost_bound_fails_the_fixtures_beside_it(self) -> None:
-        moves = {
-            "flag": (120.0, "expected flag, got no finding"),
-            "pass": (0.5, "expected pass, got test_cost/test-cost"),
-        }
-        for expect, (moved, problem) in moves.items():
-            with self.subTest(expect=expect):
-                shutil.rmtree(self.cases())
-                fixture = self.collect(f"test_cost-test-cost-any-{expect}.toml")[0]
-                with mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", moved):
-                    result = self.catalog()
-                self.assertEqual(result.returncode, 1, output(result))
-                self.assertIn(f"{fixture}: test_cost/test-cost: {problem}", result.stderr)
 
 
 class CatalogCommandTests(_CatalogCase):

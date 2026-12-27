@@ -30,6 +30,3 @@ load_path = ["quality_gate/elisp"]
 
 [checks.module-depth]
 adapter = "module_depth"
-
-[checks.test-cost]
-adapter = "test_cost"

@@ -58,7 +58,7 @@ Rules:
   language, with no policy edit.
 - A policy declares only what the gate cannot know: test suites and their commands, time limits
   with a reason, import and load paths, the package error root, untyped-data sources beyond the
-  gate's own for a language, and checks outside the standard (`module_depth`, `test_cost`).
+  gate's own for a language, and checks outside the standard (`module_depth`).
 - The standard profile fixes the gate's own values. A key that a check table does not accept is
   refused as an unknown key, naming the keys that are allowed; no policy key changes those fixed
   values. [profile](checks/profile.md) lists the fixed values and required checks.
@@ -71,7 +71,7 @@ Rules:
   and `base` keys are unknown keys and are refused.
 - CRAP is not declared. Every production language is scored from the coverage of every suite that
   measures that language; a language with code and no such suite is refused by its name. CRAP,
-  clones, shape and test-cost bounds and their reasons are gate data.
+  clones, shape and module-depth bounds and their reasons are gate data.
 - An optional check outside the standard keeps its adapter keys except the gate-owned bounds.
 - `reasons` gives each configured integer key in a check table a non-empty reason. A reason for an
   absent key is refused.
@@ -221,44 +221,6 @@ A package initializer has its package's dotted name and its explicit `.__init__`
 A file can also have multiple dotted names when configured roots overlap. Graph extraction fails
 when two files in its inputs provide the same dotted name.
 
-### Test cost measurement
-
-The `test_cost` adapter reports `metric_version = "test-cost/4"`. It uses the pooled
-`measurement.median_cpu_seconds` of the original suite runs as the denominator for all readings.
-The gate allows 153 check medians for an unchanged test, and 38 for a new, assertion-altered or
-setup-changed native test ID as classified by fails-first. Whether a test changed selects its ceiling and nothing else.
-`measurement.changed_test_scope` gives the base or the reason the scope could not be measured.
-Without a judged diff base the general ceiling applies.
-
-Every test whose in-run reading exceeds its applicable limit is a candidate, changed or not, and so is
-each part of a split test whose parts exceed the limit together. A `test_cost/split` finding's
-`measurement` carries `origin`, `parts` and their total `cost_medians`.
-Re-runs execute one native ID at a time in subject order, in a fresh process with the suite's
-command, environment and coverage instrumentation. The temporary evidence is removed after each
-result is read. The alone CPU divided by the original check median determines the candidate's
-verdict. A failing alone run, missing adapter support, unusable evidence or an exhausted test-cost
-budget leaves the candidate and check `not measured`. Both unittest entry points and pytest
-support re-runs. A pytest re-run selects a single native node ID with the suite's configured xdist
-options.
-
-`measurement.slowest_tests` ranks up to ten test rows and `measurement.changed_tests` lists
-measured changed tests in subject order. Test rows and finding measurements carry
-`cost_medians`, `cpu_seconds`, `wall_seconds`, and `reading` (`in-run` or `alone`).
-Changed-test rows include `in_run_cost_medians`, `in_run_cpu_seconds` and `confirmed`. Every
-candidate, changed or not, includes its in-run reading in `in_run_cost_medians` and
-`in_run_cpu_seconds`, and `alone_cost_medians` when a re-run yields usable evidence. `confirmed`
-is true when the alone cost exceeds the applicable limit. When a candidate cannot be judged, its
-`alone` object carries a `status` of `not measured` and a reason.
-
-| `measurement.confirmation` field | Count |
-|---|---|
-| `candidates` | Tests, changed or not, that exceed their applicable in-run limit alone or as the parts of a split test |
-| `rerun` | Candidates re-run alone |
-| `confirmed` | Candidates whose alone reading confirms a violation |
-| `not_measured` | Candidates whose alone reading could not be judged |
-
-See [test_cost policy and reporting](checks/test_cost.md).
-
 ### Evidence
 
 Each adapter's parser declares the evidence for the configured check.
@@ -267,7 +229,6 @@ The same `tests` evidence identifies producers for verification:
 | Adapter | Evidence |
 |---|---|
 | `tests` | `tests` |
-| `test_cost` | `static` |
 | `lint` | `static` |
 | `types` | `static` |
 | `untyped_interior` | `static` |
@@ -483,7 +444,7 @@ Top-level keys:
   each rule that reads a language some check of its adapter has a `measured` [ledger](#standard-profile)
   row for, and each repository-wide rule whose check completed with a `pass` or `fail` outcome.
   `not_run` names the rest, including those of the optional
-  adapters `module_depth` and `test_cost` when the policy does not enable them. The `check: passed` line gives the same two lists. A finding whose `rule` is outside its
+  adapter `module_depth` when the policy does not enable it. The `check: passed` line gives the same two lists. A finding whose `rule` is outside its
   adapter's catalog makes the decision `error`. Every catalog rule id is `<adapter>/<rule>`; each adapter descriptor names its rules with
   the exact languages its evidence drivers read, and the built-in `inventory` and `hygiene`
   checks are catalog entries in the same form. A delegated analyser is one rule for its
@@ -711,7 +672,7 @@ Check keys:
   ERT rows also have boolean `expected` and include a string `condition` for unexpected results.
   Native ERT totals exclude quits and non-local exits from the completed and skipped counts.
   Positions distinguish repeated unittest IDs. The built-in unittest shard runner
-  accounts for every occurrence and uses the configured worker count with `--only` and the judged base.
+  accounts for every occurrence and uses the configured worker count and the judged base.
   An empty array represents a validated report with zero terminal occurrences. The field is
   absent if evidence is unavailable or the adapter cannot supply native per-test evidence.
 
@@ -1087,10 +1048,9 @@ Shell CRAP omits `public`.
 
 ### Roots and consequences
 
-A failed check is a **consequence** when the gate itself can name its cause: its
-`requires` check is unsatisfied, or, without `requires`, a check it measures tests
-from is unsatisfied (a test-measuring check depends on every earlier check that
-produces `tests` evidence). A chain resolves to its roots, deduplicated in summary
+A failed check is a **consequence** when a prerequisite is unsatisfied. CRAP requires the
+suites covering its language. Verification requires every producer of `tests` evidence and
+every CRAP check reporting excluded lines. A chain resolves to its roots, deduplicated in summary
 order, which is the order of the checks in the policy. Every other failure is a root.
 The rule is decided from the policy and the results' `satisfied` status, never
 from message text.
@@ -1175,9 +1135,8 @@ suite or a timing run, are never counted as repeats and occur neither in `repeat
 `repeated_seconds`.
 
 Shared answers live only in the run directory and are discarded when the run ends; nothing is cached
-between runs. The printed log does not list the command ledger. When the checked tree is the gate's
-own checkout, more repeated command seconds than one tenth of `seconds` makes the decision and state
-`rejected` (exit 1); other repositories report the ledger without changing the decision.
+between runs. The printed log does not list the command ledger. Every repository reports the ledger
+without changing the decision.
 
 ## Repository map
 

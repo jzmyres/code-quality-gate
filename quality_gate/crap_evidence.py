@@ -50,7 +50,6 @@ class CrapDriver:
     measure: Callable[[AdapterContext, list[str]], CrapFacts]
     check_id: str
     metric_version: str
-    provides_suite_coverage: bool = False
     declaration_evidence: str | None = None
 
 

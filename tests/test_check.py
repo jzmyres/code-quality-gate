@@ -70,17 +70,8 @@ tools = importlib.import_module("quality_gate.tools")
 runner = importlib.import_module("quality_gate.runner")
 
 
-@dataclasses.dataclass(frozen=True)
-class _RequiresSpec:
-    requires: str
-
-
-def _parse_requires(raw: RawTable, root: Path, path: Path, full_key: str) -> ParsedSpec:
-    required = policy.PolicyTable(raw, path, full_key).string("requires")
-    return ParsedSpec(
-        _RequiresSpec(requires=required), "requires/1", ("static",),
-        requires=required,
-    )
+def _parse_requires(_raw: RawTable, _root: Path, _path: Path, _full_key: str) -> ParsedSpec:
+    return ParsedSpec(None, "requires/1", ("static",))
 
 
 def _run_requires(context: AdapterContext) -> CheckResult:
@@ -88,7 +79,8 @@ def _run_requires(context: AdapterContext) -> CheckResult:
 
 
 REQUIRES_STUB = dataclasses.replace(
-    STUB_ADAPTER, name="requires-stub", keys=("requires",), parse=_parse_requires, run=_run_requires,
+    adapters.ADAPTERS["verification"], name="requires-stub", parse=_parse_requires, run=_run_requires,
+    profile_rule=STUB_ADAPTER.profile_rule, source_gaps=None,
 )
 
 
@@ -443,7 +435,7 @@ class PartialRunTests(FixtureCase):
             "        self.assertTrue(Path('a.py').is_file())\n",
         )
         self.write_config(
-            tests_config() + '[checks.verify]\nadapter = "requires-stub"\nrequires = "tests"\n'
+            tests_config() + '[checks.verify]\nadapter = "requires-stub"\n'
         )
         with mock.patch.dict(adapters.ADAPTERS, {REQUIRES_STUB.name: REQUIRES_STUB}):
             result, document = self.run_json("--only", "verify", env=self.default_tool_env())
@@ -579,7 +571,7 @@ class ConcurrentCheckTests(FixtureCase):
         )
 
         def parse_stub(_raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedSpec:
-            return ParsedSpec(_RequiresSpec(requires=""), "requires/1", ("tests",))
+            return ParsedSpec(None, "requires/1", ("tests",))
 
         def run_logged(context: AdapterContext) -> CheckResult:
             self.record_check_run(context)
@@ -597,7 +589,6 @@ class ConcurrentCheckTests(FixtureCase):
             "suite-stub": dataclasses.replace(pooled, name="suite-stub", runs_suite=True),
             "module_graph": dataclasses.replace(adapters.ADAPTERS["module_graph"], run=run_logged),
             REQUIRES_STUB.name: dataclasses.replace(REQUIRES_STUB, run=run_logged),
-            "test_cost": dataclasses.replace(adapters.ADAPTERS["test_cost"], run=run_logged),
         }))
 
     def use_independent_checks(self, run: Callable[[AdapterContext], CheckResult]) -> None:
@@ -668,20 +659,6 @@ class ConcurrentCheckTests(FixtureCase):
         self.assertEqual(pids["suite"], parent)
         self.assertEqual(pids["command"], parent)
 
-    def test_test_cost_runs_alone_in_the_parent(self) -> None:
-        self.configure_checks({
-            "cost": 'adapter = "test_cost"',
-            "first": 'adapter = "pooled-stub"',
-            "second": 'adapter = "pooled-stub"',
-        }, lambda context: stub_check_result(context.check, 60))
-        with mock.patch.object(runner, "CHECK_POOL", 3):
-            result = self.run_qg("check")
-        self.assertEqual(result.returncode, 0, output(result))
-        pids = self.assert_check_runs("cost", "first", "second")
-        self.assertEqual(pids["cost"], os.getpid())
-        self.assertNotEqual(pids["first"], os.getpid())
-        self.assertNotEqual(pids["second"], os.getpid())
-
     def test_pool_sizes_produce_equivalent_text_and_json(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
             return stub_check_result(context.check, 60)
@@ -727,7 +704,7 @@ class ConcurrentCheckTests(FixtureCase):
         self.configure_checks({
             "first": 'adapter = "pooled-stub"',
             "second": 'adapter = "pooled-stub"',
-            "dependent": 'adapter = "requires-stub"\nrequires = "first"',
+            "dependent": 'adapter = "requires-stub"',
         }, run)
         with mock.patch.object(runner, "CHECK_POOL", 3):
             result = self.run_qg("check")
@@ -1151,7 +1128,7 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
             root = Path(directory)
             (root / "runs").mkdir()
             (root / "a.py").write_text("", encoding="utf-8")
-            check = fixture_check("unit", "requires-stub", _RequiresSpec(requires="static"))
+            check = fixture_check("unit", "requires-stub")
             dispatch = self.dispatch_for(root, check)
             with contextlib.ExitStack() as stack:
                 if failing:

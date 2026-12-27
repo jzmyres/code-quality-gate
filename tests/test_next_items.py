@@ -253,7 +253,7 @@ class NextItemsUnitTests(unittest.TestCase):
             "checks": [
                 _check("tests", "tests", _finding("test_one", "unittest", 1, 0, rule="tests/failure")),
                 _with(
-                    _check("test-cost", "test_cost", outcome="unsupported"),
+                    _check("verify", "verification", outcome="unsupported"),
                     {"execution": "not_run", "caused_by": ["tests"], "reason": "no test evidence"},
                 ),
                 _check("comments", "comments", _finding("note", "a.py:1", 1, 0)),

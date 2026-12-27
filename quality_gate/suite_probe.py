@@ -458,7 +458,7 @@ def selection_spellings(*, abbreviated: bool) -> dict[str, str]:
     """Map each selection spelling to its option, adding argparse prefixes when ABBREVIATED."""
     return {
         name[:end]: name
-        for name in ("--only", "--files", "--not-files")
+        for name in ("--files", "--not-files")
         for end in range(3 if abbreviated else len(name), len(name) + 1)
     }
 

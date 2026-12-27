@@ -9,7 +9,7 @@ inventory. Each [check document](.) states its adapter's standard profile rule; 
 reads every file its adapter judges whose language has a reader. A policy declares only what the
 standard cannot know. A key that a check table does not accept is refused as an unknown key, naming
 the keys that are allowed; the standard profile fixes the CRAP threshold, clone token floor,
-hygiene size bound, shape bounds, module-depth bound and test-cost ceilings, and no policy key sets
+hygiene size bound, shape bounds and module-depth bound, and no policy key sets
 them.
 
 Each standard check has a reserved ID. A policy may configure its adapter only at that ID.
@@ -48,7 +48,6 @@ rule, and `qg.py catalog` refuses a rule that no check reports. No policy entry 
 | --- | --- | --- |
 | `crap` threshold | one function's branches over several functions | `shape/RC` |
 | `module_depth` threshold | one file's used names over several files | `module_depth/move` |
-| `test_cost` threshold and `max_changed_test_cost_medians` | one test's statements over several tests | `test_cost/split` |
 | `lint` `pylint.max-args` | one function's parameters over several functions | `shape/CPF` |
 | `shape` `max_chain` | one call chain over several chains | `shape/CPF` |
 | `shape` `clone_min_tokens` and `clone_similarity` | one repeated body over several helpers | `shape/CPF` |

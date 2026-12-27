@@ -142,10 +142,10 @@ drivers read. Every distinct kind of finding is its own rule, and the built-in `
 declares what it compares in its registration. Only rules marked `comparison_only` require a
 change to produce a finding. The catalog tests judge each broken tree against both the earlier
 commit and the tree itself. Both runs must report every tree rule, including the tree conditions
-of mixed rules such as CPF and test cost. A rule id is `<adapter>/<rule>`. For a
+of mixed rules such as CPF. A rule id is `<adapter>/<rule>`. For a
 delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
-ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
-`module_depth` and `test_cost` run only when a consumer's policy enables them.
+ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapter
+`module_depth` runs only when a consumer's policy enables it.
 Every finding in result JSON carries `rule`, one catalog rule id of its check's adapter, and finding
 lines print it. Registration refuses a rule that lists a language its adapter's drivers do not read or
 omits one they do. A test adapter reports how many tests ran and
@@ -500,10 +500,9 @@ information and has no effect on check outcomes, the decision, or the exit code.
 See [change cost in the result schema](docs/SCHEMA.md#change-cost) for base selection
 and counting rules.
 
-A rejected run's stderr summary lists only its **root** failures. A failure is a consequence when the
-gate itself can name its cause: an unsatisfied check whose dependency is unsatisfied. A check's dependency is its `requires`
-check; a test-measuring check without `requires` depends on every earlier check that produces
-`tests` evidence.
+A rejected run's stderr summary lists only its **root** failures. A failed check is a consequence
+when a prerequisite is unsatisfied. Each CRAP check depends on the suites that cover its language.
+Verification depends on all suites and the CRAP checks that report excluded lines.
 Chains resolve to their roots, and a consequence can name several, deduplicated in summary order:
 the order of the checks in the policy.
 The rule is decided from the policy and the results' satisfied status, never from message text.
@@ -524,15 +523,15 @@ itself.
 
 A full check with a diff base starts with the preflight as its first stage. The first stage holds
 inventory and hygiene, every check that reads no suite, `fails-first`, the tests the change can
-affect, and the test, cost, complexity and verification findings those tests settle. Tests the
+affect, and the test, complexity and verification findings those tests settle. Tests the
 change adds or alters run first also when the module graph cannot narrow the rest. Only findings
-the remaining suites cannot cure end the run there: a failed test, a changed test over its cost, a
+the remaining suites cannot cure end the run there: a failed test, a
 function whose complexity alone is over its bound, and any finding of a check that reads no suite.
 A function a later test may still cover is not failed in the first stage. When the first stage fails,
 it finishes all its checks, reports what did not start as `not run` with the first stage as its
 reason in the print and JSON result, and rejects. When it passes, the second stage runs the
-remaining tests, joins their evidence and coverage with the first stage, and runs each check once;
-a test-cost confirmation rerun keeps its reading. A suite that cannot run a part of its tests runs
+remaining tests, joins their evidence and coverage with the first stage, and runs each check once.
+A suite that cannot run a part of its tests runs
 whole in the second stage and the result records which suite it was. The second stage runs what the
 suite's own discovery finds outside the files of the first, so a test the inventory does not list
 still runs. When the change can affect
@@ -568,14 +567,13 @@ chains or reused pairs those definitions belong to. The result lists it in `pref
 and it widens with the same reason as a file-local check.
 These fields describe the plan. If inventory failed, the check's own row records the skip.
 
-The suite-evidence checks `fails-first`, each CRAP check, `test-cost` and `verification` consume
+The suite-evidence checks `fails-first`, each CRAP check and `verification` consume
 the suite run the preflight already selects. They judge only the changed files and the selected
 tests, and the result lists each in `preflight.changed_only`. In verification, a test file that a
 suite's selection sets aside is not reported as not run for any suite, and a test
 file that the selection includes is still reported when no executed test accounts for it. A CRAP
 check whose files did not change is not applicable. When no test runs, changed Python or Emacs Lisp
-code scores as unexecuted, and test-cost
-has nothing to judge. A changed script that no selected test starts is reported as not measured.
+code scores as unexecuted. A changed script that no selected test starts is reported as not measured.
 On a selection under an incomplete module graph, a CRAP finding for uncovered code records
 `the module graph is incomplete with N unresolved rows; a test outside the selection may cover
 the code` in its `message`.
@@ -743,7 +741,7 @@ candidate's document cannot be read is not measured.
 This repository has fixtures for every rule and language of `shape`, `speculative_generality`,
 `api_shape`, `variant_dispatch`, `untyped_interior`, `compat_shims`, `swallowed_errors`, `comments`,
 `embedded_programs`, `names`, `crap`, `clones`, `source_chars`, `path_scope`, `module_graph`,
-`module_depth`, `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`, `test_cost`,
+`module_depth`, `surface_owner`, `env_surface` and `secrets`, for the rules of `tests`,
 `fails_first` and `verification` that a fixture tree can prove, and for the
 `profile/ruff-floor` refusal. For a rule with a standard bound, the
 `flag` fixture is the nearest case that the bound flags and the `pass` fixture the nearest that it
@@ -825,8 +823,7 @@ Each result's `location_coverage` is `complete`, `partial` or `none`. A finding'
 array of `{path, start_line, end_line}` ranges, or null when its locations are incomplete.
 
 Every check carries `caused_by`: the list of root check ids for a consequence, or
-null for a root and for a satisfied entry. A satisfied check has null there even when it has a
-`requires` check.
+null for a root and for a satisfied entry.
 
 The decision is `error` (exit 2) for invalid policy, usage or configuration, when the run exceeds
 its limit, when the run directory cannot be removed, or when a test check cannot remove its temporary
@@ -902,8 +899,7 @@ first occurrence, the checks that asked and up to ten costliest rows, with the r
 `other_seconds`; `seconds` is the total command time and `question_seconds` is the cost of taking the
 questions. Commands that judge changing state on purpose, such as suites and timing runs, are not
 repeats. Answers are shared only inside one run, never between runs. The printed log does not list
-the ledger. The gate's own checkout is rejected when repeated seconds exceed one tenth of its command
-time; other repositories only report the ledger. See the
+the ledger. Every repository reports the ledger without changing the decision. See the
 [command ledger fields](docs/SCHEMA.md#command-ledger).
 
 ### Repository map

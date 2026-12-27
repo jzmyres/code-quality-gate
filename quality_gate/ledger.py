@@ -291,8 +291,6 @@ _MEASURED_FIELDS = frozenset({
     "split_helpers",
     "modules", "edges", "providers", "python_import_roots", "outside_extractor", "fan_in", "fan_out",
     "value", "threshold", "rules", "tree", "directory_rollups",
-    "slowest_tests", "changed_tests", "measured_tests", "median_cpu_seconds",
-    "max_changed_test_cost_medians", "confirmation",
     "new_tests", "altered_tests", "proved_red", "red_tests", "red_test_details", "test_only", "commit_kind",
 })
 
@@ -302,9 +300,7 @@ def _fully_measured(value: MeasurementValue) -> bool:
         return True
     if isinstance(value, list):
         return all(_fully_measured(row) for row in value)
-    return (
-        isinstance(value, Mapping) and value.get("status") == MEASURED and not value.get("unmeasured_tests")
-    )
+    return isinstance(value, Mapping) and value.get("status") == MEASURED
 
 
 def _validate_measurement(result: CheckResult) -> None:

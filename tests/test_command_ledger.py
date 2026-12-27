@@ -193,11 +193,11 @@ class CommandLedgerTests(FixtureCase):
             {report_field(tool_rows[0], str, "program")},
         )
 
-    def test_gate_check_fails_on_its_own_tree_only_above_a_tenth(self) -> None:
+    def test_gate_check_reports_repeated_commands_without_rejecting_its_own_tree(self) -> None:
         marker = self.base / "tick"
 
         def run(context: AdapterContext) -> CheckResult:
-            for duration in (9.0, repeated):
+            for duration in (9.0, 2.0):
                 with DrivenClock((marker.exists, duration)).driving():
                     runner.run(["touch", str(marker)], limits=runner.RunLimits(budget_seconds=20))
                 marker.unlink()
@@ -206,20 +206,13 @@ class CommandLedgerTests(FixtureCase):
         self.write_config(_config("repeat"))
         self.commit_all()
         with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
-            repeated = 2.0
-            result, consumer = self.run_json("--only", "repeat")
-            self.assertEqual(result.returncode, 0, output(result))
-            with mock.patch.object(checks, "_GATE_CHECKOUT", self.repo):
-                rejected, own = self.run_json("--only", "repeat")
-                self.assertEqual(rejected.returncode, 1, output(rejected))
-                self.assertEqual((own["decision"], own["state"]), ("rejected", "rejected"))
-                self.assertEqual(report_object(consumer, "commands")["repeated_seconds"], repeated)
-                self.assertNotIn(str(marker), rejected.stderr)
-                repeated = 1.0
-                boundary, document = self.run_json("--only", "repeat")
-                self.assertEqual(boundary.returncode, 0, output(boundary))
-                commands = report_object(document, "commands")
-                self.assertEqual((commands["seconds"], commands["repeated_seconds"]), (10, 1))
+            for checkout in (self.repo, self.base / "other-gate"):
+                with self.subTest(checkout=checkout), mock.patch.object(checks, "_GATE_CHECKOUT", checkout):
+                    result, document = self.run_json("--only", "repeat")
+                    self.assertEqual(result.returncode, 0, output(result))
+                    self.assertNotIn(document["decision"], ("rejected", "error"))
+                    self.assertEqual(report_object(document, "commands")["repeated_seconds"], 2.0)
+                    self.assertNotIn(str(marker), result.stderr)
 
     def test_shared_git_answer_is_launched_once_and_expires_with_the_run(self) -> None:
         self.commit_all()

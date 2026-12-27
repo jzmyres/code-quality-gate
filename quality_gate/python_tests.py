@@ -1,7 +1,6 @@
 """Run Python tests under coverage and translate unittest evidence."""
 from __future__ import annotations
 
-import ast
 import doctest
 import json
 import re
@@ -41,8 +40,6 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .python_crap import is_docstring
-from .python_syntax import read_python
 from .run_state import RunState
 from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunResult, Workers
 from .runner import CheckDeadline
@@ -252,10 +249,10 @@ class _UnittestReport(TypedDict):
     fixtures: list[Sequence[str]]
 
 
-def _read_result_report(path: Path, *, only: str | None = None) -> _UnittestReport:
+def _read_result_report(path: Path) -> _UnittestReport:
     try:
         document = load_json(path.read_text(encoding="utf-8"))
-        if not isinstance(document, dict) or not _validate_result_document(document, only=only):
+        if not isinstance(document, dict) or not _validate_result_document(document):
             raise ValueError("expected only the ids, records and fixtures keys")
     except FileNotFoundError as error:
         raise ValueError(f"{path}: test result report is missing") from error
@@ -264,25 +261,13 @@ def _read_result_report(path: Path, *, only: str | None = None) -> _UnittestRepo
     return document
 
 
-def _report_positions(ids: list[str], only: str | None) -> Sequence[int]:
-    if only is None:
-        return range(len(ids))
-    positions = tuple(position for position, name in enumerate(ids) if name == only)
-    if positions:
-        return positions
-    raise ValueError(f"--only {only!r}: expected a discovery ID among {len(ids)} tests")
-
-
-def _validate_result_document(document: JsonObject, *, only: str | None = None) -> TypeGuard[_UnittestReport]:
+def _validate_result_document(document: JsonObject) -> TypeGuard[_UnittestReport]:
     if set(document) != {"ids", "records", "fixtures"}:
         return False
     ids = document["ids"]
     if not test_shards.valid_ids(ids):
         raise ValueError("expected a discovery ID list of strings")
-    test_shards.validate_records(
-        document["records"], document["fixtures"],
-        selection=test_shards.ExpectedOccurrences(ids=ids, expected=_report_positions(ids, only)),
-    )
+    test_shards.validate_records(ids, document["records"], document["fixtures"])
     return True
 
 
@@ -365,12 +350,12 @@ def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.
 type _Report = tuple[list[test_results.TestRecord] | None, str | None]
 
 
-def _result_report(path: Path | None, *, only: str | None = None) -> _Report:
+def _result_report(path: Path | None) -> _Report:
     """Validate a shard runner's JSON report before using its case evidence."""
     if path is None:
         return None, None
     try:
-        report = _read_result_report(path, only=only)
+        report = _read_result_report(path)
     except ValueError as error:
         return None, str(error)
     try:
@@ -425,27 +410,6 @@ def _pytest_record(row: JsonObject, position: int) -> test_results.TestRecord:
     )
 
 
-def _pytest_selection_error(path: Path, only: str, rows: str) -> str:
-    return (
-        f"{path}: invalid pytest result report: expected one executed pytest row for {only!r} "
-        f"and only 'not run' siblings, got {rows}"
-    )
-
-
-def _pytest_selected_result(
-    path: Path, only: str, records: list[test_results.TestRecord],
-) -> _Report:
-    ran = [
-        record for record in records
-        if (record.outcome, record.cpu_seconds) != (test_results.Outcome.NOT_RUN, None)
-    ]
-    seen = [(record.name, record.outcome is test_results.Outcome.NOT_RUN) for record in ran]
-    if seen == [(only, False)]:
-        return ran, None
-    rows = [(record.name, record.outcome.value) for record in records]
-    return None, _pytest_selection_error(path, only, repr(rows))
-
-
 def _workers_without_coverage(
     rows: list[JsonValue], data_dir: Path, *, coverage: bool = True,
 ) -> list[str]:
@@ -458,9 +422,7 @@ def _workers_without_coverage(
     )
 
 
-def _pytest_result_report(
-    path: Path | None, *, only: str | None = None, coverage: bool = True
-) -> _Report:
+def _pytest_result_report(path: Path | None, *, coverage: bool = True) -> _Report:
     assert path is not None
     document: JsonValue = None
     try:
@@ -471,13 +433,9 @@ def _pytest_result_report(
             for index, row in enumerate(rows)
         ]
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as error:
-        if only is not None:
-            return None, f"{_pytest_selection_error(path, only, repr(document))}: {error}"
         return None, f"{path}: invalid pytest result report: {error}"
     if unsaved := _workers_without_coverage(rows, path.parent, coverage=coverage):
         return None, f"pytest-xdist worker {', '.join(unsaved)} saved no coverage dataset in {path.parent}"
-    if only is not None:
-        return _pytest_selected_result(path, only, records)
     return records, None
 
 
@@ -591,16 +549,7 @@ def selection_refusal(context: AdapterContext, chosen: tuple[str, ...]) -> str |
     return None if reason is None else f"the suite command {' '.join(spec.run)!r} {reason}"
 
 
-def _selection_arguments(
-    context: AdapterContext, cases: test_results.CaseSelection,
-) -> tuple[str, ...]:
-    if cases.only is not None:
-        runner = _selection_runner(context)
-        if isinstance(runner, str):
-            raise MeasurementUnavailableError(
-                f"expected a suite that can run one test alone, got tests with python runner using {runner}"
-            )
-        return "--only", cases.only
+def _selection_arguments(cases: test_results.CaseSelection) -> tuple[str, ...]:
     if cases.files is not None:
         return "--files", *cases.files
     return ("--not-files", *cases.excluded) if cases.excluded else ()
@@ -655,12 +604,12 @@ class _PythonReadState:
 
     def records(self, child: RunResult) -> _Report:
         if self.location == "pytest":
-            return _pytest_result_report(self.report, only=self.request.cases.only, coverage=self.coverage)
+            return _pytest_result_report(self.report, coverage=self.coverage)
         report = self.report
         if report is not None and report.name == "unittest-results.json":
             if child.returncode and not report.exists():
                 return None, None
-        return _result_report(report, only=self.request.cases.only)
+        return _result_report(report)
 
 
 def _read_python_suite(
@@ -700,7 +649,7 @@ def prepare_suite(
     spec = check.spec
     assert isinstance(spec, _PythonTestsSpec)
     data_dir = context.evidence_dir / "data"
-    selection = _selection_arguments(context, request.cases)
+    selection = _selection_arguments(request.cases)
     try:
         command, result_report = _test_command(root, spec.run, data_dir, selection=selection)
         argv = tuple(PolicyTable.expand_workers(command, Workers.default))
@@ -782,17 +731,6 @@ def _missing_suite_input(root: Path, kind: str, arguments: tuple[str, ...]) -> b
         return False
     start = test_shards.discovery_start(kind, arguments)
     return start is not None and not (root / start[0]).exists()
-
-
-def statements(definition: str) -> set[str]:
-    """Identify complete statements in a test body without formatting or documentation."""
-    source = "if True:\n" + definition if definition.startswith((" ", "\t")) else definition
-    tree = read_python("<test>", source).tree
-    return {
-        ast.dump(statement)
-        for function in tree.body if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
-        for statement in function.body if not is_docstring(statement)
-    }
 
 
 def probe_suite(

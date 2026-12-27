@@ -20,9 +20,6 @@ from support_python_tests import tests_config
 
 from quality_gate import adapters, runner as gate_runner, test_results
 from quality_gate.adapter_core import AdapterContext, SelectedRun
-from quality_gate.files import MeasurementUnavailableError
-from quality_gate.gate_result import CheckResult
-from quality_gate.test_results import reported_test_rows
 
 __all__ = ()
 
@@ -176,26 +173,6 @@ class PytestRealTests(FixtureCase):
             [row["outcome"] for row in report_rows(check, "test_results")], ["passed"] * 3,
         )
 
-    def _run_node_alone(self, name: str) -> CheckResult:
-        self.write_config(pytest_config(
-            run='["{python}", "-m", "pytest", "-n", "2", "--dist=worksteal", "-q", '
-                '"--basetemp=pytest-tmp", "tests"]',
-        ))
-        path = "tests/test_sample.py"
-        self.add_file(
-            path,
-            "from xdist import is_xdist_worker\n\n"
-            "def test_selected(request) -> None:\n"
-            "    assert is_xdist_worker(request)\n\n"
-            "def test_unselected() -> None:\n"
-            "    raise AssertionError('sibling test must not run')\n",
-        )
-        context = self._tests_context("alone", [path])
-        driver = adapters.language_drivers()["python"].suite
-        assert driver is not None and driver.run_alone is not None
-        with mock.patch.object(sys, "executable", str(self.pytest_python)):
-            return driver.run_alone(context, name)
-
     def _tests_context(self, label: str, files: list[str]) -> AdapterContext:
         config = adapters.load_config(self.repo)
         evidence_dir = self.base / f"{label}-evidence"
@@ -213,16 +190,6 @@ class PytestRealTests(FixtureCase):
             language_drivers=adapters.LANGUAGE_DRIVERS,
         )
 
-    def test_one_pytest_node_runs_alone(self) -> None:
-        """Run a single pytest node on a worker without executing sibling tests."""
-        name = "tests/test_sample.py::test_selected"
-        result = self._run_node_alone(name)
-        self.assertEqual(result.outcome, "pass", result.reason)
-        row, = reported_test_rows(result)
-        self.assertEqual(row["id"], name)
-        self.assertEqual(row["outcome"], "passed")
-        self.assertIsInstance(row.get("cpu_seconds"), (int, float))
-
     def _select(self, label: str, files: list[str], reached: set[str]) -> SelectedRun | str:
         context = self._tests_context(label, files)
         run_selection = test_results.run_selection
@@ -231,6 +198,8 @@ class PytestRealTests(FixtureCase):
             return run_selection(context, frozenset(reached))
 
     def _assert_ran(self, selection: SelectedRun | str, files: list[str], ids: list[str]) -> None:
+        from quality_gate.gate_result import reported_test_rows
+
         assert isinstance(selection, SelectedRun), selection
         self.assertEqual(selection.files, files)
         self.assertEqual(selection.result.outcome, "pass", selection.result.reason)
@@ -247,6 +216,8 @@ class PytestRealTests(FixtureCase):
         self._assert_ran(selection, [selected], [f"{selected}::test_selected"])
 
     def test_pytest_runs_the_tests_outside_the_test_files_in_the_second_stage(self) -> None:
+        from quality_gate.gate_result import reported_test_rows
+
         run = '["{python}", "-m", "pytest", "-q", "--basetemp=pytest-tmp", "tests"]'
         self.write_config(pytest_config(run=run))
         selected, unlisted = "tests/test_selected.py", "tests/test_generated.py"
@@ -314,7 +285,7 @@ class PytestRealTests(FixtureCase):
         self.assertEqual(selection.result.reason, "no test file imports the change: no test ran")
 
     def test_unittest_selection_widens_where_loading_by_name_cannot_follow(self) -> None:
-        """Name the command, and the package whose load_tests discovery runs, without running a test."""
+        """Explain why a suite cannot load individual files without running the suite."""
         self.add_file("tests/__init__.py", "def load_tests(loader, tests, pattern):\n    return tests\n")
         self.add_file("tests/test_a.py", "raise AssertionError('must not import')\n")
         for label, run, reason in (
@@ -322,46 +293,17 @@ class PytestRealTests(FixtureCase):
              "the suite command '{python} -m unittest tests.test_a' is not discovery with -s"),
             ("package load_tests", '["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."]',
              "-t .' cannot load files by name: package tests/__init__.py defines load_tests"),
-        ):
-            with self.subTest(case=label):
-                self.write_config(tests_config(run=run))
-                self.assertIn(reason, str(self._select(label, ["tests/test_a.py"], {"tests/test_a.py"})))
-
-    def test_runners_that_cannot_select_files_name_why(self) -> None:
-        """Name the command and kind, or the probe failure, when the command cannot carry a selection."""
-        run_selection = test_results.run_selection
-        driver = adapters.language_drivers()["python"].suite
-        run_alone = driver.run_alone if driver is not None else None
-        assert run_selection is not None and run_alone is not None
-        for label, run, reason in (
             ("doctest", '["{python}", "-m", "doctest", "a.py"]',
              "the suite command '{python} -m doctest a.py' (doctest) cannot select files"),
             ("opaque", '["{python}", "run_suite.py"]', "the suite command cannot select files: "),
             ("sharder", '["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
              "the suite command cannot select files: expected unittest, test_shards.py, pytest or doctest: "
-             "<argv>"),
+             "('{python}', 'quality_gate/test_shards.py', '-s', 'tests')"),
         ):
-            with self.subTest(runner=label):
-                self.write_config(pytest_config(run=run))
+            with self.subTest(case=label):
+                self.write_config(tests_config(run=run))
                 (self.repo / SHARD_RUNNER).unlink(missing_ok=True)
-                context = self._tests_context(label, ["tests/test_a.py"])
-                self.assertIn(
-                    reason.replace("<argv>", repr(tuple(json.loads(run)))),
-                    str(run_selection(context, frozenset())),
-                )
-                with self.assertRaises(MeasurementUnavailableError):
-                    run_alone(context, "test_a.Case.test_it")
-
-    def test_unknown_node_is_an_error_naming_it(self) -> None:
-        """Reject an unknown node and explain which rows pytest reported."""
-        name = "tests/test_sample.py::test_renamed"
-        result = self._run_node_alone(name)
-        self.assertEqual(result.outcome, "fail", result.reason)
-        self.assertEqual(reported_test_rows(result), [])
-        reason = result.reason or ""
-        self.assertIn(f"expected one executed pytest row for {name!r}", reason)
-        self.assertIn("('tests/test_sample.py::test_selected', 'not run')", reason)
-        self.assertIn("('tests/test_sample.py::test_unselected', 'not run')", reason)
+                self.assertIn(reason, str(self._select(label, ["tests/test_a.py"], {"tests/test_a.py"})))
 
     def test_failing_pytest_finding_names_its_test_file(self) -> None:
         self.write_config(pytest_config(run='["{python}", "-m", "pytest", "-n", "2", "-q", "tests"]'))

@@ -29,7 +29,7 @@ _LARGEST_SAMPLE_BYTES = 65536
 _READER_REGRESSIONS = {"leim/quail/PY-b5.el", "language/ethio-util.el"}
 _READING_CHECKS = {
     name for name, adapter in adapters.ADAPTERS.items()
-    if not adapter.runs_suite and name != "test_cost"
+    if not adapter.runs_suite
 }
 
 

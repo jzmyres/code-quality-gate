@@ -37,6 +37,7 @@ from quality_gate.runner import (
     RunLimits,
     RunResult,
     Scratch,
+    Workers,
 )
 from quality_gate.runner import (
     run as run,
@@ -232,7 +233,6 @@ class _Shards:
     selected: list[str]
     directory: Path
     temporary: Path
-    only: str | None = None
     limit: int = 1
     test_files: tuple[str, ...] | None = None
     excluded: tuple[str, ...] = ()
@@ -247,14 +247,13 @@ class _Shards:
     def command(self, index: int) -> list[str]:
         paths = " ".join(lisp_string(name) for name in self.selected)
         shard = f"'({index} {self.limit} {lisp_string(str(self.ready))})"
-        only = "nil" if self.only is None else lisp_string(self.only)
         chosen = "nil" if self.test_files is None else _lisp_vector(self.test_files)
         if self.excluded:
             chosen = f"'(not . {_lisp_vector(self.excluded)})"
         return suite_command(
             f"(qg-elisp-child--run {lisp_string(str(self.root) + os.sep)} '({paths}) "
             f"{lisp_string(self.spec.suite)} {lisp_string(str(RunState(self.workdir(index)).result))} "
-            f"{shard} {only} {chosen})",
+            f"{shard} {chosen})",
             self.spec.load_path,
         )
 
@@ -775,10 +774,13 @@ def prepare_suite(
     collision = _suite_collision(context, selected)
     if collision is not None:
         raise test_results.SuiteConfigurationError(collision)
-    limit = request.worker_limit()
+    try:
+        limit = Workers.default()
+    except OSError as error:
+        raise test_results.SuiteConfigurationError(str(error)) from error
     shards = _Shards(
         spec, context.root, selected, context.evidence_dir, request.temporary,
-        only=cases.only, limit=limit, test_files=cases.files, excluded=cases.excluded,
+        limit=limit, test_files=cases.files, excluded=cases.excluded,
     )
     argv = ProcessSupervisor.script_command(
         Path(__file__).with_name("elisp_shards.py"), [], prefix=(sys.executable, "-I"),

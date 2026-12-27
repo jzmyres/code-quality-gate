@@ -28,7 +28,7 @@ from support import (
     report_value,
     stub_check_result,
 )
-from support_adapters import STUB_ADAPTER, STUB_PROFILE_RULE, StubSpec, run_stub
+from support_adapters import STUB_ADAPTER, STUB_PROFILE_RULE, StubSpec, chain_adapter, run_stub
 from support_python_tests import tests_config
 
 from quality_gate import (
@@ -109,7 +109,6 @@ lisp = {}
 
 [checks.bridge]
 adapter = "coverage-bridge"
-requires = "elisp-measure"
 
 [checks.verify]
 adapter = "verification"
@@ -117,10 +116,9 @@ adapter = "verification"
 
 
 def parse_coverage_bridge(
-    raw: policy.RawTable, _root: Path, path: Path, full_key: str,
+    _raw: policy.RawTable, _root: Path, _path: Path, _full_key: str,
 ) -> adapters.ParsedSpec:
-    requires = policy.PolicyTable(raw, path, full_key).string("requires")
-    return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",), requires=requires)
+    return adapters.ParsedSpec(StubSpec(1), "stub/1", ("tests",))
 
 
 def _package_imports(tree: ast.AST) -> Iterator[str]:
@@ -598,7 +596,6 @@ class AdapterRegistrationTests(unittest.TestCase):
             },
             "module_depth": {"move"},
             "shape": {"CPF", "RC", "GSPLIT"},
-            "test_cost": {"test-cost", "split", "leftover"},
         }
         for name, descriptor in adapters.ADAPTERS.items():
             expected = compared.get(name, set())
@@ -799,55 +796,6 @@ class AdapterRegistrationTests(unittest.TestCase):
 
 
 class CheckDependencyTests(unittest.TestCase):
-    def earlier(self) -> list[policy.CheckDef]:
-        from support_crap import crap_descriptor
-
-        return [
-            dataclasses.replace(
-                fixture_check(name, adapter), evidence=(evidence,),
-                descriptor=(
-                    crap_descriptor("python") if adapter == "crap"
-                    else adapters.AdapterDescriptor.adapter_for(adapter)
-                ),
-            )
-            for name, adapter, evidence in (
-                ("lint", "source_chars", "static"),
-                ("unit", "tests", "tests"),
-                ("crap", "crap", "crap"),
-                ("acceptance", "tests", "tests"),
-            )
-        ]
-
-    def descriptor(self, *, requires_tests: bool) -> adapters.AdapterDescriptor:
-        return dataclasses.replace(STUB_ADAPTER, requires_tests=requires_tests)
-
-    def test_test_dependencies_use_the_configured_check(self) -> None:
-        self.assertEqual(
-            adapter_core._test_check_dependencies("tests", self.earlier()),
-            ["tests"],
-        )
-
-    def test_test_dependencies_take_each_earlier_test_producer(self) -> None:
-        self.assertEqual(
-            adapter_core._test_check_dependencies(None, self.earlier()),
-            ["unit", "acceptance"],
-        )
-
-    def test_required_checks_adds_earlier_crap_checks(self) -> None:
-        self.assertEqual(
-            self.descriptor(requires_tests=True).required_checks(
-                None, self.earlier()
-            ),
-            ("unit", "acceptance", "crap"),
-        )
-
-    def test_required_checks_without_tests_keeps_its_own_requires(self) -> None:
-        descriptor = self.descriptor(requires_tests=False)
-        self.assertEqual(
-            descriptor.required_checks("tests", self.earlier()), ("tests",)
-        )
-        self.assertEqual(descriptor.required_checks(None, self.earlier()), ())
-
     def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
         context = fixture_context()
         unit = python_tests.parse_spec(
@@ -975,7 +923,7 @@ class StubAdapterTests(unittest.TestCase):
 
     def test_coverage_checks_keep_their_runtime_prerequisites(self) -> None:
         descriptor = dataclasses.replace(
-            STUB, name="coverage-bridge", keys=("requires",), parse=parse_coverage_bridge,
+            chain_adapter(STUB), name="coverage-bridge", parse=parse_coverage_bridge,
         )
         adapters._register_adapter(descriptor)
         self.addCleanup(adapters._remove_adapter, descriptor.name)

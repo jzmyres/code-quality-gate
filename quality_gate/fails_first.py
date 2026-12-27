@@ -6,7 +6,6 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, Never, NotRequired, TypedDict
 
@@ -71,12 +70,6 @@ class _Suite:
     @property
     def key(self) -> tuple[str, str]:
         return self.name, self.language
-
-    def work(self, sources: Iterable[tuple[str, str | None]]) -> dict[str, set[str]]:
-        """Index each comparable test by its suite's executable statements."""
-        return {
-            name: self.driver.statements(source) for name, source in sources if source is not None
-        }
 
     def replay(self, inventory: RepositoryInventory, tests: dict[str, str]) -> SuiteEvidence:
         CheckDeadline.mark(f"fails-first {self.name}: replay")
@@ -652,57 +645,10 @@ def _changed_tests(
     return tests, setup
 
 
-@dataclass(frozen=True)
-class _DiscoveredChanges:
-    ids: dict[tuple[str, str], set[str]]
-    groups: list[_Replay]
-    splits: dict[tuple[str, str], dict[str, set[str]]]
-
-    def new_ids(self) -> dict[tuple[str, str], set[str]]:
-        ids: dict[tuple[str, str], set[str]] = {}
-        for group in self.groups:
-            ids.setdefault(group.suite.key, set()).update(
-                test.name for test in group.tests.values() if test.kind == "new"
-            )
-        return ids
-
-
-def _moved_statements(
-    before: dict[str, set[str]], after: dict[str, set[str]],
-) -> dict[str, tuple[str, set[str]]]:
-    """Identify each uniquely owned move and whether work remains in the original test."""
-    holders = Counter(chain.from_iterable(before.values()))
-    moved = {}
-    for name, held in before.items():
-        current = after.get(name, set())
-        retained = {name} if held & current else set()
-        for statement in held - current:
-            if holders[statement] == 1:
-                moved[statement] = name, retained
-    return moved
-
-
-def _split_tests(
-    known: dict[str, _TestDefinition], definitions: Mapping[str, str], suite: _Suite,
-) -> dict[str, set[str]]:
-    """Find the new tests carrying work from a single test and any part that stayed in place."""
-    before = suite.work((name, test.source) for name, test in known.items())
-    after = suite.work(definitions.items())
-    moved = _moved_statements(before, after)
-    parts: dict[str, set[str]] = {}
-    for name in after.keys() - known.keys():
-        for statement in after[name] & moved.keys():
-            origin, retained = moved[statement]
-            parts.setdefault(origin, retained).add(name)
-    return {origin: names for origin, names in parts.items() if len(names) > 1}
-
-
 def _discover_changed(
     context: AdapterContext, candidate: Iterable[_Suite], historic: _HistoricDiscovery, evidence: _Evidence,
-) -> _DiscoveredChanges:
+) -> list[_Replay]:
     groups = []
-    changed: dict[tuple[str, str], set[str]] = {}
-    splits: dict[tuple[str, str], dict[str, set[str]]] = {}
     counts: Counter[_TestKind] = Counter()
     inventory = RepositoryInventory(context.root, frozenset(context.inventory_files))
     for suite in candidate:
@@ -717,15 +663,11 @@ def _discover_changed(
             )
         known = historic.seen.get(suite.key, {})
         tests, setup = _changed_tests(candidate_evidence, known)
-        splits[suite.key] = _split_tests(known, candidate_evidence.definitions, suite)
-        changed_ids = changed.setdefault(suite.key, set())
-        changed_ids.update(tests)
-        changed_ids.update(row["subject"] for row in setup)
         counts.update(test.kind for test in tests.values())
         evidence.findings.extend(setup)
         groups.append(_Replay(suite, tests, historic.started.get(suite.key)))
     evidence.counts = counts
-    return _DiscoveredChanges(changed, groups, splits)
+    return groups
 
 
 def _discover_base(
@@ -746,10 +688,8 @@ def _discover_base(
     return discovery
 
 
-def _test_checks(config: Config, names: tuple[str, ...] | None = None) -> list[CheckDef]:
-    if names is None:
-        return [check for check in config.checks.values() if check.produces_tests]
-    return [config.checks[name] for name in names]
+def _test_checks(config: Config) -> list[CheckDef]:
+    return [check for check in config.checks.values() if check.produces_tests]
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]]:
@@ -760,10 +700,10 @@ def _read_languages(context: AdapterContext) -> dict[str | None, tuple[str, ...]
 
 
 def _configured_suites(
-    config: Config, drivers: Mapping[str, SuiteDriver], names: tuple[str, ...] | None = None,
+    config: Config, drivers: Mapping[str, SuiteDriver],
 ) -> tuple[dict[str, _Suite], list[str]]:
     suites, unsupported = {}, []
-    for check in _test_checks(config, names):
+    for check in _test_checks(config):
         language = check.suite_language
         driver = drivers.get(language) if language is not None else None
         if driver is None or language is None:
@@ -814,24 +754,6 @@ def _base_policy(path: Path) -> ConfigDocument:
         return ConfigDocument.read(path)
     except FileNotFoundError:
         return ConfigDocument(path, b"")
-
-
-def discover_changed_tests(
-    context: AdapterContext, base: str, *, names: tuple[str, ...],
-) -> _DiscoveredChanges:
-    """Classify changed native IDs for explicitly requested suites against a base commit."""
-    drivers = Languages(context.language_drivers).suites()
-    suites, unsupported = _configured_suites(context.config, drivers, names)
-    if unsupported:
-        raise MeasurementUnavailableError(f"no native test discovery for suites {', '.join(unsupported)}")
-    with Scratch.directory(prefix="qg-test-cost-base-") as directory:
-        checkout = Path(directory) / "repo"
-        _checkout(context.root, base, checkout)
-        path = checkout / context.config.path.name
-        historic = _discover_base(checkout, _base_policy(path), suites)
-        if historic.errors:
-            raise MeasurementUnavailableError("; ".join(historic.errors))
-        return _discover_changed(context, suites.values(), historic, _Evidence())
 
 
 def _public_names(
@@ -901,7 +823,7 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
                 evidence.errors.extend(errors)
             historic = _discover_base(base, base_policy, suites)
             evidence.errors.extend(historic.errors)
-            groups = _discover_changed(context, suites.values(), historic, evidence).groups
+            groups = _discover_changed(context, suites.values(), historic, evidence)
             if evidence.requires_replay():
                 groups = _with_definitions(
                     context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,

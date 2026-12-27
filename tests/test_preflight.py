@@ -22,7 +22,7 @@ from support_gate_delta import (
 )
 from support_elisp_tests import config as elisp_config
 
-from quality_gate import adapter_core, adapters, checks, graph_evidence, module_graph, test_cost
+from quality_gate import adapter_core, adapters, checks, graph_evidence, module_graph
 from quality_gate import variant_dispatch, verification
 from quality_gate.files import SourceLanguage
 from quality_gate.graph_evidence import (
@@ -231,35 +231,6 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(check["outcome"], "fail", output(result))
         self.assertIn("pkg/a.py:branch", [row["subject"] for row in report_rows(check, "findings")])
 
-    def test_preflight_rejects_a_new_test_over_the_test_cost_limit(self) -> None:
-        self.enterContext(mock.patch.object(test_cost, "STANDARD_CEILING", 100.0))
-        self.enterContext(mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", 1.0))
-        policy = suite_policy() + """
-[checks.test-cost]
-adapter = "test_cost"
-"""
-        self.delta.seed_suite_selection(policy)
-        result, document = self._preflight()
-        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
-        test_source = self.read_file("tests/test_cases.py") + (
-            "\n    def test_slow(self):\n"
-            "        import time\n"
-            "        deadline = time.process_time() + 0.12\n"
-            "        while time.process_time() < deadline:\n"
-            "            pass\n"
-            "        self.assertTrue(True)\n"
-        )
-        self.add_file("tests/test_cases.py", test_source)
-        result, document = self._preflight()
-        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
-        self.assertIn("test-cost", report_array(document, "preflight", "changed_only"))
-        check = self.check_by_id(document, "test-cost")
-        self.assertEqual(check["outcome"], "fail", output(result))
-        self.assertEqual(
-            [row["subject"] for row in report_rows(check, "findings") if row["blocking"]],
-            ["tests:test_cases.Example.test_slow"],
-        )
-
     def test_preflight_shape_reports_only_findings_the_change_can_alter(self) -> None:
         self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
         self.add_file("pkg/old.py", (
@@ -364,15 +335,6 @@ adapter = "test_cost"
         rows = report_rows(self.check_by_id(document, "crap"), "findings")
         self.assertEqual([row["subject"] for row in rows if row["blocking"]], ["pkg/d.py:unexecuted"])
 
-    def test_preflight_test_cost_has_nothing_to_judge_when_no_test_runs(self) -> None:
-        self.delta.seed_suite_selection(suite_policy() + """
-[checks.test-cost]
-adapter = "test_cost"
-""")
-        self.add_file("pkg/d.py", "value = 5\n")
-        result, document = self._preflight()
-        self.assertEqual(self._outcomes(document, "test-cost"), {"test-cost": "pass"}, output(result))
-
     def _seed_shell_launch(self) -> None:
         policy = suite_policy() + SHELL_CRAP
         self.add_file("run.sh", "#!/bin/bash\ntrue\n").chmod(0o755)
@@ -476,8 +438,7 @@ adapter = "test_cost"
         source = adapters.ADAPTERS["source_chars"]
         cases = (
             dataclasses.replace(source, name="file-local-runs-suite", runs_suite=True),
-            dataclasses.replace(source, name="file-local-requires-tests", requires_tests=True),
-            dataclasses.replace(source, name="file-local-requires-adapter", requires_adapter="tests"),
+            dataclasses.replace(source, name="file-local-suite-evidence", suite_evidence=True),
         )
         for descriptor in cases:
             with self.subTest(adapter=descriptor.name):

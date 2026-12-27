@@ -382,14 +382,6 @@ class _MonitorReturn(Protocol):
     """Mark the sentinel a system monitoring callback returns."""
 
 
-@dataclass(frozen=True, kw_only=True)
-class ExpectedOccurrences:
-    """Describe the discovered IDs and worker positions that must match a shard report."""
-    ids: Sequence[JsonValue]
-    expected: Iterable[int]
-    started: Sequence[JsonValue] | None = None
-
-
 class _LeakFailure(NamedTuple):
     test: unittest.TestCase
     detail: str
@@ -843,10 +835,8 @@ def selection_widening(root: Path, kind: str, arguments: Sequence[str], files: S
 
 
 def _ordered_blocks(
-    tests: Sequence[unittest.TestCase], ids: Sequence[str], only: str | None = None,
+    tests: Sequence[unittest.TestCase], ids: Sequence[str],
 ) -> list[list[int]]:
-    if only is not None:
-        return [list(_selected_positions(ids, only))]
     modules = [_fixture_module(test, test_id) for test, test_id in zip(tests, ids, strict=True)]
     last = {module: index for index, module in enumerate(modules)}
     start = end = 0
@@ -901,20 +891,11 @@ def _run_cases(
     return result
 
 
-def _selected_positions(ids: Sequence[str], only: str | None) -> Sequence[int]:
-    if only is None:
-        return range(len(ids))
-    positions = [position for position, name in enumerate(ids) if name == only]
-    if not positions:
-        raise ValueError(f"--only {only!r}: expected a discovered test ID, got none among {len(ids)}")
-    return positions
-
-
 def _execute(
-    tests: Sequence[unittest.TestCase], ids: list[str], selected: Sequence[int] | None = None,
+    tests: Sequence[unittest.TestCase], ids: list[str],
     journal: Journal | None = None,
 ) -> _WorkerReport:
-    result = _run_cases(tests, ids, range(len(tests)) if selected is None else selected, None, journal)
+    result = _run_cases(tests, ids, range(len(tests)), None, journal)
     return {"ids": ids, "records": result.records, "fixtures": result.fixtures, "started": result.started}
 
 
@@ -1090,18 +1071,12 @@ def _validate_started[Record, Started](
 
 
 def validate_records[Records, Fixtures](
-    records: Records,
-    fixtures: Fixtures,
-    *,
-    selection: ExpectedOccurrences,
+    ids: list[str], records: Records, fixtures: Fixtures, *, started: Sequence[JsonValue] | None = None,
 ) -> None:
-    """Reject terminal records that disagree with their assigned positions or fixture evidence."""
-    ids = selection.ids
-    if not valid_ids(ids):
-        raise ValueError("expected a discovery ID list of strings")
+    """Require one terminal record per discovered occurrence, in discovery order."""
     if not isinstance(records, list):
         raise ValueError("expected a list of terminal records")
-    _validate_records(ids, records, fixtures, [selection.expected], started=selection.started)
+    _validate_records(ids, records, fixtures, [range(len(ids))], started=started)
 
 
 def _validate_records[Fixtures, Started](
@@ -1128,20 +1103,14 @@ def _validate_records[Fixtures, Started](
     _validate_started(ids, expected, records, started)
 
 
-def _validate_reports(ids: list[str], reports: list[_WorkerReport], *, only: str | None = None) -> None:
+def _validate_reports(ids: list[str], reports: list[_WorkerReport]) -> None:
     for worker, report in enumerate(reports, 1):
         difference = _discovery_difference(ids, report["ids"], worker)
         if difference:
             raise ValueError(difference)
     records = sorted(_records(reports), key=record_position)
     fixtures = [event for report in reports for event in report.get("fixtures", [])]
-    validate_records(
-        records,
-        fixtures,
-        selection=ExpectedOccurrences(
-            ids=ids, expected=_selected_positions(ids, only), started=_report_starts(reports),
-        ),
-    )
+    validate_records(ids, records, fixtures, started=_report_starts(reports))
 
 
 def _valid_positions[Value](positions: Sequence[Value]) -> TypeGuard[Sequence[int]]:
@@ -1436,7 +1405,7 @@ def _parallel(
     blocks: list[list[int]] | None = None,
 ) -> list[_WorkerReport]:
     if blocks is None:
-        blocks = _ordered_blocks(tests, ids, options.only)
+        blocks = _ordered_blocks(tests, ids)
     environment = explicit_environment() if options.environment is None else options.environment
     command = _worker_command(options, environment)
     with (
@@ -1451,7 +1420,8 @@ def _parallel(
         )}
         plan.write_text(json.dumps(document), encoding="utf-8")
         workers = []
-        for index in range(min(options.processes, len(blocks))):
+        assert options.workers is not None
+        for index in range(min(options.workers, len(blocks))):
             argv = [*command, "--worker", str(plan), str(index)]
             path = plan.with_name(f"worker-{index}.json")
             child = _spawn_worker(processes, argv, path.with_suffix(".log"), environment)
@@ -1539,9 +1509,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("-s", "--start-directory", dest="start", required=True)
     parser.add_argument("-p", "--pattern", default=InventoryClasses.DISCOVERY_PATTERN)
     parser.add_argument("-j", "--workers", type=int)
-    selection = parser.add_mutually_exclusive_group()
-    selection.add_argument("--only", metavar="ID")
-    selection.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
     parser.add_argument("--files", nargs="+", default=[], metavar="PATH")
     parser.add_argument("--not-files", nargs="+", default=[], dest="excluded", metavar="PATH")
     parser.add_argument("--result-report", type=Path, metavar="PATH")
@@ -1556,7 +1524,6 @@ class _ShardOptions:
     start: str
     pattern: str
     workers: int | None
-    only: str | None
     worker: list[str] | None
     files: list[str]
     excluded: list[str]
@@ -1564,11 +1531,6 @@ class _ShardOptions:
     repository_files: Path | None
     python_prefix: list[str] | None
     environment: dict[str, str] | None
-
-    @property
-    def processes(self) -> int:
-        """The most processes this run may use: one selected ID always runs in one."""
-        return self.workers if self.workers is not None and self.only is None else 1
 
 
 def _optional_texts[Value](value: Value) -> TypeGuard[list[str] | None]:
@@ -1582,8 +1544,8 @@ def _read_options(
     match parser.parse_args(argv):
         case argparse.Namespace(
             start=str() as start, pattern=str() as pattern,
-            workers=int() | None as workers, only=str() | None as only,
-            worker=worker, files=files, excluded=excluded, result_report=Path() | None as result_report,
+            workers=int() | None as workers, worker=worker,
+            files=files, excluded=excluded, result_report=Path() | None as result_report,
             repository_files=Path() | None as repository_files,
             python_prefix=python_prefix, environment=environment,
         ) if (
@@ -1592,7 +1554,7 @@ def _read_options(
             and _optional_environment(environment)
         ):
             return _ShardOptions(
-                start=start, pattern=pattern, workers=workers, only=only,
+                start=start, pattern=pattern, workers=workers,
                 worker=worker, files=files, excluded=excluded, result_report=result_report,
                 repository_files=repository_files,
                 python_prefix=python_prefix, environment=environment,
@@ -1604,7 +1566,7 @@ def _options(argv: list[str] | None) -> _ShardOptions:
     parser = _build_parser()
     options = _read_options(parser, argv)
     if options.workers is None:
-        if (options.worker, options.only) == (None, None):
+        if options.worker is None:
             parser.error("--workers is required")
     elif options.workers < 1:
         parser.error(f"--workers: expected an integer >= 1, got {options.workers}")
@@ -1638,10 +1600,10 @@ def _run(options: _ShardOptions) -> tuple[list[str], list[_WorkerReport]]:
     with open(os.devnull, "w", encoding="utf-8") as output, _quiet(output):
         tests = _discover(options.start, options.pattern, _loader(options.files, options.excluded))
         ids = _test_ids(tests)
-        blocks = _parallel_blocks(tests, ids, options.processes)
+        blocks = _parallel_blocks(tests, ids, options.workers)
         if blocks is None and options.environment is not None:
             with open_journal(journal_for(options.result_report), "main.jsonl") as journal:
-                report = _execute(tests, ids, _selected_positions(ids, options.only), journal)
+                report = _execute(tests, ids, journal=journal)
             return ids, [report]
     return ids, _parallel(options, tests, ids, blocks=blocks)
 
@@ -1658,7 +1620,7 @@ def main(argv: list[str] | None = None) -> int:
                 _worker(options)
                 return 0
             ids, reports = _run(options)
-            _validate_reports(ids, reports, only=options.only)
+            _validate_reports(ids, reports)
     except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
         if options is not None and options.result_report is not None:
@@ -1691,7 +1653,7 @@ class _TimedUnittestRunner(unittest.TextTestRunner):
 
 
 def _run_unittest_selection(
-    report: Path, arguments: list[str], *, only: str | None = None,
+    report: Path, arguments: list[str], *,
     files: Sequence[str] = (), excluded: Sequence[str] = (),
 ) -> int:
     start = time.monotonic()
@@ -1699,8 +1661,8 @@ def _run_unittest_selection(
         tests = _unittest_discovery(UNITTEST_KIND, arguments, _loader(files, excluded))
         ids = _test_ids(tests)
         with open_journal(journal_for(report), "main.jsonl") as journal:
-            reports = [_execute(tests, ids, _selected_positions(ids, only), journal)]
-        _validate_reports(ids, reports, only=only)
+            reports = [_execute(tests, ids, journal=journal)]
+        _validate_reports(ids, reports)
     except (ValueError, ImportError, OSError) as error:
         print(f"unittest shards: {error}", file=sys.stderr)
         return 1
@@ -1716,16 +1678,15 @@ def _run_unittest(argv: list[str]) -> int:
     if selection:
         parser = argparse.ArgumentParser(prog="unittest shards")
         group = parser.add_mutually_exclusive_group(required=True)
-        group.add_argument("--only", metavar="ID")
         group.add_argument("--files", nargs="+", default=[], metavar="PATH")
         group.add_argument("--not-files", nargs="+", default=[], dest="excluded", metavar="PATH")
         match parser.parse_args(selection):
-            case argparse.Namespace(only=str() | None as only, files=files, excluded=excluded) if (
+            case argparse.Namespace(files=files, excluded=excluded) if (
                 valid_ids(files) and valid_ids(excluded)
             ):
                 with child_inventory(repository_path):
                     return _run_unittest_selection(
-                        Path(report), arguments, only=only, files=files, excluded=excluded,
+                        Path(report), arguments, files=files, excluded=excluded,
                     )
         raise ValueError("invalid unittest selection")
     with child_inventory(repository_path):

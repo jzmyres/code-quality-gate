@@ -21,6 +21,7 @@ from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.files import MeasurementUnavailableError, Repository
 from quality_gate.gate_result import project_repository_map, write_repository_map
 from quality_gate.runner import RunResult
+from quality_gate.test_results import SuiteEvidence
 from support import (
     BASE_CONFIG,
     _FixtureSources,
@@ -256,7 +257,7 @@ class FailsFirstTests(FixtureCase):
         config = load_config(GATE, document)
         context = fixture_context(root=self.repo, config=config, check=config.checks["label"])
         drivers = Languages(context.language_drivers).suites()
-        suites, _ = fails_first._configured_suites(config, drivers, ("unit",))
+        suites, _ = fails_first._configured_suites(config, drivers)
         self.add_file("a.py", 'answer = int("1")\n')
         self.commit_all(REFACTOR_SUBJECT)
         evidence = fails_first._measure(context, self.base_sha, suites)
@@ -522,121 +523,6 @@ class FailsFirstTests(FixtureCase):
         self.assertIn(OLD_TEST_ID, output)
         self.assertIn(moved_id, output)
 
-    def _assert_splits(
-        self, suite: str, base: str, expected: dict[tuple[str, str], dict[str, set[str]]],
-    ) -> None:
-        """Compare the current suite with the tests in BASE."""
-        context = self.candidate_context()
-        changes = fails_first.discover_changed_tests(context, base, names=(suite,))
-        self.assertEqual(vars(changes).get("splits"), expected)
-
-    def test_a_split_test_is_joined_to_the_new_tests_that_hold_its_moved_work(self) -> None:
-        """Leave out copied and shared statements, renames and unrelated tests."""
-        header = PYTHON_TEST_HEADER + "\nclass Feature(unittest.TestCase):\n"
-        for bodies in (
-            {"gone": "a b both", "shrunk": "c d", "kept": "e both", "renamed": "f g", "grown": "h"},
-            {"first": "a both", "second": "b", "shrunk": "c", "third": "d", "kept": "e both",
-             "copy": "e", "named": "f g", "grown": "h i", "other": "j both"},
-        ):
-            self.add_file(TEST_FILE, header + "".join(
-                f"    def test_{name}(self):\n" + "".join(
-                    f"        self.assertTrue({word!r})\n" for word in words.split()
-                ) for name, words in bodies.items()
-            ))
-            self.commit_all()
-        prefix = "test_feature.Feature.test_"
-        self._assert_splits("unit", "HEAD~1", {("unit", "python"): {
-            f"{prefix}{origin}": {f"{prefix}{part}" for part in parts}
-            for origin, parts in (
-                ("gone", ("first", "second")), ("shrunk", ("shrunk", "third")),
-            )
-        }})
-
-    def test_a_split_follows_whole_statements_across_line_breaks(self) -> None:
-        header = PYTHON_TEST_HEADER + "\nclass Feature(unittest.TestCase):\n"
-        self.add_file(TEST_FILE, header + """
-    def test_origin(self):
-        self.assertEqual(
-            4, 2 + 2)
-        self.assertTrue(7)
-""")
-        self.commit_all()
-        self.add_file(TEST_FILE, header + """
-    def test_part(self):
-        self.assertEqual(4, 2+2)
-    def test_remainder(self):
-        self.assertTrue(7)
-    def test_unrelated(self):
-        self.assertEqual(
-            5, 2 + 3)
-""")
-        self._assert_splits("unit", "HEAD", {("unit", "python"): {
-            "test_feature.Feature.test_origin": {
-                "test_feature.Feature.test_part", "test_feature.Feature.test_remainder",
-            }
-        }})
-
-    def test_reusing_a_test_name_after_moving_its_entire_body_is_not_a_split(self) -> None:
-        header = PYTHON_TEST_HEADER + "\nclass Feature(unittest.TestCase):\n"
-        body = "        self.assertEqual(1 + 1, 2)\n"
-        self.add_file(TEST_FILE, header + "    def test_original(self):\n" + body)
-        self.commit_all()
-        self.add_file(TEST_FILE, header + "    def test_moved(self):\n" + body
-                      + "    def test_original(self):\n        self.assertTrue(1)\n")
-        self._assert_splits("unit", "HEAD", {("unit", "python"): {}})
-
-    def test_ert_split_uses_executable_forms_and_leaves_out_documentation(self) -> None:
-        self.use_ert()
-        self.add_file("tests/cases.el", '(ert-deftest whole () "Doc." (should 1) (should 2))\n')
-        self.commit_all()
-        self.add_file("tests/cases.el", (
-            '(ert-deftest left () (should 1))\n(ert-deftest right () (should 2))\n'
-            '(ert-deftest unrelated () "Doc." (should 3))\n'
-        ))
-        self._assert_splits("ert", "HEAD", {("ert", "lisp"): {"whole": {"left", "right"}}})
-
-    def test_moved_match_requires_a_single_test_and_leaves_other_new_tests_new(self) -> None:
-        ambiguous = PYTHON_TEST_HEADER + (
-            "import a\n\nclass Feature(unittest.TestCase):\n"
-            "    def test_same(self):\n"
-            "        self.assertEqual(a.answer, 1)\n"
-        )
-        removed = PYTHON_TEST_HEADER + (
-            "import a\n\nclass Feature(unittest.TestCase):\n"
-            "    def test_removed(self):\n"
-            "        self.assertEqual(a.answer, 1)\n"
-        )
-        self.add_file("tests/test_ambiguous.py", ambiguous)
-        self.add_file("tests/test_deleted.py", removed)
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-        (self.repo / TEST_FILE).unlink()
-        (self.repo / "tests/test_ambiguous.py").unlink()
-        (self.repo / "tests/test_deleted.py").unlink()
-        self.add_file("tests/test_moved.py", PYTHON_TEST_HEADER + OLD_TEST)
-        self.add_file("tests/test_first.py", ambiguous)
-        self.add_file("tests/test_second.py", ambiguous)
-        self.add_file("tests/test_new.py", PYTHON_TEST_HEADER + (
-            "import a\n\nclass Feature(unittest.TestCase):\n"
-            "    def test_other(self):\n"
-            "        self.assertEqual(a.answer, 2)\n"
-        ))
-        context = self.candidate_context()
-        changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
-        moved_id = "test_moved.Feature.test_old"
-        first_id = "test_first.Feature.test_same"
-        second_id = "test_second.Feature.test_same"
-        new_id = "test_new.Feature.test_other"
-        removed_id = "test_deleted.Feature.test_removed"
-        self.assertEqual(
-            changes.ids, {("unit", "python"): {moved_id, first_id, second_id, new_id}},
-        )
-        self.assertEqual(
-            changes.new_ids(), {("unit", "python"): {first_id, second_id, new_id}},
-        )
-        self.assertNotIn(removed_id, changes.ids[("unit", "python")])
-        self.assertNotIn(removed_id, changes.new_ids()[("unit", "python")])
-
     def configure_pytest_suite(self, *options: str) -> None:
         pytest_python = create_pytest_venv(self.base / "pytest-venv")
         run = json.dumps([str(pytest_python), "-m", "pytest", *options, "--confcutdir=.", "tests"])
@@ -644,6 +530,24 @@ class FailsFirstTests(FixtureCase):
             SHARD_COMMAND, run,
         ))
         self.repo.joinpath(TEST_FILE).unlink()
+
+    def unit_discovery(self) -> tuple[fails_first._Suite, SuiteEvidence]:
+        from quality_gate.languages import Languages
+
+        context = self.candidate_context()
+        drivers = Languages(context.language_drivers).suites()
+        suites, _ = fails_first._configured_suites(context.config, drivers)
+        suite = suites["unit"]
+        inventory = fails_first._checkout_inventory(self.repo)
+        return suite, fails_first._probe_suite(suite, inventory, None, historical=True)
+
+    def changed_replays(
+        self, suite: fails_first._Suite, original: SuiteEvidence,
+    ) -> list[fails_first._Replay]:
+        historic = fails_first._HistoricDiscovery()
+        historic.record(suite, original)
+        context = self.candidate_context()
+        return fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
 
     def test_moved_pytest_param_with_double_colon_keeps_function_and_param(self) -> None:
         self.configure_pytest_suite()
@@ -662,11 +566,12 @@ class FailsFirstTests(FixtureCase):
         self.add_file("tests/test_a.py", original)
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        suite, receipt = self.unit_discovery()
         (self.repo / "tests/test_a.py").unlink()
         self.add_file("tests/test_b.py", "import a\nimport pytest\n\n" + other)
-        context = self.candidate_context()
-        changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
-        self.assertEqual(changes.new_ids(), {("unit", "python"): {"tests/test_b.py::test_other[b::x]"}})
+        groups = self.changed_replays(suite, receipt)
+        test = fails_first._JudgedTest("tests/test_b.py::test_other[b::x]", "tests/test_b.py", "new")
+        self.assertEqual(groups, [fails_first._Replay(suite, {test.name: test}, base_started=True)])
         self.add_file("a.py", "def parse(spec):\n    return 2\n")
         self.add_file("tests/test_b.py", original + "\n" + other)
         result = self.check()
@@ -828,12 +733,6 @@ class Feature(unittest.TestCase):
         self.assertFalse(evidence.input_missing)
         self.assertEqual(evidence.tests, {OLD_TEST_ID: test_file})
 
-    def test_candidate_discovery_rejects_a_case_created_after_inventory(self) -> None:
-        context = self.candidate_context()
-        self.add_file("tests/test_late.py", PYTHON_TEST_HEADER + OLD_TEST)
-        with self.assertRaisesRegex(MeasurementUnavailableError, "no defining source file.*test_late"):
-            fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
-
     def test_unlisted_module_import_failure_keeps_its_module_name(self) -> None:
         from quality_gate import python_tests
 
@@ -845,17 +744,6 @@ class Feature(unittest.TestCase):
         spec = context.config.checks["unit"].spec
         discovery = python_tests.probe_suite(self.repo, spec, self.base, None)
         self.assertEqual(list(discovery.collection_errors), ["test_external"])
-
-    def test_changed_test_discovery_distinguishes_setup_changes_from_new_ids(self) -> None:
-        """Give test-cost both sets of IDs under the check and runner that produced them."""
-        setup = OLD_TEST.replace("a.answer = 2", 'a.answer = int("2")')
-        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + setup + NEW_TEST)
-        context = self.candidate_context()
-
-        changes = fails_first.discover_changed_tests(context, self.base_sha, names=("unit",))
-
-        self.assertEqual(changes.ids, {("unit", "python"): {OLD_TEST_ID, TEST_ID}})
-        self.assertEqual(changes.new_ids(), {("unit", "python"): {TEST_ID}})
 
     def test_replay_installs_files_of_test_flagged_classes(self) -> None:
         self.add_file("tests/support.py", "old_helper = 1\n")
@@ -965,25 +853,20 @@ class Feature(unittest.TestCase):
                 self.write_config(policy.replace(SUITE, DOCTEST_SUITE.replace(DOCTEST_FILE, source)))
                 self.add_file(source, template.format(">>> 1\n1\n" + first + second))
                 self.commit_all()
-                base = self.git("rev-parse", "HEAD").stdout.strip()
-                config = load_config(self.repo)
-                spec = config.checks["unit"].spec
-                (self.base / "repository-files.json").write_text(json.dumps([source]), encoding="utf-8")
-                original = python_tests.probe_suite(self.repo, spec, self.base, None)
+                suite, original = self.unit_discovery()
                 deleted, first_id, second_id = original.tests
 
                 self.add_file(source, template.format(second + ">>> 20\n20\n" + first))
-                candidate = python_tests.probe_suite(self.repo, spec, self.base, None)
+                (self.base / "repository-files.json").write_text(json.dumps([source]), encoding="utf-8")
+                candidate = python_tests.probe_suite(self.repo, suite.spec, self.base, None)
                 moved, inserted, last = candidate.tests
                 self.assertEqual((moved, last), (second_id, first_id))
                 self.assertNotIn(deleted, candidate.tests)
                 self.assertNotIn(inserted, original.tests)
 
-                context = fixture_context(root=self.repo, config=config, check=config.checks["fails-first"])
-                changes = fails_first.discover_changed_tests(context, base, names=("unit",))
-                expected = {("unit", "python"): {inserted}}
-                self.assertEqual(changes.ids, expected)
-                self.assertEqual(changes.new_ids(), expected)
+                groups = self.changed_replays(suite, original)
+                test = fails_first._JudgedTest(inserted, source, "new")
+                self.assertEqual(groups, [fails_first._Replay(suite, {inserted: test}, base_started=True)])
 
     def test_doctest_source_edit_without_expected_output_must_fail_on_base(self) -> None:
         policy = self.read_file("quality-gate.toml")
@@ -2357,8 +2240,8 @@ class FailsFirstHelperTests(unittest.TestCase):
             with self.assertRaisesRegex(MeasurementUnavailableError, "could not collect"):
                 fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
         with mock.patch.object(fails_first, "_probe_suite", return_value=SuiteEvidence({}, {}, {}, {})):
-            changes = fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
-        self.assertEqual(changes.groups[0].tests, {})
+            groups = fails_first._discover_changed(context, [suite], historic, fails_first._Evidence())
+        self.assertEqual(groups, [fails_first._Replay(suite, {}, None)])
 
 
 if __name__ == "__main__":

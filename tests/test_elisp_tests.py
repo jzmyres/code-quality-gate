@@ -9,7 +9,7 @@ import signal
 import subprocess
 import unittest
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from unittest import mock
@@ -77,24 +77,17 @@ def assert_report_version_mismatch(case: unittest.TestCase, reason: str, version
     case.assertLess(len(reason), 256)
 
 
-@dataclass(frozen=True)
-class _EvidenceConsumer:
-    requires: str
-
-
 def _evidence_consumer_parse(
-    raw: policy.RawTable, root: Path, path: Path, full_key: str
+    _raw: policy.RawTable, _root: Path, _path: Path, _full_key: str
 ) -> policy.ParsedSpec:
-    requires = policy.PolicyTable(raw, path, full_key).string("requires")
-    return policy.ParsedSpec(_EvidenceConsumer(requires), "fixture/1", (), requires=requires)
+    return policy.ParsedSpec(None, "fixture/1", ())
 
 
 def _evidence_consumer_run(context: AdapterContext) -> CheckResult:
     from quality_gate.json_input import JsonValue
     check, prior = context.check, context.prior
-    spec = check.spec
-    assert isinstance(spec, _EvidenceConsumer)
-    evidence = prior[spec.requires].evidence_path
+    required, = check.required
+    evidence = prior[required].evidence_path
     assert evidence is not None
     document: JsonValue = json.loads(evidence.read_text(encoding="utf-8"))
     return CheckRun(check, context.prefix).result("pass", measurement={"evidence": document})
@@ -197,7 +190,7 @@ class ElispTests(FixtureCase):
         workdir.mkdir(parents=True)
         shards = collector._Shards(
             collector.ElispTestsSpec("tests/suite.el", (), 60),
-            self.repo, [], directory, self.base, None,
+            self.repo, [], directory, self.base,
         )
         group = gate_runner.RunResult((), "completed", 0)
         (workdir / "exit.json").write_text(json.dumps("child failed"), encoding="utf-8")
@@ -209,23 +202,6 @@ class ElispTests(FixtureCase):
         (workdir / "exit.json").write_text(json.dumps(1.5), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, r"expected an exit status, got 1\.5"):
             collector._child_status(shards, 0, group)
-
-    def test_run_alone_rejects_an_unknown_test_name(self) -> None:
-        """Name the missing test in the staged child's failure."""
-        self.use_workers(3)
-        policy_config = adapters.load_config(self.repo)
-        check = policy_config.checks["legacy-tests"]
-        files = ["src/core.el"]
-        context = AdapterContext(
-            self.repo, policy_config, check, files, {files[0]: "lisp"}, "fixture", {}, self.base,
-            language_drivers=adapters.language_drivers(), inventory_files=files,
-        )
-        name = "missing-ert-case"
-        driver = adapters.language_drivers()["lisp"].suite
-        assert driver is not None and driver.run_alone is not None, "ERT suite driver lacks run_alone"
-        result = driver.run_alone(context, name)
-        self.assertEqual(result.outcome, "fail")
-        self.assertIn(name, result.reason or "")
 
     def test_seven_tests_run_once_in_selector_order_across_three_children(self) -> None:
         self.use_workers(3)
@@ -493,11 +469,11 @@ class ElispTests(FixtureCase):
         self.write_config(config() + '''
 [checks.consumer]
 adapter = "evidence_consumer"
-requires = "legacy-tests"
 ''')
         descriptor = replace(
-            STUB_ADAPTER, name="evidence_consumer", keys=("requires",), parse=_evidence_consumer_parse,
-            run=_evidence_consumer_run, requires_adapter="tests",
+            STUB_ADAPTER, name="evidence_consumer", parse=_evidence_consumer_parse,
+            run=_evidence_consumer_run, suite_evidence=True,
+            prerequisites=adapters.ADAPTERS["verification"].prerequisites,
         )
         with mock.patch.dict(adapters.ADAPTERS, {"evidence_consumer": descriptor}):
             result = self.run_qg("check", "--json")

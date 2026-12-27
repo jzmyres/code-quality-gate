@@ -244,7 +244,7 @@ class SuiteResultsTests(unittest.TestCase):
             config = adapters.load_config(root)
             context = fixture_context(root=root, check=config.checks["tests"], config=config)
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                littered = suites.run_tests(context)
+                littered = suites._run_tests(context)
         self.assertEqual(littered.outcome, "fail")
         self.assertEqual(littered.reason, "1 entry (1 path) left in the suite's TMPDIR: left files")
         self.assertEqual(

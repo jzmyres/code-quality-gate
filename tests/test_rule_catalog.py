@@ -11,14 +11,14 @@ from support import (
 )
 from support_adapters import CATALOG, STUB_ADAPTER
 
-from quality_gate import files, module_depth, shape, test_cost
+from quality_gate import files, module_depth, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import ADAPTERS, load_config
 from quality_gate.gate_result import CheckResult
 
 __all__ = ()
 
-_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first", "test_cost")
+_OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first")
 _SOURCE_ADAPTERS = (
     "api_shape", "clones", "comments", "compat_shims", "embedded_programs", "env_surface",
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
@@ -293,36 +293,6 @@ adapter = "module_depth"
 [checks.lint]
 adapter = "lint"
 """
-_COST_CONFIG = _UNCHECKED_CONFIG + TEST_CHECK + """
-[checks.cost]
-adapter = "test_cost"
-"""
-_COSTLY_TESTS = PYTHON_TEST_HEADER + """
-import tempfile
-from unittest import mock
-
-
-class Sample(unittest.TestCase):
-    ready = False
-
-    def run(self, result=None):
-        seconds = 9.0 if self._testMethodName in ("test_leftover", "test_part") else 1.0
-        with mock.patch("__main__.cpu_time", side_effect=(0.0, seconds)):
-            return super().run(result)
-
-    def test_first(self):
-        type(self).ready = True
-        self.assertEqual(1 + 1, 2)
-
-    def test_leftover(self):
-        if not self.ready:
-            tempfile.mkdtemp()
-        self.assertEqual(1 + 2, 3)
-
-    def test_whole(self):
-        self.assertEqual(1 + 3, 4)
-        self.assertEqual(1 + 4, 5)
-"""
 _REPLAY_CONFIG = _UNCHECKED_CONFIG + TEST_CHECK.replace(
     '["{python}", "-m", "unittest", "discover", "-s", "tests"]', SHARD_COMMAND,
 ) + """
@@ -552,24 +522,6 @@ class RuleCatalogTests(FixtureCase):
             reported = self.reported_rules("--diff-base", base)
         reported["tests"].update(failures)
         self.assert_every_rule(_SUITE_ADAPTERS, reported)
-
-    def test_test_cost_names_every_rule(self) -> None:
-        (self.repo / "a.py").unlink()
-        self.write_config(_COST_CONFIG)
-        self.add_file("tests/test_app.py", _COSTLY_TESTS)
-        self.commit_all("base")
-        base = self.git("rev-parse", "HEAD").stdout.strip()
-        self.add_file("tests/test_app.py", _COSTLY_TESTS.replace(
-            "        self.assertEqual(1 + 4", "\n    def test_part(self):\n        self.assertEqual(1 + 4",
-        ))
-        self.commit_all("split the test")
-        with (
-            mock.patch.object(test_cost, "STANDARD_CEILING", 1.0),
-            mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", 1.0),
-        ):
-            reported = self.reported_rules("--only", "cost", "--diff-base", base)
-        self.assertIn("test_cost/split", reported["test_cost"])
-        self.assert_every_rule(("test_cost",), reported)
 
     def test_fails_first_names_every_rule(self) -> None:
         self.write_config(_REPLAY_CONFIG)

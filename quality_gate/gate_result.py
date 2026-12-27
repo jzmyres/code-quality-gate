@@ -415,6 +415,11 @@ class CheckResult:
         return coverage
 
 
+def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
+    """Retrieve the test rows produced by a suite adapter, if it records individual cases."""
+    return result.report_fields.get("test_results", [])
+
+
 def _configured_layers(config: Config) -> dict[str, str]:
     """Index effective layer assignments for configured checks."""
     return {check.id: check.layer for check in config.checks.values() if check.layer is not None}

@@ -337,7 +337,19 @@ class PolicyTable:
             assert parse is not None
             parsed = parse(table.fields, root, Path(table.path), table.key)
             table.check_reasons()
-            checks[name] = _complete_check(check, parsed, checks, table)
+            descriptor = parsed.descriptor or descriptor
+            dependencies = descriptor.prerequisites
+            checks[name] = replace(
+                check,
+                metric_version=parsed.metric_version,
+                evidence=parsed.evidence,
+                spec=parsed.spec,
+                threshold=parsed.threshold,
+                required=dependencies(list(checks.values())) if dependencies is not None else (),
+                diff_reference=parsed.diff_reference,
+                suite_coverage=parsed.suite_coverage,
+                descriptor=descriptor,
+            )
         _validate_declaration_order(checks, replace(self, key=""))
         return checks
 
@@ -477,7 +489,6 @@ class ParsedSpec:
     metric_version: str
     evidence: tuple[str, ...]
     threshold: float | None = None
-    requires: str | None = None
     diff_reference: str | None = None
     suite_coverage: frozenset[str] = frozenset()
     descriptor: PolicyAdapter | None = None
@@ -516,6 +527,7 @@ class DeclaredSuite(Protocol):
 
 
 type AdapterSpec = _SpecRecord | None
+type Prerequisites = Callable[[list[CheckDef]], tuple[str, ...]]
 type PolicyParser = Callable[[RawTable, Path, Path, str], ParsedSpec]
 type MeasurementSource = Literal["tree", "history"]
 
@@ -570,11 +582,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def requires_adapter(self) -> str | None:
-        """Identify the adapter that must supply prerequisite evidence."""
-        ...
-
-    @property
     def requires_suite_coverage(self) -> str | None:
         """Identify the language coverage a prerequisite suite must record."""
         ...
@@ -620,16 +627,6 @@ class PolicyAdapter(Protocol):
         ...
 
     @property
-    def requires_tests(self) -> bool:
-        """Indicate whether the prerequisite must provide executed suite evidence."""
-        ...
-
-    @property
-    def provides_suite_coverage(self) -> bool:
-        """Indicate whether later checks can depend on this check for suite coverage."""
-        ...
-
-    @property
     def location_coverage(self) -> str:
         """Declare how completely the adapter attaches source locations to its findings."""
         ...
@@ -672,23 +669,10 @@ class PolicyAdapter(Protocol):
         """Name the policy fields specific to this adapter."""
         ...
 
-    def required_checks(self, requires: str | None, earlier: list[CheckDef]) -> tuple[str, ...]:
+    @property
+    def prerequisites(self) -> Prerequisites | None:
         """Resolve this check's required predecessors from the validated earlier entries."""
         ...
-
-
-def _requirement_mismatch(descriptor: PolicyAdapter, required: CheckDef) -> str | None:
-    actual = f"{required.id!r} is a {required.adapter} check"
-    outcomes = (
-        "expected the id of an earlier check that produces tests, "
-        f"got {actual} that produces no tests",
-        None,
-    )
-    if descriptor.requires_tests:
-        return outcomes[required.produces_tests]
-    if descriptor.requires_adapter not in (None, required.adapter):
-        return f"expected the id of a {descriptor.requires_adapter} check declared earlier, got {actual}"
-    return None
 
 
 def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, PolicyAdapter]) -> CheckDef:
@@ -701,35 +685,6 @@ def _check_definition(name: str, table: PolicyTable, adapters: Mapping[str, Poli
         id=name, adapter=descriptor.name,
         metric_version="", evidence=(), spec=None, threshold=None,
         layer=layer, descriptor=descriptor,
-    )
-
-
-def _complete_check(
-    check: CheckDef, parts: ParsedSpec, checks: dict[str, CheckDef], table: PolicyTable,
-) -> CheckDef:
-    descriptor = parts.descriptor or check.descriptor
-    assert descriptor is not None
-    if parts.requires is not None:
-        predecessor = checks.get(parts.requires)
-        if predecessor is None:
-            expected = (
-                "the id of an earlier check that produces tests" if descriptor.requires_tests
-                else f"the id of a {descriptor.requires_adapter} check declared earlier"
-            )
-            raise table.error("requires", expected, f"unknown check {parts.requires!r}")
-        if mismatch := _requirement_mismatch(descriptor, predecessor):
-            raise ConfigError(f"{table.path}: {table.where('requires')}: {mismatch}")
-    required = descriptor.required_checks(parts.requires, list(checks.values()))
-    return replace(
-        check,
-        metric_version=parts.metric_version,
-        evidence=parts.evidence,
-        spec=parts.spec,
-        threshold=parts.threshold,
-        required=required,
-        diff_reference=parts.diff_reference,
-        suite_coverage=parts.suite_coverage,
-        descriptor=descriptor,
     )
 
 

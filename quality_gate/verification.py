@@ -9,6 +9,7 @@ from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule, run_readers, skip_language,
 )
+from .crap_evidence import EXCLUDED_LINES
 from .files import InventoryClasses, Repository, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
@@ -157,6 +158,10 @@ def _source_gaps(context: AdapterContext) -> list[SourceGap]:
     return gaps
 
 
+def _reports_exclusions(check: CheckDef) -> bool:
+    return check.descriptor is not None and check.descriptor.declaration_evidence == EXCLUDED_LINES
+
+
 class _CrapExclusions:
     """The union of coverage exclusions from CRAP checks that report excluded lines."""
 
@@ -170,8 +175,7 @@ class _CrapExclusions:
         exclusions = cls()
         for identifier in context.check.required:
             check = context.config.checks[identifier]
-            descriptor = check.descriptor
-            if descriptor is None or descriptor.declaration_evidence != "excluded_lines":
+            if not _reports_exclusions(check):
                 continue
             result = context.prior.get(check.id)
             if result is None:
@@ -353,20 +357,28 @@ def _run_verification(
         return run.failed(error)
 
 
+def _prerequisites(earlier: list[CheckDef]) -> tuple[str, ...]:
+    return (
+        *(check.id for check in earlier if check.produces_tests),
+        *(check.id for check in earlier if _reports_exclusions(check)),
+    )
+
+
 ADAPTER = AdapterDescriptor(
     "verification",
     (),
     _parse_spec,
     _run_verification,
     location_coverage="partial",
-    requires_tests=True,
+    prerequisites=_prerequisites,
+    suite_evidence=True,
     runs_suite=False,
     judges_tests=True,
     judges_non_code=False,
     measures="tree",
     profile_rule=ProfileRule(0, required=True, coverage_priority=28, driver="suppressions"),
     layer=Layer.DETAIL,
-    declared_after=("excluded_lines", "tests"),
+    declared_after=(EXCLUDED_LINES, "tests"),
     can_skip_empty_selection=lambda _context: False,
     declaration_order_reason=(
         "verification counts the exclusions of every CRAP check, so it must come after them, "

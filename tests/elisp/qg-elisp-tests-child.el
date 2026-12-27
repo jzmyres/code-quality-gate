@@ -227,7 +227,7 @@ gate's instrumentation."
              (file-name-as-directory directory) '("module.el")
              (file-relative-name suite directory)
              (expand-file-name "result.json" directory)
-             (list 0 1 (expand-file-name "ready.json" directory)) nil nil))
+             (list 0 1 (expand-file-name "ready.json" directory)) nil))
           (let* ((report (qg-elisp-tests--read
                           (expand-file-name "result.json" directory)))
                  (entry (cl-find "qg-elisp-tests-fixture"
@@ -262,7 +262,7 @@ gate's instrumentation."
                               "(error \"fixture module failed\")\n"))
                      (qg-elisp-child--run
                       (file-name-as-directory directory) '("broken.el") "suite.el"
-                      result nil "qg-elisp-tests-absent" nil))))
+                      result nil nil))))
          (killed (car outcome))
          (report (cdr outcome)))
     (should (= killed 1))
@@ -325,37 +325,6 @@ gate's instrumentation."
           (should (= (qg-elisp-tests--read ready) 2)))
       (qg-elisp-tests--delete directory))))
 
-(ert-deftest qg-elisp-tests-child-run-alone ()
-  "Run only the test named by `qg-elisp-child--only' and refuse a missing one."
-  (let* ((directory (qg-elisp-tests--temporary-directory))
-         (root (file-name-as-directory directory))
-         (qg-elisp-child--cpu-times (make-hash-table :test 'eq)))
-    (unwind-protect
-        (progn
-          (qg-elisp-tests--write
-           directory "alone.el"
-           (concat "(require 'ert)\n"
-                   "(ert-deftest qg-elisp-tests-alone-first () (should t))\n"
-                   "(ert-deftest qg-elisp-tests-alone-second () (should t))\n"
-                   "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-alone-\")\n"))
-          (let* ((qg-elisp-child--only "qg-elisp-tests-alone-second")
-                 (stats (car (qg-elisp-child--suite-report root "alone.el"))))
-            (should (= (ert-stats-total stats) 1))
-            (should (equal (alist-get 'selected_ids
-                                      (qg-elisp-child--test-results stats))
-                           ["qg-elisp-tests-alone-second"])))
-          (qg-elisp-tests--write
-           directory "missing.el"
-           (concat "(require 'ert)\n"
-                   "(ert-deftest qg-elisp-tests-missing-only () (should t))\n"
-                   "(ert-run-tests-batch-and-exit \"^qg-elisp-tests-missing-\")\n"))
-          (let* ((qg-elisp-child--only "qg-elisp-tests-missing-absent")
-                 (failure (should-error
-                           (qg-elisp-child--suite-report root "missing.el"))))
-            (should (string-match-p "Suite selector did not select test"
-                                    (error-message-string failure)))))
-      (qg-elisp-tests--delete directory))))
-
 (ert-deftest qg-elisp-tests-child-timed-test ()
   "Return the test's result and record its own and its children's CPU seconds.
 Record nil when the counter for children is unavailable."
@@ -412,7 +381,7 @@ Record nil when the counter for children is unavailable."
            "(require 'ert)\n(ert-deftest qg-second () (should nil))\n")
           (qg-elisp-child--run
            directory nil (file-relative-name suite directory) result
-           (list 0 1 ready) nil selected)
+           (list 0 1 ready) selected)
           (let ((report (qg-elisp-tests--read result)))
             (should (equal (alist-get 'selected_ids report) ["qg-first"]))
             (should (= (alist-get 'selected report) 1))))

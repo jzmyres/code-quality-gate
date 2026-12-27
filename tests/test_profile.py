@@ -18,7 +18,6 @@ from quality_gate import adapter_core, adapters, checks, gate_result, languages,
 from quality_gate.clones import _CloneSpec
 from quality_gate.lint import LintSpec
 from quality_gate.shape import _ShapeSpec
-from quality_gate.test_cost import _TestCostSpec
 from quality_gate.untyped_interior import _Policy
 from quality_gate.adapters import load_config
 from quality_gate.files import Inventory, SourceLanguage, select_files
@@ -65,9 +64,6 @@ adapter = "tests"
 [checks.tests.python]
 run = ["python3", "-c", "print(1)"]
 tests_pattern = '(\\d+)'
-
-[checks.optional]
-adapter = "test_cost"
 """
 
 
@@ -83,7 +79,10 @@ class ProfileTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")
-        self.write_config(PROFILE_POLICY)
+        lint = adapters.ADAPTERS["lint"]
+        optional = replace(lint, name="optional", profile_rule=replace(lint.profile_rule, required=False))
+        self.enterContext(mock.patch.dict(adapters.ADAPTERS, {optional.name: optional}))
+        self.write_config(PROFILE_POLICY + '\n[checks.optional]\nadapter = "optional"\n')
 
     def test_empty_optional_check_is_not_applicable(self) -> None:
         self.assertNotIn("mutation", adapters.ADAPTERS)
@@ -427,6 +426,10 @@ tests_pattern = '(\\d+)'
                 "checks.clones.min_tokens:", "adapter, reasons",
             ),
             (
+                '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n[checks.crap.python]\n',
+                "checks.crap.requires:", "adapter, bash, lisp, python, reasons",
+            ),
+            (
                 '\n[checks.crap]\nadapter = "crap"\nthreshold = 6\n'
                 'reasons.threshold = "fixture reason"\nrequires = "tests"\n[checks.crap.python]\n',
                 "checks.crap.threshold:", "adapter, bash, lisp, python, reasons",
@@ -456,18 +459,6 @@ tests_pattern = '(\\d+)'
                 "checks.module-depth.threshold:", "adapter, reasons",
             ),
             (
-                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_test_cost_medians = 153.0\n'
-                'reasons.max_test_cost_medians = "fixture reason"\n',
-                "checks.test-cost.max_test_cost_medians:", "adapter, reasons, requires",
-            ),
-            (
-                '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n'
-                'max_changed_test_cost_medians = 38.0\n'
-                'reasons.max_changed_test_cost_medians = "fixture reason"\n',
-                "checks.test-cost.max_changed_test_cost_medians:", "adapter, reasons, requires",
-            ),
-            (
                 '\n[checks.source-chars]\nadapter = "source_chars"\n'
                 'allow = ["tab", "lf", "crlf", "form-feed-at-line-start"]\n',
                 "checks.source-chars.allow:", "adapter, reasons",
@@ -486,36 +477,6 @@ tests_pattern = '(\\d+)'
                 message = str(raised.exception)
                 self.assertIn(f"{key} unknown key", message)
                 self.assertIn(f"allowed keys: {allowed}", message)
-
-    def test_requires_must_name_an_earlier_tests_check(self) -> None:
-        earlier = self._minimal_policy()
-        later = earlier.replace(
-            "\n[checks.tests]",
-            '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "tests"\n\n[checks.tests]',
-        )
-        cases = (
-            (
-                earlier + '\n[checks.test-cost]\nadapter = "test_cost"\nrequires = "missing"\n',
-                "unknown check 'missing'",
-            ),
-            (
-                earlier + '\n[checks.source-chars]\nadapter = "source_chars"\n'
-                '[checks.test-cost]\nadapter = "test_cost"\nrequires = "source-chars"\n',
-                "produces no tests",
-            ),
-            (later, "unknown check 'tests'"),
-            (
-                earlier + '\n[checks.crap]\nadapter = "crap"\nrequires = "tests"\n'
-                '[checks.crap.python]\n',
-                "checks.crap.requires: unknown key; expected an allowed key; "
-                "allowed keys: adapter, bash, lisp, python, reasons",
-            ),
-        )
-        for policy, expected in cases:
-            with self.subTest(expected=expected):
-                self.write_config(policy)
-                with self.assertRaisesRegex(ConfigError, re.escape(expected)):
-                    load_config(self.repo)
 
     def test_standard_adapters_require_their_own_check_ids(self) -> None:
         for name, expected in (
@@ -552,7 +513,7 @@ sources = ["custom.read", "json.loads"]
 
     def test_policy_settings_outside_the_standard_load_and_merge(self) -> None:
         (self.repo / "lib").mkdir()
-        self.write_config(self._minimal_policy().replace(
+        settings = self._minimal_policy().replace(
             "schema = 2\n", 'schema = 2\npython_import_roots = [".", "lib"]\n',
         ) + """\
 [checks.lint]
@@ -568,13 +529,22 @@ sources = ["custom.read"]
 [checks.verification]
 adapter = "verification"
 
+[checks.module-depth]
+adapter = "module_depth"
+"""
+        self.write_config(settings + """
 [checks.test-cost]
 adapter = "test_cost"
 requires = "tests"
-
-[checks.module-depth]
-adapter = "module_depth"
 """)
+        with self.assertRaises(ConfigError) as raised:
+            load_config(self.repo)
+        available = ", ".join(name for name, adapter in adapters.ADAPTERS.items() if adapter.parse)
+        self.assertIn(
+            f"checks.test-cost.adapter: expected one of {available}, got str 'test_cost'",
+            str(raised.exception),
+        )
+        self.write_config(settings)
         try:
             config = load_config(self.repo)
         except ConfigError as error:
@@ -587,10 +557,6 @@ adapter = "module_depth"
         self.assertIn("json.loads", untyped.sources)
         self.assertIn("custom.read", untyped.sources)
         self.assertEqual(config.python_import_roots, (".", "lib"))
-        test_cost = config.checks["test-cost"]
-        assert isinstance(test_cost.spec, _TestCostSpec)
-        self.assertEqual(test_cost.spec.changed_ceiling, 38.0)
-        self.assertEqual(test_cost.threshold, 153.0)
         self.assertEqual(config.checks["module-depth"].threshold, 18)
         self.assertIsNone(config.checks["verification"].spec)
 

@@ -19,7 +19,7 @@ from .crap_score import report as report
 from .crap_score import score as score
 from .files import selection_classes
 from .gate_result import CheckResult, CheckRun, ResultField, measurement_payload
-from .policy import GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
+from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
 from .runner import Diagnostics, ExecutionOutcome
 
 DEFAULT_CRAP_THRESHOLD = 6
@@ -210,8 +210,7 @@ ADAPTER = AdapterDescriptor(
     _run,
     location_coverage="complete",
     display=_display,
-    requires_tests=True,
-    depends_on_prior_suite_coverage=False,
+    suite_evidence=True,
     runs_suite=True,
     can_skip_empty_selection=_suites_passed,
     judges_tests=False,
@@ -245,6 +244,10 @@ ADAPTER = AdapterDescriptor(
 )
 
 
+def _covering_suites(language: str, earlier: list[CheckDef]) -> tuple[str, ...]:
+    return tuple(check.id for check in earlier if language in check.suite_coverage)
+
+
 def bind(registry: LanguageRegistry) -> AdapterDescriptor:
     """Bind policy parsing to the CRAP facts provider of each language."""
     drivers = {
@@ -255,8 +258,8 @@ def bind(registry: LanguageRegistry) -> AdapterDescriptor:
         language: replace(
             ADAPTER,
             requires_suite_coverage=language,
+            prerequisites=partial(_covering_suites, language),
             metric_version=driver.metric_version,
-            provides_suite_coverage=driver.provides_suite_coverage,
             declaration_evidence=driver.declaration_evidence,
         )
         for language, driver in drivers.items()

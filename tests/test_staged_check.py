@@ -3,13 +3,10 @@ from __future__ import annotations
 
 import json
 import subprocess
-from unittest import mock
 
 import support_gate_delta
 from support import PYTHON_TEST_HEADER, output, report_rows, report_value
 from support_gate_delta import CONFIG, CRAP, UNITTEST_COMMAND, suite_policy
-
-from quality_gate import test_cost
 
 __all__ = ()
 
@@ -89,33 +86,6 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
             [row["id"] for row in report_rows(tests, "test_results")],
             ["test_changed.Changed.test_changed"],
         )
-
-    def test_changed_test_over_its_cost_ends_the_first_stage(self) -> None:
-        self.enterContext(mock.patch.object(test_cost, "STANDARD_CHANGED_CEILING", 1.0))
-        policy = suite_policy(run=UNITTEST_COMMAND) + """
-[checks.test-cost]
-adapter = "test_cost"
-"""
-        self.delta.seed_suite_selection(policy)
-        self.add_file("tests/test_marker.py", _marker(str(self.repo / "marker")))
-        base = self._base()
-        source = self.read_file("tests/test_cases.py") + (
-            "\n    def test_slow(self):\n"
-            "        import time\n"
-            "        deadline = time.process_time() + 0.12\n"
-            "        while time.process_time() < deadline:\n"
-            "            pass\n"
-            "        self.assertTrue(True)\n"
-        )
-        self.add_file("tests/test_cases.py", source)
-        result, document = self.delta.run_gate("--full", "--diff-base", base)
-        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
-        self.assertFalse((self.repo / "marker").exists())
-        finding, = [
-            row for row in report_rows(self.check_by_id(document, "test-cost"), "findings")
-            if row["blocking"]
-        ]
-        self.assertEqual(finding["subject"], "tests:test_cases.Example.test_slow")
 
     def test_second_stage_runs_only_remaining_tests_and_joins_coverage(self) -> None:
         self.delta.seed_suite_selection(CONFIG + CRAP)

@@ -51,18 +51,12 @@ class _Parser(Protocol):
         ...
 
 
-class _Hooks(Protocol):
-    def pytest_deselected(self, *, items: list[_Item]) -> None:
-        ...
-
-
 class _Invocation(Protocol):
     dir: Path
 
 
 class _Config(Protocol):
     pluginmanager: _PluginManager
-    hook: _Hooks
     invocation_params: _Invocation
     rootpath: Path
     option: Namespace
@@ -127,7 +121,6 @@ class _Recorder:
     @staticmethod
     def add_report_option(parser: _Parser) -> None:
         parser.addoption("--qg-cost-report")
-        parser.addoption("--qg-only")
         parser.addoption("--qg-files", action="append")
         parser.addoption("--qg-not-files", action="append")
 
@@ -183,15 +176,7 @@ class _Recorder:
             node.workerinput["qg_coverage_data"] = str(data_dir)
 
     def pytest_collection_modifyitems(self, items: list[_Item]) -> None:
-        only = self.config.getoption("--qg-only")
-        selected: list[_Item] = []
-        deselected: list[_Item] = []
-        for item in items:
-            if self._runs_file(item):
-                (selected if only in (None, item.nodeid) else deselected).append(item)
-        if deselected:
-            self.config.hook.pytest_deselected(items=deselected)
-        items[:] = selected
+        items[:] = [item for item in items if self._runs_file(item)]
 
     def _runs_file(self, item: _Item) -> bool:
         files = self.config.getoption("--qg-files")

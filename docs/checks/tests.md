@@ -19,8 +19,8 @@ Fails-first discovers base tests for the same check id using the candidate's run
 suite settings, regardless of the adapter declared on the base. A missing suite file,
 load directory, or test discovery root gives that check an empty base suite.
 
-The `tests` adapter uses `quality_gate/test_results.py` to run a whole suite, a selection of
-files or one named test. Each language supplies its command, translates native reports into
+The `tests` adapter uses `quality_gate/test_results.py` to run a whole suite or a selection of
+files. Each language supplies its command, translates native reports into
 test records and coverage evidence, and identifies what the runner cannot measure. The shared
 runner owns the budget, sampling, temporary directory, counts, findings and verdict.
 
@@ -83,19 +83,18 @@ The `run` value above uses the shared unittest runner from a gate submodule at
 and optionally `-p GLOB` (`--pattern GLOB`) to change unittest's default `test*.py` pattern.
 For a standalone run, supply `--repository-files PATH` pointing to a UTF-8 JSON array of
 repository-relative file names from the inventory. For a full run, pass `-j N` (`--workers N`) with
-a positive worker limit. Use `--only ID` to run every occurrence of one exact discovered ID.
-The worker limit is optional for a selected run.
+a positive worker limit.
 `--environment JSON` gives the runner the exact environment its own process started with, as an object
-of strings. With it, `-j 1` and `--only` run in-process. Without it, every case runs in a worker that
+of strings. With it, `-j 1` runs in-process. Without it, every case runs in a worker that
 starts with an explicit environment: `PATH`, `TMPDIR`, `LC_CTYPE`, `PYTHONDONTWRITEBYTECODE` and
 `OMP_NUM_THREADS=1`. Use `--files PATH...` with at least one path to load,
 instead of discovering, each given repository-relative file that discovery would load: one under
 the start directory whose base name matches the pattern, or a package `__init__.py` whose package
 discovery visits. The standard unittest loader follows discovery, so each selected file contributes
 exactly the tests unittest loads from it, including tests a package initializer holds, an imported
-test class and its own `load_tests` additions. Any other given file contributes no test. The adapter supplies `--only` and `--files`
+test class and its own `load_tests` additions. Any other given file contributes no test. The adapter supplies `--files` and `--not-files`
 itself, after the command's own arguments, so a `run` value that passes either, or the pytest
-plugin's `--qg-files`, is refused.
+plugin's `--qg-files` or `--qg-not-files`, is refused.
 The gate adapter supplies `--repository-files`, `--workers`, `--result-report` and `--environment`
 for the command above.
 By default, the gate counts the logical CPUs in the process's affinity mask. With
@@ -131,8 +130,7 @@ seconds and the repository-relative file that defines its test case class. Fixtu
 fixture-skipped rows have null timestamps and CPU seconds. The file is null when the inventory does
 not list the file that defines the class. A twelfth field carries assertion
 evidence (zero or one), or null when measurement is unavailable.
-Duplicate IDs have distinct discovery positions. With `--only`, `ids` still lists all discovered
-IDs and `records` contains only the selected occurrences. The runner exits nonzero and names
+Duplicate IDs have distinct discovery positions. The runner exits nonzero and names
 the path if it cannot produce the requested report.
 
 The Python runner runs the consumer's own test command once from the repository root. The token `{python}`
@@ -179,7 +177,8 @@ When `run` starts with `{python}` immediately followed by this gate installation
 `test_shards.py` script, the adapter appends `--result-report` with a path in the check's fresh
 data directory and `--workers` with the host worker limit. A policy `run` for the shard runner
 that includes `-j` or `--workers` is a usage error because the adapter supplies the worker count.
-The adapter supplies test selection through `--only`. A policy `run` may not use this option.
+The adapter supplies test selection through `--files` and `--not-files`. A policy `run` may not use
+these options.
 The check validates the report even when the command exits zero.
 Failing occurrences and fixture errors produce findings, with subtest failures
 attributed to their parent case. In JSON, each finding's `measurement` contains `failure`
@@ -187,11 +186,8 @@ attributed to their parent case. In JSON, each finding's `measurement` contains 
 for that subject in run order. A missing or invalid report fails the check and
 the reason names the report and any identifiable occurrence. The configured
 summary patterns still supply aggregate counts for verification and other consumers.
-The gate also collects per-case timing for `python -m unittest` and pytest. For test-cost
-confirmation, the existing pytest entry point passes the selected node ID to the recorder's
-`--qg-only` option. Pytest deselects the other nodes and keeps the suite's configured `-n` and
-`--dist`. The recorder marks deselected nodes `not run`. The reader requires one executed row
-for the requested node ID and reports an error for an unknown ID or unexpected evidence.
+The gate also collects per-case timing for `python -m unittest` and pytest. Each row carries
+wall `duration_seconds` and the process-and-children `cpu_seconds` when available.
 Custom Python suites use their configured summary patterns.
 Pytest rows that ran carry the item's repository-relative defining file and one-based line.
 When the inventory does not list a test's defining file, the row uses line 1 of the item's
@@ -242,8 +238,8 @@ collecting file is in the selection. A selected file that defines no test contri
 whose runner exits with its no-tests status 5 having discovered no test, passes with the reason
 `no test file imports the change: no test ran`, for unittest, the shared runner and pytest alike,
 and the zero-tests failure line is not printed. The same rule decides whether a
-preflight selection and `--only` can be carried: the shared unittest runner, `unittest` and pytest
-commands carry them. Any other command, such as an opaque script or a sharder that is not the shared
+preflight selection can be carried: the shared unittest runner, `unittest` and pytest
+commands carry it. Any other command, such as an opaque script or a sharder that is not the shared
 runner, makes the suite run whole with the reason `the suite command COMMAND (KIND) cannot select
 files` in `preflight.widened`.
 
@@ -296,7 +292,7 @@ The suite must be a regular file, and every `load_path`
 entry must be a directory in the repository. Unknown keys and invalid configuration are errors. The
 adapter instruments the production Emacs Lisp files the check selects with Edebug, preserving each file's
 `load-file-name` context; a class may be empty. The suite itself must not be instrumented. The gate's
-child helper does the measuring and takes its shard and the test to run alone as arguments. It keeps its
+child helper does the measuring and takes its shard and selected files as arguments. It keeps its
 own functions, variables and features apart from those of the code it measures, so another copy of the
 helper may be among the measured files or the suite's libraries without replacing the active measuring
 code.
@@ -317,11 +313,6 @@ files and Edebug visit counts cover that selected run. Selection by test file is
 individual tests cannot be chosen. A suite whose entry point loads every test file still selects only
 the test files that reach the changed path; because the entry point itself reaches the change through
 those loads, any ERT test defined directly in it runs too.
-
-For test-cost confirmation, the adapter runs the requested test alone in one fresh Emacs process
-using the suite's command, environment, Edebug instrumentation, and per-test CPU timing. The adapter
-passes the test name and restricts the suite's selector to that test. A name outside the suite's
-selection fails the child and appears in the error. Policy has no setting for this selection.
 
 Expected ERT results count as passed, unexpected results as failed, and skipped tests are counted
 separately. A passing check requires exit statuses of zero, valid results, at least one executed

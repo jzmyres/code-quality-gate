@@ -81,12 +81,6 @@ class SpreadFixtureTests(FixtureCase):
     def test_shape_max_chain(self) -> None:
         self._prove("shape", "max_chain")
 
-    def test_test_cost_max_changed_test_cost_medians(self) -> None:
-        self._prove("test_cost", "max_changed_test_cost_medians")
-
-    def test_test_cost_threshold(self) -> None:
-        self._prove("test_cost", "threshold")
-
 
 class SpreadRegistrationTests(FixtureCase):
     """Refuse a limit on a part that names no rule for the same work spread over more parts."""

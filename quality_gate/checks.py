@@ -1382,7 +1382,7 @@ def _changed_only_plan(
                 widened.append(_PreflightWidened(id=check_id, reason="; ".join(shared)))
             else:
                 narrowed.append(check_id)
-        elif descriptor.needs_suite_evidence:
+        elif descriptor.suite_evidence:
             narrowed.append(check_id)
     return _ChangedOnly(checks=tuple(narrowed), paths=changed), widened
 
@@ -1519,13 +1519,6 @@ def _change_cost_base(scope: CheckScope) -> str | None:
     return scope.commit
 
 
-def _repeat_failure(root: Path, decision: str, total_seconds: float, repeated_seconds: float) -> bool:
-    """Fail the gate's own completed run when repeated commands cost more than a tenth of command time."""
-    if decision == ExecutionOutcome.RUN_ERROR or root.resolve() != _GATE_CHECKOUT.resolve():
-        return False
-    return repeated_seconds > total_seconds / 10
-
-
 def _attach_run_measurements(
     root: Path,
     document: gate_result.RunDocument,
@@ -1539,11 +1532,7 @@ def _attach_run_measurements(
         document["change_cost"] = measure_change_cost(root, base, revision)
     if selection.json_output or selection.map_requested or document["decision"] == REJECTED:
         document["worklist_churn"] = gate_result.measure_worklist_churn(root, revision, results)
-    commands = Scratch.command_report()
-    document["commands"] = measurement_payload(commands)
-    if _repeat_failure(root, document["decision"], commands["seconds"], commands["repeated_seconds"]):
-        document["decision"] = REJECTED
-        document["state"] = REJECTED
+    document["commands"] = measurement_payload(Scratch.command_report())
 
 
 def _run_check_engine(

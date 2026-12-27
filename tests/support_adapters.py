@@ -50,6 +50,10 @@ STUB_ADAPTER = dataclasses.replace(
 )
 
 
+def chain_adapter(descriptor: adapters.AdapterDescriptor) -> adapters.AdapterDescriptor:
+    return dataclasses.replace(descriptor, prerequisites=lambda earlier: (earlier[-1].id,))
+
+
 _BUILTIN_RULES = vars(checks).get("BUILTIN_RULES")
 CATALOG = {
     **(_BUILTIN_RULES if isinstance(_BUILTIN_RULES, dict) else {"inventory": (), "hygiene": ()}),

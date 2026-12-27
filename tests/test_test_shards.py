@@ -87,7 +87,6 @@ class UnittestSelectionTests(_ShardFixture):
             "        pass\n",
             encoding="utf-8",
         )
-        self.test_id = "test_b.Target.test_selected"
         self.report = self.root / "results.json"
 
     def run_selection(self, *arguments: str) -> tuple[int, str, int]:
@@ -102,24 +101,6 @@ class UnittestSelectionTests(_ShardFixture):
         ) as process:
             output, _ = process.communicate()
         return process.returncode, output, process.pid
-
-    def run_shard_selection(self, test_id: str) -> tuple[int, str, int]:
-        return self.run_selection(
-            "-s", "tests", "-j", "2", "--only", test_id, "--result-report", str(self.report),
-        )
-
-    def assert_selected_records(self, pid: int, positions: list[int]) -> None:
-        document = json.loads(self.report.read_text(encoding="utf-8"))
-        records = document["records"]
-        self.assertEqual(
-            [record[:3] for record in records],
-            [[position, self.test_id, "passed"] for position in positions],
-        )
-        for record in records:
-            self.assertEqual(document["ids"][record[0]], self.test_id)
-            self.assertEqual(record[6], pid)
-            self.assertIsNotNone(shards.record_cpu(record))
-        self.assertFalse((self.root / "other-ran").exists())
 
     def test_assertion_functions_outside_the_repository_count_by_their_own_name(self) -> None:
         library = Path(self.enterContext(tempfile.TemporaryDirectory())) / "library.py"
@@ -175,12 +156,6 @@ class UnittestSelectionTests(_ShardFixture):
             },
         )
 
-    def test_shards_run_only_the_selected_id_in_process(self) -> None:
-        status, output, pid = self.run_shard_selection(self.test_id)
-        self.assertEqual(status, 0, output)
-        self.assertIn("Ran 1 test in", output)
-        self.assert_selected_records(pid, [1])
-
     def enter_runner_process(self) -> io.StringIO:
         self.enterContext(contextlib.chdir(self.root))
         self.enterContext(mock.patch.dict(sys.modules))
@@ -188,74 +163,18 @@ class UnittestSelectionTests(_ShardFixture):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
         return self.enterContext(contextlib.redirect_stderr(io.StringIO()))
 
-    def test_shards_select_with_no_worker_limit(self) -> None:
-        stderr = self.enter_runner_process()
-        arguments = [
-            "-s", "tests", "--environment", "{}", "--result-report", str(self.report),
-            *self.repository_arguments(), "--only",
-        ]
-        self.assertEqual(shards.main([*arguments, self.test_id]), 0)
-        self.assert_selected_records(os.getpid(), [1])
-        self.report.unlink()
-        self.assertEqual(shards.main([*arguments, "missing.ID"]), 1)
-        self.assertIn("expected a discovered test ID, got none among 3", stderr.getvalue())
-        self.assertFalse(self.report.exists())
-
-    def test_a_selected_id_with_no_given_environment_runs_in_its_own_process(self) -> None:
-        self.enter_runner_process()
-        arguments = [
-            "-s", "tests", "--result-report", str(self.report), "--only", self.test_id,
-            *self.repository_arguments(),
-        ]
-        self.assertEqual(shards.main(arguments), 0)
-        records = json.loads(self.report.read_text(encoding="utf-8"))["records"]
-        self.assertEqual([record[:3] for record in records], [[1, self.test_id, "passed"]])
-        self.assertNotEqual(records[0][6], os.getpid())
-        self.assertFalse((self.root / "other-ran").exists())
-
-    def test_unittest_entry_points_reject_an_unknown_id(self) -> None:
-        for command in (
-            ("-s", "tests", "-j", "2", "--result-report", str(self.report)),
-            ("--_qg-unittest-run", str(self.report), "discover", "-s", "tests"),
-        ):
-            with self.subTest(entry=command[0]):
-                status, output, _ = self.run_selection(*command, "--only", "missing.ID")
-                self.assertEqual(status, 1, output)
-                self.assertIn(
-                    "unittest shards: --only 'missing.ID': expected a discovered test ID, got none among 3",
-                    output,
-                )
-                self.assertFalse(self.report.exists())
-
-    def test_shards_run_both_occurrences_of_the_selected_id(self) -> None:
-        with self.target.open("a", encoding="utf-8") as source:
-            source.write(
-                "\ndef load_tests(loader, tests, pattern):\n"
-                "    return unittest.TestSuite([Target('test_selected'), Target('test_selected')])\n",
-            )
-        status, output, pid = self.run_shard_selection(self.test_id)
-        self.assertEqual(status, 0, output)
-        self.assertIn("Ran 2 tests in", output)
-        self.assert_selected_records(pid, [1, 2])
-
-    def test_unittest_program_runs_only_the_selected_id(self) -> None:
-        status, output, pid = self.run_selection(
-            "--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "--only", self.test_id,
-        )
-        self.assertEqual(status, 0, output)
-        self.assert_selected_records(pid, [1])
-
     def test_run_unittest_refuses_invalid_parsed_namespace(self) -> None:
         with (
             mock.patch.object(sys, "path", sys.path.copy()),
             mock.patch.object(
-                argparse.ArgumentParser, "parse_args", return_value=argparse.Namespace(only=1, files=[]),
+                argparse.ArgumentParser, "parse_args",
+                return_value=argparse.Namespace(files=1, excluded=[]),
             ),
         ):
             with self.assertRaisesRegex(ValueError, "invalid unittest selection"):
                 shards._run_unittest([
                     str(self.report), "--environment", "{}",
-                    "discover", "-s", "tests", "--only", self.test_id,
+                    "discover", "-s", "tests", "--files", "tests/test_b.py",
                 ])
 
     def assert_selected_files_ran(self) -> None:
@@ -325,7 +244,7 @@ class UnittestSelectionTests(_ShardFixture):
 
     def test_shard_runner_refuses_an_excluded_path_that_is_not_text(self) -> None:
         namespace = argparse.Namespace(
-            start="tests", pattern="test*.py", workers=1, only=None, worker=None, files=[], excluded=[1],
+            start="tests", pattern="test*.py", workers=1, worker=None, files=[], excluded=[1],
             result_report=None, repository_files=None, python_prefix=None, environment=None,
         )
         with mock.patch.object(argparse.ArgumentParser, "parse_args", return_value=namespace):
@@ -819,10 +738,7 @@ class ShardsTests(_ShardFixture):
         for starts, defect in (([], "disagree with measured"), ([0, 0], "unexpected outstanding")):
             with self.subTest(starts=starts):
                 with self.assertRaisesRegex(ValueError, f"{defect}.*{re.escape(ids[0])}"):
-                    shards.validate_records(
-                        report["records"], [],
-                        selection=shards.ExpectedOccurrences(ids=ids, expected=range(1), started=starts),
-                    )
+                    shards.validate_records(ids, report["records"], [], started=starts)
 
     def test_ordinary_runner_records_discovery_failure_without_omitting_other_cases(self) -> None:
         failed = shards._failed_test(unittest.loader)("missing", ImportError("missing fixture"))
@@ -1463,17 +1379,6 @@ class UnittestShardEntryTests(unittest.TestCase):
             "test_probe.PassingTest.test_other": "tests/test_probe.py",
             "test_probe.PassingTest.test_passes": "tests/test_probe.py",
         })
-
-    def test_run_unittest_selection_records_only_the_selected_test(self) -> None:
-        report = self.root / "shard.json"
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            status = shards._run_unittest_selection(
-                report, ["discover", "-s", "tests"], only="test_probe.PassingTest.test_passes",
-            )
-        self.assertEqual(status, 0)
-        recorded = json.loads(report.read_text(encoding="utf-8"))["records"]
-        self.assertEqual([record[1] for record in recorded], ["test_probe.PassingTest.test_passes"])
-        self.assertEqual([record[2] for record in recorded], ["passed"])
 
     def test_run_unittest_selection_runs_the_tests_of_the_selected_files(self) -> None:
         report = self.root / "shard.json"

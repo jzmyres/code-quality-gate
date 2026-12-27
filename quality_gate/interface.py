@@ -179,12 +179,6 @@ _ENTRIES = MappingProxyType({
         "worker",
         "bound each production file's module interface and reject a move that hides its count",
     ),
-    "test_cost": _Entry(
-        "check",
-        "how much CPU time may a test take relative to the suite median?",
-        "worker",
-        "bound unchanged and changed test cost and leftover temporary entries",
-    ),
     "adapter": _Entry(
         "policy",
         "which adapter measures this check's repository evidence?",
@@ -256,12 +250,6 @@ _ENTRIES = MappingProxyType({
         "why does each configured time budget have its value?",
         "person",
         "explain each configured time budget",
-    ),
-    "requires": _Entry(
-        "policy",
-        "which earlier suite supplies the evidence a check reads?",
-        "person",
-        "name the prerequisite check whose evidence this check consumes",
     ),
     "ruff_config": _Entry(
         "policy",

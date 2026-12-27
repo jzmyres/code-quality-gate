@@ -514,10 +514,6 @@ python.skipped_pattern = 'skipped=(\d+)'
 adapter = "tests"
 lisp.suite = "tests/elisp/qg-elisp-tests.el"
 
-[checks.cost]
-adapter = "test_cost"
-requires = "unit"
-
 [checks.lint]
 adapter = "lint"
 ruff_config = "ruff.toml"
