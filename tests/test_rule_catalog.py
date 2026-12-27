@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from dataclasses import replace
 from unittest import mock
 
@@ -12,7 +11,7 @@ from support import (
 )
 from support_adapters import CATALOG, STUB_ADAPTER
 
-from quality_gate import adapters, files, module_depth, policy, shape, test_cost
+from quality_gate import files, module_depth, shape, test_cost
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import ADAPTERS
 from quality_gate.gate_result import CheckResult
@@ -95,7 +94,6 @@ _APP = '''"""Hold the fixture definitions."""
 # a comment
 import json
 import os
-from pathlib import Path
 import subprocess
 from typing import Protocol, cast
 
@@ -490,15 +488,12 @@ class RuleCatalogTests(FixtureCase):
         (self.repo / "pipe.md").unlink()
         os.mkfifo(self.repo / "pipe.md")
         entries = files.Repository.entries
-        def bounded(root: Path, document: policy.ConfigDocument | None = None) -> policy.Config:
-            return replace(adapters.load_config(root, document), max_bytes=2000)
-
         with (
             mock.patch.object(
                 files.Repository, "entries",
                 lambda repository: [*entries(repository), files._GitFile("vanished.md", None)],
             ),
-            mock.patch("quality_gate.cli.load_config", side_effect=bounded),
+            self.hygiene_limit(2000),
         ):
             reported["hygiene"] |= self.reported_rules()["hygiene"]
         self.assert_every_rule(("hygiene",), reported)

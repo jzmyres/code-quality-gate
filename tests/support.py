@@ -21,7 +21,7 @@ import time
 import traceback
 import unittest
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from quality_gate.gate_result import CheckResult, CoverageEvidence
     from quality_gate.graph_evidence import Extraction
     from quality_gate.languages import FunctionShape, Language, MutationAttempt
-    from quality_gate.policy import AdapterSpec, CheckDef, Config
+    from quality_gate.policy import AdapterSpec, CheckDef, Config, ConfigDocument
     from quality_gate.python_lang import _PythonFunction
     from quality_gate.runner import RunLimits
 
@@ -387,6 +387,17 @@ class FixtureCase(unittest.TestCase):
     def adapter_policy(_root: Path | None, config: Config, _drivers: Mapping[str, Language]) -> Config:
         """Adapter tests declare only the checks they exercise."""
         return config
+
+    @contextlib.contextmanager
+    def hygiene_limit(self, max_bytes: int) -> Iterator[None]:
+        """Use a small fixture file to exercise the gate's size limit."""
+        from quality_gate import adapters, cli
+
+        def bounded(root: Path, document: ConfigDocument | None = None) -> Config:
+            return replace(adapters.load_config(root, document), max_bytes=max_bytes)
+
+        with mock.patch.object(cli, "load_config", bounded):
+            yield
 
     @property
     def config_path(self) -> Path:

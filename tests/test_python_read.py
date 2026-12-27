@@ -35,11 +35,8 @@ _CHECKS = {
     "variant-dispatch": "variant_dispatch",
     "unused": "unused",
 }
-_SHAPE_OPTIONS = ""
 _OPTIONS = {
     "untyped-interior": 'sources = []\n',
-    "shape": _SHAPE_OPTIONS,
-    "native-shape": _SHAPE_OPTIONS,
     "variant-dispatch": "",
 }
 _READER_POLICY = """

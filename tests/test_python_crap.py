@@ -1199,7 +1199,6 @@ class CoverageConfigurationAttackTests(FixtureCase):
         self.add_file("pkg/__init__.py", "")
         self.add_file("pkg/risky.py", RISKY_SOURCE)
         self.write_config(crap_config())
-        self.fixture_gate()
 
     def add_covering_test(self, *, tamper: bool) -> None:
         lines = [
@@ -1301,41 +1300,22 @@ class CoverageConfigurationAttackTests(FixtureCase):
                 self.assertIn(check["reason"], result.stderr)
 
     def test_settings_stay_canonical_after_validation(self) -> None:
-        self.add_covering_test(tamper=False)
+        from quality_gate import coverage_tool
+
         shadow = self.base / "shadow"
         shadow.mkdir()
         (shadow / "risky.py").write_text(RISKY_SOURCE, encoding="utf-8")
-        coverage_file = self.gate / "quality_gate" / "coverage_tool.py"
-        with coverage_file.open("a", encoding="utf-8") as stream:
-            stream.write(
-                "\n_original_coverage_config_problem = coverage_config_problem\n"
-                "def _change_config_after_validation(data_dir, settings):\n"
-                "    problem = _original_coverage_config_problem(data_dir, settings)\n"
-                "    if problem is None:\n"
-                f"        root = Path({str(self.repo)!r})\n"
-                "        path = coverage_config_path(data_dir)\n"
-                "        with path.open('a', encoding='utf-8') as config:\n"
-                "            config.write('    dead\\n[paths]\\nalias =\\n'\n"
-                "                         + f'    {root.parent / \"shadow\"}\\n'\n"
-                "                         + f'    {root / \"pkg\"}\\n')\n"
-                "    return problem\n"
-                "coverage_config_problem = _change_config_after_validation\n"
-            )
-        self.commit_all()
-        threshold = self.gate / "quality_gate" / "crap.py"
-        threshold.write_text(
-            threshold.read_text(encoding="utf-8").replace(
-                "DEFAULT_CRAP_THRESHOLD = 6", "DEFAULT_CRAP_THRESHOLD = 8",
-            ),
-            encoding="utf-8",
-        )
-        result = subprocess.run(
-            [sys.executable, "-I", str(self.gate / "qg.py"), "--repo", str(self.repo),
-             "check", "--json"],
-            cwd=self.repo, env=self.default_tool_env(), capture_output=True,
-            text=True,
-        )
-        document = self.parse_json(result)
+        validate = coverage_tool.coverage_config_problem
+
+        def change_after_validation(data_dir: Path, settings: str) -> str | None:
+            problem = validate(data_dir, settings)
+            if problem is None:
+                with coverage_tool.coverage_config_path(data_dir).open("a", encoding="utf-8") as config:
+                    config.write(f"    dead\n[paths]\nalias =\n    {shadow}\n    {self.repo / 'pkg'}\n")
+            return problem
+
+        with mock.patch.object(coverage_tool, "coverage_config_problem", change_after_validation):
+            result, document = self.run_attack(tamper=False)
         self.assertEqual(result.returncode, 0, output(result))
         self.assert_risky_score(document)
 

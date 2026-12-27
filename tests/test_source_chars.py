@@ -20,8 +20,6 @@ __all__ = ()
 
 
 METRIC_VERSION = "source-chars/1"
-ALLOW = '["tab", "lf", "crlf", "form-feed-at-line-start"]'
-DENY = '["nul", "bare-cr", "esc", "del", "c1", "bidi"]'
 
 
 def source_chars_config(*, extra: str = "") -> str:

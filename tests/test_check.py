@@ -300,12 +300,7 @@ class CheckTests(FixtureCase):
 
     def test_check_reports_hygiene_failure(self) -> None:
         self.write_config(BASE_CONFIG)
-        original = cli.load_config
-
-        def bounded(root: Path, document: object = None) -> object:
-            return dataclasses.replace(original(root, document), max_bytes=10)
-
-        with mock.patch.object(cli, "load_config", side_effect=bounded):
+        with self.hygiene_limit(10):
             result = self.run_qg("check")
         text = output(result)
         self.assertEqual(result.returncode, 1, text)

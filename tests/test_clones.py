@@ -6,7 +6,6 @@ import json
 import sys
 import tempfile
 import unittest
-from dataclasses import replace
 from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
@@ -24,7 +23,6 @@ from support import (
 )
 
 from quality_gate import adapters, tools
-from quality_gate.policy import Config, ConfigDocument
 from quality_gate.files import Inventory
 from quality_gate.gate_result import CheckRun
 from quality_gate.json_input import JsonObject, JsonValue
@@ -310,12 +308,9 @@ class CloneGateTests(FixtureCase):
 
     def test_jscpd_is_invoked_with_the_gate_options_and_files(self) -> None:
         self.add_file("a.sh", SHELL_SOURCE)
-        def bounded(root: Path, document: ConfigDocument | None = None) -> Config:
-            return replace(adapters.load_config(root, document), max_bytes=12345)
-
         with (
             mock.patch.object(clones, "DEFAULT_MIN_TOKENS", 77),
-            mock.patch("quality_gate.cli.load_config", side_effect=bounded),
+            self.hygiene_limit(12345),
         ):
             arguments = self.clone_arguments(with_clones())
         self.assertIn("--fail-on-empty", arguments)
