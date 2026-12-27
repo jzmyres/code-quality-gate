@@ -474,25 +474,16 @@ class _TestFinding(TypedDict):
     commit: NotRequired[str]
     missing_definitions: NotRequired[list[str]]
     change: NotRequired[str]
-    message: NotRequired[str]
+    diagnostic: str
     moved_from: NotRequired[str]
     moved_from_file: NotRequired[str]
 
 
-def _finding_line(row: FindingDocument) -> str:
-    if (message := row.get("message")) is not None:
-        return f"{row['rule']}: {message}"
-    line = f"{row['rule']}: {_FINDING_TEXT[str(row['status'])].format_map(row)}"
-    if (origin := row.get("moved_from")) is not None:
-        line = (
-            f"{line}: moved from {origin} ({row.get('moved_from_file', '')}) "
-            f"to {row['subject']} ({row.get('file', '')})"
-        )
-    return line
-
-
 def _add_origin(finding: _TestFinding, origin: str, origin_file: str) -> None:
     finding["moved_from"] = origin
+    finding["diagnostic"] += (
+        f": moved from {origin} ({origin_file}) to {finding['subject']} ({finding['file']})"
+    )
     if origin_file:
         finding["moved_from_file"] = origin_file
 
@@ -504,14 +495,12 @@ def _finding(
     finding = _TestFinding(
         subject=test.name, file=test.file, kind=test.kind,
         blocking=blocking, status=status, rule=f"{ADAPTER.name}/{status}",
+        diagnostic=_FINDING_TEXT[status].format(kind=test.kind, subject=test.name, commit=commit),
     )
     if test.moved_from is not None:
         _add_origin(finding, test.moved_from, test.moved_from_file)
     if commit is not None:
         finding["commit"] = commit
-        finding["status"] = _EXEMPTED
-        finding["blocking"] = False
-        finding["rule"] = f"{ADAPTER.name}/{_EXEMPTED}"
     return finding
 
 
@@ -521,6 +510,7 @@ def _setup_finding(
     finding = _TestFinding(
         subject=name, file=file, kind="setup", blocking=False, status=_SETUP_CHANGED,
         rule=f"{ADAPTER.name}/{_SETUP_CHANGED}",
+        diagnostic=_FINDING_TEXT[_SETUP_CHANGED].format(subject=name),
     )
     if origin is not None:
         _add_origin(finding, origin, origin_file)
@@ -791,7 +781,9 @@ def _replay_changed(
     for group in groups:
         tests = group.tests
         for name in sorted(tests.keys() & commits.keys()):
-            evidence.findings.append(_finding(tests.pop(name), commits[name]))
+            evidence.findings.append(_finding(
+                tests.pop(name), commits[name], status=_EXEMPTED, blocking=False,
+            ))
         if tests:
             pending.append(group)
     if not pending:
@@ -877,7 +869,7 @@ def _interface_changes(
         _TestFinding(
             subject=name, file=defined[owner, namespace, name], kind="interface", blocking=True,
             status=_HIDDEN_CHANGE, rule=f"{ADAPTER.name}/{_HIDDEN_CHANGE}", change=change,
-            message=_INTERFACE_TEXT.format(change=change, name=name, file=defined[owner, namespace, name]),
+            diagnostic=_INTERFACE_TEXT.format(change=change, name=name, file=defined[owner, namespace, name]),
         )
         for change, defined, other in (("added", after, before), ("removed", before, after))
         for owner, namespace, name in sorted(defined.keys() - other.keys())
@@ -941,10 +933,7 @@ def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
 
 def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]) -> CheckResult:
     result = _verdict(run, evidence)
-    result.findings = [
-        {**row, "diagnostic": _finding_line(row).removeprefix(f"{row['rule']}: ")}
-        for row in evidence.ordered_findings()
-    ]
+    result.findings = evidence.ordered_findings()
     result.summary = evidence.counts_text()
     result.resolved_base = sha
     red = sorted(evidence.red, key=lambda test: (test.name, test.file))

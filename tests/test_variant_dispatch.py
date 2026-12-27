@@ -2076,7 +2076,9 @@ class ReaderHelperTests(VariantCase):
             python_lang._or_pattern_literals(pattern),
             {"alpha", "beta"},
         )
-        owners = python_lang._python_owners("pkg/app.py", tree, python_lang._declared_tables(tree))
+        owners = python_lang._python_owners(
+            "pkg/app.py", tree, python_lang._declared_tables(tree, ast.NodeTransformer()),
+        )
         self.assertEqual(
             [(owner.name, owner.kind) for owner in owners],
             [("TABLE", "table"), ("first", "function")],
@@ -2162,7 +2164,8 @@ class ReaderHelperTests(VariantCase):
             {"read_json", "read_csv", "load"},
         )
         self.assertEqual(
-            python_lang._format_literals(python_lang._declared_tables(tree)), {"json", "csv"}
+            python_lang._format_literals(python_lang._declared_tables(tree, ast.NodeTransformer())),
+            {"json", "csv"},
         )
         load = functions["load"]
         self.assertEqual(

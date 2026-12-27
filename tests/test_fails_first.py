@@ -1351,6 +1351,7 @@ class Feature(unittest.TestCase):
             "subject": TEST_ID, "file": TEST_FILE, "kind": "new",
             "blocking": False, "status": "not_runnable_on_base", "missing_definitions": ["render"],
             "rule": "fails_first/not_runnable_on_base",
+            "diagnostic": f"new test {TEST_ID} not runnable on the base (missing definition)",
         })
         self.assertIsNone(_preserving_finding(test, result, _DefinitionChanges()))
 

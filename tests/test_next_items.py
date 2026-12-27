@@ -392,7 +392,7 @@ class NextItemsUnitTests(unittest.TestCase):
         import importlib.util
 
         from quality_gate import checks, gate_result
-        from support import fixture_check, fixture_config, stub_check_result
+        from support import fixture_check, stub_check_result
         if importlib.util.find_spec("quality_gate.report") is None:
             self.fail("quality_gate.report is missing")
         from quality_gate import report
@@ -469,14 +469,14 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertIn("check: standard: python3 -I qg.py standard", headers)
         self.assertIn("check: churn not measured; detail ordered by value alone", headers)
         self.assertIn("check: consequences (later because smoke)", headers)
-        lines = report._rejection_lines({}, model, roots, headers)
-        self.assertEqual(lines[-1], "check: failed (inventory, smoke)")
-        self.assertIn("check: standard: python3 -I qg.py standard", lines)
         error_document = gate_result.RunDocument(
             schema=3, gate_version="unknown", revision=None, dirty=None,
             policy_sha256=None, decision="error", state="error", checks=[],
             error="boom",
         )
+        lines = report._rejection_lines(error_document, [builtin, failing, consequence])
+        self.assertEqual(lines[-1], "check: failed (inventory, smoke)")
+        self.assertIn("check: standard: python3 -I qg.py standard", lines)
         self.assertEqual(report._error_lines(error_document, []), ["check: error: boom"])
         evidence = gate_result._PlanEvidence(
             checks={}, counts={}, ranked={},
@@ -497,7 +497,6 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(ranked, {"check": [{"check": "check", "subject": "item"}]})
         self.assertEqual(ordered, [{"check": "check", "subject": "item"}])
         self.assertEqual(churn, {"source": "worklist", "errors": {}})
-        self.assertEqual(checks._configuration_inputs(fixture_config(checks={})), set())
         rejected = gate_result.RunDocument(
             schema=3, gate_version="unknown", revision=None, dirty=None,
             policy_sha256=None, decision="rejected", state="rejected", checks=[],

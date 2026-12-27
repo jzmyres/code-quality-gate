@@ -137,14 +137,11 @@ class RunIdentity:
             *_section_problems(before["gate"], captured["gate"], "gate file"),
         ])
 
-    def finish(
-        self, code: int, document: RunDocument, notices: list[str],
-    ) -> tuple[int, RunDocument]:
+    def finish(self, code: int, document: RunDocument) -> tuple[int, RunDocument]:
         """Attach an error decision when anything identified changed during the run."""
         message = self.changes()
         if not message:
             return code, document
-        notices.append(f"check: error: {message}")
         document["decision"] = ExecutionOutcome.RUN_ERROR
         document["error"] = message
         return 2, document

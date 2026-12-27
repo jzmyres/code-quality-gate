@@ -2724,7 +2724,9 @@ class SplitTests(ShapeCase):
         self.commit({self.path: split.replace("+", "-") + new})
         result, document = self.run_json("--preflight", "--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertIn("GSPLIT preflight judges only the change", output(result))
+        self.assertIn(
+            "1 (GSPLIT in a preflight judges only the splits that the change makes)", output(result),
+        )
         finding, = report_rows(self.check_by_id(document, "shape"), "findings")
         self.assertEqual(report_value(finding, "measurement", "function"), "pkg/app.py:next_target")
 

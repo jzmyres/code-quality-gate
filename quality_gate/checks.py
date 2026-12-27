@@ -430,25 +430,6 @@ class CheckOptions:
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 
-def _empty_class_result(
-    effective: CheckDef, context: AdapterContext, descriptor: AdapterDescriptor,
-    empty: tuple[list[str], str | None],
-) -> CheckResult:
-    names, detail = empty
-    reason = f"0 files (no files selected, classes: {', '.join(names) or 'none'})"
-    if detail:
-        reason = f"{reason}. {detail}"
-        if descriptor.coverage_scored_functions:
-            reason = f"{reason}; zero inputs is not a pass"
-    outcome = gate_result.CheckOutcome.FAIL if detail else CheckOutcome.NOT_APPLICABLE
-    result = CheckRun(effective, context.prefix).result(
-        outcome, budget_seconds=descriptor.budget_seconds(effective.spec),
-        reason=reason, measurement={_FILES_MEASURED: 0},
-    )
-    result.duration_seconds = 0.0
-    return result
-
-
 def _run_check(
     check: CheckDef,
     *,
@@ -485,10 +466,20 @@ def _run_check(
             with runner.missing_tools(SourceLanguage.of_interpreter) as missing:
                 assert selected_descriptor.run is not None
                 empty = empty_class_selection(context)
-                result = (
-                    selected_descriptor.run(context) if empty is None
-                    else _empty_class_result(effective, context, selected_descriptor, empty)
-                )
+                if empty is None:
+                    result = selected_descriptor.run(context)
+                else:
+                    names, detail = empty
+                    reason = f"0 files (no files selected, classes: {', '.join(names) or 'none'})"
+                    outcome = CheckOutcome.NOT_APPLICABLE
+                    if detail:
+                        outcome = CheckOutcome.FAIL
+                        reason = f"{reason}. {detail}; zero inputs is not a pass"
+                    result = CheckRun(effective, context.prefix).result(
+                        outcome, budget_seconds=selected_descriptor.budget_seconds(check.spec),
+                        reason=reason, measurement={_FILES_MEASURED: 0},
+                    )
+                    result.duration_seconds = 0.0
             ledger.record(context, descriptor, result, missing)
             result.reports_function_measurements = descriptor.reports_function_measurements
             result.coverage_scored_functions = descriptor.coverage_scored_functions
@@ -1451,12 +1442,6 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
     )
 
 
-def _configuration_inputs(config: Config) -> set[str]:
-    return set[str]().union(*(
-        check_descriptor(check).configuration_inputs(check) for check in config.checks.values()
-    ))
-
-
 def _record_next_items(document: gate_result.RunDocument) -> None:
     if document["decision"] == REJECTED:
         model = guidance.ranked_items(mapping(document, "check result"))
@@ -1465,9 +1450,9 @@ def _record_next_items(document: gate_result.RunDocument) -> None:
         ]
 
 
-def _repeat_failure(root: Path, total_seconds: float, repeated_seconds: float) -> bool:
-    """Fail the gate's own tree when repeated commands cost more than a tenth of command time."""
-    if root.resolve() != _GATE_CHECKOUT.resolve():
+def _repeat_failure(root: Path, decision: str, total_seconds: float, repeated_seconds: float) -> bool:
+    """Fail the gate's own completed run when repeated commands cost more than a tenth of command time."""
+    if decision == ExecutionOutcome.RUN_ERROR or root.resolve() != _GATE_CHECKOUT.resolve():
         return False
     return repeated_seconds > total_seconds / 10
 
@@ -1483,13 +1468,12 @@ def command_check(
     selection = _check_selection(root, options)
     json_output = selection.json_output
     results: list[CheckResult] = []
-    notices: list[str] = []
     progress = CheckProgress(enabled=options.progress)
     try:
-        ruff_configs = _configuration_inputs(config)
-        identity = RunIdentity.start(
-            root, config, tools, [config.path.name, *sorted(ruff_configs)],
-        )
+        inputs = set[str]().union(*(
+            check_descriptor(check).configuration_inputs(check) for check in config.checks.values()
+        ))
+        identity = RunIdentity.start(root, config, tools, [config.path.name, *sorted(inputs)])
         catalog = load_guidance(ADAPTERS)
         code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
@@ -1497,11 +1481,8 @@ def command_check(
         _attach_run_measurements(root, document, results, selection=selection)
         commands = Scratch.command_report()
         document["commands"] = measurement_payload(commands)
-        code, document = identity.finish(code, document, notices)
-        if (
-            _repeat_failure(root, commands["seconds"], commands["repeated_seconds"])
-            and document["decision"] != ExecutionOutcome.RUN_ERROR
-        ):
+        code, document = identity.finish(code, document)
+        if _repeat_failure(root, document["decision"], commands["seconds"], commands["repeated_seconds"]):
             document["decision"] = REJECTED
             document["state"] = REJECTED
             code = _decision_exit_code(REJECTED)
@@ -1517,7 +1498,7 @@ def command_check(
         progress.end(ExecutionOutcome.RUN_ERROR)
         raise
     progress.end(document["decision"])
-    report.publish_check(document, results, notices, json_output=json_output)
+    report.publish_check(document, results, json_output=json_output)
     return code
 
 

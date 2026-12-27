@@ -1357,6 +1357,7 @@ class _RefactorReport:
     dirty: bool = False
     active: bool = False
     counts: dict[str, int] = field(default_factory=dict)
+    outside: int = 0
 
 
 type _RefactorEntry = tuple[JsonObject, str, _CodeFunction]
@@ -1851,12 +1852,14 @@ class _History:
     origins: dict[str, list[_Trace]] = field(default_factory=lambda: defaultdict(list))
     splits: list[_Extraction] = field(default_factory=list)
     missing: list[_RefactorUnmeasured] = field(default_factory=list)
+    outside: int = 0
 
     def extend(self, other: _History) -> None:
         for commit, traces in other.origins.items():
             self.origins[commit].extend(traces)
         self.splits.extend(other.splits)
         self.missing.extend(other.missing)
+        self.outside += other.outside
 
     def attribute(self, result: RunResult, wanted: dict[int, list[_Trace]]) -> None:
         """Translate requested declaration lines through the ranges in incremental blame."""
@@ -1913,16 +1916,21 @@ class _SplitTrees:
     uses: _ShapeUses
 
     @cached_property
-    def removed(self) -> list[FunctionShape]:
-        """Only a definition absent from the new tree can have moved."""
-        return [item for key, item in self.before.items() if key not in self.after]
+    def removed(self) -> Mapping[Hashable, list[FunctionShape]]:
+        """Only a definition absent from the new tree can have moved, with its name or its body."""
+        found: dict[Hashable, list[FunctionShape]] = defaultdict(list)
+        for identity, item in self.before.items():
+            if identity not in self.after:
+                found[item.name].append(item)
+                found[item.tokens].append(item)
+        return found
 
     def previous(self, function: FunctionShape) -> FunctionShape | None:
         """Match surviving definitions first, then moves and renamed bodies."""
         if function.identity in self.before:
             return self.before[function.identity]
-        for key in (attrgetter("name"), attrgetter("tokens")):
-            matches = [item for item in self.removed if key(item) == key(function)]
+        for key in (function.name, function.tokens):
+            matches = self.removed.get(key, ())
             if len(matches) == 1:
                 return matches[0]
         return None
@@ -2040,12 +2048,14 @@ class _SplitReader:
     def batch(self, batch: list[tuple[str, list[_Trace]]]) -> _History:
         result = _History()
         for commit, traces in batch:
-            if not self.context.preflight or commit in self.fresh:
-                try:
-                    self.judge(commit, traces, result)
-                except GateError as error:
-                    reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
-                    result.missing.extend(_unmeasured_records(_CommitRecord(commit, (), ""), {}, reasons))
+            if self.context.preflight and commit not in self.fresh:
+                result.outside += len(traces)
+                continue
+            try:
+                self.judge(commit, traces, result)
+            except GateError as error:
+                reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
+                result.missing.extend(_unmeasured_records(_CommitRecord(commit, (), ""), {}, reasons))
         return result
 
     def history(self, head: str, traces: list[_Trace]) -> _History:
@@ -2182,15 +2192,15 @@ def _splits(
     findings = list(report.findings)
     missing = list(report.unmeasured)
     counts: dict[str, int] = {}
+    outside = 0
     repository = Repository(context.root)
     fresh = set(map(attrgetter("sha"), commits))
-    if context.preflight:
-        print(f"{context.prefix}: GSPLIT preflight judges only the change", flush=True)
     driver = _shape_driver(context.language_drivers)
     for shape in shapes:
         standing = _Standing.read(shape, fresh)
         reader = _SplitReader(repository, context, driver(shape.language), shape.language, fresh)
         traces = standing.candidates(shape)
+        outside += len(standing.callers) - len(traces)
         if report.dirty:
             dirty = _dirty_paths(repository, head)
             source = BaseSources(context.root, head)
@@ -2202,8 +2212,11 @@ def _splits(
             traces = standing.committed(traces, dirty, previous)
         history = reader.history(head, traces)
         missing.extend(history.missing)
+        outside += history.outside
         counts[shape.language] = _judge_extractions(standing, history, shape, findings)
-    return replace(report, findings=tuple(findings), unmeasured=tuple(missing), counts=counts)
+    return replace(
+        report, findings=tuple(findings), unmeasured=tuple(missing), counts=counts, outside=outside,
+    )
 
 
 RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
@@ -2273,6 +2286,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
 
 
 _WORKING_TREE_REASON = "working tree changes have no commit subject"
+_OUTSIDE_REASON = "GSPLIT in a preflight judges only the splits that the change makes"
 
 
 def _refactor_fields(report: _RefactorReport) -> Measurement:
@@ -2305,6 +2319,8 @@ def _record_shape_gaps(
         result.record_gap(_WORKING_TREE_REASON, 1, source="working_tree")
     for item in refactor.unmeasured:
         result.record_gap(item.reason, 1, source="refactor_unmeasured")
+    if refactor.outside:
+        result.record_gap(_OUTSIDE_REASON, refactor.outside)
     count = sum(len(shape.unresolved_calls) for shape in shapes)
     if count:
         result.record_gap("unresolved calls", count, source="unresolved_calls")

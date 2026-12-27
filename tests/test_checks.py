@@ -366,7 +366,10 @@ class CheckHelperContractTests(unittest.TestCase):
 
         config = mock.Mock(policy_sha256="sha", checks={})
         config.path.name = "quality-gate.toml"
-        document: dict[str, object] = {"decision": "accepted", "checks": [], "revision": None}
+        document: dict[str, object] = {
+            "decision": "accepted", "checks": [], "revision": None, "scope": "targeted",
+            "widening_reasons": [], "rules": {"ran": [], "not_run": []},
+        }
         identity = mock.Mock()
         identity.finish.return_value = (0, document)
         snapshot: dict[str, object] = {"repository": {"checks": []}}

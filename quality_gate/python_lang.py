@@ -3767,11 +3767,13 @@ def _table_names(statement: ast.AST) -> list[str]:
 type _DeclaredTable = tuple[str, ast.Assign | ast.AnnAssign, frozenset[str]]
 
 
-def _declared_tables(tree: ast.Module) -> list[_DeclaredTable]:
+def _declared_tables(tree: ast.Module, rewriter: ast.NodeTransformer) -> list[_DeclaredTable]:
+    """Read the module's literal tables after replacing the enum members they hold."""
     tables: dict[str, _DeclaredTable] = {}
     for statement in tree.body:
         if not isinstance(statement, (ast.Assign, ast.AnnAssign)):
             continue
+        rewriter.visit(statement)
         for name in _table_names(statement):
             literals = _declared_literals(statement.value)
             if literals is not None and len(literals) >= 2:
@@ -4277,13 +4279,20 @@ def _literal_operands(node: ast.AST) -> Iterator[ast.expr | None]:
             yield from keys
 
 
-def _external_operands(
-    owned: frozenset[str], operands: Iterable[ast.expr | None],
-) -> Iterator[tuple[int, str]]:
-    for operand in operands:
-        literal = _text_literal(operand)
-        if operand is not None and literal is not None and literal not in owned:
-            yield operand.lineno, literal
+def _table_operands(tables: list[_DeclaredTable]) -> set[ast.AST]:
+    """Find the literals inside each declared table that its own vocabulary names."""
+    return {
+        node for _name, statement, literals in tables
+        for node in ast.walk(statement) if _text_literal(node) in literals
+    }
+
+
+def _external_operands(tree: ast.Module, owned: set[ast.AST]) -> Iterator[tuple[int, str]]:
+    for node in ast.walk(tree):
+        for operand in _literal_operands(node):
+            literal = _text_literal(operand)
+            if operand is not None and literal is not None and operand not in owned:
+                yield operand.lineno, literal
 
 
 def _python_table_readers(
@@ -4429,21 +4438,6 @@ def _python_variant_calls(bindings: _GeneralityPython, shapes: VariantShapes) ->
             shapes.lookups.add((scope.path, *entry))
 
 
-def _variant_uses(
-    path: str, tree: ast.Module, tables: list[_DeclaredTable], shapes: VariantShapes,
-) -> None:
-    declarations: dict[ast.AST | None, frozenset[str]] = {
-        statement.value: literals for _name, statement, literals in tables
-    }
-    pending: list[tuple[ast.AST, frozenset[str]]] = [(tree, frozenset())]
-    while pending:
-        node, owned = pending.pop()
-        owned = declarations.get(node, owned)
-        for line, literal in _external_operands(owned, _literal_operands(node)):
-            shapes.add_use(path, line, literal, ())
-        pending.extend((child, owned) for child in ast.iter_child_nodes(node))
-
-
 def measure_variant_shapes(
     _root: Path, paths: VariantShapes.Paths, _fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
@@ -4455,18 +4449,12 @@ def measure_variant_shapes(
     shapes.labels.update(analysis.labels)
     rewriter = _EnumLiteralRewriter(analysis)
     for path, tree in trees.items():
-        deferred = []
-        for statement in tree.body:
-            if _table_names(statement):
-                rewriter.visit(statement)
-            else:
-                deferred.append(statement)
-        tables = _declared_tables(tree)
+        tables = _declared_tables(tree, rewriter)
         _add_trials(path, tree, _format_literals(tables), shapes)
-        for statement in deferred:
-            rewriter.visit(statement)
+        rewriter.visit(tree)
         shapes.owners.extend(_python_owners(path, tree, tables))
-        _variant_uses(path, tree, tables, shapes)
+        for line, literal in _external_operands(tree, _table_operands(tables)):
+            shapes.add_use(path, line, literal, ())
         shapes.readers.update(_python_table_readers(path, tree))
         shapes.tables.extend(_python_variant_tables(path, tree, bindings))
     _python_variant_calls(bindings, shapes)
@@ -5320,7 +5308,7 @@ def _arguments(call: ast.Call) -> tuple[list[str], int] | None:
         return None
     named = []
     constants = 0
-    for value in [*call.args, *(keyword.value for keyword in call.keywords)]:
+    for value in [*call.args, *(named_value.value for named_value in call.keywords)]:
         match value:
             case ast.Name(id=name):
                 named.append(name)

@@ -319,7 +319,7 @@ class Cases(unittest.TestCase):
             result.record_gap("unread", 2)
             result.record_gap("unread", 1)
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                report.publish_check(document, [result], [], json_output=True)
+                report.publish_check(document, [result], json_output=True)
         except (ImportError, AttributeError, NotImplementedError) as error:
             self.fail(f"cannot publish the check's ledger: {error}")
         self.assertEqual(json.loads(stdout.getvalue()), document)

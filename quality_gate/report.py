@@ -148,12 +148,12 @@ def _header_lines(
     return lines
 
 
-def _rejection_lines(
-    document: gate_result.RunDocument, model: JsonObject, roots: list[str], headers: list[str],
-) -> list[str]:
+def _rejection_lines(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
+    model = guidance.ranked_items(mapping(document, "check result"))
+    roots, consequences = _failure_summary(results)
     raw_items = model.get(guidance.ITEMS)
     items = [mapping(raw, "next item") for raw in array(raw_items or [], "next_items")]
-    lines = list(headers)
+    lines = _header_lines(model, _later_line(model), consequences)
     if items:
         lines.append("check: fix first:")
         for rank, item in enumerate(items, 1):
@@ -387,23 +387,10 @@ def _print_results(results: list[CheckResult]) -> None:
                 print(f"check: {result.id}: {line}", file=sys.stderr, flush=True)
 
 
-def _print_check_report(
-    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str],
-) -> None:
-    decision = document["decision"]
-    if notices:
-        print(*notices, sep="\n", file=sys.stderr)
-    elif decision == ExecutionOutcome.RUN_ERROR:
-        print(*_error_lines(document, results), sep="\n", file=sys.stderr)
-    elif decision == runner.REJECTED:
-        model = guidance.ranked_items(mapping(document, "check result"))
-        roots, consequences = _failure_summary(results)
-        headers = _header_lines(model, _later_line(model), consequences)
-        print(*_rejection_lines(document, model, roots, headers), sep="\n", file=sys.stderr)
-    else:
-        _print_pass_summary(decision, results, document.get("rules"))
-    stream = sys.stderr if decision in (runner.REJECTED, ExecutionOutcome.RUN_ERROR) else sys.stdout
-    print(_DETAIL_LINE, file=stream, flush=True)
+_FAILURE_LINES = {
+    ExecutionOutcome.RUN_ERROR: _error_lines,
+    runner.REJECTED: _rejection_lines,
+}
 
 
 def _change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
@@ -412,19 +399,23 @@ def _change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
 
 
 def publish_check(
-    document: gate_result.RunDocument, results: list[CheckResult], notices: list[str], *, json_output: bool,
+    document: gate_result.RunDocument, results: list[CheckResult], *, json_output: bool,
 ) -> None:
     """Publish the result document and its human check log."""
     sys.stdout.flush()
     sys.stderr.flush()
     if json_output:
         print(json.dumps(document, indent=2, allow_nan=False), flush=True)
-    if results:
-        with output_stream(json_output=json_output):
-            if cost := document.get("change_cost"):
-                print(_change_cost_line(cost), flush=True)
-            if document["scope"] == "targeted" and document["widening_reasons"]:
-                reasons = ", ".join(document["widening_reasons"])
-                print(f"check: targeted widening ({reasons})", flush=True)
-            _print_results(results)
-            _print_check_report(document, results, notices)
+    with output_stream(json_output=json_output):
+        if cost := document.get("change_cost"):
+            print(_change_cost_line(cost), flush=True)
+        if document["scope"] == "targeted" and document["widening_reasons"]:
+            reasons = ", ".join(document["widening_reasons"])
+            print(f"check: targeted widening ({reasons})", flush=True)
+        _print_results(results)
+        failure_lines = _FAILURE_LINES.get(document["decision"])
+        if failure_lines is None:
+            _print_pass_summary(document["decision"], results, document.get("rules"))
+            print(_DETAIL_LINE, flush=True)
+        else:
+            print(*failure_lines(document, results), _DETAIL_LINE, sep="\n", file=sys.stderr, flush=True)
