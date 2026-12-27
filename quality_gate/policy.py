@@ -332,7 +332,7 @@ class PolicyTable:
             descriptor = check.descriptor
             assert descriptor is not None
             if not descriptor.parser_validates_keys:
-                table.check_keys(descriptor.allowed_keys())
+                table.check_keys((*CheckDef.COMMON_KEYS, *descriptor.keys))
             parse = descriptor.parse
             assert parse is not None
             parsed = parse(table.fields, root, Path(table.path), table.key)
@@ -667,8 +667,9 @@ class PolicyAdapter(Protocol):
         """Return the maximum execution allowance for the parsed adapter specification."""
         ...
 
-    def allowed_keys(self) -> tuple[str, ...]:
-        """Return the policy fields that may appear in this adapter's check table."""
+    @property
+    def keys(self) -> tuple[str, ...]:
+        """Name the policy fields specific to this adapter."""
         ...
 
     def required_checks(self, requires: str | None, earlier: list[CheckDef]) -> tuple[str, ...]:

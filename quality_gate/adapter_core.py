@@ -139,9 +139,11 @@ def _test_check_dependencies(
     """Use the named suite or all earlier suites providing the required evidence."""
     if requires is not None:
         return [requires]
-    if coverage is not None:
-        return [check.id for check in earlier if coverage in check.suite_coverage]
-    return [check.id for check in earlier if check.produces_tests]
+    matches: Callable[[CheckDef], bool] = (
+        (lambda check: coverage in check.suite_coverage) if coverage is not None
+        else (lambda check: check.produces_tests)
+    )
+    return [check.id for check in earlier if matches(check)]
 
 
 @dataclass(frozen=True)
@@ -270,10 +272,6 @@ class AdapterDescriptor:
     def needs_suite(self) -> bool:
         """Report whether the adapter runs a test suite or consumes a suite's evidence."""
         return self.runs_suite or self.needs_suite_evidence
-
-    def allowed_keys(self) -> tuple[str, ...]:
-        """Return the common policy fields and adapter-specific fields accepted at load time."""
-        return (*CheckDef.COMMON_KEYS, *self.keys)
 
     def budget_seconds(self, spec: AdapterSpec) -> int:
         """Return the configured execution limit or the standard budget."""

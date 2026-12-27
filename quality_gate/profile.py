@@ -89,10 +89,8 @@ def _standard_tables(
         crap_ids[language]: {"adapter": _CRAP_ADAPTER, language: {}}
         for language in scored
     }
-    own = {
-        name: fields for name, fields in declared.fields.items()
-        if name not in standard and name not in crap
-    }
+    reserved = standard.keys() | crap.keys()
+    own = {name: fields for name, fields in declared.fields.items() if name not in reserved}
     tables = replace(declared, fields=dict.fromkeys(applied, {}) | declared.fields)
     return own | crap | {
         name: _standard_table(adapter, tables.table(name))
