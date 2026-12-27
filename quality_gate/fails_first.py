@@ -10,16 +10,17 @@ from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, Never, NotRequired, TypedDict
 
+from . import shape
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec, run_readers,
 )
 from .files import (
-    InventoryClasses, MeasurementUnavailableError, Repository, Source,
+    Inventory, InventoryClasses, MeasurementUnavailableError, Repository, Source,
     partition_languages,
 )
 from .gate_result import (
-    CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
+    CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
 )
 from .graph_evidence import SourceReadError
 from .json_input import mapping
@@ -56,9 +57,6 @@ _INTERFACE_TEXT = (
     "{change} public name {name} in {file}: the preserving commit range changes the public interface, "
     "so its commits must be labelled behaviour change"
 )
-
-
-REFACTOR_PREFIX: Final = "refactor ("
 
 
 @dataclass(frozen=True)
@@ -102,7 +100,8 @@ def _probe_suite(
     return evidence
 
 
-def _checkout(root: Path, base: str, target: Path) -> None:
+def checkout_base(root: Path, base: str, target: Path) -> None:
+    """Materialize a detached historical tree without repository hooks."""
     CheckDeadline.mark("fails-first base checkout")
     env = explicit_environment() | {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     operation = f"checkout of base {base}"
@@ -146,7 +145,7 @@ def _characterizations(root: Path, base: str, *, preserving: bool) -> dict[str, 
 def _is_preserving(root: Path, base: str) -> bool:
     operation = "fails-first commit kind"
     subjects = _range_log(root, base, "%s", operation).removesuffix("\0").split("\0")
-    if not all(subject.startswith(REFACTOR_PREFIX) for subject in subjects):
+    if not all(subject.startswith(shape.REFACTOR_PREFIX) for subject in subjects):
         return False
     repository = Repository(root)
     return repository.worktree_clean("HEAD", operation)
@@ -362,6 +361,7 @@ class _Evidence:
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     test_only: bool = False
     preserving: bool = False
+    growth: str = ""
 
     @property
     def counts_only(self) -> bool:
@@ -436,6 +436,7 @@ class _Evidence:
 
 type _TestKind = Literal["new", "altered"]
 type _FindingStatus = Literal[
+    "unproven_growth",
     "exempted", "passed_on_base", "hidden_behaviour_change", "not_runnable_on_base", "setup_changed",
 ]
 
@@ -788,7 +789,7 @@ def _replay_changed(
             pending.append(group)
     if not pending:
         return
-    _checkout(context.root, sha, replay)
+    checkout_base(context.root, sha, replay)
     _overlay(context, replay)
     _install_stubs(replay, pending)
     inventory = _checkout_inventory(replay)
@@ -826,7 +827,7 @@ def discover_changed_tests(
         raise MeasurementUnavailableError(f"no native test discovery for suites {', '.join(unsupported)}")
     with Scratch.directory(prefix="qg-test-cost-base-") as directory:
         checkout = Path(directory) / "repo"
-        _checkout(context.root, base, checkout)
+        checkout_base(context.root, base, checkout)
         path = checkout / context.config.path.name
         historic = _discover_base(checkout, _base_policy(path), suites)
         if historic.errors:
@@ -879,14 +880,11 @@ def _interface_changes(
 
 def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Evidence:
     evidence = _Evidence()
-    if not suites:
-        evidence.errors.append("no configured suites with native test IDs")
-        return evidence
     try:
         evidence.preserving = _is_preserving(context.root, sha)
         with Scratch.directory(prefix="qg-fails-first-") as directory:
             base = Path(directory) / "repo"
-            _checkout(context.root, sha, base)
+            checkout_base(context.root, sha, base)
             policy_path = base / context.config.path.name
             base_policy = _base_policy(policy_path)
             operation = "fails-first changed files"
@@ -899,14 +897,18 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
                 findings, errors = _interface_changes(context, base, changed.production)
                 evidence.findings.extend(findings)
                 evidence.errors.extend(errors)
-            historic = _discover_base(base, base_policy, suites)
-            evidence.errors.extend(historic.errors)
-            groups = _discover_changed(context, suites.values(), historic, evidence).groups
-            if evidence.requires_replay():
-                groups = _with_definitions(
-                    context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
-                )
-                _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
+            if suites:
+                historic = _discover_base(base, base_policy, suites)
+                evidence.errors.extend(historic.errors)
+                groups = _discover_changed(context, suites.values(), historic, evidence).groups
+                if evidence.requires_replay():
+                    groups = _with_definitions(
+                        context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
+                    )
+                    _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
+            else:
+                evidence.errors.append("no configured suites with native test IDs")
+            _judge_growth(context, base, evidence, changed.production)
     except SourceReadError:
         raise
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
@@ -927,6 +929,8 @@ def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
         )
     if label := evidence.blocking_label():
         return run.result("fail", reason=f"{label} tests passed on the base")
+    if evidence.growth:
+        return run.result("fail", reason=evidence.growth)
     reason = _TEST_ONLY_REASON if evidence.counts_only else None
     return run.result("pass", reason=reason)
 
@@ -957,6 +961,30 @@ def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]
     return run.report_leftovers(result, evidence.leftovers)
 
 
+def base_context(context: AdapterContext, base: Path) -> AdapterContext:
+    """Classify the base checkout with the candidate policy and return its check context."""
+    config = replace(context.config, root=base, path=base / context.config.path.name)
+    files, classes, _ = Inventory(base, config).classify()
+    return replace(context, root=base, config=config, inventory_files=files, files=files, classes=classes)
+
+
+def _judge_growth(
+    context: AdapterContext, base: Path, evidence: _Evidence, production: list[str],
+) -> None:
+    """Record unproven growth when production complexity exceeds the base total."""
+    if not production or evidence.red:
+        return
+    before, _ = shape.production_totals(base_context(context, base))
+    after, _ = shape.production_totals(context)
+    if after > before:
+        evidence.growth = f"production complexity {before} -> {after} without a test proved red on the base"
+        evidence.findings.append(_TestFinding(
+            subject="production complexity", file=context.config.path.name, kind="interface",
+            blocking=True, status="unproven_growth", rule="fails_first/unproven_growth",
+            diagnostic=evidence.growth,
+        ))
+
+
 def _run(
     context: AdapterContext,
 ) -> CheckResult:
@@ -966,8 +994,7 @@ def _run(
     if choice.error is not None:
         return run.not_measured(str(choice.error))
     if choice.base is None:
-        reason = "no diff base: there is no change to judge"
-        return run.result(CheckOutcome.NOT_APPLICABLE, reason=reason)
+        return run.not_measured("missing comparison commit, pass --diff-base REV")
     suites, unsupported = _configured_suites(context.config, Languages(context.language_drivers).suites())
     sha = choice.base.commit
     try:
@@ -1003,6 +1030,7 @@ ADAPTER = AdapterDescriptor(
             "Every new or altered test for a behavior change must fail on the base for the defect it proves."
         ),
         fixes=(
+            "Delete redundant code, inline it or return it to its caller, then combine related work.",
             "Remove a redundant test when existing evidence already proves its guarantee.",
             "Execute the real surface and assert its observable behavior, including failure paths.",
             "Replay the test on the base and verify that the original defect causes the failure.",
@@ -1021,7 +1049,8 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"),
-        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED, Scratch.LEFTOVER,
+        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED,
+        "unproven_growth", Scratch.LEFTOVER,
         compares=_COMPARISON, comparison_only=True,
     ),
 )

@@ -64,6 +64,7 @@ adapter = "fails_first"
                       "    def test_shell_input(self):\n"
                       "        with open('tests/input.sh') as source:\n"
                       "            self.assertEqual(source.readline().strip(), '#!/bin/bash')\n")
+        self.commit_all()
         result, document = self.run_json("--only", "fails-first")
 
         self.assertEqual(result.returncode, 0, output(result))

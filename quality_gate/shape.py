@@ -22,7 +22,6 @@ from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
 
-from .fails_first import REFACTOR_PREFIX
 from .guidance import AdapterGuidance
 from . import comments, crap, embedded_programs
 from .adapter_core import (
@@ -49,12 +48,13 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import GateError, Layer, ParsedSpec, RULE_FIELD, RawTable
+from .policy import CHECK_BUDGET_SECONDS, GateError, Layer, ParsedSpec, RULE_FIELD, RawTable
 from .consumers import measure_consumers
 from .thresholds import Finding, Location
 from .runner import CheckDeadline, RunResult, Scratch, Workers
 
 METRIC_VERSION = "python-shape/1"
+REFACTOR_PREFIX = "refactor ("
 DEFAULT_BASE = "HEAD"
 DEFAULT_MAX_CHAIN = 6
 DEFAULT_CLONE_MIN_TOKENS = 30
@@ -2376,7 +2376,7 @@ ADAPTER = AdapterDescriptor(
             "purpose."
         ),
         fixes=(
-            "Delete redundant forwarding functions.",
+            "Delete unnecessary code, inline it or move it back to the caller, then merge related code.",
             "Replace cloned behavior with one cohesive implementation.",
             "Shorten single-caller chains and keep a helper only when it owns a clear responsibility.",
             "Remove duplication, turn branches into data, or delete code instead of raising total "
@@ -2405,3 +2405,22 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
 )
+
+
+def production_totals(context: AdapterContext) -> tuple[int, int]:
+    """Count production complexity including embedded programs and physical lines of host files."""
+    repository = Repository(context.root)
+    environment = _build_refactor_env(context, repository, _shape_driver(context.language_drivers))
+    blobs = {}
+    for path, kind in context.classes.items():
+        if not InventoryClasses.is_code(kind) or InventoryClasses.is_test(kind):
+            continue
+        content = repository.read_input(path)
+        if content is None:
+            raise MeasurementUnavailableError(f"{path}: missing production file")
+        blobs[path] = content
+    tree = _read_tree(environment, blobs, all_categories=False)
+    if tree.reasons:
+        raise MeasurementUnavailableError(str(tree.reasons))
+    complexity = sum(item.function.cc for item in tree.functions)
+    return complexity, sum(len(blob.splitlines()) for blob in blobs.values())

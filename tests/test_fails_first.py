@@ -126,6 +126,14 @@ class FailsFirstTests(FixtureCase):
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
 
+    def test_unproven_growth(self) -> None:
+        """A feature subject cannot explain an untested complexity increase."""
+        self.add_file("a.py", "answer = 1\n\ndef extra(): return 2\n")
+        self.commit_all("feat (expand output)")
+        self.assertIn("fails_first/unproven_growth", str(self.check()))
+        self.add_file("a.py", "answer = 1\n")
+        self.assert_passes(0)
+
     def check(self) -> dict[str, object]:
         process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
         self.assertIn("checks", document, process.stderr)
@@ -171,6 +179,7 @@ class FailsFirstTests(FixtureCase):
         )
         if ert:
             self.use_ert()
+            self.add_file(production, "(setq gpw-answer 1)\n(defun gpw--old-answer () gpw-answer)\n")
         self.add_file(old, old_test)
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
@@ -387,7 +396,9 @@ class FailsFirstTests(FixtureCase):
         """Separate the public names that changed, with their file and direction, from the judged tests."""
         interface, tests = {}, []
         for row in report_rows(result, "findings"):
-            if row["kind"] == "interface":
+            if row["status"] == "unproven_growth":
+                self.assertEqual((row["rule"], row["blocking"]), ("fails_first/unproven_growth", True))
+            elif row["kind"] == "interface":
                 self.assertEqual((row["status"], row["blocking"]), ("hidden_behaviour_change", True))
                 interface[report_text(row, "subject")] = report_text(row, "file"), report_text(row, "change")
             else:
@@ -688,7 +699,9 @@ class FailsFirstTests(FixtureCase):
 
     def assert_strict_failure(self, result: dict[str, object], name: str) -> None:
         self.assertEqual(result["outcome"], "fail", result)
-        finding, = report_rows(result, "findings")
+        findings = report_rows(result, "findings")
+        finding, = [row for row in findings if row["status"] != "unproven_growth"]
+        self.assertTrue(all(row["blocking"] for row in findings))
         self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
                          (name, "passed_on_base", True))
 
@@ -1597,12 +1610,12 @@ new_value = 2
         result = self.check()
         self.assert_not_proved_red(result, "test_b.Cases.test_one: errored without an assertion failure")
 
-    def test_no_diff_base_is_not_applicable(self) -> None:
+    def test_default_base_measures_a_clean_tree(self) -> None:
         process, document = self.run_json(env=self.default_tool_env())
         result = self.check_by_id(document, "fails-first")
-        self.assertEqual(result["outcome"], "not_applicable")
+        self.assertEqual(result["outcome"], "pass", result)
         self.assertIs(result["satisfied"], expr2=True)
-        self.assertEqual(result["reason"], "no diff base: there is no change to judge")
+        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
         self.assertEqual((process.returncode, document["decision"], document["state"]),
                          (0, "accepted", "accepted"), process.stderr)
         source = self.base / "result.json"
@@ -1614,7 +1627,7 @@ new_value = 2
         write_repository_map(str(destination), projection)
         snapshot = report_object(json.loads(destination.read_text(encoding="utf-8")))
         self.assertEqual(snapshot["state"], "accepted")
-        self.assertEqual(self.check_by_id(snapshot, "fails-first")["outcome"], "not_applicable")
+        self.assertEqual(self.check_by_id(snapshot, "fails-first")["outcome"], "pass")
         self.assertEqual(snapshot["not_measured"], [])
 
     def test_invalid_diff_base_is_not_measured(self) -> None:
@@ -1641,7 +1654,7 @@ new_value = 2
         env, log = self.fake_git_recording()
         target = self.base / "checkout"
         with caller_environment(self.env(env)):
-            fails_first._checkout(self.repo, self.base_sha, target)
+            fails_first.checkout_base(self.repo, self.base_sha, target)
         calls = log.read_text(encoding="utf-8").splitlines()
         self.assertEqual([call.rpartition(" ")[2] for call in calls], ["unset", "unset"])
         self.assertEqual(self.git("-C", str(target), "rev-parse", "HEAD").stdout.strip(), self.base_sha)

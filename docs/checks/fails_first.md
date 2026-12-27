@@ -1,7 +1,12 @@
 # fails_first
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
-Rules: `fails_first/passed_on_base` (python, lisp); `fails_first/hidden_behaviour_change` (python, lisp); `fails_first/not_runnable_on_base` (python, lisp); `fails_first/setup_changed` (python, lisp); `fails_first/exempted` (python, lisp); `fails_first/leftover` (python, lisp).
+Rules: `fails_first/passed_on_base` (python, lisp); `fails_first/hidden_behaviour_change` (python, lisp); `fails_first/not_runnable_on_base` (python, lisp); `fails_first/setup_changed` (python, lisp); `fails_first/exempted` (python, lisp); `fails_first/unproven_growth` (python, lisp); `fails_first/leftover` (python, lisp).
+Rule `fails_first/unproven_growth` (python, lisp) compares summed production complexity
+with the [shared base](change.md) for every subject line. An increase requires a new
+or altered test proved red there. Delete needless code first, inline it or move it
+back beside the caller, then merge related code. Preserving ranges retain their stricter rules.
+
 Each finding carries its catalog rule id in the `rule` field.
 
 A passing overlay replay that leaves entries in its private temporary directory produces a blocking finding per entry, including for a preserving change.
@@ -18,8 +23,7 @@ before the remaining tests.
 The test classes are the convention table's test classes (see [inventory](inventory.md)); the
 policy does not declare them.
 
-The standard profile requires this check for Python and Emacs Lisp. Supply the judged base with
-`--diff-base REV`.
+The standard profile requires this check for Python and Emacs Lisp. Use the [shared base](change.md) or supply `--diff-base REV`.
 The check compares native IDs discovered by configured
 `python -m unittest`, bundled `test_shards.py`, pytest (module or executable),
 `python -m doctest FILE...`, and Emacs Lisp ERT suites. It judges new IDs and
