@@ -486,6 +486,7 @@ _FOLDER_CYCLE: Final = "folder-cycle"
 _CYCLE: Final = "cycle"
 _SUITE_IMPORT: Final = "suite-import"
 _PROGRAM_DEPENDENCY: Final = "program-dependency"
+_SINGLE_MODULE: Final = "single-module-package"
 
 
 def _bypassed_boundary(
@@ -576,6 +577,53 @@ def _folder_cycle_findings(
     ]
 
 
+def _external_sources(edges: Iterable[Edge], folder: PurePosixPath) -> list[str]:
+    """List distinct callers that cross the package boundary."""
+    return sorted({
+        edge.source for edge in edges
+        if PurePosixPath(edge.target).is_relative_to(folder)
+        and not PurePosixPath(edge.source).is_relative_to(folder)
+    })
+
+
+def _package_modules(
+    paths: set[str], packages: set[PurePosixPath],
+) -> dict[PurePosixPath, set[str]]:
+    """Group production code by every enclosing package, including nested ones."""
+    modules: dict[PurePosixPath, set[str]] = defaultdict(set)
+    for path in paths:
+        for folder in packages.intersection(PurePosixPath(path).parents):
+            modules[folder].add(path)
+    return modules
+
+
+def _small_packages(
+    graph: Extraction, production: set[str], initializers: Mapping[str, str | None],
+) -> Iterator[thresholds.Finding]:
+    """Report packages with one production module containing code and list outside callers."""
+    packages = {
+        PurePosixPath(path).parent: path for path in production
+        if PurePosixPath(path).name == initializers[path]
+    }
+    modules = _package_modules(graph.evidence.code_modules & production, set(packages))
+    for folder in sorted(modules):
+        if len(modules[folder]) != 1:
+            continue
+        path = packages[folder]
+        package = folder.as_posix()
+        consumers = _external_sources(graph.edges, folder)
+        location = thresholds.Location(path, 1, 1)
+        module, = modules[folder]
+        yield thresholds.Finding(
+            f"Package {package} has one production module with code ({module}), expected at least two",
+            1, str(location),
+            dict(rule=_SINGLE_MODULE, package=package, module=module, consumers=consumers),
+            (location,), rule=_rule(_SINGLE_MODULE),
+            message=(f"Consumers: {', '.join(consumers) or 'none'}. Delete the package, inline it or "
+                     "move it next to the caller, or merge it into a plain module."),
+        )
+
+
 def _folder_findings(
     context: AdapterContext, graph: Extraction, source_kinds: dict[str, str],
     layers: list[_DirectoryLayer], test_suites: frozenset[str],
@@ -591,6 +639,7 @@ def _folder_findings(
         if folder_name in (file.name, file.stem) or file.name == initializer:
             interfaces[file.parent.as_posix()].add(path)
     return [
+        *_small_packages(graph, source_kinds.keys() - test_suites, initializers),
         *_interface_findings(graph.edges, interfaces, test_suites),
         *_folder_cycle_findings(layers, interfaces),
     ]
@@ -836,7 +885,7 @@ class _GraphRun:
         findings.extend(_folder_findings(context, graph, source_kinds, layers, test_suites))
         measurement = {
             **measurement,
-            "rules": list(_GRAPH_RULES),
+            "rules": [*_GRAPH_RULES, _SINGLE_MODULE],
             "value": len(findings),
             _TREE: mapping(_module_tree(graph.modules, source_kinds), "module tree"),
             _DIRECTORY_ROLLUPS: [mapping(_directory_rollup(layer), "directory rollup") for layer in layers],
@@ -904,5 +953,8 @@ ADAPTER = AdapterDescriptor(
             "Moving every implementation file into the interface to preserve the edges.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), *_GRAPH_RULES),
+    rules=(
+        *(CatalogRule(rule, ("python", "lisp", "bash"), delegated=True) for rule in _GRAPH_RULES),
+        CatalogRule(_SINGLE_MODULE, ("python",), delegated=True),
+    ),
 )

@@ -1072,6 +1072,7 @@ def measure_edges(graph: GraphSource, sources: list[str], _prepared: GraphRows |
     scripts = read_shell(
         graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER, refusals=graph.evidence.reader_refusals,
     )
+    graph.evidence.code_modules.update(path for path, (_, tree) in scripts.items() if tree.get("Stmts"))
     functions = graph.evidence.functions.setdefault(SourceLanguage.BASH, FunctionEvidence())
     all_targets = tuple(sorted(graph.paths.values()))
     for source, line, call in shell_dependencies(scripts, functions=functions):

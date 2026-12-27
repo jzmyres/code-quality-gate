@@ -1,7 +1,7 @@
 # module_graph
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
-Rules: `module_graph/ancestor-internal` (python, lisp, bash); `module_graph/cycle` (python, lisp, bash); `module_graph/folder-cycle` (python, lisp, bash); `module_graph/program-dependency` (python, lisp, bash); `module_graph/subtree-internal` (python, lisp, bash); `module_graph/suite-import` (python, lisp, bash).
+Rules: `module_graph/ancestor-internal` (python, lisp, bash); `module_graph/cycle` (python, lisp, bash); `module_graph/folder-cycle` (python, lisp, bash); `module_graph/program-dependency` (python, lisp, bash); `module_graph/subtree-internal` (python, lisp, bash); `module_graph/suite-import` (python, lisp, bash); `module_graph/single-module-package` (python).
 Each finding carries its catalog rule id in the `rule` field.
 
 ## Module graph
@@ -187,7 +187,7 @@ retain their direct targets.
 
 ### Folder interfaces and cycles
 
-The graph evaluates the three folder rules from the same dependency extraction as its file rules.
+The graph evaluates the folder rules from the same dependency extraction as its file rules.
 Each folder finding carries its catalog rule id in its top-level `rule` field, and its
 `measurement.rule` holds the local folder rule. The JSON `measurement.rules` lists all evaluated
 rules, and `measurement.value` counts findings.
@@ -197,6 +197,13 @@ rules, and `measurement.value` counts findings.
 | `subtree-internal` | An edge enters a subtree through a file outside its interface. |
 | `ancestor-internal` | An edge reaches into an ancestor folder through a file outside its interface. |
 | `folder-cycle` | One finding per cyclic folder component, with the source lines, targets, and destination interfaces of its edges. |
+| `single-module-package` | A Python package holds just one production module with code. |
+
+A directory with `__init__.py` is a Python package. Count production modules throughout
+its subtree, including the initializer itself and scripts in other supported languages.
+Empty files, comment-only files and Python files containing just a docstring contribute zero. An initializer containing only a docstring, imports and an `__all__` assignment also counts as zero. The finding names the package, the sole module and every source
+outside the package with a measured dependency on its subtree. Delete unused code first,
+inline it or move it next to its consumer, or merge it into a plain module.
 
 Each folder is a module. A folder exposes its Python `__init__.py`, any source file named after
 the folder, such as `tools/tools.el` or `scripts/scripts.sh`, and the checkout directory's own

@@ -1635,6 +1635,7 @@ class _ImportProvenance:
 
 @dataclass(frozen=True, kw_only=True)
 class _PythonGraphInputs:
+    python_code: set[str]
     contracts: ContractLookup
     python_modules: list[str]
     literal_paths: dict[str, str]
@@ -2387,6 +2388,36 @@ def measure_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, st
     yield from _outgoing_path_loads(path, facts.references)
 
 
+def _contains_code(sources: Mapping[str, _PythonSource], path: str) -> bool:
+    """Count a package facade only when it also implements something."""
+    tree = sources[path].bindings.tree
+    body = tree.body[int(ast.get_docstring(tree) is not None):]
+    if Path(path).stem != "__init__":
+        return bool(body)
+    for statement in body:
+        match statement:
+            case ast.Import() | ast.ImportFrom() | ast.Assign(targets=[ast.Name(id="__all__")]):
+                continue
+            case _:
+                return True
+    return False
+
+
+def _module_sources(
+    root: Path, inputs: _PythonGraphInputs, discovery: _PythonDiscovery,
+    paths: dict[str, str], refusals: list[ReaderRefusal],
+) -> dict[str, _PythonSource]:
+    """Collect each parsed module and record whether its body contributes code."""
+    sources: dict[str, _PythonSource] = {}
+    for source in sorted(inputs.python_modules):
+        try:
+            sources[source] = _extract_python(root, source, discovery=discovery, providers=paths)
+        except SourceReadError as error:
+            refusals.append(error.refusal(source))
+    inputs.python_code.update(filter(partial(_contains_code, sources), sources))
+    return sources
+
+
 def _python_edges(
     imports: PythonImports,
     refusals: list[ReaderRefusal],
@@ -2399,12 +2430,7 @@ def _python_edges(
     paths = {str(imports.root / module): module for module in python_modules}
     reexports = _PythonReexports(discovery, paths)
     dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
-    sources: dict[str, _PythonSource] = {}
-    for source in sorted(python_modules):
-        try:
-            sources[source] = _extract_python(imports.root, source, discovery=discovery, providers=paths)
-        except SourceReadError as error:
-            refusals.append(error.refusal(source))
+    sources = _module_sources(imports.root, inputs, discovery, paths, refusals)
     launches = _ProjectLaunches(sources, identities, inputs.contracts)
     for source, facts in sources.items():
         for node in facts.imports:
@@ -2439,6 +2465,7 @@ def measure_edges(
         imports,
         graph.evidence.reader_refusals,
         inputs=_PythonGraphInputs(
+            python_code=graph.evidence.code_modules,
             contracts=graph.commands,
             python_modules=sources,
             literal_paths=graph.paths,

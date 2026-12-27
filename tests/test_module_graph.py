@@ -258,6 +258,42 @@ class ModuleGraphTests(_GraphFixture):
         self.assertEqual(report_array(finding, "measurement", "component"), ["solo.py"])
         self.assertEqual(report_rows(finding, "measurement", "cycle"), [edge("solo.py", "solo.py", 1)])
 
+    def test_one_module_package_reports_its_consumers(self) -> None:
+        self.configure_graph()
+        self.add_file("tools/__init__.py", '"Tools."\n')
+        self.add_file("tools/nested/work.py", "value = 1\n")
+        self.add_file("tools/test_work.py", "assert True\n")
+        self.add_file("caller.py", "import tools\n")
+        row, = report_rows(self.graph(1), "findings")
+        self.assertEqual(row["rule"], "module_graph/single-module-package")
+        self.assertEqual(report_text(row, "measurement", "package"), "tools")
+        self.assertEqual(report_array(row, "measurement", "consumers"), ["caller.py"])
+
+    def test_reexports_do_not_count_as_package_code(self) -> None:
+        self.configure_graph()
+        self.add_file("tools/__init__.py", '"Tools."\nfrom .work import run\n__all__ = ["run"]\n')
+        self.add_file("tools/work.py", "def run(): return 1\n")
+        row, = report_rows(self.graph(1), "findings")
+        self.assertEqual(row["rule"], "module_graph/single-module-package")
+
+    def test_package_initializer_can_be_the_second_module(self) -> None:
+        self.configure_graph()
+        self.add_file("tools/__init__.py", "value = 1\n")
+        first, = report_rows(self.graph(1), "findings")
+        self.assertEqual(first["rule"], "module_graph/single-module-package")
+        self.add_file("tools/nested/work.py", "value = 2\n")
+        self.assertEqual(report_rows(self.graph(0), "findings"), [])
+
+    def test_one_module_package_counts_production_scripts(self) -> None:
+        self.configure_graph(shell=True)
+        self.add_file("tools/__init__.py", "value = 1\n")
+        alone, _ = self.run_json("--only", "module-graph", env=self.default_tool_env())
+        self.assertIn("module_graph/single-module-package", alone.stdout)
+        self.add_file("tools/task.sh", "#!/bin/bash\necho done\n")
+        result, document = self.run_json("--only", "module-graph", env=self.default_tool_env())
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_rows(self.check_by_id(document, "module-graph"), "findings"), [])
+
     def test_module_graph_lists_folder_rules(self) -> None:
         self.configure_graph()
 
@@ -2173,7 +2209,7 @@ source "$(dirname "$0")/sibling.sh"
             "threshold": 0,
             "rules": [
                 "ancestor-internal", "cycle", "folder-cycle",
-                "program-dependency", "subtree-internal", "suite-import",
+                "program-dependency", "subtree-internal", "suite-import", "single-module-package",
             ],
             "tree": {
                 "path": ".", "directories": [],
@@ -3167,7 +3203,7 @@ adapter = "clones"
             **measurement, "tree": {"path": ".", "directories": [], "files": []}, "directory_rollups": [],
             "rules": [
                 "ancestor-internal", "cycle", "folder-cycle",
-                "program-dependency", "subtree-internal", "suite-import",
+                "program-dependency", "subtree-internal", "suite-import", "single-module-package",
             ],
         })
         self.assertEqual((measurement["modules"], cycles, suite_edges), ([], [], []))
@@ -3802,7 +3838,7 @@ status = {status}
         self.configure_graph(elisp=True)
         self.add_file("pkg/__init__.py", "")
         self.add_file("pkg/_nested/__init__.py", "")
-        self.add_file("pkg/_nested/_hidden.py", "")
+        self.add_file("pkg/_nested/_hidden.py", "value = 1\n")
         self.add_file("a.py", "import pkg._nested._hidden\n")
         self.add_file("outside.el", '(load-file "pkg/_nested/__init__.py")\n')
         self.add_file("pkg/_nested/caller.el", '(load-file "_hidden.py")\n')

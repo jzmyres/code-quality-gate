@@ -67,21 +67,21 @@ adapter = "module_graph"
         self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
 
     def test_python_cannot_reach_into_an_ancestor(self) -> None:
-        self.add_file("a/__init__.py", "")
+        self.add_file("a/__init__.py", "value = 1\n")
         self.add_file("a/child/x.py", "from .. import helper\n")
         self.add_file("a/helper.py", "")
         self.assert_finding("ancestor-internal", "a/child/x.py:1", "a/helper.py", "a/__init__.py")
 
     def test_python_can_use_an_ancestor_initializer(self) -> None:
-        self.add_file("a/__init__.py", "")
+        self.add_file("a/__init__.py", "value = 1\n")
         self.add_file("a/child/x.py", "import a\n")
         self.assertEqual(self.gate_findings(0, evaluated_rule="ancestor-internal"), [])
 
     def test_interfaces_can_form_a_folder_cycle_without_a_file_cycle(self) -> None:
         self.add_file("parent/a/x.py", "import parent.b\n")
         self.add_file("parent/b/x.py", "import parent.a\n")
-        self.add_file("parent/a/__init__.py", "")
-        self.add_file("parent/b/__init__.py", "")
+        self.add_file("parent/a/__init__.py", "value = 1\n")
+        self.add_file("parent/b/__init__.py", "value = 1\n")
         self.assert_finding("folder-cycle", "parent/a/x.py:1", "parent/b/x.py:1",
                             "parent/a/__init__.py", "parent/b/__init__.py")
 

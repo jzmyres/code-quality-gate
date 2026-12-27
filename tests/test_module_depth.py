@@ -20,6 +20,11 @@ __all__ = ()
 class ModuleDepthTests(FixtureCase):
     """Exercise per-file name counts with disposable repositories."""
 
+    def setUp(self) -> None:
+        """Commit the initial files so the move check can resolve its base."""
+        super().setUp()
+        self.commit_all()
+
     def _measure(self, files: dict[str, str], outcome: str | None = None) -> dict[str, object]:
         """Judge the files at the standard bound, or at zero when no outcome is expected."""
         (self.repo / "a.py").unlink(missing_ok=True)

@@ -37,7 +37,7 @@ from .elisp import (
 from .elisp_rules import DEFAULT_RULES
 from .elisp_tests import lisp_string
 from .graph_evidence import (
-    DependencyEvidence, FunctionEvidence, FunctionSite, Provider, ReaderRefusal, SourceReadError,
+    FunctionEvidence, FunctionSite, Provider, ReaderRefusal, SourceReadError,
 )
 from .json_input import JsonObject, JsonValue, array, load_json, optional_field
 from .json_input import field as json_field
@@ -700,7 +700,15 @@ def _elisp_function_sites(elisp: GraphRows, kind: str) -> list[FunctionSite]:
     ]
 
 
-def _record_elisp_outside(elisp: GraphRows, evidence: DependencyEvidence) -> None:
+def _record_elisp_evidence(elisp: GraphRows, graph: GraphSource, sources: list[str]) -> None:
+    evidence = graph.evidence
+    for source in sources:
+        if _has_elisp_forms(graph.root, source):
+            evidence.code_modules.add(source)
+    evidence.functions[SourceLanguage.LISP] = FunctionEvidence(
+        calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
+    )
+    evidence.reader_refusals.extend(_elisp_reader_errors(elisp))
     for source, row in _elisp_records(elisp, "outside", Edge.LAUNCH):
         kind = _text(row, _GraphField.KIND)
         if kind == Edge.LAUNCH:
@@ -723,22 +731,27 @@ def _record_elisp_outside(elisp: GraphRows, evidence: DependencyEvidence) -> Non
             ))
 
 
+def _provider(entry: tuple[str, JsonObject]) -> Provider:
+    """Bind each declared feature to the source and line that provides it."""
+    source, row = entry
+    return Provider(file=source, line=_line(row), feature=_text(row, "feature"))
+
+
+def _has_elisp_forms(root: Path, path: str) -> bool:
+    """Skip empty or comment-only package companions when counting implementations."""
+    return any(
+        line.strip() and not line.lstrip().startswith(b";")
+        for line in (root / path).read_bytes().splitlines()
+    )
+
+
 def measure_edges(graph: GraphSource, sources: list[str], prepared: GraphRows | None) -> Iterator[Edge]:
     """Resolve feature and filename dependencies, recording unresolved reader evidence."""
-    if not sources:
+    if prepared is None and not sources:
         return
-    elisp = _read_graph_elisp(graph, sources) if prepared is None else prepared
-    evidence = graph.evidence
-    evidence.reader_refusals.extend(_elisp_reader_errors(elisp))
-    providers = [
-        Provider(file=source, line=_line(row), feature=_text(row, "feature"))
-        for source, row in _elisp_records(elisp, "provider")
-    ]
-    evidence.providers.extend(providers)
-    _record_elisp_outside(elisp, evidence)
-    evidence.functions[SourceLanguage.LISP] = FunctionEvidence(
-        calls=_elisp_function_sites(elisp, "call"), definitions=_elisp_function_sites(elisp, "definition"),
-    )
+    elisp = prepared if prepared is not None else _read_graph_elisp(graph, sources)
+    _record_elisp_evidence(elisp, graph, sources)
+    graph.evidence.providers.extend(map(_provider, _elisp_records(elisp, "provider")))
     for source, row in _elisp_records(
         elisp, "require", "deferred-require", module_graph.PATH_LOAD, module_graph.DEFERRED_PATH_LOAD,
     ):

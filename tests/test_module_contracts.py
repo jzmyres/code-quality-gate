@@ -32,7 +32,7 @@ class StructuralModuleGraphTests(FixtureCase):
         self.assertNotIn("open-interface", rules)
         self.assertEqual(rules, [
             "ancestor-internal", "cycle", "folder-cycle",
-            "program-dependency", "subtree-internal", "suite-import",
+            "program-dependency", "subtree-internal", "suite-import", "single-module-package",
         ])
         self.assertEqual(check["metric_version"], "module-graph/4")
 

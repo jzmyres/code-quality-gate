@@ -138,6 +138,7 @@ class DependencyEvidence:
     unresolved: list[UnresolvedDiagnostic] = field(default_factory=list)
     reader_refusals: list[ReaderRefusal] = field(default_factory=list)
     providers: list[Provider] = field(default_factory=list)
+    code_modules: set[str] = field(default_factory=set)
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
 

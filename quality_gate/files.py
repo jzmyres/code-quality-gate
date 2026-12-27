@@ -993,7 +993,20 @@ class DiffBaseOverride:
     def requested(cls, root: Path, value: str | None) -> DiffBaseOverride:
         """Pin the requested revision or the default fork point before running any checks."""
         if value is None:
-            return cls.default(root)
+            repository = Repository(root)
+            if not (root / ".git").exists() or not repository.commit("HEAD")[0]:
+                return cls(error=ConfigError("missing HEAD, pass --diff-base REV"))
+            remotes = repository.run(["remote"], "default remote").stdout_text.splitlines()
+            remote = "origin" if "origin" in remotes else next(iter(remotes), "")
+            references = (
+                [f"refs/remotes/{remote}/{name}" for name in ("HEAD", "main", "master")]
+                if remote else ["refs/heads/main", "refs/heads/master"]
+            )
+            for reference in references:
+                revision, _ = repository.commit(reference)
+                if revision and (commit := _merge_base(repository, revision, "default comparison")):
+                    return cls(base=DiffBase(commit, reference))
+            return cls(error=ConfigError("cannot resolve the default branch base, pass --diff-base REV"))
         if not value.strip():
             return cls(
                 error=ConfigError(
@@ -1010,28 +1023,6 @@ class DiffBaseOverride:
                 )
             )
         return cls(base=DiffBase(commit, "--diff-base"))
-
-    @classmethod
-    def default(cls, root: Path) -> DiffBaseOverride:
-        """Use local history only in repositories without a configured remote."""
-        repository = Repository(root)
-        if not (root / ".git").exists() or not repository.commit("HEAD")[0]:
-            return cls(error=ConfigError("missing HEAD, pass --diff-base REV"))
-        remotes = repository.run(["remote"], "default remote").stdout_text.splitlines()
-        remote = "origin" if "origin" in remotes else next(iter(remotes), "")
-        if remote:
-            return cls.fork(repository, f"refs/remotes/{remote}", ("HEAD", "main", "master"))
-        return cls.fork(repository, "refs/heads", ("main", "master"))
-
-    @classmethod
-    def fork(cls, repository: Repository, namespace: str, branches: tuple[str, ...]) -> DiffBaseOverride:
-        """Pin the first branch with shared ancestry, even in a checkout with no HEAD alias."""
-        for branch in branches:
-            reference = f"{namespace}/{branch}"
-            revision, _ = repository.commit(reference)
-            if revision and (commit := _merge_base(repository, revision, "default comparison")):
-                return cls(base=DiffBase(commit, reference))
-        return cls(error=ConfigError("cannot resolve the default branch base, pass --diff-base REV"))
 
     def pin(self, root: Path, references: Iterable[str]) -> None:
         """Resolve requested comparison references before a check can move them."""
@@ -1131,7 +1122,7 @@ class CheckScope:
             return
         if self.name == self.FULL:
             base = self.judged.base
-            if judged is not None and self.judged.error is not None:
+            if self.judged.error is not None:
                 raise UsageError(str(self.judged.error))
             if base is not None:
                 operation = f"check: --full --diff-base {judged!r}: changed-file selection"

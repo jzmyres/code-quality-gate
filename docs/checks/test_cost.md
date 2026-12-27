@@ -31,7 +31,8 @@ The check divides each test's CPU seconds by the median CPU seconds of all tests
 by the check in the same run, across suites. The check uses all earlier checks
 producing test evidence unless `requires` names one. With a judged diff base, test-cost and
 fails-first share the classification of new, assertion-altered and setup-changed native test IDs.
-The [shared comparison](change.md) pins the commit used to discover changed tests.
+Without a diff base, the general ceiling applies and the report gives the reason the changed-test
+ceiling was not measured.
 
 Every test starts from its CPU cost in the suite run. A test whose in-run reading does not exceed
 the ceiling that applies to it passes on that evidence. Whether a test changed selects its ceiling
