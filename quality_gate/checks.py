@@ -1010,7 +1010,9 @@ def _stopped_checks(
     reason = f"not started because the first stage failed ({', '.join(blockers)})"
     for check in checks:
         if check.id in plan.deferred:
-            completed[check.id] = _not_run(check, reason)
+            stopped = _not_run(check, reason)
+            stopped.caused_by = list(blockers)
+            completed[check.id] = stopped
             continue
         result = completed[check.id]
         if check.id in plan.pending:
@@ -1494,19 +1496,42 @@ def _causes(
     return None if roots == [identifier] else roots
 
 
+def _blocker_roots(
+    blockers: Sequence[str],
+    ran: dict[str, CheckResult],
+    causes: dict[str, list[str] | None],
+) -> list[str]:
+    roots: set[str] = set()
+    for blocker in blockers:
+        blocker_causes = causes.get(blocker)
+        roots.update(blocker_causes if blocker_causes is not None else (blocker,))
+    return [name for name in ran if name in roots]
+
+
+def _stopped_causes(
+    by_id: dict[str, CheckResult],
+    ran: dict[str, CheckResult],
+    causes: dict[str, list[str] | None],
+) -> dict[str, list[str] | None]:
+    return {
+        identifier: None if result.is_satisfied() else _blocker_roots(result.caused_by, ran, causes)
+        for identifier, result in by_id.items()
+        if result.caused_by is not None
+    }
+
+
 def _check_causes(
     config: Config, results: Iterable[CheckResult]
 ) -> dict[str, list[str] | None]:
     """Every check's caused_by value, null for a root or a satisfied entry."""
     by_id = {result.id: result for result in results}
-    return {
-        identifier: (
-            _causes(config, identifier, by_id)
-            if not result.is_satisfied()
-            else None
-        )
-        for identifier, result in by_id.items()
+    ran = {identifier: result for identifier, result in by_id.items() if result.caused_by is None}
+    causes = {
+        identifier: _causes(config, identifier, ran) if not result.is_satisfied() else None
+        for identifier, result in ran.items()
     }
+    causes.update(_stopped_causes(by_id, ran, causes))
+    return causes
 
 
 def _change_cost_base(scope: CheckScope) -> str | None:

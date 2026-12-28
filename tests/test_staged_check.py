@@ -65,7 +65,7 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
         self.assertEqual((row["execution"], row["outcome"], row["satisfied"]),
                          ("not_run", "unsupported", False))
         self.assertIn("first stage", str(row["reason"]))
-        self.assertIn("check: tests (tests): not run", result.stderr)
+        self.assertIn(f"check: not run (tests): {row['reason']}", result.stderr)
         self.assertIn(str(row["reason"]), result.stderr)
 
     def test_changed_tests_run_first_when_the_graph_cannot_narrow_the_rest(self) -> None:

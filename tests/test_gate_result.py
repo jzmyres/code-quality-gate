@@ -430,6 +430,42 @@ class DecisionHelperTests(unittest.TestCase):
             "inventory": None, "tests": None, "detail": ["tests"],
         })
 
+    def test_check_causes_resolves_preset_blockers_without_cycles(self) -> None:
+        hygiene = policy.CheckDef("hygiene", "hygiene", "hygiene/1", (), None, None)
+        stage = policy.CheckDef("stage", "stage", "stage/1", (), None, None)
+        stopped = policy.CheckDef("stopped", "stopped", "stopped/1", (), None, None)
+        child = policy.CheckDef(
+            "child", "child", "child/1", (), None, None, required=("stopped", "stage"),
+        )
+        skipped = policy.CheckDef("skipped", "skipped", "skipped/1", (), None, None)
+        config = policy.Config(
+            path=Path("quality-gate.toml"), root=Path("."),
+            max_bytes=1024,
+            checks={"stage": stage, "stopped": stopped, "child": child, "skipped": skipped},
+            policy_sha256="0" * 64,
+        )
+        hygiene_result = gate_result.CheckRun(hygiene, "check: fixture").result("fail")
+        stage_result = gate_result.CheckRun(stage, "check: fixture").result("fail")
+        stopped_result = gate_result.CheckRun(stopped, "check: fixture").result(
+            "unsupported", execution="not_run", satisfied=False,
+        )
+        stopped_result.caused_by = ["hygiene", "stage", "child"]
+        child_result = gate_result.CheckRun(child, "check: fixture").result("fail")
+        skipped_result = gate_result.CheckRun(skipped, "check: fixture").result("pass")
+        skipped_result.caused_by = ["stage"]
+        self.assertEqual(
+            checks._check_causes(
+                config, [hygiene_result, stage_result, stopped_result, child_result, skipped_result],
+            ),
+            {
+                "hygiene": None,
+                "stage": None,
+                "child": ["stage"],
+                "stopped": ["hygiene", "stage"],
+                "skipped": None,
+            },
+        )
+
 
 class GateVersionTests(unittest.TestCase):
     def test_version_propagates_unexpected_git_failure(self) -> None:

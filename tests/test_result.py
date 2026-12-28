@@ -935,6 +935,22 @@ class FailureCauseTests(FixtureCase):
                                  ("not_run", "unsupported", False))
                 self.assertIn("first stage failed", str(row["reason"]))
 
+    def test_stopped_checks_name_only_root_stage_one_failures_as_causes(self) -> None:
+        self.add_file("bad.py", "\x00\n")
+        self.write_config(_policy_only([
+            _suite_block("tests"),
+            _chars_block("root"),
+            _test_chain_block("child"),
+        ]))
+        result, document = self.run_with_test_chain()
+        self.assertEqual(result.returncode, 1, output(result))
+        self.assertEqual(self.check_by_id(document, "tests")["caused_by"], ["root"])
+        self.assertEqual(self.check_by_id(document, "child")["caused_by"], ["root"])
+        self.assertIn(
+            "check: not run (tests): not started because the first stage failed (root, child)",
+            result.stderr,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

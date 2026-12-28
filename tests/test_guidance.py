@@ -80,7 +80,7 @@ class GuidanceTests(FixtureCase):
         self.assertNotIn("Difference in", result.stderr)
 
     def test_report_lists_a_failed_unlayered_check_before_layer_items(self) -> None:
-        """Put a failed test suite before findings in a layer because later results rest on it."""
+        """Exclude a suite stopped by the first stage so the check that failed it leads fix first."""
         self.write_config(
             BASE_CONFIG
             + "[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\n"
@@ -97,10 +97,136 @@ class GuidanceTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         lines = result.stderr.splitlines()
         items = self.item_lines(result.stderr)
-        self.assertEqual([line.split()[1].rstrip(":") for line in items], ["tests", "smoke"])
+        self.assertEqual([line.split()[1].rstrip(":") for line in items], ["smoke"])
         self.assertEqual(items[0], lines[lines.index("check: fix first:") + 1])
-        self.assertIn("tests: not measured: not started because the first stage failed (smoke)", items[0])
-        self.assertIn("smoke", items[1])
+        self.assertIn(
+            "check: not run (tests): not started because the first stage failed (smoke)",
+            lines,
+        )
+        self.assertNotIn(adapters.ADAPTERS["tests"].guidance["principle"], result.stderr)
+
+    def _suite_block(self, identifier: str) -> str:
+        return (
+            f"[checks.{identifier}]\nadapter = \"tests\"\n[checks.{identifier}.python]\n"
+            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
+            "tests_pattern = '^Ran (\\d+) tests? in'\n"
+        )
+
+    def _run_three_stopped_suites(
+        self,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, dict[str, object]]]:
+        self.write_config(
+            BASE_CONFIG + "".join(self._suite_block(name) for name in ("suite-a", "suite-b", "suite-c"))
+        )
+        self.add_file("bad.py", "\x00\n")
+        result, document = self.run_json("--full")
+        self.assertEqual(result.returncode, 1, output(result))
+        return result, {str(row["id"]): row for row in report_rows(document, "checks")}
+
+    def test_stopped_suites_name_stage_one_cause_and_leave_advice_to_it(self) -> None:
+        """Point stopped suites at the stage-one failure so only that failure is an item with guidance."""
+        result, rows = self._run_three_stopped_suites()
+        for name in ("suite-a", "suite-b", "suite-c"):
+            self.assertEqual(rows[name]["caused_by"], ["smoke"])
+        self.assertEqual([line.split()[1].rstrip(":") for line in self.item_lines(result.stderr)], ["smoke"])
+        self.assertEqual(
+            result.stderr.count(adapters.ADAPTERS["source_chars"].guidance["principle"]), 1,
+        )
+        self.assertNotIn(adapters.ADAPTERS["tests"].guidance["principle"], result.stderr)
+
+    def test_stopped_checks_print_one_line_with_names_and_reason_once(self) -> None:
+        """Collapse checks stopped by the first stage to one stderr line while keeping each JSON entry."""
+        result, rows = self._run_three_stopped_suites()
+        reason = "not started because the first stage failed (smoke)"
+        lines = result.stderr.splitlines()
+        self.assertEqual(
+            lines.count(f"check: not run (suite-a, suite-b, suite-c): {reason}"), 1, result.stderr,
+        )
+        self.assertEqual(result.stderr.count(reason), 1, result.stderr)
+        for name in ("suite-a", "suite-b", "suite-c"):
+            self.assertNotIn(f"check: {name} (tests): not run", result.stderr)
+            self.assertEqual((rows[name]["execution"], rows[name]["reason"]), ("not_run", reason))
+
+    def test_missing_tool_stays_an_item_beside_stopped_suites(self) -> None:
+        """Keep a check that could not measure for its own reason as an item with its remedy."""
+        self.write_config(
+            "schema = 2\n\n[checks.comments]\nadapter = \"comments\"\n\n"
+            "[checks.lint]\nadapter = \"lint\"\n\n"
+            + self._suite_block("tests")
+        )
+        self.add_file("notes.py", "value = 1  # note\n")
+        self.commit_all()
+        result, document = self.run_json("--full", tools_dir=self.base / "missing-ruff")
+        self.assertEqual(result.returncode, 1, output(result))
+        rows = {row["id"]: row for row in report_rows(document, "checks")}
+        self.assertEqual(rows["tests"]["caused_by"], ["comments", "lint"])
+        self.assertIsNone(rows["lint"]["caused_by"])
+        self.assertEqual(rows["lint"]["outcome"], "unsupported")
+        items = self.item_lines(result.stderr)
+        self.assertEqual([line.split()[1].rstrip(":") for line in items], ["lint", "comments"])
+        self.assertIn("  Command: python3 -I qg.py tools fetch", result.stderr)
+        self.assertIn("check: lint (lint): unsupported", result.stderr)
+        self.assertIn(
+            "check: not run (tests): not started because the first stage failed (comments, lint)",
+            result.stderr,
+        )
+        self.assertIn(adapters.ADAPTERS["lint"].guidance["principle"], result.stderr)
+        self.assertNotIn(adapters.ADAPTERS["tests"].guidance["principle"], result.stderr)
+
+    def test_print_results_groups_only_caused_not_run_checks_not_reason_text(self) -> None:
+        """Group only not-run checks that carry caused_by, ignoring the wording of reason."""
+        from quality_gate import report
+        from support import stub_check_result
+
+        smoke = stub_check_result(fixture_check("smoke", "source_chars"), 1, satisfied=False)
+        own = stub_check_result(fixture_check("own", "lint"), 1, satisfied=False)
+        own.execution = "not_run"
+        own.outcome = "unsupported"
+        own.reason = "not started because the first stage failed (smoke)"
+        later_a = stub_check_result(fixture_check("later-a", "tests"), 1, satisfied=False)
+        later_a.execution = "not_run"
+        later_a.outcome = "unsupported"
+        later_a.reason = "waiting on smoke"
+        later_a.caused_by = ["smoke"]
+        later_b = stub_check_result(fixture_check("later-b", "tests"), 1, satisfied=False)
+        later_b.execution = "not_run"
+        later_b.outcome = "unsupported"
+        later_b.reason = "waiting on smoke"
+        later_b.caused_by = ["smoke"]
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            report._print_results([smoke, own, later_a, later_b])
+        lines = errors.getvalue().splitlines()
+        self.assertIn("check: own (lint): not run (0.000s)", lines)
+        self.assertIn("check: own: not started because the first stage failed (smoke)", lines)
+        self.assertIn("check: not run (later-a, later-b): waiting on smoke", lines)
+        self.assertNotIn("check: later-a (tests): not run (0.000s)", lines)
+        self.assertNotIn("check: later-b (tests): not run (0.000s)", lines)
+
+    def test_stopped_suite_never_displaces_the_highest_failing_layer(self) -> None:
+        """Keep the highest failing layer first when unlayered suites did not start."""
+        self.write_config(
+            "schema = 2\n\n[checks.unused]\nadapter = \"unused\"\n\n"
+            "[checks.comments]\nadapter = \"comments\"\n\n"
+            + self._suite_block("tests")
+        )
+        self.add_file("app.py", "def never_used():\n    return 1\n")
+        self.add_file("notes.py", "value = 1  # note\n")
+        self.commit_all()
+        result, document = self.run_json("--full")
+        self.assertEqual(result.returncode, 1, output(result))
+        rows = {row["id"]: row for row in report_rows(document, "checks")}
+        self.assertEqual(rows["tests"]["caused_by"], ["unused", "comments"])
+        self.assertEqual([line.split()[1].rstrip(":") for line in self.item_lines(result.stderr)], ["unused"])
+        self.assertIn(
+            "check: later work waits: detail 1 finding; run the check again before working on it",
+            result.stderr,
+        )
+        self.assertEqual(
+            result.stderr.count(adapters.ADAPTERS["unused"].guidance["principle"]), 1,
+        )
+        self.assertNotIn(adapters.ADAPTERS["comments"].guidance["principle"], result.stderr)
+        self.assertNotIn(adapters.ADAPTERS["tests"].guidance["principle"], result.stderr)
 
     def test_findings_with_one_cause_in_one_file_share_one_item_with_their_number(self) -> None:
         """Collapse same-cause findings in one file into one item carrying their count."""

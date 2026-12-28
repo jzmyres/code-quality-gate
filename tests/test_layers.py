@@ -74,8 +74,10 @@ class LayerOrderTests(FixtureCase):
             "(left.py -> right.py -> left.py), component [left.py, right.py]: value 1 exceeds bound 0",
             completed.stderr,
         )
-        self.assertIn("check: tests (tests): not run", completed.stderr)
-        self.assertIn("check: crap (crap): not run", completed.stderr)
+        self.assertIn(
+            "check: not run (tests, crap): not started because the first stage failed (tree)",
+            completed.stderr,
+        )
         self.assertNotIn("later work waits", completed.stderr)
         self.assertNotIn(adapters.ADAPTERS["crap"].guidance["principle"], completed.stderr)
 
