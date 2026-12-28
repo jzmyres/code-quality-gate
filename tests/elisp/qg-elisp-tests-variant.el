@@ -49,8 +49,8 @@
         (should (equal (qg-elisp-variant--rows #'ignore (nreverse forms))
                        [[4 "alpha" nil] [5 "alpha" nil] [9 "alpha" "equal"] [9 "alpha" "send"]
                         [10 "alpha" nil] [10 "beta" nil] [10 "tail" "send"] [11 "alpha" nil]
-                        [11 "beta" nil] [11 "alpha" nil] [12 "payload" "send"] [12 "recovery" "send"]
-                        [13 "scoped" "send"] [14 "alpha" nil] [14 "quasi" "send"] [16 "inline" "send"]
+                        [11 "beta" nil] [12 "payload" "send"] [12 "recovery" "send"]
+                        [13 "scoped" "send"] [14 "quasi" "send"] [16 "inline" "send"]
                         ["dispatch" ["kind" "variants"]]]))))))
 
 (ert-deftest qg-elisp-variant-reads-fixed-positions-and-calls ()
@@ -117,7 +117,7 @@
    "(defconst table (quote ((\"alpha\" . 1) (\"x\" . 2) (\"beta\" . 3))))"
    (qg-elisp-tests--variant-stubs
      (should (equal (qg-elisp-variant--top source)
-                    '([1 "x" nil])))))
+                    nil))))
   (qg-elisp-tests--with-positioned
    "(send \"alpha\")"
    (qg-elisp-tests--variant-stubs
@@ -189,6 +189,32 @@
                      '(["handlers" nil] ["actions" nil])))
       (should (member [9 "finish" "run" t] rows))
       (should (member [9 "close" "run" t] rows)))))
+
+(ert-deftest qg-elisp-tests-variant-mapping-decisions ()
+  "Read mapping keys only where a non-fixed lookup decides them."
+  (should (require 'qg-elisp-variant nil t))
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(defconst variants '((reason . \"r\") (proposal . \"p\")))\n"
+            "(defun lookup (kind) (cdr (assq kind variants)))\n"
+            "(defun built (message)\n"
+            "  (list (cons 'reason message) (cons 'proposal unusable)))\n"
+            "(defun local (kind)\n"
+            "  (let ((record '((reason . 1) (proposal . 2))))\n"
+            "    (cdr (assq kind record))))\n"
+            "(defun constructed (kind)\n"
+            "  (cdr (assq kind (list (cons 'reason 1) (cons 'proposal 2)))))\n"
+            "(defun templated (kind value)\n"
+            "  (cdr (assq kind `((reason . ,value) (proposal . 2)))))\n")
+    (goto-char (point-min))
+    (let* ((symbols-with-pos-enabled t)
+           (forms (cl-loop repeat 6 collect (read-positioning-symbols (current-buffer))))
+           (rows (append (qg-variant-rows forms) nil)))
+      (should (equal (seq-filter (lambda (row) (and (= (length row) 3) (numberp (aref row 0)))) rows)
+                     '([6 "reason" nil] [6 "proposal" nil]
+                       [9 "reason" nil] [9 "proposal" nil]
+                       [11 "reason" nil] [11 "proposal" nil])))
+      (should-not (seq-find (lambda (row) (equal (aref row 0) "unmeasured")) rows)))))
 
 (provide 'qg-elisp-tests-variant)
 ;;; qg-elisp-tests-variant.el ends here

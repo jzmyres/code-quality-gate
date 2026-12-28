@@ -268,7 +268,7 @@ TABLE_FROZENSET = (
     'OTHER = frozenset({"alpha", "beta"})\n'
 )
 
-TABLE_DICT_ONE = 'TABLE = {"alpha": 1, "beta": 2}\n'
+TABLE_DICT_ONE = 'TABLE = {"alpha": 1, "beta": 2}\ndef lookup(kind):\n    return TABLE[kind]\n'
 TABLE_TUPLE_ONE = 'TABLE = ("alpha", "beta")\n'
 
 TABLE_AND_FUNCTION = """\
@@ -530,9 +530,8 @@ class ComparisonTests(VariantCase):
         self.assertEqual(
             finding["subject"],
             'VSD variant-dispatch: "alpha", "beta" are listed in 2 places: '
-            "pkg/app.py:1 first (function), pkg/app.py:9 second (function)\n"
-            "Declare this vocabulary once, in one table, and read every "
-            "per-variant difference through it.",
+            "pkg/app.py:1 first (function), pkg/app.py:9 second (function), so "
+            "use one table for one vocabulary or give each vocabulary its own type, such as an enum.",
         )
         self.assertEqual(
             report_value(finding, "measurement", "owners"),
@@ -642,6 +641,191 @@ class ConstantSubjectTests(VariantCase):
         self.accepted()
 
 
+class MappingDecisionTests(VariantCase):
+    def test_python_built_returned_and_fixed_mapping_keys_are_not_uses(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            'TABLE = {"reason": 1, "proposal": 2}\n'
+            "def lookup(kind):\n"
+            "    return TABLE[kind]\n"
+            "def build(message):\n"
+            '    return {"reason": message, "proposal": "unusable"}\n'
+            "def send(record):\n"
+            "    return record\n"
+            'send({"reason": 1, "proposal": 2})\n'
+            "def fixed():\n"
+            '    record = {"reason": 1, "proposal": 2}\n'
+            '    return record["reason"]\n',
+        )
+        self.accepted()
+
+    def test_a_named_constant_reads_a_fixed_field(self) -> None:
+        self.add_file(
+            "record.py",
+            'WORDS = ("reason", "proposal")\n'
+            'FIELD = "reason"\n'
+            'RECORD = {"reason": 1, "proposal": 2}\n'
+            'message = RECORD.get(FIELD)\n',
+        )
+        self.accepted()
+
+    def test_two_functions_deciding_with_local_mappings_share_a_vocabulary(self) -> None:
+        self.add_file(
+            "choices.py",
+            'def first(key):\n'
+            '    choices = {"alpha": 1, "beta": 2}\n'
+            '    return choices[key]\n'
+            'def second(key):\n'
+            '    options = {"alpha": 3, "beta": 4}\n'
+            '    return options.get(key)\n',
+        )
+        self.assertEqual(report_value(self.rejected()[0], "measurement", "literals"), ["alpha", "beta"])
+
+    def test_two_python_mapping_constants_with_shared_fields_are_not_findings(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            'FIRST = {"reason": 1, "proposal": 2}\n'
+            'SECOND = {"reason": 3, "proposal": 4}\n',
+        )
+        self.accepted()
+
+    def test_elisp_built_returned_and_fixed_mapping_keys_are_not_uses(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            "(defconst variants '((reason . \"r\") (proposal . \"p\")))\n"
+            "(defun lookup (kind) (cdr (assq kind variants)))\n"
+            "(defun build (message) `((reason . ,message) (proposal . \"unusable\")))\n"
+            "(defun build-pairs (message)\n"
+            "  (list (cons 'reason message) (cons 'proposal unusable)))\n"
+            "(defun fixed ()\n"
+            "  (let ((record '((reason . 1) (proposal . 2))))\n"
+            "    (cdr (assq 'reason record))))\n"
+            "(send '((reason . 1) (proposal . 2)))\n",
+        )
+        self.accepted()
+
+    def test_two_elisp_mapping_constants_with_shared_fields_are_not_findings(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            "(defconst first '((reason . 1) (proposal . 2)))\n"
+            "(defconst second '((reason . 3) (proposal . 4)))\n",
+        )
+        self.accepted()
+
+    def test_shell_built_and_fixed_mapping_keys_are_not_uses(self) -> None:
+        self.default_tool_env()
+        self.add_file(
+            "run.sh",
+            "declare -A variants=([reason]=1 [proposal]=2)\n"
+            'pick() { local value="${variants[$1]}"; echo "$value"; }\n'
+            "build() {\n"
+            "  local -A record=([reason]=1 [proposal]=2)\n"
+            '  echo "${record[reason]}"\n'
+            "}\n",
+        )
+        self.accepted()
+
+    def test_two_shell_mapping_constants_with_shared_fields_are_not_findings(self) -> None:
+        self.default_tool_env()
+        self.add_file(
+            "run.sh",
+            "declare -A first=([reason]=1 [proposal]=2)\n"
+            "declare -A second=([reason]=3 [proposal]=4)\n",
+        )
+        self.accepted()
+
+    def test_python_lookup_in_another_function_is_not_measured(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            "def build(message):\n"
+            '    return {"reason": message, "proposal": "unusable"}\n'
+            "def pick(key):\n"
+            "    record = build(key)\n"
+            "    return record[key]\n",
+        )
+        check = self.accepted()
+        self.assertEqual(
+            report_object(check, "measurement").get("not_measured"),
+            [{"path": "pkg/app.py", "line": 5,
+              "reason": "lookup in another function is not measured"}],
+        )
+
+    def test_python_lookup_through_an_imported_factory_is_not_measured(self) -> None:
+        self.add_file("owner.py", 'def build(): return {"alpha": 1, "beta": 2}\n')
+        self.add_file("view.py", "from owner import build\ndef pick(key): return build().get(key)\n")
+        self.assertEqual(
+            report_object(self.accepted(), "measurement").get("not_measured"),
+            [{"path": "view.py", "line": 2, "reason": "lookup in another file is not measured"}],
+        )
+
+    def test_a_write_by_variable_key_does_not_read_a_mapping(self) -> None:
+        self.add_file(
+            "record.py",
+            'WORDS = ("alpha", "beta")\n'
+            'def build(key):\n'
+            '    record = {"alpha": 1}\n'
+            '    record[key] = 2\n'
+            '    return record\n',
+        )
+        self.accepted()
+
+    def test_shell_only_the_local_mapping_read_by_variable_key_uses_the_word(self) -> None:
+        self.default_tool_env()
+        self.add_file(
+            "run.sh",
+            "declare -A variants=([alpha]=1 [beta]=2)\n"
+            'pick() { echo "${variants[$1]}"; }\n'
+            'fixed() { local -A record=([alpha]=1); echo "${record[alpha]}"; }\n'
+            'read_key() { local -A record=([alpha]=2); echo "${record[$1]}"; }\n',
+        )
+        self.assert_vocabulary_literals("run.sh", [4], "variants")
+
+    def test_elisp_lookup_in_another_function_is_not_measured(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            "(defun build (message) '((reason . \"x\") (proposal . \"y\")))\n"
+            "(defun pick (key) (cdr (assq key (build key))))\n",
+        )
+        check = self.accepted()
+        self.assertEqual(
+            report_object(check, "measurement").get("not_measured"),
+            [{"path": "dispatch.el", "line": 2,
+              "reason": "lookup in another function is not measured"}],
+        )
+
+    def test_shell_expansion_in_a_compound_index_selects_a_table(self) -> None:
+        self.default_tool_env()
+        self.add_file(
+            "run.sh",
+            "declare -A choices=([alpha]=1 [beta]=2)\n"
+            'value=${choices[$category/$item]:-0}\n',
+        )
+        self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
+
+    def test_shell_lookup_in_another_file_is_not_measured(self) -> None:
+        self.default_tool_env()
+        self.add_file("owner.sh", "declare -A table=([alpha]=1 [beta]=2)\n")
+        self.add_file("use.sh", 'source ./owner.sh\necho "${table[$1]}"\n')
+        check = self.accepted()
+        self.assertEqual(
+            report_object(check, "measurement").get("not_measured"),
+            [{"path": "use.sh", "line": 2,
+              "reason": "lookup in another file is not measured"}],
+        )
+
+    def test_guidance_offers_both_ways_out(self) -> None:
+        self.add_file("app.py", TABLE_DICT + "def pick(key): return TABLE[key], OTHER[key]\n")
+        result, _, check = self.run_variant()
+        self.assertEqual(result.returncode, 1, output(result))
+        advice = "Use one table for one vocabulary or give each vocabulary its own type, such as an enum."
+        self.assertIn(f"{VARIANT_CHECK}: {advice}", result.stderr.splitlines())
+        self.assertEqual(
+            report_rows(check, "findings")[0]["subject"],
+            'VSD variant-dispatch: "alpha", "beta" are listed in 2 places: '
+            f"app.py:1 TABLE (table), app.py:2 OTHER (table), so {advice.lower()}",
+        )
+
+
 ENUM_MODES = """\
 from enum import StrEnum
 
@@ -651,8 +835,8 @@ class Mode(StrEnum):
     BETA = "beta"
 """
 
-ENUM_TABLE = "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}"
-ENUM_PROXY_TABLE = "TABLE = MappingProxyType({Mode.ALPHA: 1, Mode.BETA: 2})"
+ENUM_TABLE = "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}; pick = lambda mode: TABLE[mode]"
+ENUM_PROXY_TABLE = "TABLE = MappingProxyType({Mode.ALPHA: 1, Mode.BETA: 2}); pick = lambda mode: TABLE[mode]"
 ENUM_DISPATCH = """\
 def dispatch(mode):
     if mode == Mode.ALPHA:
@@ -707,7 +891,8 @@ class EnumDispatchTests(VariantCase):
             "pkg/app.py",
             ENUM_MODES
             + '\n\nTABLE = {Mode.ALPHA: 1, "beta": 2}\n'
-            'OTHER = {"alpha": 3, Mode.BETA: 4}\n',
+            'OTHER = {"alpha": 3, Mode.BETA: 4}\n'
+            "def pick(mode): return TABLE[mode], OTHER[mode]\n",
         )
         self.assert_enum_vsd(("TABLE", "table"), ("OTHER", "table"))
 
@@ -770,6 +955,16 @@ class EnumDispatchTests(VariantCase):
         )
         self.assert_vocabulary_literals("pkg/app.py", [10, 13], "TABLE", owner_line=8)
 
+    def test_a_fixed_enum_key_does_not_make_a_record_a_table(self) -> None:
+        self.add_file(
+            "pkg/app.py",
+            ENUM_MODES
+            + 'RECORD = {Mode.ALPHA: 1, Mode.BETA: 2}\n'
+            "first = RECORD[Mode.ALPHA]\n"
+            "def check(mode): return mode == Mode.BETA\n",
+        )
+        self.accepted()
+
     def test_plain_string_table_joins_an_enum_by_lookup(self) -> None:
         self.add_file(
             "pkg/app.py",
@@ -777,7 +972,8 @@ class EnumDispatchTests(VariantCase):
             + 'TABLE = {"alpha": 1, "gamma": 2}\n'
             "def dispatch(mode):\n"
             "    return mode == Mode.ALPHA\n"
-            "first = TABLE[Mode.ALPHA]\n",
+            "first = TABLE[Mode.ALPHA]\n"
+            "def pick(key): return TABLE[key]\n",
         )
         self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
 
@@ -838,6 +1034,7 @@ class EnumDispatchTests(VariantCase):
             '    FAILED = "failed"\n'
             '    DONE = "done"\n'
             "ANSWERS = {Ending.FAILED: 1, Ending.DONE: 2}\n"
+            "def pick(ending): return ANSWERS[ending]\n"
             "def check(outcome):\n"
             "    return outcome == Outcome.FAILED\n",
         )
@@ -854,7 +1051,8 @@ class EnumDispatchTests(VariantCase):
             '    ALPHA = "alpha"\n'
             '    BETA = "beta"\n'
             "LEFT = {First.ALPHA: 1, First.BETA: 2}\n"
-            "RIGHT = {Second.ALPHA: 1, Second.BETA: 2}\n",
+            "RIGHT = {Second.ALPHA: 1, Second.BETA: 2}\n"
+            "def pick(first, second): return LEFT[first], RIGHT[second]\n",
         )
         self.accepted()
 
@@ -933,7 +1131,8 @@ class EnumDispatchTests(VariantCase):
             "pkg/owner.py",
             "from .todo import Mode\n"
             "\n"
-            "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n",
+            "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n"
+            "def pick(mode): return TABLE[mode]\n",
         )
         self.add_file(
             "pkg/use.py",
@@ -950,7 +1149,7 @@ class EnumDispatchTests(VariantCase):
 
 class DeclaredTableTests(VariantCase):
     def test_two_dict_tables_are_a_finding(self) -> None:
-        self.add_file("pkg/app.py", TABLE_DICT)
+        self.add_file("pkg/app.py", TABLE_DICT + "def pick(key):\n    return TABLE[key], OTHER.get(key)\n")
         self.assertEqual(len(self.rejected()), 1)
 
     def test_two_tuple_tables_are_a_finding(self) -> None:
@@ -984,7 +1183,12 @@ class DeclaredTableTests(VariantCase):
         self.assertEqual(kinds, ["table", "function"])
 
     def test_vocabulary_literal_uses_in_python(self) -> None:
-        self.add_file("owner.py", 'TABLE = {"alpha": register("alpha"), "beta": 2}\n')
+        self.add_file(
+            "owner.py",
+            'TABLE = {"alpha": register("alpha"), "beta": 2}\n'
+            "def lookup(kind):\n"
+            "    return TABLE[kind]\n",
+        )
         self.add_file(
             "use.py",
             'import owner\n'
@@ -1028,7 +1232,8 @@ class VocabularyLiteralTests(VariantCase):
             "views.el",
             '(defconst fields \'((:eval . string) (alpha . 1) (beta . 2)))\n'
             '(defconst labels \'(":type" "gamma"))\n'
-            '(list ":eval" :type)\n',
+            '(list ":eval" :type)\n'
+            '(defun pick (kind) (cdr (assq kind fields)))\n',
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 2)
 
@@ -1046,7 +1251,8 @@ class VocabularyLiteralTests(VariantCase):
             "keys.py",
             'KEYS = {"g": 1, "go": 2}\n'
             'COMMANDS = {"r": 0, "refresh": 1, "exit": 2}\n'
-            'bind("g", refresh)\nbind("r", refresh)\n',
+            'bind("g", refresh)\nbind("r", refresh)\n'
+            'values = [(KEYS[key], COMMANDS.get(key)) for key in KEYS]\n',
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
@@ -1067,8 +1273,7 @@ class VocabularyLiteralTests(VariantCase):
         self.add_file("session.el", "(require 'transport)\n(transport-get 'pipe)\n")
         self.add_file(
             "owner.py",
-            TABLE_DICT_ONE + 'def lookup(kind):\n    return TABLE[kind]\n'
-            'def forward(kind):\n    return lookup(kind)\n'
+            TABLE_DICT_ONE + 'def forward(kind):\n    return lookup(kind)\n'
             'lookup("alpha")\n',
         )
         self.add_file("use.py", 'import owner as options\noptions.lookup("alpha")\n')
@@ -1103,6 +1308,7 @@ class NamingVariantTests(VariantCase):
             '    ALPHA = "alpha"\n'
             '    BETA = "beta"\n'
             "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n"
+            "def pick(mode): return TABLE[mode]\n"
             "class Config:\n"
             "    mode: Mode = Mode.ALPHA\n"
             "def dispatch(mode: Mode = Mode.ALPHA):\n"
@@ -1128,7 +1334,9 @@ class NamingVariantTests(VariantCase):
 
 class ExportListTests(VariantCase):
     def test_exported_names_are_not_a_table_of_variants(self) -> None:
-        self.add_file("pkg/program.py", 'COMMANDS = {"run": 1, "build": 2}\n')
+        self.add_file(
+            "pkg/program.py", 'COMMANDS = {"run": 1, "build": 2}\ndef pick(key): return COMMANDS[key]\n',
+        )
         self.add_file(
             "pkg/__init__.py",
             "from .program import COMMANDS\n"
@@ -1164,8 +1372,8 @@ class DriverLanguageTests(VariantCase):
             return [Edge("use.lua", "near.lua", 1, kind="source")] if "use.lua" in sources else []
 
         files = {
-            "far.lua": 'FAR = {"alpha": 1, "beta": 2}\n',
-            "near.lua": 'NEAR = {"alpha": 1, "gamma": 2}\n',
+            "far.lua": 'FAR = {"alpha": 1, "beta": 2}\ndef pick(key): return FAR[key]\n',
+            "near.lua": 'NEAR = {"alpha": 1, "gamma": 2}\ndef pick(key): return NEAR[key]\n',
             "use.lua": 'send("alpha")\nvalue == "alpha"\n',
         }
         record = replace(
@@ -1304,7 +1512,7 @@ class LispDispatchTests(VariantCase):
             '(defcustom supplier "alpha" "Pick alpha or beta.")\n'
             '(defun dispatch (kind)\n'
             '  "alpha"\n'
-            '  (list \'(("alpha" . 1)))\n'
+            '  (list (assq kind \'(("alpha" . 1))) (assq kind variants))\n'
             '  (send "alpha")\n'
             '  (equal kind "alpha")\n'
             '  (pcase kind ("alpha" 1))\n'
@@ -1393,7 +1601,11 @@ class ShellDispatchTests(VariantCase):
         self.assertEqual(shell_lang._variant_shell_if(chain, fields), {"east", "west"})
 
     def test_fixed_words_preserve_a_dependent_comparison(self) -> None:
-        self.add_file("owner.sh", 'declare -A variants=([alpha]=1 [beta]=2)\n')
+        self.add_file(
+            "owner.sh",
+            'declare -A variants=([alpha]=1 [beta]=2)\n'
+            'value="${variants[$kind]}"\n',
+        )
         for command in (
             "echo alpha", "printf '%s' alpha", "logger alpha", "command alpha", "command -- alpha",
             "exec alpha", "exec -a worker alpha", "alpha",
@@ -1434,18 +1646,20 @@ class ShellDispatchTests(VariantCase):
             'send alpha\n'
             '[[ "$kind" == alpha ]]\n'
             'case "$kind" in alpha) :;; esac\n'
-            'echo "unknown alpha: $kind"\n',
+            'echo "unknown alpha: $kind"\n'
+            'pick="${variants[$kind]}"\n',
         )
         self.add_file("other.sh", "send alpha\n")
         self.add_file(
             "run_test.sh",
             'declare -A variants=([alpha]=alpha [delta]=2)\n'
-            'send alpha\n',
+            'send alpha\n'
+            'pick="${variants[$kind]}"\n',
         )
         findings = self.rejected()
         self.assertEqual(
             [finding["location"] for finding in findings],
-            [f"run.sh:{line}" for line in (2, 3, 4, 5, 6)] + ["run_test.sh:2"],
+            [f"run.sh:{line}" for line in (2, 4, 5, 6)] + ["run_test.sh:2"],
             findings,
         )
 
@@ -2117,10 +2331,10 @@ class HelperTests(VariantCase):
         match = syntax_node(ast.parse(
             'match kind:\n    case "beta":\n        pass\n'
         ).body[0], ast.Match)
-        selection = syntax_node(ast.parse('{"gamma": 1, "delta": 2}[kind]', mode="eval").body, ast.Subscript)
+        selection = syntax_node(ast.parse('{"gamma": 1, "delta": 2}', mode="eval").body, ast.Dict)
         python_lang._compare_literals(compare, subjects, displays)
         python_lang._match_into(match, subjects, displays)
-        python_lang._selection_into(selection, subjects, displays)
+        python_lang._selection_into(selection, {selection}, displays)
         self.assertEqual(displays[-2:], [frozenset({"beta"}), frozenset({"gamma", "delta"})])
 
 
@@ -2169,7 +2383,7 @@ class ReaderHelperTests(VariantCase):
             python_lang._or_pattern_literals(pattern),
             {"alpha", "beta"},
         )
-        owners = python_lang._python_owners("pkg/app.py", tree, python_lang._declared_tables(tree))
+        owners = python_lang._python_owners("pkg/app.py", tree, python_lang._declared_tables(tree), set())
         self.assertEqual(
             [(owner.name, owner.kind) for owner in owners],
             [("TABLE", "table"), ("first", "function")],
@@ -2192,7 +2406,7 @@ class ReaderHelperTests(VariantCase):
         )
         owners: list[languages.Owner] = []
         python_lang._collect_owners(
-            ast.parse(source).body, "", "pkg/app.py", owners
+            ast.parse(source).body, "", "pkg/app.py", owners, set()
         )
         self.assertEqual(
             [
@@ -2449,7 +2663,7 @@ class ReaderHelperTests(VariantCase):
         ):
             measured = variant_dispatch._measure(
                 context, partial(_variant_language, adapters.language_drivers()),
-                variant_dispatch._variant_edges,
+                variant_dispatch._variant_edges, languages.VariantShapes(),
             )
         self.assertEqual(measured, ([], 1))
 

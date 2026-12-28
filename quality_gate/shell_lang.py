@@ -7,7 +7,7 @@ import re
 import shlex
 import shutil
 from .module_graph import UnresolvedReference
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from itertools import dropwhile, repeat, takewhile
@@ -102,6 +102,9 @@ _SHELL_FILE = "File"
 _SHELL_CALL = "CallExpr"
 _SHELL_BLOCK = "Block"
 _SHELL_SUBSHELL = "Subshell"
+_SHELL_COMMAND_SUBSTITUTION = "CmdSubst"
+_SHELL_PROCESS_SUBSTITUTION = "ProcSubst"
+_SHELL_SUBSTITUTIONS = frozenset({_SHELL_COMMAND_SUBSTITUTION, _SHELL_PROCESS_SUBSTITUTION})
 _SHELL_ARITHMETIC_COMMAND = "ArithmCmd"
 _SHELL_BINARY_ARITHMETIC = "BinaryArithm"
 _SHELL_TEST = "TestClause"
@@ -130,8 +133,8 @@ _SHELL_SCHEMA: dict[str, dict[str, list[str] | str | type]] = {
     "FuncDecl": {"Body": "Stmt"},
     "Word": {"Parts": [""]},
     _SHELL_DOUBLE_QUOTE: {"Parts": [""]},
-    "CmdSubst": {"Stmts": ["Stmt"]},
-    "ProcSubst": {"Stmts": ["Stmt"]},
+    _SHELL_COMMAND_SUBSTITUTION: {"Stmts": ["Stmt"]},
+    _SHELL_PROCESS_SUBSTITUTION: {"Stmts": ["Stmt"]},
     "ParamExp": {"Index": "", "Slice": "Slice", "Repl": "Replace", "Exp": "Expansion"},
     "Slice": {"Offset": "", "Length": ""},
     "Replace": {"Orig": "Word", "With": "Word"},
@@ -185,8 +188,8 @@ _SHELL_OPTIONAL_FIELDS: dict[tuple[str, str], _ShellScalar | list[JsonObject]] =
     (_SHELL_DOUBLE_QUOTE, "Dollar"): False,
     (_SHELL_SINGLE_QUOTE, "Dollar"): False,
     (_SHELL_SINGLE_QUOTE, "Value"): "",
-    ("CmdSubst", "Stmts"): [],
-    ("ProcSubst", "Stmts"): [],
+    (_SHELL_COMMAND_SUBSTITUTION, "Stmts"): [],
+    (_SHELL_PROCESS_SUBSTITUTION, "Stmts"): [],
     ("ParamExp", "Index"): None,
     ("ParamExp", "Slice"): None,
     ("ParamExp", "Repl"): None,
@@ -264,7 +267,7 @@ _SHELL_PATH = re.compile(_SHELL_PATH_CHARS)
 _SHELL_POSSIBLE_RUN = re.compile(rb"[/{}*?]|^~|=~|^[^\[]*\[[!^]?+.+\]")
 _SHELL_DIRECTORY_PARTS: dict[bytes, JsonObject] = {
     b'"$(dirname "$0")"': {
-        "Type": "CmdSubst",
+        "Type": _SHELL_COMMAND_SUBSTITUTION,
         "Stmts": [{"Cmd": {"Type": _SHELL_CALL, "Args": [
             {"Parts": [{"Type": _SHELL_LITERAL, "Value": "dirname"}]},
             {"Parts": [{"Type": _SHELL_DOUBLE_QUOTE, "Parts": [
@@ -1127,7 +1130,7 @@ def _reports_status(stmt: JsonObject, fields: _ShellFields, *, captured: bool) -
 def _arguments_report_status(args: list[JsonObject], fields: _ShellFields) -> bool:
     for argument in args:
         for node, kind in _shell_nodes(argument, fields, root_kind="Word"):
-            if kind == "CmdSubst":
+            if kind == _SHELL_COMMAND_SUBSTITUTION:
                 statements = fields.nodes(node, "Stmts", kind)
                 if statements and _reports_status(statements[0], fields, captured=True):
                     return True
@@ -1483,17 +1486,9 @@ def _external_shell_target(root: Path, name: str) -> bool:
     return command is not None and current_inventory.get().source(Path(command).absolute()) is None
 
 
-def _variant_shell_text(word: JsonObject, fields: _ShellFields) -> str | None:
-    value = _source_word(_shell_word(word, fields), fields)
-    if value is None:
-        return None
-    literal = value.decode()
-    return literal if any(map(str.isalpha, literal)) else None
-
-
 def _variant_shell_literal(word: JsonObject, fields: _ShellFields) -> str | None:
-    value = _variant_shell_text(word, fields)
-    return value if value is not None and len(value) >= 2 else None
+    value = _shell_word_text(word, fields)
+    return value if value and VariantShapes.vocabulary((value,)) else None
 
 
 def _variant_shell_subject(word: JsonObject, fields: _ShellFields) -> str | None:
@@ -1506,7 +1501,6 @@ def _variant_shell_subject(word: JsonObject, fields: _ShellFields) -> str | None
 
 _VARIANT_PARAMETER_FIELDS = _SHELL_LITERAL_LOCATIONS | {"Dollar", "Rbrace", "Short"}
 _VARIANT_TEST_OPS = {"=", "==", "!="}
-_SHELL_WHOLE_ARRAY = {"@", "*"}
 
 
 def _variant_shell_test(command: JsonObject, fields: _ShellFields) -> tuple[JsonObject, JsonObject] | None:
@@ -1570,19 +1564,6 @@ def _variant_shell_case(clause: JsonObject, fields: _ShellFields) -> set[str]:
     return literals
 
 
-def _variant_shell_keys(array: JsonObject, fields: _ShellFields) -> frozenset[str]:
-    keys = set()
-    for element in fields.nodes(array, "Elems", "ArrayExpr"):
-        index = fields.optional_node(element, "Index", "ArrayElem")
-        if index is None or index.get("Type") != "Word":
-            return frozenset()
-        key = _variant_shell_text(index, fields)
-        if key is None:
-            return frozenset()
-        keys.add(key)
-    return VariantShapes.vocabulary(keys)
-
-
 def _variant_shell_declarations(tree: JsonObject, fields: _ShellFields) -> Iterator[JsonObject]:
     for statement in fields.nodes(tree, "Stmts", _SHELL_FILE):
         command = fields.optional_node(statement, "Cmd", "Stmt")
@@ -1600,41 +1581,11 @@ def _variant_shell_declarations(tree: JsonObject, fields: _ShellFields) -> Itera
                     yield from args
 
 
-def _variant_shell_tables(tree: JsonObject, fields: _ShellFields) -> Iterator[tuple[Owner, JsonObject]]:
-    for arg in _variant_shell_declarations(tree, fields):
-        if "Array" in arg and len(keys := _variant_shell_keys(fields.node(arg, "Array"), fields)) > 1:
-            owner = _variant_shell_owner(fields, arg, fields.read(arg, "Name.Value", str), keys)
-            yield replace(owner, table=True), fields.node(arg, "Array")
-
-
 def _variant_shell_owner(
     fields: _ShellFields, node: JsonObject, name: str, literals: frozenset[str],
 ) -> Owner:
     return Owner(fields.source, name, fields.read(node, "Pos.Line", int),
                  fields.read(node, "End.Line", int), literals)
-
-
-def _variant_shell_scope(
-    node: JsonObject, kind: str, fields: _ShellFields, owners: list[Owner], literals: set[str],
-) -> None:
-    if kind == "FuncDecl":
-        _variant_shell_function(node, fields, owners)
-        return
-    reader = _VARIANT_SHELL_BRANCHES.get(kind)
-    if reader is not None and len(values := reader(node, fields)) > 1:
-        literals.update(values)
-    schema = _shell_schema(kind, fields)
-    for child, role in _shell_children(node, kind, schema, fields):
-        _variant_shell_scope(child, role or fields.read(child, "Type", str), fields, owners, literals)
-
-
-def _variant_shell_function(node: JsonObject, fields: _ShellFields, owners: list[Owner]) -> None:
-    local: set[str] = set()
-    _variant_shell_scope(fields.node(node, "Body"), "Stmt", fields, owners, local)
-    if local:
-        owners.append(_variant_shell_owner(
-            fields, node, fields.read(node, "Name.Value", str), frozenset(local),
-        ))
 
 
 _VARIANT_SHELL_BRANCHES = {_SHELL_CASE_CLAUSE: _variant_shell_case, _SHELL_IF_CLAUSE: _variant_shell_if}
@@ -1646,15 +1597,6 @@ def _shell_comparison_words(node: JsonObject, fields: _ShellFields) -> Iterator[
             operand = fields.node(node, side)
             if operand.get("Type") == "Word":
                 yield operand
-
-
-def _shell_index_or_default(node: JsonObject, kind: str, fields: _ShellFields) -> JsonObject | None:
-    if "Index" in node:
-        index = fields.optional_node(node, "Index", kind)
-        return index if index is not None and index.get("Type") == "Word" else None
-    if kind == "Expansion" and node.get("Op") in {"-", ":-", "=", ":="}:
-        return fields.optional_node(node, "Word", kind)
-    return None
 
 
 def _shell_command_arguments(
@@ -1684,67 +1626,6 @@ def _shell_call_literal_words(
     return iter(args)
 
 
-def _shell_literal_words(
-    node: JsonObject, kind: str, fields: _ShellFields, callee: tuple[str, ...],
-    fixed: Mapping[str, frozenset[str]],
-) -> Iterator[JsonObject]:
-    match kind:
-        case _ if kind == _SHELL_CALL:
-            args = fields.nodes(node, "Args", kind)
-            yield from _shell_call_literal_words(args[1:], next(iter(callee), ""), fields, fixed)
-        case "CaseItem":
-            yield from fields.nodes(node, "Patterns", kind)
-        case _ if kind == _SHELL_BINARY_TEST:
-            yield from _shell_comparison_words(node, fields)
-        case _ if (word := _shell_index_or_default(node, kind, fields)) is not None:
-            yield word
-
-
-def _shell_table_contains(
-    declarations: list[tuple[int, int, frozenset[str]]], offset: int, literal: str,
-) -> bool:
-    return any(start <= offset < end and literal in owned for start, end, owned in declarations)
-
-
-def _variant_shell_callee(node: JsonObject, kind: str, fields: _ShellFields) -> tuple[str, ...]:
-    if kind == _SHELL_CALL and (args := fields.nodes(node, "Args", kind)):
-        if head := _source_word(_shell_word(args[0], fields), fields, head=True):
-            return (head.decode(errors="replace"),)
-    return ()
-
-
-def _shell_literal_uses(
-    tree: JsonObject, fields: _ShellFields, tables: list[tuple[Owner, JsonObject]],
-    fixed: Mapping[str, frozenset[str]],
-) -> Iterator[tuple[str, int, str, tuple[str, ...]]]:
-    declarations = [
-        (fields.read(array, "Pos.Offset", int), fields.read(array, "End.Offset", int), owner.literals)
-        for owner, array in tables
-    ]
-    for node, kind in _shell_nodes(tree, fields):
-        callee = _variant_shell_callee(node, kind, fields)
-        for word in _shell_literal_words(node, kind, fields, callee, fixed):
-            literal = _variant_shell_literal(word, fields)
-            if literal is None:
-                continue
-            offset = fields.read(word, "Pos.Offset", int)
-            if not _shell_table_contains(declarations, offset, literal):
-                yield fields.source, fields.read(word, "Pos.Line", int), literal, callee
-
-
-def _shell_table_readers(
-    tree: JsonObject, fields: _ShellFields,
-) -> Iterator[tuple[tuple[str, str], frozenset[tuple[str, ...]]]]:
-    for node, kind in _shell_nodes(tree, fields):
-        if kind == "FuncDecl":
-            body = fields.node(node, "Body")
-            reads = frozenset(
-                (fields.read(child, "Param.Value", str),)
-                for child, role in _shell_nodes(body, fields, root_kind="Stmt") if role == "ParamExp"
-            )
-            yield (fields.source, fields.read(node, "Name.Value", str)), reads
-
-
 def _shell_word_text(word: JsonObject, fields: _ShellFields) -> str | None:
     literal = _source_word(_shell_word(word, fields), fields)
     return literal.decode(errors="replace") if literal else None
@@ -1757,26 +1638,54 @@ def _shell_word_parts(word: JsonObject, fields: _ShellFields) -> list[JsonObject
     return parts
 
 
+def _shell_dynamic_index(index: JsonObject, fields: _ShellFields) -> bool:
+    return any(kind == "ParamExp" or kind in _SHELL_SUBSTITUTIONS for _, kind in _shell_nodes(index, fields))
+
+
 def _shell_call_table(
     word: JsonObject, fields: _ShellFields, aliases: Mapping[str, str | None],
 ) -> str | None:
     """Name the array whose one entry supplies WORD, directly or through a variable."""
     match _shell_word_parts(word, fields):
         case [{"Type": "ParamExp", "Param": {"Value": str() as name}, "Index": dict() as index, **syntax}]:
-            whole = _shell_word_text(index, fields) in _SHELL_WHOLE_ARRAY
-            return name if syntax.keys() <= _VARIANT_PARAMETER_FIELDS and not whole else None
+            selected = syntax.keys() <= _VARIANT_PARAMETER_FIELDS and _shell_dynamic_index(index, fields)
+            return name if selected else None
     variable = _variant_shell_subject(word, fields)
     return None if variable is None else aliases.get(variable)
 
 
-def _shell_array_entries(array: JsonObject, fields: _ShellFields) -> Iterator[tuple[None, str, tuple[str]]]:
-    for position, element in enumerate(fields.nodes(array, "Elems", "ArrayExpr")):
+@dataclass
+class _ShellArray:
+    assignment: JsonObject
+    keys: list[tuple[str, int]] = field(default_factory=list)
+    entries: list[tuple[None, str, tuple[str]]] = field(default_factory=list)
+    literal: bool = True
+
+    def add(self, element: JsonObject, fields: _ShellFields, position: int) -> None:
         index = fields.optional_node(element, "Index", "ArrayElem")
         value = fields.optional_node(element, "Value", "ArrayElem")
-        key = str(position) if index is None else _shell_word_text(index, fields)
-        target = None if value is None else _shell_word_text(value, fields)
-        if key is not None and target is not None:
-            yield None, key, (target,)
+        key: str | None = None
+        if index is None:
+            key = str(position)
+        elif index.get("Type") == "Word":
+            key = _shell_word_text(index, fields)
+        match index, key:
+            case dict(), str() if any(map(str.isalpha, key)):
+                self.keys.append((key, fields.read(index, "Pos.Line", int)))
+            case _:
+                self.literal = False
+        match key, value:
+            case str(), dict() if (target := _shell_word_text(value, fields)):
+                self.entries.append((None, key, (target,)))
+
+    def record(self, fields: _ShellFields, name: str, shapes: VariantShapes, *, declared: bool) -> None:
+        keys = VariantShapes.vocabulary(key for key, _ in self.keys)
+        if declared and self.literal and len(keys) > 1:
+            table = _variant_shell_owner(fields, self.assignment, name, keys)
+            shapes.owners.append(replace(table, table=True))
+        else:
+            for key, line in self.keys:
+                shapes.add_use(fields.source, line, key, ())
 
 
 @dataclass(frozen=True)
@@ -1784,7 +1693,11 @@ class _ShellVariantReader:
     fields: _ShellFields
     shapes: VariantShapes
     owner: str
-    aliases: dict[str, str | None]
+    fixed: Mapping[str, frozenset[str]]
+    aliases: dict[str, str | None] = field(default_factory=dict)
+    arrays: dict[tuple[str, str], _ShellArray] = field(default_factory=dict)
+    reads: list[tuple[str, str, int]] = field(default_factory=list)
+    vocabulary: set[str] = field(default_factory=set)
 
     def span(self, node: JsonObject) -> tuple[int, int]:
         return self.fields.read(node, "Pos.Line", int), self.fields.read(node, "End.Line", int)
@@ -1792,31 +1705,91 @@ class _ShellVariantReader:
     def assignment(self, node: JsonObject) -> None:
         match node:
             case {"Name": {"Value": str() as name}, "Array": dict() as array}:
-                entries = tuple(_shell_array_entries(array, self.fields))
+                mapping = self.arrays[self.owner, name] = _ShellArray(node)
+                for position, element in enumerate(self.fields.nodes(array, "Elems", "ArrayExpr")):
+                    mapping.add(element, self.fields, position)
                 self.shapes.tables.append(
-                    VariantShapes.Table(self.fields.source, name, *self.span(node), entries),
+                    VariantShapes.Table(self.fields.source, name, *self.span(node), tuple(mapping.entries)),
                 )
+            case {"Name": {"Value": str() as name}, "Index": _}:
+                mapping = self.arrays.setdefault((self.owner, name), _ShellArray(node))
+                mapping.add(node, self.fields, len(mapping.keys))
             case {"Name": {"Value": str() as name}, "Value": dict() as value}:
                 self.aliases[name] = _shell_call_table(value, self.fields, self.aliases)
 
+    def expansion(self, node: JsonObject) -> None:
+        name = self.fields.read(node, "Param.Value", str)
+        if self.owner:
+            key = (self.fields.source, self.owner)
+            self.shapes.readers[key] |= {(name,)}
+        index = self.fields.optional_node(node, "Index", "ParamExp")
+        if index is not None and _shell_dynamic_index(index, self.fields):
+            self.reads.append((self.owner, name, self.span(node)[0]))
+
+    def decisions(self, tree: JsonObject, locations: Mapping[str, set[str]]) -> None:
+        declarations = list(_variant_shell_declarations(tree, self.fields))
+        decided = set()
+        for owner, name, line in self.reads:
+            scope = owner if (owner, name) in self.arrays else ""
+            if (scope, name) in self.arrays:
+                decided.add((scope, name))
+            elif name in locations:
+                self.shapes.unresolved_lookup(
+                    self.fields.source, line, other_file=self.fields.source not in locations[name],
+                )
+        for scope, name in sorted(decided):
+            mapping = self.arrays[scope, name]
+            mapping.record(self.fields, name, self.shapes, declared=mapping.assignment in declarations)
+
     def function(self, node: JsonObject) -> _ShellVariantReader:
         name = self.fields.read(node, "Name.Value", str)
-        self.shapes.definitions[self.fields.source, name] = self.span(node)
-        return replace(self, owner=name, aliases=self.aliases.copy())
+        self.shapes.readers[self.fields.source, name] = frozenset()
+        return replace(self, owner=name, aliases=self.aliases.copy(), vocabulary=set())
 
     def call(self, node: JsonObject) -> None:
-        for command in self.fields.nodes(node, "Args", _SHELL_CALL)[:1]:
+        args = self.fields.nodes(node, "Args", _SHELL_CALL)
+        for command in args[:1]:
             head = _source_word(_shell_word(command, self.fields), self.fields, head=True)
+            callee: tuple[str, ...] = ()
             if head is not None:
+                callee = (head.decode(),)
                 self.shapes.references.append(VariantShapes.Reference(
-                    self.fields.source, self.span(node)[0], (head.decode(),), self.owner, called=True,
+                    self.fields.source, self.span(node)[0], callee, self.owner, called=True,
                 ))
+            words = _shell_call_literal_words(args[1:], "".join(callee), self.fields, self.fixed)
+            self.literals(words, callee)
             table = _shell_call_table(command, self.fields, self.aliases)
             if table is not None:
                 self.shapes.lookups.add((self.fields.source, (table,), None))
 
+    def operands(self, node: JsonObject, kind: str) -> None:
+        match kind, node:
+            case _ if branch := _VARIANT_SHELL_BRANCHES.get(kind):
+                values = branch(node, self.fields)
+                if len(values) > 1:
+                    self.vocabulary.update(values)
+            case "CaseItem", _:
+                self.literals(self.fields.nodes(node, "Patterns", kind), ())
+            case _ if kind == _SHELL_BINARY_TEST:
+                self.literals(_shell_comparison_words(node, self.fields), ())
+            case "Expansion", {"Op": "-" | ":-" | "=" | ":=", "Word": dict() as word}:
+                self.literals([word], ())
+
+    def literals(self, words: Iterable[JsonObject], callee: tuple[str, ...]) -> None:
+        for word in words:
+            if literal := _variant_shell_literal(word, self.fields):
+                self.shapes.add_use(self.fields.source, self.span(word)[0], literal, callee)
+
+
+_SHELL_VARIANT_HANDLERS = {
+    _SHELL_CALL: _ShellVariantReader.call,
+    _SHELL_ASSIGNMENT: _ShellVariantReader.assignment,
+    "ParamExp": _ShellVariantReader.expansion,
+}
+
 
 def _shell_variant_walk(reader: _ShellVariantReader, tree: JsonObject) -> None:
+    functions = []
     pending = [((tree, _SHELL_FILE), reader)]
     fields = reader.fields
     while pending:
@@ -1824,12 +1797,15 @@ def _shell_variant_walk(reader: _ShellVariantReader, tree: JsonObject) -> None:
         kind = kind or fields.read(node, "Type", str)
         if kind == "FuncDecl":
             scope = scope.function(node)
-        elif kind == _SHELL_CALL:
-            scope.call(node)
-        elif kind == _SHELL_ASSIGNMENT:
-            scope.assignment(node)
+            functions.append((node, scope))
+        elif handler := _SHELL_VARIANT_HANDLERS.get(kind):
+            handler(scope, node)
+        else:
+            scope.operands(node, kind)
         children = _shell_children(node, kind, _shell_schema(kind, fields), fields)
         pending.extend(zip(reversed(list(children)), repeat(scope), strict=False))
+    for node, scope in functions:
+        reader.shapes.add_owner(_variant_shell_owner(fields, node, scope.owner, frozenset(scope.vocabulary)))
 
 
 def measure_variant_shapes(
@@ -1837,17 +1813,18 @@ def measure_variant_shapes(
 ) -> VariantShapes:
     """Read shell dispatch vocabularies and literal uses through the configured parser."""
     shapes = VariantShapes()
+    readers = []
+    locations: dict[str, set[str]] = {}
     for fields, tree in read_shell(root, paths, parse_shell).values():
-        tables = list(_variant_shell_tables(tree, fields))
-        shapes.owners.extend(owner for owner, _array in tables)
-        for use in _shell_literal_uses(tree, fields, tables, fixed):
-            shapes.add_use(*use)
-        shapes.readers.update(_shell_table_readers(tree, fields))
-        literals: set[str] = set()
-        _variant_shell_scope(tree, _SHELL_FILE, fields, shapes.owners, literals)
-        if literals:
-            shapes.owners.append(_variant_shell_owner(fields, tree, "<module>", frozenset(literals)))
-        _shell_variant_walk(_ShellVariantReader(fields, shapes, "", {}), tree)
+        reader = _ShellVariantReader(fields, shapes, "", fixed)
+        _shell_variant_walk(reader, tree)
+        readers.append((reader, tree))
+        for _, name in reader.arrays:
+            locations.setdefault(name, set()).add(fields.source)
+        if reader.vocabulary:
+            shapes.owners.append(_variant_shell_owner(fields, tree, "<module>", frozenset(reader.vocabulary)))
+    for reader, tree in readers:
+        reader.decisions(tree, locations)
     return shapes
 
 
@@ -1923,7 +1900,7 @@ class _ShellShapeSyntax:
     @property
     def child_shell(self) -> bool:
         return (
-            self.kind in {_SHELL_SUBSHELL, "CmdSubst", "ProcSubst", "CoprocClause"}
+            self.kind in {_SHELL_SUBSHELL, "CoprocClause"} or self.kind in _SHELL_SUBSTITUTIONS
             or self.background or (self.kind == _SHELL_BINARY_COMMAND and self.operator in ("|", "|&"))
         )
 

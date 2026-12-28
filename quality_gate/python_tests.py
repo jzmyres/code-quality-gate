@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import doctest
-import json
 import re
 import shutil
 import sys
@@ -140,19 +139,8 @@ def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
     )
 
 
-def _expand_run(run: tuple[str, ...], prefix: list[str], *, shards: bool) -> list[str]:
-    expanded: list[str] = []
-    for argument in run:
-        if argument == "{python}":
-            expanded.extend(prefix)
-        else:
-            expanded.append(json.dumps(prefix) if argument == "{python-prefix}" else argument)
-    if shards:
-        expanded.extend(("--python-prefix", json.dumps(prefix)))
-    return expanded
-
-
-def _uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
+def uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
+    """Identify commands that accept the bundled sharder's worker options."""
     return command[:1] == ("{python}",) and _shard_arguments(root, command[1:]) is not None
 
 
@@ -196,7 +184,7 @@ def _test_command(
     root: Path, argv: tuple[str, ...], data_dir: Path, *,
     selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path | None]:
-    shards = _uses_shard_runner(root, argv)
+    shards = uses_shard_runner(root, argv)
     if "/" in argv[0] and not (root / argv[0]).exists():
         raise UsageError(f"suite launcher {argv[0]!r} does not exist")
     _refuse_selection(argv, shards=shards)
@@ -523,7 +511,7 @@ def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | 
     """Name the runner kind and its arguments, or the command and kind when it cannot carry a selection."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
-    if _uses_shard_runner(context.root, spec.run):
+    if uses_shard_runner(context.root, spec.run):
         return "shards", spec.run[2:]
     _, kind, arguments = _probe_command(context.root, spec.run)
     if kind in (test_shards.UNITTEST_KIND, suite_probe.PYTEST):
@@ -652,11 +640,14 @@ def prepare_suite(
     selection = _selection_arguments(request.cases)
     try:
         command, result_report = _test_command(root, spec.run, data_dir, selection=selection)
-        argv = tuple(PolicyTable.expand_workers(command, Workers.default))
+        argv = PolicyTable.expand_workers(command, Workers.default)
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         raise test_results.SuiteConfigurationError(reason) from error
-    shards = result_report == data_dir / "test-results.json"
+    worker_argument = None
+    if result_report == data_dir / "test-results.json":
+        argv += ("--python-prefix", "{python-prefix}")
+        worker_argument = b"--worker"
     scored = context.config.scored_languages(check)
     coverage, trace_shell = _scored_language_roles(scored)
     if not coverage:
@@ -677,10 +668,10 @@ def prepare_suite(
         else {}
     )
     return test_results.SuiteLaunch(
-        command=tuple(_expand_run(argv, python_prefix, shards=shards)),
+        command=PolicyTable.expand_python(argv, python_prefix),
         read=partial(_read_python_suite, state),
         environment=environment,
-        worker_argument=b"--worker" if shards else None,
+        worker_argument=worker_argument,
         journal=journal_for(result_report),
     )
 

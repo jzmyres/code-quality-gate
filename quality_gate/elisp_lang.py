@@ -1068,6 +1068,8 @@ def _elisp_variant_row(path: str, row: JsonValue, shapes: VariantShapes) -> None
             shapes.references.append(VariantShapes.Reference(path, line, (name,), owner, called=called))
         case [str() as name, (str() | None) as field_name]:
             shapes.lookups.add((path, (name,), field_name))
+        case ["unmeasured", int() as line, str() as reason]:
+            shapes.not_measured.add((path, line, reason))
         case _:
             raise ValueError(f"{path}: invalid Emacs variant row")
 

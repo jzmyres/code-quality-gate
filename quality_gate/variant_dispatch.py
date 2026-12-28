@@ -2,8 +2,8 @@
 
 Language readers yield functions and declared tables as owners. Each owner's
 set is the string literals it treats as a vocabulary. Two owners that share
-at least two literals belong to one finding, whose remedy is one declared
-table read through one path.  A second rule reports a function
+at least two literals belong to one finding, which can be resolved by sharing a table
+or giving distinct vocabularies their own types.  A second rule reports a function
 that guesses a format by trying two same-annotation readers in a fallback
 chain.  A missing or invalid input is a configuration error, never a skipped
 rule. Tree scans identify findings against stable source identities.
@@ -38,11 +38,8 @@ from .runner import CheckDeadline
 from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD
 
 METRIC_VERSION = "variant-dispatch/3"
-_VSD_HEADER = (
-    'VSD variant-dispatch: {literals} are listed in {count} places: {places}\n'
-    "Declare this vocabulary once, in one table, and read every per-variant "
-    "difference through it."
-)
+_VSD_ADVICE = "use one table for one vocabulary or give each vocabulary its own type, such as an enum."
+_VSD_HEADER = 'VSD variant-dispatch: {literals} are listed in {count} places: {places}, so ' + _VSD_ADVICE
 _VOCABULARY_LITERAL = "vocabulary-literal"
 _VARIANT_USE = "variant-use"
 _SHARED_STEPS = "shared-steps"
@@ -462,12 +459,11 @@ def _candidate_findings(shapes: VariantShapes) -> list[Finding]:
 
 def _measure(
     context: AdapterContext, language_for: _VariantLanguages,
-    edges_for: _DependencyEdges,
+    edges_for: _DependencyEdges, shapes: VariantShapes,
 ) -> tuple[list[Finding], int]:
     selected, _names = select_files(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
-    shapes = VariantShapes()
 
     def read(
         _language: str, reader: tuple[VariantDriver, languages.Language], paths: list[str],
@@ -525,13 +521,24 @@ def _run_variant_dispatch(
 ) -> CheckResult:
     """Check dispatch vocabularies, external literal uses, and trial conversions."""
     run = CheckRun(context.check, context.prefix)
+    shapes = VariantShapes()
     try:
         language_for = partial(_variant_language, context.language_drivers)
-        measured = _measure(context, language_for, _variant_edges)
+        measured = _measure(context, language_for, _variant_edges, shapes)
     except (GateError, ValueError, RecursionError) as error:
         return run.misconfigured(error)
     CheckDeadline.mark("variant-dispatch rules")
-    return _finish(run, measured)
+    result = _finish(run, measured)
+    if shapes.not_measured:
+        assert result.measurement is not None
+        gaps: list[dict[str, str | int]] = [
+            {ResultField.PATH: path, ResultField.LINE: line, "reason": reason}
+            for path, line, reason in sorted(shapes.not_measured)
+        ]
+        result.measurement = {**result.measurement, "not_measured": gaps}
+        for reason, total in Counter(reason for _, _, reason in shapes.not_measured).items():
+            result.record_gap(reason, total, source="not_measured")
+    return result
 
 
 def _variant_language(
@@ -566,10 +573,10 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27),
     layer=Layer.INTERFACE,
     guidance=AdapterGuidance(
-        principle="Give each variant vocabulary one definition and route decisions through it.",
+        principle=_VSD_ADVICE.capitalize(),
         fixes=(
             "Remove unnecessary variants or collapse branches that share the same behavior.",
-            "Declare the vocabulary in one table or exhaustive dispatch and have callers use it.",
+            "Route each decision through the table or type that defines its vocabulary.",
             "Make unknown values fail explicitly at the boundary.",
         ),
         refused=(
@@ -589,8 +596,12 @@ ADAPTER = AdapterDescriptor(
             'from vocabulary-literal findings.',
             'A literal must have at least two characters and contain a letter; Emacs Lisp '
             'keyword symbols, t and nil are excluded.',
-            'In Python, vocabulary-literal counts comparison operands, match patterns and dict '
-            'keys; arguments, fields, defaults and return values are not dispatch.',
+            'In Python, vocabulary-literal counts comparison operands, match patterns and keys of '
+            'mappings looked up by a value that is not fixed; arguments, fields, defaults and '
+            'return values are not dispatch.',
+            'In Emacs Lisp and Bash, mapping keys likewise require a lookup by a value that is '
+            'not fixed. Lookups a reader cannot follow across a function or file are reported as '
+            'not measured.',
             'Emacs Lisp and Bash ignore literals in recognised message, module and command '
             'positions. Lisp also skips process options and tabulated list labels.',
             'A literal passed directly to a function that reads its owning table is allowed.',

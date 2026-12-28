@@ -202,6 +202,11 @@ def caller() -> int:
     return _private(2, "same") + TABLE["alpha"]
 
 
+def lookup(kind: str) -> int:
+    """Read a table entry by its key."""
+    return TABLE[kind]
+
+
 def shared_first(value: object) -> object:
     """Return the first shared step value."""
     return value

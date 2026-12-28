@@ -307,6 +307,12 @@ class PolicyTable:
         count = str(workers())
         return tuple(count if argument == _WORKERS_TOKEN else argument for argument in argv)
 
+    @staticmethod
+    def expand_python(argv: tuple[str, ...], prefix: Sequence[str]) -> tuple[str, ...]:
+        """Expand the interpreter as arguments or as one JSON argument for a worker."""
+        parts = {"{python}": prefix, "{python-prefix}": (json.dumps(prefix),)}
+        return tuple(arg for token in argv for arg in parts.get(token, (token,)))
+
     def language(
         self, languages: Collection[str], *, kind: str,
     ) -> tuple[str, PolicyTable]:

@@ -11,6 +11,9 @@
 (declare-function qg-variant-literal "ext:qg-variant-reader" (form))
 (declare-function qg-variant-table "ext:qg-variant-reader" (form))
 
+(declare-function qg-variant-alist-lookup-p "ext:qg-variant-reader" (head))
+(defvar qg-variant-decisions)
+
 (defvar qg-elisp-variant--reads nil
   "Symbols read in the named function body being scanned, or nil outside it.")
 
@@ -142,7 +145,8 @@
 
 (defun qg-elisp-variant--fixed-operand-p (head index previous)
   "Return non-nil when INDEX or PREVIOUS fixes the operand for HEAD."
-  (or (qg-elisp-variant--fixed-p head (nth index '(arg0 arg1 arg2)))
+  (or (and (= index 0) (qg-variant-alist-lookup-p head))
+      (qg-elisp-variant--fixed-p head (nth index '(arg0 arg1 arg2)))
       (and (keywordp previous) (qg-elisp-variant--fixed-p head 'keywords))))
 
 (defun qg-elisp-variant--call-value (head argument index previous context)
@@ -259,14 +263,29 @@
         (qg-elisp-variant--function (cdr arguments) (car-safe (car arguments)))))
      (t (qg-elisp-variant--eval head arguments)))))
 
+(defun qg-elisp-variant--pair-uses (pair decided)
+  "Read the value of PAIR and its key when DECIDED."
+  (let* ((parts (qg-elisp-list-positioned-parts pair))
+         (key (nth 1 parts)))
+    (append (if decided
+                (qg-elisp-variant--row key (qg-variant-literal (car key)))
+              (qg-elisp-variant--fixed-use key))
+            (qg-elisp-walk-later #'qg-elisp-variant--uses (nth 2 parts) 'cons))))
+
 (defun qg-elisp-variant--compound-uses (source)
-  "Read vocabulary literals in the list expression at SOURCE."
-  (pcase (caar source)
-    ('quote (qg-elisp-variant--alist-rows (nth 1 (qg-elisp-list-positioned-parts source))))
-    ('\` (let ((template (nth 1 (qg-elisp-list-positioned-parts source))))
-           (append (qg-elisp-variant--alist-rows template)
-                   (qg-elisp-walk-later #'qg-elisp-variant--unquotes template 1))))
-    (_ (qg-elisp-variant--forms source))))
+  "Read literals in SOURCE, counting keys only for selected mappings."
+  (let* ((form (car source))
+         (decided (and qg-variant-decisions (gethash form qg-variant-decisions))))
+    (pcase (car form)
+      ((or 'quote '\`)
+       (let ((datum (nth 1 (qg-elisp-list-positioned-parts source))))
+         (append (when decided (qg-elisp-variant--alist-rows datum))
+                 (when (eq (car form) '\`)
+                   (qg-elisp-walk-later #'qg-elisp-variant--unquotes datum 1)))))
+      ((and 'list (guard (equal (delete-dups (mapcar #'car-safe (cdr form))) '(cons))))
+       (seq-mapcat (lambda (pair) (qg-elisp-variant--pair-uses pair decided))
+                   (cdr (qg-elisp-list-positioned-parts source))))
+      (_ (qg-elisp-variant--forms source)))))
 
 (defun qg-elisp-variant--record-read (form)
   "Record a variable read in FORM while scanning a function body."
@@ -299,8 +318,9 @@
 
 (defun qg-elisp-variant--rows (owner-reader forms)
   "Append positioned literal occurrences in FORMS to the rows from OWNER-READER."
-  (let ((owners (funcall owner-reader forms))
-        uses)
+  (let* ((qg-variant-decisions (make-hash-table :test 'eq))
+         (owners (funcall owner-reader forms))
+         uses)
     (save-excursion
       (goto-char (point-min))
       (dolist (form forms)

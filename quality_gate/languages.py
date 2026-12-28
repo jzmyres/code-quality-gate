@@ -263,6 +263,7 @@ class VariantShapes:
     owners: list[Owner] = field(default_factory=list)
     trials: list[_Trial] = field(default_factory=list)
     uses: list[_LiteralUse] = field(default_factory=list)
+    not_measured: set[tuple[str, int, str]] = field(default_factory=set)
     readers: dict[tuple[str, str], frozenset[tuple[str, ...]]] = field(default_factory=dict)
     labels: dict[str, str] = field(default_factory=dict)
     definitions: dict[tuple[str, str], tuple[int, int]] = field(default_factory=dict)
@@ -296,6 +297,11 @@ class VariantShapes:
         if self.vocabulary((self.label(literal),)):
             self.uses.append(_LiteralUse(path, line, literal, callee))
 
+    def unresolved_lookup(self, path: str, line: int, *, other_file: bool) -> None:
+        """Locate a selection whose mapping cannot be traced across a scope boundary."""
+        boundary = "file" if other_file else "function"
+        self.not_measured.add((path, line, f"lookup in another {boundary} is not measured"))
+
     class Paths(list[str]):
         """Selected files and the repository context for resolving their imports."""
 
@@ -313,6 +319,7 @@ class VariantShapes:
         self.owners.extend(other.owners)
         self.trials.extend(other.trials)
         self.uses.extend(other.uses)
+        self.not_measured.update(other.not_measured)
         self.readers.update(other.readers)
         self.labels.update(other.labels)
         self.definitions.update(other.definitions)

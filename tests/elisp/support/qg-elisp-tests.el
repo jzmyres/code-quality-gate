@@ -573,6 +573,8 @@ instrumented entry hook.  Restore the fixture's hooks for its body."
 (defvar variant-bad-table '((1 . one) (2 . two)))
 (defcustom variant-custom '((:key . 1) (\"name\" . 2)) \"Custom.\")
 (defvar variant-dotted '(alpha . beta))
+(defun variant-table-read (key) (cdr (assq key variant-table)))
+(defun variant-custom-read (key) (cdr (assq key variant-custom)))
 "
   "Emacs Lisp source covering variant dispatch forms and tables.")
 
