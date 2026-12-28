@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from dataclasses import dataclass, field
 from enum import StrEnum
-from functools import partial
+from functools import partial, reduce
 from pathlib import Path, PurePosixPath
 from typing import NamedTuple
 
@@ -56,6 +56,7 @@ from .languages import (
     VariantShapes,
     Wrapper,
 )
+from .file_reads import FilePattern, FileRead
 from .files import DynamicEvaluation, SourceLanguage
 from .module_graph import Edge, GraphRows, GraphSource, UnresolvedReference, unresolved
 from .policy import GateError, CHECK_BUDGET_SECONDS, UnsupportedError
@@ -237,25 +238,101 @@ def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[s
                     raise ValueError(f"{path}: invalid Emacs definition row")
 
 
-def _surface_rows(reports: _FormReports, path: str) -> Iterator[Surface]:
-    invalid_row = f"{path}: invalid Emacs surface row"
-    for row in _form_rows(reports, path):
-        match row:
-            case [int() as line, str() as role, (str() | None) as literal, vector] if (
-                type(line) is int and line > 0
-            ):
-                arguments = None if vector is None else tuple(_elisp_text_list(vector, invalid_row))
-                yield Surface(path, line, role, literal, arguments)
-            case _:
-                raise ValueError(invalid_row)
+def _decode_lit(items: list[JsonValue], _source: str, invalid: str) -> FilePattern:
+    if len(items) == 1 and isinstance(items[0], str):
+        return FilePattern.literal(items[0])
+    raise ValueError(invalid)
 
 
-def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
-    """Read literal process programs, file paths and alist format values with batch Emacs."""
+def _decode_atom(
+    factory: Callable[[str], FilePattern], items: list[JsonValue], source: str, invalid: str,
+) -> FilePattern:
+    if items:
+        raise ValueError(invalid)
+    return factory(source)
+
+
+def _decode_dirname(items: list[JsonValue], source: str, invalid: str) -> FilePattern:
+    if len(items) != 1:
+        raise ValueError(invalid)
+    directory = _decode_path_expr(items[0], source, invalid).parent()
+    return directory.join(FilePattern.literal(""))
+
+
+def _decode_combine(
+    combine: Callable[[FilePattern, FilePattern], FilePattern],
+    items: list[JsonValue],
+    source: str,
+    invalid: str,
+) -> FilePattern:
+    if not items:
+        raise ValueError(invalid)
+    return reduce(combine, (_decode_path_expr(item, source, invalid) for item in items))
+
+
+_FILE_READ = "file read"
+_PATH_DECODERS: Mapping[str, Callable[[list[JsonValue], str, str], FilePattern]] = {
+    "lit": _decode_lit,
+    "file": partial(_decode_atom, FilePattern.literal),
+    "unknown": partial(_decode_atom, lambda _source: FilePattern.unknown()),
+    "dirname": _decode_dirname,
+    "join": partial(_decode_combine, FilePattern.join),
+    "concat": partial(_decode_combine, FilePattern.concat),
+}
+
+
+def _decode_path_expr(expr: JsonValue, source: str, invalid: str) -> FilePattern:
+    match expr:
+        case [str() as kind, *items] if (decoder := _PATH_DECODERS.get(kind)) is not None:
+            return decoder(items, source, invalid)
+    raise ValueError(invalid)
+
+
+@dataclass(frozen=True)
+class _SurfaceReading:
+    paths: list[str]
+    reports: _FormReports
+
+    def _rows(self, *, reads: bool) -> Iterator[tuple[str, Sequence[JsonValue]]]:
+        for path in self.paths:
+            for row in _form_rows(self.reports, path):
+                values = array(row, f"{path}: Emacs surface row")
+                if (values[1:2] == [_FILE_READ]) == reads:
+                    yield path, values
+
+    def external(self) -> list[Surface]:
+        """Locate literal process programs, file paths and alist format values."""
+        surfaces: list[Surface] = []
+        for path, row in self._rows(reads=False):
+            invalid_row = f"{path}: invalid Emacs surface row"
+            match row:
+                case [int() as line, str() as role, (str() | None) as literal, vector] if (
+                    type(line) is int and line > 0
+                ):
+                    arguments = None if vector is None else tuple(_elisp_text_list(vector, invalid_row))
+                    surfaces.append(Surface(path, line, role, literal, arguments))
+                case _:
+                    raise ValueError(invalid_row)
+        return surfaces
+
+    def file_reads(self) -> list[FileRead]:
+        """Locate each file input with the paths its operand can name."""
+        found: list[FileRead] = []
+        for path, row in self._rows(reads=True):
+            invalid_row = f"{path}: invalid Emacs file read row"
+            match row:
+                case [int() as line, _, expr] if type(line) is int and line > 0:
+                    found.append(_decode_path_expr(expr, path, invalid_row).at(path, line))
+                case _:
+                    raise ValueError(invalid_row)
+        return found
+
+
+def measure_surfaces(root: Path, paths: list[str]) -> _SurfaceReading:
+    """Read the external surfaces and file inputs of positioned forms with batch Emacs."""
     CheckDeadline.mark("Emacs Lisp external surfaces")
     command = surface_owner_command()
-    reports = _form_reports(_run_reader(root, paths, command, 30), paths)
-    return [row for path in reports for row in _surface_rows(reports, path)]
+    return _SurfaceReading(paths, _form_reports(_run_reader(root, paths, command, 30), paths))
 
 
 def _elisp_names_file[Row](

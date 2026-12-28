@@ -221,7 +221,7 @@ class IsolatedLanguageTests(_AcceptanceCase):
         repository = Repository(self.repo, env=self.env())
         repository.run(["init", "-q", "-b", "main"], "isolated repository")
         if language is None:
-            files = {"README.md": "# Fixture\n", "GUIDE.adoc": "= Guide\n"}
+            files = {"README.md": "# Fixture\n", "DESIGN.md": "# Design\n"}
             programs: tuple[str, ...] = ()
             policy = "schema = 2\n"
         else:

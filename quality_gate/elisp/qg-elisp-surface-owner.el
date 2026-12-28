@@ -258,8 +258,11 @@ SPREAD means that a computed list supplies further arguments."
     (nconc rows (qg-elisp-surface-owner--walk-each (cdr arguments)))))
 
 (defconst qg-elisp-surface-owner--path-operands
-  '((find-file-noselect . 0) (insert-file-contents . 0) (write-region . 2))
-  "Filename argument positions in file operations, starting at zero.")
+  '((find-file-noselect 0 read surface)
+    (insert-file-contents 0 read surface)
+    (insert-file-contents-literally 0 read)
+    (write-region 2 write surface))
+  "Filename position, access kind and surface flag for file operations.")
 
 (defconst qg-elisp-surface-owner--launches
   '((call-process 0 4) (process-file 0 4) (start-process 2 3))
@@ -274,28 +277,32 @@ means that the last argument is a list of further arguments."
      source program (if program (car program) qg-elisp-surface-owner--computed) #'identity
      (qg-elisp-surface-owner--strings (cons program (nthcdr (cadr positions) arguments))))))
 
-(defun qg-elisp-surface-owner--indirect (source arguments spread)
-  "Report the surfaces of the function that the call at SOURCE is given.
-It is quoted first in ARGUMENTS.  SPREAD means that the last argument is
-a list of further arguments."
-  (let ((function (caar arguments)))
-    (when (memq (car-safe function) '(quote function))
-      (qg-elisp-walk-later #'qg-elisp-surface-owner--call
-                           source (cadr function) (cdr arguments) spread))))
-
-(defun qg-elisp-surface-owner--call (source head arguments &optional spread)
+(defun qg-elisp-surface-owner--call (source head arguments spread)
   "Report the surfaces in the HEAD call at SOURCE with ARGUMENTS.
 SPREAD means that the last argument is a list of further arguments."
-  (let ((positions (alist-get head qg-elisp-surface-owner--launches))
-        (path (alist-get head qg-elisp-surface-owner--path-operands)))
-    (cond (path
+  (let ((spec (alist-get head qg-elisp-surface-owner--path-operands)))
+    (cond ((memq head '(funcall apply))
+           (let ((function (caar arguments)))
+             (when (memq (car-safe function) '(quote function))
+               (qg-elisp-walk-later #'qg-elisp-surface-owner--call
+                                    source (cadr function) (cdr arguments) (eq head 'apply)))))
+          (t (nconc (when (eq (cadr spec) 'read)
+                      (let ((line (line-number-at-pos (cdr source)))
+                            (operand (nth (car spec) arguments)))
+                        (mapcar (lambda (expr) (vector line "file read" expr))
+                                (qg-elisp-surface-owner--path-expr (car-safe operand) nil))))
+                    (qg-elisp-surface-owner--direct source head arguments spec spread))))))
+
+(defun qg-elisp-surface-owner--direct (source head arguments spec spread)
+  "Report direct surfaces at SOURCE for HEAD with ARGUMENTS and path SPEC.
+SPREAD means that a list supplies further arguments."
+  (let ((positions (alist-get head qg-elisp-surface-owner--launches)))
+    (cond ((memq 'surface spec)
            (qg-elisp-surface-owner--row
-            "state path" (qg-elisp-surface-owner--path (nth path arguments))))
+            "state path" (qg-elisp-surface-owner--path (nth (car spec) arguments))))
           (positions (qg-elisp-surface-owner--positional source positions arguments spread))
           ((eq head 'make-process)
            (qg-elisp-surface-owner--make-process source arguments spread))
-          ((memq head '(funcall apply))
-           (qg-elisp-surface-owner--indirect source arguments (eq head 'apply)))
           ((eq head 'list) (qg-elisp-surface-owner--evaluated-pairs arguments)))))
 
 (defun qg-elisp-surface-owner--parameters (parameters)
@@ -323,6 +330,49 @@ SPREAD means that the last argument is a list of further arguments."
   "Find surface rows at each of SOURCES."
   (seq-mapcat (lambda (source) (qg-elisp-walk-later #'qg-elisp-surface-owner--walk source)) sources))
 
+(defconst qg-elisp-surface-owner--path-kinds
+  '((file-name-concat . "join")
+    (concat . "concat")
+    (file-name-directory . "dirname"))
+  "Path expression constructors mapped to their encoded node kind.")
+
+(defun qg-elisp-surface-owner--expr-node (kind args seen)
+  "Build one KIND expression vector from ARGS while tracking SEEN symbols."
+  (let ((parts (mapcar (lambda (arg) (qg-elisp-surface-owner--path-expr arg seen)) args)))
+    (mapcar (lambda (values) (vconcat (cons kind values)))
+            (qg-elisp-surface-owner--combinations parts))))
+
+(defun qg-elisp-surface-owner--path-call (head args seen)
+  "Convert call HEAD with ARGS into path expression vectors, tracking SEEN symbols."
+  (let ((kind (alist-get head qg-elisp-surface-owner--path-kinds)))
+    (cond (kind (qg-elisp-surface-owner--expr-node kind args seen))
+          ((eq head 'expand-file-name)
+           (if (cdr args)
+               (qg-elisp-surface-owner--expr-node "join" (list (cadr args) (car args)) seen)
+             (qg-elisp-surface-owner--path-expr (car args) seen)))
+          ((eq head 'or)
+           (delete-dups
+            (seq-mapcat (lambda (arg) (qg-elisp-surface-owner--path-expr arg seen))
+                        (remq nil args))))
+          (t (delete-dups
+              (mapcar (lambda (value) (if (stringp value) (vector "lit" value) (vector "unknown")))
+                      (qg-elisp-walk-rows #'qg-elisp-surface-owner--data (cons head args))))))))
+
+(defun qg-elisp-surface-owner--symbol-expr (symbol seen)
+  "Resolve SYMBOL to its bound path expression vectors, guarding cycles with SEEN."
+  (let ((entry (and (symbolp symbol) (assq symbol qg-elisp-surface-owner--variables))))
+    (if (or (null entry) (memq symbol qg-elisp-surface-owner--assigned) (memq symbol seen))
+        (list (vector "unknown"))
+      (let ((qg-elisp-surface-owner--variables (nth 1 entry)))
+        (qg-elisp-surface-owner--path-expr (nth 2 entry) (cons symbol seen))))))
+
+(defun qg-elisp-surface-owner--path-expr (form seen)
+  "Convert FORM into path expression vectors, guarding cycles with SEEN."
+  (cond ((stringp form) (list (vector "lit" form)))
+        ((memq form '(load-file-name buffer-file-name)) (list (vector "file")))
+        ((consp form) (qg-elisp-surface-owner--path-call (car form) (cdr form) seen))
+        (t (qg-elisp-surface-owner--symbol-expr form seen))))
+
 (defun qg-elisp-surface-owner--walk (source)
   "Find surface rows at SOURCE and in its executable forms."
   (let* ((parts (qg-elisp-list-positioned-parts source))
@@ -335,7 +385,7 @@ SPREAD means that the last argument is a list of further arguments."
       ((or (qg-elisp-list-quoted-p head) (eq head '\`))
        (qg-elisp-surface-owner--pairs (qg-elisp-list-positioned-parts (car arguments))))
       (t (nconc
-          (qg-elisp-surface-owner--call source head arguments)
+          (qg-elisp-surface-owner--call source head arguments nil)
           (let ((qg-elisp-surface-owner--variables
                  (qg-elisp-surface-owner--bind
                   (qg-elisp-surface-owner--scope head (cdr parts))))

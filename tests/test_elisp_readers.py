@@ -229,7 +229,7 @@ def generality_reader():
 capture("generality", generality_reader)
 capture("surfaces", lambda: [
     [row.path, row.line, str(row.role), row.literal, row.vector]
-    for row in elisp_lang.measure_surfaces(root, [path])
+    for row in elisp_lang.measure_surfaces(root, [path]).external()
 ])
 capture("variant", lambda: {
     "owners": [[row.path, row.name, row.kind, row.start_line, row.end_line, sorted(row.literals)]
@@ -346,7 +346,7 @@ class BindingReaderTests(FixtureCase):
             namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
         )
         readers: dict[str, Callable[[], object]] = {
-            "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
+            "surface owner": lambda: elisp_lang.measure_surfaces(self.repo, files).external(),
             "variant dispatch": partial(
                 elisp_lang.measure_variant_shapes, self.repo, files,
                 adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
@@ -561,7 +561,7 @@ class BindingReaderTests(FixtureCase):
             ),
             "speculative generality": generality_failure,
             "surface owner": lambda: _exception_failure_pairs(
-                lambda: elisp_lang.measure_surfaces(self.repo, files),
+                lambda: elisp_lang.measure_surfaces(self.repo, files).external(),
             ),
             "variant dispatch": lambda: _exception_failure_pairs(
                 lambda: elisp_lang.measure_variant_shapes(
@@ -655,7 +655,7 @@ class BindingReaderTests(FixtureCase):
         generality = speculative_generality.Measurement()
         elisp_lang.measure_speculative_generality(source, files, generality)
         self.assertEqual(generality.errors, [])
-        surfaces = elisp_lang.measure_surfaces(self.repo, files)
+        surfaces = elisp_lang.measure_surfaces(self.repo, files).external()
         self.assertEqual({row.path for row in surfaces if row.literal == "tool"}, set(files))
         variants = elisp_lang.measure_variant_shapes(self.repo, files, {})
         self.assertTrue(expected.issubset(variants.readers))

@@ -89,6 +89,7 @@ def _hygiene_violation(rule: str, path: str, message: str) -> Violation:
 
 _INTERPRETER_VERSION = re.compile(r"[0-9]+(?:\.[0-9]+)*$")
 
+_MARKDOWN_SUFFIXES: Final = (".md",)
 _TEX_CLASS_SUFFIX: Final = ".cls"
 _TEX_STYLE_SUFFIX: Final = ".bst"
 _TEX_SUFFIXES: Final = (
@@ -153,7 +154,7 @@ class SourceLanguage(StrEnum):
     LISP = "lisp", (".el", ".lisp", ".emacs", ".emacs.desktop"), "function", "value"
     LISP_DATA = "lisp-data", (".eld",)
     PLAIN_DATA = "plain-data", (".txt", ".patch", ".diff", ".env", ".conf")
-    MARKDOWN = "markdown", (".md",)
+    MARKDOWN = "markdown", _MARKDOWN_SUFFIXES
     TEX = "tex", _TEX_SUFFIXES
     JSON = "json", (".json",)
     MAKE = "make", (".mk", ".mak", ".make", ".makefile", ".mkfile")
@@ -1526,8 +1527,11 @@ class _FileClass:
         return self.language is not None
 
 
-_DOCUMENT_SUFFIXES: Final = frozenset({".md", ".rst", ".org", ".adoc", *_DOCUMENT_READERS})
-_DOCUMENT_NAMES: Final = frozenset({"README", "LICENSE", "LICENCE", "COPYING", "NOTICE"})
+_DOCUMENT_SUFFIXES: Final = frozenset({
+    *_MARKDOWN_SUFFIXES, ".rst", ".org", ".adoc", *_DOCUMENT_READERS,
+})
+_LEGAL_NAMES: Final = frozenset({"LICENSE", "LICENCE", "COPYING", "NOTICE"})
+_DOCUMENT_NAMES: Final = frozenset({"README", *_LEGAL_NAMES})
 _CI_DIRECTORY: Final = (".github", "workflows")
 
 
@@ -1601,6 +1605,23 @@ class InventoryClasses(dict[str, str]):
     def is_code(cls, name: str | None) -> bool:
         """Return whether the class holds source code."""
         return name is not None and cls.TABLE[name].code
+
+    def is_document(self, path: str) -> bool:
+        """Return whether PATH belongs to the document class outside the TeX family."""
+        suffix = PurePosixPath(path).suffix.lower()
+        return self.get(path) == _DOCUMENT_CLASS and suffix not in _DOCUMENT_READERS
+
+    def is_markdown(self, path: str) -> bool:
+        """Return whether PATH is classified as a Markdown document."""
+        return (
+            self.get(path) == _DOCUMENT_CLASS
+            and PurePosixPath(path).suffix.lower() in _MARKDOWN_SUFFIXES
+        )
+
+    @staticmethod
+    def is_legal(path: str) -> bool:
+        """Return whether PATH names a legal file such as a licence or notice."""
+        return PurePosixPath(path).name.upper().removesuffix(".TXT") in _LEGAL_NAMES
 
     def __init__(
         self, classes: dict[str, str], sources: dict[str, Source], tracked: set[str],

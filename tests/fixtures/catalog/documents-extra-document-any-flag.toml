@@ -1,0 +1,8 @@
+rule = "documents/extra-document"
+language = "any"
+expect = "flag"
+
+[files]
+"quality-gate.toml" = "schema = 2\n"
+"README.md" = "# fixture\n"
+"notes.md" = "Extra notes.\n"

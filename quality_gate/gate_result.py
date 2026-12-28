@@ -265,6 +265,7 @@ class CheckResult:
     ledger: tuple[LedgerEntry, ...] = ()
     graph: Extraction | None = None
     summary: str | None = None
+    required_advice: guidance.AdapterGuidance | None = None
     memory: str | None = None
     resource_lines: tuple[str, ...] = ()
     dependencies: set[str] = field(default_factory=set)

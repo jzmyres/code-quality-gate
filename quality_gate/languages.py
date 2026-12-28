@@ -13,6 +13,7 @@ from . import comments
 from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
 from .definition_identity import Definition
 from .crap_evidence import CrapDriver
+from .file_reads import FileReadDriver
 from .files import DynamicEvaluation, MeasurementUnavailableError, SourceLanguage
 from .gate_result import ResultField
 from .graph_evidence import EdgeDriver
@@ -116,6 +117,7 @@ class Language:
     launches: LaunchDriver | None = None
     forms: FormDriver | None = None
     surfaces: SurfaceDriver | None = None
+    file_reads: FileReadDriver | None = None
     suppressions: SuppressionsReader | None = None
     dynamic_evaluations: DynamicEvaluations | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)

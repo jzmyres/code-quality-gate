@@ -35,6 +35,7 @@ from importlib.machinery import (
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
 from pathlib import Path, PurePosixPath
+from string import Formatter
 from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, module_graph, names
@@ -46,6 +47,7 @@ from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
 from .run_state import current_inventory
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
+from .file_reads import FilePattern, FileRead
 from .languages import (
     CallSite,
     CohortResult,
@@ -4485,10 +4487,14 @@ def measure_variant_shapes(
     _python_variant_references(bindings, shapes)
     return shapes
 
-_FILE_OPEN_PARAMETERS = {
-    "open": "file", "builtins.open": "file", "io.open": "file", "os.open": "path",
+_OPEN_NAME = "open"
+_FLAG_MODE_NAME = "flags"
+_FILE_OPEN_SPECS: dict[str, tuple[str, int, str]] = {
+    _OPEN_NAME: ("file", 1, "mode"),
+    "builtins.open": ("file", 1, "mode"),
+    "io.open": ("file", 1, "mode"),
+    "os.open": ("path", 1, _FLAG_MODE_NAME),
 }
-_PATH_IO_METHODS = frozenset({"open", "read_text", "write_text", "read_bytes", "write_bytes"})
 _PATH_TYPES = frozenset({"pathlib.Path", "pathlib.PosixPath", "pathlib.WindowsPath", "Path"})
 _FORMAT_SCHEMA_KEY = "schema"
 _FORMAT_VERSION_KEY = "version"
@@ -4903,18 +4909,19 @@ def _last_path_literal(
     return None
 
 
-class _SurfaceReader(AstWalker):
-    def __init__(self, path: str, tree: ast.Module) -> None:
+class _PathReader[PathValue, Row](AstWalker):
+    def __init__(self, path: str, tree: ast.Module, unknown: PathValue) -> None:
         self.path = path
         self.data = DataScope(tree)
-        self.rows: list[Surface] = []
+        self.rows: list[Row] = []
         self.imports: dict[str, str] = {}
-        self.paths: dict[str, ast.Constant | None] = {}
+        self.paths: dict[str, PathValue] = {}
+        self.unknown = unknown
 
     def scan(self, body: list[ast.stmt], shadowed: dict[str, str]) -> None:
         previous = self.imports, self.paths
         self.imports = self.imports | shadowed | ScopedImports(body).names
-        self.paths = self.paths | dict.fromkeys(shadowed)
+        self.paths = self.paths | dict.fromkeys(shadowed, self.unknown)
         for statement in body:
             self.walk(statement)
         self.imports, self.paths = previous
@@ -4934,6 +4941,18 @@ class _SurfaceReader(AstWalker):
         body = set(node.body)
         for child in filterfalse(body.__contains__, ast.iter_child_nodes(node)):
             self.walk(child)
+
+    @override
+    def walk(self, node: ast.AST) -> None:
+        enclosing = self.data
+        self.data = enclosing.nested(node)
+        super().walk(node)
+        self.data = enclosing
+
+
+class _SurfaceReader(_PathReader[ast.Constant | None, Surface]):
+    def __init__(self, path: str, tree: ast.Module) -> None:
+        super().__init__(path, tree, None)
 
     def _append(self, role: str, node: ast.expr | None) -> None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -4965,26 +4984,19 @@ class _SurfaceReader(AstWalker):
                 Surface(self.path, launch.line(node), Surface.COMMAND, program, launch.vector())
                 for program in self.data.programs(launch.program())
             )
-        operand = None
-        if (parameter := _FILE_OPEN_PARAMETERS.get(target)) is not None:
-            operand = _surface_operand(node, 0, parameter)
-        elif isinstance(node.func, ast.Attribute) and node.func.attr in _PATH_IO_METHODS:
-            operand = node.func.value
+        operand = _file_operand(node, target, None)
         self._append(Surface.STATE_PATH, self._path_literal(operand))
         self._walk_children(node)
 
-    @override
-    def walk(self, node: ast.AST) -> None:
-        enclosing = self.data
-        self.data = enclosing.nested(node)
-        if isinstance(node, ast.Dict):
-            for key, value in zip(node.keys, node.values, strict=True):
-                if _string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
-                    self._append(Surface.DATA_FORMAT, value)
-        super().walk(node)
-        self.data = enclosing
+    def _dictionary(self, node: ast.Dict) -> None:
+        for key, value in zip(node.keys, node.values, strict=True):
+            if _string_literal(key) in (_FORMAT_SCHEMA_KEY, _FORMAT_VERSION_KEY):
+                self._append(Surface.DATA_FORMAT, value)
+        self._walk_children(node)
 
-    _handlers: ClassVar[NodeHandlers] = syntax_handlers(_function_def, _class_def, _assign, _call)
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(
+        _PathReader._function_def, _PathReader._class_def, _assign, _call,
+    ) | {ast.Dict: _dictionary}
 
 
 def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
@@ -4996,6 +5008,301 @@ def measure_surfaces(root: Path, paths: list[str]) -> list[Surface]:
         reader.scan(tree.body, {})
         rows.extend(reader.rows)
     return rows
+
+
+_JOIN_FUNCTIONS = frozenset({"os.path.join", "posixpath.join"})
+_PASSTHROUGH_PATH_METHODS = frozenset({"resolve", "absolute", "expanduser"})
+_PASSTHROUGH_PATH_FUNCTIONS = frozenset({"str", "os.fspath", "os.path.normpath", "posixpath.normpath"})
+_WRITE_MODE_CHARS = frozenset("wax")
+_WRITE_OS_FLAGS = frozenset({"O_WRONLY", "O_CREAT", "O_TRUNC"})
+_READ_OS_FLAGS = frozenset({"O_RDONLY", "O_RDWR"})
+_MAX_PATTERN_COMBINATIONS = 32
+_BINARY_COMBINERS: Mapping[type[ast.operator], Callable[[FilePattern, FilePattern], FilePattern]] = {
+    ast.Div: FilePattern.join,
+    ast.Add: FilePattern.concat,
+}
+
+
+def _combine_patterns(
+    left: tuple[FilePattern, ...],
+    right: tuple[FilePattern, ...],
+    combine: Callable[[FilePattern, FilePattern], FilePattern],
+) -> tuple[FilePattern, ...]:
+    merged = tuple(dict.fromkeys(combine(first, second) for first in left for second in right))
+    return merged if len(merged) <= _MAX_PATTERN_COMBINATIONS else (FilePattern.unknown(),)
+
+
+def _fold_patterns(
+    groups: Sequence[tuple[FilePattern, ...]],
+    combine: Callable[[FilePattern, FilePattern], FilePattern],
+) -> tuple[FilePattern, ...]:
+    if not groups:
+        return (FilePattern.unknown(),)
+    current = groups[0]
+    for group in groups[1:]:
+        current = _combine_patterns(current, group, combine)
+    return current
+
+
+def _is_read_mode(mode_node: ast.expr | None, scope: DataScope) -> bool:
+    if mode_node is None:
+        return True
+    modes = scope.strings(mode_node)
+    return all(
+        isinstance(mode, str) and "r" in mode and _WRITE_MODE_CHARS.isdisjoint(mode)
+        for mode in modes or {None}
+    )
+
+
+def _is_os_read(flags_node: ast.expr | None) -> bool:
+    if flags_node is None:
+        return False
+    names = {
+        "O_RDONLY" if (token := part.strip().rpartition(".")[2]) == "0" else token
+        for part in ast.unparse(flags_node).split("|")
+    }
+    return _WRITE_OS_FLAGS.isdisjoint(names) and not _READ_OS_FLAGS.isdisjoint(names)
+
+
+_JOIN_CALLS = _PATH_TYPES | _JOIN_FUNCTIONS
+
+
+def _never(_call: ast.Call, _scope: DataScope | None) -> bool:
+    return False
+
+
+def _known_strings(values: frozenset[str | None]) -> list[str]:
+    return sorted(value for value in values if value is not None)
+
+
+def _parent_spec(node: ast.expr) -> tuple[ast.expr, int] | None:
+    match node:
+        case ast.Attribute(value=base, attr="parent"):
+            return base, 1
+        case ast.Subscript(
+            value=ast.Attribute(value=base, attr="parents"),
+            slice=ast.Constant(value=int() as index),
+        ) if type(index) is int and index >= 0:
+            return base, index + 1
+    return None
+
+
+def _string_patterns(node: ast.expr, scope: DataScope) -> tuple[FilePattern, ...]:
+    values = scope.strings(node)
+    literals = tuple(FilePattern.literal(value) for value in _known_strings(values))
+    if not values or None in values:
+        return (*literals, FilePattern.unknown())
+    return literals
+
+
+_MODE_CHECKS: Mapping[str, Callable[[ast.expr | None, DataScope], bool]] = {
+    "mode": _is_read_mode,
+    _FLAG_MODE_NAME: lambda node, _scope: _is_os_read(node),
+}
+_PATH_METHOD_CHECKS: Mapping[str, Callable[[ast.Call, DataScope | None], bool]] = {
+    **dict.fromkeys(("read_text", "read_bytes"), lambda _call, _scope: True),
+    **dict.fromkeys(("write_text", "write_bytes"), lambda _call, scope: scope is None),
+    _OPEN_NAME: lambda call, scope: (
+        scope is None or _is_read_mode(_surface_operand(call, 0, "mode"), scope)
+    ),
+}
+
+
+def _format_operands(template: str, call: ast.Call) -> Iterator[ast.expr | None]:
+    automatic = itertools.count()
+    for literal, field_name, spec, conversion in Formatter().parse(template):
+        yield ast.Constant(literal)
+        if field_name is not None:
+            key = field_name or str(next(automatic))
+            index = int(key) if key.isdecimal() else -1
+            operand = _surface_operand(call, index, key)
+            yield operand if (spec, conversion) == ("", None) else None
+
+
+def _file_operand(call: ast.Call, target: str, scope: DataScope | None) -> ast.expr | None:
+    """Find the file operand of an I/O call, restricting it to reads when a scope is supplied."""
+    if (spec := _FILE_OPEN_SPECS.get(target)) is not None:
+        path_name, mode_index, mode_name = spec
+        if scope is None or _MODE_CHECKS[mode_name](_surface_operand(call, mode_index, mode_name), scope):
+            return _surface_operand(call, 0, path_name)
+    elif isinstance(call.func, ast.Attribute):
+        if _PATH_METHOD_CHECKS.get(call.func.attr, _never)(call, scope):
+            return call.func.value
+    return None
+
+
+def _read_parameters(
+    module: _LaunchModule, scope: DataScope,
+) -> Iterator[tuple[str, str, int]]:
+    for call, callee in module.callees.items():
+        if (owner := module.function_around(call)) is None:
+            continue
+        name, function = owner
+        operand = _file_operand(call, callee or _surface_name(call.func, {}), scope.nested(function))
+        if operand is None:
+            continue
+        parameter = _variable_word(operand)
+        if (position := _bound_names(function)[0].get(parameter)) is not None:
+            yield name, parameter, position
+
+
+type _ReadParameters = dict[str, set[tuple[str, int]]]
+
+
+class _FileReadReader(_PathReader[tuple[FilePattern, ...], FileRead]):
+    def __init__(self, path: str, source: _PythonSource, helpers: _ReadParameters) -> None:
+        self.tree = source.bindings.tree
+        super().__init__(path, self.tree, (FilePattern.unknown(),))
+        module = _LaunchModule(path, source)
+        self.callees = module.callees
+        self.helpers = helpers
+        for name, parameter, position in _read_parameters(module, self.data):
+            helpers[".".join((*_module_package(path), name))].add((parameter, position))
+
+    def _record(self, node: ast.expr | None, line: int) -> None:
+        for pattern in self._patterns(node):
+            if pattern != FilePattern.unknown():
+                self.rows.append(pattern.at(self.path, line))
+
+    def _ancestors(self, base: ast.expr, depth: int) -> tuple[FilePattern, ...]:
+        patterns = self._patterns(base)
+        for _ in range(depth):
+            parents = tuple(dict.fromkeys(pattern.parent() for pattern in patterns))
+            if parents == patterns:
+                break
+            patterns = parents
+        return patterns
+
+    def _patterns(self, node: ast.expr | None) -> tuple[FilePattern, ...]:
+        match node:
+            case None:
+                return self.unknown
+            case ast.Constant(value=str() as text):
+                return (FilePattern.literal(text),)
+            case ast.Name(id="__file__"):
+                return (FilePattern.literal(self.path),)
+            case ast.Name(id=name):
+                return self.paths.get(name) or _string_patterns(node, self.data)
+            case _:
+                return self._expr_patterns(node)
+
+    def _joined_patterns(self, parts: Iterable[ast.expr | None]) -> tuple[FilePattern, ...]:
+        groups = []
+        for part in parts:
+            if isinstance(part, ast.FormattedValue):
+                part = part.value if (part.conversion, part.format_spec) == (-1, None) else None
+            groups.append(self._patterns(part))
+        return _fold_patterns(groups, FilePattern.concat)
+
+    def _expr_patterns(self, node: ast.expr) -> tuple[FilePattern, ...]:
+        if isinstance(node, ast.JoinedStr):
+            return self._joined_patterns(node.values)
+        if isinstance(node, ast.BinOp) and (combine := _BINARY_COMBINERS.get(type(node.op))) is not None:
+            return _combine_patterns(self._patterns(node.left), self._patterns(node.right), combine)
+        if (parent := _parent_spec(node)) is not None:
+            return self._ancestors(*parent)
+        if isinstance(node, ast.Call):
+            return self._call_patterns(node)
+        return _string_patterns(node, self.data)
+
+    def _call_patterns(self, node: ast.Call) -> tuple[FilePattern, ...]:
+        target = _surface_name(node.func, self.imports)
+        if target in _JOIN_CALLS:
+            return _fold_patterns(list(map(self._patterns, node.args)), FilePattern.join)
+        if target in _PASSTHROUGH_PATH_FUNCTIONS:
+            return self._patterns(_surface_operand(node, 0, "path"))
+        if isinstance(node.func, ast.Attribute):
+            if handler := _PATH_METHOD_PATTERNS.get(node.func.attr):
+                return handler(self, node.func.value, node)
+        return _string_patterns(node, self.data)
+
+    def _passthrough_method(self, receiver: ast.expr, _call: ast.Call) -> tuple[FilePattern, ...]:
+        return self._patterns(receiver)
+
+    def _joinpath_method(self, receiver: ast.expr, call: ast.Call) -> tuple[FilePattern, ...]:
+        return _fold_patterns([self._patterns(receiver), *map(self._patterns, call.args)], FilePattern.join)
+
+    def _with_name_method(self, receiver: ast.expr, call: ast.Call) -> tuple[FilePattern, ...]:
+        if len(call.args) != 1:
+            return self.unknown
+        return _combine_patterns(self._ancestors(receiver, 1), self._patterns(call.args[0]), FilePattern.join)
+
+    def _format_method(self, receiver: ast.expr, call: ast.Call) -> tuple[FilePattern, ...]:
+        template = _string_literal(receiver)
+        if template is None:
+            return self.unknown
+        return self._joined_patterns(_format_operands(template, call))
+
+    def _glob_method(
+        self, receiver: ast.expr, call: ast.Call, *, recursive: bool,
+    ) -> tuple[FilePattern, ...]:
+        if len(call.args) != 1:
+            return self.unknown
+        prefix = "**/" if recursive else ""
+        globs = tuple(FilePattern(prefix + name) for name in _known_strings(self.data.strings(call.args[0])))
+        return _combine_patterns(self._patterns(receiver), globs or self.unknown, FilePattern.join)
+
+    def _iterdir_method(self, receiver: ast.expr, call: ast.Call) -> tuple[FilePattern, ...]:
+        if call.args:
+            return self.unknown
+        return _combine_patterns(self._patterns(receiver), self.unknown, FilePattern.join)
+
+    def _assign(self, node: ast.Assign | ast.AnnAssign | ast.NamedExpr) -> None:
+        self._walk_children(node)
+        if node.value is not None:
+            patterns = self._patterns(node.value)
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name):
+                    self.paths[target.id] = patterns
+
+    def _for(self, node: ast.For | ast.AsyncFor) -> None:
+        self.walk(node.iter)
+        match node.target, node.iter:
+            case ast.Name(id=name), ast.Call(func=ast.Attribute(attr=method)) as call:
+                if method in _PATH_ITERATORS:
+                    self.paths[name] = self._call_patterns(call)
+        for statement in (*node.body, *node.orelse):
+            self.walk(statement)
+
+    def _call(self, node: ast.Call) -> None:
+        callee = self.callees[node]
+        target = callee or _surface_name(node.func, self.imports)
+        self._record(_file_operand(node, target, self.data), node.lineno)
+        for parameter, position in self.helpers.get(callee, ()):
+            self._record(_surface_operand(node, position, parameter), node.lineno)
+        self._walk_children(node)
+
+    _handlers: ClassVar[NodeHandlers] = syntax_handlers(
+        _PathReader._function_def, _PathReader._class_def, _assign, _call,
+    ) | {
+        ast.NamedExpr: _assign,
+        ast.For: _for,
+        ast.AsyncFor: _for,
+    }
+
+
+type _PathMethod = Callable[[_FileReadReader, ast.expr, ast.Call], tuple[FilePattern, ...]]
+_PATH_ITERATORS: Mapping[str, _PathMethod] = {
+    "glob": partial(_FileReadReader._glob_method, recursive=False),
+    "rglob": partial(_FileReadReader._glob_method, recursive=True),
+    "iterdir": _FileReadReader._iterdir_method,
+}
+_PATH_METHOD_PATTERNS: Mapping[str, _PathMethod] = {
+    **dict.fromkeys(_PASSTHROUGH_PATH_METHODS, _FileReadReader._passthrough_method),
+    "joinpath": _FileReadReader._joinpath_method,
+    "with_name": _FileReadReader._with_name_method,
+    "format": _FileReadReader._format_method,
+    **_PATH_ITERATORS,
+}
+
+
+def measure_file_reads(root: Path, paths: list[str]) -> list[FileRead]:
+    """Find file-read calls and the path patterns they can reach in Python sources."""
+    helpers: _ReadParameters = defaultdict(set)
+    readers = [_FileReadReader(path, _extract_python(root, path), helpers) for path in paths]
+    for reader in readers:
+        reader.scan(reader.tree.body, {})
+    return [row for reader in readers for row in reader.rows]
 
 
 _SKIPPED_TOKENS = frozenset({

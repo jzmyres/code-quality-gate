@@ -1,0 +1,9 @@
+rule = "documents/agent-folder"
+language = "any"
+expect = "pass"
+
+[files]
+"quality-gate.toml" = "schema = 2\n"
+"agent/one.md" = "one\n"
+"agent/two.md" = "two\n"
+"agent/three.md" = "three\n"

@@ -4,6 +4,10 @@ Use the code, tests and program output to learn current behaviour. Consult the d
 page when a proposed change raises a question about the gate's guarantees. Use Git
 history for the reasons behind earlier changes.
 
+`agent/` holds decisions and lessons to read before a design or a change. A new entry
+replaces or removes an old one: each file stays under 1,000 words, and what the code,
+a check or `DESIGN.md` already says goes.
+
 ## Plan the change
 
 * State the guarantee and find the smallest design that meets it. Look for an existing
@@ -48,7 +52,7 @@ history for the reasons behind earlier changes.
   the whole pushed tree.
 * Commit preserving refactors separately using the gate's refactor prefix. Keep
   defaults, ordering, side effects, return values and error messages intact.
-* Keep the three pages short and distinct. Reserve the README for users, this page for
-  work rules and the design page for lasting requirements. Keep implementation details,
-  measurements and dated notes out of the pages. Do not copy removed prose into code
-  or create another reference page.
+* Keep the three pages and `agent/` short and distinct. Reserve the README for users,
+  this page for work rules, the design page for lasting requirements and `agent/` for
+  decisions and lessons. Keep implementation details, measurements and dated notes out
+  of the pages. Do not copy removed prose into code or create another reference page.

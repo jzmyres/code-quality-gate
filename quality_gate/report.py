@@ -84,17 +84,16 @@ def _item_lines(rank: int, item: JsonObject) -> list[str]:
     return [f"  {rank}. {place}{count_text}: {': '.join(problem)}"]
 
 
-def _item_advice_lines(document: gate_result.RunDocument, items: list[JsonObject]) -> list[str]:
-    adapters = {row["id"]: row["adapter"] for row in document["checks"]}
-    guidance_table = document["guidance"]["adapters"]
-    lines: list[str] = []
-    seen: set[str] = set()
-    for item in items:
-        check = _nonempty_text(item.get("check"))
-        if check is None or check in seen:
-            continue
-        seen.add(check)
-        lines.extend(guidance.advice_lines(check, guidance_table[adapters[check]]))
+type _CheckAdvice = dict[str, tuple[guidance.AdapterGuidance, bool]]
+
+
+def _item_advice_lines(advice: _CheckAdvice, items: list[JsonObject]) -> list[str]:
+    ranked = (_nonempty_text(item.get("check")) for item in items)
+    required = (name for name, (_, always) in advice.items() if always)
+    lines = []
+    for check in dict.fromkeys(chain(ranked, required)):
+        if check is not None:
+            lines.extend(guidance.advice_lines(check, advice[check][0]))
     return lines
 
 
@@ -150,7 +149,7 @@ def _header_lines(
 
 
 def _rejection_lines(
-    document: gate_result.RunDocument, model: JsonObject, roots: list[str], headers: list[str],
+    advice: _CheckAdvice, model: JsonObject, roots: list[str], headers: list[str],
 ) -> list[str]:
     raw_items = model.get(guidance.ITEMS)
     items = [mapping(raw, "next item") for raw in array(raw_items or [], "next_items")]
@@ -159,7 +158,7 @@ def _rejection_lines(
         lines.append("check: fix first:")
         for rank, item in enumerate(items, 1):
             lines.extend(_item_lines(rank, item))
-        lines.extend(_item_advice_lines(document, items))
+    lines.extend(_item_advice_lines(advice, items))
     lines.append(f"check: failed ({', '.join(roots)})")
     return lines
 
@@ -409,7 +408,12 @@ def _print_results(results: list[CheckResult]) -> None:
 def _rejection_report(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
     model = guidance.ranked_items(mapping(document, "check result"))
     roots, consequences = _failure_summary(results)
-    return _rejection_lines(document, model, roots, _header_lines(model, _later_line(model), consequences))
+    advice = {
+        row.id: (row.required_advice or document["guidance"]["adapters"][row.adapter],
+                 row.required_advice is not None)
+        for row in results
+    }
+    return _rejection_lines(advice, model, roots, _header_lines(model, _later_line(model), consequences))
 
 
 _FAILURE_LINES = {

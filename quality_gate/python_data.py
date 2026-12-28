@@ -231,6 +231,10 @@ class DataScope:
         programs = {head if isinstance(head, str) else None for head in heads - {None} or _COMPUTED}
         return sorted(programs, key=str)
 
+    def strings(self, node: ast.expr | None) -> frozenset[str | None]:
+        """Return each string NODE may hold, with None for a value the source does not spell out."""
+        return frozenset(value if isinstance(value, str) else None for value in self._values(node))
+
     def _bind(self, nodes: list[ast.AST]) -> None:
         declared = (node.names for node in nodes if isinstance(node, (ast.Global, ast.Nonlocal)))
         outer = set(chain.from_iterable(declared))

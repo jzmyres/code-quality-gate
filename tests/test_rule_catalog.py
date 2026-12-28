@@ -20,7 +20,7 @@ __all__ = ()
 
 _OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first")
 _SOURCE_ADAPTERS = (
-    "api_shape", "clones", "comments", "compat_shims", "embedded_programs", "env_surface",
+    "api_shape", "clones", "comments", "compat_shims", "documents", "embedded_programs", "env_surface",
     "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
@@ -61,6 +61,9 @@ adapter = "source_chars"
 
 [checks.comments]
 adapter = "comments"
+
+[checks.documents]
+adapter = "documents"
 
 [checks.embedded]
 adapter = "embedded_programs"
@@ -432,6 +435,9 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("run.sh", "echo $1\n")
         credential = "ghp_" + "aB3dE5fG7hI9jK1lM3nO5pQ7rS9tU1vW3xY5"
         self.add_file("note.md", f'See /home/alice/notes.\n\x1b\ntoken = "{credential}"\n')
+        self.add_file("README.md", "word " * 1001 + "\n")
+        for name in ("one", "two", "three", "four"):
+            self.add_file(f"agent/{name}.md", f"{name}\n")
         self.add_file("bytes.md", b"\xff\xfe\n")
         (self.repo / "link.md").symlink_to("note.md")
         self.commit_all("broken tree")

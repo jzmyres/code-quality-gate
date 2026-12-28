@@ -301,7 +301,7 @@ adapter = "comments"
 
     def test_read_shell_requires_a_shell_parser(self) -> None:
         with self.assertRaisesRegex(ValueError, r"sample\.sh: shell parser is required"):
-            shell_lang.read_shell(self.repo, ["sample.sh"], None)
+            shell_lang._read_shell(self.repo, ["sample.sh"], None)
 
     def test_read_comments_returns_parsed_findings_and_checks_the_deadline(self) -> None:
         path = "sample.sh"

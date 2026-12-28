@@ -48,11 +48,13 @@
                         [2 "command" "tar" ["tar"]]
                         [3 "command" "git" ["git"]]
                         [5 "command" "make" ["make" "argument"]]
+                        [8 "file read" ["join" ["unknown"] ["lit" "cache.json"]]]
                         [6 "state path" "cache.json" nil]
                         [9 "state path" "report.json" nil]
                         [10 "data format" "response/2" nil]
                         [11 "data format" "response/3" nil]
                         [15 "command" "cp" nil]
+                        [16 "file read" ["lit" "input.txt"]]
                         [16 "state path" "input.txt" nil]
                         [17 "data format" "response/4" nil]
                         [18 "data format" "response/5" nil]
@@ -127,6 +129,42 @@
           (should (equal (qg-elisp-tests--batch-report
                           (list source) #'qg-elisp-surface-owner--main)
                          (vector (vector source [[1 "command" "tool" ["tool"]]] nil)))))
+      (delete-file source))))
+
+(ert-deftest qg-elisp-surface-owner-reads-expressions ()
+  "Report file-read path expressions for literal, joined, local and computed reads."
+  (let ((source (make-temp-file "qg-reads-")))
+    (unwind-protect
+        (progn
+          (with-temp-file source
+            (insert "(insert-file-contents \"prompts/a.md\")\n"
+                    "(find-file-noselect (expand-file-name \"b.md\" \"prompts\"))\n"
+                    "(let ((dir (file-name-directory (or load-file-name buffer-file-name))))\n"
+                    "  (insert-file-contents-literally (file-name-concat dir \"c.md\")))\n"
+                    "(let ((p (concat \"prompts/\" \"d.md\"))) (insert-file-contents p))\n"
+                    "(defun load (root name)\n"
+                    "  (insert-file-contents (expand-file-name name (expand-file-name \"prompts\" root)))\n"
+                    "  (insert-file-contents (expand-file-name \"single.md\")))\n"
+                    "(write-region \"x\" nil \"out.md\")\n"
+                    "(insert-file-contents (concat (symbol-name 'x) \".md\"))\n"
+                    "(let ((cyc cyc)) (insert-file-contents cyc))\n"
+                    "(insert-file-contents (car '(\"e.md\" \"f.md\")))\n"))
+          (should (equal
+                   (seq-filter
+                    (lambda (row) (equal (aref row 1) "file read"))
+                    (aref (aref (qg-elisp-tests--batch-report
+                                 (list source) #'qg-elisp-surface-owner--main)
+                                0)
+                          1))
+                   '([1 "file read" ["lit" "prompts/a.md"]]
+                     [2 "file read" ["join" ["lit" "prompts"] ["lit" "b.md"]]]
+                     [4 "file read" ["join" ["dirname" ["file"]] ["lit" "c.md"]]]
+                     [5 "file read" ["concat" ["lit" "prompts/"] ["lit" "d.md"]]]
+                     [7 "file read" ["join" ["join" ["unknown"] ["lit" "prompts"]] ["unknown"]]]
+                     [8 "file read" ["lit" "single.md"]]
+                     [10 "file read" ["concat" ["unknown"] ["lit" ".md"]]]
+                     [11 "file read" ["unknown"]]
+                     [12 "file read" ["lit" "e.md"]]))))
       (delete-file source))))
 
 (provide 'qg-elisp-tests-surface-owner)

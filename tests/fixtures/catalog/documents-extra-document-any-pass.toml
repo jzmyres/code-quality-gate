@@ -1,0 +1,10 @@
+rule = "documents/extra-document"
+language = "any"
+expect = "pass"
+
+[files]
+"quality-gate.toml" = "schema = 2\n"
+"README.md" = "# fixture\n"
+"AGENTS.md" = "# rules\n"
+"DESIGN.md" = "# design\n"
+"LICENSE" = "Licence text.\n"

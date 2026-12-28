@@ -15,6 +15,7 @@ from . import (
     comments,
     compat_shims,
     crap,
+    documents,
     elisp_crap,
     elisp_facts,
     elisp_lang,
@@ -67,10 +68,11 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, InterfaceDeclarations
 from .crap_evidence import CrapDriver
+from .file_reads import FileRead
 from .files import InventoryClasses, Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
-from .languages import EnvironmentFinding
+from .languages import EnvironmentFinding, Surface
 from .launches import ContractLookup, Launch
 from .mutation import MutationOptions as MutationOptions
 from .policy import Config
@@ -94,12 +96,7 @@ def _elisp_definitions(root: Path, path: str) -> list[str]:
     return elisp_crap.definition_identities(root, [path])
 
 
-def _shell_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, str]]:
-    scripts = shell_lang.read_shell(root, [path], GRAPH_SHELL_PARSER)
-    for _, _, call in shell_lang.shell_dependencies(scripts):
-        if call.path is None:
-            raise ValueError(call.reason or f"computed {call.kind} target {call.operand!r}")
-        yield path, call.kind, call.path
+_shell_outgoing_edges = partial(shell_lang.measure_outgoing_edges, parse_shell=GRAPH_SHELL_PARSER)
 
 
 def _environment_occurrences(
@@ -193,6 +190,14 @@ def _elisp_launches(root: Path, paths: list[str], contracts: ContractLookup) -> 
     return elisp_lang.measure_api(root, paths).launches(contracts)
 
 
+def _elisp_surfaces(root: Path, paths: list[str]) -> list[Surface]:
+    return elisp_lang.measure_surfaces(root, paths).external()
+
+
+def _elisp_file_reads(root: Path, paths: list[str]) -> list[FileRead]:
+    return elisp_lang.measure_surfaces(root, paths).file_reads()
+
+
 def _elisp_forms(root: Path, forms: list[str]) -> list[frozenset[str]]:
     with Scratch.directory(prefix="qg-elisp-forms-") as temporary:
         paths = [str(Path(temporary) / f"{index}.el") for index in range(len(forms))]
@@ -259,7 +264,8 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         interfaces=_elisp_interfaces,
         launches=_elisp_launches,
         forms=_elisp_forms,
-        surfaces=elisp_lang.measure_surfaces,
+        surfaces=_elisp_surfaces,
+        file_reads=_elisp_file_reads,
         suppressions=elisp_lang.measure_suppressions,
         dynamic_evaluations=elisp_lang.measure_dynamic_evaluations,
         private_name=elisp_lang.is_private_name,
@@ -302,6 +308,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
             parse_shell=GRAPH_SHELL_PARSER,
         ),
         surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
+        file_reads=partial(shell_lang.measure_file_reads, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
     ),
     SourceLanguage.PYTHON: languages.Language(
@@ -355,6 +362,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,
+        file_reads=python_lang.measure_file_reads,
         suppressions=_python_suppressions,
         dynamic_evaluations=python_lang.measure_dynamic_evaluations,
         private_name=python_syntax.is_private_name,
@@ -470,6 +478,7 @@ _SHIPPED = (
     names.ADAPTER,
     secrets.ADAPTER,
     embedded_programs.ADAPTER,
+    documents.ADAPTER,
 )
 for _descriptor in _SHIPPED:
     _register_adapter(_descriptor, peers=_SHIPPED)

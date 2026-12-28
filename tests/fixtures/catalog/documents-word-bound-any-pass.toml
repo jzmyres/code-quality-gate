@@ -1,0 +1,7 @@
+rule = "documents/word-bound"
+language = "any"
+expect = "pass"
+
+[files]
+"quality-gate.toml" = "schema = 2\n"
+"README.md" = "# fixture\nShort README.\n"

@@ -21,6 +21,7 @@ from .definition_identity import Definition, distinguish
 from .crap_evidence import EXECUTED, STATEMENTS
 from .comments import Finding, shebang_words
 from .make_lang import make_recipes
+from .file_reads import FilePattern, FileRead
 from .files import DynamicEvaluation, SourceLanguage
 from .run_state import current_inventory
 from .graph_evidence import (
@@ -291,7 +292,7 @@ _SHELL_SUBTREE_LOCATIONS = _SHELL_LITERAL_LOCATIONS | {"Position", "Left", "Righ
 _ShellWord = tuple[list[JsonObject], bytes]
 
 
-def read_shell(
+def _read_shell(
     root: Path, sources: Sequence[str], parse_shell: ShellParser | None,
     *, refusals: list[ReaderRefusal] | None = None,
 ) -> dict[str, tuple[_ShellFields, JsonObject]]:
@@ -342,7 +343,7 @@ def measure_suppressions(
     root: Path, files: list[str], *, parse_shell: ShellParser,
 ) -> Iterator[tuple[str, Suppressions]]:
     """Read the line and file-wide ShellCheck suppressions in Bash files."""
-    for path, script in read_shell(root, files, parse_shell).items():
+    for path, script in _read_shell(root, files, parse_shell).items():
         yield path, _shell_suppressions(*script)
 
 
@@ -874,9 +875,12 @@ def _declaration_exports(variant: str, options: bytes) -> bool:
     return False
 
 
+_COPY_TARGET_OPTIONS = (b"-t", b"--target-directory")
 _SHELL_OPERAND_OPTIONS = {
     b"env": {b"-u", b"--unset", b"-C", b"--chdir", b"-S", b"--split-string", b"--argv0"},
     b"read": {b"-d", b"-i", b"-n", b"-N", b"-p", b"-t", b"-u"},
+    b"cat": set(),
+    b"cp": {b"-S", b"--suffix", *_COPY_TARGET_OPTIONS},
     b"printenv": set(),
     b"exec": {b"-a"},
     b"command": set(),
@@ -982,7 +986,7 @@ def measure_launches(
 ) -> list[Launch]:
     """Read the entries that the commands of shell files name."""
     refusals: list[ReaderRefusal] = []
-    scripts = read_shell(root, files, parse_shell, refusals=refusals)
+    scripts = _read_shell(root, files, parse_shell, refusals=refusals)
     launches = [
         launch for fields, tree in scripts.values() for launch in _launches(fields, tree, contracts)
     ]
@@ -1006,6 +1010,53 @@ def measure_make_launches(
     return launches
 
 
+_READ_COMMANDS = {b"cat", b"cp"}
+
+
+def _read_operands(tree: JsonObject, fields: _ShellFields) -> Iterator[JsonObject]:
+    for node, kind in _shell_nodes(tree, fields):
+        if kind == "Redirect" and fields.read(node, "Op", str) in {"<", "<>"}:
+            yield fields.node(node, "Word")
+        elif kind == _SHELL_CALL:
+            args = _launched_arguments(fields.nodes(node, "Args", kind), fields)
+            yield from _command_inputs(args, fields)
+
+
+def _command_inputs(args: list[JsonObject], fields: _ShellFields) -> Iterator[JsonObject]:
+    if not args:
+        return
+    command = _program_name(_shell_word(args[0], fields), fields)
+    if command not in _READ_COMMANDS:
+        return
+    operands = list(_shell_operands(args[1:], fields, command))
+    options = args[1:len(args) - len(operands)]
+    if command == b"cp" and not any(
+        _operand_literal(option, fields).startswith(_COPY_TARGET_OPTIONS) for option in options
+    ):
+        operands = operands[:-1]
+    yield from operands
+
+
+def _read_parts(
+    parts: list[JsonObject], fields: _ShellFields, literal: Callable[[str], FilePattern] = FilePattern,
+) -> FilePattern:
+    pattern = FilePattern.literal("")
+    for part in parts:
+        kind = fields.read(part, "Type", str)
+        if kind == _SHELL_LITERAL:
+            item = literal(fields.read(part, "Value", str))
+        elif kind == _SHELL_SINGLE_QUOTE:
+            quoted = _SHELL_STRING_READERS[kind](part, fields)
+            assert quoted is not None
+            item = FilePattern.literal(quoted[1])
+        elif kind == _SHELL_DOUBLE_QUOTE:
+            item = _read_parts(fields.nodes(part, "Parts", kind), fields, FilePattern.literal)
+        else:
+            item = FilePattern.unknown()
+        pattern = pattern.concat(item)
+    return pattern
+
+
 def _shell_commands(fields: _ShellFields, tree: JsonObject) -> Iterator[Surface]:
     """Locate the program of each simple command, without a literal for one from an expansion."""
     for node, kind in _shell_nodes(tree, fields):
@@ -1020,11 +1071,22 @@ def _shell_commands(fields: _ShellFields, tree: JsonObject) -> Iterator[Surface]
                 )
 
 
+def measure_file_reads(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[FileRead]:
+    """Find the files that redirections and reading commands of shell files take as input."""
+    return [
+        _read_parts(fields.nodes(word, "Parts"), fields).at(
+            fields.source, fields.read(word, "Pos.Line", int),
+        )
+        for fields, tree in _read_shell(root, files, parse_shell).values()
+        for word in _read_operands(tree, fields)
+    ]
+
+
 def measure_surfaces(root: Path, files: list[str], *, parse_shell: ShellParser) -> list[Surface]:
     """Find the commands shell files run that neither the shell language nor a measured file defines."""
     defined = set(_BASH_BUILTINS.union(*_UTILITIES_BY_SOURCE.values()))
     rows: list[Surface] = []
-    for fields, tree in read_shell(root, files, parse_shell).values():
+    for fields, tree in _read_shell(root, files, parse_shell).values():
         rows.extend(_shell_commands(fields, tree))
         defined.update(
             fields.read(node, "Name.Value", str)
@@ -1033,12 +1095,22 @@ def measure_surfaces(root: Path, files: list[str], *, parse_shell: ShellParser) 
     return [row for row in rows if row.literal not in defined]
 
 
-def shell_dependencies(
+def _shell_dependencies(
     shell: dict[str, tuple[_ShellFields, JsonObject]], *, functions: FunctionEvidence | None = None,
 ) -> Iterator[tuple[str, int, _ShellDependency]]:
     """Enumerate shell sourcing or execution calls with their parsed source coordinates."""
     for fields, tree in shell.values():
         yield from _shell_file_dependencies(tree, fields, functions)
+
+
+def measure_outgoing_edges(
+    root: Path, path: str, *, parse_shell: ShellParser,
+) -> Iterator[tuple[str, str, str]]:
+    """Read literal dependency edges from a shell file for change cost."""
+    for _, _, call in _shell_dependencies(_read_shell(root, [path], parse_shell)):
+        if call.path is None:
+            raise ValueError(call.reason or f"computed {call.kind} target {call.operand!r}")
+        yield path, call.kind, call.path
 
 
 def _shell_file_dependencies(
@@ -1072,12 +1144,12 @@ def _shell_graph_call(
 
 def measure_edges(graph: GraphSource, sources: list[str], _prepared: GraphRows | None) -> Iterator[Edge]:
     """Resolve shell file dependencies or return the evidence that prevented a static target."""
-    scripts = read_shell(
+    scripts = _read_shell(
         graph.root, sources, shell_syntax.GRAPH_SHELL_PARSER, refusals=graph.evidence.reader_refusals,
     )
     functions = graph.evidence.functions.setdefault(SourceLanguage.BASH, FunctionEvidence())
     all_targets = tuple(sorted(graph.paths.values()))
-    for source, line, call in shell_dependencies(scripts, functions=functions):
+    for source, line, call in _shell_dependencies(scripts, functions=functions):
         path = call.path
         target = measured_path(graph.root, source, graph.paths, path) if path else None
         if target is not None:
@@ -1815,7 +1887,7 @@ def measure_variant_shapes(
     shapes = VariantShapes()
     readers = []
     locations: dict[str, set[str]] = {}
-    for fields, tree in read_shell(root, paths, parse_shell).values():
+    for fields, tree in _read_shell(root, paths, parse_shell).values():
         reader = _ShellVariantReader(fields, shapes, "", fixed)
         _shell_variant_walk(reader, tree)
         readers.append((reader, tree))
