@@ -108,7 +108,6 @@ class GuidanceTests(FixtureCase):
         return (
             f"[checks.{identifier}]\nadapter = \"tests\"\n[checks.{identifier}.python]\n"
             "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
-            "tests_pattern = '^Ran (\\d+) tests? in'\n"
         )
 
     def _run_three_stopped_suites(
