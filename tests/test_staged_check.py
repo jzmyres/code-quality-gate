@@ -181,15 +181,8 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
         )
 
     def test_suite_without_selection_runs_whole_in_the_second_stage(self) -> None:
-        script = (
-            "import pathlib, sys, unittest\n"
-            "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))\n"
-            "result = unittest.main(module=None, argv=['run', 'discover', '-s', 'tests'], exit=False)\n"
-            "sys.exit(not result.result.wasSuccessful())\n"
-        )
-        policy = suite_policy(run='["{python}", "tests/run_suite.py"]')
+        policy = suite_policy(run='["{python}", "-m", "unittest", "tests.test_marker"]')
         self.delta.seed_suite_selection(policy)
-        self.add_file("tests/run_suite.py", script)
         self.add_file("tests/test_marker.py", _marker(str(self.repo / "marker")))
         base = self._base()
         self.add_file("pkg/a.py", "value = 1\n# changed\n")

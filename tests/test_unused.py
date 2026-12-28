@@ -20,7 +20,6 @@ adapter = "tests"
 
 [checks.suite.python]
 run = ["{python}", "-m", "unittest"]
-tests_pattern = '^Ran ([0-9]+) tests? in'
 """
         self.add_file("tests/suite_setup.py", "")
         if discovery:

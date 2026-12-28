@@ -37,7 +37,7 @@ from itertools import filterfalse
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
-from . import comments, compat_shims, module_graph, names, output_patterns
+from . import comments, compat_shims, module_graph, names
 from . import python_tests, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
@@ -6758,6 +6758,23 @@ def _mutation_test_cohorts(
     return tests, _preferred_pytest_tests(functions, tests, module_names, references, exact)
 
 
+def _retained_output(result: RunResult) -> str:
+    if not result.output_truncated:
+        return result.combined_text
+    captured = len(result.stdout) + len(result.stderr)
+    overlap = max(0, captured + len(result.output_tail) - result.output_bytes)
+    tail = result.output_tail[max(0, overlap - 1):].partition(b"\n")[2]
+    return result.combined_text + "\n" + tail.decode("utf-8", "replace")
+
+
+def _completed_tests_reason(ran: int, skipped: int) -> str | None:
+    if ran - skipped > 0:
+        return None
+    if ran == 0:
+        return "0 tests ran"
+    return f"{skipped} of {ran} tests skipped"
+
+
 _SKIPPED_PATTERN = re.compile(r"\bskipped=([0-9]+)")
 _COMPLETED_PATTERN = re.compile(r"^CompletedUnskippedTests: ([0-9]+)$", re.MULTILINE)
 _UNITTEST_SUMMARY = re.compile(
@@ -6914,7 +6931,7 @@ def _completed_unskipped(text: str) -> int | None:
 
 def _unittest_evidence(result: RunResult) -> tuple[int, int, str | None]:
     """Read a complete unittest summary and require agreement with the process exit."""
-    text = output_patterns.retained_output(result)
+    text = _retained_output(result)
     summaries = _UNITTEST_SUMMARY.findall(text)
     if not summaries:
         return 0, 0, "pattern did not match: no native unittest summary in test output"
@@ -6954,7 +6971,7 @@ def _unittest_result(
 ) -> CohortResult:
     """Score the cohort's aggregated unittest summaries as mutation evidence."""
     return _unittest_outcome(
-        failure, refusal or output_patterns.completed_tests_reason(ran, skipped),
+        failure, refusal or _completed_tests_reason(ran, skipped),
     )
 
 
@@ -7307,36 +7324,19 @@ def _unittest_bootstrap_argv(
     return argv
 
 
-@runtime_checkable
-class _RequiredPythonSpec(Protocol):
-    run: tuple[str, ...]
-    tests_pattern: str | None
-    skipped_pattern: str | None
-    skipped_pattern_re: re.Pattern[str] | None
-
-
-def _required_unittest_reason(
-    spec: output_patterns.SummaryPatterns, result: RunResult, remaining: float,
-) -> str | None:
+def _required_unittest_reason(result: RunResult, remaining: float) -> str | None:
     if remaining <= 0:
         return "budget exhausted before evidence verification"
-    ran, skipped, error = output_patterns.match_summary(spec, result, remaining)
-    if error is not None:
-        return error
-    native_ran, native_skipped, reason = _unittest_evidence(result)
+    ran, skipped, reason = _unittest_evidence(result)
     if reason is not None:
         return reason
-    assert ran is not None and skipped is not None
-    return (
-        output_patterns.completed_tests_reason(native_ran, native_skipped)
-        or output_patterns.completed_tests_reason(ran, skipped)
-    )
+    return _completed_tests_reason(ran, skipped)
 
 
 def required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite | None:
     """Build the isolated required-suite command for a Python test check."""
     spec = check.spec
-    if check.suite_language != SourceLanguage.PYTHON or not isinstance(spec, _RequiredPythonSpec):
+    if check.suite_language != SourceLanguage.PYTHON or not isinstance(spec, _SuiteCommand):
         return None
     tests = tuple(_test_file_paths(context))
     command = _required_command_argv(
@@ -7344,7 +7344,7 @@ def required_mutation_suite(context: AdapterContext, check: CheckDef) -> Mutatio
     )
     return MutationSuite(
         command, tests or (check.id,),
-        verify=partial(_required_unittest_reason, spec),
+        verify=_required_unittest_reason,
     )
 
 

@@ -107,11 +107,6 @@ class LaunchConsumerTests(_ConsumerCase):
             {_PREPARE, _IDLE, ("kinds.el", "kinds-idle", "unused-public")}, set(),
         ))
 
-    def test_a_policy_command_launch_names_its_function(self) -> None:
-        self.write_config(_CONFIG + '\n[checks.prepare]\nadapter = "tests"\n[checks.prepare.python]\n'
-                          'run = ["emacs", "--batch", "-f", "pkg-prepare"]\ntests_pattern = "(\\\\d+)"\n')
-        self.assertEqual(self.api_shape(), ({_IDLE}, set()))
-
     def test_a_computed_launch_is_unresolved_and_counts_nothing(self) -> None:
         self.add_file("Makefile", "run:\n\temacs --batch -f $(shell cat entry)\n"
                       "\temacs --batch --eval \"($(ENTRY))\"\n"

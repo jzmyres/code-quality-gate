@@ -26,8 +26,8 @@ def _parse(
     table = policy.PolicyTable(raw, path, key)
     language, runner = table.language(drivers, kind="suite runner")
     driver = drivers[language]
-    runner.check_keys((*driver.keys, "reasons"))
     spec = driver.parse(runner.fields, root, path, runner.key)
+    runner.check_keys((*driver.keys, "reasons"))
     if spec.runner_language != language:
         raise ValueError(f"{runner.key}: driver returned suite policy for {spec.runner_language}")
     runner.check_reasons()

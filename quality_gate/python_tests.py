@@ -1,19 +1,16 @@
 """Run Python tests under coverage and translate unittest evidence."""
 from __future__ import annotations
 
-import doctest
 import re
 import shutil
 import sys
-import time
-import unittest
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
 from typing import ClassVar, TypedDict, TypeGuard
 
-from . import output_patterns, resources, shell_syntax, suite_probe, test_results
+from . import resources, shell_syntax, suite_probe, test_results
 from .suite_journal import journal_for
 from . import test_shards as test_shards
 from .adapter_core import AdapterContext
@@ -46,16 +43,15 @@ from .runner import environment_option
 from .tools import installed_tool, python_argument_start, python_tool_args, tool_cache_dir
 
 
+type _Runner = tuple[str, str, tuple[str, ...]]
+
+
 @dataclass(frozen=True)
 class _PythonTestsSpec(SuiteSpec):
     runner_language: ClassVar[str] = SourceLanguage.PYTHON
     run: tuple[str, ...]
-    tests_pattern: str
-    tests_pattern_re: re.Pattern[str]
-    skipped_pattern: str | None
-    skipped_pattern_re: re.Pattern[str] | None
     budget_seconds: int
-    shard_arguments: tuple[str, ...] | None = None
+    runner: _Runner
 
     @property
     def declared_paths(self) -> tuple[str, ...]:
@@ -63,62 +59,23 @@ class _PythonTestsSpec(SuiteSpec):
         return self.run
 
 
-def _one_group_pattern(table: PolicyTable, key: str) -> tuple[str | None, re.Pattern[str] | None]:
-    if key not in table.fields:
-        return None, None
-    text = table.string(key)
-    try:
-        compiled = re.compile(text, re.MULTILINE)
-    except (re.error, OverflowError, RecursionError, ValueError) as error:
-        raise table.error(key, "a valid regular expression with one capture group", str(error)) from error
-    if compiled.groups != 1:
-        raise table.error(
-            key, "a regular expression with one capture group", f"{compiled.groups} capture groups",
-        )
-    return text, compiled
-
-
 def parse_spec(
     raw: RawTable, path: Path, full_key: str
 ) -> _PythonTestsSpec:
-    """Validate the suite command, count patterns and time budget for Python coverage."""
+    """Validate the suite command and time budget for Python coverage."""
     table = PolicyTable(raw, path, full_key)
     run = table.argv()
-    if "skipped_pattern" in table.fields and "tests_pattern" not in table.fields:
-        raise table.error(
-            "skipped_pattern", "tests_pattern in the same check", "skipped_pattern without tests_pattern",
-        )
-
-    pattern_text, pattern = _one_group_pattern(table, "tests_pattern")
-    skipped_pattern_text, skipped_pattern = _one_group_pattern(table, "skipped_pattern")
-    if pattern is None:
-        raise table.mismatch("tests_pattern", "a regular expression with one capture group")
-    assert pattern_text is not None
     budget = table.budget_seconds()
-    arguments = run[python_argument_start(run, 1):]
-    shards = _shard_arguments(path.parent, arguments)
-    runner = _python_runner(arguments, shards)
-    return _PythonTestsSpec(
-        run,
-        pattern_text,
-        pattern,
-        skipped_pattern_text,
-        skipped_pattern,
-        budget,
-        shard_arguments=shards,
-        discovery=test_shards.discovery_start(*runner) if runner else None,
-    )
-
-
-def _python_runner(
-    arguments: tuple[str, ...], shards: tuple[str, ...] | None,
-) -> tuple[str, tuple[str, ...]] | None:
-    """Identify the module or bundled sharder and the arguments its discovery parser receives."""
-    if arguments[:2] in _MODULE_PROBE_PREFIXES:
-        return arguments[1], arguments[2:]
-    if shards is not None:
-        return "shards", shards
-    return None
+    runner = _probe_runner(path.parent, run)
+    if runner is None:
+        command = " ".join(run)
+        raise table.error(
+            "run",
+            "a runner that reports a result for each test (unittest, test_shards.py or pytest)",
+            f"{command!r}, which cannot report a result for each test",
+        )
+    _executable, kind, arguments = runner
+    return _PythonTestsSpec(run, budget, runner, discovery=test_shards.discovery_start(kind, arguments))
 
 
 def _python_prefix() -> list[str]:
@@ -141,15 +98,10 @@ def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
 
 def uses_shard_runner(root: Path, command: tuple[str, ...]) -> bool:
     """Identify commands that accept the bundled sharder's worker options."""
-    return command[:1] == ("{python}",) and _shard_arguments(root, command[1:]) is not None
-
-
-def _shard_arguments(root: Path, arguments: tuple[str, ...]) -> tuple[str, ...] | None:
-    """Only the bundled executable provides the shard discovery and reporting protocol."""
-    if not arguments:
-        return None
-    script = root / arguments[0]
-    return arguments[1:] if script.is_file() and script.samefile(test_shards.__file__) else None
+    if len(command) < 2 or command[0] != "{python}":
+        return False
+    script = root / command[1]
+    return script.is_file() and script.samefile(test_shards.__file__)
 
 
 def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
@@ -183,7 +135,7 @@ def _refuse_worker_options(arguments: tuple[str, ...]) -> None:
 def _test_command(
     root: Path, argv: tuple[str, ...], data_dir: Path, *,
     selection: tuple[str, ...] = (),
-) -> tuple[tuple[str, ...], Path | None]:
+) -> tuple[tuple[str, ...], Path]:
     shards = uses_shard_runner(root, argv)
     if "/" in argv[0] and not (root / argv[0]).exists():
         raise UsageError(f"suite launcher {argv[0]!r} does not exist")
@@ -201,11 +153,8 @@ def _test_command(
 
 def _instrumented_command(
     root: Path, argv: tuple[str, ...], data_dir: Path, *, selection: tuple[str, ...] = (),
-) -> tuple[tuple[str, ...], Path | None]:
-    try:
-        executable, kind, arguments = _probe_command(root, argv)
-    except MeasurementUnavailableError:
-        return argv, None
+) -> tuple[tuple[str, ...], Path]:
+    executable, kind, arguments = _probe_command(root, argv)
     if argv[0] == "{python}":
         python = argv[:1]
     elif argv[0] == executable:
@@ -219,15 +168,14 @@ def _instrumented_command(
             ["--_qg-unittest-run", str(report), *environment_option(), *arguments, *selection],
             prefix=python,
         )
-    elif kind == suite_probe.PYTEST:
+    else:
+        assert kind == suite_probe.PYTEST
         report = data_dir / "pytest-results.json"
         command = ProcessSupervisor.script_command(
             Path(__file__).with_name("suite_probe.py"),
             ["--_qg-pytest-run", str(report), *arguments, *selection],
             prefix=python,
         )
-    else:
-        return argv, None
     return tuple(command), report
 
 
@@ -338,10 +286,8 @@ def _unittest_terminal_record(native: test_shards.ReportRecord) -> test_results.
 type _Report = tuple[list[test_results.TestRecord] | None, str | None]
 
 
-def _result_report(path: Path | None) -> _Report:
+def _result_report(path: Path) -> _Report:
     """Validate a shard runner's JSON report before using its case evidence."""
-    if path is None:
-        return None, None
     try:
         report = _read_result_report(path)
     except ValueError as error:
@@ -410,8 +356,7 @@ def _workers_without_coverage(
     )
 
 
-def _pytest_result_report(path: Path | None, *, coverage: bool = True) -> _Report:
-    assert path is not None
+def _pytest_result_report(path: Path, *, coverage: bool = True) -> _Report:
     document: JsonValue = None
     try:
         document = load_json(path.read_text(encoding="utf-8"))
@@ -425,35 +370,6 @@ def _pytest_result_report(path: Path | None, *, coverage: bool = True) -> _Repor
     if unsaved := _workers_without_coverage(rows, path.parent, coverage=coverage):
         return None, f"pytest-xdist worker {', '.join(unsaved)} saved no coverage dataset in {path.parent}"
     return records, None
-
-
-def _tests_summary(
-    child: RunResult, deadline: float, spec: _PythonTestsSpec,
-) -> test_results.SuiteSummary:
-    diagnostics = child.diagnostics()
-    matches, evaluation = output_patterns.pattern_matches(
-        output_patterns.command_patterns(spec),
-        output_patterns.retained_output(child),
-        max(0.0, deadline - time.monotonic()),
-    )
-    if matches is None:
-        if evaluation is not None and ExecutionOutcome.from_execution(evaluation.execution).budget:
-            reason = "test summary matching exceeded the remaining budget"
-            execution = evaluation.execution
-        else:
-            reason = "test summary matching failed"
-            execution = ExecutionOutcome.RUN_ERROR
-        return test_results.SuiteSummary(None, None, failure=test_results.SuiteExecutionError(
-            reason, execution=execution, diagnostics=diagnostics,
-        ))
-    CheckDeadline.mark("test count analysis")
-    totals = matches.get("tests", [])
-    ran, skipped, error = output_patterns.summarize_matches(
-        spec, totals, matches.get(output_patterns.SKIPPED, []),
-    )
-    return test_results.SuiteSummary(
-        ran, skipped, error=output_patterns.capture_reason(child, error), ambiguous=len(totals) > 1,
-    )
 
 
 def _tests_setup(
@@ -507,29 +423,14 @@ def _tests_evidence(
     return test_results.CoverageEvidence(combined_file, config_file, settings)
 
 
-def _selection_runner(context: AdapterContext) -> tuple[str, tuple[str, ...]] | str:
-    """Name the runner kind and its arguments, or the command and kind when it cannot carry a selection."""
-    spec = context.check.spec
-    assert isinstance(spec, _PythonTestsSpec)
-    if uses_shard_runner(context.root, spec.run):
-        return "shards", spec.run[2:]
-    _, kind, arguments = _probe_command(context.root, spec.run)
-    if kind in (test_shards.UNITTEST_KIND, suite_probe.PYTEST):
-        return kind, arguments
-    return f"{' '.join(spec.run)!r} ({kind})"
-
-
 def selection_refusal(context: AdapterContext, chosen: tuple[str, ...]) -> str | None:
     """Name why the suite command cannot select CHOSEN files, or None when it can."""
     spec = context.check.spec
     assert isinstance(spec, _PythonTestsSpec)
     try:
-        runner = _selection_runner(context)
+        _, kind, arguments = _resolve_runner(context.root, spec.runner)
     except MeasurementUnavailableError as error:
         return f"the suite command cannot select files: {error}"
-    if isinstance(runner, str):
-        return f"the suite command {runner} cannot select files"
-    kind, arguments = runner
     reason = (
         None if kind == suite_probe.PYTEST
         else test_shards.selection_widening(context.root, kind, arguments, chosen)
@@ -543,17 +444,30 @@ def _selection_arguments(cases: test_results.CaseSelection) -> tuple[str, ...]:
     return ("--not-files", *cases.excluded) if cases.excluded else ()
 
 
-def _scored_language_roles(scored: frozenset[str]) -> tuple[bool, bool]:
-    """Report whether SCORED covers Python and traces shell commands."""
-    return _PythonTestsSpec.runner_language in scored, SourceLanguage.BASH in scored
+def _suite_coverage(
+    context: AdapterContext, *, select_files_for_coverage: bool,
+) -> tuple[bool, bool]:
+    """Report whether the suite language is scored and whether Bash is traced."""
+    check = context.check
+    spec = check.spec
+    assert isinstance(spec, _PythonTestsSpec)
+    scored = context.config.scored_languages(check)
+    coverage = spec.runner_language in scored
+    trace_shell = SourceLanguage.BASH in scored
+    if select_files_for_coverage and not coverage:
+        selected, _names = select_files(
+            context.config, check, context.inventory_files, context.classes, context.language_drivers,
+        )
+        coverage = spec.runner_language in source_languages(
+            context.root, selected, context.classes,
+        ).values()
+    return coverage, trace_shell
 
 
 def _no_test_launch(
     context: AdapterContext, request: test_results.SuiteRequest,
 ) -> test_results.SuiteRead:
-    coverage, trace_shell = _scored_language_roles(
-        context.config.scored_languages(context.check)
-    )
+    coverage, trace_shell = _suite_coverage(context, select_files_for_coverage=False)
     data_dir, _prefix = _tests_setup(
         context.root, context.evidence_dir,
         trace_shell=trace_shell, coverage=coverage,
@@ -577,33 +491,28 @@ def _no_test_launch(
 
 @dataclass(frozen=True, kw_only=True)
 class _PythonReadState:
-    report: Path | None
+    report: Path
     request: test_results.SuiteRequest
-    spec: _PythonTestsSpec
     coverage: bool
     root: Path
     data_dir: Path
 
     @property
     def location(self) -> str:
-        if self.report is not None and self.report.name == "pytest-results.json":
+        if self.report.name == "pytest-results.json":
             return "pytest"
         return "unittest"
 
-    def records(self, child: RunResult) -> _Report:
+    def records(self) -> _Report:
         if self.location == "pytest":
             return _pytest_result_report(self.report, coverage=self.coverage)
-        report = self.report
-        if report is not None and report.name == "unittest-results.json":
-            if child.returncode and not report.exists():
-                return None, None
-        return _result_report(report)
+        return _result_report(self.report)
 
 
 def _read_python_suite(
-    state: _PythonReadState, child: RunResult, deadline: float,
+    state: _PythonReadState, child: RunResult,
 ) -> test_results.SuiteRead:
-    records, error = state.records(child)
+    records, error = state.records()
     if error is not None:
         raise test_results.SuiteExecutionError.invalid_report(child, error)
     coverage: Callable[[], test_results.CoverageEvidence] | None = None
@@ -611,15 +520,11 @@ def _read_python_suite(
         coverage = partial(
             _tests_evidence, state.data_dir.parent, state.root, state.data_dir, child.diagnostics(),
         )
-    if state.request.cases.by_file and (child.returncode, records) == (5, []):
-        summary = None
-    else:
-        summary = _tests_summary(child, deadline, state.spec)
+    selection_empty = state.request.cases.by_file and (child.returncode, records) == (5, [])
     return test_results.SuiteRead(
         records=records,
         location=state.location,
-        summary=summary,
-        selection_empty=summary is None,
+        selection_empty=selection_empty,
         report=state.report,
         coverage=coverage,
         leaks_measured=state.location == "unittest" and records is not None,
@@ -641,6 +546,10 @@ def prepare_suite(
     try:
         command, result_report = _test_command(root, spec.run, data_dir, selection=selection)
         argv = PolicyTable.expand_workers(command, Workers.default)
+    except MeasurementUnavailableError as error:
+        raise test_results.SuiteUnavailableError(
+            str(error), execution=ExecutionOutcome.RUN_ERROR,
+        ) from error
     except (OSError, UsageError) as error:
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         raise test_results.SuiteConfigurationError(reason) from error
@@ -648,19 +557,13 @@ def prepare_suite(
     if result_report == data_dir / "test-results.json":
         argv += ("--python-prefix", "{python-prefix}")
         worker_argument = b"--worker"
-    scored = context.config.scored_languages(check)
-    coverage, trace_shell = _scored_language_roles(scored)
-    if not coverage:
-        selected, _names = select_files(
-            context.config, check, context.inventory_files, context.classes, context.language_drivers,
-        )
-        coverage = spec.runner_language in source_languages(root, selected, context.classes).values()
+    coverage, trace_shell = _suite_coverage(context, select_files_for_coverage=True)
     data_dir, python_prefix = _tests_setup(
         root, context.evidence_dir, trace_shell=trace_shell, coverage=coverage,
     )
     RunState(data_dir).write_repository_files(context.inventory_files)
     state = _PythonReadState(
-        report=result_report, request=request, spec=spec, coverage=coverage, root=root, data_dir=data_dir,
+        report=result_report, request=request, coverage=coverage, root=root, data_dir=data_dir,
     )
     environment = (
         {"BASH_ENV": str(context.evidence_dir / shell_syntax.TRACE_STARTUP)}
@@ -676,48 +579,52 @@ def prepare_suite(
     )
 
 
-def _pytest_executable(root: Path, launcher: str) -> str:
+_PYTEST_LAUNCHERS = {suite_probe.PYTEST, "py.test"}
+_MODULE_PROBE_PREFIXES = {
+    ("-m", test_shards.UNITTEST_KIND), ("-m", suite_probe.PYTEST),
+}
+
+
+def _probe_runner(
+    root: Path, argv: tuple[str, ...],
+) -> _Runner | None:
+    launcher = argv[0]
+    if Path(launcher).name in _PYTEST_LAUNCHERS:
+        return launcher, suite_probe.PYTEST, argv[1:]
+    if uses_shard_runner(root, argv):
+        return sys.executable, test_shards.SHARDS_KIND, argv[2:]
+    if launcher == "{python}":
+        launcher = sys.executable
+    elif not re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
+        return None
+    arguments = argv[python_argument_start(argv, 1):]
+    if arguments[:2] in _MODULE_PROBE_PREFIXES:
+        return launcher, arguments[1], arguments[2:]
+    return None
+
+
+def _probe_command(root: Path, argv: tuple[str, ...]) -> _Runner:
+    runner = _probe_runner(root, argv)
+    if runner is None:
+        raise MeasurementUnavailableError(f"expected unittest, test_shards.py or pytest: {argv!r}")
+    return _resolve_runner(root, runner)
+
+
+def _resolve_runner(root: Path, runner: _Runner) -> _Runner:
+    """Resolve a pytest launcher in the checkout where the suite will run."""
+    launcher, kind, arguments = runner
+    if Path(launcher).name not in _PYTEST_LAUNCHERS:
+        return runner
     command = root / launcher if "/" in launcher else launcher
     selected = shutil.which(command)
     if selected is None:
         raise MeasurementUnavailableError(f"pytest command is missing: {launcher!r}")
-    executable = Path(selected).with_name("python")
-    return str(executable) if executable.is_file() else sys.executable
-
-
-def _unsupported_probe(argv: tuple[str, ...]) -> MeasurementUnavailableError:
-    return MeasurementUnavailableError(f"expected unittest, test_shards.py, pytest or doctest: {argv!r}")
-
-
-_MODULE_PROBE_PREFIXES = {("-m", name) for name in (unittest.__name__, *suite_probe.PROBES)}
-_PROBE_KINDS = {
-    **{(kind, historical): kind for kind in suite_probe.PROBES for historical in (False, True)},
-    (suite_probe.PYTEST, True): suite_probe.HISTORICAL_PYTEST,
-}
-
-
-def _probe_command(
-    root: Path, argv: tuple[str, ...], *, shards: tuple[str, ...] | None = None,
-) -> tuple[str, str, tuple[str, ...]]:
-    launcher = argv[0]
-    if Path(launcher).name in {suite_probe.PYTEST, "py.test"}:
-        return _pytest_executable(root, launcher), suite_probe.PYTEST, argv[1:]
-    if launcher == "{python}":
-        executable = sys.executable
-    elif re.fullmatch(r"python(?:3(?:\.\d+)?)?", Path(launcher).name):
-        executable = launcher
-    else:
-        raise _unsupported_probe(argv)
-    runner = _python_runner(argv[python_argument_start(argv, 1):], shards)
-    if runner:
-        return executable, *runner
-    raise _unsupported_probe(argv)
+    python = Path(selected).with_name("python")
+    executable = str(python) if python.is_file() else sys.executable
+    return executable, kind, arguments
 
 
 def _missing_suite_input(root: Path, kind: str, arguments: tuple[str, ...]) -> bool:
-    if kind == doctest.__name__:
-        files, _ = suite_probe.doctest_arguments(list(arguments))
-        return any(not (root / file).exists() for file in files)
     if kind == suite_probe.PYTEST:
         return False
     start = test_shards.discovery_start(kind, arguments)
@@ -730,7 +637,7 @@ def probe_suite(
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
     assert isinstance(spec, _PythonTestsSpec)
-    executable, kind, arguments = _probe_command(root, spec.run, shards=spec.shard_arguments)
+    executable, kind, arguments = _resolve_runner(root, spec.runner)
     arguments = PolicyTable.expand_workers(arguments, Workers.default)
     if historical and _missing_suite_input(root, kind, arguments):
         return test_results.SuiteEvidence.missing_input()
@@ -738,8 +645,8 @@ def probe_suite(
     report = state.result
     request = state.write_request(selection)
     python = [executable, "-I", "-B", *python_tool_args(tool_cache_dir().resolve())]
-    if kind in suite_probe.PROBES:
-        probe_kind = _PROBE_KINDS[kind, historical]
+    if kind == suite_probe.PYTEST:
+        probe_kind = suite_probe.HISTORICAL_PYTEST if historical else suite_probe.PYTEST
         command = ProcessSupervisor.script_command(
             Path(__file__).with_name("suite_probe.py"),
             [probe_kind, str(request), str(report), *arguments],
@@ -752,7 +659,7 @@ def probe_suite(
             prefix=python,
         )
     evidence = test_results.run_probe(command, root, report, spec.budget_seconds)
-    if kind not in suite_probe.PROBES:
+    if kind != suite_probe.PYTEST:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence
 

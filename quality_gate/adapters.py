@@ -331,7 +331,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         },
         lint=lambda root, files, spec: python_lang.measure_lint(root, files, spec),
         suite=test_results.SuiteDriver(
-            keys=("run", "tests_pattern", "skipped_pattern", "budget_seconds"),
+            keys=("run", "budget_seconds"),
             parse=lambda raw, _root, path, key: python_tests.parse_spec(raw, path, key),
             command=python_tests.prepare_suite,
             selection_refusal=python_tests.selection_refusal,

@@ -10,7 +10,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import NamedTuple
 
-from .json_input import load_json
+from .json_input import field, load_json
 
 
 class FailureKind(StrEnum):
@@ -135,11 +135,10 @@ def read_selection(path: Path) -> dict[str, str] | None:
     document = load_json(path.read_text(encoding="utf-8"))
     if document is None:
         return None
+    message = "expected a test selection keyed by test ID with source paths"
     if isinstance(document, dict):
-        selection = {name: source for name, source in document.items() if isinstance(source, str)}
-        if len(selection) == len(document):
-            return selection
-    raise ValueError("expected a test selection keyed by test ID with source paths")
+        return {name: field(source, str, message) for name, source in document.items()}
+    raise ValueError(message)
 
 
 def read_result[Document](path: Path, decode: Callable[[str], Document]) -> Document:

@@ -30,7 +30,6 @@ TEST_CHECK = (
     'adapter = "tests"\n'
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-    'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
 )
 
 
@@ -273,9 +272,7 @@ _GRAPH_FILES = {
     "tests/test_one.py": "import tests.test_two\n\n\ndef test_one():\n    pass\n",
     "tests/test_two.py": "def test_two():\n    pass\n",
 }
-_SUITE_CHECKS = _UNCHECKED_CONFIG + TEST_CHECK.replace(
-    "[checks.tests.python]\n", "[checks.tests.python]\nskipped_pattern = 'skipped=([0-9]+)'\n",
-) + """
+_SUITE_CHECKS = _UNCHECKED_CONFIG + TEST_CHECK + """
 [checks.crap]
 adapter = "crap"
 [checks.crap.python]

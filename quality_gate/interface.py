@@ -275,12 +275,6 @@ _ENTRIES = MappingProxyType({
         "person",
         "list extra settings files for speculative generality measurement",
     ),
-    "skipped_pattern": _Entry(
-        "policy",
-        "which output pattern reads skipped test counts?",
-        "person",
-        "capture the skipped count reported by a suite",
-    ),
     "sources": _Entry(
         "policy",
         "which data sources supply untyped interiors?",
@@ -292,12 +286,6 @@ _ENTRIES = MappingProxyType({
         "which Emacs Lisp suite file does the check run?",
         "person",
         "name the repository ERT suite file a tests check runs",
-    ),
-    "tests_pattern": _Entry(
-        "policy",
-        "which output pattern reads executed test counts?",
-        "person",
-        "capture the executed test count reported by a suite",
     ),
 })
 

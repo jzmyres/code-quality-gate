@@ -112,14 +112,12 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         return suite_policy() + (
             '\n[checks.shell-tests]\nadapter = "tests"\n'
             '[checks.shell-tests.python]\n'
-            'run = ["{python}", "-m", "doctest", "-v", "tests/shell-tests.txt"]\n'
-            "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
+            'run = ["{python}", "-m", "unittest", "tests.test_private_display"]\n'
             '[checks.verification]\nadapter = "verification"\n'
         )
 
     def _seed_mixed_python_suites(self, *, helper: bool = False) -> str:
         self.delta.seed_suite_selection(self._mixed_python_suite_policy())
-        self.add_file("tests/shell-tests.txt", ">>> 1 + 1\n2\n")
         self.add_file(
             "tests/test_private_display.py",
             PYTHON_TEST_HEADER + "\nclass PrivateDisplay(unittest.TestCase):\n"
@@ -481,11 +479,6 @@ class FileLocalWideningTests(support_gate_delta.GateDeltaCase):
 
 
 
-UNSELECTABLE_SCRIPT = (
-    "import sys\nimport unittest\n\nsys.path.insert(0, '.')\n"
-    "run = unittest.main(module=None, argv=['run', 'discover', '-s', 'tests'], exit=False)\n"
-    "sys.exit(not run.result.wasSuccessful())\n"
-)
 THROUGH = "test_through.Through.test_through"
 UNRESOLVED = "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\nvalue = 1\n"
 SUITE_ONLY = f"""
@@ -499,7 +492,6 @@ adapter = "tests"
 
 [checks.tests.python]
 run = {UNITTEST_COMMAND}
-tests_pattern = '^Ran (\\d+) tests? in'
 """
 GATE_FILES = {
     "gate/__init__.py": "",
@@ -708,12 +700,12 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 append("pkg/a.py")
             return change
 
-        unselectable = suite_policy(run='["{python}", "tests/run_suite.py"]')
+        unselectable = suite_policy(run='["{python}", "-m", "unittest", "tests.test_through"]')
         cases: tuple[tuple[str, Callable[[], object], str], ...] = (
             ("graph ordered after the suite", repolicy(suite_policy(run=UNITTEST_COMMAND, graph_last=True)),
              ""),
-            ("runner cannot select", repolicy(unselectable, ("tests/run_suite.py", UNSELECTABLE_SCRIPT)),
-             "the suite command cannot select files: "),
+            ("runner cannot select", repolicy(unselectable),
+             "is not discovery with -s"),
             ("changed code no test reaches", lambda: self.add_file("pkg/d.py", UNRESOLVED),
              "changed code path pkg/d.py is not reached by any test file"),
             ("policy", lambda: append("quality-gate.toml"), "the policy file quality-gate.toml changed"),
@@ -969,7 +961,6 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
             '\n[checks.crap]\nadapter = "crap"\n'
             '[checks.crap.lisp]\n'
             f'\n[checks.tests]\nadapter = "tests"\n\n[checks.tests.python]\nrun = {UNITTEST_COMMAND}\n'
-            "tests_pattern = '^Ran (\\d+) tests? in'\n"
         ))
         self.add_file("src/c.el", "(defvar launched 1)\n(provide 'c)\n")
         self.add_file("tests/test_launch.py", PYTHON_TEST_HEADER + (

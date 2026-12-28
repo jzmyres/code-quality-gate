@@ -28,7 +28,6 @@ shell lint needs ShellCheck 0.7 or later.
 
        [checks.tests.python]
        run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
-       tests_pattern = "^Ran (\\d+) tests? in"
 
 3. Run it:
 

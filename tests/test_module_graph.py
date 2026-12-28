@@ -1499,7 +1499,6 @@ class ModuleGraphTests(_GraphFixture):
         expected = {
             *(("elisp/__init__.py", f"elisp/{helper}") for helper in helpers),
             ("elisp_tests.py", "elisp_shards.py"),
-            ("output_patterns.py", "regexrun.py"),
             ("python_lang.py", "pytest_mutation_run.py"),
             ("python_tests.py", "covrun.py"),
             ("python_tests.py", "suite_probe.py"),

@@ -1,14 +1,13 @@
 """Language mutation runners keep their evidence, deadline and score contracts."""
 from __future__ import annotations
 
-import inspect
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from support import mutation_attempt, shape_function
 
-from quality_gate import output_patterns, python_lang, python_tests
+from quality_gate import python_lang
 from quality_gate.policy import GateError
 from quality_gate.runner import RunResult
 
@@ -60,17 +59,6 @@ class DriverEvidenceUnitTests(unittest.TestCase):
             )
         self.assertTrue(result.over_budget)
 
-    def test_required_unittest_evidence_refuses_before_the_deadline(self) -> None:
-        spec = python_tests.parse_spec(
-            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
-            Path("quality-gate.toml"), "checks.unit",
-        )
-        result = RunResult((), "completed", 0)
-        self.assertEqual(
-            python_lang._required_unittest_reason(spec, result, 0.0),
-            "budget exhausted before evidence verification",
-        )
-
     def test_pytest_execution_refusal_names_each_execution_kind(self) -> None:
         session = self.pytest_session(5.0)
         self.assertIsNone(python_lang._pytest_execution_refusal(
@@ -95,69 +83,6 @@ class DriverEvidenceUnitTests(unittest.TestCase):
                 RunResult((), "error", None, error="boom"), session, "pytest subject",
             )
 
-    def test_required_reason_names_match_and_ambiguity_refusals(self) -> None:
-        spec = python_tests.parse_spec(
-            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
-            Path("quality-gate.toml"), "checks.unit",
-        )
-        result = RunResult((), "completed", 0, stderr=b"Ran 1 tests in 0.1s\nRan 2 tests in 0.2s\n")
-        with mock.patch.object(
-            output_patterns, "pattern_matches", return_value=(None, None),
-        ):
-            self.assertEqual(
-                python_lang._required_unittest_reason(spec, result, 5.0),
-                "could not match the configured test summary: no matching result",
-            )
-        reason = python_lang._required_unittest_reason(spec, result, 5.0)
-        assert reason is not None
-        self.assertIn("ambiguous test summary", reason)
-        self.assertIn("matched 2 times", reason)
-
-    def test_configured_summary_cannot_substitute_for_native_completed_cases(self) -> None:
-        configured = python_tests.parse_spec(
-            {
-                "run": ["{python}", "-m", "unittest"],
-                "tests_pattern": r"^Ran (\d+) tests?",
-                "skipped_pattern": r"custom-skipped=(\d+)",
-            },
-            Path("quality-gate.toml"), "checks.unit",
-        )
-        counted = RunResult(
-            (), "completed", 0, stderr=b"Ran 1 test in 0.1s\nOK (skipped=1)\ncustom-skipped=0\n",
-        )
-        self.assertEqual(
-            python_lang._required_unittest_reason(configured, counted, 5.0),
-            "1 of 1 tests skipped",
-        )
-
-    def test_custom_summary_alone_cannot_prove_native_cases(self) -> None:
-        configured = python_tests.parse_spec(
-            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^custom=(\d+)$"},
-            Path("quality-gate.toml"), "checks.unit",
-        )
-        result = RunResult((), "completed", 0, stdout=b"custom=1\n")
-        self.assertIn(
-            "no native unittest summary",
-            python_lang._required_unittest_reason(configured, result, 5.0) or "",
-        )
-
-    def test_required_unittest_summary_recovers_the_retained_tail(self) -> None:
-        configured = python_tests.parse_spec(
-            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
-            Path("quality-gate.toml"), "checks.unit",
-        )
-        result = RunResult(
-            (), "completed", 0, stdout=b"verbose head\n", output_bytes=1000,
-            output_truncated=True, output_tail=b"verbose tail\nRan 1 test in 0.1s\nOK\n",
-        )
-        self.assertIsNone(python_lang._required_unittest_reason(configured, result, 5.0))
-        self.assertNotIn(
-            "must_match", inspect.signature(output_patterns.match_summary).parameters,
-        )
-
-
-
-class DriverHelperTests(unittest.TestCase):
     def test_unittest_file_outcomes(self) -> None:
         function = shape_function("def flag():\n    return True\n")
         attempt = mutation_attempt(function, ("tests/test_app.py",))

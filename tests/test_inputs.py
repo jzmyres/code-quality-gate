@@ -45,8 +45,7 @@ SMOKE_SUITE = """\
 [checks.smoke]
 adapter = "tests"
 [checks.smoke.python]
-run = ["{python}", "tests/probe.py", "tests/a.py"]
-tests_pattern = '([0-9]+)'
+run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
 """
 
 
@@ -114,19 +113,29 @@ error_root = "errors.PackageError"
 )
 JUDGED_TREE = {
     "quality-gate.toml": JUDGED_POLICY,
-    "tests/probe.py": (
-        '\"\"\"Check the fixture value against the candidate floor.\"\"\"\n'
-        "import tomllib\n\n"
-        "with open('review/baseline.toml', 'rb') as source:\n"
-        "    floor = tomllib.load(source)['floor']\n"
-        "print(1)\n"
-        "raise SystemExit(5 < floor)\n"
+    "tests/test_probe.py": (
+        '"""Check the fixture value against the candidate floor."""\n\n'
+        "import tomllib\nimport unittest\n\n\n"
+        "class Probe(unittest.TestCase):\n"
+        '    """Check the configured floor."""\n\n'
+        "    def test_floor(self) -> None:\n"
+        '        """Pass when the floor accepts the fixture value."""\n'
+        "        with open('review/baseline.toml', 'rb') as source:\n"
+        "            floor = tomllib.load(source)['floor']\n"
+        "        self.assertTrue(5 >= floor)\n"
+    ),
+    "tests/test_a.py": (
+        '"""Hold a fixture test."""\n\n'
+        "import unittest\n\n\n"
+        "class Fixture(unittest.TestCase):\n"
+        '    """Check the fixture value."""\n\n'
+        "    def test_value(self) -> None:\n"
+        '        """Pass the fixture check."""\n'
+        "        self.assertEqual(1, 1)\n"
     ),
     "ruff.toml": UNUSED_IMPORT_IS_REFUSED,
     "review/baseline.toml": "floor = 1\n",
-    "tests/a.py": '"""Print the fixture value."""\nprint(\'a\')\n',
 }
-
 
 class CandidateJudgedTests(FixtureCase):
     """Judge trees whose policy meets the standard profile, which these runs enforce.
@@ -139,7 +148,7 @@ class CandidateJudgedTests(FixtureCase):
     enforce_profile = True
 
     def write_tree(self, changes: dict[str, str]) -> None:
-        self.accept_types_of(["tests/a.py", "tests/probe.py"])
+        self.accept_types_of(["tests/test_a.py", "tests/test_probe.py"])
         (self.repo / "a.py").unlink()
         for path, content in {**JUDGED_TREE, **changes}.items():
             self.add_file(path, content)
@@ -165,7 +174,7 @@ class CandidateJudgedTests(FixtureCase):
         self.assertEqual(result.returncode, int(bool(refused)), output(result))
 
     def test_the_candidate_is_judged_with_its_own_policy(self) -> None:
-        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["tests/a.py"]\n'
+        forbidding_policy = JUDGED_POLICY + '\n[hygiene]\nforbidden_paths = ["tests/test_a.py"]\n'
         self.assert_candidate_judged("quality-gate.toml", forbidding_policy, JUDGED_POLICY, [])
 
     def test_the_candidate_is_judged_with_its_own_ruff_config(self) -> None:
@@ -178,14 +187,24 @@ class CandidateJudgedTests(FixtureCase):
         self.assert_candidate_judged("review/baseline.toml", "floor = 10\n", "floor = 1\n", [])
 
     def test_the_candidate_is_refused_for_its_own_violation(self) -> None:
-        self.assert_candidate_judged("tests/a.py", JUDGED_TREE["tests/a.py"], "import os\n", ["lint"])
+        self.assert_candidate_judged(
+            "tests/test_a.py", JUDGED_TREE["tests/test_a.py"],
+            '"""Hold a fixture test."""\n\n'
+            "import os\nimport unittest\n\n\n"
+            "class Fixture(unittest.TestCase):\n"
+            '    """Check the fixture value."""\n\n'
+            "    def test_value(self) -> None:\n"
+            '        """Pass the fixture check."""\n'
+            "        self.assertEqual(1, 1)\n",
+            ["lint"],
+        )
 
     def test_lint_without_a_config_uses_only_ruffs_built_in_settings(self) -> None:
-        self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "tests/a.py": "import os\n"})
+        self.write_tree({".ruff.toml": "[lint]\nselect = []\n", "tests/test_a.py": "import os\n"})
         (self.repo / "ruff.toml").unlink()
         result, document = self.run_json("--full", env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
-        self.assertRegex(result.stderr, r"check: lint: lint/ruff: .*F401.* at tests/a\.py:1")
+        self.assertRegex(result.stderr, r"check: lint: lint/ruff: .*F401.* at tests/test_a\.py:1")
         self.assertEqual(self.check_by_id(document, "lint")["outcome"], "fail")
 
 
@@ -195,8 +214,18 @@ class IdentityTests(FixtureCase):
         self.default_tool_env()
 
     def smoke_running(self, script: str, config: str = BASE_CONFIG) -> str:
-        self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
-        self.add_file("tests/probe.py", f'"""Change the fixture input."""\n{script}\n')
+        self.add_file("a.py", '\"\"\"Print the fixture value.\"\"\"\nprint(\'a\')\n')
+        body = "\n".join(f"        {line}" for line in script.splitlines())
+        self.add_file(
+            "tests/test_probe.py",
+            '"""Exercise the smoke check."""\n\n'
+            "import unittest\n\n\n"
+            "class Probe(unittest.TestCase):\n"
+            '    """Run the fixture action."""\n\n'
+            "    def test_probe(self) -> None:\n"
+            '        """Exercise the fixture input."""\n\n'
+            + body + "\n        self.assertEqual(1, 1)\n",
+        )
         return config.replace('[checks.smoke]\nadapter = "source_chars"\n', SMOKE_SUITE)
 
     def assert_changed_during_run(self, what: str) -> None:

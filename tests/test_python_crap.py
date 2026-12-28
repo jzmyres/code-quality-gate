@@ -372,7 +372,7 @@ class PythonCrapTests(FixtureCase):
 
 
     def test_never_imported_file_scores_at_zero_coverage(self) -> None:
-        self.write_config(crap_config(tests_pattern=r"^Ran (\d+) tests? in [0-9.]+s$"))
+        self.write_config(crap_config())
         self.add_default_test()
         self.add_file(
             "pkg/untested.py",
@@ -1503,7 +1503,6 @@ class SuiteUnionTests(FixtureCase):
             suites += (
                 f'\n[checks.tests-{name}]\nadapter = "tests"\n\n[checks.tests-{name}.python]\n'
                 f'run = ["{{python}}", "-m", "unittest", "tests/test_{name}.py"]\n'
-                f"tests_pattern = '^Ran (\\d+) tests? in'\n"
             )
         self.write_config('schema = 2\n\n[api_shape]\nerror_root = "errors.PackageError"\n' + suites)
         _result, document = self.run_json("--only", "crap", env=self.default_tool_env())

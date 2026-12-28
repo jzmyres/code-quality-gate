@@ -1,10 +1,9 @@
-"""Collect or replay pytest cases and doctest examples in an isolated child."""
+"""Collect or replay pytest cases in an isolated child."""
 from __future__ import annotations
 
 import ast
 import contextlib
 import dis
-import doctest
 import hashlib
 import inspect
 import io
@@ -12,11 +11,9 @@ import json
 import os
 import sys
 from argparse import Namespace
-from collections import Counter
-from collections.abc import Callable, Container, Generator
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import partial
-from getopt import gnu_getopt
 from importlib import import_module
 from itertools import compress
 from pathlib import Path
@@ -61,7 +58,8 @@ def assertion_digests(definitions: dict[str, str]) -> dict[str, str]:
     result = {}
     for name, definition in definitions.items():
         source = "if True:\n" + definition if definition.startswith((" ", "\t")) else definition
-        result[name] = _digest(_assertion_forms(ast.parse(source)))
+        forms = _assertion_forms(ast.parse(source))
+        result[name] = hashlib.sha256(json.dumps(forms).encode()).hexdigest()
     return result
 
 
@@ -69,10 +67,6 @@ def _assertion_forms(tree: ast.AST) -> list[str]:
     assertions = [(node.lineno, node.col_offset, ast.dump(node)) for node in ast.walk(tree)
                   if isinstance(node, (ast.Assert, ast.Call)) and _is_assertion(node)]
     return [form for _, _, form in sorted(assertions)]
-
-
-def _digest(forms: list[str]) -> str:
-    return hashlib.sha256(json.dumps(forms).encode()).hexdigest()
 
 
 def _import_name(error: ImportError) -> str | None:
@@ -305,132 +299,14 @@ def _pytest_probe(
     }
 
 
-def _run_doctest_example(
-    runner: doctest.DebugRunner, test: doctest.DocTest, options: int,
-) -> tuple[str, Failure | None]:
-    runner.optionflags = options
-    try:
-        runner.run(test, clear_globs=False)
-    except doctest.DocTestFailure:
-        return "failed", Failure(FailureKind.ASSERTION)
-    except doctest.UnexpectedException as error:
-        return "failed", describe_failure(error.exc_info[1])
-    skipped = test.examples[0].options.get(doctest.SKIP, bool(options & doctest.SKIP))
-    return ("skipped" if skipped else "passed"), None
-
-
-def _doctest_replay(
-    report: _ProbeReport, test: doctest.DocTest, names: list[str], selected: Container[str], options: int,
-) -> None:
-    indexes = {index for index, name in enumerate(names) if name in selected}
-    last = max(indexes, default=-1)
-    runner = doctest.DebugRunner(verbose=False)
-    for index, example in enumerate(test.examples[:last + 1]):
-        test.examples = [example]
-        outcome, failure = _run_doctest_example(runner, test, options)
-        if index not in indexes:
-            continue
-        name = names[index]
-        report["outcomes"][name] = outcome
-        if failure is not None:
-            report["failures"][name] = [failure]
-    test.globs.clear()
-
-
-def doctest_arguments(arguments: list[str]) -> tuple[list[str], int]:
-    """Parse doctest file arguments and option flags."""
-    switches, files = gnu_getopt(arguments, "vfo:", ["verbose", "fail-fast", "option="])
-    if not files:
-        raise ValueError("python -m doctest requires at least one file")
-    flags = 0
-    for option, value in switches:
-        if option in {"-o", "--option"}:
-            flags |= doctest.OPTIONFLAGS_BY_NAME[value]
-    return files, flags
-
-
-def _doctest_names(
-    source: str, examples: list[doctest.Example], seen: Counter[str],
-) -> list[str]:
-    names = []
-    for example in examples:
-        text = example.source.removesuffix("\n")
-        digest = _digest([example.source, example.want, example.exc_msg or ""])[:12]
-        base = f"{source}::{text!r} [{digest}]"
-        seen[base] += 1
-        names.append(base if seen[base] == 1 else f"{base}#{seen[base]}")
-    return names
-
-
-def _describe_doctest(report: _ProbeReport, names: list[str], examples: list[doctest.Example]) -> None:
-    for name, example in zip(names, examples, strict=True):
-        report["definitions"][name] = report["assertions"][name] = json.dumps(
-            [example.source, example.want, example.exc_msg, example.options], sort_keys=True,
-        )
-
-
-def _record_doctests(
-    report: _ProbeReport, path: Path, source: str, selected: Container[str], options: int,
-) -> None:
-    from pydoc import ErrorDuringImport
-
-    try:
-        if path.suffix == ".py":
-            from pydoc import importfile
-
-            sys.path.insert(0, str(path.parent))
-            try:
-                module = importfile(str(path))
-            finally:
-                del sys.path[0]
-            tests = doctest.DocTestFinder().find(module, name=f"{source}::{module.__name__}")
-        else:
-            text = path.read_text(encoding="utf-8")
-            tests = [
-                doctest.DocTestParser().get_doctest(
-                    text, {"__name__": "__main__"}, source, source, 0,
-                )
-            ]
-    except (Exception, SystemExit) as error:
-        report["collection_errors"][source] = f"{type(error).__name__}: {error}"
-        original = error.value if isinstance(error, ErrorDuringImport) else error
-        report["collection_failures"][source] = [describe_failure(original)]
-        return
-    seen: Counter[str] = Counter()
-    for test in tests:
-        names = _doctest_names(source, test.examples, seen)
-        report["tests"].update(dict.fromkeys(names, source))
-        if selected:
-            _doctest_replay(report, test, names, selected, options)
-        else:
-            _describe_doctest(report, names, test.examples)
-
-
-def _doctest_probe(arguments: list[str], selection: dict[str, str] | None) -> _ProbeReport:
-    filenames, options = doctest_arguments(arguments)
-    paths = {relative_source(file): Path(file) for file in filenames}
-    selected: Container[str] = ()
-    if selection is not None:
-        selected = selection.keys()
-        selected_files = set(selection.values())
-        paths = {source: path for source, path in paths.items() if source in selected_files}
-    report: _ProbeReport = {
-        "tests": {}, "outcomes": {}, "collection_errors": {}, "definitions": {},
-        "assertions": {}, "failures": {}, "collection_failures": {},
-    }
-    for source, path in paths.items():
-        _record_doctests(report, path, source, selected, options)
-    return report
-
-
 PYTEST = "pytest"
 HISTORICAL_PYTEST = "historical-pytest"
 type _Probe = Callable[[list[str], dict[str, str] | None], _ProbeReport]
 
-PROBES: dict[str, _Probe] = {
-    PYTEST: _pytest_probe, doctest.__name__: _doctest_probe,
+_CHILD_PROBES: dict[str, _Probe] = {
+    PYTEST: _pytest_probe,
+    HISTORICAL_PYTEST: partial(_pytest_probe, historical=True),
 }
-_CHILD_PROBES: dict[str, _Probe] = {**PROBES, HISTORICAL_PYTEST: partial(_pytest_probe, historical=True)}
 
 
 @dataclass(frozen=True)

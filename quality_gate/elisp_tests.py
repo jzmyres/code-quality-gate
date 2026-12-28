@@ -717,7 +717,7 @@ def _shard_reports(
 
 
 def _read_shards(
-    group: RunResult, _deadline: float, *, shards: _Shards, version: str, by_file: bool,
+    group: RunResult, *, shards: _Shards, version: str, by_file: bool,
 ) -> test_results.SuiteRead:
     CheckDeadline.mark("Emacs result validation")
     try:

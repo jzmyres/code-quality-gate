@@ -8,7 +8,6 @@ import importlib
 import io
 import json
 import os
-import re
 import shutil
 import signal
 import stat
@@ -16,7 +15,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest import mock
@@ -48,10 +46,10 @@ from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
 
 from quality_gate import (
-    adapters, output_patterns, pytest_cost, python_tests, regexrun, runner, suite_probe, suites, test_results,
+    adapters, pytest_cost, python_tests, runner, suite_probe, suites, test_results,
 )
 from quality_gate.adapter_core import AdapterContext
-from quality_gate.gate_result import CheckResult, CoverageEvidence
+from quality_gate.gate_result import CheckResult
 from quality_gate.resources import Sampler
 
 __all__ = ()
@@ -69,19 +67,11 @@ def assert_tests_pass(
     result: subprocess.CompletedProcess[str],
     document: dict[str, object],
     expected: int,
-    *,
-    cases_unmeasured: bool = False,
 ) -> dict[str, object]:
     case.assertEqual(result.returncode, 0, output(result))
     check = case.check_by_id(document, "tests")
     case.assertEqual(check["outcome"], "pass")
-    measurement: dict[str, object] = {"tests": expected}
-    if cases_unmeasured:
-        measurement["missing_readers"] = [
-            {"language": "python", "driver": driver, "paths": []}
-            for driver in ("test assertions", "test leaks")
-        ]
-    case.assertEqual(check["measurement"], measurement)
+    case.assertEqual(check["measurement"], {"tests": expected})
     return check
 
 
@@ -205,45 +195,33 @@ class PythonTestsTests(FixtureCase):
 
     def test_program_exhausting_memory_before_discovery_reports_its_bound(self) -> None:
         self.add_file(
-            "tests/suite.py",
+            "tests/test_suite.py",
             "import unittest\n"
             "bytearray(128 << 20)\n"
             "class Suite(unittest.TestCase):\n"
             "    def test_started(self):\n"
-            "        self.assertTrue(True)\n"
-            "unittest.main()\n",
+            "        self.assertTrue(True)\n",
         )
-        self.write_config(tests_config(run='["{python}", "tests/suite.py"]'))
+        self.write_config(tests_config())
         with mock.patch.object(runner, "PROCESS_MEMORY_BOUND", 64 << 20, create=True):
             result, document = self.run_tests()
         check = self.check_by_id(document, "tests")
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(check["outcome"], "fail", check)
-        reason = report_text(check, "reason")
-        self.assertIn("MemoryError", reason)
-        self.assertIn("process memory bound 64 MiB", reason)
+        self.assertIn("MemoryError", json.dumps(check))
+        self.assertIn("process memory bound 64 MiB", result.stderr)
         self.assertIn("MemoryError", result.stderr)
-        self.assertIn("check: tests: process memory bound 64 MiB", result.stderr)
-
-    def test_suite_failing_before_tests_reports_last_error_and_memory_bound(self) -> None:
-        message = "Memory allocation still failed after 10 retries, giving up"
-        self.write_config(tests_config(run=json.dumps(["bash", "tests/suite.sh"])))
-        self.add_file("tests/suite.sh", f"#!/bin/bash\nprintf '%s\\n' '{message}' >&2\nexit 1\n")
-        _result, check = self.failed_tests(message)
-        reason = report_text(check, "reason")
-        self.assertIn(message, reason)
-        self.assertIn(f"process memory bound {runner.RunLimits.memory_bound()}", reason)
 
     def test_early_failure_preserves_the_last_stderr_after_capture_and_later_stdout(self) -> None:
         message = "invalid fields: first; ;last"
         self.add_file(
-            "tests/suite.sh",
-            f"printf '%{runner.CAPTURE_LIMIT}s\\n' log >&2\n"
-            f"echo '{message}' >&2\n"
-            f"printf '%{runner.TAIL_LIMIT}s\\n' done\n"
-            "exit 1\n",
+            "tests/test_early.py",
+            "import os\n"
+            f"os.write(2, b'x' * {runner.CAPTURE_LIMIT})\n"
+            f"os.write(2, b'\\n{message}\\n')\n"
+            f"os.write(1, b'y' * {runner.TAIL_LIMIT})\n"
+            "os._exit(1)\n",
         )
-        self.write_config(tests_config(run='["bash", "tests/suite.sh"]'))
         _result, check = self.failed_tests("command exited 1")
         self.assertIn(message, report_text(check, "reason"))
 
@@ -460,10 +438,9 @@ class PythonTestsTests(FixtureCase):
             "    def test_crash(self):\n        import os\n        os._exit(3)\n",
         )
         _result, check = self.failed_tests("command exited 3")
-        self.assertEqual(
-            check["reason"],
-            f"command exited 3; process memory bound {runner.RunLimits.memory_bound()}",
-        )
+        reason = report_text(check, "reason")
+        self.assertIn("command exited 3", reason)
+        self.assertIn(f"process memory bound {runner.RunLimits.memory_bound()}", reason)
 
     def test_a_temporary_file_left_by_the_suite_fails(self) -> None:
         self.add_test(
@@ -480,22 +457,6 @@ class PythonTestsTests(FixtureCase):
         )
         self.assertIn("qg-left-", report_text(check, "reason"))
         assert_temporary_finding(self, check, entry="qg-left-", run="tests")
-
-    def test_a_bash_suite_leaving_a_temporary_file_fails(self) -> None:
-        self.write_config(tests_config(
-            run=json.dumps(["bash", "tests/suite.sh"]),
-            tests_pattern=r"^Ran (\d+) tests? in",
-        ))
-        self.add_file(
-            "tests/suite.sh",
-            "#!/bin/bash\n: > \"$TMPDIR/leftover.txt\"\nprintf 'Ran 1 test in 0.001s\\n'\n",
-        )
-        _result, check = self.failed_tests(
-            "1 entry (1 path) left in the suite's TMPDIR: leftover.txt"
-        )
-        assert_temporary_finding(self, check, entry="leftover.txt", run="tests")
-        self.assertEqual(report_text(check, "reason"),
-                         "1 entry (1 path) left in the suite's TMPDIR: leftover.txt")
 
     def test_more_entries_than_the_limit_end_with_and_n_more(self) -> None:
         names = [f"left-{index:02d}" for index in range(11)]
@@ -665,9 +626,7 @@ class PythonTestsTests(FixtureCase):
         )
 
     def test_all_skipped_tests_fail_as_no_test_executed(self) -> None:
-        self.write_config(
-            tests_config(skipped_pattern=r"skipped=(\d+)")
-        )
+        self.write_config(tests_config())
         self.add_test(
             "test_skipped",
             "    @unittest.skip('deliberate')\n"
@@ -679,74 +638,6 @@ class PythonTestsTests(FixtureCase):
             "zero tests is not a pass",
         )
         self.assertEqual(check["measurement"], {"tests": 0})
-
-    def test_summary_after_the_capture_limit_is_read_from_the_tail(self) -> None:
-        self.add_file(
-            "tests/long_summary.py",
-            "print('x' * (1024 * 1024 + 1))\n"
-            "print('Ran 3 tests in 0.1s')\n",
-        )
-        self.write_config(
-            tests_config(run='["{python}", "tests/long_summary.py"]')
-        )
-        result, document = self.run_tests()
-        assert_tests_pass(self, result, document, 3, cases_unmeasured=True)
-        self.assertIn("not measured: 1 (no test assertions reader)", result.stderr)
-
-    def test_an_opaque_test_command_reports_assertions_not_measured(self) -> None:
-        self.add_file(
-            "tests/opaque_summary.py",
-            "print('Ran 2 tests in 0.1s')\n",
-        )
-        self.write_config(
-            tests_config(run='["{python}", "tests/opaque_summary.py"]')
-        )
-        result, document = self.run_tests()
-        assert_tests_pass(self, result, document, 2, cases_unmeasured=True)
-        assertion_lines = [
-            line for line in result.stderr.splitlines() if "assertion" in line
-        ]
-        self.assertEqual(len(assertion_lines), 1, result.stderr)
-        self.assertTrue(assertion_lines[0].startswith("check: tests (tests): passed ("))
-        self.assertIn("not measured: 1 (no test assertions reader)", assertion_lines[0])
-
-    def test_a_lost_summary_names_the_capture_limit(self) -> None:
-        self.add_file(
-            "tests/long_summary.py",
-            "print('x' * (1024 * 1024 + 1), end='')\n"
-            "print('Ran 3 tests in 0.1s')\n"
-            "print('y' * (4096 - len('Ran 3 tests in 0.1s\\n')), end='')\n",
-        )
-        self.write_config(
-            tests_config(run='["{python}", "tests/long_summary.py"]')
-        )
-        self.unsupported_tests(
-            "output of 1052673 bytes exceeded the capture", "did not match"
-        )
-
-    def test_ambiguous_test_summary_is_unsupported(self) -> None:
-        self.add_file(
-            "tests/summary.py",
-            "print('Ran 1 test in 0.1s')\n"
-            "print('Ran 2 tests in 0.2s')\n",
-        )
-        self.write_config(
-            tests_config(run='["{python}", "tests/summary.py"]')
-        )
-        self.unsupported_tests("ambiguous test summary")
-
-    def test_ambiguous_test_summary_on_failure_is_unsupported(self) -> None:
-        self.add_file(
-            "tests/failing_summary.py",
-            "import sys\n"
-            "print('Ran 1 test in 0.1s')\n"
-            "print('Ran 2 tests in 0.2s')\n"
-            "sys.exit(1)\n",
-        )
-        self.write_config(
-            tests_config(run='["{python}", "tests/failing_summary.py"]')
-        )
-        self.unsupported_tests("ambiguous test summary")
 
     def test_failing_test_fails(self) -> None:
         self.add_test(
@@ -842,23 +733,6 @@ class PackageOrigin(unittest.TestCase):
         )
         self.assertEqual(check["measurement"], {"tests": 2})
 
-    def test_workers_token_expands_to_the_worker_count(self) -> None:
-        recorded_path = self.base / "workers.json"
-        self.add_file(
-            "tests/record_workers.py",
-            "import json, sys\n"
-            f"open({str(recorded_path)!r}, 'w', encoding='utf-8').write(json.dumps(sys.argv[1:]))\n"
-            "print('Ran 1 test in 0.001s')\n",
-        )
-        self.write_config(tests_config(run='["{python}", "tests/record_workers.py", "-n", "{workers}"]'))
-        result, document = self.run_tests()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
-        self.assertEqual(
-            json.loads(recorded_path.read_text(encoding="utf-8")),
-            ["-n", str(runner.Workers.default())],
-        )
-
     def test_shard_runner_refuses_a_policy_worker_count(self) -> None:
         self.add_test("test_unused", "    def test_passes(self):\n        pass\n")
         for arguments, detail in (
@@ -913,38 +787,6 @@ class PackageOrigin(unittest.TestCase):
             result, document = self.run_tests()
         assert_unreadable_cgroup(self, result, document, "tests", cpu_max)
 
-    def test_failed_command_without_summary_has_no_measurement(self) -> None:
-        self.add_file(
-            "tests/test_shards.py",
-            "import sys\nassert len(sys.argv) == 1\nprint('no summary')\nsys.exit(1)\n",
-        )
-        self.write_config(
-            tests_config(run='["{python}", "tests/test_shards.py"]')
-        )
-        _result, check = self.failed_tests("command exited 1", "no summary")
-        self.assertNotIn("measurement", check)
-        self.assertEqual(check["findings"], [])
-
-    def test_failed_command_with_zero_executed_tests_reports_counts(self) -> None:
-        self.add_file(
-            "tests/failing.py",
-            "import sys\n"
-            "print('Ran 1 test in 0.1s')\n"
-            "print('skipped=1')\n"
-            "sys.exit(1)\n",
-        )
-        self.write_config(
-            tests_config(
-                run='["{python}", "tests/failing.py"]',
-                skipped_pattern=r"skipped=(\d+)",
-            )
-        )
-        _result, check = self.failed_tests(
-            "command exited 1 and no test executed: 1 ran, 1 skipped",
-            "zero tests is not a pass",
-        )
-        self.assertEqual(check["measurement"], {"tests": 0})
-
     def test_timeout_reports_budget(self) -> None:
         marker = self.base / "test-started"
         self.write_config(tests_config(budget=1))
@@ -970,35 +812,6 @@ class PackageOrigin(unittest.TestCase):
         assert isinstance(duration, (int, float))
         self.assertGreaterEqual(duration, 0)
 
-    def test_ambiguous_skipped_summary_is_unsupported(self) -> None:
-        self.add_file(
-            "tests/summary.py",
-            "print('Ran 1 test in 0.1s')\n"
-            "print('skipped=0')\n"
-            "print('skipped=1')\n",
-        )
-        self.write_config(
-            tests_config(
-                run='["{python}", "tests/summary.py"]',
-                skipped_pattern=r"skipped=(\d+)",
-            )
-        )
-        self.unsupported_tests("ambiguous skipped summary")
-
-    def test_negative_skipped_count_is_unsupported(self) -> None:
-        self.add_file(
-            "tests/summary.py",
-            "print('Ran 1 test in 0.1s')\n"
-            "print('skipped=-1')\n",
-        )
-        self.write_config(
-            tests_config(
-                run='["{python}", "tests/summary.py"]',
-                skipped_pattern=r"skipped=(-?\d+)",
-            )
-        )
-        self.unsupported_tests("not a test count")
-
     def test_a_child_that_exits_without_saving_is_unsupported(self) -> None:
 
         """The child registers before it runs and exits before coverage saves its data."""
@@ -1021,17 +834,6 @@ class PackageOrigin(unittest.TestCase):
         _result, check = self.unsupported_tests("abrupt_child.py", "is missing")
         self.assertIn("coverage combination failed", report_text(check, "reason"))
 
-    def test_unmatched_tests_pattern_is_unsupported(self) -> None:
-        self.write_config(tests_config(tests_pattern=r"NEVER (\d+)"))
-        self.add_test(
-            "test_sample",
-            "    def test_one(self):\n        self.assertTrue(True)\n",
-        )
-        _result, check = self.unsupported_tests(
-            "tests_pattern", "did not match"
-        )
-        self.assertIn("did not match", report_text(check, "reason"))
-
     def test_missing_coverage_is_unsupported(self) -> None:
         self.add_production_source()
         self.add_test(
@@ -1041,6 +843,19 @@ class PackageOrigin(unittest.TestCase):
         self.use_tool_cache(self.base / "empty-tools")
         result, check = self.unsupported_tests("not installed", "tools fetch", env=self.env())
         self.assertIn("not installed", report_text(check, "reason"))
+
+    def test_missing_pytest_suite_is_reported_as_unavailable(self) -> None:
+        self.write_config(tests_config(run='["pytest", "tests"]'))
+        self.add_file("tests/test_sample.py", "def test_passes():\n    assert True\n")
+        git = shutil.which("git")
+        assert git is not None
+        bin_dir = self.base / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "git").symlink_to(git)
+        env = self.default_tool_env()
+        env["PATH"] = str(bin_dir)
+        _result, check = self.unsupported_tests("pytest command is missing", env=env)
+        self.assertIn("pytest command is missing", report_text(check, "reason"))
 
     def test_full_gate_leaves_the_coverage_install_byte_identical(self) -> None:
         source = coverage_tool._coverage_installation()
@@ -1715,88 +1530,22 @@ class CoverageRegistryTests(unittest.TestCase):
 
 class PythonTestsCheckHelperTests(unittest.TestCase):
     def setUp(self) -> None:
-        tests_pattern = r"^Ran ([0-9]+) tests? in"
-        skipped_pattern = r"skipped=([0-9]+)"
-        self.spec = python_tests._PythonTestsSpec(
-            run=(),
-            tests_pattern=tests_pattern,
-            tests_pattern_re=re.compile(tests_pattern, re.MULTILINE),
-            skipped_pattern=skipped_pattern,
-            skipped_pattern_re=re.compile(skipped_pattern, re.MULTILINE),
-            budget_seconds=600,
-        )
         self.check = policy.CheckDef(
             id="tests",
             adapter="tests",
             metric_version="test-count/1",
             evidence=("tests",),
-            spec=self.spec,
+            spec=python_tests.parse_spec(
+                {"run": ["{python}", "-m", "unittest"], "budget_seconds": 600},
+                Path("quality-gate.toml"), "checks.tests.python",
+            ),
             threshold=None,
         )
-
-    def finish_suite(
-        self, combined: str, data_dir: Path, *,
-        report: Path | None = None, child: runner.RunResult | None = None,
-    ) -> CheckResult:
-        if child is None:
-            child = runner.RunResult(
-                argv=(), execution="completed", returncode=0, stdout=combined.encode(),
-            )
-        context = replace(
-            fixture_context(root=data_dir, check=self.check, config=adapters.load_config(GATE)),
-            evidence_dir=data_dir.parent,
-        )
-        with (
-            mock.patch.object(python_tests, "_test_command", return_value=((), report)),
-            mock.patch.object(python_tests, "_tests_setup", return_value=(data_dir, [])),
-            mock.patch.object(test_results, "run", return_value=child),
-            contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()),
-        ):
-            return suites._run_tests(context)
-
-    def counts(self, combined: str) -> CheckResult:
-        data_dir = self.result_report_path().parent
-        evidence = test_results.CoverageEvidence(data_dir / ".coverage", data_dir / "coverage.ini", "")
-        with mock.patch.object(python_tests, "_tests_evidence", return_value=evidence):
-            return self.finish_suite(combined, data_dir)
 
     def result_report_path(self) -> Path:
         data_dir = Path(self.enterContext(tempfile.TemporaryDirectory())) / "data"
         data_dir.mkdir()
         return data_dir / "failed.json"
-
-    def test_instrumented_command_handles_pytest_unittest_doctest_and_other_launchers(self) -> None:
-        data_dir = Path("/data")
-        pytest_command, pytest_report = python_tests._instrumented_command(
-            Path("/repo"), ("{python}", "-m", "pytest", "tests"), data_dir
-        )
-        self.assertEqual(pytest_command[:1], ("{python}",))
-        self.assertEqual(pytest_command[1], str(Path(suite_probe.__file__).resolve()))
-        self.assertEqual(pytest_command[2], "--_qg-pytest-run")
-        self.assertEqual(pytest_command[4:], ("tests",))
-        self.assertEqual(pytest_report, data_dir / "pytest-results.json")
-        unittest_command, unittest_report = python_tests._instrumented_command(
-            Path("/repo"), ("python3", "-m", "unittest", "tests"), data_dir
-        )
-        self.assertEqual(unittest_command[:1], ("python3",))
-        self.assertEqual(unittest_command[1], str(Path(python_tests.test_shards.__file__).resolve()))
-        self.assertEqual(unittest_command[2], "--_qg-unittest-run")
-        self.assertEqual(unittest_report, data_dir / "unittest-results.json")
-        doctest_command = ("{python}", "-m", "doctest", "sample.py")
-        self.assertEqual(
-            python_tests._instrumented_command(Path("/repo"), doctest_command, data_dir),
-            (doctest_command, None),
-        )
-        with mock.patch.object(
-            python_tests, "_probe_command", return_value=("/usr/bin/python3", "pytest", ())
-        ):
-            other_command, other_report = python_tests._instrumented_command(
-                Path("/repo"), ("launcher", "tests"), data_dir
-            )
-        self.assertEqual(other_command[:2], (
-            "/usr/bin/python3", str(Path(suite_probe.__file__).resolve()),
-        ))
-        self.assertEqual(other_report, data_dir / "pytest-results.json")
 
     def test_pytest_record_handles_not_run_and_rejects_invalid_duration(self) -> None:
         from quality_gate.json_input import JsonObject
@@ -2257,175 +2006,6 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
             if execution == "budget":
                 self.assertIn("deadline:", result.reason or "")
                 self.assertIn("elapsed:", result.reason or "")
-
-    def test_counts_returns_a_matching_failure(self) -> None:
-        with mock.patch.object(
-            output_patterns, "pattern_matches", return_value=(None, None)
-        ), contextlib.redirect_stderr(io.StringIO()):
-            result = self.counts("ignored")
-        self.assertEqual(result.outcome, "error")
-        self.assertEqual(result.reason, "test summary matching failed")
-
-    def test_counts_marks_an_invalid_summary_unsupported(self) -> None:
-        with contextlib.redirect_stderr(io.StringIO()):
-            result = self.counts(
-                "Ran 1 test in 0.1s\nskipped=2"
-            )
-        self.assertEqual(result.outcome, "unsupported")
-        self.assertEqual(result.reason, "skipped 2 tests but only 1 ran")
-
-    def test_native_report_preserves_exit_status_with_ambiguous_summary(self) -> None:
-        report = self.result_report_path()
-        report.write_text('{"ids":[],"records":[],"fixtures":[]}', encoding="utf-8")
-        child = runner.RunResult(
-            argv=(), execution="completed", returncode=1,
-            stdout=b"Ran 1 test in 0.1s\nRan 2 tests in 0.2s\n",
-        )
-        result = self.finish_suite("", report.parent, report=report, child=child)
-        self.assertEqual(result.outcome, "unsupported")
-        self.assertTrue(
-            (result.reason or "").startswith("command exited 1; ambiguous test summary"), result.reason
-        )
-        self.assertEqual(result.report_fields["test_results"], [])
-
-    def test_counts_rejects_zero_executed_tests(self) -> None:
-        with contextlib.redirect_stderr(io.StringIO()):
-            result = self.counts(
-                "Ran 1 test in 0.1s\nskipped=1"
-            )
-        self.assertEqual(result.outcome, "fail")
-        self.assertEqual(result.measurement, {"tests": 0})
-        self.assertEqual(
-            result.reason,
-            "no test executed: 1 ran, 1 skipped; "
-            "zero tests is not a pass",
-        )
-
-    def test_counts_returns_the_executed_test_count(self) -> None:
-        with contextlib.redirect_stdout(io.StringIO()):
-            result = self.counts("Ran 3 tests in 0.1s\nskipped=1")
-        self.assertEqual(result.outcome, "pass")
-        self.assertEqual(
-            (result.tests_ran, result.tests_skipped, result.measurement, result.reader_gaps),
-            (3, 1, {"tests": 2}, (("python", "test assertions"), ("python", "test leaks"))),
-        )
-
-    def test_evidence_builds_the_pass_result(self) -> None:
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        evidence_dir = Path(temporary.name)
-        data_dir = evidence_dir / "data"
-        data_dir.mkdir()
-        coverage_tool.write_coverage_config(data_dir, data_dir)
-        with mock.patch.object(python_tests, "combine_coverage", return_value=None):
-            result = self.finish_suite("Ran 3 tests in 0.1s\nskipped=1", data_dir)
-        self.assertEqual(result.outcome, "pass")
-        self.assertEqual(result.measurement, {"tests": 2})
-        self.assertEqual(result.reader_gaps, (("python", "test assertions"), ("python", "test leaks")))
-        self.assertEqual(result.tests_ran, 3)
-        self.assertEqual(result.tests_skipped, 1)
-        self.assertEqual(
-            result.evidence_path,
-            evidence_dir / "combined" / ".coverage",
-        )
-        coverage = result.adapter_data
-        assert isinstance(coverage, CoverageEvidence)
-        self.assertEqual(coverage.configuration, data_dir / "coverage.ini")
-        self.assertEqual(
-            coverage.settings, coverage_tool.coverage_config_text(data_dir)
-        )
-
-
-class TestSummaryTests(unittest.TestCase):
-    def spec(
-        self,
-        tests_pattern: str = r"^Ran ([0-9]+) tests? in",
-        skipped_pattern: str | None = r"skipped=([0-9]+)",
-    ) -> python_tests._PythonTestsSpec:
-        return python_tests._PythonTestsSpec(
-            run=(),
-            tests_pattern=tests_pattern,
-            tests_pattern_re=re.compile(tests_pattern, re.MULTILINE),
-            skipped_pattern=skipped_pattern,
-            skipped_pattern_re=(
-                re.compile(skipped_pattern, re.MULTILINE)
-                if skipped_pattern is not None
-                else None
-            ),
-            budget_seconds=600,
-        )
-
-    def summarize(
-        self, spec: python_tests._PythonTestsSpec, output: str
-    ) -> tuple[int | None, int | None, str | None]:
-        patterns = {"tests": spec.tests_pattern}
-        if spec.skipped_pattern is not None:
-            patterns["skipped"] = spec.skipped_pattern
-        matches = regexrun._evaluate({"text": output, "patterns": patterns})
-        return output_patterns.summarize_matches(
-            spec, matches["tests"], matches.get("skipped", [])
-        )
-
-    def test_summary_counts_skipped_and_reports_errors(self) -> None:
-        spec = self.spec()
-        self.assertIsNotNone(spec.skipped_pattern_re)
-        ran, skipped, error = self.summarize(spec, "Ran 3 tests in 0.01s\nskipped=1")
-        self.assertEqual((ran, skipped, error), (3, 1, None))
-        ran, skipped, error = self.summarize(self.spec(), "no summary")
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("did not match", error or "")
-
-    def test_non_integer_counts_are_rejected(self) -> None:
-        ran, skipped, error = self.summarize(
-            self.spec(tests_pattern=r"^Ran ([A-Za-z]+) tests? in"),
-            "Ran many tests in 0.01s",
-        )
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("tests_pattern", error or "")
-        self.assertIn("not a test count", error or "")
-
-        ran, skipped, error = self.summarize(
-            self.spec(skipped_pattern=r"skipped=([A-Za-z]+)"),
-            "Ran 1 test in 0.01s\nskipped=many",
-        )
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("skipped_pattern", error or "")
-        self.assertIn("not a test count", error or "")
-
-    def test_ambiguous_skipped_summary_is_rejected(self) -> None:
-        ran, skipped, error = self.summarize(
-            self.spec(), "Ran 2 tests in 0.1s\nskipped=0\nskipped=1"
-        )
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("ambiguous skipped summary", error or "")
-
-    def test_negative_counts_are_rejected(self) -> None:
-        ran, skipped, error = self.summarize(
-            self.spec(skipped_pattern=r"skipped=(-?[0-9]+)"),
-            "Ran 2 tests in 0.1s\nskipped=-1",
-        )
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("not a test count", error or "")
-        ran, skipped, error = self.summarize(
-            self.spec(tests_pattern=r"^Ran (-?[0-9]+) tests? in"),
-            "Ran -1 test in 0.1s",
-        )
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertIn("not a test count", error or "")
-
-    def test_an_absent_optional_capture_is_zero(self) -> None:
-        ran, skipped, error = self.summarize(
-            self.spec(skipped_pattern=r"skipped(?:=([0-9]+))?"),
-            "Ran 1 test in 0.1s\nskipped",
-        )
-        self.assertEqual((ran, skipped, error), (1, 0, None))
-
-    def test_more_skipped_than_ran_is_rejected(self) -> None:
-        ran, skipped, error = self.summarize(
-            self.spec(), "Ran 1 test in 0.01s\nskipped=2"
-        )
-        self.assertEqual((ran, skipped), (None, None))
-        self.assertEqual(error, "skipped 2 tests but only 1 ran")
 
 
 class SuiteProbeEntryTests(unittest.TestCase):

@@ -29,7 +29,6 @@ adapter = "module_graph"
 adapter = "tests"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "."]
-tests_pattern = 'Ran (\d+) tests?'
 
 [checks.crap]
 adapter = "crap"

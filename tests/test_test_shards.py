@@ -7,7 +7,6 @@ import dis
 import importlib
 import io
 import json
-import math
 import os
 import resource
 import re
@@ -32,6 +31,7 @@ if TYPE_CHECKING:
 
 sys.path.insert(0, str(GATE))
 shards = importlib.import_module("quality_gate.test_shards")
+test_results = importlib.import_module("quality_gate.test_results")
 run_state = importlib.import_module("quality_gate.run_state")
 files_module = importlib.import_module("quality_gate.files")
 python_tests = importlib.import_module("quality_gate.python_tests")
@@ -182,6 +182,24 @@ class UnittestSelectionTests(_ShardFixture):
         self.assertEqual(sorted(document["ids"]), ["test_b.Target.test_selected", "test_c.Other.test_other"])
         self.assertEqual(sorted(record[1] for record in document["records"]), sorted(document["ids"]))
         self.report.unlink()
+
+    def test_unittest_refuses_a_native_count_that_disagrees_with_the_cases(self) -> None:
+        self.target.write_text(
+            "import unittest\n"
+            "class Sample(unittest.TestCase):\n"
+            "    def run(self, result):\n"
+            "        super().run(result)\n"
+            "        result.testsRun += 1\n"
+            "    def test_case(self):\n"
+            "        self.assertEqual(2 + 2, 4)\n",
+            encoding="utf-8",
+        )
+        status, output, _ = self.run_selection(
+            "--_qg-unittest-run", str(self.report), "discover", "-s", "tests", "-p", self.target.name,
+        )
+        self.assertNotEqual(status, 0, output)
+        self.assertIn("unittest counted 2 tests but started 1", output)
+        self.assertFalse(self.report.exists())
 
     def test_shards_and_unittest_run_only_the_selected_files(self) -> None:
         files = ("tests/test_b.py", "tests/test_c.py")
@@ -523,6 +541,7 @@ class ShardsTests(_ShardFixture):
         if command[0] == str(self.script):
             command = [
                 *command, *self.repository_arguments(),
+                "--result-report", str(self.temporary / "report.json"),
                 "--python-prefix", json.dumps(prefix), "--environment", json.dumps(environment),
             ]
         result = subprocess.run(
@@ -543,29 +562,13 @@ class ShardsTests(_ShardFixture):
         }
         return result, lines
 
-    def _adapter_counts(self, result: subprocess.CompletedProcess[str]) -> tuple[int | None, int | None]:
-        spec = python_tests.parse_spec(
-            {
-                "run": ["{python}", str(self.script), "-s", "tests"],
-                "tests_pattern": r"^Ran (\d+) tests? in",
-                "skipped_pattern": r"skipped=(\d+)",
-            },
-            self.root / "quality-gate.toml", "checks.tests",
-        )
-        summary = python_tests._tests_summary(
-            runner.RunResult(
-                argv=tuple(result.args),
-                execution=runner.ExecutionOutcome.COMPLETED,
-                returncode=result.returncode,
-                stdout=result.stdout.encode(),
-                stderr=result.stderr.encode(),
-            ),
-            math.inf,
-            spec,
-        )
-        self.assertIsNone(summary.error)
-        self.assertIsNone(summary.failure)
-        return summary.ran, summary.skipped
+    def _adapter_counts(self, result: subprocess.CompletedProcess[str]) -> tuple[int, int]:
+        records, error = python_tests._result_report(self.temporary / "report.json")
+        self.assertIsNone(error, result.stderr)
+        (self.temporary / "report.json").unlink()
+        assert records is not None
+        counts = test_results.count_outcomes(records)
+        return len(records), counts[test_results.Outcome.SKIPPED]
 
     def test_shards_coverage_and_adapter_counts_equal_serial(self) -> None:
         serial, expected_lines = self._covered_run(

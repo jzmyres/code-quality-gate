@@ -84,8 +84,6 @@ def verification_with_later_tests_and_crap_config() -> str:
         'adapter = "tests"\n'
         "[checks.tests2.python]\n"
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-        f"tests_pattern = {json.dumps(r'^Ran (\d+) tests? in')}\n"
-        f"skipped_pattern = {json.dumps(r'skipped=(\d+)')}\n\n"
     )
     text = text.replace(
         "[checks.verification]", tests2 + "[checks.audit]",
@@ -209,7 +207,6 @@ class VerificationTests(FixtureCase):
             '[checks.{id}]\nadapter = "tests"\n'
             '[checks.{id}.python]\n'
             'run = ["{{python}}", "-m", "unittest", "discover", "-s", "tests"]\n'
-            "tests_pattern = '^Ran (\\d+) tests? in'\n\n"
         )
         text = (
             "schema = 2\n\n"
@@ -240,7 +237,6 @@ class VerificationTests(FixtureCase):
             "\n[checks.late]\nadapter = \"tests\"\n"
             "[checks.late.python]\n"
             "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
-            "tests_pattern = '^Ran (\\d+) tests? in'\n"
         )
         self.write_config(text)
         result = self.run_qg("check")
@@ -256,65 +252,6 @@ class VerificationTests(FixtureCase):
             report_text(row, "subject") for row in report_rows(check_row, "findings")
             if ":not-run:" in report_text(row, "subject")
         ]
-
-    def _assert_doctest_passes(self) -> None:
-        self.add_file("tests/shell-tests.txt", ">>> 1 + 1\n2\n")
-        result, _document, check_row = self.run_verification()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(check_row["outcome"], "pass")
-        self.assertEqual(self._not_run_subjects(check_row), [], output(result))
-
-    def test_no_record_runner_counts_declared_test_files_and_reports_unrun_files(self) -> None:
-        self.write_config(
-            "schema = 2\n\n"
-            "[checks.tests]\nadapter = \"tests\"\n"
-            "[checks.tests.python]\n"
-            "run = [\"{python}\", \"-m\", \"doctest\", \"-v\", \"tests/shell-tests.txt\"]\n"
-            "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
-            "[checks.verification]\nadapter = \"verification\"\n"
-        )
-        self._assert_doctest_passes()
-        self.add_file(
-            "tests/test_unrun.py",
-            "import unittest\n\nclass Unrun(unittest.TestCase):\n"
-            "    def test_unrun(self):\n        self.assertTrue(True)\n",
-        )
-        result, _document, check_row = self.failed_verification()
-        not_run = [
-            (row["subject"], row["value"]) for row in report_rows(check_row, "findings")
-            if ":not-run:" in report_text(row, "subject")
-        ]
-        self.assertEqual(
-            not_run,
-            [("tests:tests:not-run:tests/test_unrun.py", 1)],
-            output(result),
-        )
-
-    def test_no_record_runner_shares_coverage_with_other_python_suite(self) -> None:
-        self.write_config(
-            "schema = 2\n\n"
-            "[checks.shell-tests]\nadapter = \"tests\"\n"
-            "[checks.shell-tests.python]\n"
-            "run = [\"{python}\", \"-m\", \"doctest\", \"-v\", \"tests/shell-tests.txt\"]\n"
-            "tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\\.$'\n\n"
-            "[checks.python-tests]\nadapter = \"tests\"\n"
-            "[checks.python-tests.python]\n"
-            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
-            "tests_pattern = '^Ran (\\d+) tests? in'\n\n"
-            "[checks.verification]\nadapter = \"verification\"\n"
-        )
-        self.add_test()
-        self._assert_doctest_passes()
-        self.add_file("tests/helper_unrun.py", "VALUE = 1\n")
-        result, _document, check_row = self.failed_verification()
-        self.assertEqual(
-            self._not_run_subjects(check_row),
-            [
-                "tests:python-tests:not-run:tests/helper_unrun.py",
-                "tests:shell-tests:not-run:tests/helper_unrun.py",
-            ],
-            output(result),
-        )
 
     def test_a_selected_test_file_missed_by_discovery_is_reported(self) -> None:
         self.add_file("tests/helper.py", "VALUE = True\n")

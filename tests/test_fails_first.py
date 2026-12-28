@@ -1,7 +1,6 @@
 """Exercise failing-first through the configured adapter in a real Git repository."""
 
 import contextlib
-import doctest
 import json
 import sys
 import tempfile
@@ -28,7 +27,6 @@ from support import (
     GATE,
     PYTHON_TEST_HEADER,
     SHARD_COMMAND,
-    SHARD_RUNNER,
     DrivenClock,
     FixtureCase,
     caller_environment,
@@ -36,7 +34,6 @@ from support import (
     report_field,
     report_object,
     report_rows,
-    report_strings,
     report_text,
     report_value,
 )
@@ -52,20 +49,10 @@ SUITE = r"""
 adapter = "tests"
 [checks.unit.python]
 run = @RUN@
-tests_pattern = '^Ran (\d+) tests? in'
 """.replace("@RUN@", SHARD_COMMAND)
 TEST_FILE = "tests/test_feature.py"
 TEST_ID = "test_feature.Feature.test_new"
 OLD_TEST_ID = "test_feature.Feature.test_old"
-DOCTEST_FILE = "tests/shell-tests.txt"
-DOCTEST_SUITE = r"""
-[checks.unit]
-adapter = "tests"
-[checks.unit.python]
-run = @RUN@
-tests_pattern = '^([0-9]+) tests? in [0-9]+ items?\.$'
-""".replace("@RUN@", json.dumps(["{python}", "-m", "doctest", "-v", DOCTEST_FILE]))
-
 OLD_TEST = """
 import a
 
@@ -760,183 +747,6 @@ class Feature(unittest.TestCase):
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["subject"], finding["status"]), (TEST_ID, "passed_on_base"))
 
-    def test_doctest_reports_proved_red_and_passed_on_base(self) -> None:
-        from quality_gate import suite_probe
-
-        source = DOCTEST_FILE
-        config = self.read_file("quality-gate.toml")
-        self.write_config(config.replace(SUITE, DOCTEST_SUITE))
-        setup = ">>> from a import answer\n"
-        self.add_file(source, setup)
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-
-        self.add_file("a.py", "answer = 2\n")
-        changed = ">>> answer\n2\n"
-        existing = ">>> answer > 0\nTrue\n"
-        self.add_file(source, setup + changed + existing)
-        result = self.check()
-        self.assertEqual(result["outcome"], "fail", result)
-        self.assertEqual(report_value(result, "measurement", "new_tests"), 2)
-        self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
-
-        with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", [str(self.repo), *sys.path]),
-              mock.patch.dict(sys.modules), mock.patch.object(doctest, "master", None)):
-            candidate = doctest.testfile(source, module_relative=False, verbose=False, report=False)
-            self.assertEqual(candidate, (0, 3))
-            collected = suite_probe._doctest_probe(["-v", source], None)
-            selection = collected["tests"]
-            setup_name, red_name, passed_name = selection
-            self.assertEqual(selection, dict.fromkeys((setup_name, red_name, passed_name), source))
-            replayed = suite_probe._doctest_probe(["-v", source], selection)
-            self.assertEqual(replayed["outcomes"], dict.fromkeys(selection, "passed"))
-
-        self.assertEqual(report_value(result, "measurement", "red_tests"), [red_name])
-        finding, = report_rows(result, "findings")
-        self.assertEqual(finding["subject"], passed_name)
-        self.assertEqual(finding["file"], source)
-        self.assertEqual(finding["status"], "passed_on_base")
-        self.assertTrue(finding["blocking"])
-
-        self.commit_all(f"Document existing doctest behavior\n\nCharacterization-Test: {passed_name}")
-        self.add_file(source, setup + existing + changed)
-        result = self.check()
-        self.assertEqual(result["outcome"], "pass", result)
-        finding, = report_rows(result, "findings")
-        self.assertEqual(finding["subject"], passed_name)
-        self.assertEqual(finding["status"], "exempted")
-        self.assertIn(source, passed_name)
-        self.assertIn("answer > 0", passed_name)
-
-    def test_doctest_replay_classifies_failures_and_keeps_example_options_local(self) -> None:
-        from quality_gate import suite_probe
-        from quality_gate.run_state import Failure, FailureKind
-
-        examples = (
-            ">>> print('oops')  # doctest: +ELLIPSIS\n"
-            "wrong...\n"
-            ">>> print(value)\n"
-            "rea...\n"
-            ">>> missing_definition\n"
-            ">>> print(value)\n"
-            "ready\n"
-            ">>> print(value)  # doctest: +SKIP\n"
-            ">>> 1 + * 2\n"
-            "Traceback (most recent call last):\n"
-            "SyntaxError: invalid syntax\n"
-        )
-        self.add_file(DOCTEST_FILE, examples)
-        with contextlib.chdir(self.repo):
-            discovery = suite_probe._doctest_probe([DOCTEST_FILE], None)
-            mismatch, strict, missing, shared, skipped, syntax = discovery["tests"]
-            self.add_file(DOCTEST_FILE, ">>> value = 'ready'\n" + examples)
-            replay = suite_probe._doctest_probe([DOCTEST_FILE], discovery["tests"])
-        self.assertEqual(discovery["assertions"].keys(), discovery["tests"].keys())
-        self.assertEqual(replay["outcomes"], {
-            mismatch: "failed", missing: "failed", shared: "passed", strict: "failed", skipped: "skipped",
-            syntax: "passed",
-        })
-        self.assertEqual(replay["failures"], {
-            mismatch: [Failure(FailureKind.ASSERTION)],
-            missing: [Failure(FailureKind.MISSING_DEFINITION, "missing_definition")],
-            strict: [Failure(FailureKind.ASSERTION)],
-        })
-
-    def test_doctest_names_ignore_neighbours_in_files_and_docstrings(self) -> None:
-        from quality_gate import python_tests
-
-        policy = self.read_file("quality-gate.toml")
-        first = ">>> print('first')\nfirst\n"
-        second = ">>> print('second')\nsecond\n"
-        for source, template in ((DOCTEST_FILE, "{}"), ("tests/example_docs.py", '"""\n{}"""\n')):
-            with self.subTest(source=source):
-                self.write_config(policy.replace(SUITE, DOCTEST_SUITE.replace(DOCTEST_FILE, source)))
-                self.add_file(source, template.format(">>> 1\n1\n" + first + second))
-                self.commit_all()
-                suite, original = self.unit_discovery()
-                deleted, first_id, second_id = original.tests
-
-                self.add_file(source, template.format(second + ">>> 20\n20\n" + first))
-                (self.base / "repository-files.json").write_text(json.dumps([source]), encoding="utf-8")
-                candidate = python_tests.probe_suite(self.repo, suite.spec, self.base, None)
-                moved, inserted, last = candidate.tests
-                self.assertEqual((moved, last), (second_id, first_id))
-                self.assertNotIn(deleted, candidate.tests)
-                self.assertNotIn(inserted, original.tests)
-
-                groups = self.changed_replays(suite, original)
-                test = fails_first._JudgedTest(inserted, source, "new")
-                self.assertEqual(groups, [fails_first._Replay(suite, {inserted: test}, base_started=True)])
-
-    def test_doctest_source_edit_without_expected_output_must_fail_on_base(self) -> None:
-        policy = self.read_file("quality-gate.toml")
-        self.write_config(policy.replace(SUITE, DOCTEST_SUITE))
-        setup = ">>> from a import answer\n"
-        self.add_file(DOCTEST_FILE, setup + ">>> value = answer\n")
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-
-        self.add_file("a.py", "answer = 2\n")
-        self.add_file(DOCTEST_FILE, setup + ">>> value = answer + 1\n")
-        result = self.check()
-        self.assertEqual(result["outcome"], "fail", result)
-        finding, = report_rows(result, "findings")
-        self.assertEqual((finding["kind"], finding["status"]), ("new", "passed_on_base"))
-        self.assertIn("value = answer + 1", report_text(finding, "subject"))
-
-    def test_identical_doctest_examples_are_distinct_and_all_run(self) -> None:
-        from quality_gate import suite_probe
-
-        source = "tests/duplicate_docs.py"
-        command = (
-            "import os; fd = os.open('duplicate-runs.txt', "
-            "os.O_APPEND | os.O_CREAT | os.O_WRONLY); "
-            "written = os.write(fd, b'x'); os.close(fd); written"
-        )
-        docstring = f'    """\n    >>> {command}\n    1\n    """\n'
-        self.add_file(source, f"def first():\n{docstring}\ndef second():\n{docstring}")
-        with (contextlib.chdir(self.repo), mock.patch.object(sys, "path", [str(self.repo), *sys.path]),
-              mock.patch.dict(sys.modules), mock.patch.object(doctest, "master", None)):
-            discovery = suite_probe._doctest_probe([source], None)
-            names = list(discovery["tests"])
-            self.assertEqual(len(names), 2)
-            replay = suite_probe._doctest_probe([source], discovery["tests"])
-        self.assertEqual(replay["outcomes"], dict.fromkeys(names, "passed"))
-        self.assertEqual((self.repo / "duplicate-runs.txt").read_text(encoding="utf-8"), "xx")
-        self.assertEqual(names[1], f"{names[0]}#2")
-        self.assertTrue(all(source in name and repr(command) in name for name in names))
-
-    def test_python_doctest_replays_named_example_from_file(self) -> None:
-        source = "tests/json.py"
-        suite = DOCTEST_SUITE.replace(DOCTEST_FILE, source)
-        self.write_config(self.config_path.read_text(encoding="utf-8").replace(SUITE, suite))
-        self.add_file("tests/probe_helper.py", "from a import answer\n")
-        module = "from probe_helper import answer\n\ndef example():\n"
-        self.add_file(source, module + "    pass\n")
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-
-        self.add_file("a.py", "answer = 2\n")
-        self.add_file(source, module + '    """\n    >>> answer\n    2\n    """\n')
-        result = self.assert_passes(1)
-        red_tests = report_strings(result, "measurement", "red_tests")
-        self.assertEqual(len(red_tests), 1)
-        name = red_tests[0]
-        self.assertIn(source, name)
-        self.assertIn(repr("answer"), name)
-
-    def test_unsupported_python_suite_names_command_and_supported_kinds(self) -> None:
-        command = ["sh", "tests/custom-launcher.sh"]
-        self.write_config(self.config_path.read_text(encoding="utf-8").replace(
-            SHARD_COMMAND, json.dumps(command),
-        ))
-        result = self.check()
-        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
-        reason = report_text(result, "reason")
-        self.assertIn(repr(tuple(command)), reason)
-        for kind in ("unittest", "test_shards.py", "pytest", "doctest"):
-            self.assertIn(kind, reason)
-
     def test_unittest_module_command_replays_native_ids(self) -> None:
         from quality_gate import test_shards
         from quality_gate.run_state import Failure, FailureKind
@@ -1099,46 +909,6 @@ class Feature(unittest.TestCase):
         result = self.assert_passes(0)
         finding, = report_rows(result, "findings")
         self.assertEqual((finding["kind"], finding["status"]), ("altered", "exempted"))
-
-    def test_changed_shell_doctest_and_new_example_are_rejudged(self) -> None:
-        from quality_gate import suite_probe
-
-        config = self.read_file("quality-gate.toml")
-        self.write_config(config.replace(SUITE, DOCTEST_SUITE))
-        setup = ">>> from a import answer\n"
-        self.add_file(DOCTEST_FILE, setup + ">>> answer\n1\n")
-        self.commit_all()
-        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
-
-        self.add_file("a.py", "answer = 2\n")
-        self.add_file(DOCTEST_FILE, setup + ">>> answer\n2\n>>> answer == 2\nTrue\n")
-        result = self.assert_passes(2)
-        self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
-        self.assertEqual(report_value(result, "measurement", "proved_red"), 2)
-        details = report_rows(result, "measurement", "red_test_details")
-        with contextlib.chdir(self.repo):
-            _, changed_name, added_name = suite_probe._doctest_probe([DOCTEST_FILE], None)["tests"]
-        self.assertEqual(details, [
-            {"subject": name, "file": DOCTEST_FILE, "kind": "new"}
-            for name in sorted((changed_name, added_name))
-        ])
-
-        source = ">>> True  # doctest: +ELLIPSIS\nTrue\n"
-        self.add_file(DOCTEST_FILE, source)
-        missing = "tests/missing.txt"
-        with contextlib.chdir(self.repo):
-            discovery = suite_probe._doctest_probe([DOCTEST_FILE, missing], None)
-        name, = discovery["tests"]
-        self.assertIn(DOCTEST_FILE, name)
-        self.assertIn(repr("True  # doctest: +ELLIPSIS"), name)
-        self.assertEqual(discovery["definitions"], {
-            name: json.dumps(["True  # doctest: +ELLIPSIS\n", "True\n", None, {doctest.ELLIPSIS: True}]),
-        })
-        self.assertIn("FileNotFoundError", discovery["collection_errors"][missing])
-        with contextlib.chdir(self.repo):
-            replay = suite_probe._doctest_probe([DOCTEST_FILE], {name: DOCTEST_FILE})
-        self.assertEqual(replay["definitions"], {})
-        self.assertEqual(replay["outcomes"], {name: "passed"})
 
     def test_changed_tests_require_comparable_definitions_for_existing_ids(self) -> None:
         from quality_gate.fails_first import _TestDefinition, _changed_tests
@@ -1848,7 +1618,7 @@ new_value = 2
 
     def test_python_probe_launch_failure_is_not_a_test_failure(self) -> None:
         missing_python = str(self.repo / "not-installed" / "python")
-        run = json.dumps([missing_python, SHARD_RUNNER, "-s", "tests"])
+        run = json.dumps([missing_python, "-m", "unittest", "discover", "-s", "tests"])
         self.write_config(self.config_path.read_text(encoding="utf-8").replace(
             SHARD_COMMAND, run,
         ))

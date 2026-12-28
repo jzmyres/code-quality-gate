@@ -5,7 +5,7 @@ expect = "flag"
 [files]
 "README.md" = "# fixture\n"
 ".gitignore" = "__pycache__/\n"
-"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
 "src/mod.py" = "def square(value):\n    if value == 1:\n        return 1\n    if value == 2:\n        return 4\n    if value == 3:\n        return 9\n    if value == 4:\n        return 16\n    if value == 5:\n        return 25\n    if value == 6:\n        return 36\n    return 0\n"
 "tests/test_programs.py" = "import pathlib\nimport sys\nimport unittest\n\nsys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / \"src\"))\nfrom mod import square\n\n\nclass Sample(unittest.TestCase):\n    def test_square(self):\n        self.assertEqual([square(value) for value in range(1, 8)], [1, 4, 9, 16, 25, 36, 0])\n"
 

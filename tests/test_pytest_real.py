@@ -293,16 +293,9 @@ class PytestRealTests(FixtureCase):
              "the suite command '{python} -m unittest tests.test_a' is not discovery with -s"),
             ("package load_tests", '["{python}", "-m", "unittest", "discover", "-s", "tests", "-t", "."]',
              "-t .' cannot load files by name: package tests/__init__.py defines load_tests"),
-            ("doctest", '["{python}", "-m", "doctest", "a.py"]',
-             "the suite command '{python} -m doctest a.py' (doctest) cannot select files"),
-            ("opaque", '["{python}", "run_suite.py"]', "the suite command cannot select files: "),
-            ("sharder", '["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
-             "the suite command cannot select files: expected unittest, test_shards.py, pytest or doctest: "
-             "('{python}', 'quality_gate/test_shards.py', '-s', 'tests')"),
         ):
             with self.subTest(case=label):
                 self.write_config(tests_config(run=run))
-                (self.repo / SHARD_RUNNER).unlink(missing_ok=True)
                 self.assertIn(reason, str(self._select(label, ["tests/test_a.py"], {"tests/test_a.py"})))
 
     def test_failing_pytest_finding_names_its_test_file(self) -> None:
@@ -439,7 +432,7 @@ class PytestRealTests(FixtureCase):
             "    from pkg.worker import worker_only\n"
             "    assert worker_only() == 42\n",
         )
-        self.write_config(crap_config(tests_pattern=r"(\d+) passed").replace(
+        self.write_config(crap_config().replace(
             '"unittest", "discover", "-s", "tests"', '"pytest", "-n", "2", "--dist=worksteal", "-q", "tests"',
         ))
         result, document = self.run_pytest_json("--full")
@@ -462,7 +455,6 @@ class PytestRealTests(FixtureCase):
         )
         policy = tests_config(
             run='["{python}", "-m", "pytest", "-n", "1", "-q", "tests"]',
-            tests_pattern=r"(\d+) passed",
         )
         self.write_config(policy)
         self.use_tool_cache(self.base / "empty-tools")

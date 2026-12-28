@@ -58,7 +58,6 @@ class HistoryReportTests(FixtureCase):
 adapter = "tests"
 [checks.tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
-tests_pattern = '^Ran (\d+) tests? in'
 
 [checks.crap]
 adapter = "crap"

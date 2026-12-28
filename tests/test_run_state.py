@@ -1,13 +1,10 @@
 """Exercise the run-state layout and JSON exchange with batch children."""
 from __future__ import annotations
 
-import contextlib
 import json
-import sys
 
 from support import GATE, FixtureCase
 
-from quality_gate import suite_probe
 from quality_gate.elisp import _batch_command
 from quality_gate.elisp_tests import ElispTestsSpec, probe_suite
 from quality_gate.json_input import load_json
@@ -39,39 +36,6 @@ class RunStateTests(FixtureCase):
         with self.assertRaisesRegex(OSError, r"Opening input file.*files\.json"):
             read_child(command, cwd=self.repo, budget=30)
 
-    def test_request_round_trip(self) -> None:
-        """Replay a selection in the Python child and retain its malformed-request error."""
-        state = RunState(self.base)
-        source = "example.txt"
-        example = ">>> 1 + 2\n3\n"
-        self.add_file(source, ">>> 0\n0\n" + example)
-        with contextlib.chdir(self.repo):
-            _, name = suite_probe._doctest_probe([source], None)["tests"]
-        state.write_repository_files([source])
-        request = state.write_request({name: source})
-        self.add_file(source, example)
-        self.assertEqual(request, self.base / "request.json")
-        probe = GATE / "quality_gate" / "suite_probe.py"
-        command = [sys.executable, "-I", "-B", str(probe), "doctest", str(request), str(state.result), source]
-        read_child(command, cwd=self.repo, budget=30)
-        self.assertEqual(read_result(state.result, load_json), {
-            "tests": {name: source}, "outcomes": {name: "passed"}, "collection_errors": {},
-            "definitions": {}, "assertions": {}, "failures": {}, "collection_failures": {},
-        })
-        request.write_text("{", encoding="utf-8")
-        with self.assertRaisesRegex(OSError, r"JSONDecodeError: Expecting property name"):
-            read_child(command, cwd=self.repo, budget=30)
-
-    def test_probe_request_parses_discovery_and_replay(self) -> None:
-        """Read both supported selection forms from the persisted request."""
-        state = RunState(self.base)
-        for selection in (None, {"example": "example.txt"}):
-            with self.subTest(selection=selection):
-                request = state.write_request(selection)
-                arguments = ["-v", "example.txt"]
-                parsed = _ProbeRequest.parse(["doctest", str(request), str(state.result), *arguments])
-                self.assertEqual(parsed, _ProbeRequest("doctest", selection, state.result, arguments))
-
     def test_probe_request_rejects_invalid_selections(self) -> None:
         """Reject malformed requests before a test probe reads the selection."""
         cases = (
@@ -82,7 +46,7 @@ class RunStateTests(FixtureCase):
         for content, error_type, message in cases:
             with self.subTest(content=content):
                 request = self.add_file("request.json", content)
-                argv = ["doctest", str(request), str(self.base / "result.json"), "example.txt"]
+                argv = ["pytest", str(request), str(self.base / "result.json"), "tests"]
                 with self.assertRaisesRegex(error_type, message):
                     _ProbeRequest.parse(argv)
 

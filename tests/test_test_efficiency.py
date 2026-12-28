@@ -312,16 +312,11 @@ class TestEvidenceTests(FixtureCase):
         self.assertEqual([finding["subject"] for finding in report_rows(check, "findings")], [name])
         self.assertEqual(report_rows(check, "test_results")[0]["outcome"], "failure")
 
-    def test_summary_coverage_and_temporary_failures_keep_valid_rows(self) -> None:
+    def test_coverage_and_temporary_failures_keep_valid_rows(self) -> None:
         self.setup_python()
         self.add_file("sample.py", "VALUE = 1\n")
         config = self.read_file("quality-gate.toml") + PRODUCTION_SOURCE
-        self.write_config(config.replace("Ran ", "Unmatched "))
-        check = self.gate_rows("tests", status=1)
-        self.assertIn("did not match", report_text(check, "reason"))
-        self.assertEqual(len(report_rows(check, "test_results")), 5)
         self.write_config(config)
-        self.clear_work_logs()
         error = python_tests.GateError("broken")
         with mock.patch.object(python_tests, "combine_coverage", side_effect=error):
             check = self.gate_rows("tests", status=1)
@@ -340,25 +335,13 @@ class TestEvidenceTests(FixtureCase):
         for filename in ("calls.log", "discovery.log"):
             (self.repo / filename).unlink()
 
-    def test_unittest_reports_cases_and_opaque_commands_keep_aggregate_counts(self) -> None:
+    def test_unittest_reports_cases_and_counts_them_from_its_records(self) -> None:
         self.setup_python()
         argv = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
-        self.write_config(tests_config(run=json.dumps(argv), skipped_pattern=r"skipped=(\d+)"))
+        self.write_config(tests_config(run=json.dumps(argv)))
         check = self.gate_rows("tests")
         self.assertEqual(check["measurement"], {"tests": 3})
         self.assertEqual(len(report_rows(check, "test_results")), 5)
-        self.clear_work_logs()
-        argv = [sys.executable, "-c", "print('Ran 5 tests in 1s')"]
-        self.write_config(tests_config(run=json.dumps(argv)))
-        check = self.gate_rows("tests")
-        self.assertEqual(check["measurement"], {
-            "tests": 5,
-            "missing_readers": [
-                {"language": "python", "driver": "test assertions", "paths": []},
-                {"language": "python", "driver": "test leaks", "paths": []},
-            ],
-        })
-        self.assertNotIn("test_results", check)
 
     def test_unittest_empty_discovery_writes_receipt_with_no_tests_exit(self) -> None:
         (self.repo / "tests").mkdir()

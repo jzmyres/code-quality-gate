@@ -131,7 +131,6 @@ def _suite_block(identifier: str) -> str:
         'adapter = "tests"',
         f"[checks.{identifier}.python]",
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-        "tests_pattern = '^Ran (\\d+) tests? in'",
     ])
 
 
@@ -155,7 +154,6 @@ class ResultTests(FixtureCase):
             "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\n"
             "[checks.smoke.python]\n"
             'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-            "tests_pattern = '^Ran (\\d+) tests? in'\n"
             'budget_seconds = 600\nreasons.budget_seconds = "exercise the check budget"\n'
         )
         self.commit_all()
@@ -264,12 +262,10 @@ class ResultTests(FixtureCase):
         self.assertIsNone(document["policy_sha256"])
 
     def adapter_configs(self) -> dict[str, str]:
-        pattern = json.dumps(r"Ran (\d+) tests")
         tests = (
             "\n[checks.tests]\nadapter = \"tests\"\n"
             "[checks.tests.python]\n"
             'run = ["{python}", "-m", "unittest"]\n'
-            f"tests_pattern = {pattern}\n"
         )
         crap = "\n[checks.crap]\nadapter = \"crap\"\npython = {}\n"
         return {
@@ -333,7 +329,6 @@ adapter = "module_graph"
 adapter = "tests"
 [checks.suite.python]
 run = {json.dumps(argv)}
-tests_pattern = 'Ran (\d+) tests?'
 
 [checks.lint]
 adapter = "source_chars"
@@ -627,14 +622,16 @@ adapter = "comments"
         self.default_tool_env()
         self.add_file(
             "tests/probe.py",
-            "import sys\nsys.stderr.write('fixture diagnostic')\nraise SystemExit(1)\n",
+            "import sys\nimport unittest\n\nclass Probe(unittest.TestCase):\n"
+            "    def test_failure(self):\n"
+            "        sys.stderr.write('fixture diagnostic\\n')\n"
+            "        self.fail('fixture diagnostic')\n",
         )
         self.write_config(_policy_with(["""
 [checks.diagnostic]
 adapter = "tests"
 [checks.diagnostic.python]
-run = ["{python}", "tests/probe.py"]
-tests_pattern = '(NOMATCH)'
+run = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "probe.py"]
 """])
         )
         log = self.merged_check(status=1)

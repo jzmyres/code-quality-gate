@@ -23,9 +23,9 @@ def crap_descriptor(language: str) -> AdapterDescriptor:
     return parts.descriptor
 
 
-def crap_config(*, tests_pattern: str = r"^Ran (\d+) tests? in") -> str:
+def crap_config() -> str:
     lines = [
-        *tests_config_lines(tests_pattern),
+        *tests_config_lines(),
         "",
         "[checks.crap]",
         'adapter = "crap"',

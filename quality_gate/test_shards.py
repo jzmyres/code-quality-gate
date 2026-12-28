@@ -462,6 +462,12 @@ class _ShardResult(_TextTestResult):
         self.started_cpu = cpu_time()
 
     @override
+    def stopTestRun(self) -> None:
+        super().stopTestRun()
+        if self.testsRun != len(self.started):
+            raise ValueError(f"unittest counted {self.testsRun} tests but started {len(self.started)}")
+
+    @override
     def addSuccess(self, test: unittest.TestCase) -> None:
         super().addSuccess(test)
         self.passed_tests.append(test)

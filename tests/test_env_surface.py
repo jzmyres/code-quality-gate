@@ -836,7 +836,16 @@ adapter = "env_surface"
         for relative in [*elisp_paths, "quality-gate.toml", "ruff.toml"]:
             destination = self.repo / relative
             destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(GATE / relative, destination, follow_symlinks=False)
+            if relative == "quality-gate.toml":
+                destination.write_text(
+                    (GATE / relative).read_text(encoding="utf-8").replace(
+                        'run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]',
+                        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
+                    ),
+                    encoding="utf-8",
+                )
+            else:
+                shutil.copy2(GATE / relative, destination, follow_symlinks=False)
         self.git("add", "-A", "-f")
 
         args = ("check", "--only", "env-surface", "--json")

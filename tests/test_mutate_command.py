@@ -26,7 +26,6 @@ TEST_CHECK = (
     'adapter = "tests"\n'
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-    'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
 )
 
 
@@ -687,10 +686,8 @@ class NativeSuiteTests(MutationCommandCase):
             "src/value.sh", env=self.default_tool_env(),
         ))
 
-    def assert_shell_baseline_error(
-        self, source: str, expected: str, *, policy: str = TEST_CHECK,
-    ) -> None:
-        self.use_policy(policy)
+    def assert_shell_baseline_error(self, source: str, expected: str) -> None:
+        self.use_policy(TEST_CHECK)
         self.add_file("src/value.sh", "value() {\n    test \"$1\" -eq 1\n}\n")
         self.add_file("tests/test_value.py", source)
         self.commit_all()
@@ -728,14 +725,11 @@ class NativeSuiteTests(MutationCommandCase):
 
     def test_suite_baseline_signal_names_function_and_cause(self) -> None:
         self.assert_shell_baseline_error(
-            "placeholder = True\n",
+            "import os\nimport signal\nimport unittest\n\n"
+            "class ValueTests(unittest.TestCase):\n"
+            "    def test_signal(self) -> None:\n"
+            "        os.kill(os.getpid(), signal.SIGTERM)\n",
             "terminated by signal 15",
-            policy=(
-                '\n[checks.tests]\nadapter = "tests"\n[checks.tests.python]\n'
-                'run = ["{python}", "-c", '
-                '"import os, signal; os.kill(os.getpid(), signal.SIGTERM)"]\n'
-                'tests_pattern = "^Ran ([0-9]+) tests? in"\n'
-            ),
         )
 
     def assert_native_result(

@@ -62,8 +62,7 @@ error_root = "errors.PackageError"
 adapter = "tests"
 
 [checks.tests.python]
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
+run = ["{python}", "-m", "unittest", "discover", "-s", "."]
 """
 
 
@@ -364,8 +363,7 @@ error_root = "errors.PackageError"
 adapter = "tests"
 
 [checks.tests.python]
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
+run = ["{python}", "-m", "unittest", "discover", "-s", "."]
 """
 
     def test_smallest_policy_passes_checks_with_a_submodule(self) -> None:
@@ -586,8 +584,7 @@ requires = "tests"
 adapter = "tests"
 
 [checks.more-tests.python]
-run = ["python3", "-c", "print(1)"]
-tests_pattern = '(\\d+)'
+run = ["{python}", "-m", "unittest", "discover", "-s", "."]
 """)
         try:
             config = load_config(self.repo)

@@ -36,8 +36,6 @@ PRODUCTION_SOURCE = """
 def tests_config(
     *,
     run: str = '["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-    tests_pattern: str = r"^Ran (\d+) tests? in",
-    skipped_pattern: str | None = None,
     budget: int | None = None,
 ) -> str:
     lines = [
@@ -49,10 +47,7 @@ def tests_config(
         'adapter = "tests"',
         "[checks.tests.python]",
         f"run = {run}",
-        f"tests_pattern = {json.dumps(tests_pattern)}",
     ]
-    if skipped_pattern is not None:
-        lines.append(f"skipped_pattern = {json.dumps(skipped_pattern)}")
     if budget is not None:
         lines.append(f"budget_seconds = {budget}")
         if budget:

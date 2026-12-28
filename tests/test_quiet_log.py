@@ -209,8 +209,14 @@ class Cases(unittest.TestCase):
     def test_ok(self):
         self.assertTrue(True)
 """)
-        self.add_file("tests/fail.py", "raise SystemExit(1)\n")
-        other = tests_config(run='["{python}", "tests/fail.py"]')
+        self.add_file(
+            "tests/fail.py",
+            "import unittest\n\nclass Fail(unittest.TestCase):\n"
+            "    def test_fail(self):\n        self.fail('deliberate')\n",
+        )
+        other = tests_config(
+            run='["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "fail.py"]',
+        )
         bad = other[other.index("[checks."):].replace("checks.tests", "checks.bad")
         self.write_config(tests_config() + bad)
         result, document = self.run_json(env=self.default_tool_env())

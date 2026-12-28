@@ -941,9 +941,6 @@ ADAPTER = AdapterDescriptor(
             "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
         ),
         limits=(
-            'Aggregate shell summary counts are unmeasured.',
-            'An unsupported Python test launcher leaves the check unmeasured and names the '
-            'supported launcher kinds.',
             'The public-name comparison for preserving changes cannot measure a changed '
             'language without a public-name reader, such as Bash.',
             'A test-only behaviour change is counted without replay against production code.',

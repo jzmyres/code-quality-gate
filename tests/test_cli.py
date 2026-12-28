@@ -176,8 +176,7 @@ class RepoMapCliTests(FixtureCase):
 
     def test_command_adapter_is_refused(self) -> None:
         self.write_config(BASE_CONFIG.replace(
-            'adapter = "source_chars"',
-            'adapter = "command"\nrun = ["python3", "-c", "print(1)"]\ntests_pattern = \'(\\d+)\'',
+            'adapter = "source_chars"', 'adapter = "command"',
         ))
         result = self.run_qg_process("standard")
         self.assertEqual(result.returncode, 2, output(result))

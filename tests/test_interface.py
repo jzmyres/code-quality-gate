@@ -507,8 +507,6 @@ api_shape.error_root = "quality_gate.policy.GateError"
 [checks.unit]
 adapter = "tests"
 python.run = ["{python}", "-m", "unittest"]
-python.tests_pattern = 'Ran (\d+) tests'
-python.skipped_pattern = 'skipped=(\d+)'
 
 [checks.ert]
 adapter = "tests"

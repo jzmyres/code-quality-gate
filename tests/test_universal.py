@@ -180,7 +180,7 @@ class OutsideCodeTests(SharedRepoCase):
             "    def test_sources(self):\n"
             "        self.assertTrue(any(Path('outside').rglob('*.el')))\n"
         ))
-        cls._failures.extend(self._read_sample(sources, "lisp", tests_config_lines(r"^Ran (\d+) tests? in")))
+        cls._failures.extend(self._read_sample(sources, "lisp", tests_config_lines()))
 
     def test_every_reading_check_finishes_on_the_installed_python_and_lisp(self) -> None:
         self.assertEqual({Path(name).suffix for name in self._files}, {".py", ".el"})
@@ -242,12 +242,16 @@ class RuleInvariantTests(unittest.TestCase):
         self.assertEqual([(path, text) for path, text in strings if _names_a_project(text)], [])
 
     def test_a_project_path_does_not_establish_the_shard_protocol(self) -> None:
+        from quality_gate.policy import ConfigError
+
         for script in ("quality_gate/test_shards.py", "vendor/gate/quality_gate/test_shards.py"):
-            spec = python_tests.parse_spec(
-                {"run": ["{python}", script, "-s", "checks"], "tests_pattern": "^Ran (.*)"},
-                GATE / "absent" / "quality-gate.toml", "checks.tests.python",
-            )
-            self.assertIsNone(spec.discovery, script)
+            with self.subTest(script=script):
+                with self.assertRaises(ConfigError) as raised:
+                    python_tests.parse_spec(
+                        {"run": ["{python}", script, "-s", "checks"]},
+                        GATE / "absent" / "quality-gate.toml", "checks.tests.python",
+                    )
+                self.assertIn("result for each test", str(raised.exception))
 
 
 if __name__ == "__main__":

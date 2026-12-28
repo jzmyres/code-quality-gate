@@ -42,21 +42,32 @@ SOURCES: dict[str, _Sources] = {
                 'print(greeting("reader"))\n'
             ),
             "tests/test_programs.py": (
-                '"""Run both programs as a reader does.\n\n'
-                ">>> import runpy\n>>> import subprocess\n>>> import sys\n"
-                '>>> sys.path.insert(0, "src")\n'
-                '>>> _ = runpy.run_path("src/welcome.py")\n'
-                "Hello, reader\n"
-                '>>> hail = ["bash", "src/hail.sh"]\n'
-                ">>> subprocess.run(hail, capture_output=True, text=True, check=True).stdout.strip()\n"
-                "'Hello, reader'\n"
-                '"""\n'
+                '"""Run both programs as a reader does."""\n'
+                "import pathlib\nimport subprocess\nimport sys\nimport unittest\n\n"
+                "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / 'src'))\n"
+                "from greeting import greeting\n\n\n"
+                "class Programs(unittest.TestCase):\n"
+                '    """Exercise the fixture programs."""\n\n'
+                "    def test_greeting(self) -> None:\n"
+                '        """Greet a friend."""\n'
+                "        self.assertEqual(greeting('friend'), 'Hello, friend')\n\n"
+                "    def test_welcome(self) -> None:\n"
+                '        """Run the welcome program."""\n'
+                "        run = subprocess.run(\n"
+                "            [sys.executable, 'src/welcome.py'],\n"
+                "            capture_output=True, text=True, check=True,\n"
+                "        )\n"
+                "        self.assertEqual(run.stdout.strip(), 'Hello, reader')\n\n"
+                "    def test_hail(self) -> None:\n"
+                '        """Run the hail program."""\n'
+                "        run = subprocess.run(\n"
+                "            ['bash', 'src/hail.sh'],\n"
+                "            capture_output=True, text=True, check=True,\n"
+                "        )\n"
+                "        self.assertEqual(run.stdout.strip(), 'Hello, reader')\n"
             ),
         },
-        suite=(
-            'run = ["{python}", "-m", "doctest", "-v", "tests/test_programs.py"]\n'
-            'tests_pattern = "^(\\\\d+) passed"\n'
-        ),
+        suite='run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n',
         policy='python_import_roots = ["src"]\n',
     ),
     SourceLanguage.LISP: _Sources(
@@ -96,20 +107,32 @@ SOURCES: dict[str, _Sources] = {
         suite='suite = "tests/salute-tests.el"\nload_path = ["src"]\n',
     ),
     SourceLanguage.BASH: _Sources(
-        programs=(SourceLanguage.BASH.value, shell_lint.SHELLCHECK, *SourceLanguage.BASH.tool_pins),
+        programs=(
+            SourceLanguage.BASH.value, shell_lint.SHELLCHECK,
+            *SourceLanguage.BASH.tool_pins, *SourceLanguage.PYTHON.tool_pins,
+        ),
+        suite='run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n',
         files={
             "src/hail.sh": (
                 "#!/bin/bash\nset -euo pipefail\n\n"
                 "hail() {\n    local reader=\"$1\"\n    printf 'Hello, %s\\n' \"$reader\"\n}\n\n"
                 "hail reader\n"
             ),
-            "tests/suite.sh": (
-                "#!/bin/bash\nset -euo pipefail\n\n"
-                "[[ $(bash src/hail.sh) == 'Hello, reader' ]]\n"
-                "printf 'Ran 1 test in 0.001s\\n'\n"
+            "tests/test_programs.py": (
+                '"""Run the hail program."""\n'
+                "import pathlib\nimport subprocess\nimport unittest\n\n"
+                "SYSPATH = str(pathlib.Path(__file__).resolve().parent.parent / 'src')\n\n\n"
+                "class Programs(unittest.TestCase):\n"
+                '    """Exercise the fixture program."""\n\n'
+                "    def test_hail(self) -> None:\n"
+                '        """Run the hail program."""\n'
+                "        run = subprocess.run(\n"
+                "            ['bash', SYSPATH + '/hail.sh'],\n"
+                "            capture_output=True, text=True, check=True,\n"
+                "        )\n"
+                "        self.assertEqual(run.stdout.strip(), 'Hello, reader')\n"
             ),
         },
-        suite='run = ["bash", "tests/suite.sh"]\ntests_pattern = "^Ran (\\\\d+) tests? in"\n',
     ),
 }
 
@@ -208,12 +231,15 @@ class IsolatedLanguageTests(_AcceptanceCase):
             policy = policy_for((language,), (language,))
         if language == SourceLanguage.PYTHON:
             files["tests/test_programs.py"] = (
-                '"""Check the greeting.\n\n'
-                '>>> import sys\n>>> sys.path.insert(0, "src")\n'
-                '>>> from greeting import greeting\n'
-                '>>> greeting("friend")\n'
-                "'Hello, friend'\n"
-                '"""\n'
+                '"""Check the greeting."""\n'
+                "import pathlib\nimport sys\nimport unittest\n\n"
+                "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / 'src'))\n"
+                "from greeting import greeting\n\n\n"
+                "class Programs(unittest.TestCase):\n"
+                '    """Exercise the greeting."""\n\n'
+                "    def test_greeting(self) -> None:\n"
+                '        """Greet a friend."""\n'
+                "        self.assertEqual(greeting('friend'), 'Hello, friend')\n"
             )
             files["ruff.toml"] = "line-length = 110\n"
         elif language == SourceLanguage.BASH:

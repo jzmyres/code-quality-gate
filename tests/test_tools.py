@@ -2051,13 +2051,16 @@ class ToolUseVerificationTests(FixtureCase):
         actual = self.payload_digest(destination)
         probe = self.add_file(
             "tests/probe.py",
-            f"open({str(sentinel)!r}, 'w').write('ran\\n')\n",
+            "import unittest\n\nclass Probe(unittest.TestCase):\n"
+            "    def test_marks(self):\n"
+            f"        open({str(sentinel)!r}, 'w').write('ran\\n')\n"
+            "        self.assertTrue(True)\n",
         )
         self.write_config(
             "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\n"
             "[checks.smoke.python]\n"
-            f"run = {json.dumps(['{python}', 'tests/probe.py'])}\n"
-            f"tests_pattern = {json.dumps(r'^Ran (\d+) tests?')}\n"
+            "run = "
+            f"{json.dumps(['{python}', '-m', 'unittest', 'discover', '-s', 'tests', '-p', 'probe.py'])}\n"
         )
         result, document = self.run_json(tools_dir=tools)
         self.unsupported_check(

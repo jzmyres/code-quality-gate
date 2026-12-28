@@ -85,7 +85,6 @@ class GuidanceTests(FixtureCase):
             BASE_CONFIG
             + "[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\n"
             "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
-            "tests_pattern = '^Ran (\\d+) tests? in'\n"
         )
         self.add_file(
             "tests/test_fail.py",

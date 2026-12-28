@@ -10,7 +10,6 @@ from unittest import mock
 from pathlib import Path
 
 from support import BASE_CONFIG, GATE, FixtureCase, output, with_clones
-from support_python_tests import tests_config
 from quality_gate import adapters
 from quality_gate.adapters import load_config
 from quality_gate.python_tests import _PythonTestsSpec
@@ -313,7 +312,6 @@ reasons.budget_seconds = "fixture cutoff"
             + '\n[checks.tests]\nadapter = "tests"\n'
             '[checks.tests.python]\n'
             'run = ["{python}", "-m", "unittest", "discover"]\n'
-            "tests_pattern = 'Ran (\\d+) tests'\n"
             "workers = 2\n",
             "checks.tests.python.workers",
             "allowed keys",
@@ -327,42 +325,45 @@ reasons.budget_seconds = "fixture cutoff"
                     + '\n[checks.tests]\nadapter = "tests"\n'
                     '[checks.tests.python]\n'
                     'run = ["{python}", "-m", "unittest", "discover"]\n'
-                    "tests_pattern = 'Ran (\\d+) tests'\n"
                     f"coverage = {value}\n",
                     "checks.tests.python.coverage",
                     "unknown key",
                 )
 
-    def test_python_tests_needs_a_tests_pattern(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "tests"\n'
-            '[checks.tests.python]\n'
-            'run = ["{python}", "-m", "unittest"]\n',
-            "checks.tests.python.tests_pattern",
-            "missing",
-        )
-
-    def test_patterns_beyond_the_regex_compiler_limits_are_policy_errors(self) -> None:
-        for key, config in (
-            ("tests_pattern", tests_config(tests_pattern="(a){99999999999}")),
-            ("tests_pattern", tests_config(tests_pattern="(a){" + "9" * 5000 + "}")),
-            ("skipped_pattern", tests_config(skipped_pattern="(" * 1000 + ")" * 1000)),
+    def test_python_tests_refuses_a_command_without_per_test_results(self) -> None:
+        for command, settings in (
+            (["{python}", "-m", "doctest", "-v", "tests/example.py"], "tests_pattern = '^([0-9]+) passed'"),
+            (["{python}", "tests/suite.py"], ""),
+            (["bash", "tests/suite.sh"], ""),
+            (["python3", "quality_gate/test_shards.py", "-s", "tests"], ""),
+            (["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"], ""),
         ):
-            with self.subTest(key=key):
-                self.config_error(config, f"checks.tests.python.{key}: expected a valid regular expression")
+            with self.subTest(command=command):
+                self.config_error(
+                    BASE_CONFIG
+                    + '\n[checks.tests]\nadapter = "tests"\n'
+                    '[checks.tests.python]\n'
+                    f"run = {json.dumps(command)}\n{settings}\n",
+                    "checks.tests.python.run",
+                    " ".join(command),
+                    "result for each test",
+                    "unittest",
+                    "test_shards.py",
+                    "pytest",
+                )
 
-    def test_python_tests_pattern_needs_one_capture_group(self) -> None:
-        self.config_error(
-            BASE_CONFIG
-            + '\n[checks.tests]\nadapter = "tests"\n'
-            '[checks.tests.python]\n'
-            'run = ["{python}", "-m", "unittest"]\n'
-            'tests_pattern = "Ran \\\\d+ tests"\n',
-            "checks.tests.python.tests_pattern",
-            "one capture group",
-            "0 capture groups",
-        )
+    def test_count_pattern_keys_are_unknown(self) -> None:
+        for key in ("tests_pattern", "skipped_pattern"):
+            with self.subTest(key=key):
+                self.config_error(
+                    BASE_CONFIG
+                    + '\n[checks.tests]\nadapter = "tests"\n'
+                    '[checks.tests.python]\n'
+                    'run = ["{python}", "-m", "unittest"]\n'
+                    f'{key} = "Ran (\\\\d+) tests"\n',
+                    f"checks.tests.python.{key}",
+                    "unknown key",
+                )
 
     def test_scalar_reader_messages_match_the_pre_table_readers(self) -> None:
         path = Path("/policy.toml")
@@ -498,11 +499,10 @@ reasons.budget_seconds = "fixture cutoff"
         self.assert_default_shard_workers(load_config(GATE))
 
     def test_shard_worker_policy_rejects_fixed_counts(self) -> None:
-        run = ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"]
+        run = ["{python}", "quality_gate/test_shards.py", "-s", "tests"]
         config = BASE_CONFIG.split("[checks.smoke]", 1)[0] + (
             '\n[checks.tests]\nadapter = "tests"\n'
             '[checks.tests.python]\nrun = ' + json.dumps(run) + '\n'
-            "tests_pattern = 'Ran (\\\\d+) tests'\n"
         )
         self.write_config(config)
         self.assert_default_shard_workers(load_config(self.repo))
@@ -601,7 +601,6 @@ error_root = "app.errors.AppError"
             with self.subTest(adapter=name):
                 settings = {'tests': (
                     '[checks.probe.python]\nrun = ["{python}", "-c", "print(1)"]\n'
-                    'tests_pattern = "(\\\\d+)"\n'
                 ), 'crap': '[checks.probe.python]\n'}.get(name, '')
                 policy = base + (
                     f'\n[checks.probe]\nadapter = "{name}"\nclasses = ["python"]\n' + settings
@@ -619,7 +618,7 @@ error_root = "app.errors.AppError"
     def test_completed_check_needs_an_argument_list(self) -> None:
         self.config_error(
             'schema = 2\n\n[checks.tests]\nadapter = "tests"\n'
-            '[checks.tests.python]\nrun = []\ntests_pattern = "Ran (\\\\d+) tests"\n',
+            '[checks.tests.python]\nrun = []\n',
             "checks.tests.python.run",
             "non-empty",
         )
@@ -627,8 +626,7 @@ error_root = "app.errors.AppError"
     def test_command_argument_with_nul_is_a_configuration_error(self) -> None:
         self.config_error(
             'schema = 2\n\n[checks.tests]\nadapter = "tests"\n'
-            '[checks.tests.python]\nrun = ["python3", "-c", "print(1)\\u0000"]\n'
-            'tests_pattern = "Ran (\\\\d+) tests"\n',
+            '[checks.tests.python]\nrun = ["python3", "-c", "print(1)\\u0000"]\n',
             "checks.tests.python.run[2]",
             "NUL",
         )

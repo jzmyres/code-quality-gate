@@ -184,7 +184,10 @@ class _Counts:
         return self.ran - self.skipped
 
     def describe(self, result: CheckResult, tool: dict[str, str] | None) -> None:
-        """Report actual case outcomes independently of the configured command's count pattern."""
+        """Report the outcomes counted from the suite's test records."""
+        result.measurement = {ResultField.TESTS: self.executed}
+        result.tests_ran = self.ran
+        result.tests_skipped = self.skipped
         version = f", {tool[ResultField.NAME]} {tool['version']}" if tool else ""
         result.summary = f"{self.executed} tests{version}"
         if self.skipped:
@@ -246,11 +249,11 @@ def _findings(
 
 
 def _assertion_findings(
-    records: Sequence[TestRecord] | None, location: str,
+    records: Sequence[TestRecord], location: str,
 ) -> list[FindingResult]:
     """Find passed tests that executed no assertion, including through helpers."""
     first: dict[str, TestRecord] = {}
-    for record in records or []:
+    for record in records:
         if record.outcome is Outcome.PASSED and record.assertions == 0:
             first.setdefault(record.name, record)
     return [
@@ -262,20 +265,18 @@ def _assertion_findings(
     ]
 
 
-def _assertions_unmeasured(records: Sequence[TestRecord] | None, result: CheckResult) -> bool:
+def _assertions_unmeasured(records: Sequence[TestRecord]) -> bool:
     """Identify unavailable assertion evidence for completed, otherwise passing cases."""
-    if records is None:
-        return result.outcome == CheckOutcome.PASS
     return any(record.outcome is Outcome.PASSED and record.assertions is None for record in records)
 
 
 def _apply_assertion_evidence(
-    language: str, records: Sequence[TestRecord] | None, location: str, result: CheckResult,
+    language: str, records: Sequence[TestRecord], location: str, result: CheckResult,
 ) -> None:
     """Attach assertion-free findings, name an assertion reader gap, and decide a passing result."""
     findings = _assertion_findings(records, location)
     result.findings = [*result.findings, *findings]
-    if _assertions_unmeasured(records, result):
+    if _assertions_unmeasured(records):
         result.add_reader_gap(language, "test assertions")
     if result.outcome == CheckOutcome.PASS and findings:
         result.outcome = CheckOutcome.FAIL
@@ -375,12 +376,6 @@ def _report_resources(
     return result
 
 
-def _zero_tests_reason(counts: _Counts) -> str | None:
-    if counts.executed == 0:
-        return f"no test executed: {counts.ran} ran, {counts.skipped} skipped; zero tests is not a pass"
-    return None
-
-
 def _apply_leftovers(
     result: CheckResult, directory: Path, *, reference: str, label: str,
 ) -> None:
@@ -400,10 +395,10 @@ def _apply_leftovers(
 
 
 def _record_memory_failures(
-    result: CheckResult, records: Sequence[TestRecord] | None, bound: str,
+    result: CheckResult, records: Sequence[TestRecord], bound: str,
 ) -> None:
     """Enforce allocation failures independently of native test expectations."""
-    for record in records or ():
+    for record in records:
         message = RunLimits.memory_failure(bound, record.name)
         if record.memory_exhausted or message in (record.failure_text or "").splitlines():
             result.add_failure(message)
@@ -479,34 +474,11 @@ class SuiteConfigurationError(SuiteExecutionError):
     """Name a misconfigured suite command or evidence setup."""
 
 
-@dataclass(frozen=True)
-class SuiteSummary:
-    """Keep aggregate measurements separate from the native test records."""
-    ran: int | None
-    skipped: int | None
-    error: str | None = None
-    ambiguous: bool = False
-    failure: SuiteExecutionError | None = None
-
-    def counts(self, child: RunResult) -> _Counts | None:
-        """Require a reliable summary unless the failed command supplied none."""
-        if self.failure is not None:
-            raise self.failure
-        if self.error is None:
-            assert self.ran is not None
-            assert self.skipped is not None
-            return _Counts(self.ran, self.skipped)
-        if child.returncode and not self.ambiguous:
-            return None
-        raise SuiteUnavailableError.invalid_report(child, self.error)
-
-
 @dataclass(frozen=True, kw_only=True)
 class SuiteRead:
     """Carry the records and measurement facts a language reader found in one run."""
     records: list[TestRecord] | None
     location: str
-    summary: SuiteSummary | None = None
     report: Path | None = None
     coverage: Callable[[], CoverageEvidence] | None = None
     evidence_path: Path | None = None
@@ -522,7 +494,7 @@ class SuiteRead:
 class SuiteLaunch:
     """Bind one language command to the reader of its report."""
     command: tuple[str, ...]
-    read: Callable[[RunResult, float], SuiteRead]
+    read: Callable[[RunResult], SuiteRead]
     stdin: bytes | None = None
     environment: Mapping[str, str] = field(default_factory=dict)
     worker_argument: bytes | None = None
@@ -597,7 +569,7 @@ class SuiteDriver:
                 ended_at = time.time()
                 output = child.combined_text
                 SuiteExecutionError.require_completed(child, check_run.budget_seconds)
-                read = launch.read(child, deadline)
+                read = launch.read(child)
             except SuiteExecutionError as error:
                 result = _failure_result(check_run, error)
                 failed_before_test = error.failed_before_test
@@ -659,24 +631,18 @@ def _join_records(first: CheckResult, second: CheckResult) -> None:
     for position, row in enumerate(rows):
         row["position"] = position
     second.report_fields["test_results"] = rows
-    second.test_records = first.test_records or second.test_records
-    second.test_sources = _combined_sources(first.test_sources, second.test_sources)
+    if first.test_sources is None or second.test_sources is None:
+        second.test_sources = None
+    else:
+        second.test_sources |= first.test_sources
     second.findings = [*first.findings, *second.findings]
     if second.tests_ran is None:
         return
-    assert first.tests_ran is not None and first.tests_skipped is not None
+    assert first.tests_ran is not None
+    assert first.tests_skipped is not None
     assert second.tests_skipped is not None
-    second.tests_ran += first.tests_ran
-    second.tests_skipped += first.tests_skipped
-    counts = _Counts(second.tests_ran, second.tests_skipped)
-    second.measurement = {ResultField.TESTS: counts.executed}
+    counts = _Counts(first.tests_ran + second.tests_ran, first.tests_skipped + second.tests_skipped)
     counts.describe(second, second.tool)
-
-
-def _combined_sources(first: frozenset[str] | None, second: frozenset[str] | None) -> frozenset[str] | None:
-    if first is None or second is None:
-        return None
-    return first | second
 
 
 def _failure_result(check_run: CheckRun, error: SuiteExecutionError) -> CheckResult:
@@ -721,30 +687,30 @@ def _annotate_command_failure(result: CheckResult, child: RunResult | None) -> N
         result.add_failure(tail)
 
 
-def _counts_from(read: SuiteRead, child: RunResult) -> tuple[_Counts | None, _Counts | None]:
-    """Return the counts used for the verdict and the observed cases for the log."""
-    summary = read.summary.counts(child) if read.summary else None
-    if read.records is None:
-        return summary, summary
-    outcomes = count_outcomes(read.records)
+def _counts_from(read: SuiteRead, child: RunResult) -> _Counts:
+    """Count the case outcomes the suite reported, never a count printed by its command."""
+    records = read.records
+    if records is None:
+        raise SuiteExecutionError.invalid_report(child, "suite gave no result for each test")
+    for position, record in enumerate(records, 1):
+        if not record.name.strip():
+            raise SuiteExecutionError.invalid_report(child, f"unnamed test at result {position}")
+    outcomes = count_outcomes(records)
     unfinished = outcomes[Outcome.NOT_RUN]
-    native = _Counts(len(read.records) - unfinished, outcomes[Outcome.SKIPPED], unfinished)
-    if unfinished or native.executed == 0:
-        return native, native
-    return summary or native, native
+    return _Counts(len(records) - unfinished, outcomes[Outcome.SKIPPED], unfinished)
 
 
-def _case_problem(counts: _Counts | None, failures: Sequence[TestRecord]) -> str | None:
+def _case_problem(counts: _Counts, failures: Sequence[TestRecord]) -> str | None:
     if failures:
         details = "; ".join(
             f"{record.name}: {record.failure_text or record.native_outcome}" for record in failures
         )
         return f"unexpected test results: {details}"
-    if counts is None:
-        return None
     if counts.unfinished:
         return "did not complete all selected tests"
-    return _zero_tests_reason(counts)
+    if counts.executed == 0:
+        return f"no test executed: {counts.ran} ran, {counts.skipped} skipped; zero tests is not a pass"
+    return None
 
 
 def _command_problem(child: RunResult, read: SuiteRead, findings: Sequence[FindingResult]) -> str | None:
@@ -762,16 +728,11 @@ def _suite_verdict(
 ) -> CheckResult:
     if read.selection_empty:
         return check_run.no_selected_test()
-    counts, observed = _counts_from(read, child)
+    counts = _counts_from(read, child)
     result = check_run.result(
         CheckOutcome.PASS, diagnostics=child.diagnostics(), budget_seconds=check_run.budget_seconds,
     )
-    if counts is not None:
-        assert observed is not None
-        result.measurement = {ResultField.TESTS: counts.executed}
-        result.tests_ran = counts.ran
-        result.tests_skipped = counts.skipped
-        observed.describe(result, read.tool)
+    counts.describe(result, read.tool)
     command = _command_problem(child, read, findings)
     problem = _case_problem(counts, failures)
     if command is None:
@@ -797,7 +758,6 @@ def _attach_evidence(
     if read.records is not None:
         result.report_fields["test_results"] = _native_rows(read.records, sampler)
         result.test_sources = _executed_sources(read.records)
-        result.test_records = True
 
 
 def _with_coverage(check_run: CheckRun, result: CheckResult, read: SuiteRead) -> CheckResult:
@@ -814,7 +774,8 @@ def _finish_suite(
     check_run: CheckRun, child: RunResult, read: SuiteRead, *, sampler: Sampler | None = None,
 ) -> CheckResult:
     """Judge the records before collecting coverage and checking the run's private directories."""
-    failures = _failures(read.records or [])
+    records = read.records or []
+    failures = _failures(records)
     findings = _findings(failures, read.location)
     try:
         result = _suite_verdict(check_run, child, read, findings, failures)
@@ -824,10 +785,10 @@ def _finish_suite(
     result.findings = findings
     _attach_evidence(result, read, sampler)
     if not read.selection_empty:
-        _record_memory_failures(result, read.records, child.memory_bound_text)
+        _record_memory_failures(result, records, child.memory_bound_text)
         language = check_run.check.suite_language
         assert language is not None
-        _apply_assertion_evidence(language, read.records, read.location, result)
+        _apply_assertion_evidence(language, records, read.location, result)
         _apply_leak_evidence(language, result, measured=read.leaks_measured)
     if result.outcome == CheckOutcome.PASS:
         for label, directory in read.leftovers:

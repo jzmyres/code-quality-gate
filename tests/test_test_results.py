@@ -26,7 +26,7 @@ __all__ = ()
 
 
 class SuiteResultsTests(unittest.TestCase):
-    def judge(self, records: list[TestRecord]) -> CheckResult:
+    def judge(self, records: list[TestRecord] | None) -> CheckResult:
         check = CheckDef(
             id="tests", adapter="tests", metric_version="test-count/1", evidence=("tests",),
             spec=elisp_tests.ElispTestsSpec("suite.el", (), 60), threshold=None,
@@ -49,6 +49,19 @@ class SuiteResultsTests(unittest.TestCase):
                 self.assertEqual(result.measurement, {"tests": 0})
                 self.assertEqual((result.tests_ran, result.tests_skipped), (total, total))
                 self.assertEqual(result.findings, [])
+
+    def test_a_suite_without_per_test_results_leaves_the_check_unsatisfied(self) -> None:
+        result = self.judge(None)
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("no result for each test", result.reason or "")
+        self.assertEqual(result.measurement, None)
+
+    def test_an_unnamed_result_cannot_count_as_an_executed_test(self) -> None:
+        record = TestRecord("", Outcome.PASSED, 0.1, None, "passed", 0, assertions=1)
+        result = self.judge([record])
+        self.assertEqual(result.outcome, "fail")
+        self.assertIn("unnamed test", result.reason or "")
+        self.assertIsNone(result.measurement)
 
     def test_passed_test_without_assertions_fails_with_a_finding(self) -> None:
         record = TestRecord(
@@ -85,36 +98,6 @@ class SuiteResultsTests(unittest.TestCase):
         self.assertEqual(finding.measurement, {
             "failure": "sys.path: added ['/leaked-path']", "outcome": "leak",
         })
-
-    def test_python_leak_evidence_is_named_only_for_an_unmeasured_passing_suite(self) -> None:
-        check = adapters.load_config(GATE).checks["tests"]
-        passed = TestRecord("passing", Outcome.PASSED, 0.1, None, "passed", 0, assertions=1)
-        failed = replace(
-            passed, outcome=Outcome.FAILED, failure_text="failed", native_outcome="failed",
-        )
-
-        def gaps(driver: str, record: TestRecord | None) -> tuple[tuple[str, str], ...]:
-            child = RunResult(
-                argv=(), execution="completed",
-                returncode=record is not None and record.outcome is not Outcome.PASSED,
-            )
-            read = test_results.SuiteRead(
-                records=None if record is None else [record],
-                location=driver,
-                report=Path(f"{driver}-results.json"),
-                summary=test_results.SuiteSummary(1, 0),
-                leaks_measured=driver == "unittest" and record is not None,
-            )
-            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-                result = test_results._finish_suite(
-                    CheckRun(check, "check: tests"), child, read,
-                )
-            return result.reader_gaps
-
-        self.assertEqual(gaps("unittest", passed), ())
-        self.assertEqual(gaps("pytest", passed), (("python", "test leaks"),))
-        self.assertEqual(gaps("pytest", failed), ())
-        self.assertEqual(gaps("unittest", None), (("python", "test assertions"), ("python", "test leaks")))
 
     def test_assertion_free_passing_test_keeps_an_existing_failure_reason(self) -> None:
         failing = TestRecord(
@@ -434,7 +417,6 @@ class CrossLanguageSuiteVerdictTests(FixtureCase):
 adapter = "tests"
 [checks.pytest.python]
 run = ["{python}", "-m", "pytest"]
-tests_pattern = '^Ran ([0-9]+) tests? in'
 [checks.lisp]
 adapter = "tests"
 [checks.lisp.lisp]

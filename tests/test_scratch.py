@@ -28,14 +28,20 @@ class ScratchTests(FixtureCase):
         self.scratch.mkdir()
         self.scratch_env = {"TMPDIR": str(self.scratch)}
 
-    def configure_command(self, *command: str) -> None:
-        """Commit a fixture with the given command as its only check."""
+    def configure_command(self, body: str) -> None:
+        """Commit a fixture whose unit suite runs BODY as its test action."""
         (self.repo / "a.py").unlink(missing_ok=True)
+        indented = "\n".join(f"        {line}" for line in body.strip("\n").splitlines())
+        self.add_file(
+            "tests/test_smoke.py",
+            "import os\nimport pathlib\nimport shutil\nimport tempfile\nimport time\n"
+            "import unittest\n\nclass Smoke(unittest.TestCase):\n"
+            "    def test_action(self):\n" + indented + "\n        self.assertTrue(True)\n",
+        )
         self.write_config(
             "schema = 2\n\n[checks.smoke]\nadapter = \"tests\"\n"
             "[checks.smoke.python]\n"
-            f"run = {json.dumps(list(command))}\n"
-            "tests_pattern = '(1)'\n"
+            'run = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "test_smoke.py"]\n'
         )
         self.commit_all()
 
@@ -43,11 +49,12 @@ class ScratchTests(FixtureCase):
         """Clear child scratch after a clean pass, a leftover pass, and a failed run."""
         for code, clean in ((0, True), (0, False), (3, False)):
             with self.subTest(code=code, clean=clean):
-                cleanup = "shutil.rmtree(path); " if clean else ""
+                cleanup = "shutil.rmtree(path)" if clean else "pass"
+                crash = "os._exit(3)" if code else ""
                 self.configure_command(
-                    "python3", "-c",
-                    "import shutil, tempfile; path = tempfile.mkdtemp(); print(1); "
-                    f"{cleanup}raise SystemExit({code})",
+                    "path = tempfile.mkdtemp()\n"
+                    f"{cleanup}\n"
+                    f"{crash or 'pass'}\n"
                 )
                 result = self.run_qg_process(
                     "check", "--only", "smoke", "--json", env=self.scratch_env,
@@ -66,9 +73,9 @@ class ScratchTests(FixtureCase):
         """Wait for child scratch before terminating the parent gate."""
         ready = self.base / "child-ready"
         self.configure_command(
-            "python3", "-c",
-            "import os, pathlib, tempfile, time; tempfile.mkdtemp(); "
-            f"pathlib.Path({str(ready)!r}).write_text(str(os.getpid())); time.sleep(30)",
+            "tempfile.mkdtemp()\n"
+            f"pathlib.Path({str(ready)!r}).write_text(str(os.getpid()))\n"
+            "time.sleep(30)\n"
         )
         fixture_runner = self.fixture_runner()
         source = fixture_runner.read_text(encoding="utf-8")
@@ -116,7 +123,7 @@ class ScratchTests(FixtureCase):
         old = time.time() - 7 * 3600
         for directory in (stale, held):
             os.utime(directory, (old, old))
-        self.configure_command("python3", "-c", "print(1)")
+        self.configure_command("pass")
         fd = os.open(held, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX)
@@ -177,12 +184,21 @@ class ScratchTests(FixtureCase):
         source = self.base / "native-fixture.el"
         source.write_text(";; -*- lexical-binding: t; -*-\n(defun qg-native-fixture () 42)\n")
         evidence = self.base / "native-path"
-        self.configure_command(
-            emacs, "-Q", "--batch", "--eval",
-            f'(progn (require \'comp) (let ((eln (native-compile {json.dumps(str(source))}))) '
-            f'(unless (file-exists-p eln) (error "Missing compiled output")) '
-            f'(with-temp-file {json.dumps(str(evidence))} (insert eln))) (princ 1))',
+        (self.repo / "a.py").unlink()
+        self.add_file(
+            "tests/smoke.el",
+            "(require 'comp)\n"
+            "(ert-deftest compile-fixture ()\n"
+            f"  (let ((eln (native-compile {json.dumps(str(source))})))\n"
+            "    (should (file-exists-p eln))\n"
+            f"    (with-temp-file {json.dumps(str(evidence))} (insert eln))))\n"
+            "(ert-run-tests-batch-and-exit t)\n",
         )
+        self.write_config(
+            'schema = 2\n[checks.smoke]\nadapter = "tests"\n'
+            '[checks.smoke.lisp]\nsuite = "tests/smoke.el"\n'
+        )
+        self.commit_all()
         result = self.run_qg_process("check", "--only", "smoke", env=self.scratch_env)
         self.assertEqual(result.returncode, 0, output(result))
         path = Path(evidence.read_text())

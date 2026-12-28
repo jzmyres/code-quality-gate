@@ -36,7 +36,6 @@ adapter = "source_chars"
 adapter = "tests"
 [checks.tests.python]
 run = @SHARD_COMMAND@
-tests_pattern = '^Ran (\d+) tests? in'
 """.replace("@SHARD_COMMAND@", SHARD_COMMAND)
 
 CRAP = """\
@@ -75,7 +74,6 @@ RUNTIME_CONFIG = CONFIG.replace(
 adapter = "tests"
 [checks.lint.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests", "-p", "runtime_check.py"]
-tests_pattern = '^Ran (\\d+) tests? in'
 """,
 )
 

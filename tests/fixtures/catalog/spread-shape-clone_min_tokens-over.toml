@@ -5,5 +5,5 @@ expect = "flag"
 [files]
 "README.md" = "# fixture\n"
 ".gitignore" = "__pycache__/\n"
-"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
 "src/mod.py" = "def first(value):\n    value = value + 1\n    value = value * 2\n    value = value - 3\n    value = value / 4\n    value = value * 5\n    value = value - 6\n    return value\n\n\ndef second(item):\n    item = item + 1\n    item = item * 2\n    item = item - 3\n    item = item / 4\n    item = item * 5\n    item = item - 6\n    return item\n\n\nfirst(1)\nsecond(2)\n"

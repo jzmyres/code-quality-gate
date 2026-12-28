@@ -137,7 +137,6 @@ def shape_checks(adapter: str) -> str:
 adapter = "tests"
 [checks.fixture-tests.python]
 run = ["{{python}}", "-m", "unittest"]
-tests_pattern = '^Ran ([0-9]+) tests? in'
 
 [checks.fixture-crap]
 adapter = "crap"

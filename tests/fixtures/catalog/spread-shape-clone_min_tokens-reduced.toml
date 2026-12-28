@@ -5,5 +5,5 @@ expect = "pass"
 [files]
 "README.md" = "# fixture\n"
 ".gitignore" = "__pycache__/\n"
-"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
+"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
 "src/mod.py" = "def shared(value):\n    value = value + 1\n    value = value * 2\n    value = value - 3\n    value = value / 4\n    value = value * 5\n    value = value - 6\n    return value\n\n\nshared(1)\nshared(2)\n"

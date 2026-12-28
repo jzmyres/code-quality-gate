@@ -116,8 +116,8 @@ def _suite_coverage(context: AdapterContext) -> tuple[dict[str, list[str]], set[
         measured[identifier] = files
         assert isinstance(check.spec, DeclaredSuite)
         accounted.update(check.spec.declared_paths)
-        if result.test_sources is not None:
-            accounted.update(result.test_sources)
+        assert result.test_sources is not None
+        accounted.update(result.test_sources)
     if measured:
         accounted.intersection_update(inventory)
         files = sorted(accounted.union(*measured.values()))
@@ -141,7 +141,7 @@ def _passing_suites(context: AdapterContext) -> dict[str, CheckResult]:
 
 def _missing_suite_evidence(result: CheckResult, files: list[str]) -> str | None:
     """Identify the evidence missing from the unrun-test rule for this suite, first match wins."""
-    if result.test_records and result.test_sources is None:
+    if result.test_sources is None:
         return "test source"
     return None if files else "suite file"
 
@@ -401,9 +401,6 @@ ADAPTER = AdapterDescriptor(
         ),
         limits=(
             'Only Python CRAP supplies excluded-line evidence.',
-            'A missing or unmatched suite summary leaves counts unmeasured and makes '
-            'verification unsupported, regardless of file selection.',
-            'Without per-test results, the suite declaration supplies the known test paths.',
             'A passing suite can account for a file through a dependency edge. That does '
             'not establish which cases in the file ran.',
             'Preflight leaves test files outside the selection out of the not-run rule.',

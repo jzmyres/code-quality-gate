@@ -92,7 +92,6 @@ COVERAGE_CONFIG = STUB_CONFIG.split("[checks.stub]")[0] + r"""
 adapter = "tests"
 [checks.python-suite.python]
 run = ["python3", "-m", "unittest"]
-tests_pattern = 'Ran (\d+) tests'
 
 [checks.python-measure]
 adapter = "crap"
@@ -209,8 +208,8 @@ class ArchitectureTests(unittest.TestCase):
         core = {
             "__init__", "adapter_core", "adapters", "checks", "cli", "files", "gate_result",
             "graph_evidence", "guidance", "interface", "json_input", "ledger", "map_derived",
-            "map_rows", "output_patterns", "payload", "policy",
-            "report", "thresholds", "regexrun", "runner", "shell_syntax", "static_findings", "survey",
+            "map_rows", "payload", "policy",
+            "report", "thresholds", "runner", "shell_syntax", "static_findings", "survey",
             "tools", "identity", "launches", "suite_evidence",
         }
         for module in sorted(core | {"qg"}):
@@ -320,7 +319,6 @@ reasons.min_cross_module_changes = "configure the retired check on main"
 adapter = "tests"
 [checks.other-suite.python]
 run = ["python3", "-m", "unittest"]
-tests_pattern = 'Ran (\d+) tests'
 
 [checks.other-measure]
 adapter = "crap"
@@ -799,7 +797,7 @@ class CheckDependencyTests(unittest.TestCase):
     def test_required_mutation_command_preserves_the_test_adapter_arguments(self) -> None:
         context = fixture_context()
         unit = python_tests.parse_spec(
-            {"run": ["{python}", "-m", "unittest"], "tests_pattern": r"^Ran (\d+) tests?"},
+            {"run": ["{python}", "-m", "unittest"]},
             Path("quality-gate.toml"), "checks.unit",
         )
         check = fixture_check("unit", "tests", unit)
@@ -846,7 +844,7 @@ class PythonTestsAdapterTests(FixtureCase):
         with self.assertRaisesRegex(policy.ConfigError, r"checks\.tests\.run\[0\].*embedded NUL"):
             python_tests.parse_spec({"run": ["\0"]}, self.config_path, "checks.tests")
 
-    def test_spec_rejects_empty_run_missing_pattern_and_unknown_coverage(self) -> None:
+    def test_spec_rejects_empty_run_unsupported_runner_and_unknown_coverage(self) -> None:
         with self.assertRaises(policy.ConfigError) as raised:
             python_tests.parse_spec({"run": []}, self.config_path, "checks.tests")
         message = str(raised.exception)
@@ -855,12 +853,10 @@ class PythonTestsAdapterTests(FixtureCase):
         with self.assertRaises(policy.ConfigError) as raised:
             python_tests.parse_spec({"run": ["prog.py"]}, self.config_path, "checks.tests")
         message = str(raised.exception)
-        self.assertIn("checks.tests.tests_pattern", message)
-        self.assertIn("missing", message)
-        self.write_config(tests_config().replace(
-            "tests_pattern = \"^Ran (\\\\d+) tests? in\"",
-            "tests_pattern = \"^Ran (\\\\d+) tests? in\"\ncoverage = \"trace\"",
-        ))
+        self.assertIn("checks.tests.run", message)
+        self.assertIn("result for each test", message)
+        self.assertIn("prog.py", message)
+        self.write_config(tests_config() + 'coverage = "trace"\n')
         with self.assertRaises(policy.ConfigError) as raised:
             load_config(self.repo)
         message = str(raised.exception)

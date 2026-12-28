@@ -53,7 +53,6 @@ class CrapCheckTests(FixtureCase):
 adapter = "tests"
 [checks.python-tests.python]
 run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]
-tests_pattern = '^Ran (\d+) tests? in'
 
 [checks.lisp-tests]
 adapter = "tests"

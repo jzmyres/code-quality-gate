@@ -192,21 +192,6 @@ decisions() {
         self.assertEqual([row["value"] for row in report_rows(check, "findings")], [1.0, 1.0])
 
 
-BASH_SUITE_CONFIG = '''
-schema = 2
-
-
-[checks.tests]
-adapter = "tests"
-[checks.tests.python]
-run = ["bash", "tests/suite.sh"]
-tests_pattern = "^Ran (\\\\d+) tests? in"
-
-'''
-
-BASH_SUITE = "#!/bin/bash\nprintf 'Ran 1 test in 0.001s\\n'\n"
-
-
 class SuiteUnionTests(FixtureCase):
     """Score Bash from the union of the lines that every suite ran."""
 
@@ -229,7 +214,6 @@ class SuiteUnionTests(FixtureCase):
             policy += (
                 f'\n[checks.tests-{name}]\nadapter = "tests"\n\n[checks.tests-{name}.python]\n'
                 f'run = ["{{python}}", "-m", "unittest", "tests/test_{name}.py"]\n'
-                "tests_pattern = '^Ran (\\d+) tests? in'\n"
             )
         self.write_config(policy)
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
@@ -244,8 +228,9 @@ class BashOnlySuiteTests(FixtureCase):
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
-        self.write_config(BASH_SUITE_CONFIG)
-        self.add_file("tests/suite.sh", BASH_SUITE)
+        self.write_config(tests_config())
+        self.add_file("tests/suite.sh", SIMPLE_SCRIPT)
+        self.add_file("tests/test_suite.py", SUITE.replace('["./example.sh"]', '["bash", "tests/suite.sh"]'))
 
     def test_bash_only_suite_passes_without_the_coverage_wheel(self) -> None:
         result, document = self.run_json(
@@ -264,7 +249,7 @@ class BashOnlySuiteTests(FixtureCase):
     ) -> tuple[CompletedProcess[str], dict[str, object]]:
         """Run the gated suite over the example script, committed as the base when asked."""
         self.add_file("example", SIMPLE_SCRIPT).chmod(0o755)
-        self.add_file("tests/suite.sh", BASH_SUITE + "bash example\n")
+        self.add_file("tests/suite.sh", "bash example\n")
         if commit:
             self.commit_all("fixture base")
         return self.run_json(
@@ -275,7 +260,7 @@ class BashOnlySuiteTests(FixtureCase):
 
     def test_extensionless_bash_source_is_traced_without_the_coverage_wheel(self) -> None:
         source = SHELL_CHECK.replace("shell]", "source]")
-        self.write_config(BASH_SUITE_CONFIG + source)
+        self.write_config(tests_config() + source)
         result, document = self.run_bash_only_example(commit=False)
         self.assertEqual(result.returncode, 0, output(result))
         functions = report_rows(self.check_by_id(document, "shell-crap"), "findings")
@@ -286,7 +271,7 @@ class BashOnlySuiteTests(FixtureCase):
 
     def test_bash_only_clean_source_passes_shape_and_crap(self) -> None:
         source = SHELL_CHECK.replace("shell]", "source]")
-        self.write_config(BASH_SUITE_CONFIG + source + """
+        self.write_config(tests_config() + source + """
 [checks.shape]
 adapter = "shape"
 """)
@@ -297,22 +282,3 @@ adapter = "shape"
         self.assertEqual(shape_check["outcome"], "pass")
         self.assertEqual(report_value(shape_check, "measurement", "functions"), 1)
         self.assertEqual(self.check_by_id(document, "shell-crap")["outcome"], "pass")
-
-    def test_missing_bash_is_a_gap(self) -> None:
-        result, document = self.run_json(
-            "--only", "tests",
-            env={**self.default_tool_env(), "PATH": self.restricted_path("git")},
-        )
-        check = self.check_by_id(document, "tests")
-        self.assert_missing_tool(result, check, language="bash", tool="bash")
-
-    def test_missing_suite_launcher_is_refused_before_launch(self) -> None:
-        self.write_config(BASH_SUITE_CONFIG.replace(
-            'run = ["bash", "tests/suite.sh"]', 'run = ["./scripts/test.sh"]',
-        ))
-        result, document = self.run_json("--only", "tests", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 2, output(result))
-        check = self.check_by_id(document, "tests")
-        self.assertEqual(check["outcome"], "error")
-        self.assertIn("suite launcher './scripts/test.sh' does not exist", report_text(check, "reason"))
-        self.assertNotIn("not measured (missing", result.stderr)

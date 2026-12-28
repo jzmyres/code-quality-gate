@@ -32,7 +32,6 @@ SHAPE_CHECKS = (
     'adapter = "tests"\n'
     "[checks.tests.python]\n"
     'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]\n'
-    'tests_pattern = "^Ran (\\\\d+) tests? in"\n'
     "\n[checks.crap]\n"
     'adapter = "crap"\npython = {}\n'
     "\n[checks.shape]\n"

@@ -201,7 +201,7 @@ PYTHON_TEST_HEADER = (
     "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))\n"
 )
 
-def tests_config_lines(tests_pattern: str) -> list[str]:
+def tests_config_lines() -> list[str]:
     return [
         "schema = 2",
         "",
@@ -209,7 +209,6 @@ def tests_config_lines(tests_pattern: str) -> list[str]:
         'adapter = "tests"',
         "[checks.tests.python]",
         'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-        f"tests_pattern = {json.dumps(tests_pattern)}",
     ]
 
 
