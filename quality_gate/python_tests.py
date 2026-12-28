@@ -136,12 +136,13 @@ def _test_command(
     root: Path, argv: tuple[str, ...], data_dir: Path, *,
     selection: tuple[str, ...] = (),
 ) -> tuple[tuple[str, ...], Path]:
-    shards = uses_shard_runner(root, argv)
     if "/" in argv[0] and not (root / argv[0]).exists():
         raise UsageError(f"suite launcher {argv[0]!r} does not exist")
+    runner = _probe_command(root, argv)
+    shards = runner[1] == test_shards.SHARDS_KIND
     _refuse_selection(argv, shards=shards)
     if not shards:
-        return _instrumented_command(root, argv, data_dir, selection=selection)
+        return _instrumented_command(runner, argv, data_dir, selection)
     _refuse_worker_options(argv[2:])
     report = data_dir / "test-results.json"
     return (
@@ -152,9 +153,9 @@ def _test_command(
 
 
 def _instrumented_command(
-    root: Path, argv: tuple[str, ...], data_dir: Path, *, selection: tuple[str, ...] = (),
+    runner: _Runner, argv: tuple[str, ...], data_dir: Path, selection: tuple[str, ...],
 ) -> tuple[tuple[str, ...], Path]:
-    executable, kind, arguments = _probe_command(root, argv)
+    executable, kind, arguments = runner
     if argv[0] == "{python}":
         python = argv[:1]
     elif argv[0] == executable:
@@ -402,7 +403,7 @@ def _tests_setup(
 
 
 def _tests_evidence(
-    evidence_dir: Path, root: Path, data_dir: Path, diagnostics: Diagnostics,
+    root: Path, data_dir: Path, diagnostics: Diagnostics,
 ) -> test_results.CoverageEvidence:
     from .coverage_tool import coverage_config_problem
 
@@ -411,7 +412,7 @@ def _tests_evidence(
     problem = coverage_config_problem(data_dir, settings)
     if problem is not None:
         raise test_results.SuiteConfigurationError(problem)
-    combined_file = evidence_dir / "combined" / ".coverage"
+    combined_file = data_dir.parent / "combined" / ".coverage"
     config_file = coverage_config_path(data_dir)
     try:
         CheckDeadline.mark("coverage combination")
@@ -495,30 +496,22 @@ class _PythonReadState:
     request: test_results.SuiteRequest
     coverage: bool
     root: Path
-    data_dir: Path
-
-    @property
-    def location(self) -> str:
-        if self.report.name == "pytest-results.json":
-            return "pytest"
-        return "unittest"
-
-    def records(self) -> _Report:
-        if self.location == "pytest":
-            return _pytest_result_report(self.report, coverage=self.coverage)
-        return _result_report(self.report)
+    location: str
 
 
 def _read_python_suite(
     state: _PythonReadState, child: RunResult,
 ) -> test_results.SuiteRead:
-    records, error = state.records()
+    if state.location == suite_probe.PYTEST:
+        records, error = _pytest_result_report(state.report, coverage=state.coverage)
+    else:
+        records, error = _result_report(state.report)
     if error is not None:
         raise test_results.SuiteExecutionError.invalid_report(child, error)
     coverage: Callable[[], test_results.CoverageEvidence] | None = None
     if state.coverage:
         coverage = partial(
-            _tests_evidence, state.data_dir.parent, state.root, state.data_dir, child.diagnostics(),
+            _tests_evidence, state.root, state.report.parent, child.diagnostics(),
         )
     selection_empty = state.request.cases.by_file and (child.returncode, records) == (5, [])
     return test_results.SuiteRead(
@@ -527,7 +520,7 @@ def _read_python_suite(
         selection_empty=selection_empty,
         report=state.report,
         coverage=coverage,
-        leaks_measured=state.location == "unittest" and records is not None,
+        leaks_measured=state.location == test_shards.UNITTEST_KIND,
         leftovers=(("", state.request.temporary),),
     )
 
@@ -554,16 +547,18 @@ def prepare_suite(
         reason = f"checks.{check.id}.{spec.runner_language}.run: {error}"
         raise test_results.SuiteConfigurationError(reason) from error
     worker_argument = None
-    if result_report == data_dir / "test-results.json":
+    _, kind, _ = spec.runner
+    if kind == test_shards.SHARDS_KIND:
         argv += ("--python-prefix", "{python-prefix}")
         worker_argument = b"--worker"
+        kind = test_shards.UNITTEST_KIND
     coverage, trace_shell = _suite_coverage(context, select_files_for_coverage=True)
     data_dir, python_prefix = _tests_setup(
         root, context.evidence_dir, trace_shell=trace_shell, coverage=coverage,
     )
     RunState(data_dir).write_repository_files(context.inventory_files)
     state = _PythonReadState(
-        report=result_report, request=request, coverage=coverage, root=root, data_dir=data_dir,
+        report=result_report, request=request, coverage=coverage, root=root, location=kind,
     )
     environment = (
         {"BASH_ENV": str(context.evidence_dir / shell_syntax.TRACE_STARTUP)}
@@ -624,11 +619,11 @@ def _resolve_runner(root: Path, runner: _Runner) -> _Runner:
     return executable, kind, arguments
 
 
-def _missing_suite_input(root: Path, kind: str, arguments: tuple[str, ...]) -> bool:
-    if kind == suite_probe.PYTEST:
+def _missing_suite_input(root: Path, spec: _PythonTestsSpec) -> bool:
+    if spec.discovery is None:
         return False
-    start = test_shards.discovery_start(kind, arguments)
-    return start is not None and not (root / start[0]).exists()
+    start, _pattern = PolicyTable.expand_workers(spec.discovery, Workers.default)
+    return not (root / start).exists()
 
 
 def probe_suite(
@@ -639,7 +634,7 @@ def probe_suite(
     assert isinstance(spec, _PythonTestsSpec)
     executable, kind, arguments = _resolve_runner(root, spec.runner)
     arguments = PolicyTable.expand_workers(arguments, Workers.default)
-    if historical and _missing_suite_input(root, kind, arguments):
+    if historical and _missing_suite_input(root, spec):
         return test_results.SuiteEvidence.missing_input()
     state = RunState(directory)
     report = state.result

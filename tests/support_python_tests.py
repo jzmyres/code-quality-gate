@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from support import UNITTEST_COMMAND, suite_block
+
 __all__ = ()
 
 PROBE_SUITE = """\
@@ -33,21 +35,8 @@ PRODUCTION_SOURCE = """
 """
 
 
-def tests_config(
-    *,
-    run: str = '["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-    budget: int | None = None,
-) -> str:
-    lines = [
-        "schema = 2",
-        "",
-        "",
-        "",
-        "[checks.tests]",
-        'adapter = "tests"',
-        "[checks.tests.python]",
-        f"run = {run}",
-    ]
+def tests_config(*, run: str = UNITTEST_COMMAND, budget: int | None = None) -> str:
+    lines = ["schema = 2", "", "", "", suite_block("tests", run).rstrip()]
     if budget is not None:
         lines.append(f"budget_seconds = {budget}")
         if budget:

@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, with_clones,
+    BASE_CONFIG, FixtureCase, fixture_check, output, report_object, report_rows, suite_block, with_clones,
 )
 
 from quality_gate import adapters, checks, gate_result, module_depth
@@ -81,11 +81,7 @@ class GuidanceTests(FixtureCase):
 
     def test_report_lists_a_failed_unlayered_check_before_layer_items(self) -> None:
         """Exclude a suite stopped by the first stage so the check that failed it leads fix first."""
-        self.write_config(
-            BASE_CONFIG
-            + "[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\n"
-            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
-        )
+        self.write_config(BASE_CONFIG + suite_block("tests"))
         self.add_file(
             "tests/test_fail.py",
             "import unittest\n\nclass Fail(unittest.TestCase):\n"
@@ -104,17 +100,11 @@ class GuidanceTests(FixtureCase):
         )
         self.assertNotIn(adapters.ADAPTERS["tests"].guidance["principle"], result.stderr)
 
-    def _suite_block(self, identifier: str) -> str:
-        return (
-            f"[checks.{identifier}]\nadapter = \"tests\"\n[checks.{identifier}.python]\n"
-            "run = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\n"
-        )
-
     def _run_three_stopped_suites(
         self,
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, dict[str, object]]]:
         self.write_config(
-            BASE_CONFIG + "".join(self._suite_block(name) for name in ("suite-a", "suite-b", "suite-c"))
+            BASE_CONFIG + "".join(suite_block(name) for name in ("suite-a", "suite-b", "suite-c"))
         )
         self.add_file("bad.py", "\x00\n")
         result, document = self.run_json("--full")
@@ -150,7 +140,7 @@ class GuidanceTests(FixtureCase):
         self.write_config(
             "schema = 2\n\n[checks.comments]\nadapter = \"comments\"\n\n"
             "[checks.lint]\nadapter = \"lint\"\n\n"
-            + self._suite_block("tests")
+            + suite_block("tests")
         )
         self.add_file("notes.py", "value = 1  # note\n")
         self.commit_all()
@@ -206,7 +196,7 @@ class GuidanceTests(FixtureCase):
         self.write_config(
             "schema = 2\n\n[checks.unused]\nadapter = \"unused\"\n\n"
             "[checks.comments]\nadapter = \"comments\"\n\n"
-            + self._suite_block("tests")
+            + suite_block("tests")
         )
         self.add_file("app.py", "def never_used():\n    return 1\n")
         self.add_file("notes.py", "value = 1  # note\n")

@@ -13,11 +13,12 @@ from unittest import mock
 
 import support_gate_delta
 from support import (
-    PYTHON_TEST_HEADER, _FixtureSources, cycle_traversal, fixture_check, fixture_context, output,
+    PYTHON_TEST_HEADER, UNITTEST_COMMAND, _FixtureSources, cycle_traversal, fixture_check, fixture_context,
+    output,
     real_profile, report_array, report_object, report_rows, report_text, report_value, stub_check_result,
 )
 from support_gate_delta import (
-    CONFIG, CRAP, EXPECTED_CASES, UNITTEST_COMMAND, _CheckRun, gate_inputs_in, suite_policy,
+    CONFIG, CRAP, EXPECTED_CASES, _CheckRun, gate_inputs_in, suite_policy,
 )
 from support_elisp_tests import config as elisp_config
 

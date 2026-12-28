@@ -977,10 +977,10 @@ def _prepare_dispatch(
     )
 
 
-def _not_run(check: CheckDef, reason: str) -> CheckResult:
+def _not_run(check: CheckDef, reason: str, blockers: list[str] | None = None) -> CheckResult:
     descriptor = check_descriptor(check)
     result = CheckRun(check, f"check: {check.id}").result(
-        "unsupported", execution="not_run", reason=reason, satisfied=False,
+        "unsupported", execution="not_run", reason=reason, satisfied=False, caused_by=blockers,
         budget_seconds=descriptor.budget_seconds(check.spec),
     )
     result.duration_seconds = 0.0
@@ -1010,9 +1010,7 @@ def _stopped_checks(
     reason = f"not started because the first stage failed ({', '.join(blockers)})"
     for check in checks:
         if check.id in plan.deferred:
-            stopped = _not_run(check, reason)
-            stopped.caused_by = list(blockers)
-            completed[check.id] = stopped
+            completed[check.id] = _not_run(check, reason, blockers)
             continue
         result = completed[check.id]
         if check.id in plan.pending:
@@ -1469,69 +1467,40 @@ def _check_command(
     return classes
 
 
-def _root_causes(
-    config: Config, identifier: str, by_id: dict[str, CheckResult]
-) -> list[str]:
-    """The root check ids an unsatisfied check's failure comes from."""
-    roots: set[str] = set()
-    for required in config.checks[identifier].required:
-        result = by_id.get(required)
-        if result is not None and not result.is_satisfied():
-            roots.update(_root_causes(config, required, by_id))
-    if not roots:
-        return [identifier]
-    return config.ordered_checks(roots)
-
-
-def _causes(
-    config: Config, identifier: str, by_id: dict[str, CheckResult]
-) -> list[str] | None:
-    """A check's root causes: ids for a consequence, null for a root."""
-    if identifier not in config.checks:
-        return None
-    inventory = by_id.get(Builtin.INVENTORY)
+def _failure_inputs(
+    config: Config, result: CheckResult, inventory: CheckResult | None,
+) -> Sequence[str]:
+    if result.caused_by is not None:
+        return result.caused_by
+    if result.id not in config.checks:
+        return ()
     if inventory is not None and inventory.execution == ExecutionOutcome.RUN_ERROR:
-        return [Builtin.INVENTORY]
-    roots = _root_causes(config, identifier, by_id)
-    return None if roots == [identifier] else roots
+        return (Builtin.INVENTORY,)
+    return config.checks[result.id].required
 
 
-def _blocker_roots(
-    blockers: Sequence[str],
-    ran: dict[str, CheckResult],
-    causes: dict[str, list[str] | None],
-) -> list[str]:
+def _root_causes(
+    inputs: Sequence[str], failures: dict[str, list[str] | None],
+) -> list[str] | None:
+    """Resolve prerequisites and stage blockers to the failures that caused them."""
     roots: set[str] = set()
-    for blocker in blockers:
-        blocker_causes = causes.get(blocker)
-        roots.update(blocker_causes if blocker_causes is not None else (blocker,))
-    return [name for name in ran if name in roots]
-
-
-def _stopped_causes(
-    by_id: dict[str, CheckResult],
-    ran: dict[str, CheckResult],
-    causes: dict[str, list[str] | None],
-) -> dict[str, list[str] | None]:
-    return {
-        identifier: None if result.is_satisfied() else _blocker_roots(result.caused_by, ran, causes)
-        for identifier, result in by_id.items()
-        if result.caused_by is not None
-    }
+    for name in failures.keys() & inputs:
+        roots.update(failures[name] or (name,))
+    return [name for name in failures if name in roots] or None
 
 
 def _check_causes(
     config: Config, results: Iterable[CheckResult]
 ) -> dict[str, list[str] | None]:
-    """Every check's caused_by value, null for a root or a satisfied entry."""
+    """Visit failures in prerequisite order, then the checks they prevented from starting."""
     by_id = {result.id: result for result in results}
-    ran = {identifier: result for identifier, result in by_id.items() if result.caused_by is None}
-    causes = {
-        identifier: _causes(config, identifier, ran) if not result.is_satisfied() else None
-        for identifier, result in ran.items()
-    }
-    causes.update(_stopped_causes(by_id, ran, causes))
-    return causes
+    inventory = by_id.get(Builtin.INVENTORY)
+    failures: dict[str, list[str] | None] = {}
+    for result in sorted(by_id.values(), key=lambda entry: entry.caused_by is not None):
+        if not result.is_satisfied():
+            inputs = _failure_inputs(config, result, inventory)
+            failures[result.id] = _root_causes(inputs, failures)
+    return {name: failures.get(name) for name in by_id}
 
 
 def _change_cost_base(scope: CheckScope) -> str | None:

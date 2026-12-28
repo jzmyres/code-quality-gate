@@ -201,15 +201,19 @@ PYTHON_TEST_HEADER = (
     "sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))\n"
 )
 
+
+UNITTEST_COMMAND = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
+
+
+def suite_block(identifier: str, run: str = UNITTEST_COMMAND) -> str:
+    return (
+        f'[checks.{identifier}]\nadapter = "tests"\n[checks.{identifier}.python]\n'
+        f"run = {run}\n"
+    )
+
+
 def tests_config_lines() -> list[str]:
-    return [
-        "schema = 2",
-        "",
-        "[checks.tests]",
-        'adapter = "tests"',
-        "[checks.tests.python]",
-        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-    ]
+    return ["schema = 2", "", *suite_block("tests").splitlines()]
 
 
 FAKE_JSCPD = """\

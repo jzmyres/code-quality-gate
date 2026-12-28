@@ -372,7 +372,7 @@ def _error_lines(document: gate_result.RunDocument, results: list[CheckResult]) 
     return [f"check: error: {document.get(ExecutionOutcome.RUN_ERROR)}", *chain.from_iterable(stopped)]
 
 
-def _print_stopped(results: list[CheckResult]) -> list[CheckResult]:
+def _group_results(results: list[CheckResult]) -> tuple[list[CheckResult], list[str]]:
     shown: list[CheckResult] = []
     grouped: dict[str, list[str]] = {}
     for result in results:
@@ -380,14 +380,15 @@ def _print_stopped(results: list[CheckResult]) -> list[CheckResult]:
             grouped.setdefault(_one_line(result.cause()), []).append(result.id)
         else:
             shown.append(result)
-    for reason, names in grouped.items():
-        print(f"check: not run ({', '.join(names)}): {reason}", file=sys.stderr, flush=True)
-    return shown
+    stopped = [
+        f"check: not run ({', '.join(names)}): {reason}\n" for reason, names in grouped.items()
+    ]
+    return shown, stopped
 
 
 def _print_results(results: list[CheckResult]) -> None:
     affected: set[str] = set()
-    shown = _print_stopped(results)
+    shown, stopped = _group_results(results)
     for result in shown:
         summary = _summary_line(result)
         if result.is_satisfied():
@@ -398,6 +399,7 @@ def _print_results(results: list[CheckResult]) -> None:
             blocking = _finding_lines(result)
             notes = _failure_notes(result, blocking)
             print(summary, *blocking, *notes, sep="\n", file=sys.stderr, flush=True)
+    sys.stderr.writelines(stopped)
     for result in shown:
         if result.id in affected:
             for line in result.resource_lines:

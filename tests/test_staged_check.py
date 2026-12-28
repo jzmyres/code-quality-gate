@@ -5,8 +5,8 @@ import json
 import subprocess
 
 import support_gate_delta
-from support import PYTHON_TEST_HEADER, output, report_rows, report_value
-from support_gate_delta import CONFIG, CRAP, UNITTEST_COMMAND, suite_policy
+from support import PYTHON_TEST_HEADER, UNITTEST_COMMAND, output, report_rows, report_value
+from support_gate_delta import CONFIG, CRAP, suite_policy
 
 __all__ = ()
 

@@ -34,6 +34,7 @@ from support import (
     report_value,
     sarif_report,
     stub_check_result,
+    suite_block,
     with_clones,
 )
 from support_adapters import STUB_ADAPTER, chain_adapter
@@ -123,15 +124,6 @@ TEST_CHAIN_STUB = replace(CHAIN_STUB, name="test-chain-stub", parse=_parse_test_
 
 def _test_chain_block(identifier: str) -> str:
     return f'[checks.{identifier}]\nadapter = "test-chain-stub"'
-
-
-def _suite_block(identifier: str) -> str:
-    return "\n".join([
-        f"[checks.{identifier}]",
-        'adapter = "tests"',
-        f"[checks.{identifier}.python]",
-        'run = ["{python}", "-m", "unittest", "discover", "-s", "tests"]',
-    ])
 
 
 def _verification_block() -> str:
@@ -875,7 +867,7 @@ class FailureCauseTests(FixtureCase):
     ) -> None:
         self.add_failing_test()
         self.write_config(_policy_with([
-            _suite_block("tests"),
+            suite_block("tests"),
             _verification_block(),
         ]))
         result, document = self.run_json()
@@ -894,8 +886,8 @@ class FailureCauseTests(FixtureCase):
     def test_a_check_with_two_roots_keeps_policy_order(self) -> None:
         self.add_failing_test()
         self.write_config(_policy_with([
-            _suite_block("z"),
-            _suite_block("a"),
+            suite_block("z"),
+            suite_block("a"),
             _verification_block(),
         ]))
         result, document = self.run_json()
@@ -913,7 +905,7 @@ class FailureCauseTests(FixtureCase):
         self.add_failing_test()
         self.add_file("bad.py", "\x00\n")
         self.write_config(_policy_only([
-            _suite_block("a"),
+            suite_block("a"),
             _test_chain_block("b"),
             _chars_block("d"),
             _test_chain_block("c"),
@@ -935,7 +927,7 @@ class FailureCauseTests(FixtureCase):
     def test_stopped_checks_name_only_root_stage_one_failures_as_causes(self) -> None:
         self.add_file("bad.py", "\x00\n")
         self.write_config(_policy_only([
-            _suite_block("tests"),
+            suite_block("tests"),
             _chars_block("root"),
             _test_chain_block("child"),
         ]))

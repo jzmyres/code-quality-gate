@@ -61,8 +61,6 @@ adapter = "module_graph"
 """
 
 
-UNITTEST_COMMAND = '["{python}", "-m", "unittest", "discover", "-s", "tests"]'
-
 RUFF_CONFIG = CONFIG.replace(
     '[checks.lint]\nadapter = "path_scope"',
     '[checks.lint]\nadapter = "lint"',

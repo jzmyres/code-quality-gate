@@ -331,19 +331,20 @@ reasons.budget_seconds = "fixture cutoff"
                 )
 
     def test_python_tests_refuses_a_command_without_per_test_results(self) -> None:
-        for command, settings in (
-            (["{python}", "-m", "doctest", "-v", "tests/example.py"], "tests_pattern = '^([0-9]+) passed'"),
-            (["{python}", "tests/suite.py"], ""),
-            (["bash", "tests/suite.sh"], ""),
-            (["python3", "quality_gate/test_shards.py", "-s", "tests"], ""),
-            (["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"], ""),
+        for command in (
+            ["{python}", "-m", "examples", "tests/example.py"],
+            ["{python}", "tests/suite.py"],
+            ["bash", "tests/suite.sh"],
+            ["python3", "quality_gate/test_shards.py", "-s", "tests"],
+            ["{python}", "-I", "quality_gate/test_shards.py", "-s", "tests"],
         ):
             with self.subTest(command=command):
                 self.config_error(
                     BASE_CONFIG
                     + '\n[checks.tests]\nadapter = "tests"\n'
                     '[checks.tests.python]\n'
-                    f"run = {json.dumps(command)}\n{settings}\n",
+                    f"run = {json.dumps(command)}\n"
+                    "tests_pattern = '^([0-9]+) passed'\n",
                     "checks.tests.python.run",
                     " ".join(command),
                     "result for each test",
