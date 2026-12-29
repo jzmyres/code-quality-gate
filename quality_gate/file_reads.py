@@ -58,9 +58,14 @@ class FileRead:
     line: int
     pattern: str
 
+    @property
+    def unresolved(self) -> bool:
+        """Identify a computed operand without a known leading component."""
+        return self.pattern.removeprefix("**/").startswith(_SLOT)
+
     def matches(self, candidate: str) -> bool:
         """Require a known path prefix and match globs one directory at a time."""
-        if self.pattern.removeprefix("**/").startswith(_SLOT):
+        if self.unresolved:
             return False
         return _match_components(self.pattern.replace(_SLOT, "*").split("/"), candidate.split("/"))
 

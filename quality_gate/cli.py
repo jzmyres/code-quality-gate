@@ -307,13 +307,8 @@ def _run_without_repository(args: _Options) -> int:
 def _reject_preflight_options(args: _Options) -> None:
     if not args.preflight:
         return
-    conflicts = {
-        "--full": args.full,
-        "--only": args.only is not None,
-    }
-    for flag, present in conflicts.items():
-        if present:
-            raise UsageError(f"qg.py: --preflight: cannot be combined with {flag}")
+    if args.full:
+        raise UsageError("qg.py: --preflight: cannot be combined with --full")
     if args.diff_base is None:
         raise UsageError("qg.py: --preflight: requires --diff-base REV")
 

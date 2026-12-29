@@ -861,6 +861,7 @@ class RunDocument(CheckScope.Report, total=False):
     layers: list[_LayerDebtReport]
     error: str | None
     selected: list[str]
+    omitted: list[str]
     preflight: Measurement
     change_cost: dict[str, int | dict[str, str]]
     commands: Measurement

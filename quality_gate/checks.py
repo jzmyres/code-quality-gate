@@ -8,7 +8,6 @@ from __future__ import annotations
 import contextlib
 import io
 import json
-import os
 import shutil
 import signal
 import sys
@@ -23,7 +22,7 @@ from functools import partial
 from itertools import groupby
 from pathlib import Path, PurePosixPath
 from types import FrameType, MappingProxyType
-from typing import Final, TypedDict
+from typing import Final, NotRequired, TypedDict
 
 from . import gate_result as gate_result
 from . import guidance, ledger, report, runner
@@ -32,6 +31,7 @@ from .adapters import (
     ADAPTERS,
     AdapterDescriptor,
     GraphCache,
+    ReadEvidence,
     bounded_graph_report,
     check_descriptor,
     empty_class_selection,
@@ -50,13 +50,15 @@ from .files import (
     Repository,
     SourceLanguage,
     Violation,
+    partition_languages,
     selection_classes,
+    source_languages,
 )
 from .gate_result import (
     CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload,
     ResultField, tail_diagnostics,
 )
-from .graph_evidence import DependencyGraph, Direction
+from .graph_evidence import DependencyGraph, Direction, Extraction
 from .guidance import (
     BUILTIN_CHECKS, advice_lines, general_lines, load_guidance, run_guidance, validate_advice,
 )
@@ -188,12 +190,20 @@ class _PreflightGraph(TypedDict):
     unresolved: int
 
 
+class _PreflightReads(TypedDict):
+    """Describe missing read evidence separately from unresolved module references."""
+    unresolved: int
+    unsupported: list[str]
+    unreached: list[str]
+
+
 class _PreflightReport(TypedDict):
     """List in policy order the checks a preflight narrowed, widened or ran on selected tests."""
     changed_only: list[str]
     widened: list[_PreflightWidened]
     selected: list[_PreflightSelected]
     graph: _PreflightGraph
+    reads: NotRequired[_PreflightReads]
 
 
 class _RuleReport(TypedDict):
@@ -215,6 +225,7 @@ class _ChangedOnly:
     report: _PreflightReport | None = None
     runs: dict[str, Callable[[AdapterContext], CheckResult]] = field(default_factory=dict)
     selected_unresolved: dict[str, int] = field(default_factory=dict)
+    suite_targets: dict[str, frozenset[str]] = field(default_factory=dict)
     uncertain: set[str] = field(default_factory=set)
     standalone: bool = False
     deferred: set[str] = field(default_factory=set)
@@ -278,22 +289,44 @@ class _ChangedOnly:
             unresolved=len(evidence.unresolved),
         )
 
-    def select(self, check_id: str, completed: dict[str, CheckResult], classes: Mapping[str, str]) -> None:
+    def select(self, check_id: str, completed: dict[str, CheckResult], classes: dict[str, str]) -> None:
         """Choose the tests a suite check runs from the graph measured before it, or widen it with reasons."""
         if check_id not in self.suites:
             return
         reach = _GraphReach(self.graph, completed)
         assert self.report is not None
         self.report["graph"] = self.graph_status(completed)
-        gaps = self.suites[check_id] or reach.gaps(self.root, self.paths)
-        reached = self.paths
+        targets = self.read_targets(reach, classes)
+        gaps = list(self.suites[check_id])
+        if not gaps:
+            gaps = reach.gaps(targets, *self.paths)
         if gaps:
             self.uncertain.add(check_id)
-        if reasons := gaps or reach.unreached(self.paths, classes):
+        reached = reach.reached(targets)
+        if reasons := gaps or reach.unreached(targets, classes):
             self.widen(check_id, "; ".join(reasons))
-        else:
-            reached = reach.reached(self.paths)
         self.runs[check_id] = partial(self._run_selection, reached=reached)
+
+    def read_targets(self, reach: _GraphReach, classes: dict[str, str]) -> frozenset[str]:
+        """Seed reverse imports with readers of changed repository inputs."""
+        assert self.report is not None
+        if self.graph in self.suite_targets:
+            return self.suite_targets[self.graph]
+        graph = reach.extraction
+        if graph is None:
+            return self.paths
+        evidence = ReadEvidence(self.paths, set(self.paths.intersection(graph.modules)))
+        refused = {row["file"] for row in graph.evidence.reader_refusals}
+        languages = source_languages(self.root, sorted(set(graph.modules) - refused), classes)
+        for language, sources in partition_languages(languages).items():
+            evidence.include(language, self.root, sources)
+        inputs = self.paths.difference(graph.modules)
+        self.report["reads"] = {
+            "unresolved": evidence.unknown, "unsupported": evidence.unsupported,
+            "unreached": sorted(inputs - evidence.matched),
+        }
+        self.suite_targets[self.graph] = frozenset(evidence.targets)
+        return self.suite_targets[self.graph]
 
     def selection_note(self, check: CheckDef) -> str:
         """Name the incomplete selection a coverage check judges when its graph has unresolved rows."""
@@ -311,12 +344,6 @@ class _ChangedOnly:
         descriptor = check_descriptor(context.check)
         assert descriptor.run_selection is not None and self.report is not None
         identifier = context.check.id
-        language = context.check.suite_language
-        assert language is not None
-        files = frozenset(context.test_files(language))
-        if files.issubset(reached):
-            self.uncertain.add(identifier)
-            reached = self.paths
         outcome = descriptor.run_selection(context, reached)
         if isinstance(outcome, str):
             reason = f"{outcome}; the suite runs whole in the second stage"
@@ -359,9 +386,14 @@ class _GraphReach:
     check_id: str
     completed: dict[str, CheckResult]
 
-    def gaps(self, root: Path, changed: frozenset[str]) -> list[str]:
-        """Name why the graph cannot select tests: no extraction, reader refusals, no changed path or
-        one that is not a module."""
+    @property
+    def extraction(self) -> Extraction | None:
+        """Distinguish a graph with no modules from missing evidence."""
+        result = self.completed.get(self.check_id)
+        return result.graph if result is not None else None
+
+    def gaps(self, changed: frozenset[str], *inputs: str) -> list[str]:
+        """Name why the graph cannot select tests: no extraction, reader refusals or no reached change."""
         result = self.completed[self.check_id]
         graph = result.graph
         if graph is None:
@@ -369,19 +401,9 @@ class _GraphReach:
         if graph.evidence.reader_refusals:
             return [f"the module graph check {self.check_id} has reader refusals"]
         if not changed:
-            return ["no path changed since the diff base"]
-        return self.missing(root, changed)
-
-    def missing(self, root: Path, changed: frozenset[str]) -> list[str]:
-        """Name each changed path that is not a module in the complete graph, and whether it was deleted."""
-        graph = self.completed[self.check_id].graph
-        assert graph is not None
-        modules = set(graph.modules)
-        return [
-            f"changed path {path} no longer exists" if not os.path.lexists(root / path)
-            else f"changed path {path} is not a module in the graph"
-            for path in sorted(changed - modules)
-        ]
+            missing = [f"no known read reaches {path}" for path in sorted(inputs)]
+            return missing or ["no path changed since the diff base"]
+        return []
 
     @staticmethod
     def test_files(classes: Mapping[str, str]) -> frozenset[str]:
@@ -390,23 +412,23 @@ class _GraphReach:
 
     def unreached(self, changed: frozenset[str], classes: Mapping[str, str]) -> list[str]:
         """Name each changed code module that no test file reaches through the graph edges."""
-        graph = self.completed[self.check_id].graph
+        graph = self.extraction
         if graph is None:
             return []
         modules = set(graph.modules)
-        graph_index = DependencyGraph(graph.edges)
-        test_files = self.test_files(classes)
+        tested = DependencyGraph(graph.edges).reachable(self.test_files(classes), Direction.FORWARD)
         return [
             f"changed code path {path} is not reached by any test file"
             for path in sorted(changed & modules)
             if InventoryClasses.is_code(classes.get(path))
-            and graph_index.reachable((path,), Direction.REVERSE).isdisjoint(test_files)
+            and path not in tested
         ]
 
     def reached(self, changed: frozenset[str]) -> frozenset[str]:
         """Return the changed paths and every module that transitively imports one through the edges."""
-        graph = self.completed[self.check_id].graph
-        assert graph is not None
+        graph = self.extraction
+        if graph is None:
+            return changed
         return frozenset(DependencyGraph(graph.edges).reachable(changed, Direction.REVERSE))
 
 
@@ -454,6 +476,19 @@ class _RunSelection:
     scope: CheckScope
     json_output: bool
 
+    def plan(self, root: Path, config: Config) -> _FinalizeSelection:
+        """Include graph prerequisites before restricting the stage report to scheduled checks."""
+        selected = _selected_check_ids(config, self.only_ids)
+        if selected is not None and self.scope.name != _PREFLIGHT:
+            return _FinalizeSelection(selected=selected, scope=self.scope)
+        stages = _stage_plan(root, config, self.scope)
+        if self.scope.name == _PREFLIGHT:
+            if selected is not None:
+                inputs = [*selected, *_graph_checks(config)]
+                selected = _needed_order(config, [config.checks[name] for name in inputs])
+            stages = _changed_only_plan(root, config, stages, selected)
+        return _FinalizeSelection(selected=selected, scope=self.scope, changed_only=stages)
+
 
 @dataclass(frozen=True, kw_only=True)
 class CheckOptions:
@@ -499,6 +534,7 @@ def _run_check(
             graph_cache=execution.graph_cache,
             changed_only=narrowed,
             preflight=narrowing.standalone,
+            changed_paths=narrowing.paths,
             pending=not narrowing.unfinished.isdisjoint(check.required),
             partial_coverage=narrowing.partial_evidence(check),
             continuations=narrowing.continuations,
@@ -1156,8 +1192,10 @@ def _result_document(
     if selection.changed_only is not None:
         assert selection.changed_only.report is not None
         document[_PREFLIGHT] = measurement_payload(selection.changed_only.report)
-    elif selection.selected is not None:
+    if selection.selected is not None:
         document["selected"] = list(selection.selected)
+        if selection.changed_only is not None:
+            document["omitted"] = sorted(config.checks.keys() - set(selection.selected))
     return document
 
 
@@ -1354,8 +1392,11 @@ def _stage_plan(root: Path, config: Config, scope: CheckScope) -> _ChangedOnly:
         changed_only=[], widened=[], selected=[],
         graph=_PreflightGraph(incomplete=False, unresolved=0),
     )
+    plan = _ChangedOnly(
+        checks=(), paths=frozenset(), order=tuple(config.checks), report=report,
+        graph=next(iter(_graph_checks(config)), ""),
+    )
     if scope.judged.base is None:
-        plan = _ChangedOnly(checks=(), paths=frozenset(), order=tuple(config.checks), report=report)
         for check in config.checks.values():
             descriptor = check_descriptor(check)
             if descriptor.needs_suite:
@@ -1363,41 +1404,33 @@ def _stage_plan(root: Path, config: Config, scope: CheckScope) -> _ChangedOnly:
             if descriptor.run_selection is not None:
                 plan.widen(check.id, "no diff base: the suite runs whole in the second stage")
         return plan
-    if scope.name != _PREFLIGHT:
-        assert scope.changed is not None
-        plan = _ChangedOnly(checks=(), paths=scope.changed, order=tuple(config.checks), report=report)
-        return _suite_plan(root, config, plan)
-    narrowed, widened = _changed_only_plan(root, config, scope)
-    report["changed_only"] = list(narrowed.checks)
-    report["widened"] = widened
-    return _suite_plan(root, config, replace(
-        narrowed, order=tuple(config.checks), report=report, standalone=True,
-    ))
+    assert scope.changed is not None
+    plan = replace(plan, paths=scope.changed)
+    return _suite_plan(root, config, plan)
 
 
 def _changed_only_plan(
-    root: Path, config: Config, scope: CheckScope,
-) -> tuple[_ChangedOnly, list[_PreflightWidened]]:
-    """Choose the file-local and suite-evidence checks a preflight measures on the changed paths only."""
-    changed = scope.changed
-    assert changed is not None
+    root: Path, config: Config, plan: _ChangedOnly, selected: list[str] | None,
+) -> _ChangedOnly:
+    changed = plan.paths
+    assert plan.report is not None
     shared = _changed_input_reasons(root, [
         *_policy_inputs(config),
         ("the gate source", _GATE_SOURCE.resolve()),
         ("the gate checkout", _GATE_CHECKOUT.resolve()),
     ], changed)
-    narrowed: list[str] = []
-    widened: list[_PreflightWidened] = []
-    for check_id, check in config.checks.items():
-        descriptor = check_descriptor(check)
-        if descriptor.file_local or descriptor.affected_by_change:
-            if shared:
-                widened.append(_PreflightWidened(id=check_id, reason="; ".join(shared)))
-            else:
-                narrowed.append(check_id)
-        elif descriptor.suite_evidence:
-            narrowed.append(check_id)
-    return _ChangedOnly(checks=tuple(narrowed), paths=changed), widened
+    narrowed = plan.report["changed_only"]
+    scheduled = plan.order if selected is None else tuple(selected)
+    for name in scheduled:
+        descriptor = check_descriptor(config.checks[name])
+        if descriptor.suite_evidence:
+            narrowed.append(name)
+        elif reason := descriptor.preflight_scope(shared):
+            plan.widen(name, reason)
+        elif reason is not None:
+            narrowed.append(name)
+    narrowed.sort(key=plan.order.index)
+    return replace(plan, checks=tuple(narrowed), standalone=True)
 
 
 def _run_builtins(
@@ -1549,13 +1582,8 @@ def _run_check_engine(
 ) -> tuple[int, gate_result.RunDocument]:
     catalog = load_guidance(ADAPTERS)
     scope = selection.scope
-    selected = _selected_check_ids(config, selection.only_ids)
-    changed_only = _stage_plan(root, config, scope) if selected is None else None
+    finalize_selection = selection.plan(root, config)
     with report.output_stream(json_output=selection.json_output):
-        finalize_selection = _FinalizeSelection(
-            selected=selected, scope=scope,
-            changed_only=changed_only,
-        )
         classes = _check_command(root, config, results, selection=finalize_selection, progress=progress)
         with progress.phase("document"):
             causes = _check_causes(config, results)

@@ -38,6 +38,7 @@ class _FunctionReport(TypedDict):
 
 class _CoverageReport(TypedDict):
     functions: int
+    outside_change: NotRequired[list[str]]
     function_measurements: list[_FunctionReport]
     unmeasured: NotRequired[list[dict[str, str]]]
 
@@ -85,7 +86,7 @@ def _function_row(finding: Finding) -> _FunctionReport:
 
 
 def report(
-    findings: list[Finding], private_name: Callable[[str], bool] | None,
+    findings: list[Finding], private_name: Callable[[str], bool] | None, *, outside: tuple[str, ...] = (),
 ) -> _CoverageReport:
     """Build the complete result payload from the findings with valid measurement details."""
     rows = [_function_row(item) for item in findings]
@@ -93,7 +94,10 @@ def report(
         for row in rows:
             name = row["subject"].removeprefix(f"{row['path']}:")
             row["public"] = not any(map(private_name, name.split(".")))
-    return {"functions": len(findings), "function_measurements": rows}
+    document = _CoverageReport(functions=len(findings), function_measurements=rows)
+    if outside:
+        document["outside_change"] = list(outside)
+    return document
 
 
 def _finding(record: AdapterMeasurement, location: str, *, message: str = "") -> Finding:

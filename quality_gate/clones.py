@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import NamedTuple
 
+from . import history
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext,
@@ -110,6 +111,15 @@ class _CloneMeasurement:
     execution: str
     error: str | None = None
     unsupported: bool = field(default=False, kw_only=True)
+
+    @property
+    def summary(self) -> str:
+        """Count the groups submitted for evaluation."""
+        count = len(self.findings)
+        if not count:
+            return "0 clones"
+        noun = "clone" if count == 1 else "clones"
+        return f"{count} {noun} measured"
 
 
 @dataclass(frozen=True)
@@ -682,17 +692,21 @@ def _run_clones(context: AdapterContext) -> CheckResult:
             diagnostics=measurement.diagnostics, reason=measurement.error,
         )
         return result
+    outside: list[str] = []
+    if change := history.Change.read(context, measurement.findings):
+        measurement.findings, outside = change.partition(
+            measurement.findings, change.affects,
+            lambda row: row.subject,
+        )
     evaluation, failure = run.evaluate(measurement.findings)
     if evaluation is None:
         return run.measured(
             failure or ExecutionOutcome.RUN_ERROR, diagnostics=measurement.diagnostics, reason=failure,
         )
     result = run.measured(evaluation.outcome, evaluation=evaluation, diagnostics=measurement.diagnostics)
-    if not measurement.findings:
-        result.summary = "0 clones"
-    else:
-        noun = "clone" if len(measurement.findings) == 1 else "clones"
-        result.summary = f"{len(measurement.findings)} {noun} measured"
+    if outside:
+        result.measurement = {"outside_change": outside}
+    result.summary = measurement.summary
     return result
 
 
@@ -705,6 +719,7 @@ ADAPTER = AdapterDescriptor(
     subject_noun="clone",
     failure_wording=AdapterDescriptor.OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
+    affected_by_change=True,
     judges_tests=True,
     judges_non_code=False,
     measures="tree",

@@ -6,7 +6,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-from . import adapter_core, languages
+from . import adapter_core, history, languages
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule, adapter_selection,
@@ -100,9 +100,17 @@ def _settled_records(
 def _judge(
     context: AdapterContext, run: CheckRun, selected: list[str], facts: CrapFacts,
 ) -> CheckResult:
-    scores = score(_settled_records(context, facts.records), message=context.selection_note)
+    records = facts.records
+    outside: list[str] = []
+    if change := history.Change.read(context, records):
+        records, outside = change.partition(
+            records, lambda row: change.touches(row.path, row.start_line, row.end_line),
+            lambda row: row.identity,
+        )
+    records = _settled_records(context, records)
+    scores = score(records, message=context.selection_note)
     language = languages.Languages(context.language_drivers)[str(context.check.crap_language)]
-    document = report(scores.findings, language.private_name)
+    document = report(scores.findings, language.private_name, outside=tuple(outside))
     document["unmeasured"] = [
         {"path": item.path, "reason": item.reason} for item in facts.unmeasured_files
     ]
@@ -258,7 +266,7 @@ ADAPTER = AdapterDescriptor(
             'every subject are ignored.',
             'A shell file with no Bash trace, including a script run under sh or dash, is not '
             'measured.',
-            'Preflight looks only at changed files and can miss coverage loss elsewhere.',
+            'Preflight scores changed definitions and can miss coverage loss in untouched ones.',
             'With unresolved dependencies a test outside the selection may cover the code.',
             'A changed shell script that no selected test starts is not measured under preflight.',
             'Emacs Lisp CRAP uses the Emacs found on PATH and measures only when the selection '

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from types import MappingProxyType
@@ -68,7 +69,7 @@ from .adapter_core import AdapterContext as AdapterContext
 from .adapter_core import AdapterDescriptor as AdapterDescriptor
 from .api_contract import ApiFinding, ApiSources, InterfaceDeclarations
 from .crap_evidence import CrapDriver
-from .file_reads import FileRead
+from .file_reads import FileRead, FileReadDriver
 from .files import InventoryClasses, Repository, SourceLanguage, select_files
 from .graph_evidence import DependencyEvidence as DependencyEvidence
 from .graph_evidence import GraphCache as GraphCache
@@ -397,6 +398,29 @@ _register_adapter = partial(
 def language_drivers() -> Mapping[str, languages.Language]:
     """Provide the composed language and configuration readers for check execution."""
     return LANGUAGE_DRIVERS
+
+
+@dataclass
+class ReadEvidence:
+    """Accumulate readers and the changed inputs their patterns account for."""
+    paths: frozenset[str]
+    targets: set[str]
+    matched: set[str] = field(default_factory=set)
+    unknown: int = 0
+    unsupported: list[str] = field(default_factory=list)
+
+    def include(self, language: str | None, root: Path, paths: list[str]) -> None:
+        """Keep each matching reader once, even when several inputs match."""
+        reader: FileReadDriver | None = adapter_core.declared_reader(LANGUAGE_DRIVERS, "file_reads", language)
+        if reader is None:
+            self.unsupported.append(str(language))
+            return
+        for read in reader(root, paths):
+            self.unknown += read.unresolved
+            for path in self.paths:
+                if read.matches(path):
+                    self.matched.add(path)
+                    self.targets.add(read.path)
 
 
 def check_descriptor(check: policy.CheckDef) -> AdapterDescriptor:

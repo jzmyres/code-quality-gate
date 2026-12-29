@@ -282,4 +282,8 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
             row for row in report_rows(document, "preflight", "widened") if row["id"] == "tests"
         ]
         self.assertIn("runs whole in the second stage", str(widened["reason"]))
-        self.assertEqual(report_rows(report, "preflight", "widened"), [widened])
+        self.assertEqual(report_rows(report, "preflight", "widened"), [
+            {"id": "lint", "reason": "repository-wide inputs"},
+            {"id": "graph", "reason": "repository-wide inputs"},
+            widened,
+        ])

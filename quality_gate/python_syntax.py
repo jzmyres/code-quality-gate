@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import ClassVar, Final, NamedTuple
 
+from .files import ReadRecord
 from .graph_evidence import SourceReadError
 
 
@@ -105,8 +106,7 @@ def _source_text(path: str, source: bytes | Path | str) -> tuple[str, str]:
         if isinstance(source, str):
             return source, "utf-8"
         if isinstance(source, Path):
-            with source.open("rb") as binary:
-                source = binary.read()
+            source = ReadRecord.current().source_bytes(source)
         buffer = io.BytesIO(source)
         encoding, _ = tokenize.detect_encoding(buffer.readline)
         buffer.seek(0)

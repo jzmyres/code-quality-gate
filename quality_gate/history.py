@@ -4,17 +4,19 @@ from __future__ import annotations
 import ast
 import re
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sized
 from dataclasses import dataclass, field
 from itertools import combinations
 from pathlib import Path
 from typing import TypedDict, TypeVar
 
+from .adapter_core import AdapterContext
 from .files import GitInspectionError, Repository
 from .gate_result import CheckResult, Measurement, measurement_payload, ResultField
 from .json_input import array, mapping
 from .json_input import field as json_field
 from .policy import Config
+from .thresholds import Finding
 from .runner import CheckDeadline
 
 LOG = [
@@ -391,6 +393,50 @@ def _pathspecs(paths: set[str]) -> list[str]:
 def _working_patches(root: Path, revision: str, paths: set[str]) -> dict[str, _Patch]:
     args = ["diff", *Repository.PATCH, revision, *_pathspecs(paths)]
     return _git_output(root, args, lambda log_bytes: _parse_patches(b"\n" + log_bytes))
+
+
+@dataclass(frozen=True)
+class Change:
+    """Determine which source subjects intersect an edit, including a deletion within a definition."""
+
+    paths: frozenset[str]
+    patches: dict[str, _Patch]
+
+    @classmethod
+    def read(cls, context: AdapterContext, subjects: Sized) -> Change | None:
+        """Read one working diff for a narrowed preflight with measured subjects."""
+        if not context.preflight or not context.changed_only or not subjects:
+            return None
+        base = context.base_override.base
+        assert base is not None
+        paths = context.changed_paths
+        return cls(paths, _working_patches(context.root, base.commit, set(paths)))
+
+    def partition[Subject](
+        self, rows: list[Subject], affected: Callable[[Subject], bool], identity: Callable[[Subject], str],
+    ) -> tuple[list[Subject], list[str]]:
+        """Keep whole subjects for judgment and report the identities measured beside them."""
+        judged: list[Subject] = []
+        outside: list[str] = []
+        for row in rows:
+            if affected(row):
+                judged.append(row)
+            else:
+                outside.append(identity(row))
+        return judged, outside
+
+    def affects(self, finding: Finding) -> bool:
+        """Judge a group whole when its locations are incomplete or any copy intersects the edit."""
+        return not finding.locations or any(
+            self.touches(site.path, site.start_line, site.end_line) for site in finding.locations
+        )
+
+    def touches(self, path: str, start: int, end: int) -> bool:
+        """Judge an untracked or unmapped file whole when it has no usable patch."""
+        if path not in self.paths:
+            return False
+        patch = self.patches.get(path)
+        return patch is None or any(_touches(hunk, start, end) for hunk in patch.hunks)
 
 
 def _walk_commit(

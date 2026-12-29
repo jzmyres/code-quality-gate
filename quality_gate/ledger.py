@@ -286,7 +286,8 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[
 
 
 _MEASURED_FIELDS = frozenset({
-    "files", "documents", "words", "tests", "functions", "function_measurements", "definitions", "owners",
+    "files", "documents", "words", "tests", "functions", "function_measurements", "outside_change",
+    "definitions", "owners",
     "findings", "diagnostics", "child_environments", "evidence", "added", "base", "refactor_commits",
     "split_helpers",
     "modules", "edges", "providers", "python_import_roots", "outside_extractor", "fan_in", "fan_out",

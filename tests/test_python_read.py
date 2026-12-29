@@ -155,6 +155,24 @@ class ParseBoundaryTests(unittest.TestCase):
 
 
 class PythonReadTests(FixtureCase):
+    def test_readers_share_unchanged_input_and_keep_separate_trees(self) -> None:
+        from pathlib import Path
+        from unittest.mock import patch
+
+        from quality_gate.files import ReadRecord
+
+        name = "sample.py"
+        self.add_file(name, "value = 1\n")
+        source = self.repo / name
+        with ReadRecord().complete():
+            with patch.object(Path, "open", wraps=source.open) as opened:
+                read_python(name, source).tree.body.clear()
+                second = read_python(name, source)
+                self.assertEqual(opened.call_count, 1)
+            self.assertEqual(len(second.tree.body), 1)
+            self.add_file(name, "value = 20\n")
+            self.assertEqual(read_python(name, source).text, "value = 20\n")
+
     def configure(self, *checks: str) -> None:
         config = BASE_CONFIG
         tables = [

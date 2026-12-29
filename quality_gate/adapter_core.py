@@ -181,6 +181,14 @@ class AdapterDescriptor:
     configuration_inputs: Callable[[CheckDef], Iterable[str]] = lambda _check: ()
     OCCURRENCE_FAILURE_WORDING: ClassVar[str] = "occurrences"
 
+    def preflight_scope(self, shared: list[str]) -> str | None:
+        """Give a reason for whole-tree measurement when the suite plan does not own the scope."""
+        if self.file_local or self.affected_by_change:
+            return "; ".join(shared)
+        if self.runs_suite:
+            return None
+        return self.full_measurement_reason or "repository-wide inputs"
+
     @staticmethod
     def adapter_for(name: str | AdapterDescriptor | None) -> AdapterDescriptor | None:
         """Resolve a descriptor or registered adapter name for a threshold check."""
@@ -396,6 +404,7 @@ class AdapterContext:
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
     changed_only: bool = field(default=False, kw_only=True)
     preflight: bool = field(default=False, kw_only=True)
+    changed_paths: frozenset[str] = field(default_factory=frozenset, kw_only=True)
     selection_note: str = field(default="", kw_only=True)
     pending: bool = field(default=False, kw_only=True)
     partial_coverage: bool = field(default=False, kw_only=True)

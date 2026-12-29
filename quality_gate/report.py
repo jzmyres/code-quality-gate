@@ -19,7 +19,10 @@ from .runner import ExecutionOutcome
 DECISION_MESSAGES = {
     "accepted": "check: passed",
     "partial": "check: partial run passed",
-    "preflight": "check: preflight passed",
+    "preflight": (
+        "check: preflight can miss coverage loss in untouched definitions. Run --full to check them.\n"
+        "check: preflight passed"
+    ),
 }
 _DETAIL_LINE = "check: --json holds every detail this log leaves out"
 _GENERIC_THRESHOLD_REASON = "findings did not satisfy the threshold"

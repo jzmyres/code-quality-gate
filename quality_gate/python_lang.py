@@ -43,7 +43,7 @@ from . import python_tests, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .definition_identity import Definition, distinguish
-from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
+from .files import DynamicEvaluation, InventoryClasses, ReadRecord, SourceLanguage
 from .run_state import current_inventory
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
@@ -190,7 +190,7 @@ def _evaluators(node: ast.AST, modules: set[str], reads: frozenset[str]) -> froz
 
 
 def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
-    content = source.read_bytes()
+    content = ReadRecord.current().source_bytes(source)
     if content.isascii() and _EVALUATOR_HINT.search(content) is None:
         return []
     nodes = list(ast.walk(read_python(path, content).tree))
@@ -5241,9 +5241,10 @@ class _FileReadReader(_PathReader[tuple[FilePattern, ...], FileRead]):
             helpers[".".join((*_module_package(path), name))].add((parameter, position))
 
     def _record(self, node: ast.expr | None, line: int) -> None:
+        if node is None:
+            return
         for pattern in self._patterns(node):
-            if pattern != FilePattern.unknown():
-                self.rows.append(pattern.at(self.path, line))
+            self.rows.append(pattern.at(self.path, line))
 
     def _ancestors(self, base: ast.expr, depth: int) -> tuple[FilePattern, ...]:
         patterns = self._patterns(base)

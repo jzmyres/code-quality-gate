@@ -252,6 +252,7 @@ ADAPTER = AdapterDescriptor(
     (),
     _secrets_spec,
     _run_secrets,
+    file_local=True,
     runs_suite=False,
     judges_tests=True,
     judges_non_code=True,
