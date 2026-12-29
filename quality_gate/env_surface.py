@@ -89,17 +89,18 @@ ADAPTER = AdapterDescriptor(
     layer=Layer.INTERFACE,
     guidance=AdapterGuidance(
         principle=(
-            "Give callers explicit choices through arguments or flags and keep the environment to "
-            "declared external interfaces."
+            "Give callers choices through arguments or flags. Let a child inherit the environment "
+            "and make any changes for that child alone."
         ),
         fixes=(
             "Remove a private environment variable and its readers and writers.",
             "Pass a caller's choice directly as an argument or flag.",
-            "Declare the real owner of a required external environment interface.",
+            "For a variable another program requires, pass an explicit environment or run "
+            "env NAME=VALUE COMMAND. Use env -u NAME COMMAND to remove only NAME.",
         ),
         refused=(
             "Inventing or renaming a private environment variable.",
-            "Using a broad declaration to hide undeclared access.",
+            "Reading or writing the program's own environment, or copying it to build a child's.",
         ),
         limits=(
             'The shell analysis is static and does not cover eval, computed declare operands, '

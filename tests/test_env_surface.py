@@ -819,6 +819,51 @@ adapter = "env_surface"
                 ):
                     env_surface._env_surface_spec(raw, self.repo, self.config_path, "checks.environment")
 
+    def test_env_surface_advice_names_child_forms_without_declaration(self) -> None:
+        self.configure()
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        lines = result.stdout.splitlines()
+        start = lines.index(
+            "env_surface: measures env_surface/read, env_surface/write, env_surface/computed; "
+            "bound: at most 0"
+        ) + 1
+        block = lines[start:lines.index("  Does not see:", start)]
+        self.assertEqual(len(block), 7, result.stdout)
+        advice = "\n".join(block)
+        self.assertNotRegex(advice.lower(), r"\b(un)?declar")
+        self.assertIn("inherit", advice)
+        self.assertIn("explicit environment", advice)
+        self.assertIn("env NAME=VALUE COMMAND", advice)
+        self.assertIn("env -u NAME COMMAND", advice)
+
+        self.add_file("inherit.py", 'import subprocess\nsubprocess.run(["child"])\n')
+        self.add_file("inherit.sh", "#!/usr/bin/env bash\nchild\n")
+        self.add_file("explicit.py", 'import subprocess\nsubprocess.run(["child"], env={"REQUIRED": "1"})\n')
+        self.add_file("set_child.sh", "#!/usr/bin/env bash\nenv REQUIRED=1 child\n")
+        self.add_file("unset_child.sh", "#!/usr/bin/env bash\nenv -u REQUIRED child\n")
+        passed = self.inventory(0)
+        self.assertEqual(passed["outcome"], "pass")
+        self.assertEqual(report_rows(passed, "findings"), [])
+        self.assertEqual(report_rows(passed, "measurement", "findings"), [])
+        self.assertEqual(report_rows(passed, "measurement", "child_environments"), [
+            {"name": "REQUIRED", "path": "explicit.py", "line": 2, "access": "write"},
+            {"name": "REQUIRED", "path": "set_child.sh", "line": 2, "access": "write"},
+        ])
+
+        self.add_file("direct.py", 'import os\nos.getenv("REQUIRED")\n')
+        self.add_file("computed.py", "import os\nos.getenv(name)\n")
+        failed = self.inventory(1)
+        self.assertEqual(failed["outcome"], "fail")
+        self.assertEqual(
+            {row["rule"] for row in report_rows(failed, "findings")},
+            {"env_surface/read", "env_surface/computed"},
+        )
+        self.assertEqual(report_rows(failed, "measurement", "findings"), [
+            {"name": None, "path": "computed.py", "line": 2, "access": "computed"},
+            {"name": "REQUIRED", "path": "direct.py", "line": 2, "access": "read"},
+        ])
+
     def test_gate_modules_do_not_read_gate_environment_variables(self) -> None:
         files = ["qg.py", *(path.relative_to(GATE).as_posix()
                            for path in (GATE / "quality_gate").rglob("*.py"))]

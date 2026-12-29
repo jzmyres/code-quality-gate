@@ -1676,7 +1676,6 @@ def _run_unittest_selection(
 
 
 def _run_unittest(argv: list[str]) -> int:
-    sys.path.insert(0, str(Path.cwd()))
     report, _option, environment, *command = argv
     repository_path = RunState(Path(report).parent).repository_files
     _ENVIRONMENT.begin(_environment(environment))
@@ -1926,7 +1925,6 @@ def _unittest_probe(kind: str, arguments: list[str], selection: dict[str, str] |
 
 
 def _probe_main(argv: list[str]) -> None:
-    sys.path.insert(0, str(Path.cwd()))
     _option, environment, kind, request, report, *arguments = argv
     repository_path = RunState(Path(report).parent).repository_files
     _ENVIRONMENT.begin(_environment(environment))
@@ -1957,6 +1955,7 @@ def _ending_by_worker_signal() -> Iterator[None]:
 
 
 if __name__ == "__main__":
+    sys.path.insert(0, str(Path.cwd()))
     status = _unittest_command(sys.argv[1:])
     if status is not None:
         sys.exit(status)

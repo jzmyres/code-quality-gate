@@ -1070,6 +1070,27 @@ class Releasing(unittest.TestCase):
         self.assertIn("FAILED (failures=1)", report)
         self.assertRegex(report, r"os\.environ: changed 'PATH': '.*' -> '/changed'")
 
+    def test_each_shard_imports_the_package_of_the_working_directory(self) -> None:
+        package = self.root / "shipped"
+        package.mkdir()
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        for name in ("first", "second"):
+            (self.root / "tests" / f"root_import_{name}.py").write_text(
+                "import unittest\n\n"
+                "import shipped\n\n\n"
+                "class RootImportCase(unittest.TestCase):\n"
+                "    def test_import(self):\n"
+                "        self.assertEqual(shipped.__name__, 'shipped')\n",
+                encoding="utf-8",
+            )
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", str(self.script), "-s", "tests", "-j", "2",
+             "-p", "root_import_*.py", *self.repository_arguments()],
+            cwd=self.root, env={"PATH": os.defpath}, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Ran 2 tests in", result.stdout + result.stderr)
+
     def test_shards_refuse_an_environment_that_is_not_an_object_of_strings(self) -> None:
         for value, reason in (
             ("none", "expected a JSON environment"),
