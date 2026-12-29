@@ -91,11 +91,15 @@ class WorkflowTrustTests(unittest.TestCase):
             "github.event_name == 'workflow_dispatch'",
         )
 
-    def test_the_workflow_resolves_no_base(self) -> None:
-        text = json.dumps(load_workflow(WORKFLOW))
+    def test_push_uses_the_event_base_without_resolving_it(self) -> None:
+        workflow = load_workflow(WORKFLOW)
+        steps = report_rows(workflow, "jobs", "check", "steps")
+        full = next(step for step in steps if step.get("name") == "Run the full check")
+        self.assertEqual(report_object(full.get("env", {})).get("BEFORE"), "${{ github.event.before }}")
+        text = json.dumps(workflow)
         for token in (
-            "Resolve the judged change", "github.event.before", "BEFORE",
-            "DEFAULT_BRANCH", "JUDGED_COMMIT", "DIFF_BASE", "merge-base", "rev-parse",
+            "Resolve the judged change",
+            "DEFAULT_BRANCH", "JUDGED_COMMIT", "merge-base", "rev-parse",
         ):
             with self.subTest(token=token):
                 self.assertNotIn(token, text)
@@ -181,7 +185,7 @@ class FullVerificationEntryTests(FixtureCase):
         environment = self.env({
             "PATH": search_path(self.base),
             "GITHUB_EVENT_NAME": event,
-            "JUDGED_COMMIT": "fixture-event-base",
+            "BEFORE": "fixture-event-base" if event == "push" else "",
             "GITHUB_WORKSPACE": str(self.repo),
         })
         for name in ("DIFF_BASE", "MAKEFLAGS", "MFLAGS", "MAKEOVERRIDES", "BASE_CHECKOUT"):
@@ -212,10 +216,11 @@ class FullVerificationEntryTests(FixtureCase):
         [invocation] = self._capture_invocation("Makefile:preflight", "", f"DIFF_BASE={sha}")
         self.assertEqual(invocation["argv"], ["-I", "qg.py", "check", "--preflight", "--diff-base", sha])
 
-    def test_both_events_start_one_full_check_with_no_base(self) -> None:
+    def test_only_pushes_compare_the_full_tree_with_the_previous_tip(self) -> None:
         workflow_steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")
         checkout = next(step for step in workflow_steps
                         if report_text(step.get("uses", "")).startswith("actions/checkout@"))
+        self.assertEqual(report_object(checkout, "with").get("fetch-depth"), "0")
         self.assertEqual(
             report_object(checkout, "with").get("persist-credentials"),
             "${{ github.event_name != 'push' }}",
@@ -225,7 +230,10 @@ class FullVerificationEntryTests(FixtureCase):
                 if _MAKE_CHECK.search(report_text(step.get("run", "")))]
         self.assertEqual(full, [("Run the full check", None)])
         recipe = report_text(steps["Run the full check"], "run")
-        for event in ("push", "workflow_dispatch"):
+        for event, options in (
+            ("push", ["--diff-base", "fixture-event-base"]),
+            ("workflow_dispatch", []),
+        ):
             with self.subTest(event=event):
                 invocations = self._capture_invocation("Run the full check", recipe, event=event)
                 self.assertEqual(len(invocations), 1, invocations)
@@ -233,7 +241,7 @@ class FullVerificationEntryTests(FixtureCase):
                 self.assertEqual(
                     invocation["argv"],
                     [
-                        "-I", "qg.py", "check", "--full",
+                        "-I", "qg.py", "check", "--full", *options,
                         "--json", "--map", "/dev/null",
                     ],
                 )
@@ -268,10 +276,9 @@ class FullVerificationEntryTests(FixtureCase):
                     argv = report_array(row, "argv")
                     self.assertIn("--full", argv, f"{entry}: missing --full in {argv}")
                     self.assertIn("check", argv, entry)
-                    if entry == "Makefile:check":
-                        self.assertEqual(argv[argv.index("--diff-base") + 1], "fixture-event-base")
-                    else:
-                        self.assertNotIn("--diff-base", argv, f"{entry}: unexpected base in {argv}")
+                    self.assertIn("--diff-base", argv)
+                    self.assertEqual(argv[argv.index("--diff-base") + 1], "fixture-event-base")
+                    if entry != "Makefile:check":
                         self.assertEqual(row["user"], "gate")
                     self.assertFalse(row["diff_base_exported"], entry)
         self.assertFalse(errors, "\n".join(errors))

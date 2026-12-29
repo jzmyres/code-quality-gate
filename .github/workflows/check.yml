@@ -124,7 +124,13 @@ jobs:
         run: runuser -u gate -- id -un
       - name: Run the full check
         timeout-minutes: 60
-        run: runuser -u gate -- make -k check
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            set -- "DIFF_BASE=${BEFORE:?missing previous main commit}"
+          fi
+          runuser -u gate -- make -k check "$@"
 
   mutation:
     if: github.event_name == 'workflow_dispatch'
