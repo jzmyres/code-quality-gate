@@ -1588,19 +1588,23 @@ def _variant_shell_test(command: JsonObject, fields: _ShellFields) -> tuple[Json
         } if kind == _SHELL_TEST and expression == _SHELL_BINARY_TEST:
             return (left, right) if op in _VARIANT_TEST_OPS else None
         case {"Type": kind, "Args": _} if kind == _SHELL_CALL:
-            return _variant_shell_test_args(fields.nodes(command, "Args"), fields)
+            match _variant_shell_test_args(fields.nodes(command, "Args"), fields):
+                case [left, op, right] if _shell_word(op, fields)[1].decode() in _VARIANT_TEST_OPS:
+                    return left, right
     return None
 
 
-def _variant_shell_test_args(
-    args: list[JsonObject], fields: _ShellFields
-) -> tuple[JsonObject, JsonObject] | None:
-    words = [_shell_word(arg, fields)[1] for arg in args]
-    match words:
-        case [b"[", _, op, _, b"]"] | [b"test", _, op, _]:
-            if op.decode() in _VARIANT_TEST_OPS:
-                return args[1], args[3]
-    return None
+def _variant_shell_test_args(args: list[JsonObject], fields: _ShellFields) -> list[JsonObject]:
+    match args:
+        case [command, *words] if _shell_word(command, fields)[1] == b"test":
+            operands = words
+        case [command, *words, end] if (
+            _shell_word(command, fields)[1] == b"[" and _shell_word(end, fields)[1] == b"]"
+        ):
+            operands = words
+        case _:
+            return []
+    return list(dropwhile(lambda word: _operand_literal(word, fields) == b"!", operands))
 
 
 def _variant_shell_comparison(clause: JsonObject, fields: _ShellFields) -> tuple[str, str] | None:
@@ -1715,8 +1719,32 @@ def _shell_word_parts(word: JsonObject, fields: _ShellFields) -> list[JsonObject
     return parts
 
 
-def _shell_dynamic_index(index: JsonObject, fields: _ShellFields) -> bool:
-    return any(kind == "ParamExp" or kind in _SHELL_SUBSTITUTIONS for _, kind in _shell_nodes(index, fields))
+_SHELL_ARRAY_PREFIX = re.compile(rf"({_SHELL_NAME.pattern})\[")
+_SHELL_SUBSCRIPT_EXPANSION = re.compile(r"\$[\w{@*#?!$(-]|`")
+
+
+def _shell_index_expands(part: JsonObject, kind: str, fields: _ShellFields) -> bool:
+    if kind == "ArithmExp":
+        return any(
+            _SHELL_NAME.fullmatch(fields.read(term, "Value", str))
+            for term, syntax in _shell_nodes(part, fields) if syntax == _SHELL_LITERAL
+        )
+    return kind == "ParamExp" or kind in _SHELL_SUBSTITUTIONS
+
+
+def _shell_index_prefix(
+    index: JsonObject, fields: _ShellFields, *, root_kind: str = "",
+) -> str | None:
+    """Read up to the first expansion, including deferred subscripts in test words."""
+    prefix = ""
+    for part, kind in _shell_nodes(index, fields, root_kind=root_kind):
+        if _shell_index_expands(part, kind, fields):
+            return prefix
+        if kind in {_SHELL_LITERAL, _SHELL_SINGLE_QUOTE}:
+            prefix += fields.read(part, "Value", str, kind)
+    if root_kind == "Word" and _SHELL_SUBSCRIPT_EXPANSION.search(prefix):
+        return prefix
+    return None
 
 
 def _shell_call_table(
@@ -1725,7 +1753,9 @@ def _shell_call_table(
     """Name the array whose one entry supplies WORD, directly or through a variable."""
     match _shell_word_parts(word, fields):
         case [{"Type": "ParamExp", "Param": {"Value": str() as name}, "Index": dict() as index, **syntax}]:
-            selected = syntax.keys() <= _VARIANT_PARAMETER_FIELDS and _shell_dynamic_index(index, fields)
+            selected = (
+                syntax.keys() <= _VARIANT_PARAMETER_FIELDS and _shell_index_prefix(index, fields) is not None
+            )
             return name if selected else None
     variable = _variant_shell_subject(word, fields)
     return None if variable is None else aliases.get(variable)
@@ -1800,8 +1830,23 @@ class _ShellVariantReader:
             key = (self.fields.source, self.owner)
             self.shapes.readers[key] |= {(name,)}
         index = self.fields.optional_node(node, "Index", "ParamExp")
-        if index is not None and _shell_dynamic_index(index, self.fields):
+        match node:
+            case {"Excl": True, "Index": {"Parts": [{"Type": "Lit", "Value": "@" | "*"}]}}:
+                deciding = True
+            case _:
+                deciding = index is not None and _shell_index_prefix(index, self.fields) is not None
+        if deciding:
             self.reads.append((self.owner, name, self.span(node)[0]))
+
+    def unary_test(self, node: JsonObject) -> None:
+        self.membership(self.fields.read(node, "Op", str), self.fields.node(node, "X"))
+
+    def membership(self, operator: str, operand: JsonObject) -> None:
+        if operator != "-v":
+            return
+        prefix = _shell_index_prefix(operand, self.fields, root_kind="Word")
+        if prefix and (match := _SHELL_ARRAY_PREFIX.match(prefix)):
+            self.reads.append((self.owner, match.group(1), self.span(operand)[0]))
 
     def decisions(self, tree: JsonObject, locations: Mapping[str, set[str]]) -> None:
         declarations = list(_variant_shell_declarations(tree, self.fields))
@@ -1833,6 +1878,9 @@ class _ShellVariantReader:
                 self.shapes.references.append(VariantShapes.Reference(
                     self.fields.source, self.span(node)[0], callee, self.owner, called=True,
                 ))
+            match _variant_shell_test_args(args, self.fields):
+                case [operator, operand]:
+                    self.membership(_operand_literal(operator, self.fields).decode(), operand)
             words = _shell_call_literal_words(args[1:], "".join(callee), self.fields, self.fixed)
             self.literals(words, callee)
             table = _shell_call_table(command, self.fields, self.aliases)
@@ -1862,6 +1910,7 @@ _SHELL_VARIANT_HANDLERS = {
     _SHELL_CALL: _ShellVariantReader.call,
     _SHELL_ASSIGNMENT: _ShellVariantReader.assignment,
     "ParamExp": _ShellVariantReader.expansion,
+    "UnaryTest": _ShellVariantReader.unary_test,
 }
 
 

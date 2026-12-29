@@ -689,6 +689,160 @@ class MappingDecisionTests(VariantCase):
         )
         self.accepted()
 
+    def assert_shared_keys(self, path: str, tables: str, cases: tuple[tuple[str, str], ...]) -> None:
+        for label, body in cases:
+            with self.subTest(case=label):
+                self.add_file(path, tables + body)
+                findings = self.rejected()
+                self.assertEqual(len(findings), 1, findings)
+                self.assertEqual(
+                    report_value(findings[0], "measurement", "literals"),
+                    ["huge", "large", "small"],
+                )
+
+    def test_python_membership_and_walks_decide_on_mapping_keys(self) -> None:
+        cases = (
+            ("in", "def check(kind): return kind in SIZE\n"),
+            ("not_in", "def check(kind): return kind not in SIZE\n"),
+            ("in_keys", "def check(kind): return kind in SIZE.keys()\n"),
+            ("named_view", "keys = SIZE.keys()\ndef check(kind): return kind in keys\n"),
+            ("view_alias", "keys = SIZE.keys()\nchoices = keys\ndef check(kind): return kind in choices\n"),
+            ("contains", "def check(kind): return SIZE.__contains__(kind)\n"),
+            ("conditional", "def check(kind): return kind in (SIZE if kind else {})\n"),
+            ("for_keys", "def walk():\n    return [key for key in SIZE]\n"),
+            ("for_keys_view", "def walk():\n    for key in SIZE.keys():\n        yield key\n"),
+            ("yield_from", "def walk(): yield from SIZE\n"),
+            ("unpack", "def walk(): return [*SIZE]\n"),
+            ("materialize", "def walk(): return list(SIZE.keys())\n"),
+            ("enumerate", "def walk(): return [k for i, k in enumerate(SIZE)]\n"),
+            ("reversed", "def walk(): return [k for k in reversed(SIZE)]\n"),
+            ("sorted", "def walk(): return [k for k, v in sorted(SIZE.items())]\n"),
+            ("zipped", "def walk(): return zip(range(3), SIZE)\n"),
+            ("mapped", "def walk(): return map(str.upper, SIZE)\n"),
+            (
+                "for_items",
+                "def walk(kind):\n"
+                "    for key, value in SIZE.items():\n"
+                "        if key == kind:\n"
+                "            return value\n",
+            ),
+            ("comp_items", "def walk(kind):\n    return [v for k, v in SIZE.items() if k == kind]\n"),
+        )
+        self.assert_shared_keys(
+            "pkg/app.py",
+            'SIZE = {"small": 1, "large": 2, "huge": 3}\n'
+            'COST = {"small": 10, "large": 20, "huge": 30}\n'
+            "def price(kind): return COST[kind]\n",
+            cases,
+        )
+
+    def test_python_untraceable_membership_and_walks_are_not_measured(self) -> None:
+        self.add_file("owner.py", 'def build(): return {"small": 1, "large": 2}\n')
+        for build, boundary in (
+            ("def build(): return {}", "function"),
+            ("from owner import build", "file"),
+        ):
+            for use in (
+                "kind in build()", "kind in build().keys()", "[k for k in build()]",
+                "[k for k in build().keys()]", "[k for k, v in build().items()]",
+                "list(build().items())", "[k for i, k in enumerate(build())]",
+            ):
+                with self.subTest(use=use, boundary=boundary):
+                    self.add_file("view.py", f"{build}\ndef check(kind): return {use}\n")
+                    self.assertEqual(
+                        report_object(self.accepted(), "measurement").get("not_measured"),
+                        [{"path": "view.py", "line": 2,
+                          "reason": f"lookup in another {boundary} is not measured"}],
+                    )
+
+    def test_python_alias_of_a_returned_mapping_view_is_not_measured(self) -> None:
+        self.add_file(
+            "view.py",
+            'def build(): return {"small": 1, "large": 2}\n'
+            "keys = build().keys()\n"
+            "choices = keys\n"
+            "def check(kind): return kind in choices\n",
+        )
+        self.assertEqual(
+            report_object(self.accepted(), "measurement").get("not_measured"),
+            [{"path": "view.py", "line": 4, "reason": "lookup in another function is not measured"}],
+        )
+
+    def test_elisp_membership_and_walks_decide_on_mapping_keys(self) -> None:
+        cases = (
+            ("dolist", "(defun walk (k) (dolist (pair size) (when (eq (car pair) k) (cdr pair))))\n"),
+            ("pcase_dolist", "(defun walk () (pcase-dolist (`(,k . ,v) size) (send k v)))\n"),
+            ("seq_doseq", "(defun walk () (seq-doseq (row size) (send row)))\n"),
+            ("member", "(defun has (k) (member (cons k 1) size))\n"),
+            ("map_contains", "(defun has (k) (map-contains-key size k))\n"),
+            ("map_do", "(defun walk () (map-do #'send size))\n"),
+            ("mapcar", "(defun keys () (mapcar #'car size))\n"),
+            ("seq_some", "(defun has (k) (seq-some (lambda (p) (eq (car p) k)) size))\n"),
+            ("cl_loop", "(defun walk (k) (cl-loop for (key . val) in size when (eq key k) return val))\n"),
+            ("assoc_default", "(defun pick (k) (assoc-default k size))\n"),
+            ("assoc_string", "(defun pick (k) (assoc-string k size))\n"),
+            ("cl_assoc", "(defun pick (k) (cl-assoc k size))\n"),
+        )
+        self.assert_shared_keys(
+            "dispatch.el",
+            "(defconst size '((small . 1) (large . 2) (huge . 3)))\n"
+            "(defconst cost '((small . 10) (large . 20) (huge . 30)))\n"
+            "(defun price (k) (cdr (assq k cost)))\n",
+            cases,
+        )
+
+    def test_elisp_walk_over_a_returned_table_is_not_measured(self) -> None:
+        self.add_file(
+            "dispatch.el",
+            "(defun build () '((small . 1) (large . 2)))\n"
+            "(defun walk () (dolist (pair (build)) (send (car pair))))\n",
+        )
+        self.assertEqual(
+            report_object(self.accepted(), "measurement").get("not_measured"),
+            [{"path": "dispatch.el", "line": 2,
+              "reason": "lookup in another function is not measured"}],
+        )
+
+    def test_shell_membership_and_key_walk_decide_on_mapping_keys(self) -> None:
+        self.default_tool_env()
+        cases = (
+            ("keys_at", 'walk() { for k in "${!size[@]}"; do echo "$k"; done; }\n'),
+            ("keys_star", 'walk() { for k in ${!size[*]}; do echo "$k"; done; }\n'),
+            ("test", 'has() { if test -v "size[$1]"; then :; fi; }\n'),
+            ("brackets", 'has() { if [ -v "size[$1]" ]; then :; fi; }\n'),
+            ("negative", 'has() { test ! -v "size[$1]"; }\n'),
+            ("negated_brackets", 'has() { [ ! -v "size[$1]" ]; }\n'),
+            ("quoted_name", 'has() { [[ -v "size"[$1] ]]; }\n'),
+            ("arithmetic", 'has() { [[ -v size[small$((offset + 1))] ]]; }\n'),
+            ("deferred", "has() { [[ -v 'size[$1]' ]]; }\n"),
+            ("has_bare", 'has() { [[ -v size[$1] ]]; }\n'),
+            ("has_quoted", 'has() { [[ -v "size[$1]" ]]; }\n'),
+            ("has_inner_quoted", 'has() { [[ -v size["$1"] ]]; }\n'),
+        )
+        self.assert_shared_keys(
+            "run.sh",
+            "declare -A size=([small]=1 [large]=2 [huge]=3)\n"
+            "declare -A cost=([small]=10 [large]=20 [huge]=30)\n"
+            'price() { echo "${cost[$1]}"; }\n',
+            cases,
+        )
+
+    def test_shell_membership_and_key_walk_in_another_file_are_not_measured(self) -> None:
+        self.default_tool_env()
+        self.add_file("owner.sh", "declare -A table=([small]=1 [large]=2)\n")
+        for label, body in (
+            ("keys_at", 'for k in "${!table[@]}"; do echo "$k"; done\n'),
+            ("has_key", '[[ -v table[$1] ]]\n'),
+        ):
+            with self.subTest(case=label):
+                self.add_file("use.sh", "source ./owner.sh\n" + body)
+                check = self.accepted()
+                self.assertEqual(
+                    report_object(check, "measurement").get("not_measured"),
+                    [{"path": "use.sh", "line": 2,
+                      "reason": "lookup in another file is not measured"}],
+                )
+
     def test_elisp_built_returned_and_fixed_mapping_keys_are_not_uses(self) -> None:
         self.add_file(
             "dispatch.el",

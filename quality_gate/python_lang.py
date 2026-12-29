@@ -3399,12 +3399,48 @@ _IDENTITY_OPERATIONS: dict[type[ast.cmpop], type[ast.cmpop]] = {
 }
 
 
+_ITERATED_ARGUMENTS = {
+    **dict.fromkeys(
+        (all, any, enumerate, frozenset, iter, list, reversed, set, sorted, sum, tuple), slice(1),
+    ),
+    zip: slice(None),
+    map: slice(1, None),
+    filter: slice(1, None),
+}
+
+
+def _builtin_inputs(scope: _GeneralityScope, call: ast.Call) -> list[ast.expr] | None:
+    """Return walked operands of a known non-mapping builtin, or None for an unresolved result."""
+    match call.func:
+        case ast.Name(id=name) if not scope.lookup(name)[0].sources(name):
+            target = vars(builtins).get(name)
+            if callable(target) and target in _ITERATED_ARGUMENTS:
+                return call.args[_ITERATED_ARGUMENTS[target]]
+            if isinstance(target, type) and not issubclass(target, Mapping):
+                return []
+    return None
+
+
+def _walk_inputs(scope: _GeneralityScope, node: ast.AST) -> Iterator[ast.expr]:
+    match node:
+        case ast.For(iter=value) | ast.AsyncFor(iter=value) | ast.YieldFrom(value=value) | ast.Starred(
+            value=value, ctx=ast.Load(),
+        ):
+            yield value
+        case ast.ListComp() | ast.SetComp() | ast.DictComp() | ast.GeneratorExp():
+            for generator in node.generators:
+                yield generator.iter
+        case ast.Call() if inputs := _builtin_inputs(scope, node):
+            yield from inputs
+
+
 class _EnumAnalysis:
     def __init__(
         self, bindings: _GeneralityPython, definitions: _EnumMembers,
         trees: Mapping[str, ast.Module], shapes: VariantShapes,
     ) -> None:
         self.bindings = bindings
+        self.shapes = shapes
         self.members: dict[ast.ClassDef, dict[str, _EnumMember]] = {}
         self.by_value: dict[ast.ClassDef, dict[str, _EnumMember]] = {}
         self.labels: dict[str, str] = {}
@@ -3416,10 +3452,6 @@ class _EnumAnalysis:
         self._build_members(definitions)
         for scope, annotation in bindings.annotations:
             self._record_annotation(scope, annotation)
-        for scope, expression in bindings.expressions:
-            base, key = _selection_parts(expression)
-            if base is not None and key is not None:
-                self._selection(scope, expression, base, key, shapes)
         for tree in trees.values():
             self._collect_declared_tables(tree)
         self._associate_dispatch()
@@ -3548,30 +3580,33 @@ class _EnumAnalysis:
         subjects: dict[tuple[_GeneralityScope, str], list[ast.expr]] = defaultdict(list)
         for scope, expression in self.bindings.expressions:
             if isinstance(expression, ast.Compare):
-                for left, right in self._comparisons(scope, expression):
+                for left, right in self._comparisons(expression):
                     self._compare(scope, left, right, subjects)
         for literals in subjects.values():
             self._associate_group(literals)
         for node, scope in self.bindings.lexical.items():
-            self._associate_display(scope, node)
+            self._associate_node(scope, node)
 
-    def _associate_display(self, scope: _GeneralityScope, node: ast.AST) -> None:
-        match node:
-            case ast.Match():
+    def _associate_node(self, scope: _GeneralityScope, node: ast.AST) -> None:
+        match node, _selection_parts(node):
+            case ast.Match(), _:
                 values = tuple(_case_values(node))
                 self._associate_group(values)
                 if enum := self._enum_type(scope, node.subject):
                     self._associate_keys(values, enum)
-            case ast.MatchMapping():
+            case ast.MatchMapping(), _:
                 self._associate_group(tuple(node.keys))
+            case ast.expr(), (ast.expr() as base, ast.expr() as key):
+                self._selection(node.lineno, base, key)
+            case _:
+                for collection in _walk_inputs(scope, node):
+                    self._selection(collection.lineno, collection, None)
 
-    def _comparisons(
-        self, scope: _GeneralityScope, node: ast.Compare,
-    ) -> Iterator[tuple[ast.expr, ast.expr]]:
+    def _comparisons(self, node: ast.Compare) -> Iterator[tuple[ast.expr, ast.expr]]:
         left = node.left
         for operation, right in zip(node.ops, node.comparators, strict=True):
             if isinstance(operation, (ast.In, ast.NotIn)):
-                self._associate_lookup(scope, self._lookup_source(scope, right), left)
+                self._selection(node.lineno, right, left)
             yield from self._comparison_pairs(left, right, operation)
             left = right
 
@@ -3592,40 +3627,60 @@ class _EnumAnalysis:
         owner, source = scope.lookup(base.id) if isinstance(base, ast.Name) else (scope, base)
         if isinstance(source, ast.expr):
             source = self._display(source)
-        if isinstance(source, (ast.Call, ast.arg)):
-            return source
+        match source:
+            case ast.Call(func=ast.Attribute(attr=dict.values.__name__), args=[], keywords=[]):
+                return None
+            case ast.Name() | ast.Call() | ast.arg():
+                return source
         return self.bindings.resolve(owner, source)
 
-    def _selection(
-        self, scope: _GeneralityScope, expression: ast.expr, base: ast.expr, key: ast.expr,
-        shapes: VariantShapes,
-    ) -> None:
-        if isinstance(key, ast.Slice) or literal_flags(key)[0]:
-            return
-        source = self._lookup_source(scope, base)
-        if self._associate_lookup(scope, source, key):
-            return
-        if isinstance(source, ast.Dict):
-            self._record_table(source)
-        elif isinstance(source, (ast.arg, ast.Call)):
-            origin = self._lookup_origin(scope, source)
-            shapes.unresolved_lookup(scope.path, expression.lineno, other_file=origin != scope.path)
+    def _lookup_sources(self, base: ast.expr) -> Iterator[_GeneralityTarget]:
+        pending = [base]
+        seen = set()
+        while pending:
+            part = pending.pop()
+            if part in seen:
+                continue
+            seen.add(part)
+            source = self._lookup_source(self.bindings.lexical[part], part)
+            match source:
+                case (ast.Name() as table) | ast.Call(
+                    func=ast.Attribute(value=table, attr=dict.keys.__name__ | dict.items.__name__),
+                    args=[], keywords=[],
+                ):
+                    pending.append(table)
+                case ast.IfExp(body=left, orelse=right):
+                    pending.extend((left, right))
+                case _:
+                    yield source
 
-    def _lookup_origin(self, scope: _GeneralityScope, source: ast.arg | ast.Call) -> str:
+    def _selection(self, line: int, base: ast.expr, key: ast.expr | None) -> None:
+        scope = self.bindings.lexical[base]
+        for source in self._lookup_sources(base):
+            if key is not None and self._associate_lookup(scope, source, key):
+                continue
+            if isinstance(source, ast.Dict):
+                self._record_table(source)
+            elif isinstance(source, (ast.arg, ast.Call)):
+                self._unresolved_lookup(scope, line, source)
+
+    def _unresolved_lookup(self, scope: _GeneralityScope, line: int, source: ast.arg | ast.Call) -> None:
+        origin = scope.path
         if isinstance(source, ast.Call):
-            target = self.bindings.resolve(self.bindings.lexical[source], source.func)
+            owner = self.bindings.lexical[source]
+            if _builtin_inputs(owner, source) is not None:
+                return
+            target = self.bindings.resolve(owner, source.func)
             if isinstance(target, _Function):
-                return self.bindings.positions[target].path
-        return scope.path
+                origin = self.bindings.positions[target].path
+        self.shapes.unresolved_lookup(scope.path, line, other_file=origin != scope.path)
 
     def _associate_lookup(
         self, scope: _GeneralityScope, source: _GeneralityTarget, key: ast.expr,
     ) -> bool:
         """Associate a table with its key type and report whether the key is fixed."""
-        if isinstance(key, ast.Name):
-            _, value = scope.lookup(key.id)
-            if isinstance(value, ast.Constant):
-                return True
+        if _fixed_key(scope, key):
+            return True
         member = self._member(key)
         enum = member.owner if member else self._enum_type(scope, key)
         if enum is not None and isinstance(source, ast.expr):
@@ -3812,13 +3867,21 @@ def _declared_tables(
     return list(tables.values())
 
 
+def _fixed_key(scope: _GeneralityScope, key: ast.expr) -> bool:
+    if isinstance(key, ast.Name):
+        return isinstance(scope.lookup(key.id)[1], ast.Constant)
+    return isinstance(key, ast.Slice) or literal_flags(key)[0]
+
+
 def _selection_parts(
     node: ast.AST,
 ) -> tuple[ast.expr | None, ast.expr | None]:
     match node:
         case ast.Subscript(value=base, slice=key, ctx=ast.Load()):
             return base, key
-        case ast.Call(func=ast.Attribute(value=base, attr=method), args=[key, *_]) if method == DICT_GET:
+        case ast.Call(func=ast.Attribute(value=base, attr=method), args=[key, *_]) if method in (
+            DICT_GET, dict.__contains__.__name__,
+        ):
             return base, key
     return None, None
 

@@ -596,12 +596,11 @@ ADAPTER = AdapterDescriptor(
             'from vocabulary-literal findings.',
             'A literal must have at least two characters and contain a letter; Emacs Lisp '
             'keyword symbols, t and nil are excluded.',
-            'In Python, vocabulary-literal counts comparison operands, match patterns and keys of '
-            'mappings looked up by a value that is not fixed; arguments, fields, defaults and '
-            'return values are not dispatch.',
-            'In Emacs Lisp and Bash, mapping keys likewise require a lookup by a value that is '
-            'not fixed. Lookups a reader cannot follow across a function or file are reported as '
-            'not measured.',
+            'In Python, vocabulary-literal counts comparison operands and match patterns. '
+            'Arguments, fields, defaults and return values are not dispatch.',
+            'Mapping keys count for lookups or membership tests with a non-fixed key and for '
+            'walks over keys or entries. A reader reports a use it cannot follow across a '
+            'function or file as not measured.',
             'Emacs Lisp and Bash ignore literals in recognised message, module and command '
             'positions. Lisp also skips process options and tabulated list labels.',
             'A literal passed directly to a function that reads its owning table is allowed.',

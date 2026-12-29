@@ -11,7 +11,7 @@
 (declare-function qg-variant-literal "ext:qg-variant-reader" (form))
 (declare-function qg-variant-table "ext:qg-variant-reader" (form))
 
-(declare-function qg-variant-alist-lookup-p "ext:qg-variant-reader" (head))
+(declare-function qg-variant-key-position "ext:qg-variant-reader" (head))
 (defvar qg-variant-decisions)
 
 (defvar qg-elisp-variant--reads nil
@@ -145,7 +145,7 @@
 
 (defun qg-elisp-variant--fixed-operand-p (head index previous)
   "Return non-nil when INDEX or PREVIOUS fixes the operand for HEAD."
-  (or (and (= index 0) (qg-variant-alist-lookup-p head))
+  (or (eq (1+ index) (qg-variant-key-position head))
       (qg-elisp-variant--fixed-p head (nth index '(arg0 arg1 arg2)))
       (and (keywordp previous) (qg-elisp-variant--fixed-p head 'keywords))))
 

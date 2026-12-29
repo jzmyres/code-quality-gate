@@ -216,5 +216,32 @@
                        [11 "reason" nil] [11 "proposal" nil])))
       (should-not (seq-find (lambda (row) (equal (aref row 0) "unmeasured")) rows)))))
 
+(ert-deftest qg-elisp-tests-variant-walks-and-key-tests ()
+  "Count mapping keys used in loops, sequence walks and additional lookups."
+  (should (require 'qg-elisp-variant nil t))
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(defun walked ()\n"
+            "  (let ((local '((alpha . 1) (beta . 2))))\n"
+            "    (dolist (pair local) (car pair))))\n"
+            "(defun mapped ()\n"
+            "  (let ((local '((gamma . 1) (delta . 2))))\n"
+            "    (mapcar #'car local)))\n"
+            "(defun looped ()\n"
+            "  (let ((local '((epsilon . 1) (zeta . 2))))\n"
+            "    (cl-loop for (k . v) in local collect k)))\n"
+            "(defun queried (kind)\n"
+            "  (let ((local '((eta . 1) (theta . 2))))\n"
+            "    (assoc-default kind local)))\n")
+    (goto-char (point-min))
+    (let* ((symbols-with-pos-enabled t)
+           (forms (cl-loop repeat 4 collect (read-positioning-symbols (current-buffer))))
+           (rows (append (qg-variant-rows forms) nil)))
+      (should (equal (seq-filter (lambda (row) (and (= (length row) 3) (numberp (aref row 0)))) rows)
+                     '([2 "alpha" nil] [2 "beta" nil]
+                       [5 "gamma" nil] [5 "delta" nil]
+                       [8 "epsilon" nil] [8 "zeta" nil]
+                       [11 "eta" nil] [11 "theta" nil]))))))
+
 (provide 'qg-elisp-tests-variant)
 ;;; qg-elisp-tests-variant.el ends here

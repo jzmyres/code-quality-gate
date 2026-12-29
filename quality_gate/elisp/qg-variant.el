@@ -13,10 +13,6 @@
 (defvar qg-variant-decisions nil
   "Mapping forms whose keys supply a decision in the current file.")
 
-(defun qg-variant-alist-lookup-p (head)
-  "Identify HEAD as an association list lookup."
-  (equal (nth 2 (assq head qg-elisp-generality-lookups)) "alist"))
-
 (defconst qg-variant--operators
   `(eq eql equal string= string-equal)
   "Comparison operators that test one dispatch subject against a literal.")
@@ -187,9 +183,21 @@ SETS holds the vocabulary groups for the row."
            (list (qg-variant--table-row form))))))
 
 (defconst qg-variant--part-readers
-  '((gethash 2) (nth 2) (nthcdr 2)
-    (car 1) (cdr 1) (cadr 1) (cddr 1) (car-safe 1) (cdr-safe 1))
+  (append qg-elisp-generality-lookups
+          '((assoc-default 2 "alist") (assoc-string 2 "alist") (cl-assoc 2 "alist")
+            (map-elt 1 "alist") (map-contains-key 1 "alist")
+            (gethash 2) (nth 2) (nthcdr 2)
+            (car 1) (cdr 1) (cadr 1) (cddr 1) (car-safe 1) (cdr-safe 1)))
   "Functions that read a part of the argument at a position.")
+
+(defconst qg-variant--walks
+  '((mapcar 2) (mapc 2) (mapcan 2) (mapconcat 2) (map-do 2) (map-apply 2)
+    (map-keys 1) (map-pairs 1) (member 2 1) (memq 2 1) (cl-member 2 1)
+    (seq-position 1 2) (seq-contains-p 1 2)
+    (seq-map 2) (seq-each 2) (seq-do 2) (seq-filter 2) (seq-remove 2)
+    (seq-find 2) (seq-some 2) (seq-every-p 2) (seq-mapcat 2)
+    (seq-map-indexed 2) (seq-count 2))
+  "Sequence walks with the collection position and optional search operand.")
 
 (defconst qg-variant--form-readers
   (append
@@ -228,13 +236,20 @@ SETS holds the vocabulary groups for the row."
                (span (qg-variant--row form (cadr form) "table" nil)))
       (vector (aref span 0) (aref span 2) (aref span 3) (vconcat entries)))))
 
-(defun qg-variant--lookup-reader (form)
-  "Identify the entry or field selected by FORM."
-  (let ((head (car-safe form)))
-    (unless (and (qg-variant-alist-lookup-p head)
-                 (not (qg-variant--subject-p (cadr form))))
-      (or (assq head qg-elisp-generality-lookups)
-          (assq head qg-variant--part-readers)))))
+(defun qg-variant-key-position (head)
+  "Return the key position in an alist lookup headed by HEAD."
+  (let ((reader (assq head qg-variant--part-readers)))
+    (when (equal (nth 2 reader) "alist")
+      (if (= (cadr reader) 2) 1 2))))
+
+(defun qg-variant--lookup-reader (form &optional walks)
+  "Read the part selected by FORM, or only decisions when WALKS are supplied."
+  (let* ((head (car-safe form))
+         (key (qg-variant-key-position head))
+         (walk (assq head walks))
+         (search (or key (nth 2 walk))))
+    (when (or (not search) (qg-variant--subject-p (nth search form)))
+      (if (and walks (not key)) walk (assq head qg-variant--part-readers)))))
 
 (defun qg-variant--lookup (value aliases)
   "Return the table and the field whose entry supplies VALUE under ALIASES."
@@ -311,15 +326,28 @@ SETS holds the vocabulary groups for the row."
   "Resolve VALUE to its defining form through ALIASES."
   (if (symbolp value) (gethash (symbol-name value) aliases) value))
 
+(defun qg-variant--decision-targets (form)
+  "Return the tables whose keys are searched or traversed by FORM."
+  (pcase (car form)
+    ((or 'dolist 'pcase-dolist 'cl-dolist 'seq-doseq) (list (cadadr form)))
+    ('cl-loop
+     (cl-loop for (clause value) on (cdr form)
+              when (memq clause '(in on)) collect value))
+    (_ (when-let* ((reader (qg-variant--lookup-reader form qg-variant--walks)))
+         (list (nth (cadr reader) form))))))
+
 (defun qg-variant--decision (form aliases)
-  "Record the mapping selected by FORM under ALIASES, or its unresolved lookup."
-  (when (equal (nth 2 (qg-variant--lookup-reader form)) "alist")
-    (let ((value (qg-variant--mapping (nth 2 form) aliases)))
-      (if (memq (car-safe value) '(quote \` list))
-          (progn (puthash value t qg-variant-decisions) nil)
-        (list (vector "unmeasured" (line-number-at-pos (symbol-with-pos-pos (car form)))
-                      (if value "lookup in another function is not measured"
-                        "lookup in another function or file is not measured")))))))
+  "Record the mappings selected by FORM under ALIASES or report gaps."
+  (let (gaps)
+    (dolist (target (qg-variant--decision-targets form))
+      (let ((value (qg-variant--mapping target aliases)))
+        (if (memq (car-safe value) '(quote \` list))
+            (puthash value t qg-variant-decisions)
+          (push (vector "unmeasured" (line-number-at-pos (symbol-with-pos-pos (car form)))
+                        (if value "lookup in another function is not measured"
+                          "lookup in another function or file is not measured"))
+                gaps))))
+    (nreverse gaps)))
 
 (defun qg-variant--events (form owner aliases)
   "Read the lookups and function references in FORM under OWNER and ALIASES."
