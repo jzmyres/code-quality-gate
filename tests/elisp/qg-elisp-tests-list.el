@@ -75,6 +75,33 @@
           (`(,content ,forms) (list content (mapcar #'prin1-to-string forms))))
       (qg-elisp-tests--delete directory))))
 
+(defvar qg-elisp-list--read-forms)
+(declare-function qg-elisp-list--code-forms "qg-elisp-list" ())
+
+(ert-deftest qg-elisp-list-code-keeps-returned-and-quoted-strings ()
+  "Read code without documentation, retaining literal data and string results."
+  (let* ((qg-elisp-list--read-forms #'qg-elisp-list--code-forms)
+         (input (concat
+                 ";; comment\n(defun sample (x) \"Doc\" x)\n"
+                 "(defvar sample-var 1 \"Doc\")\n"
+                 "(defvar-keymap sample-map :doc \"Doc\" \"a\" #'ignore)\n"
+                 "(cl-defmethod sample-m :extra \"tag\" (x) \"Doc\" x)\n"
+                 "(defun sample-ret () \"keep\")\n"
+                 "(defalias 'sample-alias #'sample-ret \"Doc\")\n"
+                 "(defclass sample-class () () \"Doc\")\n"
+                 "(setq sample-fn (lambda (x) \"Doc\" x))\n"
+                 "(defgroup sample nil \"Doc\")\n"
+                 "(defconst sample-q '((defun data () \"keep\" 1) . [1 #1=(a) #1#]))\n")))
+    (should (equal (cadr (qg-elisp-tests-list--source-read input))
+                   (list (prin1-to-string
+                          (concat "((defun sample (x) x) (defvar sample-var 1) "
+                                  "(defvar-keymap sample-map \"a\" #'ignore) "
+                                  "(cl-defmethod sample-m :extra \"tag\" (x) x) "
+                                  "(defun sample-ret nil \"keep\") (defalias 'sample-alias #'sample-ret) "
+                                  "(defclass sample-class nil nil) (setq sample-fn (lambda (x) x)) "
+                                  "(defgroup sample nil) "
+                                  "(defconst sample-q '((defun data nil \"keep\" 1) . [1 #1=(a) #1#])))")))))))
+
 (ert-deftest qg-elisp-list-reads-shared-structure-and-character-literals ()
   "Read labels as plain data of the same width and locate an undefined label."
   (let ((print-symbols-bare t))

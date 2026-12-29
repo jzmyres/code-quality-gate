@@ -429,12 +429,13 @@ class FailsFirstTests(FixtureCase):
 
     def assert_setup_changed(self, name: str, *, ert: bool = False) -> None:
         result, output = self.judge_commit_kind(FIX_SUBJECT, assertion="setup", ert=ert)
-        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["outcome"], "fail", result)
         self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
-        finding, = report_rows(result, "findings")
-        self.assertEqual((finding["subject"], finding["status"], finding["blocking"]),
+        setup, no_red = sorted(report_rows(result, "findings"), key=lambda row: bool(row["blocking"]))
+        self.assertEqual((setup["subject"], setup["status"], setup["blocking"]),
                          (name, "setup_changed", False))
-        self.assertIn(f"{name} setup changed", str(finding.get("diagnostic", "")))
+        self.assertEqual((no_red["status"], no_red["blocking"]), ("no_red_test", True))
+        self.assertIn(f"{name} setup changed", str(setup.get("diagnostic", "")))
         self.assertNotIn(f"{name} setup changed", output)
 
     def test_fix_reports_setup_only_changes_without_replay(self) -> None:
@@ -460,11 +461,12 @@ class FailsFirstTests(FixtureCase):
 
     def test_moved_test_is_a_setup_change_with_its_origin_and_without_replay(self) -> None:
         result, output, moved_file, moved_id = self.judge_moved_test(PYTHON_TEST_HEADER + OLD_TEST)
-        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(result["outcome"], "fail", result)
         self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
         self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
-        finding, = report_rows(result, "findings")
+        finding, no_red = sorted(report_rows(result, "findings"), key=lambda row: bool(row["blocking"]))
+        self.assertEqual((no_red["status"], no_red["blocking"]), ("no_red_test", True))
         self.assertEqual(
             (finding["subject"], finding["file"], finding["kind"], finding["status"], finding["blocking"]),
             (moved_id, moved_file, "setup", "setup_changed", False),
@@ -906,9 +908,11 @@ class Feature(unittest.TestCase):
 
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + altered)
         self.commit_all(f"Document current behavior\n\nCharacterization-Test: {OLD_TEST_ID}")
-        result = self.assert_passes(0)
-        finding, = report_rows(result, "findings")
-        self.assertEqual((finding["kind"], finding["status"]), ("altered", "exempted"))
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        exempted, no_red = sorted(report_rows(result, "findings"), key=lambda row: bool(row["blocking"]))
+        self.assertEqual((exempted["kind"], exempted["status"]), ("altered", "exempted"))
+        self.assertEqual((no_red["status"], no_red["blocking"]), ("no_red_test", True))
 
     def test_changed_tests_require_comparable_definitions_for_existing_ids(self) -> None:
         from quality_gate.fails_first import _TestDefinition, _changed_tests
@@ -1135,12 +1139,13 @@ class Feature(unittest.TestCase):
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
         self.commit_all(f"Document current behavior\n\nCharacterization-Test: {TEST_ID}")
         commit = self.git("rev-parse", "HEAD").stdout.strip()
-        result = self.assert_passes(1)
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
         self.assertIs(report_value(result, "measurement", "test_only"), expr2=False)
-        finding, = report_rows(result, "findings")
-        self.assertEqual((finding["subject"], finding["commit"]), (TEST_ID, commit))
-        self.assertEqual(finding["status"], "exempted")
-        self.assertFalse(finding["blocking"])
+        exempted, no_red = sorted(report_rows(result, "findings"), key=lambda row: bool(row["blocking"]))
+        self.assertEqual((exempted["subject"], exempted["commit"]), (TEST_ID, commit))
+        self.assertEqual((exempted["status"], exempted["blocking"]), ("exempted", False))
+        self.assertEqual((no_red["status"], no_red["blocking"]), ("no_red_test", True))
         self.add_file(TEST_FILE, self.read_file(TEST_FILE) + GREEN_TEST.replace("test_new", "test_other"))
         result = self.check()
         self.assertEqual(result["outcome"], "fail")
@@ -1326,15 +1331,170 @@ new_value = 2
             f"check: fails-first (fails_first): passed (no new tests, {duration:.3f}s)", process.stderr,
         )
 
-    def test_no_new_tests_passes_without_replaying_old_tests(self) -> None:
+    def assert_no_red_test(self, result: dict[str, object], needle: str) -> None:
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        blocking = [row for row in report_rows(result, "findings") if row["blocking"]]
+        self.assertEqual(len(blocking), 1, blocking)
+        finding = blocking[0]
+        self.assertEqual((finding["status"], finding["rule"], finding["kind"]),
+                         ("no_red_test", "fails_first/no_red_test", "production"))
+        diagnostic = report_text(finding, "diagnostic")
+        self.assertIn(needle, diagnostic)
+        self.assertIn("fails on the base by an assertion", diagnostic)
+        self.assertIn("refactor (", diagnostic)
+        self.assertIn("preserving rules", diagnostic)
+
+    def test_production_change_without_new_tests_fails_and_names_both_ways(self) -> None:
         self.add_file("a.py", "answer = 2\n")
+        self.commit_all("chore (bump answer)")
+        self.assert_no_red_test(self.check(), "a.py")
+
+    def test_production_change_without_red_test_refused_for_dirty_and_structural_edits(self) -> None:
+        self.add_file("b.py", "value = 1\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 2\n")
+        self.assert_no_red_test(self.check(), "a.py")
+        self.git("add", "a.py")
+        self.assert_no_red_test(self.check(), "a.py")
+        self.git("reset", "HEAD", "a.py")
+        self.add_file("a.py", "answer = 1\n")
+        self.add_file("extra.py", "# comment only new module\n")
+        self.assert_no_red_test(self.check(), "extra.py")
+        (self.repo / "extra.py").unlink()
+        (self.repo / "b.py").unlink()
+        self.assert_no_red_test(self.check(), "b.py")
+        (self.repo / "b.py").symlink_to("missing.py")
+        self.assert_no_red_test(self.check(), "b.py")
+        (self.repo / "b.py").unlink()
+        self.add_file("b.py", "value = 1\n")
+        self.add_file("a.py", 'answer = int("1")\n')
+        self.commit_all(REFACTOR_SUBJECT)
+        self.assertEqual(self.check()["outcome"], "pass")
+        self.add_file("a.py", 'answer = int("1")\nother = 2\n')
+        self.assert_no_red_test(self.check(), "a.py")
+
+    def test_ert_production_change_without_red_test_is_refused(self) -> None:
+        self.use_ert()
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        self.commit_all("docs (update value)")
+        self.assert_no_red_test(self.check(), "a.el")
+
+    def test_replacing_xml_with_python_at_a_shared_suffix_adds_production_code(self) -> None:
+        self.add_file("build.spec", "<build/>\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("build.spec", "answer = 1\n")
+        self.assert_no_red_test(self.check(), "build.spec")
+
+    def test_replacing_an_extensionless_script_with_data_removes_production_code(self) -> None:
+        self.add_file("launch", "#!/usr/bin/env python3\nprint('hello')\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("launch", "ordinary data\n")
+        self.assert_no_red_test(self.check(), "launch")
+
+    def test_lisp_reader_labels_keep_the_binding_that_a_reference_uses(self) -> None:
+        self.use_ert()
+        self.add_file("a.el", "(defconst gpw-answer '(#1=(a) #2=(b) #1#))\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.el", "(defconst gpw-answer '(#2=(a) #1=(b) #1#))\n")
+        self.assert_no_red_test(self.check(), "a.el")
+
+    def test_lisp_macro_can_distinguish_shared_arguments_from_copies(self) -> None:
+        self.use_ert()
+        macro = "(defmacro gpw-same (left right) (eq left right))\n"
+        self.add_file("a.el", macro + "(setq gpw-answer (if (gpw-same #1=(a) #1#) 1 2))\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.el", macro + "(setq gpw-answer (if (gpw-same (a) (a)) 1 2))\n")
+        self.assert_no_red_test(self.check(), "a.el")
+
+    def test_lisp_definition_inside_a_literal_vector_is_data(self) -> None:
+        self.use_ert()
+        source = '(setq gpw-answer [(defun sample () "first" 1)])\n'
+        self.add_file("a.el", source)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.el", source.replace("first", "second"))
+        self.assert_no_red_test(self.check(), "a.el")
+
+    def test_non_comment_changes_in_python_lisp_and_bash_require_a_red_test(self) -> None:
+        self.use_ert()
+        self.add_file("README.md", "# Title\n")
+        self.add_file(
+            "a.py",
+            '"""Old module doc."""\n'
+            'def empty():\n    """Old."""\n\n'
+            'class Box:\n    """Old class."""\n    def value(self):\n        """Old method."""\n'
+            '        x = 1\n        "first"\n        return x\n',
+        )
+        self.add_file(
+            "a.el",
+            '(setq gpw-answer 1)\n(defun gpw-value () "Old." gpw-answer)\n(defun gpw-text () "old")\n',
+        )
+        self.add_file("run.sh", '#!/usr/bin/env bash\n# old\necho "# a"\n')
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        env = self.default_tool_env()
+        self.add_file("README.md", "# Updated title\n")
+        self.add_file(
+            "a.py",
+            '"""New module doc."""\n# moved line\n'
+            'def empty():\n    pass\n\n'
+            'class Box:\n    """New class."""\n    def value(self):\n'
+            '        x = 1\n        "first"\n        return x\n',
+        )
+        self.add_file(
+            "a.el",
+            ';; note\n(setq gpw-answer 1)\n(defun gpw-value () "New." gpw-answer)\n'
+            '(defun gpw-text () "old")\n',
+        )
+        self.add_file("run.sh", '#!/usr/bin/env bash\n\n# new\necho   "# a" # inline\n')
+        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha, env=env)
+        self.assertEqual(self.check_by_id(document, "fails-first")["outcome"], "pass", process.stderr)
+        self.assertIn("no new tests", process.stderr)
+        cases = (
+            ("a.py", 'def value():\n    x = 1\n    "second"\n    return x\n', 0o644),
+            ("a.py", 'def value():\n    x = 2\n    "first"\n    return x\n', 0o644),
+            ("a.el", '(setq gpw-answer 1)\n(defun gpw-text () "new")\n', 0o644),
+            ("run.sh", '#!/usr/bin/env bash\necho "# b"\n', 0o644),
+            ("run.sh", '#!/usr/bin/env sh\necho "# a"\n', 0o644),
+            ("run.sh", '#!/usr/bin/env bash\necho "# a"\n', 0o755),
+        )
+        for path, content, mode in cases:
+            with self.subTest(path=path, content=content, mode=oct(mode)):
+                self.git("checkout", "--", "a.py", "a.el", "run.sh")
+                target = self.add_file(path, content)
+                target.chmod(mode)
+                _, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha, env=env)
+                self.assert_no_red_test(self.check_by_id(document, "fails-first"), path)
+
+    def test_unmeasured_replay_calls_nothing_proved(self) -> None:
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(
+            TEST_FILE,
+            PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST
+            + "\n    def test_broken(self):\n        raise RuntimeError('boom')\n",
+        )
         process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
         result = self.check_by_id(document, "fails-first")
-        self.assertEqual(result["outcome"], "pass", result)
-        self.assertIn("no new tests", process.stderr)
-        self.assertEqual(report_value(result, "measurement", "new_tests"), 0)
-        self.assertEqual(report_value(result, "measurement", "altered_tests"), 0)
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        self.assertIs(result["satisfied"], expr2=False)
         self.assertEqual(report_value(result, "measurement", "proved_red"), 0)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [])
+        self.assertEqual(report_rows(result, "measurement", "red_test_details"), [])
+        self.assertIsNone(result.get("summary"))
+        self.assertNotIn("proved red", process.stderr)
+
+    def test_missing_shfmt_for_bash_change_is_not_measured(self) -> None:
+        self.add_file("run.sh", "#!/usr/bin/env bash\necho one\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("run.sh", "#!/usr/bin/env bash\necho two\n")
+        self.assert_not_proved_red(self.check(), "cannot run shfmt")
 
     def test_unrelated_collection_error_is_not_measured(self) -> None:
         self.add_file("tests/test_unrelated.py", "import absent_module\n")

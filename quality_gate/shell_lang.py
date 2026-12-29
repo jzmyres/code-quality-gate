@@ -1382,7 +1382,7 @@ def _shell_embedded_file(source: Path, path: str) -> list[embedded_programs.Sour
     return texts
 
 
-def measure_embedded_programs(
+def _measure_embedded_programs(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[embedded_programs.SourceText], list[comments.ReadError]]:
     """Read shell string literals and here-document bodies with their source positions."""
@@ -1436,11 +1436,16 @@ def _shell_program_definitions(text: str, path: str) -> int:
     return sum(node.get("Type") == "FuncDecl" for node in _shell_json_nodes(tree))
 
 
-def measure_program_definitions(
+def _measure_program_definitions(
     _context: comments.CommentSource, texts: list[str],
 ) -> list[int]:
     """Count shell functions when Bash accepts each text as a program."""
     return [_shell_program_definitions(text, "<embedded-programs>") for text in texts]
+
+
+EMBEDDED_PROGRAMS = embedded_programs.ProgramReaders(
+    _measure_embedded_programs, _measure_program_definitions,
+)
 
 _BASH_BUILTINS = frozenset("""
     . : [ alias bg bind break builtin caller cd command compgen complete compopt
@@ -1924,6 +1929,15 @@ def _shell_structure[Value](value: Value) -> _ShellValue:
 
 def _shell_location[Value](value: Value) -> bool:
     return isinstance(value, dict) and value.keys() == {"Offset", "Line", "Col"}
+
+
+def measure_code_forms(root: Path, files: list[str], *, parse_shell: ShellParser) -> dict[str, str]:
+    """Keep the Bash syntax that distinguishes commands from comments and layout."""
+    scripts = _read_shell(root, files, parse_shell)
+    return {
+        path: json.dumps(_shell_structure(tree), sort_keys=True)
+        for path, (_, tree) in scripts.items()
+    }
 
 
 def _shell_catch_all(item: JsonObject, fields: _ShellFields) -> bool:

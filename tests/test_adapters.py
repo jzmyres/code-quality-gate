@@ -590,7 +590,7 @@ class AdapterRegistrationTests(unittest.TestCase):
         compared = {
             "fails_first": {
                 "passed_on_base", "hidden_behaviour_change", "not_runnable_on_base",
-                "setup_changed", "exempted", "leftover",
+                "setup_changed", "exempted", "no_red_test", "leftover",
             },
             "module_depth": {"move"},
             "shape": {"CPF", "RC", "GSPLIT"},

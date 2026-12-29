@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, Never, NotRequired, TypedDict
 
+from .comments import shebang_words
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec, run_readers,
+    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec, refuse_language,
+    run_readers,
 )
 from .files import (
     InventoryClasses, MeasurementUnavailableError, Repository, Source,
@@ -22,7 +25,7 @@ from .gate_result import (
 )
 from .graph_evidence import SourceReadError
 from .json_input import mapping
-from .languages import Languages, ShapeSources
+from .languages import CodeFormsDriver, Languages, ShapeSources
 from .policy import (
     AdapterSpec,
     CheckDef,
@@ -42,6 +45,11 @@ _EXEMPTED: Final = "exempted"
 _HIDDEN_CHANGE: Final = "hidden_behaviour_change"
 _NOT_RUNNABLE: Final = "not_runnable_on_base"
 _SETUP_CHANGED: Final = "setup_changed"
+_NO_RED_TEST: Final = "no_red_test"
+_NO_RED_TEST_TEXT: Final = (
+    "Production code changed in {files}. Add or alter a test that fails on the base by an assertion, "
+    "or label every commit '{prefix}...)', keep the working tree clean and meet the preserving rules."
+)
 _FINDING_TEXT = {
     _PASSED_ON_BASE: "{kind} test {subject} passed on the base",
     _EXEMPTED: "{kind} test {subject} exempted by {commit}",
@@ -184,24 +192,25 @@ def _install_test_file(source: Path, target: Path, relative: str) -> None:
         destination.chmod(0o755 if mode == "100755" else 0o644)
 
 
-def _base_class(base: Path, path: str, config: Config) -> str | None:
+def _changed_class(context: AdapterContext, base: Path, path: str) -> str | None:
+    current = context.classes.get(path)
     target = base / path
-    if not os.path.lexists(target):
-        return None
+    if InventoryClasses.is_code(current) or not os.path.lexists(target):
+        return current
     gitlink = target.is_dir() and not target.is_symlink()
     source = Source(None) if gitlink else Source.for_file(base, path)
-    return source.file_class(path, discovery=config.discovery, gitlink=gitlink)
+    return source.file_class(path, discovery=context.config.discovery, gitlink=gitlink)
 
 
 class _Changes:
-    """Partition changed paths using candidate classes and the original files for deletions."""
+    """Keep removed code in scope even when replaced with data at the same path."""
 
     def __init__(self, context: AdapterContext, base: Path, paths: set[str]) -> None:
         self.tests: set[str] = set()
         self.production: list[str] = []
         self._has_other = False
         for path in sorted(paths):
-            name = context.classes.get(path) or _base_class(base, path, context.config)
+            name = _changed_class(context, base, path)
             if name is None:
                 continue
             kind = InventoryClasses.TABLE[name]
@@ -400,15 +409,15 @@ class _Evidence:
 
     def counts_text(self) -> str | None:
         new, altered = self.counts["new"], self.counts["altered"]
-        if self.counts_only and not self.errors:
+        if self.errors:
+            return None
+        if self.counts_only:
             summary = f"{_TEST_ONLY_REASON} ({new} new, {altered} altered)"
         elif new + altered:
             counts = f"{new} new tests"
             if altered:
                 counts += f", {altered} altered tests"
             summary = counts + self.proof_summary()
-        elif self.errors:
-            return None
         else:
             summary = "no new tests"
         return summary
@@ -416,9 +425,14 @@ class _Evidence:
     def proof_summary(self) -> str:
         return " judged as preserving" if self.preserving else f", {len(self.red)} proved red"
 
-    def blocking_label(self) -> str | None:
-        kinds = {str(row[ResultField.KIND]) for row in self.findings if row["blocking"]}
-        return _BLOCKING_LABELS.get(tuple(sorted(kinds)))
+    def blocking_reason(self) -> str | None:
+        blocking = [row for row in self.findings if row["blocking"]]
+        if not blocking:
+            return None
+        kinds = {str(row[ResultField.KIND]) for row in blocking}
+        if label := _BLOCKING_LABELS.get(tuple(sorted(kinds))):
+            return f"{label} tests passed on the base"
+        return blocking[0]["diagnostic"]
 
     def hidden_changes(self) -> list[str]:
         return sorted(row["subject"] for row in self.findings if row["status"] == _HIDDEN_CHANGE)
@@ -430,6 +444,7 @@ class _Evidence:
 type _TestKind = Literal["new", "altered"]
 type _FindingStatus = Literal[
     "exempted", "passed_on_base", "hidden_behaviour_change", "not_runnable_on_base", "setup_changed",
+    "no_red_test",
 ]
 
 
@@ -460,7 +475,7 @@ class _TestDetails(TypedDict):
 class _TestFinding(TypedDict):
     subject: str
     file: str
-    kind: _TestKind | Literal["setup", "interface"]
+    kind: _TestKind | Literal["setup", "interface", "production"]
     blocking: bool
     status: _FindingStatus
     rule: str
@@ -799,6 +814,48 @@ def _interface_changes(
     return findings, sorted(base_unmeasured | unmeasured)
 
 
+def _file_kind(repository: Repository, path: str) -> tuple[int, str | None, list[str]] | None:
+    stamp = repository.stamp(path)
+    if stamp is None or not stat.S_ISREG(stamp[2]):
+        return None
+    content = repository.read(path)
+    if content is None:
+        raise MeasurementUnavailableError(f"{path}: expected a regular source file")
+    line = Source.first_line(content).rstrip("\r")
+    return stamp[2] & 0o111, Source.of_blob(path, content).language, shebang_words(line)
+
+
+def _changed_code(context: AdapterContext, base: Path, paths: list[str]) -> list[str]:
+    before, after = Repository(base), Repository(context.root)
+    languages = {
+        path: kind[1] for path in paths if (kind := _file_kind(before, path)) is not None
+        and kind == _file_kind(after, path)
+    }
+    reader_for: Callable[[str | None], CodeFormsDriver] = Languages(context.language_drivers).reader(
+        "code_forms",
+    )
+    unchanged = run_readers(
+        partition_languages(languages), reader_for,
+        lambda _language, reader, files: reader(base, files).items() & reader(context.root, files).items(),
+        missing=refuse_language,
+    )
+    return sorted(set(paths).difference(path for path, _ in unchanged))
+
+
+def _check_red_proof(
+    context: AdapterContext, base: Path, paths: list[str], evidence: _Evidence,
+) -> None:
+    if evidence.preserving or evidence.errors or evidence.red or evidence.blocking_reason():
+        return
+    if changed := _changed_code(context, base, paths):
+        listed = ", ".join(changed)
+        evidence.findings.append(_TestFinding(
+            subject=listed, file=changed[0], kind="production", blocking=True,
+            status=_NO_RED_TEST, rule=f"{ADAPTER.name}/{_NO_RED_TEST}",
+            diagnostic=_NO_RED_TEST_TEXT.format(files=listed, prefix=REFACTOR_PREFIX),
+        ))
+
+
 def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Evidence:
     evidence = _Evidence()
     if not suites:
@@ -829,6 +886,7 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
                     context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
                 )
                 _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
+            _check_red_proof(context, base, changed.production, evidence)
     except SourceReadError:
         raise
     except (OSError, GateError, ValueError, KeyError, TypeError) as error:
@@ -847,8 +905,8 @@ def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
             "unsupported", execution="not_run", satisfied=False,
             reason="; ".join(evidence.errors),
         )
-    if label := evidence.blocking_label():
-        return run.result("fail", reason=f"{label} tests passed on the base")
+    if reason := evidence.blocking_reason():
+        return run.result("fail", reason=reason)
     reason = _TEST_ONLY_REASON if evidence.counts_only else None
     return run.result("pass", reason=reason)
 
@@ -858,7 +916,7 @@ def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]
     result.findings = evidence.ordered_findings()
     result.summary = evidence.counts_text()
     result.resolved_base = sha
-    red = sorted(evidence.red, key=lambda test: (test.name, test.file))
+    red = () if evidence.errors else sorted(evidence.red, key=lambda test: (test.name, test.file))
     red_names: list[str] = []
     red_details: list[_TestDetails] = []
     for test in red:
@@ -956,7 +1014,8 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"),
-        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED, Scratch.LEFTOVER,
+        _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED, _NO_RED_TEST,
+        Scratch.LEFTOVER,
         compares=_COMPARISON, comparison_only=True,
     ),
 )

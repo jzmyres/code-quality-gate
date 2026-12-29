@@ -59,7 +59,7 @@ def _python_embedded_file(source: Path, path: str) -> list[embedded_programs.Sou
     ]
 
 
-def measure_embedded_programs(
+def _measure_embedded_programs(
     context: comments.CommentSource, files: list[str],
 ) -> tuple[list[embedded_programs.SourceText], list[comments.ReadError]]:
     """Read each Python string literal with its source path and line."""
@@ -69,8 +69,13 @@ def measure_embedded_programs(
     )
 
 
-def measure_program_definitions(
+def _measure_program_definitions(
     _context: comments.CommentSource, texts: list[str],
 ) -> list[int]:
     """Count functions and classes when Python reads each text as a program."""
     return [_python_program_definitions(text) for text in texts]
+
+
+EMBEDDED_PROGRAMS = embedded_programs.ProgramReaders(
+    _measure_embedded_programs, _measure_program_definitions,
+)

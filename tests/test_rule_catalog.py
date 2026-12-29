@@ -551,6 +551,10 @@ class RuleCatalogTests(FixtureCase):
         self.commit_all("refactor (move the answer)")
         replayed = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD^")
         reported["fails_first"] |= replayed["fails_first"]
+        self.add_file("a.py", "answer = 3\nadded = 2\ndef moved():\n    return 2\n")
+        self.commit_all("fix (no test)")
+        untested = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD^")
+        reported["fails_first"] |= untested["fails_first"]
         self.assert_every_rule(("fails_first",), reported)
 
     def test_rule_ran_reads_only_measured_language_rows(self) -> None:

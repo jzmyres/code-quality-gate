@@ -70,6 +70,13 @@ class _Finding:
 type StringDriver = Callable[[CommentSource, list[str]], tuple[list[SourceText], list[ReadError]]]
 
 
+@dataclass(frozen=True)
+class ProgramReaders:
+    """Pair a language's literal extractor with its program definition counter."""
+    sources: StringDriver
+    definitions: ProgramDriver
+
+
 def _program_counts(
     source: CommentSource, language: str, driver: ProgramDriver, texts: list[str],
 ) -> list[int]:

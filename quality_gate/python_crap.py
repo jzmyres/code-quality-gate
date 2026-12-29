@@ -669,7 +669,7 @@ def _measured_definition(
     node: ast.FunctionDef | ast.AsyncFunctionDef, prefix: str, bindings: _TypingBindings, *,
     protocol: bool,
 ) -> _MeasuredFunction | None:
-    body = node.body[1:] if is_docstring(node.body[0]) else node.body
+    body = code_body(node)
     if protocol and _ellipsis_body(body):
         return None
     if is_overload(node, bindings.overload_names, bindings.typing_modules):
@@ -749,6 +749,13 @@ def is_docstring(node: ast.AST) -> bool:
         and isinstance(node.value, ast.Constant)
         and isinstance(node.value.value, str)
     )
+
+
+def code_body(
+    node: ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef,
+) -> list[ast.stmt]:
+    """Return the statements after the optional leading documentation string."""
+    return node.body[1:] if node.body and is_docstring(node.body[0]) else node.body
 
 
 def _walk_outside(node: ast.AST) -> Iterator[ast.AST]:

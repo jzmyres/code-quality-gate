@@ -182,6 +182,9 @@ A pattern such as (let NAME VALUE) has no binding list."
                                (or (qg-elisp-list--program-definitions text) 0))
                              texts))))))
 
+(defvar qg-elisp-list--read-forms #'qg-elisp-mask-read
+  "Function reading forms from the decoded source buffer.")
+
 (defun qg-elisp-list-read-file (path)
   "Read PATH without evaluating it and return its decoded text and forms."
   (let ((caller-buffer (current-buffer))
@@ -218,7 +221,7 @@ A pattern such as (let NAME VALUE) has no binding list."
              (lambda (buffer _filename)
                (setq error-stage "reader")
                (with-current-buffer buffer
-                 (setq forms (qg-elisp-mask-read))
+                 (setq forms (funcall qg-elisp-list--read-forms))
                  (setq content (buffer-string)))))
             (list content forms)))
       (error
@@ -264,6 +267,44 @@ A pattern such as (let NAME VALUE) has no binding list."
                     (vector name nil error)
                   (vector name (vconcat result) nil))))
             (qg-elisp-list-manifest))))))
+
+(defun qg-elisp-list--doc-index (head form)
+  "Locate documentation in FORM with HEAD, keeping lone string bodies as code."
+  (let* ((reader (cadr (qg-elisp-list-definition head)))
+         (position (if (eq reader 'qg-elisp-generality-method)
+                       (+ 3 (length (seq-take-while (lambda (arg) (not (listp arg))) (cddr form))))
+                     (get head 'doc-string-elt))))
+    (when (and (integerp position)
+               (or (nthcdr (1+ position) form)
+                   (not (or (memq reader '(qg-elisp-generality-function qg-elisp-generality-method))
+                            (memq head '(lambda pcase-lambda define-inline))))))
+      position)))
+
+(defun qg-elisp-list--strip-doc (form)
+  "Remove the documentation in FORM without copying shared expressions."
+  (let* ((head (car form))
+         (index (and (symbolp head) (qg-elisp-list--doc-index head form))))
+    (cond
+     ((and index (stringp (nth index form))) (pop (nthcdr index form)))
+     ((and (eq head 'defvar-keymap) (stringp (plist-get (cddr form) :doc)))
+      (cl-remf (cddr form) :doc)))))
+
+(defun qg-elisp-list--code-forms ()
+  "Read the code of the current buffer, retaining shared and circular data."
+  (require 'eieio)
+  (let* ((print-circle t)
+         (print-gensym t)
+         (forms (mapcar #'car (qg-elisp-mask-entries (point-min) (point-max))))
+         (pending (copy-sequence forms))
+         (seen (make-hash-table :test #'eq)))
+    (while pending
+      (let ((form (pop pending)))
+        (when (and (proper-list-p form) (not (gethash form seen))
+                   (or (not (eq (car form) 'function)) (functionp (cadr form))))
+          (puthash form t seen)
+          (qg-elisp-list--strip-doc form)
+          (setq pending (nconc (qg-elisp-list-children form (car form)) pending)))))
+    (list (prin1-to-string forms))))
 
 (provide 'qg-elisp-list)
 ;;; qg-elisp-list.el ends here

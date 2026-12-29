@@ -12,6 +12,7 @@ from . import comments
 from .adapter_core import AdapterContext
 from .graph_evidence import SourceReadError
 from .launches import Entry, Words, operand_index
+from .python_crap import code_body
 from .python_graph import PythonImports
 from .python_syntax import read_python
 
@@ -95,3 +96,16 @@ def module_paths(
     modules = modules | {f"{name}.__main__" for name in modules}
     imports = PythonImports.from_repository(context.root, context.config.python_import_roots)
     return {path for path, names in imports.identities(paths).items() if names & modules}
+
+
+def measure_code_forms(root: Path, files: list[str]) -> dict[str, str]:
+    """Serialize each Python file's syntax tree without comments, layout or docstrings."""
+    forms = {}
+    for path in files:
+        tree = read_python(path, root / path).tree
+        tree.body = code_body(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                node.body = code_body(node) or [ast.Pass()]
+        forms[path] = ast.dump(tree)
+    return forms

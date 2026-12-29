@@ -246,6 +246,7 @@ class CatalogFixtureTests(_CatalogCase):
     def test_evidence_rules_for_python_changed_tests_and_suppressions(self) -> None:
         self.prove_files(
             "fails_first-passed_on_base-python-*.toml", "fails_first-hidden_behaviour_change-python-*.toml",
+            "fails_first-no_red_test-python-*.toml",
             "verification-noqa-python-*.toml", "verification-file-suppression-python-*.toml",
             "verification-no-cover-python-*.toml",
         )
@@ -260,6 +261,7 @@ class CatalogFixtureTests(_CatalogCase):
     def test_evidence_rules_for_lisp_suites_and_passing_tests(self) -> None:
         self.prove_files(
             "tests-*-bash-*.toml", "tests-*-lisp-*.toml", "fails_first-passed_on_base-lisp-flag.toml",
+            "fails_first-no_red_test-lisp-*.toml",
         )
 
     def test_evidence_rules_for_lisp_red_and_unrunnable_tests(self) -> None:

@@ -225,6 +225,19 @@ def _form_rows(reports: _FormReports, path: str) -> Sequence[JsonValue]:
     return rows
 
 
+def measure_code_forms(root: Path, files: list[str]) -> dict[str, str]:
+    """Compare source forms without layout, comments or documentation strings."""
+    command = list_command(
+        "(let ((qg-elisp-list--read-forms #'qg-elisp-list--code-forms)) (qg-elisp-list-report #'identity))",
+    )
+    reports = _form_reports(_run_reader(root, files, command, 30), files)
+    forms = {}
+    for path in files:
+        form, = _form_rows(reports, path)
+        forms[path] = json_field(form, str, f"{path}: Emacs code forms")
+    return forms
+
+
 def definitions(root: Path, files: list[str], budget: float) -> Iterator[tuple[str, str, str | None]]:
     """Read each Elisp definition's path, name and function stub without evaluating the files."""
     command = definitions_command()
@@ -372,7 +385,7 @@ def _elisp_texts_file(
     return texts
 
 
-def measure_embedded_programs(
+def _measure_embedded_programs(
     context: CommentSource, files: list[str],
 ) -> tuple[list[embedded_programs.SourceText], list[ReadError]]:
     """Read Emacs Lisp string literal texts with their source positions."""
@@ -393,7 +406,7 @@ def _elisp_program_counts(values: Sequence[JsonValue], expected: int) -> list[in
     return counts
 
 
-def measure_program_definitions(
+def _measure_program_definitions(
     context: CommentSource, texts: list[str],
 ) -> list[int]:
     """Count functions and classes when Emacs Lisp reads each text as a program."""
@@ -410,6 +423,11 @@ def measure_program_definitions(
             )
     values = array(load_json(_reader_output(result).decode("utf-8")), "Emacs program counts")
     return _elisp_program_counts(values, len(texts))
+
+
+EMBEDDED_PROGRAMS = embedded_programs.ProgramReaders(
+    _measure_embedded_programs, _measure_program_definitions,
+)
 
 
 def _swallowed_file(reports: _FormReports, _source: Path, path: str) -> list[swallowed_errors.Finding]:

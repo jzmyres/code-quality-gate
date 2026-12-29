@@ -92,6 +92,7 @@ from .python_crap import (
     TYPING_PROTOCOL,
     boolean_tables,
     called_name,
+    code_body,
     cyclomatic_complexity,
     function_tables,
     function_identity,
@@ -5665,13 +5666,9 @@ def _wrapper_call(call: ast.Call, own: list[str]) -> Wrapper | None:
     return Wrapper(callee, tuple(named), constants)
 
 
-def _statements(node: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.stmt]:
-    return node.body[1:] if node.body and is_docstring(node.body[0]) else node.body
-
-
 def _wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Wrapper | None:
     """The call the body forwards every own parameter to, if it is one."""
-    statements = _statements(node)
+    statements = code_body(node)
     if len(statements) != 1:
         return None
     statement = statements[0]
@@ -5688,7 +5685,7 @@ def _wrapper(node: ast.FunctionDef | ast.AsyncFunctionDef) -> Wrapper | None:
 def _normalised_tokens(node: ast.AST) -> tuple[str, ...]:
     """Compare structure independently of literal values and variable spelling."""
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        node = ast.Module(body=_statements(node), type_ignores=[])
+        node = ast.Module(body=code_body(node), type_ignores=[])
     text = ast.unparse(node)
     return tuple(
         _token_text(token)

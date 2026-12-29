@@ -69,6 +69,7 @@ type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
 type Suppressions = tuple[list[int], list[tuple[int, str]]]
 type SuppressionsReader = Callable[[Path, list[str]], Iterable[tuple[str, Suppressions]]]
 type TestDefinitionsDriver = Callable[[Path, str], bool]
+type CodeFormsDriver = Callable[[Path, list[str]], dict[str, str]]
 type ModulePathsDriver = Callable[[AdapterContext, list[str], set[str]], set[str]]
 
 
@@ -93,6 +94,7 @@ class Language:
     program_definitions: _ProgramDriver | None = None
     env_surface: EnvironmentDriver | None = None
     test_definitions: TestDefinitionsDriver | None = None
+    code_forms: CodeFormsDriver | None = None
     module_paths: ModulePathsDriver | None = None
     launch_contract: InterpreterContract | None = None
     reads_settings: bool = field(default=False, metadata=_FACT)
