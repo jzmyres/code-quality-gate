@@ -227,6 +227,10 @@ class _ChangedOnly:
         """Name the suites with remaining cases and the checks wholly deferred to stage two."""
         return self.pending | self.deferred
 
+    def partial_evidence(self, check: CheckDef) -> bool:
+        remaining = self.uncertain | self.deferred if self.standalone else self.unfinished
+        return not remaining.isdisjoint(check.required)
+
     def limited(self, check: CheckDef) -> bool:
         """Select changed paths for a partial consumer until its last suite has finished."""
         return check.id in self.checks or not self.unfinished.isdisjoint(check.required)
@@ -497,7 +501,7 @@ def _run_check(
             changed_only=narrowed,
             preflight=narrowing.standalone,
             pending=not narrowing.unfinished.isdisjoint(check.required),
-            partial_coverage=not (narrowing.uncertain | narrowing.deferred).isdisjoint(check.required),
+            partial_coverage=narrowing.partial_evidence(check),
             continuations=narrowing.continuations,
             selection_note=narrowing.selection_note(check),
         )

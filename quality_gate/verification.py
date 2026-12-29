@@ -89,13 +89,17 @@ def _reached(context: AdapterContext, files: list[str], seeds: set[str]) -> set[
     return DependencyGraph(extraction.edges).reachable(seeds, Direction.FORWARD)
 
 
-def _not_run_findings(test_check: CheckDef, files: list[str], excused: set[str]) -> list[Finding]:
+def _not_run_findings(context: AdapterContext) -> list[Finding]:
     """Name each suite file that no suite accounts for or sets aside."""
+    if context.partial_coverage and not context.preflight:
+        return []
+    measured, excused = _suite_coverage(context)
     return [
         Finding(
-            f"tests:{test_check.id}:not-run:{path}", 1, path, kind="not-run",
+            f"tests:{context.config.checks[identifier].id}:not-run:{path}", 1, path, kind="not-run",
             rule=f"{ADAPTER.name}/not-run",
         )
+        for identifier, files in measured.items()
         for path in files if path not in excused
     ]
 
@@ -307,9 +311,7 @@ def _verification_findings(
     CheckDeadline.mark("verification analysis")
     findings = no_cover.findings() + skipped_findings + exemptions
     CheckDeadline.mark("verification test sources")
-    measured, excused = _suite_coverage(context)
-    for identifier, suite_files in measured.items():
-        findings.extend(_not_run_findings(context.config.checks[identifier], suite_files, excused))
+    findings.extend(_not_run_findings(context))
     findings.sort(key=lambda item: item.subject)
     return findings
 

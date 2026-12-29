@@ -3,6 +3,11 @@ from __future__ import annotations
 
 import json
 import subprocess
+from dataclasses import replace
+from unittest import mock
+
+import support
+from quality_gate import checks
 
 import support_gate_delta
 from support import PYTHON_TEST_HEADER, UNITTEST_COMMAND, output, report_rows, report_value
@@ -26,6 +31,85 @@ def _marker(path: str) -> str:
 
 
 class StageOrderTests(support_gate_delta.GateDeltaCase):
+    def test_suite_evidence_decisions(self) -> None:
+        rows = (
+            ((), (), (), (), True),
+            (("a",), (), (), (), True),
+            (("a",), ("a",), (), (), False),
+            (("a",), ("a",), ("a",), (), False),
+            (("a",), (), ("a",), (), True),
+            (("a",), (), (), ("a",), False),
+            (("a", "b"), ("a",), (), ("b",), False),
+            (("a", "b"), (), (), ("b",), False),
+            (("a", "b"), ("b",), (), (), False),
+            (("a", "b"), (), (), (), True),
+            (("a",), ("b",), ("b",), ("c",), True),
+        )
+        for required, pending, uncertain, deferred, settled in rows:
+            with self.subTest(required=required, pending=pending, uncertain=uncertain, deferred=deferred):
+                plan = checks._ChangedOnly(
+                    checks=(), paths=frozenset(), pending=set(pending),
+                    uncertain=set(uncertain), deferred=set(deferred),
+                )
+                self.assertEqual(self._settled(required, plan), settled)
+                whole = checks._ChangedOnly(checks=(), paths=frozenset())
+                self.assertTrue(self._settled(required, whole))
+
+    def _settled(self, required: tuple[str, ...], plan: checks._ChangedOnly) -> bool:
+        check = replace(support.fixture_check(), required=required)
+        with mock.patch.object(checks, "empty_class_selection", return_value=([], "")) as selection:
+            checks._run_check(
+                check, execution=checks._CheckExecution(changed_only=plan),
+                workspace=checks._CheckWorkspace(
+                    root=self.repo, config=support.fixture_config(), files=[], classes={},
+                ),
+                destination=checks._CheckDestination(prefix="fixture", evidence_dir=self.repo),
+            )
+        context = selection.call_args.args[0]
+        return not context.partial_coverage
+
+    def test_later_coverage_settles_the_score(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        self.add_file(
+            "tests/test_selected.py",
+            PYTHON_TEST_HEADER + "\nfrom pkg import greeting\nclass Selected(unittest.TestCase):\n"
+            "    def test_boundary(self):\n        self.assertEqual(greeting.greeting(0), 'Guest 0')\n",
+        )
+        self.delta.write_case(
+            "from unittest import mock",
+            "function, _ = mock.patch('pkg.greeting.greeting').get_original()\n"
+            "        self.assertEqual((function(1), function(0)), ('Welcome 1!', 'Guest 0'))",
+        )
+        self._compare_docstring_change(
+            "pkg/greeting.py", "crap",
+            'def greeting(value):\n    """Original."""\n'
+            "    if value and value > 0 and value < 5 and value != 3:\n"
+            "        name = str(value)\n        title = name.title()\n"
+            "        message = 'Welcome ' + title\n        return message + '!'\n"
+            "    name = str(value)\n    title = name.strip()\n"
+            "    prefix = 'Guest '\n    return prefix + title\n",
+        )
+
+    def test_later_import_accounts_for_a_test_helper(self) -> None:
+        self.delta.seed_suite_selection(CONFIG + '\n[checks.verification]\nadapter = "verification"\n')
+        self.delta.write_case(
+            "import test_helper",
+            "self.assertEqual(test_helper.value, 1)",
+        )
+        self._compare_docstring_change(
+            "tests/test_helper.py", "verification",
+            '"""Original."""\nvalue = 1\n',
+        )
+
+    def _compare_docstring_change(self, path: str, check: str, source: str) -> None:
+        self.add_file(path, source)
+        base = self._base()
+        self.add_file(path, source.replace("Original", "Changed"))
+        for args in ((), ("--diff-base", base)):
+            result, document = self.delta.run_gate("--full", *args)
+            self.assertEqual(self.check_by_id(document, check)["outcome"], "pass", output(result))
+            self.assertEqual(result.returncode, 0, output(result))
+
     def _base(self) -> str:
         self.commit_all()
         self.delta.revision = self.git("rev-parse", "HEAD").stdout.strip()
