@@ -69,16 +69,6 @@
         (qg-api--row "definition" name (symbol-name name) (and (stringp doc) doc)
                      (qg-api--definition-detail head form function))))))
 
-(defun qg-api--quoted (form)
-  "Record quoted symbol operands found in FORM."
-  (let ((head (car form))
-        (index 0))
-    (dolist (operand (cdr form))
-      (when (and (eq (car-safe operand) 'quote) (symbol-with-pos-p (cadr operand)))
-        (qg-api--row "quoted" head (symbol-name (cadr operand)) nil
-                     (vector (symbol-name head) index)))
-      (setq index (1+ index)))))
-
 (defun qg-api--words (words)
   "Keep string entries from the argument list WORDS."
   (vconcat (mapcar (lambda (word) (and (stringp word) word)) words)))
@@ -122,18 +112,28 @@
        (not (string-match-p "\\`[:&]" (symbol-name form)))
        (not (memq form '(nil t)))))
 
+(defun qg-api-launch (form)
+  "Return the launch vector of FORM with nil for unresolved words."
+  (when (and (consp form) (proper-list-p form))
+    (let* ((head (car form))
+           (operands (cdr form))
+           (given (qg-api--given-launcher head operands)))
+      (when (qg-launchers-row (or given head))
+        (qg-api--words (qg-api--launch-words head operands given))))))
+
 (defun qg-api--record (form)
   "Record the definition, quoted operands and launch in the list FORM."
   (qg-api--definition form)
   (when (symbol-with-pos-p (car form))
-    (qg-api--quoted form)
-    (let* ((head (car form))
-           (operands (cdr form))
-           (given (qg-api--given-launcher head operands))
-           (launcher (or given head)))
-      (when (qg-launchers-row launcher)
-        (qg-api--row "launch" head "" nil
-                     (qg-api--words (qg-api--launch-words head operands given))))))
+    (let ((head (car form))
+          (index 0))
+      (dolist (operand (cdr form))
+        (when (and (eq (car-safe operand) 'quote) (symbol-with-pos-p (cadr operand)))
+          (qg-api--row "quoted" head (symbol-name (cadr operand)) nil
+                       (vector (symbol-name head) index)))
+        (setq index (1+ index))))
+    (when-let* ((words (qg-api-launch form)))
+      (qg-api--row "launch" (car form) "" nil words)))
   nil)
 
 (defun qg-api--walk-list (form quoted)

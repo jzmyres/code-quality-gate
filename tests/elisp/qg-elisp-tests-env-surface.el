@@ -105,5 +105,20 @@
                       (access . "write") (read . :json-false))
                      ((name) (path . "fixture.el") (line . 1)
                       (access . "write") (read . :json-false)))))))
+(ert-deftest qg-env-surface-child-bindings-and-launches ()
+  "Distinguish a launch binding from an inherited environment."
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(progn (let ((process-environment (cons \"MODE=1\" process-environment)))"
+            " (process-lines \"env\" \"-u\" key \"worker\"))"
+            " (with-environment-variables ((\"ONLY\" \"1\")) (process-lines \"worker\")))")
+    (goto-char (point-min))
+    (let ((rows (qg-env-surface--read "launch.el" nil nil)))
+      (should (equal (mapcar (lambda (row) (or (alist-get 'words row)
+                                               (list (alist-get 'access row)
+                                                     (alist-get 'child row)))) rows)
+                     '(("write" t) ("read" nil) ["env" "-u" nil "worker"]
+                       ("write" t) ["worker"]))))))
+
 (provide 'qg-elisp-tests-env-surface)
 ;;; qg-elisp-tests-env-surface.el ends here

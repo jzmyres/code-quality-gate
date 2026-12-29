@@ -6,6 +6,7 @@
 
 (require 'json)
 (require 'seq)
+(require 'qg-api)
 (require 'qg-elisp-list)
 (require 'qg-elisp-mask)
 (require 'qg-elisp-walk)
@@ -83,7 +84,8 @@
   (pcase (car-safe form)
     ('setq (qg-env-surface--setq-values (cdr form)))
     ('process-environment
-     (when (eq context 'binding)
+     (when (and (memq context '(binding child-binding))
+                (not (eq (nth 1 form) 'process-environment)))
        (list (nth 1 form))))
     (_ (qg-env-surface--list-mutation form))))
 
@@ -125,11 +127,18 @@
      ((memq form '(process-environment initial-environment))
       (list (qg-env-surface--row nil path position "read" t))))))
 
-(defun qg-env-surface--child-context (context head index)
-  "Return the role of child INDEX of HEAD in CONTEXT."
+(defun qg-env-surface--child-launch (form)
+  "Return the sole launch in the binding body of FORM."
+  (pcase form
+    (`(,_ ,_ ,body) (qg-api-launch body))))
+
+(defun qg-env-surface--child-context (context form index)
+  "Return the role of child INDEX of FORM in CONTEXT."
   (cond
    ((eq context 'bindings) 'binding)
-   ((and (= index 1) (eq (nth 3 (assq head qg-elisp-list-body-readers)) 'variable)) 'bindings)))
+   ((eq context 'child-bindings) 'child-binding)
+   ((and (= index 1) (eq (nth 3 (assq (car form) qg-elisp-list-body-readers)) 'variable))
+    (if (qg-env-surface--child-launch form) 'child-bindings 'bindings))))
 
 (defun qg-env-surface--covered-child (child values suppress)
   "Return whether CHILD is already covered by VALUES or SUPPRESS."
@@ -143,7 +152,7 @@
           (pcase-lambda (`(,child . ,index))
             (qg-elisp-walk-later
              #'qg-env-surface--source child path
-             (qg-env-surface--child-context context (caar source) index)
+             (qg-env-surface--child-context context (car source) index)
              (if (qg-env-surface--covered-child (car child) values suppress) 'covered suppress)))
           (seq-map-indexed #'cons (qg-elisp-list-positioned-parts source))))
     (?# (let ((function (cadr (qg-elisp-list-positioned-parts source))))
@@ -166,6 +175,19 @@
    ((not (qg-env-surface--covered-p form suppress))
     (qg-env-surface--direct form path position))))
 
+(defun qg-env-surface--evidence (form path position context rows)
+  "Add launches of FORM in PATH at POSITION and mark ROWS in child CONTEXT."
+  (let ((words (qg-api-launch form))
+        (child (or (eq context 'child-binding)
+                   (and (eq (nth 3 (assq (car-safe form) qg-elisp-list-body-readers)) 'environment)
+                        (qg-env-surface--child-launch form)))))
+    (when child
+      (dolist (row rows)
+        (nconc row (list '(child . t)))))
+    (when words
+      (push `((path . ,path) (line . ,(line-number-at-pos position)) (words . ,words)) rows))
+    rows))
+
 (defun qg-env-surface--source (source path context suppress)
   "Report the form at SOURCE in PATH with CONTEXT and inherited SUPPRESS."
   (pcase-let* ((`(,form . ,position) source)
@@ -173,11 +195,9 @@
     (unless (eq (car-safe form) 'quote)
       (let ((rows (qg-env-surface--rows form path position values suppress)))
         (nconc
-         (when rows
-           (let ((signature (secure-hash 'sha256 (qg-elisp-walk-print form))))
-             (mapcar (lambda (row) (cons (cons 'signature signature) row)) rows)))
+         (qg-env-surface--evidence form path position (and values context) rows)
          (qg-env-surface--nested
-          source path context values
+          source path context (unless (eq context 'child-binding) values)
           (if (eq suppress 'covered)
               suppress
             (when (qg-env-surface--reference-p form) 'operand))))))))

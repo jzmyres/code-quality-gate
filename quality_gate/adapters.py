@@ -361,7 +361,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         types=python_types.measure,
         api_shape=python_api.measure,
         interfaces=partial(python_api.measure_interfaces, declarations=_PYTHON_DECLARATIONS),
-        launches=python_lang.measure_launches,
+        launches=python_lang.Launches.entries,
         untyped_interior=python_lang.measure_untyped_interior,
         module_initializer="__init__.py",
         surfaces=python_lang.measure_surfaces,

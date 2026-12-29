@@ -1,7 +1,10 @@
 """Inventory process environment accesses through the registered language readers."""
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator
+from enum import StrEnum
 from functools import partial
 from pathlib import Path
 
@@ -23,6 +26,83 @@ from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTabl
 from .json_input import JsonObject, JsonValue
 
 
+class EnvOperandOption(StrEnum):
+    """Options that take a separate argument before the command run by env."""
+
+    UNSET = "-u"
+    LONG_UNSET = "--unset"
+    DIRECTORY = "-C"
+    LONG_DIRECTORY = "--chdir"
+    SPLIT = "-S"
+    LONG_SPLIT = "--split-string"
+    ARGV0 = "--argv0"
+
+
+def _options(arguments: deque[str | None]) -> Iterator[str | None]:
+    while arguments and (arguments[0] or "").startswith("-"):
+        option = arguments.popleft()
+        assert option is not None
+        if option == "--":
+            break
+        yield from _option_operand(option, arguments)
+
+
+def _option_operand(option: str, arguments: deque[str | None]) -> Iterator[str | None]:
+    if option in {EnvOperandOption.UNSET, EnvOperandOption.LONG_UNSET}:
+        yield arguments.popleft() if arguments else None
+    elif match := re.fullmatch(r"(?:-u|--unset=)(.+)", option):
+        yield match[1]
+    elif option in EnvOperandOption and arguments:
+        arguments.popleft()
+
+
+def _changes(arguments: deque[str | None]) -> Iterator[str | None]:
+    yield from _options(arguments)
+    while arguments:
+        word = arguments[0]
+        if word is None:
+            yield None
+            return
+        name, equals, _value = word.partition("=")
+        if not equals:
+            return
+        arguments.popleft()
+        yield name
+
+
+def _program(arguments: deque[str | None]) -> str:
+    word = arguments.popleft()
+    return (word or "").rsplit("/", 1)[-1]
+
+
+def command_environment(
+    path: str, line: int, command: Iterable[str | None],
+) -> Iterator[EnvironmentFinding]:
+    """Judge the environment operands of a launch, including nested env commands."""
+    arguments = deque(command)
+    while arguments:
+        program = _program(arguments)
+        if program == "printenv":
+            list(_options(arguments))
+            break
+        if program != "env":
+            return
+        for name in _changes(arguments):
+            yield EnvironmentFinding(name, path, line, "write", program, read=False, child=True)
+        if not arguments:
+            break
+    else:
+        return
+    yield from _reads(path, line, program, arguments)
+
+
+def _reads(
+    path: str, line: int, program: str, arguments: deque[str | None],
+) -> Iterator[EnvironmentFinding]:
+    for name in arguments or (None,):
+        yield EnvironmentFinding(name, path, line, "read" if name is not None else "computed", program)
+
+
 def _env_surface_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
     """Refuse every configurable key: reads have no allowed names."""
     PolicyTable(raw, path, key).check_keys(CheckDef.COMMON_KEYS)
@@ -35,11 +115,12 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
     findings, errors = _measure_environment(context, selected)
     process_reports: list[JsonValue] = []
     child_reports: list[JsonValue] = []
+    gaps: list[JsonValue] = []
     occurrences: list[static_findings.Occurrence] = []
     for row in findings:
         report = row.report()
         if row.child:
-            child_reports.append(report)
+            (gaps if row.name is None else child_reports).append(report)
             continue
         process_reports.append(report)
         occurrences.append(static_findings.Occurrence(
@@ -50,13 +131,17 @@ def _run_env_surface(context: AdapterContext) -> CheckResult:
     measurement: JsonObject = {
         "findings": process_reports,
         "child_environments": child_reports,
+        "not_measured": gaps,
     }
-    return static_findings.source_occurrences(
+    result = static_findings.source_occurrences(
         run,
         measurement,
         "environment",
         evidence=static_findings.SourceEvidence(rows=occurrences, errors=errors),
     )
+    if gaps:
+        result.record_gap("unresolved child environment name", len(gaps), source="not_measured")
+    return result
 
 
 def _measure_environment(
@@ -109,7 +194,7 @@ ADAPTER = AdapterDescriptor(
             'constants; other dynamic names keep computed inventory behavior.',
             'A dynamic name blocks child-environment recognition wherever it can reach the '
             'names the pair is judged by.',
-            'Shell parameter expansion ignores variables assigned in any measured shell file '
+            'Shell parameter expansion ignores variables proved assigned before use in the same scope '
             'and Bash built-ins. An explicit printenv read still counts.',
         ),
     ),

@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Final
 
 from .elisp import env_surface_command
-from .json_input import array, load_json, mapping, optional_field
+from .env_surface import command_environment
+from .json_input import JsonObject, array, load_json, mapping, optional_field
 from .json_input import field as json_field
 from .launches import Entry, Words
 from .languages import EnvironmentFinding
@@ -61,6 +62,21 @@ def test_definitions(root: Path, path: str) -> bool:
         return True
 
 
+def _environment_rows(values: JsonObject) -> Iterator[EnvironmentFinding]:
+    path = json_field(values.get("path"), str, "environment finding path")
+    line = json_field(values.get("line"), int, "environment finding line")
+    if "words" in values:
+        words = array(values["words"], "launch words")
+        yield from command_environment(path, line, (optional_field(word, str, "word") for word in words))
+    else:
+        yield EnvironmentFinding(
+            optional_field(values.get("name"), str, "environment finding name"), path, line,
+            json_field(values.get("access"), str, "environment finding access"),
+            read=json_field(values.get("read"), bool, "environment finding read"),
+            child=json_field(values.get("child", False), bool, "child environment"),
+        )
+
+
 def measure_env_surface(
     root: Path, files: list[str], *, budget: int = 30,
 ) -> tuple[list[EnvironmentFinding], list[str]]:
@@ -76,15 +92,8 @@ def measure_env_surface(
         finding_rows = array(document.get("findings"), "Emacs environment findings")
         error_rows = array(document.get("errors"), "Emacs environment errors")
         findings = [
-            EnvironmentFinding(
-                optional_field(values.get("name"), str, "environment finding name"),
-                json_field(values.get("path"), str, "environment finding path"),
-                json_field(values.get("line"), int, "environment finding line"),
-                json_field(values.get("access"), str, "environment finding access"),
-                read=json_field(values.get("read"), bool, "environment finding read"),
-            )
-            for row in finding_rows
-            for values in (mapping(row, "environment finding"),)
+            finding for row in finding_rows
+            for finding in _environment_rows(mapping(row, "environment finding"))
         ]
         errors = [json_field(error, str, "environment error") for error in error_rows]
         return findings, errors

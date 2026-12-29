@@ -28,6 +28,7 @@ from .graph_evidence import (
     FunctionEvidence, FunctionSite, ReaderRefusal, SourceReadError, UnresolvedDiagnostic,
 )
 from .json_input import JsonObject, JsonValue
+from .env_surface import EnvOperandOption, command_environment
 from .launches import ContractLookup, Entry, Launch, command_launches, script_index
 from .languages import (
     CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction, Owner,
@@ -737,28 +738,25 @@ _BASH_VARIABLES = frozenset("""
 class _ShellEnvironment:
     fields: _ShellFields
     assigned: set[str]
-    inferred: list[EnvironmentFinding]
     accesses: list[EnvironmentFinding]
+    outer: set[str] | None = None
 
     def record(
-        self, name: str | None, node: JsonObject, access: str, operation: str, *,
+        self, name: str, node: JsonObject, access: str, operation: str, *,
         child: bool = False,
     ) -> None:
         line = self.fields.read(node, "Pos.Line", int)
-        kind = "computed" if access == "read" and name is None else access
-        row = EnvironmentFinding(
-            name, self.fields.source, line, kind, operation, read=access == "read", child=child,
-        )
-        (self.inferred if operation == "expansion" else self.accesses).append(row)
+        self.accesses.append(EnvironmentFinding(
+            name, self.fields.source, line, access, operation, read=access == "read", child=child,
+        ))
 
     def assignment(self, node: JsonObject, operation: str | None, *, child: bool = False) -> None:
         name, assigned = _assignment_name(node, self.fields)
-        if _SHELL_NAME.fullmatch(name) is None:
-            return
-        if assigned:
-            self.assigned.add(name)
-        if operation:
-            self.record(name, node, "write", operation, child=child)
+        if _SHELL_NAME.fullmatch(name):
+            if assigned and not child and node.keys().isdisjoint(("Append", "Index")):
+                self.assigned.add(name)
+            if operation:
+                self.record(name, node, "write", operation, child=child)
 
     def declaration(self, node: JsonObject) -> None:
         fields = self.fields
@@ -775,16 +773,13 @@ class _ShellEnvironment:
         args = fields.nodes(node, "Args", _SHELL_CALL)
         for assignment in fields.nodes(node, "Assigns", _SHELL_CALL):
             self.assignment(assignment, "prefix assignment" if args else None, child=bool(args))
-        if args:
-            self.command(args, node)
-
-    def command(self, args: list[JsonObject], node: JsonObject) -> None:
-        decoded = _source_word(_shell_word(args[0], self.fields), self.fields, head=True) or b""
-        command = decoded.rsplit(b"/", 1)[-1]
-        if decoded == b"read":
+        if args and _source_word(_shell_word(args[0], fields), fields, head=True) == b"read":
             self.read_assignments(args[1:])
-        elif command in {b"env", b"printenv"}:
-            self.environment_command(command, args[1:], node)
+        command = _launched_arguments(args, fields, keep_env=True)
+        if command:
+            words = _launch_words(command, fields, assignments=True)
+            line = fields.read(node, "Pos.Line", int)
+            self.accesses.extend(command_environment(fields.source, line, words))
 
     def read_assignments(self, args: list[JsonObject]) -> None:
         fields = self.fields
@@ -795,28 +790,37 @@ class _ShellEnvironment:
 
     def expansion(self, node: JsonObject) -> None:
         name = self.fields.read(node, "Param.Value", str)
-        if _SHELL_NAME.fullmatch(name) and name not in _BASH_VARIABLES:
+        if _SHELL_NAME.fullmatch(name) and name not in _BASH_VARIABLES and name not in self.assigned:
             self.record(name, node, "read", "expansion")
 
-    def environment_command(self, command: bytes, args: list[JsonObject], node: JsonObject) -> None:
-        operation = command.decode()
-        if not args:
-            self.record(None, node, "read", operation)
-            return
-        for arg in _shell_operands(args, self.fields, command):
-            word = _shell_word(arg, self.fields)
-            literal = _source_word(word, self.fields)
-            if command == b"printenv":
-                if literal is None:
-                    self.record(None, arg, "read", operation)
-                else:
-                    self.record(literal.decode(), arg, "read", operation)
-                continue
-            name = _literal_assignment(word, literal)
-            if name is None:
-                break
-            self.assigned.add(name)
-            self.record(name, arg, "write", operation, child=True)
+    def walk(self, node: JsonObject, role: str) -> None:
+        kind = role or self.fields.read(node, "Type", str)
+        schema = _shell_schema(kind, self.fields)
+        scope = self.scope(node, kind)
+        for name, spec in schema.items():
+            if name in {"Then", "Else", "Y"}:
+                scope = replace(self, assigned=self.assigned.copy())
+            for child, child_role in _shell_children(node, kind, {name: spec}, self.fields):
+                scope.walk(child, child_role)
+        handlers = {
+            _SHELL_CALL: self.call, _SHELL_DECLARATION: self.declaration,
+            "ParamExp": self.expansion, "WordIter": self.iteration,
+        }
+        if kind in handlers:
+            handlers[kind](node)
+
+    def iteration(self, node: JsonObject) -> None:
+        self.assigned.add(self.fields.read(node, "Name.Value", str))
+
+    def scope(self, node: JsonObject, kind: str) -> _ShellEnvironment:
+        if kind == "FuncDecl":
+            outer = self.assigned if self.outer is None else self.outer
+            return replace(self, assigned=outer.copy(), outer=outer)
+        if kind == "Stmt" and node.keys().isdisjoint(("Background", "Coprocess", "Redirs")):
+            return self
+        if kind in {_SHELL_BLOCK, _SHELL_IF_CLAUSE}:
+            return self
+        return replace(self, assigned=self.assigned.copy())
 
 
 def _literal_assignment(word: _ShellWord, literal: bytes | None) -> str | None:
@@ -877,11 +881,10 @@ def _declaration_exports(variant: str, options: bytes) -> bool:
 
 _COPY_TARGET_OPTIONS = (b"-t", b"--target-directory")
 _SHELL_OPERAND_OPTIONS = {
-    b"env": {b"-u", b"--unset", b"-C", b"--chdir", b"-S", b"--split-string", b"--argv0"},
+    b"env": {option.encode() for option in EnvOperandOption},
     b"read": {b"-d", b"-i", b"-n", b"-N", b"-p", b"-t", b"-u"},
     b"cat": set(),
     b"cp": {b"-S", b"--suffix", *_COPY_TARGET_OPTIONS},
-    b"printenv": set(),
     b"exec": {b"-a"},
     b"command": set(),
 }
@@ -905,36 +908,20 @@ def _shell_operands(args: list[JsonObject], fields: _ShellFields, command: bytes
     yield from remaining
 
 
-def _shell_environment(fields: _ShellFields, tree: JsonObject) -> _ShellEnvironment:
-    environment = _ShellEnvironment(fields, set(), [], [])
-    for node, kind in _shell_nodes(tree, fields):
-        if kind == _SHELL_CALL:
-            environment.call(node)
-        elif kind == _SHELL_DECLARATION:
-            environment.declaration(node)
-        elif kind == "WordIter":
-            environment.assigned.add(fields.read(node, "Name.Value", str))
-        elif kind == "ParamExp":
-            environment.expansion(node)
-    return environment
-
-
 def measure_env_surface(root: Path, files: list[str]) -> tuple[list[EnvironmentFinding], list[str]]:
     """Extract static and computed environment accesses from parsed shell source."""
-    findings, inferred, errors = [], [], []
-    assigned: set[str] = set()
+    findings: list[EnvironmentFinding] = []
+    errors = []
     for path in files:
         try:
             content = (root / path).read_bytes()
             tree = shell_syntax.parse_shell(content, path, lambda _node: {})
-            environment = _shell_environment(_ShellFields(path, content), tree)
+            environment = _ShellEnvironment(_ShellFields(path, content), set(), [])
+            environment.walk(tree, _SHELL_FILE)
         except (OSError, ValueError) as error:
             errors.append(f"cannot read {path}: {str(error).removeprefix(f'{path}: ')}")
             continue
-        assigned.update(environment.assigned)
         findings.extend(environment.accesses)
-        inferred.extend(environment.inferred)
-    findings.extend(row for row in inferred if row.name not in assigned)
     return findings, errors
 
 
@@ -952,14 +939,30 @@ def _wrapped_command(name: bytes, args: list[JsonObject], fields: _ShellFields) 
     return operands[len(list(assigned)):]
 
 
-def _launched_arguments(args: list[JsonObject], fields: _ShellFields) -> list[JsonObject]:
+def _launched_arguments(
+    args: list[JsonObject], fields: _ShellFields, *, keep_env: bool = False,
+) -> list[JsonObject]:
     """Return a simple command from the word that names its program, past the wrappers before it."""
     while args:
         name = _program_name(_shell_word(args[0], fields), fields)
-        if name not in _SHELL_WRAPPERS:
+        if name not in _SHELL_WRAPPERS or (keep_env and name == b"env"):
             break
         args = _wrapped_command(name, args[1:], fields)
     return args
+
+
+def _launch_words(
+    args: list[JsonObject], fields: _ShellFields, *, assignments: bool = False,
+) -> Iterator[str | None]:
+    for index, argument in enumerate(args):
+        word = _shell_word(argument, fields)
+        literal = _source_word(word, fields, head=not index)
+        if literal is not None:
+            yield literal.decode(errors="replace")
+        elif assignments and (name := _literal_assignment(word, literal)):
+            yield f"{name}="
+        else:
+            yield None
 
 
 def _launches(
@@ -969,12 +972,7 @@ def _launches(
         if kind == _SHELL_CALL:
             args = _launched_arguments(fields.nodes(node, "Args", kind), fields)
             line = fields.read(node, "Pos.Line", int)
-            literals = (
-                _source_word(_shell_word(argument, fields), fields, head=not index)
-                for index, argument in enumerate(args)
-            )
-            words = [None if literal is None else literal.decode(errors="replace") for literal in literals]
-            yield from command_launches(fields.source, line, words, contracts)
+            yield from command_launches(fields.source, line, list(_launch_words(args, fields)), contracts)
 
 
 def _unread_launch(refusal: ReaderRefusal) -> Launch:

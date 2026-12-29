@@ -645,7 +645,7 @@ def local(argv):
             ("shell-declare", [(1, "DECLARED", "write"), (2, "QUOTED_DECLARED", "write")], 1),
             ("shell-typeset", [(1, "TYPESET", "write")], 1),
             ("shell-prefix", [(1, "PREFIXED", "write")], 0),
-            ("shell-env-write", [(1, "CHILD", "write")], 0),
+            ("shell-env-write", [(1, "PREVIOUS", "write"), (1, "CHILD", "write")], 0),
             ("shell-read", [(2, "EXTERNAL", "read")], 1),
             ("shell-printenv", [(1, "EXPLICIT", "read"), (1, "ANOTHER", "read"), (1, "HOME", "read")], 1),
             ("shell-bare-env", [(1, None, "computed")], 1),
@@ -670,34 +670,119 @@ def local(argv):
                     self.assertEqual(report_rows(check, "measurement", "findings"), expected_rows)
                     self.assertEqual(report_rows(check, "measurement", "child_environments"), [])
 
-    def test_env_surface_shell_assignments_cover_the_measured_set(self) -> None:
+    def test_env_surface_shell_assignments_stay_in_their_file(self) -> None:
         self.configure()
         path = "read.sh"
         self.add_file("assignment.sh", fixture_source("shell-assignment"))
         self.add_file(path, fixture_source("shell-shared-read"))
         self.assertEqual(report_rows(self.inventory(1), "measurement", "findings"), [
-            {"name": "REMOTE_VALUE", "path": path, "line": 1, "access": "read"},
+            {"name": name, "path": path, "line": 1, "access": "read"}
+            for name in ("shared_value", "loop_value", "read_value", "array_value", "REMOTE_VALUE")
         ])
 
-    def test_shell_environment_command_operands(self) -> None:
-        path = "commands.sh"
-        content = (
-            b'read -p "prompt" -r INPUT "$dynamic_name"\n'
-            b'printenv "$dynamic_name" LITERAL\n'
-            b'env "CHILD=$value" command IGNORED=ok\n'
-        )
-        tree = shell_syntax.GRAPH_SHELL_PARSER(content, path)
-        read, printenv, env = [report_object(statement, "Cmd") for statement in report_rows(tree, "Stmts")]
-        environment = shell_lang._ShellEnvironment(shell_lang._ShellFields(path, content), set(), [], [])
-        environment.read_assignments(report_rows(read, "Args")[1:])
-        environment.environment_command(b"printenv", report_rows(printenv, "Args")[1:], printenv)
-        environment.environment_command(b"env", report_rows(env, "Args")[1:], env)
-        self.assertEqual(environment.assigned, {"INPUT", "CHILD"})
-        self.assertEqual(environment.accesses, [
-            EnvironmentFinding(None, path, 2, "computed"),
-            EnvironmentFinding("LITERAL", path, 2, "read"),
-            EnvironmentFinding("CHILD", path, 3, "write"),
+    def test_shell_expansions_require_a_prior_assignment_in_scope(self) -> None:
+        self.assert_rows("launch.sh", """\
+worker --devices "$LATER"
+LATER=1
+env DEVICE=1 other
+PREFIX=1 other
+setup() { DEVICE=2; }
+if check; then CONDITIONAL=1; fi
+( SUB=1 )
+worker "$DEVICE" "$PREFIX" "$CONDITIONAL" "$SUB" "$LATER"
+SELF="$SELF"
+run() { local OWN=2; worker "$OWN" "$DEVICE" "$LATER"; }
+worker "$OWN"
+for item in "$item"; do worker "$item"; done
+worker "$item"
+""", [
+            (1, "LATER", "read"), (3, "DEVICE", "write"), (4, "PREFIX", "write"),
+            (8, "DEVICE", "read"), (8, "PREFIX", "read"), (8, "CONDITIONAL", "read"),
+            (8, "SUB", "read"), (9, "SELF", "read"), (10, "DEVICE", "read"),
+            (11, "OWN", "read"), (12, "item", "read"), (13, "item", "read"),
         ])
+
+    def test_named_python_command_preserves_environment_operands(self) -> None:
+        self.assert_rows("a.py", """\
+import subprocess
+command = ["/usr/bin/env", "--unset=OLD", "-C", "work", "-uTEMP", "printenv", "SETTING"]
+subprocess.check_output(command, env=dict(ONLY="value"))
+""", [
+            (3, "OLD", "write"), (3, "TEMP", "write"),
+            (3, "SETTING", "read"), (3, "ONLY", "write"),
+        ])
+
+    def test_shell_read_in_loop_condition_reaches_just_the_body(self) -> None:
+        self.assert_rows("stream.sh", """\
+while read -r key value; do
+    worker "$key" "$value"
+done
+worker "$key" "$value"
+""", [(4, "key", "read"), (4, "value", "read")])
+
+    def test_local_lisp_binding_does_not_hide_inheritance(self) -> None:
+        self.assert_rows("a.el", '(let ((process-environment process-environment)) (process-lines "job"))',
+                         [(1, None, "computed")])
+
+    def test_launchers_read_named_and_whole_environments(self) -> None:
+        self.configure()
+        self.add_file("a.py", """\
+from subprocess import check_output as capture
+capture(["/usr/bin/printenv", "DEVICE"])
+capture(["env"])
+capture(["printenv", key])
+""")
+        self.add_file("b.el", """\
+(process-lines "printenv" "DEVICE")
+(call-process "env" nil nil nil)
+(make-process :command '("printenv" "-0"))
+""")
+        self.add_file("c.sh", "command printenv DEVICE\nenv -0\nexec /usr/bin/printenv --\n")
+        rows = report_rows(self.inventory(1), "measurement", "findings")
+        self.assertEqual(rows, [
+            {"name": name, "path": path, "line": line, "access": access}
+            for path in ("a.py", "b.el", "c.sh")
+            for line, name, access in (
+                (1 + int(path == "a.py"), "DEVICE", "read"),
+                (2 + int(path == "a.py"), None, "computed"),
+                (3 + int(path == "a.py"), None, "computed"),
+            )
+        ])
+
+    def test_child_changes_are_named_across_launchers(self) -> None:
+        self.configure()
+        self.add_file("a.py", """\
+import subprocess
+child = {"ONLY": "1"}
+subprocess.run(["worker"], env=child)
+subprocess.run(["env", "-u", "OLD", "NEW=2", "worker", "IGNORED=3"])
+def launch():
+    settings = dict(LOCAL="1")
+    subprocess.run(["worker"], env=settings)
+""")
+        self.add_file("b.el", """\
+(let ((process-environment '("ONLY=1"))) (process-lines "worker"))
+(start-process "job" nil "env" "-u" "OLD" "NEW=2" "worker")
+(with-environment-variables (("LOCAL" "1")) (call-process "worker"))
+""")
+        self.add_file("c.sh", 'ONLY=1 worker\nenv -u OLD "NEW=$1" worker IGNORED=3\n')
+        rows = report_rows(self.inventory(0), "measurement", "child_environments")
+        self.assertEqual([(row["path"], row["name"]) for row in rows], [
+            (path, name)
+            for path in ("a.py", "b.el", "c.sh")
+            for name in (["ONLY", "OLD", "NEW"] + ([] if path == "c.sh" else ["LOCAL"]))
+        ])
+
+    def test_unresolved_child_operands_are_not_measured(self) -> None:
+        self.configure()
+        self.add_file("a.py", 'import subprocess\n'
+                              'subprocess.run(["env", "-u", key, "worker"], env={key: "v"})\n')
+        self.add_file("b.el", '(process-lines "env" "-u" key "worker")\n')
+        self.add_file("c.sh", 'read -r key\nenv -u "$key" worker\n')
+        check = self.inventory(0)
+        self.assertEqual(report_rows(check, "measurement", "child_environments"), [])
+        self.assertEqual([row["path"] for row in report_rows(check, "measurement", "not_measured")],
+                         ["a.py", "a.py", "b.el", "c.sh"])
 
     def test_shell_driver_diagnoses_invalid_assignment_fields(self) -> None:
         broken, valid = "broken.sh", "valid.sh"
@@ -849,6 +934,7 @@ adapter = "env_surface"
         self.assertEqual(report_rows(passed, "measurement", "child_environments"), [
             {"name": "REQUIRED", "path": "explicit.py", "line": 2, "access": "write"},
             {"name": "REQUIRED", "path": "set_child.sh", "line": 2, "access": "write"},
+            {"name": "REQUIRED", "path": "unset_child.sh", "line": 2, "access": "write"},
         ])
 
         self.add_file("direct.py", 'import os\nos.getenv("REQUIRED")\n')

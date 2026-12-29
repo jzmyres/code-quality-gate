@@ -11,6 +11,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import ClassVar, Final, TypeGuard, override
 
+from .env_surface import command_environment
+from .python_lang import Launches
 from .languages import EnvironmentFinding
 from .python_syntax import (
     AstWalker,
@@ -214,8 +216,14 @@ def _literal_inheritance(value: ast.Dict, names: dict[str, str]) -> ast.expr | N
                 pass
             case _:
                 return None
-    if len(unpacked) == 1 and _qualified(unpacked[0], names) == "os.environ":
-        return unpacked[0]
+    return _mapping_source(value, unpacked, names)
+
+
+def _mapping_source(value: ast.expr, sources: list[ast.expr], names: dict[str, str]) -> ast.expr | None:
+    if not sources:
+        return value
+    if len(sources) == 1 and _qualified(sources[0], names) == "os.environ":
+        return sources[0]
     return None
 
 
@@ -225,8 +233,8 @@ def _forwarded_mapping(
     match value:
         case ast.Dict():
             return _literal_inheritance(value, names)
-        case ast.Call(func=ast.Name(id="dict"), args=[source]) if builtin_dict and _explicit_keywords(value):
-            return source if _qualified(source, names) == "os.environ" else None
+        case ast.Call(func=ast.Name(id="dict")) if builtin_dict and _explicit_keywords(value):
+            return _mapping_source(value, value.args, names)
     copied = _copy_source(value)
     return copied if _qualified(copied, names) == "os.environ" else None
 
@@ -252,6 +260,7 @@ class _ChildEnvironments:
         if any(reach.module_wide(node) for node in self.nodes):
             return
         names: dict[str, str] = {}
+        self.function(reader, tree, {})
         for statement in tree.body:
             _direct_imports(statement, self.bindings, names)
             for node in ast.walk(statement):
@@ -259,7 +268,8 @@ class _ChildEnvironments:
                     self.function(reader, node, names.copy())
 
     def function(
-        self, reader: _PythonReader, function: ast.FunctionDef | ast.AsyncFunctionDef, names: dict[str, str],
+        self, reader: _PythonReader, function: ast.Module | ast.FunctionDef | ast.AsyncFunctionDef,
+        names: dict[str, str],
     ) -> None:
         nodes = list(ast.walk(function))
         if any(isinstance(node, (ast.Global, ast.Nonlocal)) or _local_namespace(node) for node in nodes):
@@ -278,7 +288,7 @@ class _ChildEnvironments:
                 argument = _forwarded_argument(destination, names)
                 if argument is None or argument.id != name:
                     return
-                inherited = _forwarded_mapping(value, names, builtin_dict=self.bindings["dict"] == 0)
+                inherited = _forwarded_mapping(value, names, builtin_dict=reader.builtin_dict)
                 if inherited is not None:
                     reader.consumed.add(argument)
                     reader.child_writes(value)
@@ -298,6 +308,8 @@ class _PythonReader(AstWalker):
                     if bindings[name] == 1:
                         constants[name] = value
         self.constants = constants
+        self.launches = Launches(tree, bindings)
+        self.builtin_dict = not bindings["dict"]
         self.path = path
         self.findings: list[EnvironmentFinding] = []
         self.consumed: set[ast.AST] = set()
@@ -400,15 +412,15 @@ class _PythonReader(AstWalker):
             else:
                 self.record(pair, None, "write")
 
-    def mapping(self, call: ast.Call, value: ast.expr, *, inherited: bool) -> None:
-        if inherited and self.inherited(value):
+    def child_mapping(self, call: ast.Call, value: ast.expr) -> None:
+        if self.inherited(value):
             return
         if isinstance(value, ast.Dict):
-            self.dict_writes(value, inherited=inherited)
-        elif not inherited and isinstance(value, (ast.List, ast.Tuple)):
-            self.pair_writes(value)
+            self.dict_writes(value, inherited=True)
+        elif _forwarded_mapping(value, self.names, builtin_dict=self.builtin_dict) is not None:
+            self.child_writes(value)
         else:
-            self.record(call, None, "write", child=inherited)
+            self.record(call, None, "write", child=True)
 
     def is_copy(self, node: ast.expr) -> TypeGuard[ast.Call]:
         return self.environ(_copy_source(node))
@@ -424,7 +436,12 @@ class _PythonReader(AstWalker):
 
     def update(self, node: ast.Call) -> None:
         for value in node.args:
-            self.mapping(node, value, inherited=False)
+            if isinstance(value, ast.Dict):
+                self.dict_writes(value, inherited=False)
+            elif isinstance(value, (ast.List, ast.Tuple)):
+                self.pair_writes(value)
+            else:
+                self.record(node, None, "write")
         self.keyword_writes(node)
 
     def keyword_writes(self, node: ast.Call, *, child: bool = False) -> None:
@@ -444,6 +461,8 @@ class _PythonReader(AstWalker):
 
     def _call(self, node: ast.Call) -> None:
         target = self.qualified(node.func)
+        words = self.launches.command(node, target)
+        self.findings.extend(command_environment(self.path, node.lineno, words))
         if target in ("os.getenv", "os.getenvb", "os.putenv", "os.unsetenv"):
             access = "read" if target.startswith("os.getenv") else "write"
             self.record(node, _argument(node, 0, KEY_FIELD), access)
@@ -452,7 +471,7 @@ class _PythonReader(AstWalker):
         else:
             environment = _process_environment(node, target)
             if environment is not None:
-                self.mapping(node, environment, inherited=True)
+                self.child_mapping(node, environment)
         self._walk_children(node)
 
     _handlers: ClassVar[NodeHandlers] = syntax_handlers(

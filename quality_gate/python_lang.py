@@ -4925,23 +4925,40 @@ class _ProjectLaunches:
             yield from self._call_entries(module, call)
 
 
-def measure_launches(
-    root: Path, paths: list[str], contracts: ContractLookup,
-) -> list[Launch]:
-    """Read the entries of each process launch, with None where the source does not spell one."""
-    sources = {path: _extract_python(root, path) for path in paths}
-    project = _ProjectLaunches(sources, {}, contracts)
-    launches = []
-    for path, facts in sources.items():
-        for found in project.entries(path):
-            if found.entry == Entry.SCRIPT:
-                value = _path_operand(found.operand, facts.sole_imports)[0]
-            else:
-                value = _string_literal(found.operand)
-            launches.append(Launch(
-                path, found.line, found.entry, value, language=found.language,
-            ))
-    return launches
+class Launches:
+    """Read process commands in one module and the entries launched across a project."""
+
+    def __init__(self, tree: ast.Module, bindings: Mapping[str, int]) -> None:
+        self.constants = {
+            key: words for key, words in _module_constants(tree.body).items() if bindings[key[0]] == 1
+        }
+
+    def command(self, call: ast.Call, target: str) -> Iterator[str | None]:
+        """Expand a command from unique module bindings, keeping unresolved arguments in place."""
+        launch = _known_launch(target, call)
+        if launch is not None:
+            for word in launch.command():
+                key = _variable_word(word), isinstance(word, ast.Starred)
+                yield from map(_string_literal, self.constants.get(key, [word]))
+
+    @staticmethod
+    def entries(
+        root: Path, paths: list[str], contracts: ContractLookup,
+    ) -> list[Launch]:
+        """Read the entries of each process launch, with None where the source does not spell one."""
+        sources = {path: _extract_python(root, path) for path in paths}
+        project = _ProjectLaunches(sources, {}, contracts)
+        launches = []
+        for path, facts in sources.items():
+            for found in project.entries(path):
+                if found.entry == Entry.SCRIPT:
+                    value = _path_operand(found.operand, facts.sole_imports)[0]
+                else:
+                    value = _string_literal(found.operand)
+                launches.append(Launch(
+                    path, found.line, found.entry, value, language=found.language,
+                ))
+        return launches
 
 
 def _literal_vector(operand: ast.expr | None) -> tuple[str, ...] | None:
