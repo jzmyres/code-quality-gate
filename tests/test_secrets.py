@@ -479,8 +479,16 @@ class SecretsTests(SharedRepoCase):
         self.assertEqual(finding["rule"], "secrets/secret")
         self.assertIs(finding["blocking"], expr2=True)
         self.assertRegex(result.stderr, r"RuleID: +generic-api-key\b")
-        self.assertIn("A repository does not track checksums", result.stderr)
+        self.assertIn("Verify each pinned download against its digest in the lock file.", result.stderr)
         self.assertIn("the scanner cannot tell a checksum from a credential", result.stderr)
-        self.assertIn("no exemption that could hide a real credential", result.stderr)
+        self.assertIn("Declaring a reported digest public to excuse a finding.", result.stderr)
         self.assertIn("Delete a reported digest from tracked content.", result.stderr)
         self.assertNotIn(digest, result.stdout + result.stderr)
+
+    def test_work_rules_distinguish_lock_digests_from_matches(self) -> None:
+        rules = (Path(__file__).resolve().parents[1] / "AGENTS.md").read_text()
+        self.assertIn("Check lock digests. Remove matches.", rules)
+
+    def test_decisions_distinguish_lock_digests_from_matches(self) -> None:
+        decisions = (Path(__file__).resolve().parents[1] / "agent/decisions.md").read_text()
+        self.assertIn("Keep lock digests to verify downloads. Remove every scanner match.", decisions)

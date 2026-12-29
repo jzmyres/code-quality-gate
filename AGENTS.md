@@ -40,8 +40,8 @@ a check or `DESIGN.md` already says goes.
   each language, both sides of each bound, and cases that spread the same work. Report
   any case that cannot be proved.
 * Keep downloads and binaries outside the checkout. Update pins only for a requested
-  tool change and verify the source, version and both digests together. Remove tracked
-  credentials and checksums. Revoke or rotate exposed credentials.
+  tool change and verify the source, version and both digests together.
+  Check lock digests. Remove matches. Revoke or rotate exposed credentials.
 * Run mutation testing separately when requested. Record surviving mutants as backlog.
 
 ## Before landing

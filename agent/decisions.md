@@ -58,8 +58,7 @@ DESIGN.md does not already say it. Replace an entry instead of adding a second o
 * No code comments. Names, types and tests carry the meaning.
 * Three short pages and this folder are the only documents. Agents had changed the
   README in 118 of 415 commits within 14 days.
-* Repositories track no checksums. The fix for a reported digest is to delete it, not a
-  proof or an allowed list.
+* Keep lock digests to verify downloads. Remove every scanner match.
 * A caller's choice is a flag, never an environment variable.
 * Tracked files hold no path into a home directory and none that leaves the checkout.
 

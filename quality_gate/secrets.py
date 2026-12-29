@@ -260,9 +260,10 @@ ADAPTER = AdapterDescriptor(
     layer="no_debt",
     guidance=AdapterGuidance(
         principle=(
-            "Keep credentials out of tracked content. A repository does not track checksums, because "
-            "the scanner cannot tell a checksum from a credential. Without them no checksum raises a "
-            "false alarm and the check needs no exemption that could hide a real credential."
+            "Keep credentials out of tracked content. Verify each pinned download "
+            "against its digest in the lock file. Remove every scanner match "
+            "from tracked content because "
+            "the scanner cannot tell a checksum from a credential."
         ),
         fixes=(
             "Remove the credential from tracked content and revoke or rotate it if exposed.",
@@ -272,7 +273,7 @@ ADAPTER = AdapterDescriptor(
         refused=(
             "Encoding, splitting or renaming a credential to conceal it.",
             "Exempting a value or an entire file from the scanner.",
-            "Tracking checksums or declaring a digest as public to excuse a finding.",
+            "Declaring a reported digest public to excuse a finding.",
         ),
         limits=(
             'The scanner cannot tell a checksum from a credential and reports every match, '
