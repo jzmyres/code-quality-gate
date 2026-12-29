@@ -734,7 +734,7 @@ class Repository:
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
         return ["--git-dir", str(directory), "--attr-source", empty_tree]
 
-    def _launch_git(self, args: list[str]) -> RunResult:
+    def _launch_git(self, args: list[str]) -> tuple[list[str], RunResult]:
         worktree = args[0] not in {"init", "clone"} and os.path.lexists(self.root / ".git")
         argv = [
             "git",
@@ -761,12 +761,12 @@ class Repository:
         ]
         launch = run if self.execute is None else self.execute
         with Scratch.shared_answer():
-            return launch(argv, env=self.env, limits=self.limits)
+            return argv, launch(argv, env=self.env, limits=self.limits)
 
     def _run_git(
         self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
     ) -> RunResult:
-        result = self._launch_git(args)
+        argv, result = self._launch_git(args)
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed and result.returncode in expected:
             return result
@@ -775,11 +775,11 @@ class Repository:
             result.stderr_text,
         )
         if refusal and outcome.completed:
-            version = self._launch_git(["--version"]).stdout_text.strip()
+            _, version = self._launch_git(["--version"])
             ability = refusal[1] or f"git {args[0]} --{refusal[2]}"
-            raise UsageError(f"{version} does not support {ability}")
+            raise UsageError(f"{version.stdout_text.strip()} does not support {ability}")
         detail = _git_failure_detail(result, expected)
-        raise GitInspectionError(f"{what} failed: {detail}", list(result.argv), result=result)
+        raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
 
     def records(self, args: list[str], what: str) -> list[str]:
         """List the NUL-delimited records Git prints, with surrogate escapes for non-UTF-8 names."""
