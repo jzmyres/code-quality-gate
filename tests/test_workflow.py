@@ -247,6 +247,13 @@ class FullVerificationEntryTests(FixtureCase):
                 )
                 self.assertEqual(invocation["user"], "gate")
                 self.assertFalse(invocation["diff_base_exported"])
+        missing = subprocess.run(
+            ["/bin/bash", "-eu", "-c", recipe], cwd=self.repo,
+            env=self.env({"PATH": search_path(self.base), "GITHUB_EVENT_NAME": "push", "BEFORE": ""}),
+            capture_output=True, text=True,
+        )
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("missing previous main commit", missing.stderr)
 
     def test_tools_fetch_ignores_the_base_checkout_override(self) -> None:
         steps = report_rows(load_workflow(WORKFLOW), "jobs", "check", "steps")

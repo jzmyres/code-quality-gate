@@ -105,10 +105,13 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
         self.add_file(path, source)
         base = self._base()
         self.add_file(path, source.replace("Original", "Changed"))
+        outcomes = []
         for args in ((), ("--diff-base", base)):
             result, document = self.delta.run_gate("--full", *args)
             self.assertEqual(self.check_by_id(document, check)["outcome"], "pass", output(result))
             self.assertEqual(result.returncode, 0, output(result))
+            outcomes.append({row["id"]: row["outcome"] for row in report_rows(document, "checks")})
+        self.assertEqual(outcomes[0], outcomes[1])
 
     def _base(self) -> str:
         self.commit_all()

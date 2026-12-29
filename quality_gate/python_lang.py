@@ -6240,13 +6240,20 @@ def _unreachable(tree: ast.Module) -> Iterator[int]:
 
 
 def _after_exit(suite: list[ast.stmt]) -> Iterator[int]:
-    statements = iter(suite)
-    for statement in statements:
-        if isinstance(statement, _EXIT_STATEMENTS):
-            break
-    for following in statements:
-        if not any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(following)):
-            yield following.lineno
+    exited = False
+    for statement in suite:
+        if not exited:
+            exited = isinstance(statement, _EXIT_STATEMENTS)
+            continue
+        stack: list[ast.AST] = [statement]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, (ast.Yield, ast.YieldFrom)):
+                break
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+                stack.extend(ast.iter_child_nodes(node))
+        else:
+            yield statement.lineno
             return
 
 
@@ -6276,7 +6283,7 @@ def _shape_bindings(
                 for function in index.functions
             ),
             references=(*sites.references, *references.get(path, ())),
-            unreachable=tuple(_unreachable(trees[path])), module_names=modules[path],
+            unreachable=tuple(sorted(_unreachable(trees[path]))), module_names=modules[path],
             origins=frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses()),
         )
 

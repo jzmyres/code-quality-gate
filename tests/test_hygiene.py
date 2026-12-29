@@ -135,29 +135,44 @@ class HygieneTests(FixtureCase):
 
     def test_old_git_is_refused_when_opening_the_repository(self) -> None:
         refused = runner.RunResult(
-            ("git",), "completed", 129, stderr=b"unknown option: --attr-source\nusage: git ...\n",
+            ("git",), "completed", 129, stderr=b"unknown option: --attr-source=HEAD\nusage: git ...\n",
         )
         version = runner.RunResult(("git",), "completed", 0, stdout=b"git version 2.39.5\n")
         launch = files.run
+        version_calls: list[list[str]] = []
 
         def git(argv: list[str], *, env: dict[str, str] | None, limits: runner.RunLimits) -> runner.RunResult:
             if any(arg.partition("=")[0] == "--attr-source" for arg in argv):
                 return refused
             if "--version" in argv:
+                version_calls.append(argv)
                 return version
             return launch(argv, env=env, limits=limits)
 
         with mock.patch.object(files, "run", side_effect=git):
             with self.assertRaises(GateError) as failure:
                 files.Repository.resolve(str(self.repo))
-        self.assertEqual(str(failure.exception), "git version 2.39.5 does not support --attr-source")
+        self.assertIsInstance(failure.exception, UsageError)
+        self.assertEqual(str(failure.exception), "git version 2.39.5 does not support git --attr-source")
+        self.assertEqual(version_calls, [["git", "--version"]])
 
     def test_later_git_option_refusal_names_the_command(self) -> None:
         repository = files.Repository(self.repo)
-        with self.assertRaises(GateError) as failure:
-            repository.run(["ls-files", "--unknown-feature"], "file inventory")
+        self.commit_all("seed")
         version = repository.run(["version"], "Git version").stdout_text.strip()
-        self.assertEqual(str(failure.exception), f"{version} does not support git ls-files --unknown-feature")
+        cases = (
+            (["ls-files", "--unknown-feature"], "git ls-files --unknown-feature"),
+            (["ls-files", "-Z"], "git ls-files -Z"),
+            (["status", "--unknown-feature"], "git status --unknown-feature"),
+            (["diff", "--unknown-feature"], "git diff --unknown-feature"),
+            (["log", "--unknown-feature"], "git log --unknown-feature"),
+        )
+        for args, ability in cases:
+            with self.subTest(args=args):
+                with self.assertRaises(GateError) as failure:
+                    repository.run(args, "git option probe")
+                self.assertIsInstance(failure.exception, UsageError)
+                self.assertEqual(str(failure.exception), f"{version} does not support {ability}")
 
     def test_unusable_git_discovery_refuses_the_repository(self) -> None:
         cases = (

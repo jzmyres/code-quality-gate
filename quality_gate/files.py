@@ -700,9 +700,7 @@ class Repository:
 
         Global options may precede the command; they do not exempt a diff from the fixed options.
         """
-        position = 0
-        while args[position].startswith("-"):
-            position += 2 if args[position] in {"-c", "-C"} else 1
+        position = _git_command_index(args)
         command = args[position]
         if command not in {"diff", "log", "status"}:
             return self._run_git(args, what, expected=expected)
@@ -734,8 +732,19 @@ class Repository:
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
         return ["--git-dir", str(directory), "--attr-source", empty_tree]
 
-    def _launch_git(self, args: list[str]) -> tuple[list[str], RunResult]:
-        worktree = args[0] not in {"init", "clone"} and os.path.lexists(self.root / ".git")
+    def _launch_git(self, argv: list[str]) -> RunResult:
+        launch = run if self.execute is None else self.execute
+        with Scratch.shared_answer():
+            return launch(argv, env=self.env, limits=self.limits)
+
+    def _run_git(
+        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+    ) -> RunResult:
+        worktree = (
+            ["--work-tree", str(self.root.absolute())]
+            if args[0] not in {"init", "clone"} and os.path.lexists(self.root / ".git")
+            else []
+        )
         argv = [
             "git",
             "--no-optional-locks",
@@ -756,28 +765,17 @@ class Repository:
             "core.quotePath=false",
             "-C",
             str(self.root),
-            *(["--work-tree", str(self.root.absolute())] if worktree else []),
+            *worktree,
             *args,
         ]
-        launch = run if self.execute is None else self.execute
-        with Scratch.shared_answer():
-            return argv, launch(argv, env=self.env, limits=self.limits)
-
-    def _run_git(
-        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
-    ) -> RunResult:
-        argv, result = self._launch_git(args)
+        result = self._launch_git(argv)
         outcome = ExecutionOutcome.from_execution(result.execution)
-        if outcome.completed and result.returncode in expected:
-            return result
-        refusal = re.match(
-            r"unknown option: (\S+)|error: unknown (?:option|switch) [`']([^']+)'",
-            result.stderr_text,
-        )
-        if refusal and outcome.completed:
-            _, version = self._launch_git(["--version"])
-            ability = refusal[1] or f"git {args[0]} --{refusal[2]}"
-            raise UsageError(f"{version.stdout_text.strip()} does not support {ability}")
+        if outcome.completed:
+            if result.returncode in expected:
+                return result
+            if ability := _unsupported_git_ability(result.stderr_text, args):
+                version = self._launch_git(["git", "--version"]).stdout_text.strip()
+                raise UsageError(f"{version} does not support {ability}")
         detail = _git_failure_detail(result, expected)
         raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
 
@@ -964,6 +962,31 @@ class Repository:
             return (self.root / relative).read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as error:
             raise GateError(f"cannot read {relative}: {error}") from error
+
+
+_GIT_OPTION_REFUSAL = re.compile(
+    r"unknown option: (-\S+)"
+    r"|error: unknown (option|switch) [`']([^']+)'"
+    r"|(?:error: invalid option|fatal: unrecognized argument): (-\S+)"
+)
+_GIT_OPTION_PREFIX = {"option": "--", "switch": "-"}
+
+
+def _git_command_index(args: list[str]) -> int:
+    position = 0
+    while args[position].startswith("-"):
+        position += 2 if args[position] in {"-c", "-C", "--git-dir", "--attr-source"} else 1
+    return position
+
+
+def _unsupported_git_ability(stderr: str, args: list[str]) -> str | None:
+    refusal = _GIT_OPTION_REFUSAL.match(stderr)
+    if refusal is None:
+        return None
+    if refusal[1]:
+        return f"git {refusal[1].partition('=')[0]}"
+    option = refusal[4] or f"{_GIT_OPTION_PREFIX[refusal[2]]}{refusal[3]}"
+    return f"git {args[_git_command_index(args)]} {option.partition('=')[0]}"
 
 
 def _git_failure_detail(result: RunResult, expected: tuple[int, ...]) -> str:

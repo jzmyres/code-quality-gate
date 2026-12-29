@@ -219,11 +219,16 @@ def empty():
     return
     yield 1
 
+def nested_generator():
+    return
+    callback = lambda: (yield 1)
+
 work(empty())
+nested_generator()
 """)
         self.assertEqual(
-            sorted(report_rows(row, "locations")[0]["start_line"] for row in self.findings()),
-            [5, 7, 10, 12],
+            [report_rows(row, "locations")[0]["start_line"] for row in self.findings()],
+            [5, 7, 10, 12, 21],
         )
 
     def test_methods_reached_through_instance_arguments_are_not_reported(self) -> None:
@@ -528,6 +533,18 @@ class UnusedReaderTests(FixtureCase):
             "definitions": 0,
             "unresolved_calls": [{"file": "sample.py", "line": 1, "target": "getattr"}],
         })
+
+    def test_languages_without_an_unreachable_reader_are_named_as_not_measured(self) -> None:
+        self.add_file("src/sample.el", "(defun sample-live () 1)\n(sample-live)\n")
+        self.add_file("src/sample.sh", "sample_live() { return 0; }\nsample_live\n")
+        self.add_file("tests/shape-suite.el", "")
+        self.add_file("tests/shape-suite.sh", "")
+        result, _document = self.run_json("--only", "unused")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn(
+            "not measured: 1 (bash unreachable statements), 1 (lisp unreachable statements)",
+            result.stderr,
+        )
 
     def names(self) -> set[str]:
         return {report_text(row, "measurement", "name") for row in self.findings()}
