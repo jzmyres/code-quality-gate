@@ -453,7 +453,6 @@ class _RunSelection:
     only_ids: list[str] | None
     scope: CheckScope
     json_output: bool
-    map_requested: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -657,6 +656,16 @@ class CheckProgress:
                 if self._pending[identifier] is None:
                     self._pending[identifier] = time.monotonic()
                     self._write("start", check=identifier)
+
+    @contextlib.contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        """Time work after the planned checks on the same progress stream."""
+        if self._pending is not None:
+            self._pending[name] = None
+            self.start(name)
+        yield
+        if self._pending is not None:
+            self._complete(name, "completed")
 
     def start_unit(self, unit: _Unit) -> str:
         """Announce each check at dispatch and identify the unit by its first check."""
@@ -1520,7 +1529,6 @@ def _change_cost_base(scope: CheckScope) -> str | None:
 def _attach_run_measurements(
     root: Path,
     document: gate_result.RunDocument,
-    results: list[CheckResult],
     *,
     selection: _RunSelection,
 ) -> None:
@@ -1528,8 +1536,6 @@ def _attach_run_measurements(
     base = _change_cost_base(selection.scope)
     if base is not None:
         document["change_cost"] = measure_change_cost(root, base, revision)
-    if selection.json_output or selection.map_requested or document["decision"] == REJECTED:
-        document["worklist_churn"] = gate_result.measure_worklist_churn(root, revision, results)
     document["commands"] = measurement_payload(Scratch.command_report())
 
 
@@ -1551,28 +1557,31 @@ def _run_check_engine(
             changed_only=changed_only,
         )
         classes = _check_command(root, config, results, selection=finalize_selection, progress=progress)
-        causes = _check_causes(config, results)
-        for result in results:
-            result.caused_by = causes[result.id]
-        unevaluated = finalize_selection.unevaluated
-        decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
-        code = _decision_exit_code(decision)
-        if scope.name == "targeted":
-            _bounded_results(results, scope, config)
-        document = _result_document(
-            root,
-            config,
-            evidence=_ResultEvidence(decision=decision, results=results),
-            selection=finalize_selection,
-            inventoried=classes.values(),
-        )
-        if configuration_error is not None:
-            document["error"] = configuration_error
-        document = {
-            **document, **scope.report(), **gate_result.LayerLedger.measure(config, results).report(),
-        }
-        document["history"] = measure_history(config, document["revision"], results)
-        document["guidance"] = run_guidance(catalog, (result.adapter for result in results))
+        with progress.phase("document"):
+            causes = _check_causes(config, results)
+            for result in results:
+                result.caused_by = causes[result.id]
+            unevaluated = finalize_selection.unevaluated
+            decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
+            code = _decision_exit_code(decision)
+            if scope.name == "targeted":
+                _bounded_results(results, scope, config)
+            document = _result_document(
+                root,
+                config,
+                evidence=_ResultEvidence(decision=decision, results=results),
+                selection=finalize_selection,
+                inventoried=classes.values(),
+            )
+            if configuration_error is not None:
+                document["error"] = configuration_error
+            document = {
+                **document, **scope.report(), **gate_result.LayerLedger.measure(config, results).report(),
+            }
+        with progress.phase("history"):
+            document["history"] = measure_history(config, document["revision"], results)
+        with progress.phase("guidance"):
+            document["guidance"] = run_guidance(catalog, (result.adapter for result in results))
         return code, document
 
 
@@ -1583,7 +1592,7 @@ def _check_selection(root: Path, options: CheckOptions) -> _RunSelection:
         scope.resolve(root, None)
     return _RunSelection(
         only_ids=options.only_ids, scope=scope,
-        json_output=options.json_output, map_requested=options.map_path is not None,
+        json_output=options.json_output,
     )
 
 
@@ -1619,20 +1628,26 @@ def command_check(
         _code, document = _run_check_engine(
             root, config, selection=selection, results=results, progress=progress,
         )
-        _attach_run_measurements(root, document, results, selection=selection)
-        code, document = identity.finish(_decision_exit_code(document["decision"]), document)
-        ReadRecord.current().require_complete()
-        _record_next_items(document)
+        with progress.phase("measurements"):
+            _attach_run_measurements(root, document, selection=selection)
+        with progress.phase("identity"):
+            code, document = identity.finish(_decision_exit_code(document["decision"]), document)
+            ReadRecord.current().require_complete()
+        with progress.phase("ranking"):
+            _record_next_items(document)
         if options.map_path is not None:
-            snapshot = gate_result.project_repository_map(
-                json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,
-            )
-            gate_result.write_repository_map(options.map_path, snapshot)
+            with progress.phase("map"):
+                snapshot = gate_result.project_repository_map(
+                    json.dumps(document, allow_nan=False), DECISION_MESSAGES, adapters=ADAPTERS,
+                )
+            with progress.phase("write-map"):
+                gate_result.write_repository_map(options.map_path, snapshot)
     except GateError:
         progress.end(ExecutionOutcome.RUN_ERROR)
         raise
+    with progress.phase("result"):
+        report.publish_check(document, results, json_output=json_output)
     progress.end(document["decision"])
-    report.publish_check(document, results, json_output=json_output)
     return code
 
 

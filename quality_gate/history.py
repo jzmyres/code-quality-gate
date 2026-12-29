@@ -447,6 +447,7 @@ def _measure(config: Config, revision: str, results: Iterable[CheckResult]) -> M
     return measurement_payload({
         "status": "measured",
         "range": _Range(newest=commits[0].sha, oldest=commits[-1].sha, commits=len(commits)),
+        "parents": "first-parent",
         "follow_renames": False,
         "files": {path: files[path].report() for path in sorted(files)},
         "functions": _function_churn(root, commits, results),

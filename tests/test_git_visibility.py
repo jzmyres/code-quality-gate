@@ -6,7 +6,8 @@ from support import (
     FixtureCase, fixture_check, output, report_field, report_object, report_rows, stub_check_result,
 )
 
-from quality_gate import adapters, files, gate_result, history, shape
+from quality_gate import adapters, files, guidance, history, shape
+from quality_gate.json_input import mapping
 
 __all__ = ()
 
@@ -153,11 +154,17 @@ class GitVisibilityTests(FixtureCase):
         self.assertEqual(set(live), diff.added.keys())
         all_paths = repository.live_diff_paths("HEAD^", "rename sources")
         self.assertEqual(set(all_paths), diff.added.keys() | {"old.el"})
-        self.assertEqual(gate_result._file_churn(repository, "new.el", "HEAD"), 2)
-
         result, document = self.run_json("--diff-base", "HEAD^")
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(document["changed_paths"], sorted(diff.paths | {"old.el"}))
+        ranked = guidance.ranked_items({
+            **mapping(document, "result"),
+            "checks": [{
+                "id": "smoke", "adapter": "source_chars", "outcome": "fail", "execution": "completed",
+                "findings": [{"subject": "edit", "location": "new.el:2", "value": 1, "blocking": True}],
+            }],
+        })
+        self.assertEqual([row["churn"] for row in report_rows(ranked, "ordered")], [1])
         cost = report_object(document, "change_cost")
         self.assertEqual((cost["lines_added"], cost["lines_removed"]), (4, 4))
         self.assertEqual(self.function_churn("pkg/mod.py"), (2, 3, 1))

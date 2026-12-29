@@ -72,16 +72,26 @@ class NextItemsUnitTests(unittest.TestCase):
     def test_location_path_reads_spans_then_display_and_display_location_formats_spans(self) -> None:
         from quality_gate import guidance as next_items
 
+        def item_churn(finding: JsonObject) -> JsonValue:
+            document: JsonObject = {
+                "checks": [_check("check", "smoke", _with(_finding("item", "", 2, 1), finding))],
+                "layers": _layers_five({"detail": ["check"]}),
+                "active_layer": "detail",
+                "history": {"status": "measured", "files": {"a.py": {"revisions": 2}}},
+                "worklist_churn": {"files": {"a.py": 5}, "errors": {}},
+            }
+            computed = next_items.ranked_items(document)
+            item, = array(computed["items"], "items")
+            return mapping(item, "item")["churn"]
+
         self.assertEqual(
-            next_items.location_path({}, [{"path": "a.py", "start_line": 1, "end_line": 1}]),
-            "a.py",
+            item_churn({"locations": [{"path": "a.py", "start_line": 1, "end_line": 1}]}),
+            2,
         )
-        self.assertEqual(
-            next_items.location_path({"location": "a.py:2; b.py:3"}, []), "a.py",
-        )
-        self.assertEqual(next_items.location_path({"location": "a.py"}, []), "a.py")
-        self.assertIsNone(next_items.location_path({}, []))
-        self.assertIsNone(next_items.location_path({"location": ""}, []))
+        self.assertEqual(item_churn({"location": "a.py:2; b.py:3"}), 2)
+        self.assertEqual(item_churn({"location": "a.py"}), 2)
+        self.assertIsNone(item_churn({}))
+        self.assertIsNone(item_churn({"location": ""}))
 
         def item_location(finding: JsonObject) -> JsonValue:
             document: JsonObject = {
@@ -149,30 +159,18 @@ class NextItemsUnitTests(unittest.TestCase):
             "layers": _layers_five({"detail": ["check"]}),
             "active_layer": "detail",
         }
-        worklist: JsonObject = {
-            **base,
-            "worklist_churn": {
-                "files": {"a.py": 4, "b.py": None}, "errors": {"b.py": "no history"},
-            },
-        }
-        computed = next_items.ranked_items(worklist)
-        self.assertEqual(computed["churn_report"], {
-            "source": "worklist", "errors": {"b.py": "no history"},
-        })
-        item = mapping(array(computed["items"], "items")[0], "item")
-        self.assertEqual((item["churn"], item["churn_x_value"]), (4, 4))
-        self.assertEqual(computed["value_only"], [])
-
         measured: JsonObject = {
             **base,
             "history": {
                 "status": "measured", "range": {"commits": 2},
+                "parents": "first-parent", "follow_renames": False,
                 "files": {"a.py": {"revisions": 3}, "b.py": 4},
             },
         }
         computed = next_items.ranked_items(measured)
         self.assertEqual(computed["churn_report"], {
             "source": "history", "range": {"commits": 2},
+            "parents": "first-parent", "follow_renames": False,
         })
         item = mapping(array(computed["items"], "items")[0], "item")
         self.assertEqual(item["churn"], 3)
@@ -199,7 +197,7 @@ class NextItemsUnitTests(unittest.TestCase):
             ],
             "layers": _layers_five({"detail": ["check"]}),
             "active_layer": "detail",
-            "worklist_churn": {"files": {"old.py": 9, "new.py": None}, "errors": {}},
+            "history": {"status": "measured", "files": {"old.py": {"revisions": 9}}},
         }
         computed = next_items.ranked_items(document)
         self.assertEqual(
@@ -520,9 +518,6 @@ class NextItemsUnitTests(unittest.TestCase):
     def test_parsing_and_ranking_helpers_own_their_contracts(self) -> None:
         from quality_gate import guidance as next_items
 
-        self.assertEqual(next_items._display_path("a.py:2; b.py:3"), "a.py")
-        self.assertEqual(next_items._display_path("a.py"), "a.py")
-        self.assertIsNone(next_items._display_path(""))
         self.assertEqual(next_items._string_value("value"), "value")
         self.assertIsNone(next_items._string_value(3))
         self.assertIsNone(next_items._string_value(""))
@@ -571,12 +566,6 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertTrue(next_items._consequence({"caused_by": ["root"]}))
         self.assertFalse(next_items._consequence({"caused_by": None}))
 
-        self.assertIsNone(next_items._worklist_churn({"history": {}}))
-        worklist = {"worklist_churn": {"files": {"a.py": 2, "b.py": None}, "errors": {}}}
-        self.assertEqual(
-            next_items._worklist_churn(worklist),
-            ({"a.py": 2}, {"source": "worklist", "errors": {}}),
-        )
         self.assertEqual(next_items._history_count({"revisions": 3}), 3)
         self.assertIsNone(next_items._history_count(4))
         self.assertIsNone(next_items._history_count({"revisions": "3"}))
@@ -593,7 +582,7 @@ class NextItemsUnitTests(unittest.TestCase):
         }
         self.assertEqual(
             next_items._history_churn(history),
-            ({"a.py": 2}, {"source": "history", "range": None}),
+            ({"a.py": 2}, {"source": "history", "range": None, "parents": None, "follow_renames": None}),
         )
         self.assertEqual(
             next_items._history_churn({"history": {"status": "not measured", "reason": "x"}}),
@@ -602,10 +591,6 @@ class NextItemsUnitTests(unittest.TestCase):
         self.assertEqual(
             next_items._history_churn({}),
             ({}, {"source": None, "reason": "no history measurement in result"}),
-        )
-        self.assertEqual(
-            next_items._churn_map(worklist),
-            ({"a.py": 2}, {"source": "worklist", "errors": {}}),
         )
         self.assertEqual(next_items._layers({"layers": _layers_five({"detail": ["check"]})}),
                          (["elimination", "architecture", "interface", "shape", "detail"],
@@ -703,7 +688,7 @@ class NextItemsUnitTests(unittest.TestCase):
             ],
             "layers": _layers_five({"detail": ["smoke"]}),
             "active_layer": "detail",
-            "worklist_churn": {"files": {"a.py": 2}, "errors": {}},
+            "history": {"status": "measured", "files": {"a.py": {"revisions": 2}}},
         }
         computed = next_items.ranked_items(document)
         self.assertEqual(

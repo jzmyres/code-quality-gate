@@ -294,14 +294,12 @@ _ADAPTER: Final = "adapter"
 _LAYER: Final = "layer"
 _PATH: Final = "path"
 _ERROR_FIELD: Final = "error"
-_WORKLIST: Final = "worklist_churn"
 _HISTORY: Final = "history"
 _MEASURED: Final = "measured"
 _FILES: Final = "files"
 _REVISIONS: Final = "revisions"
 _SOURCE: Final = "source"
 _RANGE: Final = "range"
-_ERRORS: Final = "errors"
 ITEMS: Final = "items"
 RANKED: Final = "ranked"
 ORDERED: Final = "ordered"
@@ -421,17 +419,7 @@ def _optional_number(record: Mapping[str, JsonValue], key: str) -> int | float |
     return value
 
 
-def _display_path(display: str) -> str | None:
-    first = display.split(";", 1)[0].strip()
-    file_path, separator, _line = first.rpartition(":")
-    if separator:
-        return file_path
-    if first:
-        return first
-    return None
-
-
-def location_path[Value](
+def _location_path[Value](
     finding: Mapping[str, Value], locations: Sequence[Mapping[str, Value]],
 ) -> str | None:
     """Find the repository path of a finding from its spans or display location."""
@@ -439,10 +427,10 @@ def location_path[Value](
         path = _string_value(locations[0].get(_PATH))
         if path is not None:
             return path
-    display = _string_value(finding.get(_LOCATION))
-    if display is None:
-        return None
-    return _display_path(display)
+    display = _string_value(finding.get(_LOCATION)) or ""
+    first = display.partition(";")[0].strip()
+    file_path, separator, _line = first.rpartition(":")
+    return file_path if separator else _string_value(first)
 
 
 def _first_text(*values: str | None) -> str:
@@ -550,17 +538,6 @@ def _consequence(check: Mapping[str, JsonValue]) -> bool:
     return isinstance(caused_by, list) and bool(caused_by)
 
 
-def _worklist_churn(document: Mapping[str, JsonValue]) -> tuple[dict[str, int], JsonObject] | None:
-    worklist = document.get(_WORKLIST)
-    if not isinstance(worklist, dict):
-        return None
-    evidence = mapping(worklist, _WORKLIST)
-    files = mapping(evidence.get(_FILES, {}), f"{_WORKLIST}.files")
-    errors = mapping(evidence.get(_ERRORS, {}), f"{_WORKLIST}.errors")
-    counts = {path: raw for path, raw in files.items() if type(raw) is int}
-    return counts, {_SOURCE: "worklist", _ERRORS: errors}
-
-
 def _history_count(raw: JsonValue) -> int | None:
     if not isinstance(raw, dict):
         return None
@@ -591,14 +568,10 @@ def _history_churn(document: Mapping[str, JsonValue]) -> tuple[dict[str, int], J
     if evidence.get("status") != _MEASURED:
         return _history_reason(evidence)
     counts = _history_counts(evidence)
-    return counts, {_SOURCE: "history", _RANGE: evidence.get(_RANGE)}
-
-
-def _churn_map(document: Mapping[str, JsonValue]) -> tuple[dict[str, int], JsonObject]:
-    worklist = _worklist_churn(document)
-    if worklist is not None:
-        return worklist
-    return _history_churn(document)
+    return counts, {
+        _SOURCE: "history", _RANGE: evidence.get(_RANGE),
+        "parents": evidence.get("parents"), "follow_renames": evidence.get("follow_renames"),
+    }
 
 
 def _layers(document: Mapping[str, JsonValue]) -> tuple[list[str], dict[str, str]]:
@@ -677,7 +650,7 @@ def _finding_row(
     value = _optional_number(finding, _VALUE)
     threshold = _optional_number(finding, _THRESHOLD)
     locations = _locations(finding)
-    path = location_path(finding, locations)
+    path = _location_path(finding, locations)
     churn_count = None
     if path is not None:
         churn_count = churn.get(path)
@@ -896,7 +869,7 @@ def _selected_items(
 
 def ranked_items(document: Mapping[str, JsonValue]) -> JsonObject:
     """Rank the first fix items of DOCUMENT and the ranking evidence shared by its report and map."""
-    churn, churn_report = _churn_map(document)
+    churn, churn_report = _history_churn(document)
     layer_order, owners = _layers(document)
     infos = _read_checks(document, churn, owners)
     active = document.get("active_layer")

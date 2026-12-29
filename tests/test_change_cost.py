@@ -131,7 +131,7 @@ reason = "Licence text"
         ):
             selection = checks._RunSelection(only_ids=None, scope=scope, json_output=False)
             code, document = checks._run_check_engine(self.repo, config, selection=selection, results=[])
-            checks._attach_run_measurements(self.repo, document, [], selection=selection)
+            checks._attach_run_measurements(self.repo, document, selection=selection)
         extract.assert_not_called()
         dependencies.assert_not_called()
         blobs = [call.args[1][1].partition(":")[2] for call in git.call_args_list

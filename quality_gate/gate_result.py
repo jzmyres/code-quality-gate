@@ -836,12 +836,6 @@ def decision(
 RESULT_SCHEMA = 3
 
 
-class _WorklistChurn(TypedDict):
-    """Record per-path churn counts and failures from rename-following Git history."""
-    files: dict[str, int | None]
-    errors: dict[str, str]
-
-
 class _ClassReport(TypedDict):
     code: bool
     checks: list[str]
@@ -865,7 +859,6 @@ class RunDocument(CheckScope.Report, total=False):
     history: Measurement
     active_layer: str | None
     layers: list[_LayerDebtReport]
-    worklist_churn: _WorklistChurn
     error: str | None
     selected: list[str]
     preflight: Measurement
@@ -1119,64 +1112,6 @@ def _file_node(files: dict[str, MapFile], path: str) -> MapFile:
     return files.setdefault(path, {ResultField.PATH: path, "functions": {}, "crap": {}, "findings": {}})
 
 
-def _rankable_finding[Value](finding: Mapping[str, Value], kind: str) -> bool:
-    if (
-        not isinstance(finding.get(ResultField.SUBJECT), str)
-        or type(finding.get("value")) not in (int, float)
-    ):
-        return False
-    if kind == ResultField.BLOCKING:
-        return runner.ExecutionOutcome.RUN_ERROR not in finding
-    return False
-
-
-def _ranked_path[Value](finding: Mapping[str, Value], locations: list[_LocationRange]) -> str | None:
-    """Find a finding's repository path from its recorded spans or display location."""
-    return guidance.location_path(finding, locations)
-
-
-def _worklist_paths(checks: Iterable[CheckResult]) -> set[str]:
-    paths = set()
-    for check in checks:
-        for finding in check.finding_documents():
-            kind = _finding_kind(finding, check.outcome)
-            if _rankable_finding(finding, kind):
-                path = _ranked_path(finding, _map_locations(finding))
-                if path:
-                    paths.add(path)
-    return paths
-
-
-_WORKLIST_HISTORY_BUDGET_SECONDS = 60.0
-
-
-def _file_churn(repository: Repository, file: str, revision: str | None) -> int | None:
-    """Count complete rename-following Git history for one literal path."""
-    command = f"git --literal-pathspecs log --follow --format=%H -- {file}"
-    result = repository.run(
-        ["log", "--follow", "--find-renames", "--format=%H",
-         *([revision] if revision else []), "--", f":(literal){file}"], command,
-    )
-    if result.output_truncated:
-        raise GateError(f"{command}: expected complete output, got truncated output")
-    return len(result.stdout_text.splitlines()) or None
-
-
-def measure_worklist_churn(root: Path, revision: str | None, checks: Iterable[CheckResult]) -> _WorklistChurn:
-    """Save each finding file's churn for the map's worklist."""
-    repository = Repository(root, limits=runner.RunLimits(
-        budget_seconds=_WORKLIST_HISTORY_BUDGET_SECONDS, capture_limit=None,
-    ))
-    files: dict[str, int | None] = {}
-    errors: dict[str, str] = {}
-    for path in sorted(_worklist_paths(checks)):
-        try:
-            files[path] = _file_churn(repository, path, revision)
-        except GateError as error:
-            errors[path] = str(error)
-    return {"files": files, "errors": errors}
-
-
 def _attach_findings(files: dict[str, MapFile], check: str, findings: list[_MapFinding]) -> None:
     for row in findings:
         for path, locations in locations_by(row, lambda path: path).items():
@@ -1338,7 +1273,7 @@ def _hotspot(churn: JsonObject, complexity: int | None) -> JsonObject:
 
 def _finish_history(file: MapFile, functions: list[_FunctionNode], history: JsonObject) -> None:
     if history["status"] == "measured":
-        file.setdefault("churn", _churn_overlay(dict.fromkeys(CHURN_FIELDS, 0)))
+        file.setdefault("churn", _map_missing("no file history in measured range"))
         missing = _map_missing("no function history in result for this node")
     else:
         missing = _map_missing(_map_text(history, _REASON_FIELD))

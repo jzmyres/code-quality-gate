@@ -174,7 +174,9 @@ adapter = "path_scope"
                 if skipped:
                     self.add_file("unclassified.xyz", "#!/usr/bin/env mystery\n")
                     self.git("add", "unclassified.xyz")
-                result = self.run_qg("check", "--json", "--progress", "--only", *checks)
+                result = self.run_qg(
+                    "check", "--json", "--progress", "--map", str(self.base / "map.json"), "--only", *checks,
+                )
                 self.assertEqual(result.returncode, int(skipped), output(result))
                 document = self.parse_json(result)
                 prefix = "qg-progress "
@@ -189,13 +191,17 @@ adapter = "path_scope"
                 self.assertEqual(planned, ["inventory", "hygiene", *checks])
                 self.assertEqual(plan["total"], len(planned))
                 self.assertEqual(events[-1], {"event": "end", "decision": document["decision"]})
-                self.assertEqual(len(events), 2 * len(planned) + 2)
+                phases = [
+                    "document", "history", "guidance", "measurements", "identity", "ranking",
+                    "map", "write-map", "result",
+                ]
+                self.assertEqual(len(events), 2 * (len(planned) + len(phases)) + 2)
                 policy_events = [event["event"] for event in events if event.get("check") in checks]
                 expected = (
                     ["start", "done", "start", "done"] if skipped else ["start", "start", "done", "done"]
                 )
                 self.assertEqual(policy_events, expected)
-                for identifier in planned:
+                for identifier in [*planned, *phases]:
                     lifecycle = [event for event in events[1:-1] if event.get("check") == identifier]
                     self.assertEqual([event["event"] for event in lifecycle], ["start", "done"])
                     self.assertIsInstance(lifecycle[1]["seconds"], (int, float))

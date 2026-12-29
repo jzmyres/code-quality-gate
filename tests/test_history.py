@@ -28,6 +28,13 @@ __all__ = ()
 
 
 class HistoryReportTests(FixtureCase):
+    def test_result_names_the_parent_used_for_file_counts(self) -> None:
+        self.write_config(BASE_CONFIG)
+        self.commit_all()
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_object(document, "history").get("parents"), "first-parent")
+
     def test_history_report_has_no_hub_measurement(self) -> None:
         self.write_config(BASE_CONFIG)
         self.commit_all()

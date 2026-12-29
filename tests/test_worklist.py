@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from unittest import mock
@@ -11,12 +10,10 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     FixtureCase,
-    caller_environment,
     output,
     report_array,
     report_object,
     report_rows,
-    search_path,
 )
 from support_adapters import STUB_ADAPTER
 
@@ -87,16 +84,6 @@ def ceiling_config(subjects: str) -> str:
     )
 
 
-def snapshot_tree(repo: Path) -> dict[str, bytes]:
-    snapshot: dict[str, bytes] = {}
-    for path in sorted(repo.rglob("*")):
-        relative = path.relative_to(repo)
-        if not path.is_file():
-            continue
-        snapshot[str(relative)] = path.read_bytes()
-    return snapshot
-
-
 class DebtAgreementTests(FixtureCase):
     """The ledger and the map agree on which findings are debt."""
 
@@ -106,6 +93,31 @@ class DebtAgreementTests(FixtureCase):
         registered = mock.patch.dict(adapters.ADAPTERS, {CEILING_ADAPTER.name: CEILING_ADAPTER})
         registered.start()
         self.addCleanup(registered.stop)
+
+    def test_ranked_files_use_one_history_read_across_rename_and_merge(self) -> None:
+        self.write_config(ceiling_config("ordinary"))
+        (self.repo / "pkg/beta.py").rename(self.repo / "pkg/old.py")
+        self.commit_all("original path")
+        self.git("mv", "pkg/old.py", "pkg/beta.py")
+        self.commit_all("rename")
+        self.git("switch", "-c", "side")
+        for number in range(2):
+            self.add_file("pkg/beta.py", BETA + "\n" * (number + 1))
+            self.commit_all("side edit")
+        self.git("switch", "-")
+        self.git("merge", "--no-ff", "side", "-m", "merge")
+        with mock.patch.object(
+            files.Repository, "run", autospec=True, side_effect=files.Repository.run,
+        ) as git:
+            result = self.run_qg(
+                "check", "--json", "--map", str(self.base / "plan.json"), env=self.default_tool_env(),
+            )
+        document = self.parse_json(result)
+        item, = report_rows(document, "next_items")
+        logs = [call.args[1] for call in git.call_args_list if call.args[1][0] == "log"]
+        self.assertEqual(len(logs), 1, logs)
+        self.assertEqual(item["churn"], 2, document["history"])
+        self.assertNotIn("worklist_churn", document)
 
     def reports(self, config: str) -> tuple[dict[str, object], list[dict[str, object]]]:
         """Return the check ledger, and the plans of the live and the saved-result map."""
@@ -237,80 +249,3 @@ class DebtAgreementTests(FixtureCase):
         self.assertEqual(result.remaining_findings(), rows[1:])
         detail = next(row for row in LayerLedger.measure(config, [result]).rows if row.name == "detail")
         self.assertEqual(detail.debt, 1)
-
-
-def fake_git_failing(case: FixtureCase, failure: str = "exit 128") -> dict[str, str]:
-    bin_dir = case.base / "fake-bin-log"
-    bin_dir.mkdir(exist_ok=True)
-    real_git = shutil.which("git")
-    assert real_git is not None
-    script = bin_dir / "git"
-    script.write_text(
-        "#!/bin/bash\n"
-        'for arg in "$@"; do\n'
-        '  if [ "$arg" = "log" ]; then\n'
-        '    echo "fatal: simulated Git failure" >&2\n'
-        f"    {failure}\n"
-        "  fi\n"
-        "done\n"
-        f'exec "{real_git}" "$@"\n',
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
-    env = case.default_tool_env()
-    env["PATH"] = search_path(bin_dir)
-    return env
-
-
-
-
-
-
-class WorklistFileChurnTests(FixtureCase):
-    def churn(self, path: str) -> gate_result._WorklistChurn:
-        """Measure the churn of one file that a check reports."""
-        check = policy.CheckDef("detail", "crap", "fixture/1", (), None, 2)
-        result = CheckRun(check, "check: fixture").result("fail", findings=[
-            {"subject": "risky", "value": 4, "blocking": True, "location": f"{path}:1"},
-        ])
-        return gate_result.measure_worklist_churn(self.repo, None, [result])
-
-    def test_unborn_git_history_reports_its_path_and_preserves_the_tree(self) -> None:
-        path = "pkg/alpha.py"
-        self.add_file(path, ALPHA)
-        before = snapshot_tree(self.repo)
-        message = self.churn(path)["errors"][path]
-        self.assertIn("expected exit status 0", message)
-        self.assertIn(path, message)
-        self.assertEqual(snapshot_tree(self.repo), before)
-
-    def test_literal_pathspecs_count_only_the_named_file(self) -> None:
-        self.add_file("pkg/a[1].py", ALPHA)
-        self.add_file("pkg/a1.py", BETA)
-        self.commit_all()
-        for step in range(3):
-            self.add_file("pkg/a1.py", BETA + f"# tweak {step}\n")
-            self.commit_all(f"tweak {step}")
-        for path, count in (("pkg/a[1].py", 1), ("pkg/a1.py", 4)):
-            with self.subTest(path=path):
-                self.assertEqual(self.churn(path), {"files": {path: count}, "errors": {}})
-                self.assertEqual(gate_result._file_churn(files.Repository(self.repo), path, "HEAD"), count)
-
-    def test_history_is_counted_completely_or_reported_as_truncated(self) -> None:
-        history = mock.Mock(output_truncated=False, stdout_text=("a" * 40 + "\n") * 26_002)
-        path = "pkg/alpha.py"
-        with mock.patch.object(files.Repository, "run", autospec=True, return_value=history) as git:
-            self.assertEqual(self.churn(path), {"files": {path: 26_002}, "errors": {}})
-            self.assertIsNone(git.call_args.args[0].limits.capture_limit)
-            history.output_truncated = True
-            self.assertIn("truncat", self.churn(path)["errors"][path])
-
-    def test_churn_failure_names_the_git_log_command(self) -> None:
-        for failure, wording in (("exit 128", "got 128"), ('kill -TERM "$$"', "git signal")):
-            with self.subTest(failure=failure):
-                env = fake_git_failing(self, failure)
-                with caller_environment(env):
-                    message = self.churn("pkg/alpha.py")["errors"]["pkg/alpha.py"]
-                self.assertIn("log --follow --format=%H --", message)
-                self.assertIn(wording, message)
-                self.assertIn("fatal: simulated Git failure", message)

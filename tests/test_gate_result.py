@@ -55,21 +55,6 @@ class ChangeCostReportingTests(unittest.TestCase):
 
 class RepoMapProjectionTests(unittest.TestCase):
 
-    def test_churn_is_measured_once_per_rankable_file(self) -> None:
-        check = policy.CheckDef("detail", "crap", "fixture/1", (), None, 2, None)
-        findings: list[dict[str, object]] = [
-            {"subject": "direct", "value": 4, "blocking": True, "location": "src/a.py:2"},
-            {"subject": "again", "value": 5, "blocking": True, "location": "src/a.py:9"},
-            {"subject": "quiet", "value": 1, "blocking": False, "location": "src/b.py:1"},
-        ]
-        result = gate_result.CheckRun(check, "check: fixture").result("fail", findings=findings)
-        measure = gate_result._file_churn
-        with mock.patch.object(gate_result, "_file_churn", spec=measure, return_value=7) as churn:
-            evidence = gate_result.measure_worklist_churn(GATE, "revision", [result])
-        self.assertEqual(evidence, {"files": {"src/a.py": 7}, "errors": {}})
-        churn.assert_called_once_with(mock.ANY, "src/a.py", "revision")
-        self.assertEqual(churn.call_args.args[0].root, GATE)
-
     def test_missing_graph_checks_report_outcomes_and_keep_measured_edges(self) -> None:
         document: dict[str, object] = {
             **cli._error_document("fixture", None), "scope": "full",
@@ -188,6 +173,16 @@ class RepoMapHistoryTests(unittest.TestCase):
             }]},
         }]
         return document
+
+    def test_file_outside_the_history_window_has_no_count_or_hotspot(self) -> None:
+        document = self.result()
+        document["history"] = {"status": "measured", "files": {}, "functions": [], "coupling": []}
+        snapshot = gate_result.project_repository_map(
+            json.dumps(document), checks.DECISION_MESSAGES, adapters=adapters.ADAPTERS,
+        )
+        node = snapshot["modules"][0]["files"][0]
+        self.assertEqual(node["churn"]["status"], "not measured")
+        self.assertEqual(node["hotspot"], node["churn"])
 
     def test_map_projects_history_and_calculates_hotspots(self) -> None:
         document = self.result()
@@ -363,14 +358,6 @@ class DecisionHelperTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(TypeError, "Object of type object is not JSON serializable"):
             gate_result._measurement_value(object())
-
-    def test_ranked_path_uses_only_legacy_display_when_locations_are_empty(self) -> None:
-        self.assertEqual(
-            gate_result._ranked_path({"location": "pkg/b.py:4; pkg/c.py"}, []), "pkg/b.py",
-        )
-        self.assertEqual(gate_result._ranked_path({"location": "pkg/b.py"}, []), "pkg/b.py")
-        self.assertIsNone(gate_result._ranked_path({"location": 4}, []))
-        self.assertIsNone(gate_result._ranked_path({}, []))
 
     def test_location_coverage_is_partial_when_a_finding_has_no_locations(self) -> None:
         found = ratchet.FindingResult(

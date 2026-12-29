@@ -1119,7 +1119,10 @@ class RepoMapTests(FixtureCase):
             {"subject": "located", "value": 4, "blocking": False, "locations": [span]},
             {"subject": "unlocated", "value": 3, "blocking": True, "location": path, "locations": []},
         ]
-        document["worklist_churn"] = {"files": {path: 2}, "errors": {}}
+        document["history"] = {
+            "status": "measured", "functions": [], "coupling": [],
+            "files": {path: {"revisions": 2, "added": 0, "deleted": 0}},
+        }
         document["active_layer"] = next(
             row["name"] for row in report_rows(document, "layers") if "tree" in report_array(row, "checks")
         )
@@ -1140,7 +1143,10 @@ class RepoMapTests(FixtureCase):
     def test_map_matches_top_items_to_their_findings(self) -> None:
         document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
         path = "pkg/loader.py"
-        document["worklist_churn"] = {"files": {path: 2}, "errors": {}}
+        document["history"] = {
+            "status": "measured", "functions": [], "coupling": [],
+            "files": {path: {"revisions": 2, "added": 0, "deleted": 0}},
+        }
         span = {"path": path, "start_line": 1, "end_line": 1}
         self.check_by_id(document, "tree")["findings"] = [
             {"subject": "located", "value": 4, "blocking": True, "locations": [span, span]},
@@ -1159,7 +1165,10 @@ class RepoMapTests(FixtureCase):
 
     def test_plan_marks_waiting_layers_and_unlayered_checks(self) -> None:
         run_document, _saved = self.snapshot("--full")
-        run_document["worklist_churn"] = {"files": {"pkg/a:literal.py": 3}, "errors": {}}
+        run_document["history"] = {
+            "status": "measured", "functions": [], "coupling": [],
+            "files": {"pkg/a:literal.py": {"revisions": 3, "added": 0, "deleted": 0}},
+        }
         plan, shape = self.shape_plan(run_document)
         layers = report_rows(plan, "layers")
         self.assertEqual([layer["status"] for layer in layers], ["done", "active"] + ["waiting"] * 3)
@@ -1180,7 +1189,10 @@ class RepoMapTests(FixtureCase):
     def test_plan_orders_top_items_by_exact_product(self) -> None:
         document = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
         target = "pkg/loader.py"
-        document["worklist_churn"] = {"files": {target: 2}, "errors": {}}
+        document["history"] = {
+            "status": "measured", "functions": [], "coupling": [],
+            "files": {target: {"revisions": 2, "added": 0, "deleted": 0}},
+        }
         span = {"path": target, "start_line": 1, "end_line": 1}
         self.check_by_id(document, "tree")["findings"] = [
             {"subject": "lower", "value": 2.01, "blocking": True, "locations": [span]},
@@ -1200,7 +1212,11 @@ class RepoMapTests(FixtureCase):
     def test_plan_ranks_located_findings_by_churn_times_current_value(self) -> None:
         run = self.parse_json(self.run_qg("check", "--json", "--only", "tree"))
         first, second = "pkg/a:literal.py", "pkg/loader.py"
-        run["worklist_churn"] = {"files": {first: 3, second: 2}, "errors": {}}
+        run["history"] = {
+            "status": "measured", "functions": [], "coupling": [],
+            "files": {first: {"revisions": 3, "added": 0, "deleted": 0},
+                      second: {"revisions": 2, "added": 0, "deleted": 0}},
+        }
         evidence = self.check_by_id(run, "tree")
         evidence["findings"] = [
             {"subject": path, "value": value, "blocking": True, "locations": located_span(path)}
@@ -1386,7 +1402,9 @@ class RepoMapTests(FixtureCase):
             edge, {**edge, "line": 2}, {**edge, "target": "pkg/a:literal.py"},
             {**edge, "target": "absent.py"}, {**edge, "source": target, "target": "pkg/a:literal.py"},
         ]
-        document["history"] = {"status": "measured", "files": {}, "functions": [], "coupling": [
+        document["history"] = {"status": "measured", "files": {
+            source: {"revisions": 10, "added": 1, "deleted": 0},
+        }, "functions": [], "coupling": [
             {"left": source, "right": path, "degree": degree, "shared_revisions": shared}
             for path, degree, shared in (
                 (target, 50, 5), ("absent.py", 100, 1), ("pkg/a:literal.py", 50, 7),
