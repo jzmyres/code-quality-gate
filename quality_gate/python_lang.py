@@ -6087,12 +6087,14 @@ def _shape_constructor(hierarchy: _ShapeHierarchy, cls: ast.ClassDef) -> _ShapeL
 def _shape_link(
     hierarchy: _ShapeHierarchy, scope: _GeneralityScope, call: ast.Call,
 ) -> _ShapeLink | None:
-    match call.func:
-        case ast.Attribute(value=ast.Call(func=ast.Name(id="super"), args=[], keywords=[]), attr=name):
+    match call.func, call.args:
+        case ast.Name(id="getattr"), [_, attribute, *_] if _string_literal(attribute) is None:
+            return _ShapeLink("getattr", unresolved=True)
+        case ast.Attribute(value=ast.Call(func=ast.Name(id="super"), args=[], keywords=[]), attr=name), _:
             cls = _shape_super_class(scope)
             if cls is not None:
                 return _shape_inherited(hierarchy, cls, name)
-        case ast.Name() | ast.Attribute():
+        case (ast.Name() | ast.Attribute()), _:
             constructed = _shape_class_name(hierarchy.bindings, scope, call.func)
             if isinstance(constructed, ast.ClassDef):
                 return _shape_constructor(hierarchy, constructed)
@@ -6230,6 +6232,24 @@ class _ShapeOrigins:
                     )
 
 
+def _unreachable(tree: ast.Module) -> Iterator[int]:
+    for parent in ast.walk(tree):
+        for _, value in ast.iter_fields(parent):
+            if suite := _statement_list(value):
+                yield from _after_exit(suite)
+
+
+def _after_exit(suite: list[ast.stmt]) -> Iterator[int]:
+    statements = iter(suite)
+    for statement in statements:
+        if isinstance(statement, _EXIT_STATEMENTS):
+            break
+    for following in statements:
+        if not any(isinstance(node, (ast.Yield, ast.YieldFrom)) for node in ast.walk(following)):
+            yield following.lineno
+            return
+
+
 def _shape_bindings(
     bindings: _GeneralityPython,
     indexes: dict[str, FileIndex[_PythonFunction]],
@@ -6256,7 +6276,7 @@ def _shape_bindings(
                 for function in index.functions
             ),
             references=(*sites.references, *references.get(path, ())),
-            module_names=modules[path],
+            unreachable=tuple(_unreachable(trees[path])), module_names=modules[path],
             origins=frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses()),
         )
 

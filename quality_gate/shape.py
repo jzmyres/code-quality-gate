@@ -405,15 +405,6 @@ def _shape_input(
 _STRING_NAME = re.compile(r"[\w-]+(?:\.[\w-]+)*")
 
 
-def _dotted_names(text: str) -> Iterator[str]:
-    """Find whole names and contiguous parts of dotted names in a string."""
-    for match in _STRING_NAME.finditer(text):
-        parts = match[0].split(".")
-        for start in range(len(parts)):
-            for end in range(start + 1, len(parts) + 1):
-                yield ".".join(parts[start:end])
-
-
 def _production_indexes[Function: FunctionShape](
     *groups: Mapping[str, FileIndex[Function]],
 ) -> Iterator[tuple[str, FileIndex[Function]]]:
@@ -427,7 +418,7 @@ def _string_targets(
     for _, index in _production_indexes(targets):
         for function in index.functions:
             qualified = (f"{module}.{function.name}" for module in index.module_names)
-            for name in (function.final_name, function.name, *index.module_names, *qualified):
+            for name in (function.final_name, function.name, *qualified):
                 names[name][function.identity] = function.final_name
     return names
 
@@ -442,7 +433,7 @@ def _punctuated_names(names: Iterable[str]) -> dict[str, re.Pattern[str]]:
 def _literal_targets(
     value: str, names: Mapping[str, dict[str, str]], punctuated: Mapping[str, re.Pattern[str]],
 ) -> dict[str, str]:
-    spellings = names.keys() & set(_dotted_names(value))
+    spellings = names.keys() & set(_STRING_NAME.findall(value))
     spellings.update(name for name, pattern in punctuated.items() if pattern.search(value))
     definitions: dict[str, str] = {}
     for spelling in spellings:
@@ -813,10 +804,41 @@ def _predecessors(
     }
 
 
-def unused_definitions(context: AdapterContext) -> Iterator[tuple[FunctionShape, str | None]]:
+@dataclass
+class UnusedEvidence:
+    """Keep unreachable lines and gaps alongside definition reachability."""
+    unreachable: list[Location] = field(default_factory=list)
+    missing: set[str] = field(default_factory=set)
+    unresolved: list[CallSite] = field(default_factory=list)
+
+    def collect(
+        self, languages: Mapping[str, str], indexes: Mapping[str, FileIndex[FunctionShape]],
+    ) -> None:
+        """Record what the selected files reveal about control flow and call targets."""
+        for path, language in languages.items():
+            index = indexes[path]
+            self.unresolved.extend(site for site in index.calls if site.unresolved)
+            if index.unreachable is None:
+                self.missing.add(language)
+            else:
+                self.unreachable.extend(Location(path, line, line) for line in index.unreachable)
+
+    def record_gaps(self, result: CheckResult) -> None:
+        """Distinguish missing readers from unresolved call sites."""
+        if self.unresolved:
+            result.record_gap("unresolved calls", len(self.unresolved), source="unresolved_calls")
+        for language in sorted(self.missing):
+            result.record_gap(f"{language} unreachable statements", 1)
+
+
+def unused_definitions(
+    context: AdapterContext, *, evidence: UnusedEvidence | None = None,
+) -> Iterator[tuple[FunctionShape, str | None]]:
     """Name each selected definition without live production reach and its reaching test."""
     consumed_by, _ = measure_consumers(context)
     for subjects, indexes in _current_shape_indexes(context):
+        if evidence is not None:
+            evidence.collect(context.registered_languages(sorted(subjects)), indexes)
         production = dict(_production_indexes(indexes))
         consumed = consumed_by(production)
         references = tuple(
@@ -2310,6 +2332,11 @@ def _shape_measurement(
         **_refactor_fields(report),
     }
     sites = itertools.chain.from_iterable(map(attrgetter("unresolved_calls"), shapes))
+    return call_measurement(measurement, sites)
+
+
+def call_measurement(measurement: Measurement, sites: Iterable[CallSite]) -> Measurement:
+    """Include the positions of calls whose targets the reader could not resolve."""
     unresolved: list[Measurement] = [
         {"file": site.path, "line": site.line, "target": site.target} for site in sites
     ]

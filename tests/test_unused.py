@@ -187,11 +187,44 @@ class LocalChild(Parent[int]):
             {"LocalBase.local_method", "LocalChild.local_method"},
         )
 
-    def test_module_string_reaches_its_definitions(self) -> None:
+    def test_module_string_leaves_its_definitions_unused(self) -> None:
         self.add_file("fixtures/plugin.py", "def entry():\n    return 3\n")
         self.add_file("main.py", 'plugins = ["--load fixtures.plugin --quiet"]\n')
         self.add_file("tests/test_sample.py", "entry()\n")
-        self.assertEqual(self.findings(), [])
+        self.assertEqual([report_text(row, "measurement", "name") for row in self.findings()], ["entry"])
+
+    def test_qualified_text_keeps_only_the_named_worker(self) -> None:
+        for module in ("a", "b"):
+            self.add_file(f"{module}.py", "def worker():\n    return 1\n")
+        self.add_file("main.py", 'callback = "a.worker"\n')
+        self.assertEqual([report_rows(row, "locations")[0]["path"] for row in self.findings()], ["b.py"])
+
+    def test_first_unreachable_statement_in_each_suite(self) -> None:
+        self.add_file("sample.py", """\
+def work(items):
+    for item in items:
+        if item:
+            continue
+            print(item)
+        break
+        print(items)
+    if items:
+        raise ValueError()
+        print(items)
+    return
+    print(items)
+    print(items)
+
+def empty():
+    return
+    yield 1
+
+work(empty())
+""")
+        self.assertEqual(
+            sorted(report_rows(row, "locations")[0]["start_line"] for row in self.findings()),
+            [5, 7, 10, 12],
+        )
 
     def test_methods_reached_through_instance_arguments_are_not_reported(self) -> None:
         self.add_file("sample.py", """\
@@ -485,6 +518,16 @@ class UnusedReaderTests(FixtureCase):
         self.assertEqual(result.returncode, 1 if rows else 0, output(result))
         self.assertEqual(check["outcome"], "fail" if rows else "pass", output(result))
         return rows
+
+    def test_computed_attribute_is_unresolved(self) -> None:
+        self.add_file("sample.py", "getattr(plugin, prefix + suffix)()\n")
+        result, document = self.run_json("--only", "unused")
+        check = self.check_by_id(document, "unused")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(report_value(check, "measurement"), {
+            "definitions": 0,
+            "unresolved_calls": [{"file": "sample.py", "line": 1, "target": "getattr"}],
+        })
 
     def names(self) -> set[str]:
         return {report_text(row, "measurement", "name") for row in self.findings()}

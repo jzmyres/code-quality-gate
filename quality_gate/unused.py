@@ -22,7 +22,8 @@ def _run(context: AdapterContext) -> CheckResult:
     try:
         CheckDeadline.mark("unused definition analysis")
         findings: list[Finding] = []
-        for function, test in shape.unused_definitions(context):
+        evidence = shape.UnusedEvidence()
+        for function, test in shape.unused_definitions(context, evidence=evidence):
             location = Location(function.path, function.start_line, function.end_line)
             missing = "nothing uses it" if test is None else f"only {test} reaches it"
             subject = (
@@ -41,9 +42,17 @@ def _run(context: AdapterContext) -> CheckResult:
             ))
     except (policy.GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
-    return run.judge(
-        findings, f"{len(findings)} unused definitions", {"definitions": len(findings)},
-    )
+    definitions = len(findings)
+    for location in evidence.unreachable:
+        findings.append(Finding(
+            f"UNUSED {location} (unreachable after unconditional exit, delete the statement)",
+            1, str(location), {"rule": "unreachable", "file": location.path},
+            (location,), rule=f"{ADAPTER.name}/definition",
+        ))
+    measurement = shape.call_measurement({"definitions": definitions}, evidence.unresolved)
+    result = run.judge(findings, f"{len(findings)} unused findings", measurement)
+    evidence.record_gaps(result)
+    return result
 
 
 ADAPTER = AdapterDescriptor(
