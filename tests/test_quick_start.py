@@ -14,6 +14,12 @@ __all__ = ()
 class QuickStartTests(FixtureCase):
     enforce_profile = True
 
+    def test_quick_start_names_the_required_git_option(self) -> None:
+        readme = (GATE / "README.md").read_text(encoding="utf-8")
+        requirements = next(line for line in readme.splitlines() if line.startswith("You need "))
+        self.assertIn("Git with `--attr-source`", requirements)
+        self.assertEqual(readme.count("--attr-source"), 1)
+
     def test_readme_quick_start_runs_in_a_small_repository(self) -> None:
         readme = (GATE / "README.md").read_text(encoding="utf-8")
         section = readme.partition("## Quick start")[2].partition("\n## ")[0]

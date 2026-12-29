@@ -678,7 +678,9 @@ class Repository:
 
     def _toplevel(self) -> str:
         try:
-            return self.run(["rev-parse", "--show-toplevel"], "git rev-parse").stdout_text.strip()
+            return self.run(
+                ["--attr-source=HEAD", "rev-parse", "--show-toplevel"], "git rev-parse",
+            ).stdout_text.strip()
         except GitInspectionError as error:
             result = error.result
             assert result is not None
@@ -732,9 +734,7 @@ class Repository:
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
         return ["--git-dir", str(directory), "--attr-source", empty_tree]
 
-    def _run_git(
-        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
-    ) -> RunResult:
+    def _launch_git(self, args: list[str]) -> RunResult:
         worktree = args[0] not in {"init", "clone"} and os.path.lexists(self.root / ".git")
         argv = [
             "git",
@@ -761,12 +761,25 @@ class Repository:
         ]
         launch = run if self.execute is None else self.execute
         with Scratch.shared_answer():
-            result = launch(argv, env=self.env, limits=self.limits)
+            return launch(argv, env=self.env, limits=self.limits)
+
+    def _run_git(
+        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+    ) -> RunResult:
+        result = self._launch_git(args)
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed and result.returncode in expected:
             return result
+        refusal = re.match(
+            r"unknown option: (\S+)|error: unknown (?:option|switch) [`']([^']+)'",
+            result.stderr_text,
+        )
+        if refusal and outcome.completed:
+            version = self._launch_git(["--version"]).stdout_text.strip()
+            ability = refusal[1] or f"git {args[0]} --{refusal[2]}"
+            raise UsageError(f"{version} does not support {ability}")
         detail = _git_failure_detail(result, expected)
-        raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
+        raise GitInspectionError(f"{what} failed: {detail}", list(result.argv), result=result)
 
     def records(self, args: list[str], what: str) -> list[str]:
         """List the NUL-delimited records Git prints, with surrogate escapes for non-UTF-8 names."""

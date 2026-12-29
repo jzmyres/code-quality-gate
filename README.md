@@ -7,7 +7,7 @@ repository need.
 
 ## Quick start
 
-You need Linux on x86_64, Git and Python 3.12 or 3.13. Emacs Lisp checks need Emacs 30.1 or later;
+You need Linux on x86_64, Git with `--attr-source` and Python 3.12 or 3.13. Emacs Lisp checks need Emacs 30.1 or later;
 shell lint needs ShellCheck 0.7 or later.
 
 1. Add the gate to your repository and fetch its pinned tools once:

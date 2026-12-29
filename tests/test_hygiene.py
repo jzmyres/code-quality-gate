@@ -10,7 +10,7 @@ from dataclasses import replace
 
 from quality_gate import files, runner
 from quality_gate.files import _HygieneResult
-from quality_gate.policy import UsageError
+from quality_gate.policy import GateError, UsageError
 
 __all__ = ()
 
@@ -132,6 +132,32 @@ class HygieneTests(FixtureCase):
         self.assertEqual(result.messages, [])
         self.assertIn("10485760", result.summary)
         self.refused()
+
+    def test_old_git_is_refused_when_opening_the_repository(self) -> None:
+        refused = runner.RunResult(
+            ("git",), "completed", 129, stderr=b"unknown option: --attr-source\nusage: git ...\n",
+        )
+        version = runner.RunResult(("git",), "completed", 0, stdout=b"git version 2.39.5\n")
+        launch = files.run
+
+        def git(argv: list[str], *, env: dict[str, str] | None, limits: runner.RunLimits) -> runner.RunResult:
+            if any(arg.partition("=")[0] == "--attr-source" for arg in argv):
+                return refused
+            if "--version" in argv:
+                return version
+            return launch(argv, env=env, limits=limits)
+
+        with mock.patch.object(files, "run", side_effect=git):
+            with self.assertRaises(GateError) as failure:
+                files.Repository.resolve(str(self.repo))
+        self.assertEqual(str(failure.exception), "git version 2.39.5 does not support --attr-source")
+
+    def test_later_git_option_refusal_names_the_command(self) -> None:
+        repository = files.Repository(self.repo)
+        with self.assertRaises(GateError) as failure:
+            repository.run(["ls-files", "--unknown-feature"], "file inventory")
+        version = repository.run(["version"], "Git version").stdout_text.strip()
+        self.assertEqual(str(failure.exception), f"{version} does not support git ls-files --unknown-feature")
 
     def test_unusable_git_discovery_refuses_the_repository(self) -> None:
         cases = (
