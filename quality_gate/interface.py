@@ -133,7 +133,7 @@ _ENTRIES = MappingProxyType({
     ),
     "--only": _Entry(
         "option",
-        "which configured checks does this partial run execute?",
+        "which configured checks does this partial run execute (exits 3 on pass, decides nothing)?",
         "worker",
         "run named checks and their prerequisites without the whole gate",
     ),

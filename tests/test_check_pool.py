@@ -5,7 +5,7 @@ import resource
 import subprocess
 import unittest
 
-from support import BASE_CONFIG, GATE, FixtureCase
+from support import PARTIAL_EXIT, BASE_CONFIG, GATE, FixtureCase
 from support_runner import write_siblings
 
 
@@ -78,7 +78,7 @@ class CheckPoolTests(FixtureCase):
             )],
             cwd=self.repo, env=self.env(), capture_output=True, text=True, check=False,
         )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.returncode, PARTIAL_EXIT, result.stderr)
         self.assertIn(
             "workers: 2 physical workers; checks run up to 1 at once", result.stderr,
         )

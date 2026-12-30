@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, FixtureCase, output, report_rows, report_text, report_value,
 )
 
@@ -40,7 +41,7 @@ suite = "tests/suite.el"
         result, document = self.run_json("--only", "unused", env=self.default_tool_env())
         check = self.check_by_id(document, "unused")
         rows = report_rows(check, "findings")
-        self.assertEqual(result.returncode, 1 if rows else 0, output(result))
+        self.assertEqual(result.returncode, 1 if rows else PARTIAL_EXIT, output(result))
         self.assertEqual(check["execution"], "completed", output(result))
         return rows
 
@@ -520,7 +521,7 @@ class UnusedReaderTests(FixtureCase):
         result, document = self.run_json("--only", "unused")
         check = self.check_by_id(document, "unused")
         rows = report_rows(check, "findings")
-        self.assertEqual(result.returncode, 1 if rows else 0, output(result))
+        self.assertEqual(result.returncode, 1 if rows else PARTIAL_EXIT, output(result))
         self.assertEqual(check["outcome"], "fail" if rows else "pass", output(result))
         return rows
 
@@ -528,7 +529,7 @@ class UnusedReaderTests(FixtureCase):
         self.add_file("sample.py", "getattr(plugin, prefix + suffix)()\n")
         result, document = self.run_json("--only", "unused")
         check = self.check_by_id(document, "unused")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(report_value(check, "measurement"), {
             "definitions": 0,
             "unresolved_calls": [{"file": "sample.py", "line": 1, "target": "getattr"}],
@@ -540,7 +541,7 @@ class UnusedReaderTests(FixtureCase):
         self.add_file("tests/shape-suite.el", "")
         self.add_file("tests/shape-suite.sh", "")
         result, _document = self.run_json("--only", "unused")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertIn(
             "not measured: 1 (bash unreachable statements), 1 (lisp unreachable statements)",
             result.stderr,

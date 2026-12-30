@@ -55,6 +55,7 @@ _MODULES = "modules"
 _MODULE_ROWS = "module_rows"
 _NEAR = "near"
 _OWNERSHIP = "ownership"
+_PARTIAL = "partial"
 _PASS = "pass"
 _PLAN = "plan"
 _POLICY_DIFF_BASES = "policy_diff_bases"
@@ -1037,6 +1038,7 @@ def _status_result(
     groups_by_decision = {
         None: (_MISSING,),
         "accepted": ("passed", f"all {counts[_PASS]} checks passed"),
+        _PARTIAL: ("partial run", "no verdict on the change"),
         ExecutionOutcome.RUN_ERROR: failure,
         REJECTED: failure,
     }

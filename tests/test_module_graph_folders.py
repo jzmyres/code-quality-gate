@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows
+from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows
 from quality_gate import module_graph
 
 __all__ = ()
@@ -64,7 +64,7 @@ adapter = "module_graph"
     def test_python_can_use_a_sibling_initializer(self) -> None:
         self.add_file("a/x.py", "import b\n")
         self.add_file("b/__init__.py", "")
-        self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
+        self.assertEqual(self.gate_findings(PARTIAL_EXIT, evaluated_rule="subtree-internal"), [])
 
     def test_python_cannot_reach_into_an_ancestor(self) -> None:
         self.add_file("a/__init__.py", "")
@@ -75,7 +75,7 @@ adapter = "module_graph"
     def test_python_can_use_an_ancestor_initializer(self) -> None:
         self.add_file("a/__init__.py", "")
         self.add_file("a/child/x.py", "import a\n")
-        self.assertEqual(self.gate_findings(0, evaluated_rule="ancestor-internal"), [])
+        self.assertEqual(self.gate_findings(PARTIAL_EXIT, evaluated_rule="ancestor-internal"), [])
 
     def test_interfaces_can_form_a_folder_cycle_without_a_file_cycle(self) -> None:
         self.add_file("parent/a/x.py", "import parent.b\n")
@@ -104,7 +104,7 @@ adapter = "module_graph"
         self.flag_test_files()
         self.add_file("a/test_x.py", "import b.internal.z\n")
         self.add_file("b/internal/z.py", "")
-        self.assertEqual(self.gate_findings(0, evaluated_rule="subtree-internal"), [])
+        self.assertEqual(self.gate_findings(PARTIAL_EXIT, evaluated_rule="subtree-internal"), [])
 
     def test_tests_still_contribute_to_folder_cycles(self) -> None:
         self.flag_test_files()

@@ -15,6 +15,7 @@ from typing import IO
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     GATE,
     FixtureCase,
@@ -362,10 +363,10 @@ class WriteFreeRunTests(FixtureCase):
         tool_env = self.default_tool_env()
         before = self.tree_state()
         self.assertTrue({"nested", "ruff.toml"}.isdisjoint(before))
-        for arguments in (("check", "--full"), ("check", "--only", "smoke")):
+        for arguments, expected in ((("check", "--full"), 0), (("check", "--only", "smoke"), PARTIAL_EXIT)):
             with self.subTest(arguments=arguments):
                 result = self.run_qg(*arguments, env={**tool_env, "TMPDIR": str(scratch)})
-                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(result.returncode, expected, output(result))
                 self.assertEqual(self.tree_state(), before)
                 self.assertEqual(list(scratch.iterdir()), [])
         refused = self.run_qg("inventory")

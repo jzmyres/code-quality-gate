@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, PYTHON_TEST_HEADER, FixtureCase, fixture_check, fixture_config, output, report_rows,
 )
 from support_crap import crap_descriptor
@@ -67,7 +68,7 @@ adapter = "crap"
 [checks.lisp-crap.lisp]
 """)
         result, document = self.run_json("--only", "crap", "lisp-crap", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         for check, expected in (
             ("crap", {"a.py:<module>", "a.py:increment"}),
             ("lisp-crap", {

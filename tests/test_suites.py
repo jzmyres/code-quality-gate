@@ -1,7 +1,7 @@
 """Policy and execution tests for the shared test-suite rule."""
 from __future__ import annotations
 
-from support import PYTHON_TEST_HEADER, FixtureCase, output, report_rows
+from support import PARTIAL_EXIT, PYTHON_TEST_HEADER, FixtureCase, output, report_rows
 from support_elisp_tests import MODULE, SUITE, config as elisp_config
 from support_python_tests import tests_config
 
@@ -35,7 +35,7 @@ class Sample(unittest.TestCase):
                 finally:
                     for filename in files:
                         (self.repo / filename).unlink()
-                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
                 check = self.check_by_id(document, check_id)
                 self.assertEqual(check["adapter"], "tests")
                 self.assertEqual(check["outcome"], "pass")

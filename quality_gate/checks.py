@@ -1,7 +1,6 @@
 """Shared check machinery, the check runner and the combined check command.
 
-DECISION_MESSAGES supplies the accepted decision for both reporting
-and exit-status selection.
+DECISION_MESSAGES names the valid non-failure decisions for reporting and maps.
 """
 from __future__ import annotations
 
@@ -97,8 +96,16 @@ from .tools import (
 RUN_ALLOWANCE_SECONDS = 300
 _FILES_MEASURED = "files"
 _RUN_ERROR_FIELD: Final = "error"
+_ACCEPTED: Final = "accepted"
 _PARTIAL: Final = "partial"
 _PREFLIGHT: Final = "preflight"
+_DECISION_EXIT_CODES: Final = MappingProxyType({
+    _ACCEPTED: 0,
+    _PREFLIGHT: 0,
+    REJECTED: 1,
+    ExecutionOutcome.RUN_ERROR: 2,
+    _PARTIAL: 3,
+})
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
     **{check.name: CatalogRule.catalog((), *check.rules) for check in BUILTIN_CHECKS},
     "profile": CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL),
@@ -466,9 +473,9 @@ class _FinalizeSelection:
     @property
     def unevaluated(self) -> str | None:
         """Name the partial or preflight run kind, or None for a complete run."""
-        if self.scope.name == _PREFLIGHT:
-            return _PREFLIGHT
-        return _PARTIAL if self.selected is not None else None
+        if self.selected is not None:
+            return _PARTIAL
+        return _PREFLIGHT if self.scope.name == _PREFLIGHT else None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -1280,14 +1287,6 @@ def rule_report(results: list[CheckResult]) -> _RuleReport:
     return report
 
 
-def _decision_exit_code(decision: str) -> int:
-    if decision == ExecutionOutcome.RUN_ERROR:
-        return 2
-    if decision not in DECISION_MESSAGES:
-        return 1
-    return 0
-
-
 def _check_decision(
     results: list[CheckResult], *, unevaluated: str | None,
 ) -> tuple[str, str | None]:
@@ -1608,7 +1607,7 @@ def _run_check_engine(
                 result.caused_by = causes[result.id]
             unevaluated = finalize_selection.unevaluated
             decision, configuration_error = _check_decision(results, unevaluated=unevaluated)
-            code = _decision_exit_code(decision)
+            code = _DECISION_EXIT_CODES[decision]
             if scope.name == "targeted":
                 _bounded_results(results, scope, config)
             document = _result_document(
@@ -1676,7 +1675,7 @@ def command_check(
         with progress.phase("measurements"):
             _attach_run_measurements(root, document, selection=selection)
         with progress.phase("identity"):
-            code, document = identity.finish(_decision_exit_code(document["decision"]), document)
+            identity.finish(document)
             ReadRecord.current().require_complete()
         with progress.phase("ranking"):
             _record_next_items(document)
@@ -1692,9 +1691,11 @@ def command_check(
         raise
     with progress.phase("result"):
         document["commands"] = Scratch.command_report((row.id, row.selection_digest) for row in results)
-        report.publish_check(document, results, json_output=json_output)
+        ran = {result.id for result in results if result.execution != "not_run"}
+        not_run = config.ordered_checks(config.checks.keys() - ran)
+        report.publish_check(document, results, json_output=json_output, not_run=not_run)
     progress.end(document["decision"])
-    return code
+    return _DECISION_EXIT_CODES[document["decision"]]
 
 
 _FLAG: Final = "flag"

@@ -14,7 +14,9 @@ import time
 import unittest
 from pathlib import Path
 
-from support import GATE, FixtureCase, caller_environment, output, report_rows, wait_until, written
+from support import (
+    GATE, PARTIAL_EXIT, FixtureCase, caller_environment, output, report_rows, wait_until, written,
+)
 
 __all__ = ()
 
@@ -59,7 +61,7 @@ class ScratchTests(FixtureCase):
                 result = self.run_qg_process(
                     "check", "--only", "smoke", "--json", env=self.scratch_env,
                 )
-                self.assertEqual(result.returncode, 0 if clean else 1, output(result))
+                self.assertEqual(result.returncode, PARTIAL_EXIT if clean else 1, output(result))
                 self.assertEqual(list(self.scratch.iterdir()), [])
                 check = self.check_by_id(self.parse_json(result), "smoke")
                 rules = [row["rule"] for row in report_rows(check, "findings")]
@@ -132,7 +134,7 @@ class ScratchTests(FixtureCase):
                 self.assertEqual(payload.read(), b"x" * 4096)
         finally:
             os.close(fd)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(set(self.scratch.iterdir()), {fresh, held})
         self.assertIn("removed 1 stale scratch root", result.stderr)
         self.assertRegex(result.stderr, r"\b[1-9][0-9]* bytes\b")
@@ -200,7 +202,7 @@ class ScratchTests(FixtureCase):
         )
         self.commit_all()
         result = self.run_qg_process("check", "--only", "smoke", env=self.scratch_env)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         path = Path(evidence.read_text())
         self.assertTrue(path.is_relative_to(self.scratch), str(path))
         self.assertTrue(path.relative_to(self.scratch).parts[0].startswith("qg-run-"))

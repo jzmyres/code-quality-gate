@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     GATE,
     FixtureCase,
@@ -140,7 +141,7 @@ adapter = "comments"
 
     def test_comments_none_python_shebang_and_literals(self) -> None:
         self.add_file("sample", fixture_source("python"))
-        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.check_comments_none(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_comments_none_python_fstring_expression_comment(self) -> None:
         self.add_file("sample.py", 'value = f"""{1  # expression comment\n}"""\n')
@@ -185,7 +186,9 @@ adapter = "comments"
         for prefix in ("", "#!/usr/bin/emacs --script\n", "#!/usr/bin/env emacs --script\n"):
             with self.subTest(prefix=prefix):
                 self.add_file("sample.el", prefix + fixture_source("elisp"))
-                self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+                self.assertEqual(
+                    report_rows(self.check_comments_none(PARTIAL_EXIT), "measurement", "findings"), [],
+                )
 
     def test_comments_none_elisp_shebang_requires_emacs(self) -> None:
         for shebang in ("#! TODO replace this", "#!/usr/bin/perl"):
@@ -405,7 +408,7 @@ adapter = "comments"
     def test_comments_none_selected_extensionless_python_symlink(self) -> None:
         self.add_file("source.py", fixture_source("python"))
         (self.repo / "sample").symlink_to("source.py")
-        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.check_comments_none(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_inventory_reuses_selected_symlink_language(self) -> None:
         self.add_file("source.py", fixture_source("python"))
@@ -489,7 +492,7 @@ adapter = "comments"
             "\t@echo 'continued \\\n"
             "\t# quoted in a continuation'\n"
         ))
-        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.check_comments_none(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_comments_toml_finds_hashes_outside_strings(self) -> None:
         self.add_file("sample.toml", 'value = "quoted # hash" # real\n# full\n')
@@ -506,11 +509,11 @@ adapter = "comments"
             "multiline_literal = '''start\n# literal hash\nend'''\n"
         )
         self.add_file("sample.toml", source)
-        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.check_comments_none(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_a_written_baseline_passes_the_comments_check(self) -> None:
         self.add_file("sample.toml", '[settings]\nname = "reviewed"\n')
-        self.assertEqual(report_rows(self.check_comments_none(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.check_comments_none(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_comments_yaml_reports_comment_locations(self) -> None:
         self.add_file(".github/workflows/workflow.yaml", "# unselected\n")

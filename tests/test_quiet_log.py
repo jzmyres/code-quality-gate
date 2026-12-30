@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     PYTHON_TEST_HEADER,
     FixtureCase,
@@ -38,14 +39,14 @@ class QuietLogTests(FixtureCase):
         self.commit_all()
         checks = ("--only", "path-scope", "comments", "smoke")
         first, initial = self.run_json(*checks, env=self.default_tool_env())
-        self.assertEqual(first.returncode, 0, output(first))
+        self.assertEqual(first.returncode, PARTIAL_EXIT, output(first))
         self.add_file("script.sh", "#!/bin/bash\nexit 0\n")
         for index in range(2, 40):
             self.add_file(f"tests/case_{index}.txt", "value\n")
         self.commit_all()
         result, document = self.run_json(*checks, env=self.default_tool_env())
         self.assertGreater(len(report_rows(document, "ledger")), len(report_rows(initial, "ledger")))
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(len(result.stderr.splitlines()), len(first.stderr.splitlines()))
         path_line, = [
             line for line in result.stderr.splitlines()
@@ -254,7 +255,7 @@ class Cases(unittest.TestCase):
 
         with mock.patch.dict(adapters.ADAPTERS, {"path_scope": replace(descriptor, run=renamed)}):
             result, _document = self.run_json("--only", "path-scope")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         line, = [
             item for item in result.stderr.splitlines()
             if item.startswith("check: path-scope (path_scope): passed (")
@@ -325,7 +326,7 @@ class Cases(unittest.TestCase):
             result.record_gap("unread", 2)
             result.record_gap("unread", 1)
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                report.publish_check(document, [result], json_output=True)
+                report.publish_check(document, [result], json_output=True, not_run=())
         except (ImportError, AttributeError, NotImplementedError) as error:
             self.fail(f"cannot publish the check's ledger: {error}")
         self.assertEqual(json.loads(stdout.getvalue()), document)
@@ -422,11 +423,11 @@ class Cases(unittest.TestCase):
     def test_unresolved_places_are_a_counted_gap_not_lines(self) -> None:
         self.write_config(BASE_CONFIG + '\n[checks.module-graph]\nadapter = "module_graph"\n')
         first, initial = self.run_json("--only", "module-graph")
-        self.assertEqual(first.returncode, 0, output(first))
+        self.assertEqual(first.returncode, PARTIAL_EXIT, output(first))
         for index in range(5):
             self.add_file(f"pkg/mod_{index}.py", "import runpy\nrunpy.run_path('missing')\n")
         result, document = self.run_json("--only", "module-graph")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(len(result.stderr.splitlines()), len(first.stderr.splitlines()))
         self.assertNotIn("unresolved path load", result.stderr)
         line, = [

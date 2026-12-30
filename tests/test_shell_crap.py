@@ -5,6 +5,7 @@ import json
 from subprocess import CompletedProcess
 
 from support import (
+    PARTIAL_EXIT,
     SHARD_RUNNER, FixtureCase, output, report_field, report_rows, report_text, report_value,
 )
 from support_python_tests import tests_config
@@ -42,7 +43,7 @@ class ShellCrapTests(FixtureCase):
     def test_covered_function_passes(self) -> None:
         self.add_file("example.sh", SIMPLE_SCRIPT).chmod(0o755)
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "shell-crap")
         self.assertEqual(check["outcome"], "pass")
         findings = report_rows(check, "findings")
@@ -69,7 +70,7 @@ class ShellCrapTests(FixtureCase):
         result, document = self.run_json(
             "--only", "shell-crap", "--map", str(destination), env=self.default_tool_env(),
         )
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "shell-crap")
         rows = {row["subject"]: row for row in report_rows(check, "measurement", "function_measurements")}
         self.assertNotIn("public", rows["example.sh:hello"])
@@ -185,7 +186,7 @@ decisions() {
         suite = SUITE.replace('["./example.sh"]', '["bash", "-x", "example.sh"]')
         self.add_file("tests/test_example.py", suite)
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(self.check_by_id(document, "tests")["outcome"], "pass")
         check = self.check_by_id(document, "shell-crap")
         self.assertEqual(check["outcome"], "pass")
@@ -217,7 +218,7 @@ class SuiteUnionTests(FixtureCase):
             )
         self.write_config(policy)
         result, document = self.run_json("--only", "shell-crap", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         rows = report_rows(self.check_by_id(document, "shell-crap"), "findings")
         self.assertEqual({row["subject"]: row["value"] for row in rows}, {
             "example.sh:<module>": 1.0, "example.sh:one": 1.0, "example.sh:two": 1.0,

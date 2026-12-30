@@ -9,7 +9,9 @@ from collections.abc import Callable
 from pathlib import PurePosixPath
 from unittest import mock
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows, report_text
+from support import (
+    BASE_CONFIG, GATE, PARTIAL_EXIT, FixtureCase, output, report_object, report_rows, report_text,
+)
 from quality_gate import adapters, files, policy
 from quality_gate.adapters import load_config
 from quality_gate.files import InventoryClasses, Violation
@@ -381,7 +383,7 @@ adapter = "path_scope"
             self.add_file(path, content)
         (self.repo / "libdemo.so").chmod(0o755)
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         inventory = self.check_by_id(document, "inventory")
         self.assertEqual(inventory["outcome"], "pass")
         rows = {
@@ -436,7 +438,7 @@ adapter = "path_scope"
         for path in expected:
             self.add_file(path, "#!/bin/sh\ntrue\n" if path == "scripts/launch" else "")
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         rows = {
             row["path"]: (row["class"], row["code"])
             for row in report_rows(self.check_by_id(document, "inventory"), "measurement", "inventory")
@@ -555,7 +557,7 @@ adapter = "path_scope"
 
     def test_inventory_alone_decides_code(self) -> None:
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         inventory = self.check_by_id(document, "inventory")
         code = {row["path"] for row in report_rows(inventory, "measurement", "inventory") if row["code"]}
         self.assertIn("a.py", code)

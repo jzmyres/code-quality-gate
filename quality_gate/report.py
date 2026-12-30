@@ -18,7 +18,7 @@ from .runner import ExecutionOutcome
 
 DECISION_MESSAGES = {
     "accepted": "check: passed",
-    "partial": "check: partial run passed",
+    "partial": "check: partial run",
     "preflight": (
         "check: preflight can miss coverage loss in untouched definitions. Run --full to check them.\n"
         "check: preflight passed"
@@ -444,8 +444,39 @@ def _print_commands(commands: runner.Scratch.CommandReport | None) -> None:
         print(f"check: commands: {pair} ({requests} requests, {-order} starts, {seconds:.3f}s)", flush=True)
 
 
+def _selected_verdict_line(results: list[CheckResult], not_run: Sequence[str]) -> str:
+    passed = sum(result.outcome == CheckOutcome.PASS and result.is_satisfied() for result in results)
+    not_applicable = sum(result.outcome == CheckOutcome.NOT_APPLICABLE for result in results)
+    omitted = _text_or(", ".join(not_run), "none")
+    return (
+        f"{DECISION_MESSAGES['partial']}: {passed} passed, {not_applicable} not applicable, "
+        f"{len(not_run)} not run: {omitted}; no verdict on the change; "
+        "run check --preflight --diff-base REV"
+    )
+
+
+def _publish_verdict(
+    document: gate_result.RunDocument, results: list[CheckResult], not_run: Sequence[str],
+) -> None:
+    decision = document["decision"]
+    failure_lines = _FAILURE_LINES.get(decision)
+    selected = "selected" in document
+    if failure_lines is None:
+        if selected:
+            print(_selected_verdict_line(results, not_run), flush=True)
+        else:
+            _print_pass_summary(decision, results, document.get("rules"))
+        print(_DETAIL_LINE, flush=True)
+        return
+    lines = list(failure_lines(document, results))
+    if selected and decision == runner.REJECTED:
+        lines.append(_selected_verdict_line(results, not_run))
+    print(*lines, _DETAIL_LINE, sep="\n", file=sys.stderr, flush=True)
+
+
 def publish_check(
     document: gate_result.RunDocument, results: list[CheckResult], *, json_output: bool,
+    not_run: Sequence[str],
 ) -> None:
     """Publish the result document and its human check log."""
     sys.stdout.flush()
@@ -460,9 +491,4 @@ def publish_check(
             reasons = ", ".join(document["widening_reasons"])
             print(f"check: targeted widening ({reasons})", flush=True)
         _print_results(results)
-        failure_lines = _FAILURE_LINES.get(document["decision"])
-        if failure_lines is None:
-            _print_pass_summary(document["decision"], results, document.get("rules"))
-            print(_DETAIL_LINE, flush=True)
-        else:
-            print(*failure_lines(document, results), _DETAIL_LINE, sep="\n", file=sys.stderr, flush=True)
+        _publish_verdict(document, results, not_run)

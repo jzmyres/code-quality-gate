@@ -18,6 +18,7 @@ from typing import TypedDict, Unpack
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     GATE,
     PYTHON_TEST_HEADER,
@@ -550,7 +551,7 @@ adapter = "comments"
         self.assertEqual(refused.returncode, 2, output(refused))
         self.assertIn("unknown check", report_text(document, "error"))
         successful, _ = self.run_json("--only", "smoke")
-        self.assertEqual(successful.returncode, 0, output(successful))
+        self.assertEqual(successful.returncode, PARTIAL_EXIT, output(successful))
 
     def test_builtin_ids_are_reserved_by_the_policy_loader(self) -> None:
         for identifier in ("inventory", "hygiene"):

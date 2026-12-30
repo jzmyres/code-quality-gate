@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     DrivenClock, FixtureCase, output, report_field, report_object, report_rows, report_strings,
     stub_check_result,
 )
@@ -71,7 +72,7 @@ class CommandLedgerTests(FixtureCase):
             mock.patch.object(runner, "_popen", wraps=runner._popen) as launch,
         ):
             result, document = self._run_at_real_clock(_descriptor(run), "busy", "idle")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         commands = report_object(document, "commands")
         self.assertIn("checks", commands)
         busy = report_object(commands, "checks", "busy")
@@ -108,7 +109,7 @@ class CommandLedgerTests(FixtureCase):
             self.add_file("other.txt", order[0])
             self.commit_all()
             result, document = self._run_at_real_clock(_descriptor(run), *order)
-            self.assertEqual(result.returncode, 0, output(result))
+            self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
             commands = report_object(document, "commands")
             self.assertIn("checks", commands)
             for name, starts in zip(order, (2, 0), strict=True):
@@ -119,7 +120,7 @@ class CommandLedgerTests(FixtureCase):
     def test_history_and_builtin_work_have_owners(self) -> None:
         self.commit_all()
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         commands = report_object(document, "commands")
         self.assertIn("phases", commands)
         history = report_object(commands, "phases", "history", "operations")
@@ -176,7 +177,7 @@ class CommandLedgerTests(FixtureCase):
 
         def digest() -> str:
             result, document = self._run_at_real_clock(descriptor, "sources")
-            self.assertEqual(result.returncode, 0, output(result))
+            self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
             commands = report_object(document, "commands")
             self.assertIn("checks", commands)
             return report_field(commands, str, "checks", "sources", "selection_digest")
@@ -196,7 +197,7 @@ class CommandLedgerTests(FixtureCase):
         self.write_config('schema = 2\n[checks.depth]\nadapter = "module_depth"\n')
         self.commit_all()
         result, document = self.run_json("--only", "depth")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         commands = report_object(document, "commands")
         self.assertIn("checks", commands)
         self.assertIsNone(report_object(commands, "checks", "depth")["selection_digest"])
@@ -211,7 +212,7 @@ class CommandLedgerTests(FixtureCase):
         self.write_config(_config("busy"))
         with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
             result, _ = self.run_json("--only", "busy")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         lines = [line for line in result.stderr.splitlines() if line.startswith("check: commands:")]
         self.assertEqual(lines, [
             f"check: commands: busy: {program} ({count} requests, {count} starts, 0.000s)"
@@ -244,7 +245,7 @@ class CommandLedgerTests(FixtureCase):
         self.write_config(_config("alpha", "beta"))
         self.commit_all()
         result, document = self._run_at_real_clock(_descriptor(run), "alpha", "beta")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertIn("commands", document)
         commands = report_object(document, "commands")
         repeated = report_rows(commands, "repeated")
@@ -311,7 +312,7 @@ class CommandLedgerTests(FixtureCase):
         self.commit_all()
         with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
             result, document = self.run_json("--only", "identity")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertIn("commands", document)
         repeated = report_rows(report_object(document, "commands"), "repeated")
         stdin_rows = [
@@ -385,7 +386,7 @@ class CommandLedgerTests(FixtureCase):
             for checkout in (self.repo, self.base / "other-gate"):
                 with self.subTest(checkout=checkout), mock.patch.object(checks, "_GATE_CHECKOUT", checkout):
                     result, document = self.run_json("--only", "repeat")
-                    self.assertEqual(result.returncode, 0, output(result))
+                    self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
                     self.assertNotIn(document["decision"], ("rejected", "error"))
                     self.assertEqual(report_object(document, "commands")["repeated_seconds"], 2.0)
                     self.assertNotIn(str(marker), result.stderr)
@@ -418,7 +419,7 @@ class CommandLedgerTests(FixtureCase):
 
         self.write_config(_config("distinct"))
         result, document = self._run_at_real_clock(_descriptor(run), "distinct")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertIn("commands", document)
         self.assertEqual(report_rows(report_object(document, "commands"), "repeated"), [])
 
@@ -436,7 +437,7 @@ class CommandLedgerTests(FixtureCase):
 
         self.write_config(_config("interpreter"))
         result, document = self._run_at_real_clock(_descriptor(run), "interpreter")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertIn("commands", document)
         self.assertEqual(report_rows(report_object(document, "commands"), "repeated"), [])
 
@@ -463,7 +464,7 @@ class CommandLedgerTests(FixtureCase):
         self.write_config(_config("workers"))
         with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
             result, document = self.run_json("--only", "workers")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertIn("commands", document)
         commands = report_object(document, "commands")
         self.assertEqual(commands["seconds"], 4.0)

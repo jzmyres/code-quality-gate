@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     FixtureCase, fixture_check, output, report_field, report_object, report_rows, stub_check_result,
 )
@@ -80,7 +81,7 @@ class GitVisibilityTests(FixtureCase):
 
         result, document = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         report = report_object(document, "history")
         self.assertEqual(
             report_object(report, "files")["pkg/mod.py"],
@@ -116,7 +117,7 @@ class GitVisibilityTests(FixtureCase):
         self.add_file(".git/info/exclude", "private.py\n")
         self.add_file("private.py", "VALUE = 1\n")
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertTrue(document["dirty"])
 
     def test_repository_settings_and_attributes_change_nothing(self) -> None:

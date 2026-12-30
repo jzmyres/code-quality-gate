@@ -4,6 +4,7 @@ from __future__ import annotations
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     FixtureCase,
     fixture_check,
@@ -35,7 +36,7 @@ adapter = "path_scope"
 
     def assert_paths(self, expected: list[tuple[str, int, str]], *args: str) -> list[dict[str, object]]:
         result, document = self.run_json("--only", CHECK, *args)
-        self.assertEqual(result.returncode, int(bool(expected)), output(result))
+        self.assertEqual(result.returncode, 1 if expected else PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, CHECK)
         self.assertEqual(check["outcome"], "fail" if expected else "pass", output(result))
         findings = report_rows(check, "findings")

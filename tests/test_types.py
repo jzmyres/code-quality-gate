@@ -8,6 +8,7 @@ import tomllib
 import unittest
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, TOOLS_LOCK, FixtureCase, output, report_object, report_rows, report_text,
     report_value,
 )
@@ -137,7 +138,7 @@ def computed(value: object, name: str) -> object:
 
     def passing_types(self) -> None:
         result, document = self.run_json("--only", "types", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "types")
         self.assertEqual(check["outcome"], "pass", output(result))
         self.assertEqual(report_value(check, "measurement", "diagnostics"), [])
@@ -261,7 +262,7 @@ def computed(value: object, name: str) -> object:
         self.add_file("sample.sh", "#!/bin/bash\nexit 0\n")
         self.add_file("sample.el", "(message \"hi\")\n")
         result, document = self.run_json("--only", "types", env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "types")
         self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])

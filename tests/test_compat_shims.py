@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, FixtureCase, output, report_rows, report_strings, report_text, report_value,
     search_path,
 )
@@ -112,7 +113,7 @@ class CompatShimsTests(FixtureCase):
 
     def test_elisp_alias_to_a_variable_only_declared_here_is_not_a_shim(self) -> None:
         self.add_file("sample.el", "(defvar fill-column)\n(defvaralias 'qg-new 'fill-column)\n")
-        self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.check_shims(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_shell_forwarding_function(self) -> None:
         self.add_file("sample-target.sh", "old() { :; }\n")
@@ -126,7 +127,7 @@ class CompatShimsTests(FixtureCase):
                       '__all__ = ["New", "Other"]\nother = len\n')
         self.add_file("sample.el", "(defalias 'qg-new #'message)\n(defvaralias 'qg-dir 'default-directory)")
         self.add_file("sample.sh", 'new() { printf "$@"; }\n')
-        self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.check_shims(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def run_ignored_check(
         self, *, extra_paths: tuple[Path, ...] = (), environment: dict[str, str] | None = None,
@@ -138,7 +139,7 @@ class CompatShimsTests(FixtureCase):
             result, report = self.run_json(
                 "--only", CHECK, env=environment or self.default_tool_env(),
             )
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         return self.check_by_id(report, CHECK)
 
     def test_library_inside_an_ignored_folder_is_external(self) -> None:
@@ -243,7 +244,7 @@ class CompatShimsTests(FixtureCase):
                       'third() { old "$@"; :; }\nfourth() { old $@; }\n'
                       'fifth() { VALUE=1 old "$@"; }\nsixth() { ! old "$@"; }\n'
                       'seventh() { old "$@" & }\n')
-        self.assertEqual(report_value(self.check_shims(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.check_shims(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_computed_values_pass_in_each_language(self) -> None:
         self.add_file("sample.py",
@@ -277,7 +278,7 @@ class CompatShimsTests(FixtureCase):
             "(defalias 'qg-other (+ 1 2))\n"
             "(defalias 'qg-computed (if flag 1 2))\n")
         self.add_file("sample.sh", 'new() { "$target" "$@"; }\n')
-        check = self.check_shims(0)
+        check = self.check_shims(PARTIAL_EXIT)
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(report_value(check, "measurement", "findings"), [])
         self.assertEqual(report_value(check, "measurement", "not_measured"), [])
@@ -368,7 +369,7 @@ class CompatShimsTests(FixtureCase):
     def test_elisp_long_alias_chain_to_computed_value_passes(self) -> None:
         chain = "".join(f"(defalias 'qg-step-{step} 'qg-step-{step - 1})\n" for step in range(1, 301))
         self.add_file("sample.el", "(defalias 'qg-step-0 (choose-target))\n" + chain)
-        self.assertEqual(self.check_shims(0)["outcome"], "pass")
+        self.assertEqual(self.check_shims(PARTIAL_EXIT)["outcome"], "pass")
 
     def test_elisp_choice_only_judges_returned_names(self) -> None:
         self.add_file("sample.el",

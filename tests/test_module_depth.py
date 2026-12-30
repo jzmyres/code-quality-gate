@@ -6,6 +6,7 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, FixtureCase, only_finding, output, report_rows, report_text,
 )
 
@@ -37,7 +38,7 @@ adapter = "module_depth"
             result = self.run_qg("check", "--only", "module-depth", "--json")
         check = self.check_by_id(self.parse_json(result), "module-depth")
         outcome = outcome or ("fail" if check["findings"] else "pass")
-        self.assertEqual(result.returncode, 0 if outcome == "pass" else 1, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT if outcome == "pass" else 1, output(result))
         self.assertIn(f"module-depth: {check['reason']}", output(result))
         self.assertEqual(check["outcome"], outcome)
         self.assertNotIn("enforcement", check)

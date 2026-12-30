@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     assert_excluded_ledger_row, only_finding, report_object, report_rows, report_text,
     report_value,
 )
@@ -32,11 +33,11 @@ class SpeculativeGeneralityTests(FixtureCase):
 
     def measure(self, code: int) -> dict[str, object]:
         check, _ = self.run_generality(code)
-        self.assertEqual(check["satisfied"], code == 0)
+        self.assertEqual(check["satisfied"], code == PARTIAL_EXIT)
         return check
 
     def assert_unmeasured(self, reasons: dict[str, str]) -> None:
-        measurement = report_value(self.measure(0), "measurement")
+        measurement = report_value(self.measure(PARTIAL_EXIT), "measurement")
         self.assertEqual(report_value(measurement, "findings"), [])
         self.assert_reasons(measurement, reasons)
 
@@ -63,7 +64,7 @@ class SpeculativeGeneralityTests(FixtureCase):
 
     def test_python_single_call_constant_argument_is_not_a_finding(self) -> None:
         self.add_file("sample.py", "\ndef render(width): pass\nrender(3)\n")
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_python_unused_keyword_default(self) -> None:
         self.assert_finding("sample.py", "\ndef render(*, width=3): pass\nrender()\n",
@@ -124,7 +125,7 @@ class Two:
     def render(self): pass
 another: Renderer = Two()
 """)
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def method_call_findings(self, base: str, code: int) -> list[dict[str, object]]:
         self.add_file("sample.py", f"""from typing import Protocol
@@ -137,7 +138,7 @@ def use(config: Config) -> str:
         return report_rows(report_value(self.measure(code), "measurement"), "findings")
 
     def test_protocol_method_parameters_are_not_judged(self) -> None:
-        self.assertEqual(self.method_call_findings("Protocol", 0), [])
+        self.assertEqual(self.method_call_findings("Protocol", PARTIAL_EXIT), [])
 
     def test_plain_class_method_with_one_constant_argument_is_still_judged(self) -> None:
         self.assertEqual(self.method_call_findings("object", 1), [{
@@ -158,7 +159,7 @@ handlers["x"]
 metadata = {"x": 1}
 metadata["y"] = 2
 """)
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def assert_entry_point_is_measured(
         self, path: str, definition: str, reasons: dict[str, str],
@@ -225,7 +226,7 @@ mapped = {item: item for item in seen}
 flattened = [item for group in (seen,) for item in group]
 converted = lambda item: bool(item)
 """)
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_python_computed_target_and_nonliteral_argument(self) -> None:
         self.add_file("sample.py", """
@@ -258,7 +259,7 @@ def outer():
     call()
 outer()
 """)
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_elisp_constant_across_files(self) -> None:
         self.add_file("sample-calls.el", "(sample-render 3)\n")
@@ -267,7 +268,7 @@ outer()
 
     def test_elisp_single_call_constant_argument_is_not_a_finding(self) -> None:
         self.add_file("sample.el", "\n(defun sample-render (width) width)\n(sample-render 3)\n")
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_elisp_call_head_positions_are_per_file(self) -> None:
         self.add_file("first.el", "(render 3)\n")
@@ -386,7 +387,7 @@ settings_files = ["custom.toml"]
 (defvar sample-table '((a . 1) (b . 2)))
 (assq 'a sample-table)
 """)
-        self.assertEqual(report_value(self.measure(0), "measurement", "findings"), [])
+        self.assertEqual(report_value(self.measure(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_elisp_unmeasured(self) -> None:
         self.add_file("sample.el", """
@@ -449,7 +450,7 @@ settings_files = ["custom.toml"]
     def test_shell_is_excluded_without_a_reader(self) -> None:
         self.add_file("sample.sh", "sample() { printf '%s' 1; }\n")
         result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(report, CHECK)
         self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
         self.assertEqual(report_value(check, "measurement", "findings"), [])

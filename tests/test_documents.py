@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import FixtureCase, output, report_rows, report_text
+from support import PARTIAL_EXIT, FixtureCase, output, report_rows, report_text
 
 __all__ = ()
 
@@ -81,7 +81,7 @@ class DocumentStandardTests(FixtureCase):
         for name in ("decisions.md", "traps.md", "notes.md"):
             self.add_file(f"agent/{name}", _words(1000))
         code, stderr, check = self.run_docs()
-        self.assertEqual(code, 0, stderr)
+        self.assertEqual(code, PARTIAL_EXIT, stderr)
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(report_rows(check, "findings"), [])
         self.assertIn("10 documents, 7008 words", stderr)
@@ -233,7 +233,7 @@ class DocumentStandardTests(FixtureCase):
         self.add_file("paper.pdf", b"%PDF-1.4\n\x00\n")
         self.add_file("tests/notes.md", "fixture text\n")
         code, stderr, check = self.run_docs()
-        self.assertEqual(code, 0, stderr)
+        self.assertEqual(code, PARTIAL_EXIT, stderr)
         self.assertEqual(report_rows(check, "findings"), [])
         self.assertIn("0 documents, 0 words", stderr)
 
@@ -488,7 +488,7 @@ class DocumentStandardTests(FixtureCase):
         (self.repo / "docs/rules.md").unlink()
         (self.repo / "docs").rmdir()
         code, stderr, check = self.run_docs()
-        self.assertEqual(code, 0, stderr)
+        self.assertEqual(code, PARTIAL_EXIT, stderr)
         self.assertEqual(check["outcome"], "pass")
         self.assertIn("2 documents, 8 words", stderr)
 

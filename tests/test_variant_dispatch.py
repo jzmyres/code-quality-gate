@@ -9,6 +9,7 @@ from functools import partial
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     FixtureCase,
     _FixtureSources,
@@ -459,7 +460,7 @@ class VariantCase(FixtureCase):
 
     def accepted(self) -> dict[str, object]:
         result, _document, check = self.run_variant()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(check["findings"], [])
         return check
 

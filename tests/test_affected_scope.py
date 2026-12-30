@@ -18,6 +18,7 @@ from support_gate_delta import CONFIG, EXPECTED_CASES, _strings, _text
 from support import fixture_mapping
 from support import report_array, report_rows, report_text, report_value
 from support import (
+    PARTIAL_EXIT,
     RunOptions, SharedRepoCase, UncheckedGitLaunchError, output,
 )
 
@@ -213,7 +214,7 @@ class GateDeltaTests(support_gate_delta.GateDeltaCase):
 
         result, document = self.delta.run_gate("--only", "chars", "--diff-base", base)
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         measurement = fixture_mapping(document["history"], "history")
         self.assertEqual(measurement["range"], {"newest": document["revision"], "oldest": base, "commits": 2})
         self.assertEqual(

@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     PYTHON_TEST_HEADER,
     FixtureCase,
@@ -32,7 +33,7 @@ class HistoryReportTests(FixtureCase):
         self.write_config(BASE_CONFIG)
         self.commit_all()
         result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(report_object(document, "history").get("parents"), "first-parent")
 
     def test_history_report_has_no_hub_measurement(self) -> None:
@@ -41,7 +42,7 @@ class HistoryReportTests(FixtureCase):
 
         result, document = self.run_json("--only", "smoke")
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         measured = report_object(document, "history")
         self.assertEqual(measured["status"], "measured")
         files = report_object(measured, "files")
@@ -104,7 +105,7 @@ class Sample(unittest.TestCase):
 
         result, document = self.run_json("--only", "crap", env=self.default_tool_env())
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         measured = document["history"]
         self.assertEqual(report_value(measured, "status"), "measured")
         self.assertNotIn("history", {check["id"] for check in report_rows(document, "checks")})
@@ -149,7 +150,7 @@ class Sample(unittest.TestCase):
 
         result, document = self.run_json("--only", "smoke")
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         measurement = document["history"]
         self.assertEqual(
             report_value(measurement, "range"), {"newest": document["revision"], "oldest": root, "commits": 3}
@@ -175,7 +176,7 @@ class Sample(unittest.TestCase):
         result = self.run_qg("check", "--json", "--only", "smoke", repo=shallow)
         document = self.parse_json(result)
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         report = document["history"]
         self.assertEqual(
             report_value(report, "range"), {"newest": document["revision"], "oldest": oldest, "commits": 2}
@@ -257,7 +258,7 @@ class Sample(unittest.TestCase):
     def assert_failed_history_log(self) -> dict[str, object]:
         result, document = self.run_json("--only", "smoke")
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         report = report_object(document, "history")
         self.assertEqual(report["status"], "not measured")
         self.assertIn("git log --numstat --no-renames", report_text(report, "reason"))

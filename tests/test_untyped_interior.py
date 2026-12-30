@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, GATE, FixtureCase, output, report_array, report_object, report_rows,
     report_text,
 )
@@ -497,7 +498,7 @@ class Command:
     def test_validated_parse_is_accepted(self) -> None:
         self.configure()
         self.add_file("a.py", _VALIDATED)
-        self.assertEqual(report_rows(self.measured(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.measured(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_unvalidated_parse_is_reported(self) -> None:
         self.configure()
@@ -538,7 +539,7 @@ class Command:
     def test_guarded_members_are_accepted(self) -> None:
         self.configure()
         self.add_file("a.py", _PROVEN_MEMBERS)
-        self.assertEqual(report_rows(self.measured(0), "measurement", "findings"), [])
+        self.assertEqual(report_rows(self.measured(PARTIAL_EXIT), "measurement", "findings"), [])
 
     def test_untyped_members_of_a_guarded_parse_are_reported(self) -> None:
         self.configure()
@@ -607,7 +608,7 @@ class Command:
         self.add_file("demo.el", "(message \"hi\")\n")
         self.add_file("demo.sh", "#!/bin/sh\nexit 0\n")
         result, document = self.run_json("--only", "untyped-interior")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "untyped-interior")
         self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
         self.assertEqual(report_array(check, "measurement", "not_measured"), [])

@@ -15,6 +15,7 @@ from unittest import mock
 
 import support_gate_delta
 from support import (
+    PARTIAL_EXIT,
     PYTHON_TEST_HEADER, UNITTEST_COMMAND, _FixtureSources, cycle_traversal, fixture_check, fixture_context,
     output,
     real_profile, report_array, report_object, report_rows, report_text, report_value, stub_check_result,
@@ -425,7 +426,8 @@ class PreflightTests(support_gate_delta.GateDeltaCase):
         selected, document = self.delta.run_gate(
             "--preflight", "--diff-base", self.delta.revision, "--only", "chars",
         )
-        self.assertEqual(selected.returncode, 0, output(selected))
+        self.assertEqual(selected.returncode, PARTIAL_EXIT, output(selected))
+        self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["chars"])
         cases = (
             ("--full", ("--full",)),
@@ -678,7 +680,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         result, document = self.delta.run_gate(
             "--preflight", "--diff-base", self.delta.revision, "--only", "tests",
         )
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
+        self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["omitted"], ["chars", "lint"])
         self._assert_selected(document, "tests/test_through.py", THROUGH)
 
@@ -805,7 +808,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         ):
             with self.subTest(run=name):
                 result, document = self.delta.run_gate(*args)
-                self.assertEqual(result.returncode, 0, output(result))
+                self.assertEqual(result.returncode, PARTIAL_EXIT if name == "partial" else 0, output(result))
                 self.assertEqual(document["changed_paths"], ["pkg/a.py"])
                 if name != "preflight":
                     continue

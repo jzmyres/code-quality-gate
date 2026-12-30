@@ -13,6 +13,7 @@ from textwrap import indent
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     GATE,
     FixtureCase,
@@ -644,8 +645,8 @@ def local(argv):
             ("shell-export", [(1, "EXPORTED", "write"), (1, "DECLARED_ONLY", "write")], 1),
             ("shell-declare", [(1, "DECLARED", "write"), (2, "QUOTED_DECLARED", "write")], 1),
             ("shell-typeset", [(1, "TYPESET", "write")], 1),
-            ("shell-prefix", [(1, "PREFIXED", "write")], 0),
-            ("shell-env-write", [(1, "PREVIOUS", "write"), (1, "CHILD", "write")], 0),
+            ("shell-prefix", [(1, "PREFIXED", "write")], PARTIAL_EXIT),
+            ("shell-env-write", [(1, "PREVIOUS", "write"), (1, "CHILD", "write")], PARTIAL_EXIT),
             ("shell-read", [(2, "EXTERNAL", "read")], 1),
             ("shell-printenv", [(1, "EXPLICIT", "read"), (1, "ANOTHER", "read"), (1, "HOME", "read")], 1),
             ("shell-bare-env", [(1, None, "computed")], 1),
@@ -657,12 +658,12 @@ def local(argv):
                 self.add_file(path, fixture_source(name))
                 check = self.inventory(status)
                 self.git("rm", "-f", path)
-                self.assertEqual(check["outcome"], "fail" if status else "pass")
+                self.assertEqual(check["outcome"], "fail" if status == 1 else "pass")
                 expected_rows = [
                     {"name": variable, "path": path, "line": line, "access": access}
                     for line, variable, access in expected
                 ]
-                if not status:
+                if status == PARTIAL_EXIT:
                     self.assertEqual(report_rows(check, "findings"), [])
                     self.assertEqual(report_rows(check, "measurement", "findings"), [])
                     self.assertEqual(report_rows(check, "measurement", "child_environments"), expected_rows)
@@ -766,7 +767,7 @@ def launch():
 (with-environment-variables (("LOCAL" "1")) (call-process "worker"))
 """)
         self.add_file("c.sh", 'ONLY=1 worker\nenv -u OLD "NEW=$1" worker IGNORED=3\n')
-        rows = report_rows(self.inventory(0), "measurement", "child_environments")
+        rows = report_rows(self.inventory(PARTIAL_EXIT), "measurement", "child_environments")
         self.assertEqual([(row["path"], row["name"]) for row in rows], [
             (path, name)
             for path in ("a.py", "b.el", "c.sh")
@@ -779,7 +780,7 @@ def launch():
                               'subprocess.run(["env", "-u", key, "worker"], env={key: "v"})\n')
         self.add_file("b.el", '(process-lines "env" "-u" key "worker")\n')
         self.add_file("c.sh", 'read -r key\nenv -u "$key" worker\n')
-        check = self.inventory(0)
+        check = self.inventory(PARTIAL_EXIT)
         self.assertEqual(report_rows(check, "measurement", "child_environments"), [])
         self.assertEqual([row["path"] for row in report_rows(check, "measurement", "not_measured")],
                          ["a.py", "a.py", "b.el", "c.sh"])
@@ -927,7 +928,7 @@ adapter = "env_surface"
         self.add_file("explicit.py", 'import subprocess\nsubprocess.run(["child"], env={"REQUIRED": "1"})\n')
         self.add_file("set_child.sh", "#!/usr/bin/env bash\nenv REQUIRED=1 child\n")
         self.add_file("unset_child.sh", "#!/usr/bin/env bash\nenv -u REQUIRED child\n")
-        passed = self.inventory(0)
+        passed = self.inventory(PARTIAL_EXIT)
         self.assertEqual(passed["outcome"], "pass")
         self.assertEqual(report_rows(passed, "findings"), [])
         self.assertEqual(report_rows(passed, "measurement", "findings"), [])
@@ -982,7 +983,7 @@ adapter = "env_surface"
         args = ("check", "--only", "env-surface", "--json")
         env = self.default_tool_env()
         result = self.run_qg_process(*args, env=env)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(self.parse_json(result), "env-surface")
         self.assertTrue(check["satisfied"])
         self.assertNotIn("enforcement", check)

@@ -13,6 +13,7 @@ from quality_gate.json_input import JsonObject, JsonValue
 from quality_gate.map_rows import build_map_rows
 from quality_gate.policy import Layer
 from support import (
+    PARTIAL_EXIT,
     GATE,
     PYTHON_TEST_HEADER,
     FixtureCase,
@@ -998,7 +999,7 @@ class RepoMapTests(FixtureCase):
 
     def test_map_carries_check_states_and_groups(self) -> None:
         result = self.run_qg("check", "--json", "--only", "tree")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         document = self.parse_json(result)
         hygiene = self.check_by_id(document, "hygiene")
         tree = self.check_by_id(document, "tree")
@@ -1080,7 +1081,7 @@ class RepoMapTests(FixtureCase):
     def test_change_check_state_names_its_judged_commit(self) -> None:
         head = self.git("rev-parse", "HEAD").stdout.strip()
         result = self.run_qg("check", "--json", "--only", "tree", "--diff-base", head)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         document = self.parse_json(result)
         reason = "fixture failure"
         report_array(document, "checks").append({
@@ -1107,7 +1108,7 @@ class RepoMapTests(FixtureCase):
 
     def test_map_matches_ranked_rows_to_their_findings(self) -> None:
         result = self.run_qg("check", "--json", "--only", "tree")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         document = self.parse_json(result)
         tree = self.check_by_id(document, "tree")
         path = "pkg/loader.py"
@@ -1646,7 +1647,7 @@ class RepoMapTests(FixtureCase):
 
     def test_saved_result_rejects_invalid_inventory_fields(self) -> None:
         checked = self.run_qg("check", "--only", "tree", "--json")
-        self.assertEqual(checked.returncode, 0, output(checked))
+        self.assertEqual(checked.returncode, PARTIAL_EXIT, output(checked))
         document = self.parse_json(checked)
         measurement = report_object(self.check_by_id(document, "inventory"), "measurement")
         path = "quality-gate.toml"
@@ -1673,7 +1674,7 @@ class RepoMapTests(FixtureCase):
         source = self.base / "result.json"
         saved = self.base / "saved-map.json"
         result = self.run_qg("check", "--only", "tree", "--json", "--map", str(destination))
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         inventory_lines = [
             line for line in result.stderr.splitlines()
             if line.startswith("check: inventory (inventory): passed (")
@@ -1689,6 +1690,17 @@ class RepoMapTests(FixtureCase):
         unwritable = self.run_qg("check", "--only", "tree", "--map", str(self.base))
         self.assertEqual(unwritable.returncode, 2, output(unwritable))
         self.assertIn(f"map: cannot write {self.base}", unwritable.stderr)
+
+    def test_map_of_a_selected_run_gives_no_verdict(self) -> None:
+        destination = self.base / "selected-map.json"
+        result = self.run_qg("check", "--only", "tree", "--map", str(destination))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
+        snapshot = report_object(json.loads(destination.read_text(encoding="utf-8")))
+        status, *_ = report_rows(snapshot, "rows")
+        _, verdict, *_ = report_rows(status, "children")
+        self.assertEqual(
+            report_strings(verdict, "columns")[:3], ["Result", "partial run", "no verdict on the change"],
+        )
 
     def test_check_map_derives_modules_without_policy_modules(self) -> None:
         self.add_file(

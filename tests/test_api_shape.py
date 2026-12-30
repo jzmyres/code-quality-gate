@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output, report_object, report_rows
+from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_object, report_rows
 
 from quality_gate import elisp_lang
 
@@ -106,7 +106,7 @@ class _ApiShapeTests(FixtureCase):
 (defface sample-face ((t (:weight bold))) "Highlight the sample face.")
 (provide 'sample)
 ''')
-        self.assertEqual(self._findings(0), set())
+        self.assertEqual(self._findings(PARTIAL_EXIT), set())
 
     def flag_test_files(self, *, elisp: bool = False) -> None:
         config = _CONFIG
@@ -212,8 +212,8 @@ if __name__ == "__main__":
         self.add_file("sample.el", "(defun sample--detail () 4)\n(sample--detail)\n")
         self.add_file("tests/test-sample.el", "(sample--detail)\n")
         result, document = self.run_json("--only", "api-shape")
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(self._findings(0), set())
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
+        self.assertEqual(self._findings(PARTIAL_EXIT), set())
         self.assertNotIn("bash: not measured (no api_shape reader)", result.stderr)
         check = self.check_by_id(document, "api-shape")
         self.assertEqual((check["outcome"], check["reason"]), ("pass", None))

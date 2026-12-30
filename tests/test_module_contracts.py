@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 from unittest import mock
 
-from support import BASE_CONFIG, FixtureCase, SharedRepoCase, output, report_array, report_text
+from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, SharedRepoCase, output, report_array, report_text
 
 from quality_gate import files, runner
 from quality_gate.policy import GateError
@@ -26,7 +26,7 @@ class StructuralModuleGraphTests(FixtureCase):
     def test_module_graph_lists_structural_rules(self) -> None:
         self.write_config(GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK)
         result, document = self.run_json("--only", "module-graph")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "module-graph")
         rules = report_array(check, "measurement", "rules")
         self.assertNotIn("open-interface", rules)

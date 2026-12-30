@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 from support import (
+    PARTIAL_EXIT,
     FixtureCase,
     output,
     report_array,
@@ -639,7 +640,7 @@ class EdebugMergeTests(FixtureCase):
     def test_merges_multiple_suite_branches(self) -> None:
         self._prepare('(should (equal (sample-branch t) "yes"))')
         result, document = self.run_json("--only", "elisp-crap")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         overlap = by_subject(self.check_by_id(document, "elisp-crap"))["src/sample.el:sample-branch"]
         measurement = report_object(overlap, "measurement")
         self.assertLess(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))
@@ -647,7 +648,7 @@ class EdebugMergeTests(FixtureCase):
 
         self._prepare('(should (equal (sample-branch nil) "no"))')
         result, document = self.run_json("--only", "elisp-crap")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         disjoint = by_subject(self.check_by_id(document, "elisp-crap"))["src/sample.el:sample-branch"]
         measurement = report_object(disjoint, "measurement")
         self.assertEqual(report_field(measurement, int, "hits"), report_field(measurement, int, "points"))

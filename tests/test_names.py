@@ -4,7 +4,7 @@ from __future__ import annotations
 import subprocess
 import unittest
 
-from support import BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows
+from support import PARTIAL_EXIT, BASE_CONFIG, GATE, FixtureCase, output, report_object, report_rows
 
 from quality_gate import adapters, names
 from quality_gate.files import SourceLanguage
@@ -111,7 +111,7 @@ class NamesTests(FixtureCase):
         self.add_file("sample.sh", "#!/bin/bash\nx=1\n")
         self.write_config(NAMES_POLICY)
         result, document = self.run_json("--only", "names")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "names")
         self.assertEqual((check["outcome"], check["reason"]), ("pass", None))
         self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))

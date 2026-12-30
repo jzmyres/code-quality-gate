@@ -2,7 +2,9 @@
 import tomllib
 from unittest import mock
 
-from support import BASE_CONFIG, TOOLS_LOCK, FixtureCase, report_object, report_text, report_value
+from support import (
+    BASE_CONFIG, PARTIAL_EXIT, TOOLS_LOCK, FixtureCase, report_object, report_text, report_value,
+)
 
 from quality_gate import adapters, change_cost, checks, files, module_graph, python_lang
 from quality_gate.policy import Config, ConfigError
@@ -158,7 +160,7 @@ adapter = "module_graph"
         self.commit_all()
 
         run, result = self.run_json("--only", "smoke", "--diff-base", "HEAD^")
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.returncode, PARTIAL_EXIT, run.stderr)
         cost = report_object(result, "change_cost")
         self.assertEqual((report_value(cost, "files_added"), report_value(cost, "files_removed")), (2, 1))
         for field in ("modules", "tool_pins", "import_edges"):

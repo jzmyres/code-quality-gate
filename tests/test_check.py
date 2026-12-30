@@ -22,6 +22,7 @@ from unittest import mock
 from support import (
     BASE_CONFIG,
     GATE,
+    PARTIAL_EXIT,
     PYTHON_TEST_HEADER,
     DrivenClock,
     FixtureCase,
@@ -377,14 +378,19 @@ class PartialRunTests(FixtureCase):
         self.write_config(_two_check_config())
         result, document = self.run_json("--only", "smoke")
         text = output(result)
-        self.assertEqual(result.returncode, 0, text)
+        self.assertEqual(result.returncode, PARTIAL_EXIT, text)
         self.assertIn("check: inventory", text)
         self.assertIn("check: hygiene", text)
         self.assertIn("check: smoke (source_chars)", text)
         self.assertNotIn("check: lint (source_chars)", text)
         self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["smoke"])
-        self.assertIn("check: partial run passed (3 checks)", text)
+        self.assertEqual(
+            result.stderr.splitlines()[-2],
+            "check: partial run: 3 passed, 0 not applicable, 1 not run: lint; "
+            "no verdict on the change; run check --preflight --diff-base REV",
+        )
+        self.assertNotIn("rules ran:", result.stderr)
 
     def test_only_runs_selected_checks_in_policy_order(self) -> None:
         marker = self.repo / "smoke-ran"
@@ -409,7 +415,7 @@ class PartialRunTests(FixtureCase):
         self.write_config("schema = 2\n" + "".join(suites))
         result, document = self.run_json("--only", "lint", "smoke", env=self.default_tool_env())
         text = output(result)
-        self.assertEqual(result.returncode, 0, text)
+        self.assertEqual(result.returncode, PARTIAL_EXIT, text)
         self.assertIn("check: smoke (tests)", text)
         self.assertIn("check: lint (tests)", text)
         self.assertLess(
@@ -417,6 +423,12 @@ class PartialRunTests(FixtureCase):
             text.index("check: lint (tests)"),
         )
         self.assertEqual(document["selected"], ["smoke", "lint"])
+        self.assertEqual(
+            result.stderr.splitlines()[-2],
+            "check: partial run: 4 passed, 0 not applicable, 0 not run: none; "
+            "no verdict on the change; run check --preflight --diff-base REV",
+        )
+        self.assertNotIn("rules ran:", result.stderr)
 
     def test_a_selected_failing_check_is_rejected(self) -> None:
         self.write_config(_two_check_config())
@@ -426,6 +438,11 @@ class PartialRunTests(FixtureCase):
         self.assertEqual(result.returncode, 1, text)
         self.assertEqual(document["decision"], "rejected")
         self.assertEqual(document["selected"], ["lint"])
+        self.assertEqual(
+            result.stderr.splitlines()[-2],
+            "check: partial run: 2 passed, 0 not applicable, 1 not run: smoke; "
+            "no verdict on the change; run check --preflight --diff-base REV",
+        )
 
     def test_a_selected_check_runs_its_prerequisite_first(self) -> None:
         self.add_file(
@@ -440,7 +457,7 @@ class PartialRunTests(FixtureCase):
         with mock.patch.dict(adapters.ADAPTERS, {REQUIRES_STUB.name: REQUIRES_STUB}):
             result, document = self.run_json("--only", "verify", env=self.default_tool_env())
         text = output(result)
-        self.assertEqual(result.returncode, 0, text)
+        self.assertEqual(result.returncode, PARTIAL_EXIT, text)
         self.assertIn("check: tests (tests)", text)
         self.assertIn("check: verify (requires-stub)", text)
         self.assertLess(
@@ -449,6 +466,71 @@ class PartialRunTests(FixtureCase):
         )
         self.assertEqual(document["decision"], "partial")
         self.assertEqual(document["selected"], ["tests", "verify"])
+
+    def test_selected_runs_with_and_without_map_leave_unused_function_undecided(self) -> None:
+        self.write_config(
+            "schema = 2\n"
+            'python_import_roots = ["."]\n\n'
+            "[checks.lint]\n"
+            'adapter = "lint"\n\n'
+            "[checks.unused]\n"
+            'adapter = "unused"\n\n'
+            "[checks.module-graph]\n"
+            'adapter = "module_graph"\n'
+        )
+        self.add_file("a.py", '"""Fixture root module."""\n\nVALUE = 1\n')
+        self.add_file("pkg/__init__.py", "")
+        self.add_file(
+            "pkg/app.py",
+            '"""Fixture application module."""\n\n\n'
+            'def used() -> int:\n    """Return the active value."""\n    return 1\n\n\n'
+            "print(used())\n",
+        )
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file(
+            "pkg/app.py",
+            '"""Fixture application module."""\n\n\n'
+            'def used() -> int:\n    """Return the active value."""\n    return 1\n\n\n'
+            'def added_unused() -> int:\n    """Return an unused value."""\n    return 2\n\n\n'
+            "print(used())\n",
+        )
+        env = self.default_tool_env()
+        cases = (
+            (
+                ("--only", "lint", "--diff-base", base),
+                "check: partial run: 3 passed, 0 not applicable, 2 not run: unused, module-graph; "
+                "no verdict on the change; run check --preflight --diff-base REV",
+            ),
+            (
+                ("--only", "lint", "--preflight", "--diff-base", base),
+                "check: partial run: 4 passed, 0 not applicable, 1 not run: unused; "
+                "no verdict on the change; run check --preflight --diff-base REV",
+            ),
+        )
+        for index, (args, expected_verdict) in enumerate(cases):
+            for map_flag in ((), ("--map", str(self.base / f"map-{index}.json"))):
+                with self.subTest(args=args, mapped=bool(map_flag)):
+                    result = self.run_qg_process(
+                        "check", "--json", *args, *map_flag, env=env,
+                    )
+                    self.assertEqual(result.returncode, 3, output(result))
+                    document = json.loads(result.stdout)
+                    self.assertEqual(document["decision"], "partial")
+                    self.assertIn("ran", document["rules"])
+                    self.assertIn("not_run", document["rules"])
+                    self.assertEqual(result.stderr.splitlines()[-2], expected_verdict)
+                    self.assertNotIn("rules ran:", result.stderr)
+                    if map_flag:
+                        mapped = json.loads(Path(map_flag[1]).read_text(encoding="utf-8"))
+                        self.assertEqual(mapped["decision"], "partial")
+        preflight = self.run_qg_process(
+            "check", "--json", "--preflight", "--diff-base", base, env=env,
+        )
+        self.assertEqual(preflight.returncode, 1, output(preflight))
+        preflight_doc = json.loads(preflight.stdout)
+        self.assertEqual(preflight_doc["decision"], "rejected")
+        self.assertIn("unused/definition", preflight.stderr)
 
 
 class PartialRunArgumentTests(FixtureCase):
@@ -472,7 +554,7 @@ class PartialRunArgumentTests(FixtureCase):
         self.write_config(_two_check_config())
         result, document = self.run_json("--only", "smoke", "--only", "lint")
         text = output(result)
-        self.assertEqual(result.returncode, 0, text)
+        self.assertEqual(result.returncode, PARTIAL_EXIT, text)
         self.assertIn("check: smoke (source_chars)", text)
         self.assertIn("check: lint (source_chars)", text)
         self.assertEqual(document["selected"], ["smoke", "lint"])

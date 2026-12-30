@@ -17,6 +17,7 @@ from types import ModuleType
 from typing import ClassVar
 
 from support import (
+    PARTIAL_EXIT,
     GATE, SharedRepoCase, report_array, report_object, report_rows, report_strings, report_text,
     tests_config_lines,
 )
@@ -128,7 +129,7 @@ class OutsideCodeTests(SharedRepoCase):
         result = self.run_qg_process(
             "check", "--json", "--only", *sorted(checks), env=self.default_tool_env(),
         )
-        if result.returncode not in (0, 1) or not result.stdout:
+        if result.returncode not in (PARTIAL_EXIT, 1) or not result.stdout:
             return [
                 *failures,
                 f"{sorted(checks)} on {sorted(files)}: exit {result.returncode}: {result.stderr[-2000:]}",

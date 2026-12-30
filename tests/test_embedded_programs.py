@@ -13,6 +13,7 @@ from unittest import mock
 
 from quality_gate.json_input import JsonValue
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG, GATE, FixtureCase, only_finding, output, report_object,
     report_rows, report_value,
 )
@@ -102,7 +103,7 @@ class EmbeddedProgramsTests(FixtureCase):
             "sample.sh",
             "message='echo hello'\npattern='f() { '\ntemplate=\"${name}() { echo hi; }\"\n",
         )
-        check = self.run_check(0)
+        check = self.run_check(PARTIAL_EXIT)
         self.assertEqual(report_rows(check, "findings"), [])
 
     def test_shell_formatted_and_quoted_programs_are_findings(self) -> None:
@@ -155,7 +156,7 @@ class EmbeddedProgramsTests(FixtureCase):
         self.git("add", "-A")
         env = {**self.default_tool_env(), "PATH": self.restricted_path("git", "python3")}
         result, report = self.run_json("--only", CHECK, env=env)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(report, CHECK)
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(report_rows(check, "findings"), [])
@@ -279,7 +280,7 @@ class EmbeddedProgramsTests(FixtureCase):
         self.add_file("tests/test_sample.py", program)
         self.add_file("tests/fixtures/sample.txt", program)
         self.add_file("docs.md", program)
-        check = self.run_check(0)
+        check = self.run_check(PARTIAL_EXIT)
         self.assertEqual(report_rows(check, "findings"), [])
 
     def test_one_rule_measures_python_lisp_and_shell(self) -> None:
@@ -319,7 +320,7 @@ class EmbeddedProgramsTests(FixtureCase):
 
     def test_text_with_an_escape_that_lisp_refuses_is_no_program(self) -> None:
         self.add_file("sample.el", '(defvar sample-text "\\"\\\\uses\\"")\n')
-        self.assertEqual(self.run_check(0)["outcome"], "pass")
+        self.assertEqual(self.run_check(PARTIAL_EXIT)["outcome"], "pass")
 
     def test_language_parsers_count_definitions(self) -> None:
         try:

@@ -50,6 +50,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     GATE,
     FixtureCase,
@@ -830,7 +831,7 @@ class ShapeCase(FixtureCase):
 
     def accepted(self) -> dict[str, object]:
         result, _document, check = self.run_shape()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(check["outcome"], "pass")
         self.assertEqual(check["findings"], [])
         return check
@@ -1111,7 +1112,7 @@ class SameFileSplitTests(ShapeCase):
         self.assertIn("caller CC 5, helper CC 2, limit 6 CC", str(check["findings"]))
         self.commit({"pkg/app.py": same_file_split(6)})
         result, _document, check = self.run_shape("--diff-base", base)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(check["findings"], [])
 
     def test_a_tested_or_reused_same_file_helper_is_not_flagged(self) -> None:
@@ -1121,12 +1122,12 @@ class SameFileSplitTests(ShapeCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.commit({"tests/test_app.py": self.names_test("step")})
         result, _document, check = self.run_shape("--diff-base", base)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(check["findings"], [])
         self.git("rm", "-q", "tests/test_app.py")
         self.commit({"pkg/app.py": same_file_split(3, callers=2)})
         result, _document, check = self.run_shape("--diff-base", base)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(check["findings"], [])
 
 
@@ -1208,7 +1209,7 @@ class DiffBaseTests(ShapeCase):
         base = self.override_base()
         self.commit({"pkg/app.py": CPF_FRAGMENT, "tests/test_app.py": QF12_TEST})
         result, _document, check = self.run_shape("--diff-base", base)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(check["outcome"], "pass")
         assert_base_measurement(self, check, base)
 
@@ -1990,13 +1991,13 @@ class MutationTests(ShapeCase):
         result = self.run_copy(self.gate)
         self.assertEqual(result.returncode, 1, output(result))
         mutated = self.run_copy(self.mutated_gate(rule))
-        self.assertEqual(mutated.returncode, 0, output(mutated))
-        self.assertIn("check: partial run passed", mutated.stdout)
+        self.assertEqual(mutated.returncode, PARTIAL_EXIT, output(mutated))
+        self.assertIn("no verdict on the change; run check --preflight --diff-base REV", mutated.stdout)
 
     def assert_guard_keeps_its_fixture_passing(self, guard: str) -> None:
         """The fixture passes, and fails once the guard that holds it is gone."""
         result = self.run_copy(self.gate)
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         mutated = self.run_copy(self.mutated_gate(guard))
         self.assertEqual(mutated.returncode, 1, output(mutated))
 
@@ -2295,7 +2296,7 @@ class Leaf(Left, Right):
     pass
 """})
         result, _document, check = self.run_shape()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertEqual(report_value(check, "measurement", "unresolved_calls"), [
             {"file": "pkg/app.py", "line": 8, "target": "work"},
         ])
@@ -2927,7 +2928,7 @@ class RefactorComplexityTests(ShapeCase):
             "--only", "shape", "--diff-base", "HEAD^",
             env={"PATH": self.restricted_path("git", "python3")},
         )
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assert_pass_row(self.check_by_id(document, "shape"), before=2, after=2)
 
     def test_untouched_host_counts_its_other_language_program_in_both_trees(self) -> None:

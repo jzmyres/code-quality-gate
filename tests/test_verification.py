@@ -13,6 +13,7 @@ from support import report_array, report_field
 from support import report_object
 from support import ledger_rows, report_rows, report_text
 from support import (
+    PARTIAL_EXIT,
     PYTHON_TEST_HEADER,
     FixtureCase,
     _FixtureSources,
@@ -824,7 +825,7 @@ class VerificationTests(FixtureCase):
         (self.repo / "ruff.toml").unlink()
         result, _document, check = self.run_verification("--only", "verification")
         self.assertEqual(config_ignores(check), {}, output(result))
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.write_config(text.replace(
             '[checks.lint]\nadapter = "lint"\n',
             '[checks.lint]\nadapter = "lint"\nruff_config = "pyproject.toml"\n',
@@ -853,7 +854,7 @@ class VerificationTests(FixtureCase):
         self.add_file("pyproject.toml", "[tool.ruff]\nlint = 1\n")
         result, _document, check = self.run_verification("--only", "verification")
         self.assertEqual(config_ignores(check), {}, output(result))
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
 
     def test_no_test_producer_leaves_the_counts_unmeasured(self) -> None:
         text = """\

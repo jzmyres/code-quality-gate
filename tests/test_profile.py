@@ -9,6 +9,7 @@ from dataclasses import replace
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     FixtureCase,
     output,
     report_rows,
@@ -88,11 +89,16 @@ class ProfileTests(FixtureCase):
         for relative in ("a.py", "entry.sh"):
             (self.repo / relative).unlink()
         result, document = self.run_json("--only", "optional")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "optional")
         self.assertEqual(check["outcome"], "not_applicable")
         self.assertEqual(check["measurement"], {"files": 0})
-        self.assertIn("passed with 1 not applicable", result.stderr)
+        self.assertIn(
+            "check: partial run: 2 passed, 1 not applicable, 6 not run: "
+            "tests, clones, secrets, path-scope, source-chars, documents; "
+            "no verdict on the change; run check --preflight --diff-base REV",
+            result.stderr,
+        )
         source = self.base / "result.json"
         source.write_text(json.dumps(document), encoding="utf-8")
         exported = gate_result.project_repository_map(
@@ -378,7 +384,7 @@ run = ["{python}", "-m", "unittest", "discover", "-s", "."]
         result, _document = self.run_json(
             "--only", "comments", "source-chars", "path-scope", "module-graph",
         )
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
 
     def test_standard_checks_are_applied_without_declarations(self) -> None:
         self.write_config(self._minimal_policy())

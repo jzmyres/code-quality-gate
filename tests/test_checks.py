@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from quality_gate.languages import Language
     from quality_gate.tools import ResolvedTool
 
-from support import report_array, report_rows, report_text
+from support import PARTIAL_EXIT, report_array, report_rows, report_text
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_strings
 from support_lint import LINT_CONFIG
 
@@ -66,7 +66,7 @@ adapter = "fails_first"
                       "            self.assertEqual(source.readline().strip(), '#!/bin/bash')\n")
         result, document = self.run_json("--only", "fails-first")
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         check = self.check_by_id(document, "fails-first")
         self.assertNotIn("missing_readers", report_object(check.get("measurement", {})), result.stderr)
         config = adapters.load_config(self.repo)
@@ -104,7 +104,7 @@ adapter = "comments"
             )
 
         lines = result.stderr.splitlines()
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         reader.assert_called_once()
         check = self.check_by_id(document, "lint")
         self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True), output(result))
@@ -141,7 +141,7 @@ adapter = "comments"
         with mock.patch.object(checks, "language_drivers", return_value=drivers):
             result, document = self.run_json("--only", "comments", env=self.default_tool_env())
 
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         comment_lines = [
             line for line in result.stderr.splitlines()
             if line.startswith("check: comments (comments): passed")
@@ -177,7 +177,7 @@ adapter = "path_scope"
                 result = self.run_qg(
                     "check", "--json", "--progress", "--map", str(self.base / "map.json"), "--only", *checks,
                 )
-                self.assertEqual(result.returncode, int(skipped), output(result))
+                self.assertEqual(result.returncode, 1 if skipped else PARTIAL_EXIT, output(result))
                 document = self.parse_json(result)
                 prefix = "qg-progress "
                 events = [
@@ -222,7 +222,7 @@ adapter = "path_scope"
 
     def test_no_progress_lines_without_the_flag(self) -> None:
         result = self.run_qg("check", "--only", "smoke")
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         self.assertFalse(any(line.startswith("qg-progress ") for line in result.stderr.splitlines()))
 
 

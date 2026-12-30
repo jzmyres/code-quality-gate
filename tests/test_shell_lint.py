@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output, report_rows, report_text, search_path
+from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_rows, report_text, search_path
 from support_lint import LINT_CONFIG
 
 __all__ = ()
@@ -21,7 +21,7 @@ class ShellLintTests(FixtureCase):
     def lint(self, env: dict[str, str] | None = None) -> dict[str, object]:
         result, document = self.run_json("--only", "lint", env={**self.default_tool_env(), **(env or {})})
         check = self.check_by_id(document, "lint")
-        self.assertEqual(result.returncode, 0 if check["satisfied"] else 1, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT if check["satisfied"] else 1, output(result))
         return check
 
     def rules(self, check: dict[str, object]) -> list[tuple[object, ...]]:

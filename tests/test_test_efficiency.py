@@ -17,6 +17,7 @@ from typing import Never, Unpack
 from unittest import mock
 
 from support import (
+    PARTIAL_EXIT,
     BASE_CONFIG,
     GATE,
     SHARD_RUNNER,
@@ -156,7 +157,7 @@ class TestEvidenceTests(FixtureCase):
         ]
         self.assertEqual(differences, [])
 
-    def gate_rows(self, identifier: str, *args: str, status: int = 0) -> dict[str, object]:
+    def gate_rows(self, identifier: str, *args: str, status: int = PARTIAL_EXIT) -> dict[str, object]:
         env = self.default_tool_env()
         result, document = self.run_json("--only", identifier, *args, env=env)
         self.assertEqual(result.returncode, status, output(result))

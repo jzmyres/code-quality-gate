@@ -7,7 +7,7 @@ import json
 from collections.abc import Mapping
 from unittest import mock
 
-from support import FixtureCase, caller_environment, output, report_array
+from support import PARTIAL_EXIT, FixtureCase, caller_environment, output, report_array
 from support_json import report_object, report_rows
 
 from quality_gate import adapters, files, gate_result, policy, survey, tools
@@ -333,7 +333,7 @@ class SurveyTests(FixtureCase):
         self.commit_all()
         path = self.base / "check.json"
         result = self.run_qg("check", "--only", "smoke", "--map", str(path))
-        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
         snapshot = report_object(json.loads(path.read_text(encoding="utf-8")))
         self.assertIs(snapshot["survey"], expr2=False)
 

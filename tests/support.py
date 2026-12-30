@@ -41,6 +41,7 @@ if TYPE_CHECKING:
 
 GATE = Path(__file__).resolve().parent.parent
 QG = GATE / "qg.py"
+PARTIAL_EXIT = 3
 JSCPD_VERSION = "5.4.1"
 RUFF_VERSION = "0.17.0"
 TOOLS_LOCK = GATE / "tools.lock.toml"

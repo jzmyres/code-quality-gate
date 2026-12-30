@@ -4,7 +4,7 @@ from __future__ import annotations
 import dataclasses
 import unittest
 
-from support import BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
+from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
 
 from quality_gate import adapters, python_lang
 
@@ -157,7 +157,7 @@ class SurfaceOwnerTests(FixtureCase):
             with self.subTest(role=role):
                 self.add_file(f"owner.{suffix}", source + source)
                 if role != "command":
-                    self.assertEqual(report_rows(self._check_surfaces(0), "findings"), [])
+                    self.assertEqual(report_rows(self._check_surfaces(PARTIAL_EXIT), "findings"), [])
                     continue
                 duplicate = "duplicate launch ('shared', '--flag')"
                 check = self._check_surfaces(1)
@@ -178,7 +178,7 @@ class SurfaceOwnerTests(FixtureCase):
             with self.subTest(role=role):
                 self.add_file(f"owner.{suffix}", source)
                 self.add_file(test_path, source)
-                self.assertEqual(report_rows(self._check_surfaces(0), "findings"), [])
+                self.assertEqual(report_rows(self._check_surfaces(PARTIAL_EXIT), "findings"), [])
 
     def _message(self, suffix: str, forms: dict[str, str], message: str) -> None:
         self.write_config(_POLICY)
@@ -186,7 +186,7 @@ class SurfaceOwnerTests(FixtureCase):
             with self.subTest(role=role):
                 self.add_file(f"owner.{suffix}", source)
                 self.add_file(f"message.{suffix}", message)
-                self.assertEqual(report_rows(self._check_surfaces(0), "findings"), [])
+                self.assertEqual(report_rows(self._check_surfaces(PARTIAL_EXIT), "findings"), [])
 
     def test_python_duplicate(self) -> None:
         self._duplicate("py", _PYTHON)
@@ -453,7 +453,7 @@ class SurfaceOwnerTests(FixtureCase):
                     if source.startswith("#!"):
                         file.chmod(0o755)
                     placed.append(path)
-                check = self._check_surfaces(1 if expected else 0)
+                check = self._check_surfaces(1 if expected else PARTIAL_EXIT)
                 self.assertEqual(self._subjects(check), expected)
                 if expected:
                     finding = self._by_subject(check, expected[-1])
