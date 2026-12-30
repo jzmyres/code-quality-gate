@@ -142,7 +142,7 @@ drivers read. Every distinct kind of finding is its own rule, and the built-in `
 declares what it compares in its registration. Only rules marked `comparison_only` require a
 change to produce a finding. The catalog tests judge each broken tree against both the earlier
 commit and the tree itself. Both runs must report every tree rule, including the tree conditions
-of mixed rules such as CPF and test cost. A rule id is `<adapter>/<rule>`. For a
+of mixed rules such as test cost. A rule id is `<adapter>/<rule>`. For a
 delegated analyser the rule is the analyser run for its language: Ruff and mypy for Python,
 ShellCheck for Bash, and the Emacs byte compiler and Checkdoc for Emacs Lisp. The optional adapters
 `module_depth` and `test_cost` run only when a consumer's policy enables them.
@@ -166,8 +166,8 @@ so a later object member cannot erase an earlier failure or measurement.
 
 The descriptor's `subject_noun` labels subjects in failure messages: `"clone"` gives
 `new clone X` for subject X. The default empty noun prints the bare subject. Its
-`failure_wording` defaults to `"metric"` for `value X exceeds threshold Y`. The `"occurrences"` form used
-by clones prints `occurs X time(s), exceeding threshold Y`. These choices come from
+`failure_wording` defaults to `"metric"` for `value X exceeds threshold Y`. The `"occurrences"` form
+prints `occurs X time(s), exceeding threshold Y`. These choices come from
 the descriptor, including when it is registered under another name.
 
 ## Quick start in a consuming repository

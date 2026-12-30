@@ -126,13 +126,38 @@ class FailsFirstTests(FixtureCase):
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
 
+    def test_branchless_helper_needs_no_growth_proof(self) -> None:
+        """A new function alone contributes no decisions."""
+        self.add_file("a.py", "answer = 1\n\ndef extra(): return 2\n")
+        self.commit_all("feat (extract value)")
+        self.assert_passes(0)
+
+    def test_comparison_requires_replay(self) -> None:
+        """Accept the same growth only when the selected checks supply a red test."""
+        self.write_config(BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first", "change"]')
+                          + SUITE + CHECK + '\n[checks.change]\nadapter = "change"\n')
+        self.add_file("a.py", "answer = 2\n\ndef extra(x): return x if x else 1\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        for flags in ((), ("--preflight",), ("--only", "unit", "fails-first", "change")):
+            _, document = self.run_json(*flags, "--diff-base", self.base_sha)
+            self.assertTrue(self.check_by_id(document, "change")["satisfied"], document)
+        _, only = self.run_json("--only", "change", "--diff-base", self.base_sha)
+        self.assertIn("did not run", str(self.check_by_id(only, "change")))
+
     def test_unproven_growth(self) -> None:
         """A feature subject cannot explain an untested complexity increase."""
         self.add_file("a.py", "answer = 1\n\ndef extra(): return 2\n")
+        self.assert_passes(0)
+        self.add_file("a.py", "answer = 1\n\ndef extra(): return 2 if answer else 1\n")
         self.commit_all("feat (expand output)")
         self.assertIn("fails_first/unproven_growth", str(self.check()))
         self.add_file("a.py", "answer = 1\n")
         self.assert_passes(0)
+
+    def test_growth_refusal_is_reported_once(self) -> None:
+        self.add_file("a.py", "answer = 1\n\ndef extra(): return 2 if answer else 1\n")
+        result = str(self.check())
+        self.assertEqual(result.count("without a test proved red"), 1, result)
 
     def check(self) -> dict[str, object]:
         process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)

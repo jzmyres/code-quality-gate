@@ -201,5 +201,5 @@ ADAPTER = AdapterDescriptor(
             "Disabling source scanning to preserve ambiguous text.",
         ),
     ),
-    rules=CatalogRule.catalog((), "character", "decode", "not-scanned"),
+    rules=CatalogRule.catalog((), "character", "decode", "not-scanned", unit=CatalogRule.OCCURRENCES),
 )

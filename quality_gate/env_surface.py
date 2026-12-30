@@ -102,5 +102,7 @@ ADAPTER = AdapterDescriptor(
             "Using a broad declaration to hide undeclared access.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "read", "write", "computed"),
+    rules=CatalogRule.catalog(
+        ("python", "lisp", "bash"), "read", "write", "computed", unit=CatalogRule.OCCURRENCES,
+    ),
 )

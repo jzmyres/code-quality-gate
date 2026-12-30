@@ -180,7 +180,7 @@ class CloneGateTests(FixtureCase):
     def test_count_exceeded_fails(self) -> None:
         env = self.repeated_clone_env()
         self.clone_failure(
-            env, "occurs 2 times", "b.py:1-8", "c.py:1-8"
+            env, "value 16 exceeds threshold 0", "b.py:1-8", "c.py:1-8"
         )
 
 

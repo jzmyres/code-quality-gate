@@ -71,7 +71,7 @@ class LayerOrderTests(FixtureCase):
         completed, document = self.check()
         self.assertIn(
             "tree left.py:1, right.py:1: module_graph/cycle: Cyclic import "
-            "(left.py -> right.py -> left.py), component [left.py, right.py]: value 1 exceeds bound 0",
+            "(left.py -> right.py -> left.py), component [left.py, right.py]: value 2 exceeds bound 0",
             completed.stderr,
         )
         self.assertEqual(document["decision"], "rejected")

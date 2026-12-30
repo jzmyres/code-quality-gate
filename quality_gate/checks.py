@@ -20,7 +20,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import groupby
+from itertools import groupby, product
 from pathlib import Path, PurePosixPath
 from types import FrameType, MappingProxyType
 from typing import Final, TypedDict
@@ -98,8 +98,8 @@ _RUN_ERROR_FIELD: Final = "error"
 _PARTIAL: Final = "partial"
 _PREFLIGHT: Final = "preflight"
 BUILTIN_RULES: Mapping[str, tuple[CatalogRule, ...]] = {
-    **{check.name: CatalogRule.catalog((), *check.rules) for check in BUILTIN_CHECKS},
-    "profile": CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL),
+    **{c.name: CatalogRule.catalog((), *c.rules, unit=CatalogRule.OCCURRENCES) for c in BUILTIN_CHECKS},
+    "profile": CatalogRule.catalog((), "ruff-floor", kind=CatalogRule.REFUSAL, unit=CatalogRule.OCCURRENCES),
 }
 
 
@@ -141,6 +141,8 @@ class _CheckWorkspace:
     config: Config
     files: list[str]
     classes: dict[str, str]
+    settings_root: Path | None = None
+    ignore_suppressions: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -165,6 +167,8 @@ class CheckInventory:
     files: list[str]
     classes: dict[str, str]
     inventory_code: int
+    settings_root: Path | None = None
+    ignore_suppressions: bool = False
 
 
 _GATE_SOURCE: Final = Path(__file__).parent
@@ -335,6 +339,7 @@ _NO_NARROWING: Final = _ChangedOnly(checks=(), paths=frozenset())
 @dataclass(frozen=True, kw_only=True)
 class _CheckExecution:
     prior: dict[str, CheckResult] = field(default_factory=dict)
+    replay: tuple[CheckResult, ...] = ()
     base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     graph_cache: GraphCache | None = None
     changed_only: _ChangedOnly = _NO_NARROWING
@@ -348,6 +353,17 @@ class _DispatchDependencies:
     diff: DiffBaseOverride
     graph_cache: GraphCache
     changed_only: _ChangedOnly
+    completed: tuple[CheckResult, ...] = ()
+
+    @property
+    def replay(self) -> tuple[CheckResult, ...]:
+        """Use only completed replay checks for this exact revision."""
+        if self.diff.base is None:
+            return ()
+        commit = self.diff.base.commit
+        return tuple(
+            row for row in self.completed if (row.adapter, row.resolved_base) == ("fails_first", commit)
+        )
 
 
 @dataclass(frozen=True)
@@ -492,13 +508,16 @@ def _run_check(
             execution.prior,
             destination.evidence_dir,
             execution.base_override,
-            inventory_files=workspace.files,
+            inventory_files=workspace.files, replay=execution.replay,
             language_drivers=language_drivers(),
             graph_cache=execution.graph_cache, measure_static=_measure_static,
             changed_only=narrowed,
             preflight=narrowing.standalone,
             pending=not narrowing.unfinished.isdisjoint(check.required),
             partial_coverage=not (narrowing.uncertain | narrowing.deferred).isdisjoint(check.required),
+            settings_root=workspace.settings_root,
+            ignore_suppressions=workspace.ignore_suppressions,
+            builtin_rules=BUILTIN_RULES,
             continuations=narrowing.continuations,
             selection_note=narrowing.selection_note(check),
         )
@@ -553,6 +572,7 @@ def _builtin_result(
         findings=[
             {
                 ResultField.SUBJECT: row.subject, RULE_FIELD: row.rule, "message": row.message,
+                ResultField.VALUE: 1, ResultField.THRESHOLD: 0,
                 ResultField.BLOCKING: True,
             }
             for row in completion.violations
@@ -605,9 +625,11 @@ def _run_selected_check(
             workspace=_CheckWorkspace(
                 root=workspace.root, config=workspace.config,
                 files=workspace.files, classes=workspace.classes,
+                settings_root=workspace.settings_root,
+                ignore_suppressions=workspace.ignore_suppressions,
             ),
             execution=_CheckExecution(
-                prior=prior, base_override=dependencies.diff,
+                prior=prior, replay=dependencies.replay, base_override=dependencies.diff,
                 graph_cache=dependencies.graph_cache, changed_only=dependencies.changed_only,
             ),
             destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
@@ -751,7 +773,9 @@ class _ConfiguredDispatch:
             plan = self.dependencies.changed_only
             plan.select(check.id, self.completed, self.workspace.classes)
             visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
+            dependencies = self.dependencies
             if check_descriptor(check).compares_static:
+                dependencies = replace(dependencies, completed=tuple(self.completed.values()))
                 visible = set(self.completed) - set(plan.checks) - plan.deferred
             prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
             if check.id in plan.deferred:
@@ -761,7 +785,7 @@ class _ConfiguredDispatch:
                 self.directory,
                 prior,
                 workspace=self.workspace,
-                dependencies=self.dependencies,
+                dependencies=dependencies,
             )
             outcome.dependencies = self.closures[check.id]
             self.completed[check.id] = outcome
@@ -986,24 +1010,44 @@ def _prepare_dispatch(
     )
 
 
+def _static_checks(
+    config: Config, selected: list[str],
+) -> tuple[list[CheckDef], dict[str, Callable[[AdapterContext], CheckResult]]]:
+    checks: list[CheckDef] = []
+    subsets: dict[str, Callable[[AdapterContext], CheckResult]] = {}
+    for name in selected:
+        if (check := config.checks.get(name)) is None:
+            continue
+        descriptor = check_descriptor(check)
+        if descriptor.static_subset is not None:
+            check = replace(check, required=())
+            subsets[name] = descriptor.static_subset
+        checks.append(check)
+    return checks, subsets
+
+
 def _static_dispatch(
-    folder: Path, tree: AdapterContext, checks: list[CheckDef], prior: dict[str, CheckResult],
+    folder: Path, tree: AdapterContext, checks: list[CheckDef],
+    subsets: dict[str, Callable[[AdapterContext], CheckResult]],
 ) -> _ConfiguredDispatch:
     """Use the classified tree with its own evidence directory and inventory outcome."""
-    if Builtin.INVENTORY not in prior or Builtin.HYGIENE not in prior:
-        results: list[CheckResult] = []
-        _run_builtins(tree.root, tree.config, results, _NO_PROGRESS)
-        prior.update((result.id, result) for result in results)
-    code = int(prior[Builtin.INVENTORY].execution == ExecutionOutcome.RUN_ERROR)
+    results: list[CheckResult] = []
+    _run_builtins(tree.root, tree.config, results, _NO_PROGRESS)
+    prior = {result.id: result for result in results}
     folder.mkdir()
     dispatch = _prepare_dispatch(
-        folder, results=list(prior.values()),
+        folder, results=results,
         workspace=CheckInventory(
-            root=tree.root, config=tree.config, files=tree.inventory_files,
-            classes=tree.classes, inventory_code=code,
+            root=tree.root, config=tree.config, files=tree.inventory_files, classes=tree.classes,
+            inventory_code=int(prior[Builtin.INVENTORY].execution == ExecutionOutcome.RUN_ERROR),
+            settings_root=tree.settings_root, ignore_suppressions=tree.ignore_suppressions,
         ),
-        selection=_PolicySelection(selected_checks=checks, base_override=tree.base_override),
+        selection=_PolicySelection(
+            selected_checks=checks, base_override=tree.base_override,
+            changed_only=_ChangedOnly(checks=(), paths=frozenset(), runs=dict(subsets)),
+        ),
     )
+    dispatch.closures.update((name, set()) for name in subsets)
     dispatch.completed.update(prior)
     return dispatch
 
@@ -1020,40 +1064,25 @@ def _measure_static_job(job: _StaticJob) -> tuple[Path, str, _UnitDelivery]:
 
 @dataclass
 class _ComparisonQueue:
-    """Pair completed deliveries with their checkout and prioritize newly requested history."""
+    """Schedule candidate and base readers together in one worker pool."""
 
     candidate: _ConfiguredDispatch
     base: _ConfiguredDispatch
-    needs_base: Callable[[CheckResult], bool]
     pending: deque[_StaticJob] = field(default_factory=deque)
     started: dict[tuple[Path, str], _StaticJob] = field(default_factory=dict)
 
-    def compare(self, unit: _Unit) -> None:
-        """Reuse completed checks, scheduling only missing evidence on either side."""
-        missing: list[CheckDef] = []
-        ready: list[CheckDef] = []
-        for check in unit:
-            result = self.candidate.completed.get(check.id)
-            if result is None:
-                missing.append(check)
-            elif self.needs_base(result):
-                ready.append(check)
-        if missing:
-            self.pending.append((self.candidate, tuple(missing)))
-        if ready:
-            self.pending.appendleft((self.base, tuple(ready)))
-
     def next_job(self) -> tuple[str, _StaticJob] | None:
-        """Supply work whenever a slot opens, including history added during delivery."""
-        if not self.pending:
-            return None
-        job = self.pending.popleft()
-        dispatch, unit = job
-        self.started[dispatch.directory, unit[0].id] = job
-        return unit[0].id, job
+        """Supply work whenever a slot opens."""
+        while self.pending:
+            dispatch, unit = self.pending.popleft()
+            missing = tuple(check for check in unit if check.id not in dispatch.completed)
+            if missing:
+                self.started[dispatch.directory, missing[0].id] = (dispatch, missing)
+                return missing[0].id, (dispatch, missing)
+        return None
 
     def collect(self, job: _StaticJob, delivery: _UnitDelivery | None) -> None:
-        """Apply worker or local evidence before scheduling its historical counterpart."""
+        """Apply worker or local evidence for one completed unit."""
         dispatch, unit = job
         failures: tuple[_UnitDelivery, ...] = ()
         if delivery is not None:
@@ -1064,20 +1093,20 @@ class _ComparisonQueue:
         side = dispatch.directory.name
         for check in unit:
             print(f"change: {side} {check.id} finished", file=sys.stderr or sys.__stderr__, flush=True)
-        if dispatch is self.candidate:
-            self.compare(unit)
 
     def run(self, checks: list[CheckDef]) -> None:
         """Finish both sides of each dependency batch before starting its dependents."""
+        order = {"types": 0, "shape": 1, "clones": 2, "lint": 3, "module_graph": 4, "verification": 5}
+        limit = runner.Workers.default()
         for batch in _policy_batches(checks, self.candidate.closures):
-            for unit in batch:
-                self.compare(unit)
-            if runner.Workers.pool() == 1:
-                while self.pending:
-                    self.collect(self.pending.popleft(), None)
+            ordered = sorted(batch, key=lambda unit: order.get(unit[0].adapter, 6))
+            self.pending.extend(product((self.candidate, self.base), ordered))
+            if limit == 1:
+                for _, job in iter(self.next_job, None):
+                    self.collect(job, None)
             else:
                 with runner.Workers.concurrent(
-                    self.next_job, _measure_static_job, ordered=False,
+                    self.next_job, _measure_static_job, limit=limit, ordered=False,
                 ) as deliveries:
                     for directory, name, delivery in deliveries:
                         self.collect(self.started.pop((directory, name)), delivery)
@@ -1085,17 +1114,20 @@ class _ComparisonQueue:
 
 def _measure_static(
     context: AdapterContext, historic: AdapterContext, selected: list[str],
-    needs_base: Callable[[CheckResult], bool],
 ) -> tuple[dict[str, CheckResult], dict[str, CheckResult]]:
-    """Schedule base readers as soon as candidate evidence requires them, in one pool."""
-    checks = [context.config.checks[name] for name in selected]
+    """Measure every selected reader on both candidate and base in one pool."""
+    checks, subsets = _static_checks(context.config, selected)
     with Scratch.directory(prefix="qg-static-") as directory:
-        candidate = _static_dispatch(Path(directory) / "candidate", context, checks, dict(context.prior))
-        base = _static_dispatch(Path(directory) / "base", historic, checks, {})
-        _ComparisonQueue(candidate, base, needs_base).run(checks)
-        return candidate.completed, {
-            name: result for name, result in base.completed.items() if needs_base(candidate.completed[name])
-        }
+        root = Path(directory)
+        candidate = _static_dispatch(
+            root / "candidate", replace(context, ignore_suppressions=True), checks, subsets,
+        )
+        base = _static_dispatch(root / "base", replace(historic, ignore_suppressions=True), checks, subsets)
+        _ComparisonQueue(candidate, base).run(checks)
+        return (
+            {k: candidate.completed[k] for k in selected if k in candidate.completed},
+            {k: base.completed[k] for k in selected if k in base.completed},
+        )
 
 
 def _not_run(check: CheckDef, reason: str) -> CheckResult:
@@ -1805,6 +1837,9 @@ _NO_FIXTURE: Final = MappingProxyType({
         "a fixture over the standard bound is over this repository's own bound",
     ("tests/leak", "lisp"):
         "the Emacs Lisp suite has no interpreter state leak measurement",
+    ("shape/complexity", "python"): "compared by change, not standalone shape",
+    ("shape/complexity", "lisp"): "compared by change, not standalone shape",
+    ("shape/complexity", "bash"): "compared by change, not standalone shape",
 })
 _NO_FLAG_FIXTURE: Final = MappingProxyType({
     ("source_chars/decode", "any"):

@@ -40,22 +40,34 @@ rule.
 
 ## Part limits and spread rules
 
-Each standard limit above zero on a part (a function, a file or a test) names the catalog rule that
-reports the same work spread over more parts. Registration refuses an adapter with such a limit and no
-rule, and `qg.py catalog` refuses a rule that no check reports. No policy entry enables or changes them.
+Every positive limit on a part must declare either a catalog rule that reports the same work spread
+over more parts (`spread_rules`), or an explicit non-blank reason (`spread_exceptions`).
+Registration refuses any positive limit that omits both, any blank exception, and any declared
+spread rule missing from the catalog (even if an exception is also present). `qg.py catalog`
+refuses the same gaps. No policy entry enables or changes them.
 
 | Limit | How it can be spread | Rule |
 | --- | --- | --- |
-| `crap` threshold | one function's branches over several functions | `shape/RC` |
 | `module_depth` threshold | one file's used names over several files | `module_depth/move` |
 | `test_cost` threshold and `max_changed_test_cost_medians` | one test's statements over several tests | `test_cost/split` |
-| `lint` `pylint.max-args` | one function's parameters over several functions | `shape/CPF` |
-| `shape` `max_chain` | one call chain over several chains | `shape/CPF` |
-| `shape` `clone_min_tokens` and `clone_similarity` | one repeated body over several helpers | `shape/CPF` |
 | `clones` `min_tokens` | one repeated text over several functions | `shape/RFB` |
 
-A part that has a direct test or a second caller is not a fragment to CPF, and RC judges only `refactor (`
-commits. Three catalog fixtures hold the same work for each limit,
+Three catalog fixtures hold the same work for each declared spread rule,
 `tests/fixtures/catalog/spread-ADAPTER-LIMIT-{over,spread,reduced}.toml`: one part over the limit, which
 the limit's check reports; parts that each meet the limit, which the named rule reports while the original limit passes; and
 the work reduced, on which neither check reports anything.
+
+Five positive limits are explicitly listed in `spread_exceptions` after retiring `shape/CPF` and
+making `shape/RC` count decisions (`CC - 1`):
+
+| Limit | Reason |
+| --- | --- |
+| `lint` `pylint.max-args` | no single-tree rule detects splitting parameters across helpers |
+| `shape` `max_chain` | single-tree `shape/SCC` stops at fan-out |
+| `shape` `clone_min_tokens` | decision totals ignore straight-line duplicate bodies |
+| `shape` `clone_similarity` | decision totals ignore straight-line duplicate bodies |
+| `crap` `threshold` | `crap` does not fold; `change`'s `shape/complexity` rejects individual debt increases and caps credit at removed decisions |
+
+Regression fixtures in `tests/fixtures/catalog/` remain for `lint` `pylint.max-args`, `shape`
+`max_chain` and `shape` `clone_min_tokens` to document that those spread shapes escape the
+remaining checks.

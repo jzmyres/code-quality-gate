@@ -1,9 +1,0 @@
-rule = "shape/RFB"
-language = "python"
-expect = "flag"
-
-[files]
-"README.md" = "# fixture\n"
-".gitignore" = "__pycache__/\n"
-"quality-gate.toml" = "schema = 2\npython_import_roots = [\"src\"]\n\n[api_shape]\nerror_root = \"greeting.GreetingError\"\n\n[checks.tests]\nadapter = \"tests\"\n[checks.tests.python]\nrun = [\"{python}\", \"-m\", \"unittest\", \"discover\", \"-s\", \"tests\"]\ntests_pattern = \"^Ran (\\\\d+) tests? in\"\n"
-"src/mod.py" = "def first(value):\n    value = value + 1\n    value = value * 2\n    value = value - 3\n    value = value / 4\n    value = value * 5\n    value = value - 6\n    value = value / 7\n    value = value * 8\n    value = value - 9\n    value = value + 10\n    value = value / 11\n    value = value - 12\n    return value + 13\n\n\ndef second(item):\n    item = item + 1\n    item = item * 2\n    item = item - 3\n    item = item / 4\n    item = item * 5\n    item = item - 6\n    item = item / 7\n    item = item * 8\n    item = item - 9\n    item = item + 10\n    item = item / 11\n    item = item - 12\n    return item - 13\n\n\nfirst(1)\nsecond(2)\n"

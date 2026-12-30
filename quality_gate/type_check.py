@@ -30,6 +30,7 @@ class TypesSpec:
     """Set the time allowance and import roots for the pinned type checker process."""
     budget_seconds: int
     python_import_roots: tuple[str, ...] = Config.python_import_roots
+    ignore_suppressions: bool = False
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -40,7 +41,11 @@ def _run(context: AdapterContext) -> CheckResult:
     spec, run, selected, _ = adapter_selection(context)
     if not isinstance(spec, TypesSpec):
         raise GateError(f"{context.check.id}: expected a types specification")
-    spec = replace(spec, python_import_roots=context.config.python_import_roots)
+    spec = replace(
+        spec,
+        python_import_roots=context.config.python_import_roots,
+        ignore_suppressions=context.ignore_suppressions,
+    )
     return measure_diagnostics(run, "type", partial(collect, context, spec, selected, driver_for))
 
 
@@ -79,7 +84,7 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        CatalogRule(MYPY, ("python",), delegated=True),
-        *CatalogRule.catalog(("python",), "cast", "dynamic-attribute"),
+        CatalogRule(MYPY, ("python",), delegated=True, unit=CatalogRule.OCCURRENCES, diagnostic_code=True),
+        *CatalogRule.catalog(("python",), "cast", "dynamic-attribute", unit=CatalogRule.OCCURRENCES),
     ),
 )

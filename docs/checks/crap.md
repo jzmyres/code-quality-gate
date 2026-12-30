@@ -176,3 +176,16 @@ files with trace evidence are scored. A repeated function keeps its own subject,
 zero coverage.
 The [shared CRAP scorer](#scoring) reports `cc`, `statements` and `executed`.
 The metric version is `shell-xtrace/1`.
+
+## Relation to `shape/complexity` and known limits
+
+`crap` itself does not fold helpers across endpoints: a function split into parts that each meet the
+CRAP limit (or are covered) passes the standing `crap` check. `shape/CPF` and `shape/GSPLIT` are
+retired in favor of decision-counting `shape/RC` and `change`'s call-graph-free `shape/complexity`
+rule, which rejects debt increases per function. Credit for falling excess cannot exceed
+the number of removed decisions. See [shape](shape.md) for matching and growth rules.
+
+Known trade-offs and limits: unrelated deletions can mask decision growth in the total;
+the standing `crap` check accepts a split; decisions hidden in lookup tables or dynamic calls are
+not counted as decisions; a split accepted in one change is ordinary code for the next (a pinned
+base still sees it); deleting a needed check is not distinguished statically.

@@ -136,5 +136,5 @@ ADAPTER = AdapterDescriptor(
             "Using compatibility as the rationale for a default.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "compat-shim"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "compat-shim", unit=CatalogRule.OCCURRENCES),
 )

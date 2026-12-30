@@ -45,6 +45,8 @@ _NOT_PROVEN = {
     "hygiene/unsupported-file any": _NEEDS_PATH_TYPE,
     "hygiene/unreadable-file any": _NEEDS_PERMISSION,
     "hygiene/oversized-file any": "a fixture over the standard bound is over this repository's own bound",
+    **{f"shape/complexity {language}": "compared by change, not standalone shape"
+       for language in _LANGUAGES},
 }
 _POLICY = """\
 schema = 2
@@ -132,6 +134,8 @@ class CatalogFixtureTests(_CatalogCase):
         proven = self.prove_files(*(f"{adapter}-*-{language}-*.toml" for language in languages))
         for rule in adapters.ADAPTERS[adapter].rules:
             for language in set(rule.languages).intersection(languages):
+                if f"{adapter}/{rule.id} {language}" in _NOT_PROVEN:
+                    continue
                 for verdict in ("flag", "pass"):
                     self.assertIn(f"{adapter}/{rule.id} {language} {verdict} {verdict}", proven)
 
@@ -298,9 +302,6 @@ class CatalogFixtureTests(_CatalogCase):
     def test_replay_leftovers(self) -> None:
         self.prove_files("fails_first-leftover-*.toml")
 
-    def test_only_the_named_rules_lack_a_fixture(self) -> None:
-        self.assertEqual(self.missing_without(), _UNBUILT_GAPS)
-
     def test_a_deleted_fixture_is_named(self) -> None:
         self.assertEqual(
             self.missing_without("tests-failure-python-pass.toml"),
@@ -312,17 +313,17 @@ class CatalogBoundTests(_CatalogCase):
     enforce_profile = True
 
     def test_a_raised_standard_bound_fails_its_flag_fixtures(self) -> None:
+        self.assertEqual(self.missing_without(), _UNBUILT_GAPS)
         cases = {
             "max_chain": (shape, "DEFAULT_MAX_CHAIN", 7, "shape-SCC"),
             "clone_min_tokens": (shape, "DEFAULT_CLONE_MIN_TOKENS", 31, "shape-RFB"),
             "clone_similarity": (shape, "DEFAULT_CLONE_SIMILARITY", 0.951, "shape-RFB-similarity"),
-            "threshold": (crap, "DEFAULT_CRAP_THRESHOLD", 7.0, "shape-CPF"),
         }
         limits = {
             name for adapter in adapters.ADAPTERS.keys() & {*_CODE_SHAPE, *_ANALYSER_AND_POLICY}
             for name, _standard in adapters.ADAPTERS[adapter].profile_rule.limits
         }
-        self.assertEqual(limits | {"threshold"}, set(cases) | {"pylint.max-args"})
+        self.assertEqual(limits, set(cases) | {"pylint.max-args"})
         for name, (module, default, raised, prefix) in cases.items():
             with self.subTest(bound=name):
                 shutil.rmtree(self.cases())

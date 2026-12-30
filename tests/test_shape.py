@@ -28,7 +28,7 @@ __all__ = ()
 
 
 ELISP_CASES = {
-    "CPF": (
+    "extract": (
         """(defun measure (value)
   (when value 1) (when value 2) (when value 3)
   (when value 4) (when value 5) (when value 6))
@@ -62,7 +62,7 @@ ELISP_CASES = {
 }
 
 SHELL_CASES = {
-    "CPF": (
+    "extract": (
         """measure() {
     if probe; then :; fi
     if probe; then :; fi
@@ -287,23 +287,22 @@ class SharedShapeTests(FixtureCase):
         self.assertEqual(report_field(check, int, "measurement", "functions"), functions, output(result))
 
     def test_elisp_rules(self) -> None:
+        """Keep local findings without reporting an extraction that preserves decisions."""
         self.configure_shape("el")
         self.add_file("tests/shape-suite.el", """\
 (ert-deftest shape-exports ()
-  (should (measure t))
   (should (scc-first))
   (should (rfb-first 1))
   (should (rfb-second 2))
   (should (export-value 1)))
 """)
-        self.add_file("src/cpf.el", ELISP_CASES["CPF"][0])
+        self.add_file("src/extract.el", ELISP_CASES["extract"][0])
         self.commit_all("fixture base")
         for rule, (_, after) in ELISP_CASES.items():
             self.add_file(f"src/{rule.lower()}.el", after)
         self.add_file("src/uncalled.el", "(defmacro shape--forgotten () (list #'shape--forgotten))\n")
 
         self.assert_single_shape_run({
-            "src/cpf.el": "CPF",
             "src/ptw-su.el": "PTW-SU",
             "src/scc.el": "SCC",
             "src/rfb.el": "RFB",
@@ -342,29 +341,8 @@ class SharedShapeTests(FixtureCase):
         rules = {report_text(item, "measurement", "rule") for item in report_rows(check, "findings")}
         self.assertEqual(rules, set(), output(result))
 
-    def test_elisp_cpf_counts_value_references(self) -> None:
-        self.assert_elisp_cpf_reference("#'my-tabs-update-tab-line")
-
-    def test_elisp_cpf_counts_quoted_symbols(self) -> None:
-        self.assert_elisp_cpf_reference("'my-tabs-update-tab-line")
-
-    def test_elisp_cpf_ignores_bare_symbols(self) -> None:
-        before, after = ELISP_CASES["CPF"]
-        self.add_file("tests/shape-suite.el", "")
-        hook = "(add-hook 'after-change-major-mode-hook my-tabs-update-tab-line)"
-        source = after.replace("(step value)", f"(my-tabs-update-tab-line value) {hook}")
-        source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
-        self.assert_rules({"CPF": (before, source)})
-
-    def assert_elisp_cpf_reference(self, reference: str) -> None:
-        before, after = ELISP_CASES["CPF"]
-        self.add_file("tests/shape-suite.el", "")
-        hook = f"(add-hook 'after-change-major-mode-hook {reference})"
-        source = after.replace("(step value)", f"(my-tabs-update-tab-line value) {hook}")
-        source = source.replace("(defun step ", "(defun my-tabs-update-tab-line ")
-        self.assert_rules({"clean": (before, source)})
-
     def test_shell_rules(self) -> None:
+        """Report the tree findings without charging a split inside the same shell file."""
         self.add_file("tests/shape-suite.sh", "#!/bin/bash\nsuite_setup\n")
         self.configure_shape("sh")
         for rule, (before, _) in SHELL_CASES.items():
@@ -375,7 +353,6 @@ class SharedShapeTests(FixtureCase):
         self.add_file("src/uncalled.sh", "forgotten() { :; }\n")
 
         self.assert_single_shape_run({
-            "src/cpf.sh": "CPF",
             "src/ptw-su.sh": "PTW-SU",
             "src/scc.sh": "SCC",
             "src/rfb.sh": "RFB",
@@ -421,9 +398,9 @@ class SharedShapeTests(FixtureCase):
         self.write_config(self.read_file("quality-gate.toml") + '\n[checks.unused]\nadapter = "unused"\n')
         self.commit_all("fixture base")
         self.add_file("src/sample.sh", """\
-step() { :; }
-cleanup() { :; }
-install() { step; trap cleanup EXIT; }
+step() { printf "%s" "$@"; }
+cleanup() { printf "%s" "$@"; }
+install() { step one; trap cleanup EXIT; }
 run_step step
 steps=(cleanup)
 """)
@@ -434,7 +411,7 @@ steps=(cleanup)
             [(row["rule"], report_text(row, "measurement", "name"))
              for check in ("shape", "unused")
              for row in report_rows(self.check_by_id(document, check), "findings")],
-            [("shape/CPF", "step"), ("shape/CPF", "cleanup"), ("unused/definition", "install")],
+            [("shape/PTW-SU", "step"), ("shape/PTW-SU", "cleanup"), ("unused/definition", "install")],
         )
 
     def test_duplicate_definitions_keep_each_finding_with_its_line(self) -> None:
@@ -442,15 +419,18 @@ steps=(cleanup)
         self.commit_all("fixture base")
         self.add_file(
             "src/dupes.py",
-            "def same():\n    return 1\n\n\ndef same():\n    return 2\n\n\n"
-            "def caller():\n    return same()\n",
+            "def same(x):\n    return str(x)\n\n\ndef same(x):\n    return str(x)\n\n\n"
+            "def caller(x):\n    return same(x)\n",
         )
         self.add_file(
             "src/dupes.el",
-            "(defun same () 1)\n(defun same () 2)\n(defun caller () (same))\n(caller)\n",
+            '(defun same (x) (format "%s" x))\n(defun same (x) (format "%s" x))\n'
+            "(defun caller (x) (cons (same x) 1))\n(caller 1)\n",
         )
         self.add_file(
-            "src/dupes.sh", "same() { :; }\nsame() { :; }\ncaller() { same; }\ncaller\n",
+            "src/dupes.sh",
+            'same() { printf "%s" "$@"; }\nsame() { printf "%s" "$@"; }\n'
+            "caller() { same one; }\ncaller\n",
         )
         result, document = self.run_json("--only", "shape", env=self.default_tool_env())
         check = self.check_by_id(document, "shape")
@@ -462,11 +442,11 @@ steps=(cleanup)
         }
         reported: dict[str, dict[str, int]] = {path: {} for path in expected}
         for row in report_rows(check, "findings"):
-            helper = report_text(row, "measurement", "helper")
-            location = report_rows(row, "locations")[-1]
+            self.assertEqual(row["rule"], "shape/PTW-SU")
+            location = report_rows(row, "locations")[0]
             path = report_text(location, "path")
-            self.assertTrue(report_text(row, "subject").startswith(f"CPF {helper} ->"))
-            reported[path][helper] = report_field(location, int, "start_line")
+            subject = report_text(row, "subject").removeprefix("PTW-SU ").split(" -> ", 1)[0]
+            reported[path][subject] = report_field(location, int, "start_line")
         self.assertEqual(reported, expected, output(result))
         driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.BASH)
         with caller_environment(self.default_tool_env()):

@@ -39,21 +39,34 @@ class CatalogRule:
     """
     FINDING: ClassVar[str] = "finding"
     REFUSAL: ClassVar[str] = "refusal"
+    OCCURRENCES: ClassVar[str] = "occurrences"
+    EXCESS: ClassVar[str] = "excess"
+    EDGES: ClassVar[str] = "edges"
+    NODES: ClassVar[str] = "nodes"
+    UNITS: ClassVar[frozenset[str]] = frozenset({OCCURRENCES, EXCESS, EDGES, NODES})
     id: str
     languages: tuple[str, ...]
+    unit: str = field(kw_only=True)
     delegated: bool = field(default=False, kw_only=True)
+    diagnostic_code: bool = field(default=False, kw_only=True)
     kind: str = field(default=FINDING, kw_only=True)
     compares: str | None = field(default=None, kw_only=True)
     comparison_only: bool = field(default=False, kw_only=True)
 
+    def __post_init__(self) -> None:
+        if self.unit not in self.UNITS:
+            choices = ", ".join(sorted(self.UNITS))
+            raise ValueError(f"rule {self.id!r}: expected unit in {choices}, got {self.unit!r}")
+
     @staticmethod
     def catalog(
-        languages: tuple[str, ...], *identifiers: str, kind: str = FINDING,
+        languages: tuple[str, ...], *identifiers: str, unit: str, kind: str = FINDING,
         compares: str | None = None, comparison_only: bool = False,
     ) -> tuple["CatalogRule", ...]:
         """Name the kinds of finding an adapter's own readers report for LANGUAGES."""
         return tuple(
-            CatalogRule(identifier, languages, kind=kind, compares=compares, comparison_only=comparison_only)
+            CatalogRule(identifier, languages, unit=unit, kind=kind, compares=compares,
+                        comparison_only=comparison_only)
             for identifier in identifiers
         )
 
@@ -69,6 +82,7 @@ class ProfileRule:
     threshold_reason: str | None = field(default=None, kw_only=True)
     limit_reasons: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     spread_rules: Mapping[str, str] = field(default_factory=dict, kw_only=True)
+    spread_exceptions: Mapping[str, str] = field(default_factory=dict, kw_only=True)
     coverage_priority: int = field(default=0, repr=False, kw_only=True)
     measured_languages: Callable[[LanguageRegistry], Collection[str]] | None = field(
         default=None, repr=False, kw_only=True,
@@ -81,11 +95,14 @@ class ProfileRule:
             raise ValueError("ProfileRule cannot have both a driver and repository_wide=True")
 
     def spread_gaps(self, catalog: Collection[str]) -> list[str]:
-        """List each limit above zero whose spread rule is missing from CATALOG."""
+        """List each positive limit lacking a spread rule in CATALOG or an explicit exception."""
+        rules = dict(self.spread_rules)
+        for key, limit in (("threshold", self.threshold), *self.limits):
+            if limit and not self.spread_exceptions.get(key, "").strip():
+                rules.setdefault(key, "")
         return [
             f"limit {key} names no rule for the same work spread over more parts"
-            for key, bound in (("threshold", self.threshold or 0), *self.limits)
-            if bound > 0 and self.spread_rules.get(key) not in catalog
+            for key, rule in rules.items() if rule not in catalog
         ]
 
     def supports(self, language: str, drivers: LanguageRegistry) -> bool:
@@ -197,6 +214,7 @@ class AdapterDescriptor:
     with_language: Callable[[AdapterDescriptor, str], AdapterDescriptor] | None = None
     read_languages: Callable[[AdapterContext], Mapping[str | None, Sequence[str]]] | None = None
     source_gaps: Callable[[AdapterContext], Sequence[SourceGap]] | None = None
+    static_subset: Callable[[AdapterContext], CheckResult] | None = None
     configuration_inputs: Callable[[CheckDef], Iterable[str]] = lambda _check: ()
     OCCURRENCE_FAILURE_WORDING: ClassVar[str] = "occurrences"
 
@@ -430,10 +448,11 @@ class AdapterContext:
     prior: dict[str, CheckResult]
     evidence_dir: Path
     base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
+    replay: tuple[CheckResult, ...] = field(default=(), kw_only=True)
     inventory_files: list[str] = field(kw_only=True)
     language_drivers: LanguageRegistry = field(kw_only=True)
     measure_static: Callable[
-        [AdapterContext, AdapterContext, list[str], Callable[[CheckResult], bool]],
+        [AdapterContext, AdapterContext, list[str]],
         tuple[dict[str, CheckResult], dict[str, CheckResult]],
     ] | None = field(default=None, kw_only=True)
     graph_cache: GraphCache | None = field(default=None, kw_only=True)
@@ -442,6 +461,9 @@ class AdapterContext:
     selection_note: str = field(default="", kw_only=True)
     pending: bool = field(default=False, kw_only=True)
     partial_coverage: bool = field(default=False, kw_only=True)
+    settings_root: Path | None = field(default=None, kw_only=True)
+    ignore_suppressions: bool = field(default=False, kw_only=True)
+    builtin_rules: Mapping[str, tuple[CatalogRule, ...]] = field(default_factory=dict, kw_only=True)
     continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(
         default_factory=dict, kw_only=True,
     )

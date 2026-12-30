@@ -248,5 +248,6 @@ ADAPTER = AdapterDescriptor(
         ("python", "lisp"),
         "constant_argument", "unused_default", "unchanged_defcustom",
         "single_entry_dispatch", "single_implementation",
+        unit=CatalogRule.OCCURRENCES,
     ),
 )

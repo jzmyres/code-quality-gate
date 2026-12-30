@@ -1,8 +1,10 @@
 """Evaluate and report diagnostics gathered through the language registry."""
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass, field
+import contextlib
+import shutil
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import NamedTuple
@@ -10,20 +12,14 @@ from typing import NamedTuple
 from . import static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    run_readers,
-    skip_language,
-    AdapterContext,
-    AdapterDescriptor,
-    ProfileRule,
-    adapter_selection,
-    spec_budget,
-    language_measurement,
-    CatalogRule,
+    AdapterContext, AdapterDescriptor, CatalogRule, ProfileRule, adapter_selection,
+    language_measurement, run_readers, skip_language, spec_budget,
 )
 from .files import Repository, partition_languages, source_languages
-from .gate_result import CheckResult, CheckRun, Measurement, measurement_payload
+from .gate_result import CheckResult, CheckRun, measurement_payload
 from .graph_evidence import SourceReadError
 from .policy import CheckDef, ConfigDocument, GateError, Layer, ParsedSpec, PolicyTable, RawTable
+from .runner import Scratch
 
 
 @dataclass(frozen=True)
@@ -32,6 +28,8 @@ class LintSpec:
     load_path: tuple[str, ...]
     budget_seconds: int
     ruff_config: str | None = None
+    settings_root: Path | None = None
+    ignore_suppressions: bool = False
 
     @property
     def ruff_path(self) -> str:
@@ -41,8 +39,7 @@ class LintSpec:
 
 _DEFAULT_RUFF_CONFIG = "ruff.toml"
 RUFF_FLOOR_RULES = (
-    "E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", "FBT", "PLR0913",
-    "D100", "D101", "D102", "D103",
+    "E", "F", "W", "B", "N", "ANN", "RUF100", "PLR0124", "FBT", "PLR0913", "D100", "D101", "D102", "D103",
 )
 RUFF_LINE_LENGTH = "line-length"
 RUFF_MAX_LINE_LENGTH = "pycodestyle.max-line-length"
@@ -50,9 +47,7 @@ RUFF_MAX_ARGS = "pylint.max-args"
 RUFF_FLOOR_LIMITS = {RUFF_LINE_LENGTH: 110, RUFF_MAX_LINE_LENGTH: 110, RUFF_MAX_ARGS: 5}
 _RUFF_CONFIG_NAMES = (_DEFAULT_RUFF_CONFIG, ".ruff.toml", ConfigDocument.PROJECT_NAME)
 _EXTEND_PER_FILE = "extend-per-file-ignores"
-RUFF_IGNORE_SETTINGS = frozenset({
-    "ignore", "extend-ignore", "per-file-ignores", _EXTEND_PER_FILE,
-})
+RUFF_IGNORE_SETTINGS = frozenset({"ignore", "extend-ignore", "per-file-ignores", _EXTEND_PER_FILE})
 
 
 def ruff_limits(settings: RawTable) -> dict[str, int]:
@@ -95,12 +90,7 @@ class Diagnostic:
     rule: str
     message: str
     catalog_rule: str = field(kw_only=True)
-
-
-def _diagnostic_detail(row: Diagnostic) -> dict[str, str | int]:
-    return {
-        "path": row.path, "line": row.line, "rule": row.rule, "message": row.message,
-    }
+    incomplete: bool = field(default=False, kw_only=True)
 
 
 class LintToolError(GateError):
@@ -113,9 +103,10 @@ type DiagnosticDriver[Spec] = Callable[[Path, list[str], Spec], list[Diagnostic]
 
 
 class _DiagnosticBatch(NamedTuple):
-    """Keep the tool diagnostics."""
+    """Keep ordered diagnostics and the complete reason comparison evidence was withheld."""
 
     diagnostics: list[Diagnostic]
+    reason: str
 
 
 def collect[Spec](
@@ -129,16 +120,9 @@ def collect[Spec](
         lambda _language, driver, paths: driver(context.root, paths, spec),
         missing=skip_language,
     )
-    return _DiagnosticBatch(sorted(diagnostics))
-
-
-def _report(diagnostics: list[Diagnostic]) -> Measurement:
-    """Prepare the structured measurement for the diagnostics."""
-    report: dict[str, list[dict[str, str | int]]] = {
-        "diagnostics": [_diagnostic_detail(row) for row in diagnostics],
-        "not_measured": [],
-    }
-    return measurement_payload(report)
+    ordered = sorted(diagnostics)
+    reason = "; ".join(f"{row.path}:{row.line}: {row.message}" for row in ordered if row.incomplete)
+    return _DiagnosticBatch(ordered, reason)
 
 
 def measure_diagnostics(
@@ -150,21 +134,44 @@ def measure_diagnostics(
     except SourceReadError as error:
         return run.failed(error)
     except GateError as error:
-        return run.stopped(str(error))
-    findings = static_findings.aggregate(
-        run.check.adapter,
-        (
-            static_findings.Occurrence.from_line(
-                row.path, row.line, (row.rule, row.message), _diagnostic_detail(row),
-                rule=f"{run.check.adapter}/{row.catalog_rule}",
-            )
-            for row in batch.diagnostics
-        ),
-    )
-    return run.judge(
-        findings, f"{len(batch.diagnostics)} {noun} diagnostics measured",
-        _report(batch.diagnostics),
-    )
+        return run.stopped(str(error), measurement={"incomplete": True})
+    adapter = run.check.adapter
+    occurrences: list[static_findings.Occurrence] = []
+    details: list[dict[str, str | int]] = []
+    for row in batch.diagnostics:
+        detail: dict[str, str | int] = {
+            "path": row.path, "line": row.line, "rule": row.rule, "message": row.message,
+        }
+        details.append(detail)
+        occurrences.append(static_findings.Occurrence.from_line(
+            row.path, row.line, (row.rule, row.message), detail, rule=f"{adapter}/{row.catalog_rule}",
+        ))
+    findings = static_findings.aggregate(adapter, occurrences)
+    report = measurement_payload({
+        "diagnostics": details,
+        "not_measured": [],
+        "incomplete": bool(batch.reason),
+    })
+    result = run.judge(findings, f"{len(batch.diagnostics)} {noun} diagnostics measured", report)
+    result.reason = batch.reason or result.reason
+    return result
+
+
+@contextlib.contextmanager
+def scratch_overlay(
+    root: Path, files: Sequence[str], overrides: Mapping[str, bytes],
+) -> Iterator[Path]:
+    """Expose FILES inside a scratch directory with OVERRIDES, or yield ROOT when empty."""
+    if not overrides:
+        yield root
+        return
+    with Scratch.directory(prefix="qg-unsuppressed-") as directory:
+        target = Path(directory)
+        for path in files:
+            dst = target / path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(overrides[path]) if path in overrides else shutil.copy2(root / path, dst)
+        yield target
 
 
 def _run(context: AdapterContext) -> CheckResult:
@@ -174,6 +181,9 @@ def _run(context: AdapterContext) -> CheckResult:
     )
     spec, run, selected, _ = adapter_selection(context)
     assert isinstance(spec, LintSpec)
+    if context.settings_root is not None or context.ignore_suppressions:
+        spec = replace(spec, settings_root=context.settings_root or spec.settings_root,
+                       ignore_suppressions=context.ignore_suppressions)
     return measure_diagnostics(run, "lint", partial(collect, context, spec, selected, driver_for))
 
 
@@ -181,10 +191,7 @@ def _safe_relative(value: str, target: Path) -> bool:
     return bool(value.strip()) and "\0" not in value and not target.is_absolute() and ".." not in target.parts
 
 
-_PATH_TYPE_LABELS: dict[Callable[[Path], bool], str] = {
-    Path.is_file: "regular file",
-    Path.is_dir: "directory",
-}
+_PATH_LABELS: dict[Callable[[Path], bool], str] = {Path.is_file: "regular file", Path.is_dir: "directory"}
 
 
 def validate_relative_path(
@@ -193,7 +200,7 @@ def validate_relative_path(
     """Validate an Emacs check path against the repository root when supplied."""
     if root is None:
         return
-    kind = _PATH_TYPE_LABELS[matches]
+    kind = _PATH_LABELS[matches]
     target = Path(value)
     if not _safe_relative(value, target):
         raise table.error(field, f"a repository-relative {kind}", repr(value))
@@ -254,7 +261,12 @@ ADAPTER = AdapterDescriptor(
         limit_reasons={
             RUFF_MAX_ARGS: "Ruff PLR0913 bounds a function's parameters at the standard floor",
         },
-        spread_rules={RUFF_MAX_ARGS: "shape/CPF"},
+        spread_exceptions={
+            RUFF_MAX_ARGS: (
+                "uncovered after retiring shape/CPF: no single-tree rule detects splitting "
+                "parameters across helpers"
+            ),
+        },
     ),
     layer=Layer.DETAIL,
     full_measurement_reason="lint configuration and Emacs load inputs require the full batch",
@@ -272,9 +284,11 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        CatalogRule("ruff", ("python",), delegated=True),
-        CatalogRule("shellcheck", ("bash",), delegated=True),
-        CatalogRule("byte-compile", ("lisp",), delegated=True),
-        CatalogRule("checkdoc", ("lisp",), delegated=True),
+        CatalogRule("ruff", ("python",), delegated=True, unit=CatalogRule.OCCURRENCES, diagnostic_code=True),
+        CatalogRule(
+            "shellcheck", ("bash",), delegated=True, unit=CatalogRule.OCCURRENCES, diagnostic_code=True,
+        ),
+        CatalogRule("byte-compile", ("lisp",), delegated=True, unit=CatalogRule.OCCURRENCES),
+        CatalogRule("checkdoc", ("lisp",), delegated=True, unit=CatalogRule.OCCURRENCES),
     ),
 )

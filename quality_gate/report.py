@@ -377,13 +377,13 @@ def _print_results(results: list[CheckResult]) -> None:
     for result in results:
         summary = _summary_line(result)
         if result.is_satisfied():
-            print(summary, flush=True)
+            print(summary, *result.best_lines, sep="\n", flush=True)
         else:
             affected.add(result.id)
             affected.update(result.dependencies)
             blocking = _finding_lines(result)
             notes = _failure_notes(result, blocking)
-            print(summary, *blocking, *notes, sep="\n", file=sys.stderr, flush=True)
+            print(summary, *blocking, *result.best_lines, *notes, sep="\n", file=sys.stderr, flush=True)
     for result in results:
         if result.id in affected:
             for line in result.resource_lines:

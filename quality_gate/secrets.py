@@ -200,6 +200,7 @@ def _scan(binary: Path, root: Path, directory: Path, selected: Iterable[str]) ->
         rows.append({
             ResultField.SUBJECT: label, RULE_FIELD: rule, DIAGNOSTIC_CODE_FIELD: coordinate.rule,
             ResultField.LINE: coordinate.start_line, "column": coordinate.start_column,
+            "value": 1, "threshold": 0,
             ResultField.BLOCKING: True,
         })
     return _Scan(child, rows)
@@ -275,5 +276,5 @@ ADAPTER = AdapterDescriptor(
             "Tracking checksums or declaring a digest as public to excuse a finding.",
         ),
     ),
-    rules=CatalogRule.catalog((), "secret"),
+    rules=CatalogRule.catalog((), "secret", unit=CatalogRule.OCCURRENCES),
 )

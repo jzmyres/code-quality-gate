@@ -73,19 +73,63 @@ The owners appear in file and line order. The JSON `measurement` carries `litera
 each owner with its `path`, `line`, qualified `name`, `kind` and own sorted `literals`.
 
 The `vocabulary-literal` finding also catches a single member of a declared table written
-outside the expression that declares it. In Python it covers comparison operands, literal match
+outside the expression that declares it, when code selects from that table with a non-constant key
+(directly, through a local alias, or by passing the table to a function that selects from that
+parameter). Selection means Python read subscript, `.get`, `in`, or `not in`; Emacs Lisp lookup or
+membership calls (`assq`, `assoc`, `assoc-string`, `assoc-default`, `assq-default`, `alist-get`,
+`rassq`, `rassoc`, `cl-assoc`, `memq`, `member`, `memql`, `member-ignore-case`, `cl-member`,
+`cl-find`, `cl-position`, `plist-get`, `plist-member`, `lax-plist-get`, `cl-getf`, `map-elt`,
+`seq-contains-p`); or Bash array subscripting (`${table[$key]}` excluding constant subscripts, `@`,
+and `*`) and `[[ -v table[$key] ]]`. Plain collections that are only declared, iterated, sliced,
+written, formatted, unpacked, compared as a whole set, or indexed with a constant key own nothing.
+In Python, default parameter values naming a table propagate like call arguments, and calls using
+`*args` or `**kwargs` unpacking still bind keyword arguments and positional arguments before the
+first `*` (positional arguments after `*` are unknown); compound constant expressions
+(such as `"a" + "b"`) are treated as non-constant keys (only literal constants, signed numeric
+literals, slices, enum members, and tuples or lists of them count as constant).
+In Python it covers comparison operands, literal match
 and case patterns, and dict keys; naming a variant as an argument, a field, a parameter or
 `.get` default, or a returned value is not dispatch and not a finding. That position rule is the
 same for string literals and enum members. In Emacs Lisp it covers comparison operands, literal
 match and case patterns, parameter and `defcustom` defaults, alist keys, and call arguments.
 In Bash it covers comparison operands, case patterns, parameter expansion defaults, associative
-array keys, and call arguments. Across files, the using module must reach the table's module
-through dependencies resolved by `module_graph`. These are Python imports, Emacs Lisp `require`
-forms, and Bash `source` or `.` commands. A literal passed directly to a function whose own body
+array keys, and call arguments. Across files, visibility follows the language's dependency model
+rather than transitive reachability of every import:
+
+* In a language with `symbol_imports = true` (Python), a table is visible only
+  in its own file, in files that directly select from it (including through a module alias or
+  re-export), and in files with a top-level (non-deferred) import of the table, an enum that keys
+  it, its declaring module, or a top-level wildcard import that provides it (including
+  through re-exports and import aliases). Selection and visibility share a lexical resolver for
+  local names. An explicit package import and the package bound by a dotted import refer to the
+  same module. Visibility can still follow the dotted child when a wildcard competes for the
+  package name, and selection can follow a conflicting initializer re-export instead of the child.
+  A class comprehension skips
+  the class body to reach the enclosing module binding; an ambiguous binding (multiple assignments
+  or imports of the same name in one scope, or a wildcard import that competes with another
+  wildcard or explicit binding of the same name) owns nothing and exposes nothing. A wildcard
+  import provides only the target module's static `__all__`, or its public names (not starting
+  with `_`) when `__all__` is absent, following wildcard re-exports; a non-static `__all__` makes
+  bindings in that scope ambiguous for both selection and visibility. Importing an unrelated symbol from the
+  same module, importing a module that merely imports the table's module, importing dynamically, or
+  importing inside a function or class body makes no table visible.
+* In a language with `sourced_tables = false` and `symbol_imports = false` (Emacs Lisp), a table is
+  visible only in its own file and in files with a direct top-level `require` of its file;
+  `deferred-require` and transitive `require` chains make no table visible.
+* In a language with `sourced_tables = true` (Bash), `source` and `.` execute the target in the
+  caller's shell scope, so a table is visible in its own file and in files that reach it through
+  `source` or `.` edges.
+
+A literal passed directly to a function whose own body
 reads the owning table by name is exempt where call arguments are read. A called name resolves
 through the import bindings an edge reader supplies with its edges (Python's does); in a file
 without bindings it resolves locally, then among the files it reaches. Test files, docstrings,
 and occurrences inside a larger string or f-string are excluded.
+A single owner (function or declared table) that duplicates two or more eligible literals of a
+table without direct visibility is still caught by `VSD`. `VSD` matches owners, not files: two
+separate functions in the same file that each compare only one different member are not caught, and
+a single-literal duplicate in a file without direct visibility is left uncovered even when another
+function in the same file triggers `VSD`.
 
 The Emacs Lisp and Bash driver records declare `fixed_positions`; they exempt the following
 literals in those readers. Comparisons and match patterns inside computed arguments still count,
@@ -107,10 +151,10 @@ The finding uses this format.
 `path`, `line` and `name`, and `message`. Matching uses of a literal from the same table in one
 file share a subject. The message locates the first use in the group and `locations` lists all affected lines.
 
-Each language's driver record says with `sourced_tables` whether a file sees a declared table only
-by sourcing it. Where it does not (Python and Emacs Lisp), a use is owned by the first declaration
-of the literal in such a language, in path and line order. Where it does (Bash), a use prefers a
-table of its own file, then the first reachable one in that order.
+Each language's driver record says with `sourced_tables` whether a file executes sourced files in
+its own scope. In every language, a literal use considers only selected tables visible to that file
+and prefers a table in the same file, then the first visible one in path and line order. Adding,
+renaming, or reordering unrelated files never changes ownership.
 
 The adapter always evaluates the whole selected tree and reports every finding. Policy
 `scope` and `base` keys are unknown keys and are refused.
@@ -159,15 +203,19 @@ enum identity even when two enums have the same string values. A plain string jo
 where the code compares it with that enum, looks it up in one of its tables, or passes it for a
 parameter of that enum.
 
-A `vocabulary-literal` finding reports a declared member used outside its table in Python as a
-comparison operand, match pattern, or dict key; arguments, fields, defaults and returned values
-name a variant and are not findings, for strings and enum members alike. In Emacs Lisp it covers
-comparison operands, match or case patterns, parameter and `defcustom` defaults, alist keys, and
-call arguments. In Bash it covers comparison operands, case patterns, parameter expansion
+A `vocabulary-literal` finding reports a member of a selected table used outside its table in
+Python as a comparison operand, match pattern, or dict key; arguments, fields, defaults and returned
+values name a variant and are not findings, for strings and enum members alike. In Emacs Lisp it
+covers comparison operands, match or case patterns, parameter and `defcustom` defaults, alist keys,
+and call arguments. In Bash it covers comparison operands, case patterns, parameter expansion
 defaults, associative array keys, and call arguments. A literal must contain at least two
 characters and a letter to form or match a vocabulary. Emacs Lisp keyword symbols and the symbols
-`t` and `nil` are excluded. Cross-file uses require a path from the using module to the table's
-module through the import, `require`, or sourcing dependencies resolved by `module_graph`.
+`t` and `nil` are excluded. Cross-file visibility follows the language's direct import, top-level
+`require`, or `source` rules described above, and ignores unrelated imports, deferred imports, and
+transitive chains outside `sourced_tables` languages; `VSD` still catches a single owner
+(function or declared table) that duplicates two or more eligible literals of another owner
+regardless of imports, while separate functions matching one different literal each and
+single-literal duplicates without direct visibility remain uncovered.
 Direct call arguments are exempt when the called function's own body reads the owning table by
 name. Test files, docstrings, and text inside a larger string or f-string are excluded. The
 [fixed operand positions](#variant-dispatch) also exempt Emacs Lisp and Bash module and feature

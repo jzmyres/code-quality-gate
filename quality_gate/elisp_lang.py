@@ -51,6 +51,7 @@ from .languages import (
     NativeFunction,
     Owner,
     ShapeSources,
+    Suppression,
     Suppressions,
     Surface,
     VariantShapes,
@@ -374,22 +375,48 @@ def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEva
     return [DynamicEvaluation(path, line, "eval") for path in candidates for line in sorted(lines[path])]
 
 
+def _elisp_blanket(directive: str, text: str, end: int) -> bool:
+    return directive == "no-byte-compile" or (
+        directive == "byte-compile-warnings"
+        and re.split(r";;|-\*-|;", text[end:], maxsplit=1)[0].strip() in {"nil", "()"}
+    )
+
+
+def _form_exclusions(
+    form_reports: _FormReports, root: Path, path: str,
+) -> tuple[list[Suppression], list[tuple[int, str]]]:
+    """Distinguish skip forms from warning suppression forms."""
+    inline: list[Suppression] = []
+    skipped: list[tuple[int, str]] = []
+    for row in _swallowed_file(form_reports, root, path):
+        if row.construct in {"ert-skip", "ert-skip-unless"}:
+            skipped.append((row.line, row.construct))
+        else:
+            inline.append((row.line, "elisp-warning", row.construct == "with-no-warnings", row.construct))
+    return inline, skipped
+
+
 def measure_suppressions(root: Path, files: list[str]) -> Iterator[tuple[str, Suppressions]]:
     """Read the compiler and Checkdoc suppressions in forms, comments and file-local variables."""
     CheckDeadline.mark("Emacs Lisp lint suppressions")
-    forms = _form_lines(root, files, "(qg-elisp-swallowed--warnings-main)")
-    for report in _elisp_reports(root, files, CHECK_BUDGET_SECONDS):
+    reports = _elisp_reports(root, files, CHECK_BUDGET_SECONDS)
+    form_reports = _form_reports(
+        _run_reader(root, files, swallowed_command("(qg-elisp-swallowed--warnings-main)"),
+                    CHECK_BUDGET_SECONDS),
+        files,
+    )
+    for report in reports:
         if isinstance(report, ReadError):
             raise GateError(report.text)
-        lines: list[int] = []
-        file_wide: list[tuple[int, str]] = []
+        inline, skipped = _form_exclusions(form_reports, root, report.path)
+        file_wide: list[Suppression] = []
         for line, text, _ in report.comments:
             for match in _ELISP_LINT_DIRECTIVE.finditer(text):
-                if match[1] in _ELISP_DEFINITION_DIRECTIVES:
-                    lines.append(line)
-                else:
-                    file_wide.append((line, match[1]))
-        yield report.path, (sorted(lines + forms[report.path]), file_wide)
+                key = match[1]
+                target = inline if key in _ELISP_DEFINITION_DIRECTIVES else file_wide
+                target.append((line, key, _elisp_blanket(key, text, match.end()), key))
+        inline.sort(key=lambda item: item[0])
+        yield report.path, (inline, file_wide, [], sorted(skipped))
 
 
 def _shim_file(
@@ -1081,6 +1108,8 @@ def _elisp_variant_row(path: str, row: JsonValue, shapes: VariantShapes) -> None
             shapes.references.append(VariantShapes.Reference(path, line, (name,), owner, called=called))
         case [str() as name, (str() | None) as field_name]:
             shapes.lookups.add((path, (name,), field_name))
+        case ["select", str() as name, True]:
+            shapes.selections.add((path, (name,)))
         case _:
             raise ValueError(f"{path}: invalid Emacs variant row")
 
@@ -1146,12 +1175,8 @@ def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
     match row:
         case [
             str(name), int(start), int(end), int(cc), str(definition), list(tokens), forwarding,
-            list(statement_rows),
         ]:
             shape = _elisp_shape_tokens(tokens, "shape token")
-            statements = tuple(
-                _elisp_shape_tokens(statement, "decision statement") for statement in statement_rows
-            )
             match forwarding:
                 case None:
                     wrapper = None
@@ -1163,7 +1188,6 @@ def _elisp_shape_function(path: str, row: JsonValue) -> NativeFunction:
             return NativeFunction(
                 path, name, start, end, cc, definition, shape, wrapper,
                 namespace=SourceLanguage.LISP.call_namespace,
-                decision_statements=statements,
             )
     raise ValueError(f"{path}: invalid Emacs function shape report")
 

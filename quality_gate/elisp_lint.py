@@ -38,8 +38,12 @@ class _Report(TypedDict):
 def _command(spec: LintSpec, mode: LintMode, files: list[str], output: Path, report: Path) -> list[str]:
     names = " ".join(lisp_string(name) for name in files)
     entry = {"compile": "qg-elisp-lint--compile", "checkdoc": "qg-elisp-lint--checkdoc"}[mode]
-    extra = lisp_string(str(output)) + " " if mode == "compile" else ""
-    form = f"({entry} '({names}) {extra}{lisp_string(str(report))})"
+    report_path = lisp_string(str(report))
+    arguments = report_path
+    if mode == "compile":
+        honor = "nil" if spec.ignore_suppressions else "t"
+        arguments = f"{lisp_string(str(output))} {report_path} {honor}"
+    form = f"({entry} '({names}) {arguments})"
     return lint_command(form, spec.load_path)
 
 

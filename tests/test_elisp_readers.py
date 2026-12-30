@@ -341,19 +341,14 @@ class BindingReaderTests(FixtureCase):
 
         api = ApiSources(root=self.repo, paths=files, selected=frozenset(files),
                          consumed=frozenset(), tests=frozenset(), import_roots=(), error_root="")
-        function = NativeFunction(
-            path, "bindings-sample", 10, 18, 0, "", (),
-            namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
-        )
+        sources = ShapeSources(self.repo, {path: None}, python_import_roots=())
+        functions = elisp_lang.measure_shape_facts(sources)[path].functions
+        function = next(item for item in functions if item.name == "bindings-sample")
         readers: dict[str, Callable[[], object]] = {
             "surface owner": partial(elisp_lang.measure_surfaces, self.repo, files),
             "variant dispatch": partial(
                 elisp_lang.measure_variant_shapes, self.repo, files,
                 adapters.LANGUAGE_DRIVERS[SourceLanguage.LISP].fixed_positions or {},
-            ),
-            "shape": partial(
-                elisp_lang.measure_shape_facts,
-                ShapeSources(self.repo, {path: None}, python_import_roots=()),
             ),
             "API shape": partial(_lisp_api_shape, api),
             "mutation": partial(elisp_lang.measure_mutants, function, BINDINGS.encode()),
@@ -392,9 +387,9 @@ class BindingReaderTests(FixtureCase):
         with self.assertRaisesRegex(ValueError, r"sample\.el: invalid Emacs function shape report"):
             elisp_lang._elisp_shape_function("sample.el", ["invalid"])
         with self.assertRaisesRegex(ValueError, "invalid Emacs wrapper report"):
-            elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [], ["bad"], []])
+            elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [], ["bad"]])
         with self.assertRaisesRegex(ValueError, "shape token"):
-            elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [1], ["bad"], []])
+            elisp_lang._elisp_shape_function("sample.el", ["sample", 1, 1, 1, "", [1], ["bad"]])
 
     def test_suppressions_refuse_an_unreadable_file(self) -> None:
         path = "sample.el"
@@ -580,7 +575,7 @@ class BindingReaderTests(FixtureCase):
                 lambda: elisp_lang.measure_mutants(
                     NativeFunction(
                         broken, "broken-sample", 3, 5, 0, "", (),
-                        namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
+                        namespace=SourceLanguage.LISP.call_namespace,
                     ),
                     (self.repo / broken).read_bytes(),
                 ),
@@ -594,10 +589,8 @@ class BindingReaderTests(FixtureCase):
     def test_mutation_reader_execution_error_is_unsupported(self) -> None:
         path = "sample.el"
         self.add_file(path, "(defun sample (x) x)\n")
-        function = NativeFunction(
-            path, "sample", 1, 1, 0, "", (),
-            namespace=SourceLanguage.LISP.call_namespace, decision_statements=(),
-        )
+        sources = ShapeSources(self.repo, {path: None}, python_import_roots=())
+        function, = elisp_lang.measure_shape_facts(sources)[path].functions
         missing = RunResult((), "error", None, error="emacs missing")
         content = (self.repo / path).read_bytes()
         raised: BaseException | None = None

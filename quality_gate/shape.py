@@ -1,11 +1,12 @@
-"""Function-shape checks: CRAP-payoff fragmentation, pass-through wrappers,
-single-caller chains and repeated function bodies.
+"""Function-shape checks: pass-through wrappers, single-caller chains,
+repeated function bodies, refactor decision complexity and call-graph-free
+effective complexity comparison.
 
-One parse of the selected production files feeds four structural rules, and the
-judged commit range feeds the refactor total-complexity rule.  A finding is a
-violation of a rule's predicate, reported as value 1 against threshold 0, so any
-finding fails the check: there is no baseline key and no suppression.  A missing
-or invalid input is a configuration error, never a skipped rule.
+One parse of the selected production files feeds the structural rules, the
+judged commit range feeds the refactor decision-complexity rule, and comparing
+two trees tracks total production decisions D = sum(CC - 1) and excess
+E = sum(max(0, CC - limit)) without asking who calls what. A missing or invalid
+input is a configuration error, never a skipped rule.
 """
 from __future__ import annotations
 
@@ -14,13 +15,13 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import os
 import re
-from collections import ChainMap, Counter, defaultdict, deque
+from collections import Counter, defaultdict, deque
 from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
 from dataclasses import dataclass, field, replace
-from functools import partial, cached_property
-from operator import attrgetter
+from functools import partial
+from operator import attrgetter, itemgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
 
@@ -40,7 +41,10 @@ from .files import (
     partition_languages,
     select_files,
 )
-from .gate_result import CheckOutcome, CheckResult, CheckRun, Measurement, MeasurementValue, ResultField
+from .gate_result import (
+    CheckOutcome, CheckResult, CheckRun, ComplexityTotals, FunctionDebt, Measurement, MeasurementValue,
+    ResultField,
+)
 from .json_input import JsonObject
 from .languages import (
     CallSite,
@@ -53,7 +57,7 @@ from .languages import (
 from .policy import CHECK_BUDGET_SECONDS, GateError, Layer, ParsedSpec, RULE_FIELD, RawTable
 from .consumers import measure_consumers
 from .thresholds import Finding, Location
-from .runner import CheckDeadline, RunResult, Scratch, Workers
+from .runner import CheckDeadline, Scratch
 
 METRIC_VERSION = "python-shape/1"
 REFACTOR_PREFIX = "refactor ("
@@ -63,14 +67,6 @@ DEFAULT_CLONE_MIN_TOKENS = 30
 DEFAULT_CLONE_SIMILARITY = 0.95
 CALL_SITES_FIELD: Final = "call_sites"
 DIRECT_TEST_FIELD: Final = "direct_test"
-CALLER_FIELD: Final = "caller"
-CALLER_CC_FIELD: Final = "caller_cc"
-HELPER_FIELD: Final = "helper"
-HELPER_CC_FIELD: Final = "helper_cc"
-HELPER_FILE_FIELD: Final = "helper_file"
-HELPER_NAME_FIELD: Final = "helper_name"
-CC_BEFORE_FIELD: Final = "cc_before"
-CC_AFTER_FIELD: Final = "cc_after"
 FIRST_FIELD: Final = "first"
 SECOND_FIELD: Final = "second"
 SIMILARITY_FIELD: Final = "similarity"
@@ -83,6 +79,7 @@ CHAIN_FIELD: Final = "chain"
 LONGEST_FIELD: Final = "longest"
 RATIO_FIELD: Final = "ratio"
 TOKENS_FIELD: Final = "tokens"
+COMPLEXITY_RULE: Final = "complexity"
 
 
 @dataclass(frozen=True)
@@ -132,11 +129,9 @@ class _ShapeUses:
 @dataclass(frozen=True)
 class _ShapeInput:
     functions: tuple[FunctionShape, ...]
-    before: dict[str, dict[str, int]]
     added: tuple[FunctionShape, ...]
     uses: _ShapeUses
     spec: _ShapeSpec
-    limit: float
     paths: tuple[str, ...] = ()
     unresolved_calls: tuple[CallSite, ...] = ()
     affected: frozenset[str] | None = None
@@ -297,18 +292,6 @@ def _index_definitions(
     }
 
 
-def _base_complexities(
-    before: dict[str, dict[str, FunctionShape]],
-) -> dict[str, dict[str, int]]:
-    """The before tree's definitions reduced to per-function complexity."""
-    return {
-        relative: {
-            identity: function.cc for identity, function in functions.items()
-        }
-        for relative, functions in before.items()
-    }
-
-
 def _sites_by_name(
     sites: Iterable[CallSite], names: set[str] | None = None,
 ) -> dict[str, tuple[CallSite, ...]]:
@@ -386,7 +369,6 @@ class _ShapeCorpus:
 
 def _shape_input(
     spec: _ShapeSpec,
-    limit: float,
     *,
     corpus: _ShapeCorpus,
 ) -> _ShapeInput:
@@ -400,8 +382,7 @@ def _shape_input(
     functions, added = _tree_selection(selected, diff)
     current = _uses(indexes, None)
     affected = _affected_identities(corpus, functions, base_functions) if corpus.changed_only else None
-    return _ShapeInput(functions, _base_complexities(base_functions), added,
-                      current, spec, limit, tuple(scoped), current.unresolved, affected)
+    return _ShapeInput(functions, added, current, spec, tuple(scoped), current.unresolved, affected)
 
 
 _STRING_NAME = re.compile(r"[\w-]+(?:\.[\w-]+)*")
@@ -640,9 +621,33 @@ def _historical_indexes(
     }
 
 
+@dataclass(frozen=True)
+class _ComplexityComparison:
+    """Outcome of comparing total production decisions D and excess E."""
+    before: ComplexityTotals
+    after: ComplexityTotals
+    credited: int
+    moved: int
+    worse: bool
+
+
+def compare_complexity(before: ComplexityTotals, after: ComplexityTotals) -> _ComplexityComparison:
+    """Reject individual debt increases and cap credit by removed decisions."""
+    pairs, old, new = _match_functions(
+        before.functions, after.functions, lambda item: item.identity, lambda item: item.body,
+    )
+    added = Counter(item.body for item in new if item.debt)
+    added -= Counter(item.body for item in old)
+    worse = bool(added) or any(right.debt > left.debt for left, right in pairs)
+    removed = max(0, before.excess - after.excess)
+    credited = min(removed, max(0, before.decisions - after.decisions))
+    return _ComplexityComparison(
+        before, after, credited=credited, moved=removed - credited, worse=worse,
+    )
+
+
 def _shape_inputs(
     context: AdapterContext,
-    limit: float,
     base: DiffBase,
     *,
     driver_for: Callable[[str], ShapeDriver],
@@ -656,28 +661,26 @@ def _shape_inputs(
     )
     kinds = context.registered_languages(context.inventory_files)
     selected_kinds = context.registered_languages(selected)
-    sources = BaseSources(context.root, base.commit)
-    before_paths = selected_kinds.keys() & diff.paths
     if context.changed_only:
+        sources = BaseSources(context.root, base.commit)
         paths = sources.repository.live_diff_paths(base.commit, "shape preflight")
         diff = replace(diff, paths=diff.paths.union(paths))
-        before_paths = set(diff.paths)
-    historical = _base_inputs(sources, before_paths)
+        historical = _base_inputs(sources, set(diff.paths))
+    else:
+        historical = {}
     drivers = _shape_drivers({*kinds.values(), *historical}, driver_for)
     selected_paths = _current_paths(selected_kinds, drivers)
     active = selected_paths.keys() or historical.keys() & drivers.keys()
-    if not active:
-        return []
     readers = _shape_readers(context, drivers)
     current = _read_current_shape(context.root, readers, _current_paths(kinds, readers))
     previous = _historical_indexes(context, readers, historical, current)
     return [
         replace(_shape_input(
-            spec, limit,
+            spec,
             corpus=_ShapeCorpus(
                 production=selected_paths.get(language, []),
                 current=_with_string_references(current[language], current),
-                historical=previous[language],
+                historical=previous.get(language, _ShapeIndexes({}, ())),
                 diff=diff,
                 changed_only=context.changed_only,
             ),
@@ -705,13 +708,6 @@ def _outside(site: CallSite, function: FunctionShape) -> bool:
     if site.enclosing is not None:
         return function.identity not in site.enclosing
     return site.path != function.path or not function.start_line <= site.line <= function.end_line
-
-
-def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None:
-    """Find the single production call to a helper with no test or outside value reference."""
-    if _has_direct_test(helper, shape.uses):
-        return None
-    return _single_call_site(shape, helper)
 
 
 def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterator[CallSite]:
@@ -898,125 +894,6 @@ def _location(function: FunctionShape) -> Location:
 
 def _number_text(value: float) -> str:
     return f"{value:g}"
-
-
-def _cpf_targets(
-    shape: _ShapeInput
-) -> dict[str | None, tuple[int, FunctionShape]]:
-    """The functions the diff lowered from above the CRAP limit to at most it."""
-    targets: dict[str | None, tuple[int, FunctionShape]] = {}
-    for function in shape.functions:
-        before = shape.before.get(function.path, {}).get(function.identity)
-        if before is not None and before > shape.limit >= function.cc:
-            targets[function.identity] = (before, function)
-    return targets
-
-
-def _same_file_cpf_findings(
-    shape: _ShapeInput, helper: FunctionShape, site: CallSite,
-) -> tuple[Finding, ...]:
-    """The finding for a same-file helper whose inlining keeps its caller within the limit."""
-    for caller in shape.functions:
-        if caller.identity == site.caller and caller.cc + helper.cc - 1 <= shape.limit:
-            subject = (
-                f"CPF {helper.identity} -> {caller.identity} (1 call site, no direct "
-                f"test; caller CC {caller.cc}, helper CC {helper.cc}, limit "
-                f"{_number_text(shape.limit)} CC; expected inline the helper, or give "
-                "it a direct test because it has a meaningful independent contract; "
-                "never rename it or move it to another file)"
-            )
-            measurement: JsonObject = {
-                RULE_FIELD: "CPF",
-                CALL_SITES_FIELD: 1,
-                DIRECT_TEST_FIELD: False,
-                "file": helper.path,
-                ResultField.NAME: helper.name,
-                CALLER_FIELD: caller.identity,
-                HELPER_FIELD: helper.identity,
-                HELPER_FILE_FIELD: helper.path,
-                HELPER_NAME_FIELD: helper.name,
-                CALLER_CC_FIELD: caller.cc,
-                HELPER_CC_FIELD: helper.cc,
-                "limit": shape.limit,
-            }
-            return (Finding(
-                subject, 1, _span(helper), measurement,
-                (_location(caller), _location(helper)), rule=f"{ADAPTER.name}/CPF",
-            ),)
-    return ()
-
-
-def _cpf_target_finding(
-    shape: _ShapeInput, helper: FunctionShape,
-    target: tuple[int, FunctionShape] | None,
-) -> Finding | None:
-    if target is None:
-        return None
-    if not any(item.identity == helper.identity for item in shape.added):
-        return None
-    before, function = target
-    subject = (
-        f"CPF {function.identity} CC {before} -> {function.cc}, helper "
-        f"{helper.identity} (1 call site, no direct test; limit "
-        f"{_number_text(shape.limit)} CC; expected the helper to have a direct "
-        "test or a second caller, or the function to stay unsplit)"
-    )
-    measurement: JsonObject = {
-        RULE_FIELD: "CPF",
-        CALL_SITES_FIELD: 1,
-        DIRECT_TEST_FIELD: False,
-        "file": function.path,
-        ResultField.NAME: function.name,
-        CALLER_FIELD: function.identity,
-        HELPER_FIELD: helper.identity,
-        HELPER_FILE_FIELD: helper.path,
-        HELPER_NAME_FIELD: helper.name,
-        CC_BEFORE_FIELD: before,
-        CC_AFTER_FIELD: function.cc,
-        "limit": shape.limit,
-    }
-    return Finding(
-        subject, 1, _span(function), measurement,
-        (_location(function), _location(helper)), rule=f"{ADAPTER.name}/CPF",
-    )
-
-
-def _cpf_findings(shape: _ShapeInput) -> list[Finding]:
-    """Each untested single-use helper, and each added one inside a payoff target."""
-    targets = _cpf_targets(shape)
-    findings = []
-    for helper in shape.candidates:
-        site = _cpf_call_site(shape, helper)
-        if site is None:
-            continue
-        target_finding = _cpf_target_finding(shape, helper, targets.get(site.caller))
-        if target_finding is not None:
-            findings.append(target_finding)
-            continue
-        if not helper.is_method and site.path == helper.path:
-            findings.extend(_same_file_cpf_findings(shape, helper, site))
-            continue
-        subject = (
-            f"CPF {helper.identity} -> {site.caller} (1 call site, no direct "
-            "test; limit 1 call site with no direct test; expected a direct "
-            "test, a second caller, or the function to stay with its caller)"
-        )
-        measurement: JsonObject = {
-            RULE_FIELD: "CPF",
-            CALL_SITES_FIELD: 1,
-            DIRECT_TEST_FIELD: False,
-            "file": helper.path,
-            ResultField.NAME: helper.name,
-            CALLER_FIELD: site.caller,
-            HELPER_FIELD: helper.identity,
-            HELPER_FILE_FIELD: helper.path,
-            HELPER_NAME_FIELD: helper.name,
-        }
-        findings.append(Finding(
-            subject, 1, _span(helper), measurement,
-            (_location(helper),), rule=f"{ADAPTER.name}/CPF",
-        ))
-    return findings
 
 
 def _ptw_findings(shape: _ShapeInput) -> list[Finding]:
@@ -1327,23 +1204,30 @@ class _TreeRead:
 
 @dataclass
 class _RefactorState:
+    drivers: LanguageRegistry
     totals: Counter[str] = field(default_factory=Counter)
     reasons: dict[str, str] = field(default_factory=dict)
 
     def copy(self) -> _RefactorState:
         """Keep both maps independent from the running history state."""
-        return _RefactorState(self.totals.copy(), self.reasons.copy())
+        return _RefactorState(self.drivers, self.totals.copy(), self.reasons.copy())
 
-    def apply(self, paths: Iterable[str], tree: _TreeRead) -> None:
-        """Replace the touched paths with their production complexity and read failures."""
+    def apply(self, paths: Iterable[str], tree: _TreeRead) -> list[FunctionDebt]:
+        """Update touched paths and retain the production debt for endpoint comparison."""
         for path in paths:
             self.totals.pop(path, None)
             self.reasons.pop(path, None)
         for path in tree.reasons.keys() - tree.tests:
             self.reasons[path] = tree.reasons[path]
+        measured = []
         for item in tree.functions:
             if item.category == "production":
-                self.totals[item.path] += item.function.cc
+                self.totals[item.path] += _decisions(item, self.drivers)
+                fn = item.function
+                debt = max(0, fn.cc - crap.DEFAULT_CRAP_THRESHOLD)
+                body = (item.language, fn.tokens, fn.cc)
+                measured.append(FunctionDebt(f"{item.path}:{fn.name}", body, debt))
+        return measured
 
 
 @dataclass(frozen=True)
@@ -1361,8 +1245,6 @@ class _RefactorReport:
     rows: tuple[JsonObject, ...] = ()
     dirty: bool = False
     active: bool = False
-    counts: dict[str, int] = field(default_factory=dict)
-    outside: int = 0
 
 
 type _RefactorEntry = tuple[JsonObject, str, _CodeFunction]
@@ -1582,108 +1464,97 @@ def _judge_commits(
     return findings, unmeasured, rows
 
 
-def _head_state(env: _RefactorEnv, shapes: Sequence[_ShapeInput]) -> _RefactorState:
-    """Sum production complexity by path, including programs in unchanged files."""
-    state = _RefactorState()
+def _head_state(
+    env: _RefactorEnv, shapes: Sequence[_ShapeInput],
+) -> tuple[_RefactorState, ComplexityTotals]:
+    """Sum production decisions by path, including programs in unchanged files."""
+    state = _RefactorState(env.context.language_drivers)
+    tree = _TreeRead(set())
     paths: list[str] = []
     for shape in shapes:
         paths.extend(shape.paths)
         for function in shape.functions:
-            state.totals[function.path] += function.cc
+            tree.functions.append(_CodeFunction(function.path, "production", shape.language, function, None))
     hosts = {
         path: language for path, language in env.context.registered_languages(paths).items()
         if language in env.embedded_languages
     }
-    tree = _TreeRead(set())
     _read_programs(env, env.context.root, hosts, tree)
-    state.apply((), tree)
-    return state
+    facts = state.apply((), tree)
+    excess = sum(item.debt for item in facts)
+    return state, ComplexityTotals(state.totals.total(), excess, tuple(facts))
 
 
-def _match_functions(
-    parent: Sequence[_CodeFunction],
-    commit: Sequence[_CodeFunction],
-    key: Callable[[_CodeFunction], Hashable],
-) -> tuple[list[tuple[_CodeFunction, _CodeFunction]], list[_CodeFunction], list[_CodeFunction]]:
-    """Pair parent and commit functions by key, keeping unmatched sides."""
-    buckets: dict[Hashable, deque[_CodeFunction]] = {}
-    ordered_parent = sorted(
-        parent, key=lambda item: (item.path, item.function.identity, item.category),
-    )
-    ordered_commit = sorted(
-        commit, key=lambda item: (item.path, item.function.identity, item.category),
-    )
-    for item in ordered_parent:
+def _match_functions[Function](
+    parent: Sequence[Function], commit: Sequence[Function], key: Callable[[Function], Hashable],
+    body: Callable[[Function], Hashable] | None = None,
+) -> tuple[list[tuple[Function, Function]], list[Function], list[Function]]:
+    """Reserve unchanged bodies within a name before pairing remaining occurrences."""
+    pairs: list[tuple[Function, Function]] = []
+    if body is not None:
+        pairs, parent, commit = _match_functions(parent, commit, lambda item: (key(item), body(item)))
+    buckets: dict[Hashable, deque[Function]] = {}
+    for item in parent:
         buckets.setdefault(key(item), deque()).append(item)
-    pairs: list[tuple[_CodeFunction, _CodeFunction]] = []
-    remaining: list[_CodeFunction] = []
-    for item in ordered_commit:
+    remaining: list[Function] = []
+    for item in commit:
         bucket = buckets.get(key(item))
         if bucket:
             pairs.append((bucket.popleft(), item))
         else:
             remaining.append(item)
-    leftover = sorted(
-        (item for bucket in buckets.values() for item in bucket),
-        key=lambda item: (item.path, item.function.identity, item.category),
-    )
+    leftover = list(itertools.chain.from_iterable(buckets.values()))
     return pairs, leftover, remaining
 
 
-def _cross_extras(before: _CodeFunction, after: _CodeFunction) -> tuple[int, int]:
-    """Count the complexity a category-crossing move needs on both sides."""
-    if before.category == after.category:
-        return 0, 0
-    if before.category == "production":
-        return 0, after.function.cc
-    return before.function.cc, 0
+def _decisions(item: _CodeFunction, drivers: LanguageRegistry) -> int:
+    """Skip nested decisions already included in an enclosing function."""
+    if drivers[item.language].nested_cc_included and item.function.binding_scope is None:
+        return 0
+    return item.function.cc - 1
 
 
-def _rose_entry(before: _CodeFunction, after: _CodeFunction) -> _RefactorEntry | None:
-    """Describe one production function whose complexity rose."""
-    if after.function.cc <= before.function.cc:
-        return None
-    if before.category != "production" and after.category != "production":
-        return None
+def _rose_entry(before: _CodeFunction | None, after: _CodeFunction) -> Iterator[_RefactorEntry]:
+    """Describe a new production function or a rise involving production."""
+    if after.category != "production" and (before is None or before.category != "production"):
+        return
     payload: JsonObject = {
-        "change": "rose",
-        "identity": after.function.identity,
-        "file": after.path,
-        "name": after.function.name,
-        "cc_before": before.function.cc,
-        "cc_after": after.function.cc,
+        "identity": after.function.identity, "file": after.path, "name": after.function.name,
     }
-    text = f"rose {after.function.identity} CC {before.function.cc} -> {after.function.cc}"
-    return payload, text, after
+    if before is None:
+        payload.update(change="added", cc=after.function.cc)
+        yield payload, f"added {after.function.identity} CC {after.function.cc}", after
+        return
+    if after.function.cc <= before.function.cc:
+        return
+    payload.update(change="rose", cc_before=before.function.cc, cc_after=after.function.cc)
+    yield payload, f"rose {after.function.identity} CC {before.function.cc} -> {after.function.cc}", after
 
 
 def _move_effects(
+    drivers: LanguageRegistry,
     pairs: Sequence[tuple[_CodeFunction, _CodeFunction]],
-    commit_left: Sequence[_CodeFunction],
 ) -> tuple[int, int, list[_RefactorEntry]]:
-    """Compute moved-code credits and the added or risen function entries."""
-    parent_extra = 0
-    commit_extra = 0
+    """Credit just the test side of each crossing, once per enclosing span."""
     entries: list[_RefactorEntry] = []
-    for before, after in pairs:
-        parent_credit, commit_credit = _cross_extras(before, after)
-        parent_extra += parent_credit
-        commit_extra += commit_credit
-        rose = _rose_entry(before, after)
-        if rose is not None:
-            entries.append(rose)
-    for after in commit_left:
-        if after.category == "production":
-            payload: JsonObject = {
-                "change": "added",
-                "identity": after.function.identity,
-                "file": after.path,
-                "name": after.function.name,
-                "cc": after.function.cc,
-            }
-            entries.append((payload, f"added {after.function.identity} CC {after.function.cc}", after))
-    entries.sort(key=lambda item: item[1])
-    return parent_extra, commit_extra, entries
+    moved: list[tuple[int, _CodeFunction]] = []
+    for pair in pairs:
+        entries.extend(_rose_entry(*pair))
+        categories = pair[0].category, pair[1].category
+        if categories[0] != categories[1]:
+            side = categories.index("test")
+            moved.append((side, pair[side]))
+    totals = [0, 0]
+    ends: dict[tuple[int, str], int] = defaultdict(int)
+    for side, item in sorted(moved, key=lambda pair: pair[1].function.start_line):
+        fn = item.function
+        key = side, fn.path
+        if drivers[item.language].nested_cc_included:
+            if fn.start_line <= ends[key]:
+                continue
+            ends[key] = fn.end_line
+        totals[side] += fn.cc - 1
+    return totals[0], totals[1], entries
 
 
 def _unmeasured_records(
@@ -1761,8 +1632,11 @@ def _evaluate_refactor(
                 for item in unmeasured
             ],
         }
+    parent_read.functions.sort(key=lambda item: (item.path, item.function.identity, item.category))
+    commit_read.functions.sort(key=lambda item: (item.path, item.function.identity, item.category))
     pairs, parent_left, commit_left = _match_functions(
-        parent_read.functions, commit_read.functions, lambda item: item.function.identity,
+        parent_read.functions, commit_read.functions, lambda item: (item.path, item.function.name),
+        lambda item: (item.language, item.function.tokens, item.function.cc),
     )
     exact, parent_left, commit_left = _match_functions(
         parent_left, commit_left, lambda item: (item.language, item.function.definition),
@@ -1771,22 +1645,31 @@ def _evaluate_refactor(
         parent_left, commit_left,
         lambda item: (item.category, item.language, item.function.final_name),
     )
-    parent_extra, commit_extra, entries = _move_effects([*pairs, *exact, *named], commit_left)
+    parent_extra, commit_extra, entries = _move_effects(
+        commit_state.drivers, [*pairs, *exact, *named],
+    )
+    for item in commit_left:
+        entries.extend(_rose_entry(None, item))
+    entries.sort(key=itemgetter(1))
     before += parent_extra
     after += commit_extra
-    functions = [item[0] for item in entries]
+    functions = []
+    for payload, _text, _item in entries:
+        functions.append(payload)
     row: JsonObject = {
         "commit": commit.sha,
         "subject": commit.subject,
         "parent": commit.parent,
-        "status": "fail" if after > before else "pass",
+        "status": "pass",
         "total_before": before,
         "total_after": after,
         "functions": functions,
     }
-    if after <= before:
-        return None, [], row
-    return _refactor_finding(commit, before, after, entries, functions), [], row
+    finding = None
+    if after > before:
+        row["status"] = "fail"
+        finding = _refactor_finding(commit, before, after, entries, functions)
+    return finding, [], row
 
 
 def _record_missing_readers(
@@ -1831,399 +1714,6 @@ def _unvisited_needed(
     ]
 
 
-_SPLIT_RULE = "GSPLIT"
-
-
-@dataclass(frozen=True)
-class _Trace:
-    path: str
-    line: int
-    current: str
-    name: str
-
-
-@dataclass(frozen=True)
-class _Extraction:
-    commit: str
-    caller: str
-    before: int
-    after: int
-    helpers: dict[str, int]
-    standing: str
-
-
-@dataclass
-class _History:
-    origins: dict[str, list[_Trace]] = field(default_factory=lambda: defaultdict(list))
-    splits: list[_Extraction] = field(default_factory=list)
-    missing: list[_RefactorUnmeasured] = field(default_factory=list)
-    outside: int = 0
-
-    def extend(self, other: _History) -> None:
-        for commit, traces in other.origins.items():
-            self.origins[commit].extend(traces)
-        self.splits.extend(other.splits)
-        self.missing.extend(other.missing)
-        self.outside += other.outside
-
-    def attribute(self, result: RunResult, wanted: dict[int, list[_Trace]]) -> None:
-        """Translate requested declaration lines through the ranges in incremental blame."""
-        for match in _BLAME_BLOCK.finditer(result.stdout_text):
-            commit, original, start, length, source = match.groups()
-            first = int(start)
-            for line in wanted.keys() & range(first, first + int(length)):
-                for trace in wanted.pop(line):
-                    self.origins[commit].append(replace(
-                        trace, path=source, line=int(original) + line - first,
-                    ))
-        if wanted or result.output_truncated:
-            raise MeasurementUnavailableError(f"incomplete blame for lines {sorted(wanted)}")
-
-    def trace(self, repository: Repository, revision: str, traces: Iterable[_Trace]) -> None:
-        """Follow declaration lines to their last edit, including across file renames."""
-        files: dict[str, dict[int, list[_Trace]]] = defaultdict(lambda: defaultdict(list))
-        for trace in traces:
-            files[trace.path][trace.line].append(trace)
-        for path, wanted in files.items():
-            lines = [f"-L{line},{line}" for line in sorted(wanted)]
-            try:
-                result = repository.run(
-                    ["blame", "--incremental", *lines, revision, "--", path],
-                    f"GSPLIT blame {revision}:{path}",
-                )
-                self.attribute(result, wanted)
-            except (GitInspectionError, MeasurementUnavailableError) as error:
-                self.missing.append(_RefactorUnmeasured(path, revision, ("commit",), str(error)))
-
-
-_BLAME_BLOCK = re.compile(
-    r"^([0-9a-f]+) (\d+) (\d+) (\d+)\n(?:[a-z-]+ .*\n|boundary\n)*?filename (.+)$",
-    re.MULTILINE,
-)
-
-
-def _sole_caller(function: FunctionShape, uses: _ShapeUses, tests: frozenset[str]) -> str | None:
-    """Count distinct callers, including repeated calls from the same body."""
-    name = function.final_name
-    sites = _outside_sites(uses.calls.get(name, ()), function)
-    callers = {site.caller for site in sites}
-    if len(callers) != 1:
-        return None
-    references = _outside_sites(uses.references.get(name, ()), function)
-    owners = {site.caller for site in references if site.path not in tests}
-    return callers.pop() if owners <= callers else None
-
-
-@dataclass(frozen=True)
-class _SplitTrees:
-    before: Mapping[str, FunctionShape]
-    after: Mapping[str, FunctionShape]
-    uses: _ShapeUses
-
-    @cached_property
-    def removed(self) -> Mapping[Hashable, list[FunctionShape]]:
-        """Only a definition absent from the new tree can have moved, with its name or its body."""
-        found: dict[Hashable, list[FunctionShape]] = defaultdict(list)
-        for identity, item in self.before.items():
-            if identity not in self.after:
-                found[item.name].append(item)
-                found[item.tokens].append(item)
-        return found
-
-    def previous(self, function: FunctionShape) -> FunctionShape | None:
-        """Match surviving definitions first, then moves and renamed bodies."""
-        if function.identity in self.before:
-            return self.before[function.identity]
-        for key in (function.name, function.tokens):
-            matches = self.removed.get(key, ())
-            if len(matches) == 1:
-                return matches[0]
-        return None
-
-    def follow(self, commit: str, traces: list[_Trace], result: _History) -> list[_Trace]:
-        """Continue through signature edits and judge new declarations at their origin."""
-        signatures = {(item.path, item.signature_line): item for item in self.after.values()}
-        earlier = []
-        for trace in traces:
-            target = signatures.get((trace.path, trace.line))
-            if target is None:
-                result.missing.append(_RefactorUnmeasured(
-                    trace.path, commit, ("commit",), f"no declaration at line {trace.line}",
-                ))
-            elif (prior := self.previous(target)) is not None:
-                earlier.append(_Trace(prior.path, prior.signature_line, trace.current, prior.final_name))
-            else:
-                result.splits.extend(self.extraction(commit, target, trace.current))
-        return earlier
-
-    def extraction(self, commit: str, target: FunctionShape, current: str) -> Iterator[_Extraction]:
-        """Trace a new helper through other new helpers to the first existing caller."""
-        helpers: dict[str, int] = {}
-        child = target
-        while child.identity not in helpers:
-            helpers[child.identity] = child.cc
-            owner = _sole_caller(child, self.uses, frozenset())
-            if owner is None or owner not in self.after:
-                break
-            child = self.after[owner]
-            before = self.previous(child)
-            if before is not None:
-                lost = Counter(before.decision_statements) - Counter(child.decision_statements)
-                if not lost.keys().isdisjoint(target.decision_statements):
-                    yield _Extraction(commit, owner, before.cc, child.cc, helpers, current)
-                return
-
-
-@dataclass(frozen=True)
-class _SplitReader:
-    repository: Repository
-    context: AdapterContext
-    driver: ShapeDriver
-    language: str
-    fresh: set[str]
-
-    def indexes(
-        self, revision: str, paths: Iterable[str], reasons: dict[str, str], *, calls: bool,
-    ) -> _ShapeIndexes[FunctionShape]:
-        """Only production files of the helper's language can supply callers."""
-        contents = {}
-        for path in paths:
-            blob = _base_blob(self.repository, revision, path)
-            if _blob_kind(self.context, path, blob) == ("production", self.language):
-                contents[path] = blob
-        files = read_shapes(self.driver, ShapeSources(
-            self.context.root, contents, python_import_roots=self.context.config.python_import_roots,
-            history="calls" if calls else "definitions",
-        ), reasons)
-        return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
-
-    def mentions(self, commit: str, parent: str, names: set[str], paths: set[str]) -> set[str]:
-        """Find callers in the new tree and moved definitions in the parent."""
-        if not paths:
-            return set()
-        patterns = itertools.chain.from_iterable(("-e", name) for name in sorted(names))
-        matches = self.repository.run(
-            ["grep", "--threads=1", "-lzF", *patterns, commit, parent, "--", *sorted(paths)],
-            f"GSPLIT callers at {commit}", expected=(0, 1),
-        )
-        if matches.output_truncated:
-            raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
-        return {row.partition(":")[2] for row in matches.stdout_text.split("\0")} - {""}
-
-    def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
-        entries = _diff_entries(self.repository, parent, commit)
-        paths = set(map(attrgetter("path"), traces))
-        names = set(map(attrgetter("name"), traces))
-        new = set()
-        old = set()
-        for entry in entries:
-            if entry.new_mode.startswith("100"):
-                new.add(entry.path)
-            if entry.old_mode.startswith("100"):
-                old.add(entry.path)
-        paths.update(self.mentions(commit, parent, names, new - paths))
-        return old & paths | (old - new), paths
-
-    def judge(self, commit: str, traces: list[_Trace], result: _History) -> None:
-        """Release both source indexes before inspecting another commit."""
-        source = self.repository.run(
-            ["cat-file", "commit", commit], f"GSPLIT parent of {commit}",
-        )
-        header, separator, _message = source.stdout_text.partition("\n\n")
-        if not separator:
-            raise MeasurementUnavailableError(f"incomplete commit header at {commit}")
-        parents = tuple(re.findall(r"^parent (\S+)$", header, re.MULTILINE))
-        record = _CommitRecord(commit, parents, "")
-        parent = record.parent
-        if parent is None:
-            return
-        old_paths, paths = self.comparison(commit, parent, traces)
-        old_errors: dict[str, str] = {}
-        new_errors: dict[str, str] = {}
-        after = self.indexes(commit, paths, new_errors, calls=True)
-        before = self.indexes(parent, old_paths, old_errors, calls=False)
-        result.missing.extend(_unmeasured_records(record, old_errors, new_errors))
-        trees = _SplitTrees(
-            ChainMap(*_index_definitions(before, list(before)).values()),
-            ChainMap(*_index_definitions(after, list(after)).values()),
-            _uses(after, None),
-        )
-        result.trace(self.repository, parent, trees.follow(commit, traces, result))
-
-    def batch(self, batch: list[tuple[str, list[_Trace]]]) -> _History:
-        result = _History()
-        for commit, traces in batch:
-            if self.context.preflight and commit not in self.fresh:
-                result.outside += len(traces)
-                continue
-            try:
-                self.judge(commit, traces, result)
-            except GateError as error:
-                reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
-                result.missing.extend(_unmeasured_records(_CommitRecord(commit, (), ""), {}, reasons))
-        return result
-
-    def history(self, head: str, traces: list[_Trace]) -> _History:
-        result = _History()
-        result.trace(self.repository, head, traces)
-        while result.origins:
-            pending = list(result.origins.items())
-            result.origins.clear()
-            workers = min(Workers.default(), len(pending))
-            if workers == 1:
-                result.extend(self.batch(pending))
-            else:
-                jobs = ((pending[index][0], pending[index::workers]) for index in range(workers))
-                with Workers.concurrent(jobs, self.batch, limit=workers) as batches:
-                    for batch in batches:
-                        result.extend(batch)
-        return result
-
-
-@dataclass
-class _Standing:
-    functions: dict[str, FunctionShape]
-    callers: dict[str, str]
-    fresh: set[str]
-
-    @classmethod
-    def read(cls, shape: _ShapeInput, fresh: set[str]) -> _Standing:
-        functions = {item.identity: item for item in shape.functions}
-        callers = {
-            item.identity: caller for item in shape.functions
-            if (caller := _sole_caller(item, shape.uses, shape.test_paths)) is not None
-            and caller in functions
-        }
-        return cls(functions, callers, fresh)
-
-    def candidates(self, shape: _ShapeInput) -> list[_Trace]:
-        return [
-            _Trace(item.path, item.signature_line, item.identity, item.final_name)
-            for item in shape.functions if item.identity in self.callers
-            and shape.judges((item.identity, self.callers[item.identity]))
-        ]
-
-    def committed(
-        self, traces: list[_Trace], dirty: set[str], indexes: _ShapeIndexes[FunctionShape],
-    ) -> list[_Trace]:
-        """Locate surviving declarations in HEAD before asking Git for their origins."""
-        lines = {
-            item.identity: item.signature_line for index in indexes.values() for item in index.functions
-        }
-        return [
-            replace(trace, line=lines.get(trace.current, trace.line))
-            for trace in traces if trace.path not in dirty or trace.current in lines
-        ]
-
-    def groups(self, history: _History) -> Iterator[tuple[list[_Extraction], list[FunctionShape]]]:
-        """Group the surviving parts of each extraction by their present caller."""
-        groups: dict[tuple[str, str, str], list[_Extraction]] = defaultdict(list)
-        chains: dict[tuple[str, str, str], dict[str, FunctionShape]] = defaultdict(dict)
-        for split in history.splits:
-            identity = split.standing
-            chain = {}
-            for _name in split.helpers:
-                if identity not in self.callers:
-                    break
-                chain[identity] = self.functions[identity]
-                identity = self.callers[identity]
-            else:
-                key = split.commit, split.caller, identity
-                groups[key].append(split)
-                chains[key].update(chain)
-        for key, group in groups.items():
-            members = [self.functions[key[2]], *sorted(chains[key].values(), key=attrgetter("identity"))]
-            yield group, members
-
-    def finding(
-        self, group: list[_Extraction], members: list[FunctionShape], passing: set[str],
-    ) -> Finding | None:
-        first = group[0]
-        helpers: dict[str, int] = {}
-        for item in group:
-            helpers.update(item.helpers)
-        total = first.after + sum(helpers.values())
-        today = 0
-        locations = []
-        identities = []
-        for member in members:
-            today += member.cc
-            locations.append(_location(member))
-            identities.append(member.identity)
-        if self.functions.get(first.caller, members[0]) is not members[0]:
-            return None
-        if first.commit in self.fresh:
-            fails = total >= first.before
-        else:
-            fails = min(today, total) > first.before
-        if not fails:
-            return None
-        passing.difference_update(identities[1:])
-        subject = (
-            f"GSPLIT commit {first.commit}: function {first.caller} total complexity "
-            f"{first.before} -> {total}; helpers {', '.join(sorted(helpers))}; "
-            "simplify the split and add new branches in a separate commit"
-        )
-        measurement: JsonObject = {
-            RULE_FIELD: _SPLIT_RULE, "commit": first.commit, "function": first.caller,
-            "helpers": sorted(helpers), "current_helpers": identities[1:],
-            "total_before": first.before, "total_after": total, "current_total": today,
-        }
-        return Finding(
-            subject, 1, _span(members[0]), measurement, tuple(locations),
-            rule=f"{ADAPTER.name}/{_SPLIT_RULE}",
-        )
-
-
-def _judge_extractions(
-    standing: _Standing, history: _History, shape: _ShapeInput, findings: list[Finding],
-) -> int:
-    """Count distinct helpers that pass both rules and group findings by extraction."""
-    passing = {trace.current for trace in standing.candidates(shape)}
-    for item in _cpf_findings(shape):
-        findings.append(item)
-        assert item.measurement is not None
-        passing.discard(str(item.measurement[HELPER_FIELD]))
-    for group, members in standing.groups(history):
-        if (finding := standing.finding(group, members, passing)) is not None:
-            findings.append(finding)
-    return len(passing)
-
-
-def _splits(
-    context: AdapterContext, shapes: list[_ShapeInput], head: str, commits: list[_CommitRecord],
-    report: _RefactorReport,
-) -> _RefactorReport:
-    findings = list(report.findings)
-    missing = list(report.unmeasured)
-    counts: dict[str, int] = {}
-    outside = 0
-    repository = Repository(context.root)
-    fresh = set(map(attrgetter("sha"), commits))
-    driver = _shape_driver(context.language_drivers)
-    for shape in shapes:
-        standing = _Standing.read(shape, fresh)
-        reader = _SplitReader(repository, context, driver(shape.language), shape.language, fresh)
-        traces = standing.candidates(shape)
-        outside += len(standing.callers) - len(traces)
-        if report.dirty:
-            dirty = _dirty_paths(repository, head)
-            source = BaseSources(context.root, head)
-            reasons: dict[str, str] = {}
-            previous = reader.indexes(
-                head, dirty & set(shape.paths) & source.regular_paths, reasons, calls=False,
-            )
-            missing.extend(_unmeasured_records(_CommitRecord(head, (), ""), {}, reasons))
-            traces = standing.committed(traces, dirty, previous)
-        history = reader.history(head, traces)
-        missing.extend(history.missing)
-        outside += history.outside
-        counts[shape.language] = _judge_extractions(standing, history, shape, findings)
-    return replace(
-        report, findings=tuple(findings), unmeasured=tuple(missing), counts=counts, outside=outside,
-    )
-
-
 RULES: tuple[Callable[[_ShapeInput], list[Finding]], ...] = (
     _ptw_findings, _scc_findings, _rfb_findings,
 )
@@ -2237,17 +1727,19 @@ def _findings(shape: _ShapeInput) -> list[Finding]:
 
 
 def _run_shape(context: AdapterContext) -> CheckResult:
-    """Measure selected definitions and evaluate function structure against the judged base and callers."""
+    """Measure selected definitions and evaluate function structure against the judged base."""
     run = CheckRun(context.check, context.prefix)
     spec = context.check.spec
     assert isinstance(spec, _ShapeSpec)
     try:
-        limit = crap.DEFAULT_CRAP_THRESHOLD
         base = context.base_override.for_scope(context.root, DEFAULT_BASE)
         CheckDeadline.mark("shape analysis")
         driver_for = _shape_driver(context.language_drivers)
-        shapes = _shape_inputs(context, limit, base, driver_for=driver_for)
+        shapes = _shape_inputs(context, base, driver_for=driver_for)
         repository = Repository(context.root)
+        env = _build_refactor_env(context, repository, driver_for)
+        state, complexity = _head_state(env, shapes)
+        unreadable = "; ".join(state.reasons.values())
         committed = _range_commits(context.root, base.commit)
         head = repository.run(
             ["rev-parse", "--verify", "HEAD^{commit}"], "shape refactor HEAD",
@@ -2257,8 +1749,6 @@ def _run_shape(context: AdapterContext) -> CheckResult:
             refactor = _RefactorReport(dirty=dirty, active=dirty)
         else:
             dirty = bool(_dirty_paths(repository, head))
-            env = _build_refactor_env(context, repository, driver_for)
-            state = _head_state(env, shapes)
             _record_missing_readers(context, env.readers, state)
             if dirty:
                 _adjust_head_state(env, state, head)
@@ -2267,7 +1757,6 @@ def _run_shape(context: AdapterContext) -> CheckResult:
                 findings=tuple(findings), unmeasured=tuple(unmeasured), rows=tuple(rows),
                 dirty=dirty, active=True,
             )
-        refactor = _splits(context, shapes, head, committed, refactor)
     except (GateError, MeasurementUnavailableError, OSError, ValueError) as error:
         return run.misconfigured(error)
     CheckDeadline.mark("shape rules")
@@ -2279,29 +1768,32 @@ def _run_shape(context: AdapterContext) -> CheckResult:
     measurement = _shape_measurement(shapes, base, len(functions), refactor)
     summary = f"{len(functions)} functions measured"
     result = run.judge(findings, summary, measurement)
+    result.complexity = complexity
     _record_shape_gaps(result, shapes, refactor)
-    _withhold_pass(result, refactor)
+    _withhold_pass(result, refactor, unreadable)
     return result
 
 
-def _withhold_pass(result: CheckResult, report: _RefactorReport) -> None:
+def _withhold_pass(result: CheckResult, report: _RefactorReport, unreadable: str) -> None:
     """Report a clean result as unsupported when a judged commit could not be measured."""
-    if report.unmeasured and result.outcome == CheckOutcome.PASS:
+    if unreadable:
+        result.complexity = None
+    reason = unreadable or "; ".join(
+        f"{item.path}: not measured ({item.reason})" for item in report.unmeasured
+    )
+    if reason and result.outcome == CheckOutcome.PASS:
         result.outcome = "unsupported"
         result.execution = "not_run"
         result.satisfied = False
-        result.reason = "; ".join(
-            f"{item.path}: not measured ({item.reason})" for item in report.unmeasured
-        )
+        result.reason = reason
 
 
 _WORKING_TREE_REASON = "working tree changes have no commit subject"
-_OUTSIDE_REASON = "GSPLIT in a preflight judges only the splits that the change makes"
 
 
 def _refactor_fields(report: _RefactorReport) -> Measurement:
     """Expose the refactor range rows, unmeasured files and dirty-tree note."""
-    fields: dict[str, MeasurementValue] = {"split_helpers": report.counts}
+    fields: dict[str, MeasurementValue] = {}
     if report.active:
         fields["refactor_commits"] = list(report.rows)
     if report.unmeasured:
@@ -2328,7 +1820,6 @@ def _record_shape_gaps(
     gaps = (
         (_WORKING_TREE_REASON, int(refactor.dirty), "working_tree"),
         *((item.reason, 1, "refactor_unmeasured") for item in refactor.unmeasured),
-        (_OUTSIDE_REASON, refactor.outside, "split_helpers"),
         ("unresolved calls", sum(len(shape.unresolved_calls) for shape in shapes), "unresolved_calls"),
     )
     for reason, count, source in gaps:
@@ -2368,6 +1859,7 @@ ADAPTER = AdapterDescriptor(
     (),
     _parse_spec,
     _run_shape,
+    can_skip_empty_selection=lambda _context: False,
     budget=lambda _spec: 2 * CHECK_BUDGET_SECONDS,
     location_coverage="complete",
     read_only_shapes=True,
@@ -2377,8 +1869,8 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     affected_by_change=True,
     compares=(
-        "CPF compares a caller's complexity with the base, and RC compares each refactor commit "
-        "with its parent. GSPLIT compares extractions against their original caller"
+        "RC compares each refactor commit's decisions with its parent, and complexity compares "
+        "total production decisions and excess against the other endpoint"
     ),
     profile_rule=ProfileRule(
         0, "shape_facts", required=True, coverage_priority=16,
@@ -2392,10 +1884,14 @@ ADAPTER = AdapterDescriptor(
             "clone_min_tokens": _SHAPE_REASON,
             "clone_similarity": _SHAPE_REASON,
         },
-        spread_rules={
-            "max_chain": "shape/CPF",
-            "clone_min_tokens": "shape/CPF",
-            "clone_similarity": "shape/CPF",
+        spread_exceptions={
+            "max_chain": "uncovered after retiring shape/CPF: single-tree SCC stops at fan-out",
+            "clone_min_tokens": (
+                "uncovered after retiring shape/CPF: decision totals ignore straight-line duplicate bodies"
+            ),
+            "clone_similarity": (
+                "uncovered after retiring shape/CPF: decision totals ignore straight-line duplicate bodies"
+            ),
         },
     ),
     layer=Layer.SHAPE,
@@ -2409,28 +1905,27 @@ ADAPTER = AdapterDescriptor(
             "Replace cloned behavior with one cohesive implementation.",
             "Shorten single-caller chains and keep a helper only when it owns a clear responsibility.",
             "Remove duplication, turn branches into data, or delete code instead of raising total "
-            "complexity.",
+            "decisions.",
         ),
         refused=(
             "Shattering a duplicate into smaller clones.",
-            "Moving lines into untested single-use helpers to qualify on complexity.",
-            "Relabelling a refactor commit as a behaviour change to let its total complexity rise.",
+            "Adding decisions while splitting a function across helpers.",
+            "Relabelling a refactor commit as a behaviour change to let its total decisions rise.",
         ),
     ),
     rules=(
         *CatalogRule.catalog(
-            ("python", "lisp", "bash"), _SPLIT_RULE,
-            compares="the caller plus new helpers against the original caller before the split",
+            ("python", "lisp", "bash"), "PTW-SU", "SCC", "RFB", unit=CatalogRule.OCCURRENCES,
         ),
-        *CatalogRule.catalog(
-            ("python", "lisp", "bash"), "CPF",
-            compares="an added helper's caller above the limit in the base and at or below it now",
-        ),
-        *CatalogRule.catalog(("python", "lisp", "bash"), "PTW-SU", "SCC", "RFB"),
         *CatalogRule.catalog(
             ("python", "lisp", "bash"), _REFACTOR_RULE,
-            compares="each refactor commit's production complexity with its first parent",
-            comparison_only=True,
+            compares="each refactor commit's production decisions with its first parent",
+            comparison_only=True, unit=CatalogRule.OCCURRENCES,
+        ),
+        *CatalogRule.catalog(
+            ("python", "lisp", "bash"), COMPLEXITY_RULE,
+            compares="total production decisions and excess against the other endpoint",
+            comparison_only=True, unit=CatalogRule.EXCESS,
         ),
     ),
 )
@@ -2450,17 +1945,19 @@ def added_literals(context: AdapterContext, base: str) -> Iterator[tuple[str, in
 
 
 def production_totals(context: AdapterContext) -> tuple[int, int]:
-    """Count production complexity including embedded programs and physical lines of host files."""
+    """Count production decisions including embedded programs and physical lines of host files."""
     repository = Repository(context.root)
     environment = _build_refactor_env(context, repository, _shape_driver(context.language_drivers))
     blobs = {}
+    lines = 0
     for path in context.production_paths:
         content = repository.read_input(path)
         if content is None:
             raise MeasurementUnavailableError(f"{path}: missing production file")
         blobs[path] = content
+        lines += len(content.splitlines())
     tree = _read_tree(environment, blobs, all_categories=False)
     if tree.reasons:
         raise MeasurementUnavailableError(str(tree.reasons))
-    complexity = sum(item.function.cc for item in tree.functions)
-    return complexity, sum(len(blob.splitlines()) for blob in blobs.values())
+    complexity = sum(_decisions(item, context.language_drivers) for item in tree.functions)
+    return complexity, lines

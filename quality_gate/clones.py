@@ -6,7 +6,11 @@ import urllib.parse
 from collections import Counter
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import cache
+from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
+from types import MappingProxyType
 from typing import NamedTuple
 
 from .guidance import AdapterGuidance
@@ -20,6 +24,7 @@ from .adapter_core import (
 from .files import Repository, SourceLanguage, source_languages
 from .gate_result import CheckResult, ResultField
 from .json_input import JsonObject, JsonValue, load_json
+from .languages import Language, Languages
 from .policy import (
     Config,
     GateError,
@@ -39,6 +44,7 @@ _CLONE_SCAN_BUDGET_SECONDS = 600
 _MIN_TOKENS_FIELD = "min_tokens"
 _JSCPD = "jscpd"
 _SUMMARY_FIELD = "summary"
+_NODES_FIELD = "nodes"
 _TOKENS_FIELD = "tokens"
 _FORMAT_FIELD = "format"
 _JSCPD_FORMAT_BY_LANGUAGE = {
@@ -501,11 +507,14 @@ def _complete_clone_locations(clones: list[_Clone], selected: set[str]) -> bool:
     )
 
 
-def _clone_finding(fingerprint: str, actual: list[_Clone], selected: set[str]) -> Finding:
+def _clone_finding(
+    fingerprint: str, actual: list[_Clone], selected: set[str], count_nodes: Callable[[Location], int],
+) -> Finding:
     spans = tuple(location for clone in actual for location in clone.locations)
-    locations = "; ".join(map(str, spans))
+    nodes = sum(count_nodes(span) for span in spans)
     return Finding(
-        fingerprint, len(actual), locations,
+        fingerprint, nodes, "; ".join(map(str, spans)),
+        measurement={"occurrences": len(actual), _NODES_FIELD: nodes},
         locations=spans if _complete_clone_locations(actual, selected) else None,
         rule=f"{ADAPTER.name}/clone",
     )
@@ -591,11 +600,18 @@ def _directive_matches(root: Path, files: list[str]) -> list[tuple[str, int, str
     return matches
 
 
-def _prepare_clones(root: Path, files: list[str]) -> Path:
+def _prepare_clones(root: Path, languages: dict[str, str | None]) -> tuple[Path, dict[str, str]]:
+    """Validate every input format and reject ignored spans before invoking the tool."""
+    formats: dict[str, str] = {}
+    for path, language in languages.items():
+        source_format = _JSCPD_FORMAT_BY_LANGUAGE.get(language or "")
+        if source_format is None:
+            raise GateError(f"{path}: not measured: no jscpd format for inventory language {language!r}")
+        formats[path] = source_format
     CheckDeadline.mark("clone tool preparation")
     binary = tool_binary(_JSCPD)
     CheckDeadline.mark("clone source scan")
-    matches = _directive_matches(root, files)
+    matches = _directive_matches(root, list(languages))
     if matches:
         relative, line, directive = matches[0]
         count = len(matches)
@@ -603,17 +619,24 @@ def _prepare_clones(root: Path, files: list[str]) -> Path:
         raise GateError(
             f"{relative}:{line}: {directive} is not allowed (found {count} ignore {noun})"
         )
-    return binary
+    return binary, formats
 
 
-def _clone_formats(languages: dict[str, str | None]) -> dict[str, str]:
-    formats: dict[str, str] = {}
-    for path, language in languages.items():
-        source_format = _JSCPD_FORMAT_BY_LANGUAGE.get(language or "")
-        if source_format is None:
-            raise GateError(f"{path}: not measured: no jscpd format for inventory language {language!r}")
-        formats[path] = source_format
-    return formats
+def _node_counter(
+    root: Path, formats: Mapping[str, str], drivers: Mapping[str, Language],
+) -> Callable[[Location], int]:
+    """Count covered syntax lines, falling back to one for unsupported spans."""
+    @cache
+    def lines(path: str) -> tuple[int, ...]:
+        driver = drivers.get(formats.get(path, ""))
+        if driver is None or driver.clone_lines is None:
+            return ()
+        return driver.clone_lines(root, path)
+
+    def count_nodes(span: Location) -> int:
+        return max(1, sum(span.start_line <= line <= span.end_line for line in lines(span.path)))
+
+    return count_nodes
 
 
 def _measure_clones(
@@ -621,11 +644,11 @@ def _measure_clones(
     languages: dict[str, str | None],
     min_tokens: int,
     max_bytes: int = Config.max_bytes,
+    drivers: Mapping[str, Language] = MappingProxyType({}),
 ) -> _CloneMeasurement:
     files = list(languages)
     try:
-        formats = _clone_formats(languages)
-        binary = _prepare_clones(root, files)
+        binary, formats = _prepare_clones(root, languages)
         clones, diagnostics, execution = _run_jscpd(
             root, binary, formats, min_tokens, max_bytes
         )
@@ -643,13 +666,14 @@ def _measure_clones(
             unsupported=isinstance(error, UnsupportedError),
         )
     CheckDeadline.mark("clone findings")
-    occurrences: dict[str, list[_Clone]] = {}
-    for clone in clones:
-        occurrences.setdefault(clone.fingerprint, []).append(clone)
+    signature = attrgetter("fingerprint")
+    grouped = groupby(sorted(clones, key=signature), key=signature)
     selected = set(files)
+
+    count_nodes = _node_counter(root, formats, drivers)
     findings = [
-        _clone_finding(fingerprint, occurrences[fingerprint], selected)
-        for fingerprint in sorted(occurrences)
+        _clone_finding(fingerprint, list(matches), selected, count_nodes)
+        for fingerprint, matches in grouped
     ]
     return _CloneMeasurement(findings, diagnostics, execution)
 
@@ -675,6 +699,7 @@ def _run_clones(context: AdapterContext) -> CheckResult:
         source_languages(root, selected, context.classes),
         spec.min_tokens,
         config.max_bytes,
+        Languages(context.language_drivers),
     )
     if measurement.error is not None:
         result = run.measured(
@@ -703,7 +728,6 @@ ADAPTER = AdapterDescriptor(
     _run_clones,
     location_coverage="complete",
     subject_noun="clone",
-    failure_wording=AdapterDescriptor.OCCURRENCE_FAILURE_WORDING,
     runs_suite=False,
     judges_tests=True,
     judges_non_code=False,
@@ -735,5 +759,5 @@ ADAPTER = AdapterDescriptor(
             "Replacing two copies with two wrappers that still implement the same rule.",
         ),
     ),
-    rules=CatalogRule.catalog((), "clone"),
+    rules=(CatalogRule("clone", (), unit=CatalogRule.NODES),),
 )

@@ -64,8 +64,11 @@ class Surface:
             raise ValueError(f"{self.role!r} is not a surface role, expected one of {', '.join(self.ROLES)}")
 
 
+type Suppression = tuple[int, str, bool, str]
+type Suppressions = tuple[list[Suppression], list[Suppression], list[int], list[tuple[int, str]]]
+
+
 type SurfaceDriver = Callable[[Path, list[str]], list[Surface]]
-type Suppressions = tuple[list[int], list[tuple[int, str]]]
 type SuppressionsReader = Callable[[Path, list[str]], Iterable[tuple[str, Suppressions]]]
 type TestDefinitionsDriver = Callable[[Path, str], bool]
 type ModulePathsDriver = Callable[[AdapterContext, list[str], set[str]], set[str]]
@@ -80,7 +83,8 @@ class Language:
 
     Each field declares one capability, except a field marked _FACT: it describes the language to its
     readers or the profile and measures nothing. A language with sourced tables sees a declared table
-    only from the files that source it; in any other one a literal's table may stand anywhere.
+    through its source closure; in any other one a literal's table must be in the same file or
+    directly imported (not deferred and not through an import chain).
     """
     comments: _CommentDriver[comments.Finding] | None
     module_edges: EdgeDriver | None
@@ -101,6 +105,8 @@ class Language:
     variant_shapes: VariantDriver | None = None
     fixed_positions: FixedPositions | None = field(default=None, metadata=_FACT)
     sourced_tables: bool = field(default=False, metadata=_FACT)
+    nested_cc_included: bool = field(default=False, metadata=_FACT)
+    symbol_imports: bool = field(default=False, metadata=_FACT)
     shape_facts: ShapeDriver | None = None
     mutants: MutantDriver | None = None
     mutation_runner: MutationRunner | None = None
@@ -118,6 +124,7 @@ class Language:
     surfaces: SurfaceDriver | None = None
     suppressions: SuppressionsReader | None = None
     dynamic_evaluations: DynamicEvaluations | None = None
+    clone_lines: Callable[[Path, str], tuple[int, ...]] | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
     suite_languages: tuple[str, ...] = field(default=(), metadata=_FACT)
     requires_error_root: bool = field(default=False, kw_only=True, metadata=_FACT)
@@ -270,6 +277,9 @@ class VariantShapes:
     tables: list[Table] = field(default_factory=list)
     references: list[Reference] = field(default_factory=list)
     lookups: set[tuple[str, tuple[str, ...], str | None]] = field(default_factory=set)
+    selections: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
+    resolved_selections: set[tuple[str, tuple[str, str]]] = field(default_factory=set)
+    visible_tables: dict[str, set[tuple[str, str]]] = field(default_factory=dict)
 
     @staticmethod
     def vocabulary(values: Iterable[str]) -> frozenset[str]:
@@ -320,6 +330,9 @@ class VariantShapes:
         self.tables.extend(other.tables)
         self.references.extend(other.references)
         self.lookups.update(other.lookups)
+        self.selections.update(other.selections)
+        self.resolved_selections.update(other.resolved_selections)
+        self.visible_tables.update(other.visible_tables)
 
 
 type FixedPositions = Mapping[str, frozenset[str]]
@@ -404,11 +417,6 @@ class FunctionShape(Protocol):
         """Normalize body tokens for comparisons across renamed variables and formatting."""
         ...
 
-    @property
-    def decision_statements(self) -> tuple[tuple[str, ...], ...]:
-        """Normalize each whole statement that holds a decision for moved-code comparison."""
-        ...
-
 
 @dataclass(frozen=True)
 class NativeFunction(Definition):
@@ -421,7 +429,6 @@ class NativeFunction(Definition):
     is_method: bool = False
     namespace: str = field(kw_only=True)
     binding_scope: str | None = ""
-    decision_statements: tuple[tuple[str, ...], ...] = field(kw_only=True)
 
     @property
     def final_name(self) -> str:
@@ -536,7 +543,7 @@ class ShapeSources:
     contents: Mapping[str, bytes | None]
     python_import_roots: tuple[str, ...] = field(kw_only=True)
     suites: frozenset[str] = frozenset()
-    history: Literal["definitions", "calls"] | None = field(default=None, kw_only=True)
+    history: Literal["definitions"] | None = field(default=None, kw_only=True)
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]

@@ -112,5 +112,7 @@ ADAPTER = AdapterDescriptor(
             "Continuing silently after a required operation fails.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "swallowed-error"),
+    rules=CatalogRule.catalog(
+        ("python", "lisp", "bash"), "swallowed-error", unit=CatalogRule.OCCURRENCES,
+    ),
 )

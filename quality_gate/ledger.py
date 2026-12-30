@@ -292,11 +292,11 @@ def _read_paths(context: AdapterContext, descriptor: AdapterDescriptor) -> dict[
 _MEASURED_FIELDS = frozenset({
     "files", "tests", "functions", "function_measurements", "definitions", "owners",
     "findings", "diagnostics", "child_environments", "evidence", "added", "base", "refactor_commits",
-    "split_helpers", "unreachable",
+    "unreachable", "incomplete",
     ResultField.PRODUCTION_COMPLEXITY, ResultField.LINES,
     ResultField.NOT_COMPARED, ResultField.UNMEASURED_ON_BOTH,
     "modules", "edges", "providers", "python_import_roots", "outside_extractor", "fan_in", "fan_out",
-    "value", "threshold", "rules", "tree", "directory_rollups",
+    ResultField.VALUE, ResultField.THRESHOLD, ResultField.RULES, "tree", "directory_rollups",
     "slowest_tests", "changed_tests", "measured_tests", "median_cpu_seconds",
     "max_changed_test_cost_medians", "confirmation",
     "new_tests", "altered_tests", "proved_red", "red_tests", "red_test_details", "test_only", "commit_kind",

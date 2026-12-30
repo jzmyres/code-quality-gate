@@ -195,5 +195,7 @@ ADAPTER = AdapterDescriptor(
             "Preserving disabled code in comments.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash", "make", "toml", "yaml"), "comment"),
+    rules=CatalogRule.catalog(
+        ("python", "lisp", "bash", "make", "toml", "yaml"), "comment", unit=CatalogRule.OCCURRENCES,
+    ),
 )

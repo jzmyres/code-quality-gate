@@ -1,6 +1,6 @@
-rule = "shape/CPF"
+rule = "lint/ruff"
 language = "python"
-expect = "flag"
+expect = "pass"
 
 [files]
 "README.md" = "# fixture\n"

@@ -261,13 +261,15 @@ adapter = "test_cost"
         )
 
     def test_preflight_shape_reports_only_findings_the_change_can_alter(self) -> None:
-        self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
+        self.write_config(
+            'schema = 2\n\n[checks.shape]\nadapter = "shape"\n[checks.change]\nadapter = "change"\n'
+        )
         self.add_file("pkg/old.py", (
-            "def old_helper(value):\n    return value\n\n\n"
+            "def old_helper(value):\n    return abs(value)\n\n\n"
             "def old_caller(value):\n    return old_helper(value)\n\n\nold_caller(1)\n"
         ))
         self.add_file("pkg/app.py", (
-            "def helper(value):\n    return value\n\n\n"
+            "def helper(value):\n    return abs(value)\n\n\n"
             "def caller(value):\n    return helper(value)\n\n\ncaller(1)\n"
         ))
         self.add_file("tests/test_app.py", (
@@ -280,7 +282,7 @@ adapter = "test_cost"
         self.commit_all("base")
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("pkg/app.py", (
-            "def helper(value):\n    return value + 0\n\n\n"
+            "def helper(value):\n    return abs(value)\n\n\n"
             "def caller(value):\n    return helper(value) + 1\n\n\ncaller(1)\n"
         ))
         self.add_file("tests/test_app.py", (
@@ -291,33 +293,39 @@ adapter = "test_cost"
         result, document = self.delta.run_gate("--preflight", "--diff-base", base)
         self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
         self.assertIn("shape", report_array(document, "preflight", "changed_only"))
+        comparison = self.check_by_id(document, "change")
+        self.assertIn("production decisions 0 -> 0", report_text(comparison, "summary"))
         shape = self.check_by_id(document, "shape")
         subjects = [report_text(row, "subject") for row in report_rows(shape, "findings")]
         self.assertTrue(any("pkg/app.py:helper" in subject for subject in subjects), subjects)
         self.assertFalse(any("pkg/old.py" in subject for subject in subjects), subjects)
 
     def test_preflight_finds_helpers_exposed_by_deleted_files(self) -> None:
-        self.write_config('schema = 2\n\n[checks.shape]\nadapter = "shape"\n')
+        self.write_config(
+            'schema = 2\n\n[checks.shape]\nadapter = "shape"\n[checks.change]\nadapter = "change"\n'
+        )
         self.add_file("pkg/helpers.py", (
-            "def shared(): return 1\ndef tested(): return 2\ndef callback(): return 3\n"
-            "def unrelated(): return 4\n"
+            "def shared(value): return abs(value)\ndef tested(value): return abs(value)\n"
+            "def callback(value): return abs(value)\ndef unrelated(value): return abs(value)\n"
         ))
         self.add_file("pkg/main.py", (
             "from pkg.helpers import shared, tested, callback, unrelated\n"
-            "total = shared() + tested() + callback() + unrelated()\n"
+            "total = shared(1) + tested(1) + callback(1) + unrelated(1)\n"
         ))
-        self.add_file("pkg/other.py", "from pkg.helpers import shared\nvalue = shared()\n")
+        self.add_file("pkg/other.py", "from pkg.helpers import shared\nvalue = shared(1)\n")
         self.add_file("tests/test_direct.py", (
-            "from pkg.helpers import tested\ndef test_direct(): assert tested() == 2\n"
+            "from pkg.helpers import tested\ndef test_direct(): assert tested(1) == 1\n"
         ))
         self.add_file("pkg/launch.sh", 'echo "callback"\n')
         self.commit_all("base")
         self.git("rm", "-q", "pkg/other.py", "tests/test_direct.py", "pkg/launch.sh")
         self.commit_all("remove uses")
         result, document = self.delta.run_gate("--preflight", "--diff-base", "HEAD^")
+        comparison = self.check_by_id(document, "change")
+        self.assertIn("production decisions 0 -> 0", report_text(comparison, "summary"))
         findings = report_rows(self.check_by_id(document, "shape"), "findings")
         self.assertEqual(
-            {report_text(row, "measurement", "helper_name") for row in findings},
+            {report_text(row, "measurement", "name") for row in findings},
             {"shared", "tested", "callback"}, output(result),
         )
         self.assertEqual(result.returncode, 1)

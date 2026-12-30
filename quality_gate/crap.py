@@ -220,7 +220,13 @@ ADAPTER = AdapterDescriptor(
     profile_rule=ProfileRule(
         DEFAULT_CRAP_THRESHOLD, "crap", required=True, coverage_priority=6,
         threshold_reason="owner 2026-11-14: CRAP at most 6, with no baselines",
-        spread_rules={"threshold": "shape/RC"},
+        spread_exceptions={
+            "threshold": (
+                "uncovered without a diff base after retiring shape/CPF and making shape/RC "
+                "decision-counting; crap itself does not fold, and change's shape/complexity "
+                "rejects individual debt increases and caps credit at removed decisions"
+            ),
+        },
     ),
     read_languages=_read_languages,
     layer=Layer.DETAIL,
@@ -241,7 +247,7 @@ ADAPTER = AdapterDescriptor(
             "Exercising lines without asserting behavior.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "score"),
+    rules=CatalogRule.catalog(("python", "lisp", "bash"), "score", unit=CatalogRule.EXCESS),
 )
 
 

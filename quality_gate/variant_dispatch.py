@@ -35,7 +35,9 @@ from .module_graph import read_graph
 from .policy import GateError, Layer, ParsedSpec, RawTable
 from .thresholds import Finding, Location
 from .runner import CheckDeadline
-from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD
+from .shape import FIRST_FIELD, SECOND_FIELD
+
+CALLER_FIELD: Final = "caller"
 
 METRIC_VERSION = "variant-dispatch/3"
 _VSD_HEADER = (
@@ -150,13 +152,27 @@ type _Production = dict[str, bool]
 class _VocabularyReferences:
     """Follow imports between production files, each with whether its language sources its tables."""
 
-    def __init__(self, edges: list[Edge], bindings: list[ImportBinding], production: _Production) -> None:
+    def __init__(
+        self,
+        edges: list[Edge],
+        bindings: list[ImportBinding],
+        production: _Production,
+        *,
+        symbol_imports: AbstractSet[str] | None = None,
+    ) -> None:
         self.production = production
         self.graph = DependencyGraph(edges)
+        self.direct: dict[str, set[str]] = defaultdict(set)
+        for edge in edges:
+            if edge.kind != "deferred-require":
+                self.direct[edge.source].add(edge.target)
         self.bindings: dict[str, list[ImportBinding]] = defaultdict(list)
         self.reachable: dict[str, set[str]] = {}
         for binding in bindings:
             self.bindings[binding.source].append(binding)
+        self.symbol_imports = (
+            frozenset(self.bindings) if symbol_imports is None else frozenset(symbol_imports)
+        )
 
     def from_path(self, path: str) -> set[str]:
         """Find the source itself and all paths reached by following dependency edges."""
@@ -175,25 +191,33 @@ class _VocabularyReferences:
             if key in definitions:
                 targets.add(key)
                 continue
-            for _, target, prefix, imported in self.bindings[source]:
-                length = len(prefix)
-                reference = (target, imported + name[length:])
-                if name[:length] == prefix and reference not in visited:
+            for binding in self.bindings.get(source, ()):
+                length = len(binding.local)
+                reference = (binding.target, binding.member + name[length:])
+                if name[:length] == binding.local and reference not in visited:
                     visited.add(reference)
                     pending.append(reference)
         return targets
 
-    def target(self, path: str, parts: _Name, definitions: AbstractSet[_Definition]) -> _Definition | None:
-        """Resolve an unambiguous callable or table name in the given namespace."""
-        if self.bindings.get(path):
-            targets = self._binding_targets(path, parts, definitions)
-        else:
-            name = ".".join(parts)
-            local = (path, name)
-            if local in definitions:
-                return local
-            targets = {(source, name) for source in self.from_path(path)} & definitions
+    def _path_target(
+        self, path: str, parts: _Name, definitions: AbstractSet[_Definition], scope: AbstractSet[str],
+    ) -> _Definition | None:
+        name = ".".join(parts)
+        if (local := (path, name)) in definitions:
+            return local
+        targets = {(source, name) for source in scope} & definitions
         return next(iter(targets)) if len(targets) == 1 else None
+
+    def target(
+        self, path: str, parts: _Name, definitions: AbstractSet[_Definition], *, direct_only: bool = False,
+    ) -> _Definition | None:
+        """Resolve an unambiguous callable or table name in the given namespace."""
+        if path in self.symbol_imports:
+            targets = self._binding_targets(path, parts, definitions)
+            return next(iter(targets)) if len(targets) == 1 else None
+        use_direct = direct_only and not self.production[path]
+        scope = self.direct.get(path, set()) if use_direct else self.from_path(path)
+        return self._path_target(path, parts, definitions, scope)
 
 
 class _DeclaredTables:
@@ -202,22 +226,44 @@ class _DeclaredTables:
     def __init__(self, shapes: VariantShapes, references: _VocabularyReferences) -> None:
         self.references = references
         self.readers = shapes.readers
+        self.names: set[_Definition] = {
+            (owner.path, owner.name)
+            for owner in shapes.owners
+            if owner.table and owner.path in references.production
+        }
         self.by_literal: dict[tuple[bool, str], list[Owner]] = defaultdict(list)
-        self.names: set[_Definition] = set()
+        self.by_path: dict[str, set[_Definition]] = defaultdict(set)
+        self.visible_tables = shapes.visible_tables
+        selected = _resolve_selections(shapes, references, self.names)
         for owner in shapes.owners:
-            if owner.table and owner.path in references.production:
-                self.names.add((owner.path, owner.name))
-                for literal in owner.literals:
-                    self.by_literal[references.production[owner.path], literal].append(owner)
+            _register_table_owner(self, owner, selected)
+        self.visible: dict[str, set[_Definition]] = {}
+
+    def _path_tables(self, paths: Iterable[str]) -> set[_Definition]:
+        return {table for item in paths for table in self.by_path.get(item, ())}
+
+    def _visible_for(self, path: str) -> set[_Definition]:
+        if path not in self.visible:
+            references = self.references
+            if references.production[path]:
+                self.visible[path] = self._path_tables(references.from_path(path))
+            elif path in references.symbol_imports:
+                self.visible[path] = (
+                    self.by_path.get(path, set()) | self.visible_tables.get(path, set())
+                )
+            else:
+                self.visible[path] = self._path_tables({path} | references.direct.get(path, set()))
+        return self.visible[path]
 
     def owner(self, path: str, literal: str) -> Owner | None:
-        """Choose the table that the file at PATH can reach, its own one before another file's."""
-        sourced = self.references.production[path]
-        reachable = self.references.from_path(path)
-        owners = self.by_literal.get((sourced, literal), [])
-        candidates = owners if sourced else owners[:1]
-        return min((owner for owner in candidates if owner.path in reachable),
-                   key=lambda owner: owner.path != path, default=None)
+        """Choose the table visible from PATH, preferring one declared in PATH itself."""
+        candidates = self.by_literal.get((self.references.production[path], literal), ())
+        visible = self._visible_for(path)
+        return min(
+            (owner for owner in candidates if (owner.path, owner.name) in visible),
+            key=lambda owner: owner.path != path,
+            default=None,
+        )
 
     def read_through(self, path: str, callee: _Name, owner: Owner) -> bool:
         """Tell whether a call from PATH passes the literal to a function that reads its table."""
@@ -226,6 +272,28 @@ class _DeclaredTables:
             self.references.target(reader[0], name, self.names) == (owner.path, owner.name)
             for name in self.readers[reader]
         )
+
+
+def _resolve_selections(
+    shapes: VariantShapes, references: _VocabularyReferences, names: AbstractSet[_Definition],
+) -> set[_Definition]:
+    selected = {target for _, target in shapes.resolved_selections if target in names}
+    for sel_path, sel_name in shapes.selections:
+        if (found := references.target(sel_path, sel_name, names, direct_only=True)) is not None:
+            selected.add(found)
+    return selected
+
+
+def _register_table_owner(
+    tables: _DeclaredTables, owner: Owner, selected: AbstractSet[_Definition],
+) -> None:
+    key = (owner.path, owner.name)
+    if not owner.table or key not in selected:
+        return
+    tables.by_path[owner.path].add(key)
+    sourced = tables.references.production[owner.path]
+    for literal in owner.literals:
+        tables.by_literal[sourced, literal].append(owner)
 
 
 def _place(path: str, line: int, name: str) -> dict[str, str | int]:
@@ -468,12 +536,14 @@ def _measure(
         context.config, context.check, context.files, context.classes, context.language_drivers,
     )
     shapes = VariantShapes()
+    by_symbol_imports: dict[bool, set[str]] = {False: set(), True: set()}
 
     def read(
         _language: str, reader: tuple[VariantDriver, languages.Language], paths: list[str],
     ) -> Iterable[tuple[str, bool]]:
         driver, record = reader
         shapes.read(context, paths, driver, record)
+        by_symbol_imports[record.symbol_imports].update(paths)
         return dict.fromkeys(paths, record.sourced_tables).items()
 
     production: _Production = dict(run_readers(
@@ -482,10 +552,11 @@ def _measure(
     ))
     shapes.owners.sort(key=lambda owner: (owner.path, owner.start_line, owner.name))
     candidates = _candidate_findings(shapes)
-    literal_uses = bool(shapes.uses) and any(owner.table for owner in shapes.owners)
-    if literal_uses or shapes.lookups:
+    if (shapes.uses and (shapes.selections or shapes.resolved_selections)) or shapes.lookups:
         edges, bindings = edges_for(context)
-        references = _VocabularyReferences(edges, bindings, production)
+        references = _VocabularyReferences(
+            edges, bindings, production, symbol_imports=by_symbol_imports[True],
+        )
         candidates.extend(_literal_candidates(shapes, references))
         candidates.extend(_variant_findings(shapes, references))
     return candidates, len(shapes.owners)
@@ -579,5 +650,6 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp", "bash"), "VSD", "TRIAL", _VOCABULARY_LITERAL, _VARIANT_USE, _SHARED_STEPS,
+        unit=CatalogRule.OCCURRENCES,
     ),
 )

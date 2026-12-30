@@ -98,7 +98,7 @@ import os
 import subprocess
 from typing import Protocol, cast
 
-from other import _private, shared_first, shared_second
+from other import TABLE, _private, shared_first, shared_second
 
 
 class GateError(Exception):
@@ -201,6 +201,11 @@ def _private(left: int, right: str, extra: int = 3) -> int:
 def caller() -> int:
     """Repeat the constant argument."""
     return _private(2, "same") + TABLE["alpha"]
+
+
+def lookup(kind: str) -> int:
+    """Select an entry from the table."""
+    return TABLE[kind]
 
 
 def shared_first(value: object) -> object:
@@ -365,7 +370,7 @@ def reached_by_tests(value):
 def skipped_lines(value):
     if value:  # pragma: no cover
         return 1  # noqa: E501
-    return 2
+    return 2  # noqa
 """
 _SUITE_FILES = {
     "pkg/dead.py": "def leave():\n    return\n    print(1)\n",
@@ -445,7 +450,7 @@ class RuleCatalogTests(FixtureCase):
             with self.subTest(adapter=adapter):
                 expected = {
                     f"{adapter}/{rule.id}" for rule in CATALOG[adapter] if rule.kind == "finding"
-                }
+                } - {"shape/complexity"}
                 self.assertTrue(expected, "the adapter names no rules")
                 self.assertEqual(reported.get(adapter), expected)
 
@@ -587,13 +592,16 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("tests/test_feature.py", strict)
         self.commit_all("fix (cover the answer)\n\nCharacterization-Test: test_feature.Feature.test_exempt")
         reported = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD^")
-        self.add_file("a.py", "answer = 2\nadded = 2\ndef moved():\n    return 2\n")
+        self.add_file("a.py", "answer = 2\nadded = 2\ndef moved():\n    return 2 if answer else 1\n")
         preserving = strict + _REPLAYED_CASE.format(name="changed", value="a.answer", answer=2)
         preserving += _REPLAYED_CASE.format(name="missing", value="a.moved()", answer=2)
         self.add_file("tests/test_feature.py", preserving)
         self.commit_all("refactor (move the answer)")
         replayed = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD^")
         reported["fails_first"] |= replayed["fails_first"]
+        self.add_file("a.py", self.read_file("a.py") + "def helper(): return 3\n")
+        flat = self.measure_rules("--only", "fails-first", "--diff-base", "HEAD")
+        self.assertNotIn("fails_first/unproven_growth", flat["fails_first"])
         self.add_file("a.py", "answer = 2\nadded = 2\ndef moved():\n    return 2\ndef growth(): return 3\n")
         grown = self.reported_rules("--only", "fails-first", "--diff-base", "HEAD")
         reported["fails_first"] |= grown["fails_first"]

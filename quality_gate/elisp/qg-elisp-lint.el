@@ -7,6 +7,7 @@
 (require 'bytecomp)
 (require 'checkdoc)
 (require 'json)
+(require 'seq)
 
 (defun qg-elisp-lint--write (result mode files failed issues)
   "Write RESULT for lint MODE, FILES, FAILED files and ISSUES as JSON."
@@ -18,23 +19,47 @@
                              (failed . ,(vconcat failed))
                              (issues . ,(vconcat issues))))))))
 
-(defun qg-elisp-lint--compile (files output result)
-  "Compile FILES into OUTPUT and write RESULT.
-The gate normally calls this once per file in a fresh batch Emacs.
-It owns the OUTPUT directory and reads RESULT as JSON."
-  (let ((byte-compile-error-on-warn t)
-        (enable-dir-local-variables nil)
-        (create-lockfiles nil)
-        (byte-compile-dest-file-function
-         (lambda (file)
-           (expand-file-name (concat (file-name-nondirectory file) "c") output)))
-        failed)
-    (dolist (file files)
-      (unless (condition-case failure
-                  (eq (byte-compile-file file) t)
-                (error (message "%s: %s" file (error-message-string failure)) nil))
-        (push file failed)))
-    (qg-elisp-lint--write result "compile" files (nreverse failed) nil)))
+(defun qg-elisp-lint--reset-options (&rest _args)
+  "Restore warning checks after file-local variables have run."
+  (setq-local no-byte-compile nil
+              byte-compile-warnings t
+              byte-compile-error-on-warn t))
+
+(defun qg-elisp-lint--enabled (original warning &optional symbol)
+  "Ask ORIGINAL about WARNING and SYMBOL outside the suppression list."
+  (let ((byte-compile--suppressed-warnings nil))
+    (funcall original warning symbol)))
+
+(defun qg-elisp-lint--body (form)
+  "Compile the body of FORM with warnings enabled."
+  (byte-compile-form (cons 'progn (cdr form))))
+
+(defun qg-elisp-lint--compile (files output result &optional honor-suppressions)
+  "Compile FILES into OUTPUT, honoring HONOR-SUPPRESSIONS, and write RESULT."
+  (let* ((byte-compile-error-on-warn t)
+         (enable-dir-local-variables nil)
+         (create-lockfiles nil)
+         (byte-compile-dest-file-function
+          (lambda (file)
+            (expand-file-name (concat (file-name-nondirectory file) "c") output)))
+         (failed nil))
+    (unless honor-suppressions
+      (advice-add 'hack-local-variables :after #'qg-elisp-lint--reset-options)
+      (advice-add 'byte-compile-warning-enabled-p :around #'qg-elisp-lint--enabled)
+      (advice-add 'byte-compile-no-warnings :override #'qg-elisp-lint--body))
+    (unwind-protect
+        (setq failed
+              (seq-remove
+               (lambda (file)
+                 (condition-case failure
+                     (eq (byte-compile-file file) t)
+                   (error (message "%s: %s" file (error-message-string failure)) nil)))
+               files))
+      (unless honor-suppressions
+        (advice-remove 'byte-compile-no-warnings #'qg-elisp-lint--body)
+        (advice-remove 'byte-compile-warning-enabled-p #'qg-elisp-lint--enabled)
+        (advice-remove 'hack-local-variables #'qg-elisp-lint--reset-options)))
+    (qg-elisp-lint--write result "compile" files failed nil)))
 
 (defun qg-elisp-lint--checkdoc (files result)
   "Run checkdoc on FILES and write RESULT with every issue.

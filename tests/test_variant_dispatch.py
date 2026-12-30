@@ -694,6 +694,8 @@ class EnumDispatchTests(VariantCase):
             "def check(mode):\n"
             + use_line
             + "\n"
+            "def pick(mode):\n"
+            "    return TABLE[mode]\n"
         )
         self.add_file("pkg/app.py", source)
         lines = source.splitlines()
@@ -716,6 +718,8 @@ class EnumDispatchTests(VariantCase):
         self.add_file(
             "pkg/app.py",
             'TABLE = frozenset(("alpha", "beta"))\n'
+            "def known(word):\n"
+            "    return word in TABLE\n"
             "def dispatch(mode):\n"
             "    from .modes import Mode as Kind\n"
             "    return mode in (Kind.ALPHA.value, Kind.BETA)\n",
@@ -729,7 +733,9 @@ class EnumDispatchTests(VariantCase):
             "def check(mode):\n"
             "    return mode is Mode.ALPHA\n"
             "def other(Mode):\n"
-            "    return Mode.ALPHA == 1\n",
+            "    return Mode.ALPHA == 1\n"
+            "def pick(mode):\n"
+            "    return TABLE[mode]\n",
         )
         self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
 
@@ -766,7 +772,11 @@ class EnumDispatchTests(VariantCase):
             '    return mode.value == "alpha"\n'
             "def choose(mode: Mode):\n"
             "    match mode:\n"
-            '        case "alpha": return True\n',
+            '        case "alpha": return True\n'
+            "def pick(mode: Mode):\n"
+            "    return TABLE[mode]\n"
+            "def known(word: str):\n"
+            "    return word in WORDS\n",
         )
         self.assert_vocabulary_literals("pkg/app.py", [10, 13], "TABLE", owner_line=8)
 
@@ -777,6 +787,8 @@ class EnumDispatchTests(VariantCase):
             + 'TABLE = {"alpha": 1, "gamma": 2}\n'
             "def dispatch(mode):\n"
             "    return mode == Mode.ALPHA\n"
+            "def pick(mode):\n"
+            "    return TABLE[mode]\n"
             "first = TABLE[Mode.ALPHA]\n",
         )
         self.assert_vocabulary_literals("pkg/app.py", [9], "TABLE", owner_line=7)
@@ -838,6 +850,8 @@ class EnumDispatchTests(VariantCase):
             '    FAILED = "failed"\n'
             '    DONE = "done"\n'
             "ANSWERS = {Ending.FAILED: 1, Ending.DONE: 2}\n"
+            "def pick(ending):\n"
+            "    return ANSWERS[ending]\n"
             "def check(outcome):\n"
             "    return outcome == Outcome.FAILED\n",
         )
@@ -933,7 +947,10 @@ class EnumDispatchTests(VariantCase):
             "pkg/owner.py",
             "from .todo import Mode\n"
             "\n"
-            "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n",
+            "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n"
+            "\n"
+            "def pick(mode):\n"
+            "    return TABLE[mode]\n",
         )
         self.add_file(
             "pkg/use.py",
@@ -984,7 +1001,12 @@ class DeclaredTableTests(VariantCase):
         self.assertEqual(kinds, ["table", "function"])
 
     def test_vocabulary_literal_uses_in_python(self) -> None:
-        self.add_file("owner.py", 'TABLE = {"alpha": register("alpha"), "beta": 2}\n')
+        self.add_file(
+            "owner.py",
+            'TABLE = {"alpha": register("alpha"), "beta": 2}\n'
+            "def pick(kind):\n"
+            "    return TABLE[kind]\n",
+        )
         self.add_file(
             "use.py",
             'import owner\n'
@@ -1005,7 +1027,7 @@ class DeclaredTableTests(VariantCase):
 
 class VocabularyLiteralTests(VariantCase):
     def test_repeated_literal_uses_are_counted_with_a_source_witness(self) -> None:
-        self.add_file("owner.py", TABLE_DICT_ONE)
+        self.add_file("owner.py", TABLE_DICT_ONE + "def pick(kind):\n    return TABLE[kind]\n")
         self.add_file(
             "use.py",
             'import owner\n\n("alpha" == first) or ("alpha" == second)\nsend("alpha")\n("alpha" == third)\n',
@@ -1028,6 +1050,7 @@ class VocabularyLiteralTests(VariantCase):
             "views.el",
             '(defconst fields \'((:eval . string) (alpha . 1) (beta . 2)))\n'
             '(defconst labels \'(":type" "gamma"))\n'
+            '(defun pick (key) (assq key fields) (memq key labels))\n'
             '(list ":eval" :type)\n',
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 2)
@@ -1037,6 +1060,7 @@ class VocabularyLiteralTests(VariantCase):
             "views.el",
             '(defconst flags \'(t nil alpha beta))\n'
             '(defconst labels \'("nil" "t" "gamma"))\n'
+            '(defun pick (key) (memq key flags) (memq key labels))\n'
             '(list \'((t . default) (nil . default)))\n',
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 2)
@@ -1046,14 +1070,19 @@ class VocabularyLiteralTests(VariantCase):
             "keys.py",
             'KEYS = {"g": 1, "go": 2}\n'
             'COMMANDS = {"r": 0, "refresh": 1, "exit": 2}\n'
+            'selected = (KEYS[key], COMMANDS[key])\n'
             'bind("g", refresh)\nbind("r", refresh)\n',
         )
         self.assertEqual(report_value(self.accepted(), "measurement", "owners"), 1)
 
     def test_a_module_without_a_dependency_cannot_copy_the_table(self) -> None:
-        self.add_file("packages.el", "(defconst recipes '(vterm straight))\n")
+        self.add_file(
+            "packages.el",
+            "(defconst recipes '(vterm straight))\n"
+            "(defun known-p (name) (memq name recipes))\n",
+        )
         self.add_file("clipboard.el", "(require 'vterm)\n")
-        self.add_file("owner.py", TABLE_DICT_ONE + "import view\n")
+        self.add_file("owner.py", TABLE_DICT_ONE + "def pick(k):\n    return TABLE[k]\nimport view\n")
         self.add_file("view.py", 'send("alpha")\n')
         self.accepted()
 
@@ -1080,15 +1109,22 @@ class VocabularyLiteralTests(VariantCase):
         )
         self.accepted()
 
-    def test_a_dependent_python_comparison_reports_the_reachable_owner(self) -> None:
-        self.add_file("owner.py", TABLE_DICT_ONE)
+    def test_a_dependent_python_comparison_reports_the_direct_owner_only(self) -> None:
+        self.add_file("owner.py", TABLE_DICT_ONE + "def pick(kind):\n    return TABLE[kind]\n")
         self.add_file("reader.py", "import owner\n")
         self.add_file("other.py", 'def matches(value):\n    return value == "alpha"\n')
         self.add_file("use.py", 'import reader\n\ndef matches(value):\n    return value == "alpha"\n')
-        self.assert_vocabulary_literals("use.py", [4], "TABLE", owner_path="owner.py")
+        self.accepted()
+        self.add_file("direct.py", 'import owner\n\ndef matches(value):\n    return value == "alpha"\n')
+        self.assert_vocabulary_literals("direct.py", [4], "TABLE", owner_path="owner.py")
 
     def test_a_dependent_lisp_comparison_reports_the_reachable_owner(self) -> None:
-        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file(
+            "owner.el",
+            "(defconst variants '(alpha beta))\n"
+            "(defun known-p (value) (memq value variants))\n"
+            "(provide 'owner)\n",
+        )
         self.add_file("other.el", "(defun matches (value) (eq value 'alpha))\n")
         self.add_file("use.el", "(require 'owner)\n(defun matches (value) (eq value 'alpha))\n")
         self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
@@ -1103,6 +1139,8 @@ class NamingVariantTests(VariantCase):
             '    ALPHA = "alpha"\n'
             '    BETA = "beta"\n'
             "TABLE = {Mode.ALPHA: 1, Mode.BETA: 2}\n"
+            "def pick(mode):\n"
+            "    return TABLE[mode]\n"
             "class Config:\n"
             "    mode: Mode = Mode.ALPHA\n"
             "def dispatch(mode: Mode = Mode.ALPHA):\n"
@@ -1114,7 +1152,7 @@ class NamingVariantTests(VariantCase):
         self.accepted()
 
     def test_unknown_calls_and_defaults_are_not_dispatch(self) -> None:
-        self.add_file("owner.py", TABLE_DICT_ONE)
+        self.add_file("owner.py", TABLE_DICT_ONE + "def pick(k):\n    return TABLE[k]\n")
         self.add_file(
             "use.py",
             'import owner\n'
@@ -1161,11 +1199,17 @@ class DriverLanguageTests(VariantCase):
 
     def test_a_sourced_scope_language_resolves_tables_through_its_closure(self) -> None:
         def sourced(_graph: GraphSource, sources: list[str], _prepared: object) -> list[Edge]:
-            return [Edge("use.lua", "near.lua", 1, kind="source")] if "use.lua" in sources else []
+            edges = []
+            if "use.lua" in sources:
+                edges.append(Edge("use.lua", "mid.lua", 1, kind="source"))
+            if "mid.lua" in sources:
+                edges.append(Edge("mid.lua", "near.lua", 1, kind="source"))
+            return edges
 
         files = {
-            "far.lua": 'FAR = {"alpha": 1, "beta": 2}\n',
-            "near.lua": 'NEAR = {"alpha": 1, "gamma": 2}\n',
+            "far.lua": 'FAR = {"alpha": 1, "beta": 2}\ndef pick(k):\n    return FAR[k]\n',
+            "mid.lua": 'def noop():\n    return 0\n',
+            "near.lua": 'NEAR = {"alpha": 1, "gamma": 2}\ndef pick(k):\n    return NEAR[k]\n',
             "use.lua": 'send("alpha")\nvalue == "alpha"\n',
         }
         record = replace(
@@ -1197,11 +1241,17 @@ class VocabularyReferenceTests(unittest.TestCase):
 
     def test_a_call_reads_through_a_table_only_by_a_function_that_reads_it(self) -> None:
         owner = languages.Owner("owner.py", "TABLE", 1, 1, frozenset({"alpha"}), table=True)
-        shapes = languages.VariantShapes([owner], readers={
-            ("owner.py", "lookup"): frozenset({("TABLE",)}), ("owner.py", "other"): frozenset({("OTHER",)}),
-        })
+        shapes = languages.VariantShapes(
+            [owner],
+            readers={
+                ("owner.py", "lookup"): frozenset({("TABLE",)}),
+                ("owner.py", "other"): frozenset({("OTHER",)}),
+            },
+        )
         production = {"owner.py": False, "use.py": False}
         references = variant_dispatch._VocabularyReferences([Edge("use.py", "owner.py", 1)], [], production)
+        self.assertIsNone(variant_dispatch._DeclaredTables(shapes, references).owner("use.py", "alpha"))
+        vars(shapes)["selections"] = {("owner.py", ("TABLE",))}
         tables = variant_dispatch._DeclaredTables(shapes, references)
         self.assertIs(tables.owner("use.py", "alpha"), owner)
         for callee, reads in ((("lookup",), True), (("other",), False), (("gone",), False), ((), False)):
@@ -1234,7 +1284,12 @@ class LispDispatchTests(VariantCase):
         self.accepted()
 
     def test_fixed_arguments_preserve_a_dependent_copy(self) -> None:
-        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file(
+            "owner.el",
+            "(defconst variants '(alpha beta))\n"
+            "(defun known-p (value) (memq value variants))\n"
+            "(provide 'owner)\n",
+        )
         lines = ["(require 'owner)"]
         send_lines: list[int] = []
         for expression in (
@@ -1267,7 +1322,12 @@ class LispDispatchTests(VariantCase):
         )
 
     def test_fixed_positions_keep_nested_and_adjacent_copies(self) -> None:
-        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file(
+            "owner.el",
+            "(defconst variants '(alpha beta))\n"
+            "(defun known-p (value) (memq value variants))\n"
+            "(provide 'owner)\n",
+        )
         self.add_file(
             "use.el",
             "(require 'owner)\n"
@@ -1284,7 +1344,12 @@ class LispDispatchTests(VariantCase):
         self.assert_vocabulary_literals("use.el", [2, 3, 4, 5, 6, 8], "variants", owner_path="owner.el")
 
     def test_member_reads_literal_elements_of_the_compared_list(self) -> None:
-        self.add_file("owner.el", "(defconst variants '(alpha beta))\n(provide 'owner)\n")
+        self.add_file(
+            "owner.el",
+            "(defconst variants '(alpha beta))\n"
+            "(defun known-p (value) (memq value variants))\n"
+            "(provide 'owner)\n",
+        )
         self.add_file("use.el", '(require \'owner)\n(member choice \'("alpha"))\n')
         self.assert_vocabulary_literals("use.el", [2], "variants", owner_path="owner.el")
 
@@ -1308,7 +1373,8 @@ class LispDispatchTests(VariantCase):
             '  (send "alpha")\n'
             '  (equal kind "alpha")\n'
             '  (pcase kind ("alpha" 1))\n'
-            '  (message "unknown alpha: %s" kind))\n',
+            '  (message "unknown alpha: %s" kind))\n'
+            '(defun pick (kind) (cdr (assq kind variants)))\n',
         )
         self.add_file("dispatch-test.el", '(send "alpha")\n')
         self.assert_vocabulary_literals("dispatch.el", [2, 5, 6, 7, 8], "variants")
@@ -1393,7 +1459,11 @@ class ShellDispatchTests(VariantCase):
         self.assertEqual(shell_lang._variant_shell_if(chain, fields), {"east", "west"})
 
     def test_fixed_words_preserve_a_dependent_comparison(self) -> None:
-        self.add_file("owner.sh", 'declare -A variants=([alpha]=1 [beta]=2)\n')
+        self.add_file(
+            "owner.sh",
+            'declare -A variants=([alpha]=1 [beta]=2)\n'
+            'pick() { echo "${variants[$1]}"; }\n',
+        )
         for command in (
             "echo alpha", "printf '%s' alpha", "logger alpha", "command alpha", "command -- alpha",
             "exec alpha", "exec -a worker alpha", "alpha",
@@ -1434,13 +1504,15 @@ class ShellDispatchTests(VariantCase):
             'send alpha\n'
             '[[ "$kind" == alpha ]]\n'
             'case "$kind" in alpha) :;; esac\n'
-            'echo "unknown alpha: $kind"\n',
+            'echo "unknown alpha: $kind"\n'
+            'pick() { echo "${variants[$1]}"; }\n',
         )
         self.add_file("other.sh", "send alpha\n")
         self.add_file(
             "run_test.sh",
             'declare -A variants=([alpha]=alpha [delta]=2)\n'
-            'send alpha\n',
+            'send alpha\n'
+            'pick() { echo "${variants[$1]}"; }\n',
         )
         findings = self.rejected()
         self.assertEqual(
@@ -2484,7 +2556,9 @@ class TrialTests(VariantCase):
             "def read_json(value) -> str: return value\n"
             "def read_csv(value) -> str: return value\n"
             "def load(value):\n"
-            "    return read_json(value == Format.JSON) or read_csv(value == Format.JSON)\n",
+            "    return read_json(value == Format.JSON) or read_csv(value == Format.JSON)\n"
+            "def known(value):\n"
+            "    return value in FORMATS\n",
         )
         findings = self.rejected()
         self.assertEqual(
@@ -2591,6 +2665,584 @@ class TrialTests(VariantCase):
             ),
         )
         self.accepted()
+
+
+class VocabularyOwnershipTests(VariantCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.default_tool_env()
+
+    def _assert_owner(self, loc: str, literal: str, owner_path: str, name: str) -> None:
+        rows = [r for r in self.rejected() if report_text(r, "location") == loc]
+        self.assertEqual(len(rows), 1, rows)
+        self.assertEqual(report_text(rows[0], "measurement", "literal"), literal)
+        self.assertEqual(report_text(rows[0], "measurement", "owner", "path"), owner_path)
+        self.assertEqual(report_text(rows[0], "measurement", "owner", "name"), name)
+
+    def test_class_comprehension_uses_module_table_not_class_import(self) -> None:
+        self.add_file("owner.py", 'MODES = {"alpha": 1, "beta": 2}\n')
+        self.add_file("other.py", 'MODES = {"gamma": 1, "delta": 2}\n')
+        self.add_file(
+            "use.py",
+            "from owner import MODES\nclass Holder:\n    from other import MODES\n"
+            '    vals = [MODES[k] for k in ["alpha"]]\n'
+            'def check(name): return name == "alpha" or name == "gamma"\n',
+        )
+        self.assert_vocabulary_literals("use.py", [5], "MODES", owner_path="owner.py")
+        self.add_file(
+            "use.py",
+            "from owner import MODES\ndef key(): return ''\nclass Holder:\n"
+            "    from other import MODES\n    vals = [k for k in MODES[key()]]\n"
+            'def check(name): return name == "alpha" or name == "gamma"\n',
+        )
+        self._assert_owner("use.py:6", "gamma", "other.py", "MODES")
+
+    def test_unrelated_imports_change_no_finding(self) -> None:
+        self.add_file("owner.py", 'MODES = {"alpha": 1, "beta": 2}\ndef helper(): return 0\n')
+        self.add_file("other.py", 'MODES = {"gamma": 1, "delta": 2}\n')
+        self.add_file("bridge.py", "import owner\ndef greet(): return 'hi'\n")
+        py_extras = (
+            "import bridge\n", "from owner import helper\n", "from other import MODES as OM\n",
+            "def lazy(): import owner\n", "def lb(): from bridge import greet\n",
+            "def ls():\n    from other import MODES\n    return len(MODES)\n",
+            "class C:\n    from other import MODES\n    n = len(MODES)\n",
+        )
+        for i, extra in enumerate(py_extras):
+            self.add_file(f"u{i}.py", extra + 'def f(k): return k == "alpha"\n')
+            self.add_file(
+                f"p{i}.py",
+                extra + 'from owner import MODES\ndef p(k): return MODES[k]\ndef f(k): return k == "alpha"\n',
+            )
+        self.add_file("owner.el", "(defconst mt '((l_one . 1) (l_two . 2)))\n(provide 'owner)\n")
+        self.add_file("other.el", "(defconst mt '((l_three . 1) (l_four . 2)))\n(provide 'other)\n")
+        self.add_file("bridge.el", "(require 'owner)\n(provide 'bridge)\n")
+        self.add_file("ob.el", "(require 'other)\n(provide 'ob)\n")
+        el_base = "(require 'owner)\n(defun p (k) (cdr (assq k mt)))\n(defun f (k) (eq k 'l_one))\n"
+        el_extras = ("(require 'bridge)\n", "(require 'ob)\n", "(defun l () (require 'other))\n")
+        for i, extra in enumerate(el_extras):
+            self.add_file(f"u{i}.el", extra + "(defun f (k) (eq k 'l_one))\n")
+            self.add_file(f"p{i}.el", extra + el_base)
+        self.add_file("owner.sh", 'declare -A mt=([sh_a]=1 [sh_b]=2)\ng() { echo "${mt[$1]}"; }\n')
+        self.add_file("other.sh", "declare -A ut=([sh_a]=1 [sh_z]=2)\n")
+        self.add_file("u0.sh", 'source ./other.sh\n[[ "$kind" == sh_a ]]\n')
+        got = {(report_text(r, "location"), report_text(r, "measurement", "owner", "path"))
+               for r in self.rejected()}
+        exp = (
+            {(f"p{i}.py:{3 + e.count(chr(10))}", "owner.py") for i, e in enumerate(py_extras)}
+            | {(f"p{i}.el:4", "owner.el") for i in range(3)}
+        )
+        self.assertEqual(got, exp)
+
+    def test_field_lists_and_non_selections_own_nothing(self) -> None:
+        self.add_file(
+            "fields.py",
+            "from enum import StrEnum\nclass Kind(StrEnum):\n    ALPHA = 'alpha'\n    BETA = 'beta'\n"
+            "ATTRS = ('alpha', 'beta')\nKEYS = ('gamma', 'delta')\nREQ = {'epsilon', 'zeta'}\n"
+            "DEFS = {'eta': 1, 'theta': 2}\nWRITTEN = {'iota': 0, 'kappa': 0}\n"
+            "EC = {'alpha': 1, 'beta': 2}\n"
+            "def read(obj, data, k):\n"
+            "    out = {a: getattr(obj, a) for a in ATTRS}\n"
+            "    for x in KEYS: out[x] = 1\n"
+            "    if set(data) != REQ: raise ValueError\n"
+            "    WRITTEN[k] = 1\n"
+            "    return out, DEFS['eta'], KEYS[:1], DEFS[('eta', 'theta')], EC[Kind.ALPHA]\n",
+        )
+        self.add_file(
+            "use.py",
+            "import fields\ndef check(k):\n"
+            "    return k == 'gamma', k == 'epsilon', k == 'eta', k == 'iota', k == fields.Kind.ALPHA\n",
+        )
+        self.add_file(
+            "fields.el",
+            "(defconst fn '(l_one l_two))\n(defconst da '((l_three . 1) (l_four . 2)))\n"
+            "(defconst ls '((l_five . 1) (l_six . 2)))\n"
+            "(defun rf (k) (dolist (n fn) n) (assq 'l_three da)\n"
+            "  (funcall (lambda (ls) (assq k ls)) nil))\n(provide 'fields)\n",
+        )
+        self.add_file(
+            "use.el", "(require 'fields)\n(defun c (k) (or (eq k 'l_one) (eq k 'l_three) (eq k 'l_five)))\n",
+        )
+        self.add_file(
+            "fields.sh",
+            "declare -A fm=([sh_a]=1 [sh_b]=2)\ndeclare -A qm=([sh_c]=1 [sh_d]=2)\n"
+            'echo "${fm[0]}" "${fm[sh_a]}"\n[[ -v qm["sh_c"] ]]\n',
+        )
+        self.add_file("use.sh", 'source ./fields.sh\n[[ "$k" == sh_a || "$k" == sh_c ]]\n')
+        self.accepted()
+
+    def test_python_aliases_reexports_star_and_dynamic_imports(self) -> None:
+        self.add_file(
+            "pkg/owner.py",
+            'MODES = {"alpha": 1, "beta": 2}\nCHOICES = ("gamma", "delta")\n'
+            "def choose(k): return MODES[k]\ndef valid(k): return k in CHOICES\n",
+        )
+        self.add_file("pkg/api.py", "from .owner import MODES\nfrom .owner import CHOICES as CHOICES\n")
+        self.add_file("pkg/other.py", 'MODES = {"alpha": 1, "omega": 2}\n')
+        for src, tbl, lit in (
+            ("from . import owner as o\ndef f(k): return k == 'alpha'\n", "MODES", "alpha"),
+            ("from .owner import MODES as M\ndef f(k): return k == 'alpha'\n", "MODES", "alpha"),
+            ("from .api import MODES as M\ndef f(k): return k == 'alpha'\n", "MODES", "alpha"),
+            ("from . import api as a\ndef f(k): return a.MODES[k] if k != 'alpha' else 1\n",
+             "MODES", "alpha"),
+            ("from .api import CHOICES as C\ndef f(k): return k == 'gamma'\n", "CHOICES", "gamma"),
+            ("from .owner import *\ndef f(k): return k == 'alpha'\n", "MODES", "alpha"),
+        ):
+            with self.subTest(src=src):
+                self.add_file("pkg/use.py", src)
+                self._assert_owner("pkg/use.py:2", lit, "pkg/owner.py", tbl)
+        self.add_file(
+            "dyn.py",
+            'import importlib\ndef l(): return importlib.import_module("pkg.owner")\n'
+            'def f(k): return k == "alpha"\n',
+        )
+        self.add_file("star_lazy.py", 'def l(): from pkg.owner import *\ndef f(k): return k == "alpha"\n')
+        self.add_file("pkg/star_a.py", 'AMBIG = {"eta": 1, "theta": 2}\n')
+        self.add_file("pkg/star_b.py", 'AMBIG = {"eta": 1, "iota": 2}\n')
+        self.add_file(
+            "amb_star.py",
+            'from pkg.star_a import *\nfrom pkg.star_b import *\ndef p(k): return AMBIG[k]\n'
+            'def f(k): return k == "eta"\n',
+        )
+        (self.repo / "pkg/use.py").unlink()
+        self.accepted()
+
+    def test_python_cross_scope_and_ambiguous_bindings(self) -> None:
+        self.add_file("owner.py", 'MODES = {"alpha": 1, "beta": 2}\n')
+        self.add_file("other.py", 'MODES = {"gamma": 1, "delta": 2}\n')
+        self.add_file(
+            "api.py",
+            "from owner import MODES\ndef u():\n    from other import MODES\n    return len(MODES)\n",
+        )
+        cases = (
+            ("fn-shadow", "def u():\n    from other import MODES\nfrom owner import MODES\n"
+             "def c(k): return MODES[k]\ndef f(k): return k == 'alpha'\n", 5),
+            ("deferred-sel", "from other import MODES\ndef c(k):\n    from owner import MODES\n"
+             "    return MODES[k]\ndef f(k): return k == 'alpha'\n", 5),
+            ("cls-body", "from other import MODES\nclass H:\n    from owner import MODES\n"
+             "    v = MODES[len]\ndef f(k): return k == 'alpha'\n", 5),
+            ("method-skip-cls", "from owner import MODES\nclass H:\n    from other import MODES\n"
+             "    def c(self, k): return MODES[k]\ndef f(k): return k == 'alpha'\n", 5),
+            ("alias-shadow", "from api import MODES\ndef c(k):\n    l = MODES\n    return l[k]\n"
+             "def u(): from other import MODES\ndef f(k): return k == 'alpha'\n", 6),
+            ("kw-comp", "from owner import MODES\ndef w(**kw): return kw\n"
+             "def c(ks): return w(**{k: MODES[k] for k in ks})\ndef u(): from other import MODES\n"
+             "def f(k): return k == 'alpha'\n", 5),
+        )
+        for label, src, line in cases:
+            with self.subTest(case=label):
+                self.add_file("use.py", src)
+                self.assert_vocabulary_literals("use.py", [line], "MODES", owner_path="owner.py")
+        for amb in (
+            "from owner import MODES\ndef c(k): return MODES[k]\nfrom other import MODES\n"
+            "def f(k): return k == 'alpha'\n",
+            "from owner import MODES\ndef c(k): return MODES[k]\nfrom other import *\n"
+            "def f(k): return k == 'alpha' or k == 'gamma'\n",
+            "MODES = {'eta': 1, 'theta': 2}\ndef c(k): return MODES[k]\nfrom other import *\n"
+            "def f(k): return k == 'eta' or k == 'gamma'\n",
+            "from owner import MODES\ndef m():\n    global MODES\n    MODES = {}\n"
+            "def c(k): return MODES[k]\ndef f(k): return k == 'alpha'\n",
+        ):
+            with self.subTest(amb=amb):
+                self.add_file("use.py", amb)
+                self.accepted()
+        self.add_file("other_fn.py", "def MODES(): return 0\n")
+        self.add_file(
+            "use.py",
+            "from owner import MODES\ndef c(k): return MODES[k]\nfrom other_fn import *\n"
+            "def f(k): return k == 'alpha'\n",
+        )
+        self.accepted()
+        self.add_file("unrelated.py", "OTHER = 1\n")
+        self.add_file(
+            "use.py",
+            "from owner import MODES\ndef c(k): return MODES[k]\nfrom unrelated import *\n"
+            "def f(k): return k == 'alpha'\n",
+        )
+        self.assert_vocabulary_literals("use.py", [4], "MODES", owner_path="owner.py")
+        self.add_file(
+            "use.py",
+            "from owner import MODES\ndef c(k): return MODES[k]\nfrom owner import *\n"
+            "def f(k): return k == 'alpha'\n",
+        )
+        self.assert_vocabulary_literals("use.py", [4], "MODES", owner_path="owner.py")
+        self.add_file("owner_priv.py", '_PRIV = {"p_one": 1, "p_two": 2}\n')
+        self.add_file("other_priv.py", '_PRIV = {"p_three": 1, "p_four": 2}\n')
+        self.add_file("other_priv_exp.py", '_PRIV = {"p_five": 1, "p_six": 2}\n__all__ = ["_PRIV"]\n')
+        self.add_file("other_hid.py", 'MODES = {"h_one": 1, "h_two": 2}\nOTHER = 1\n__all__ = ["OTHER"]\n')
+        self.add_file("other_empty.py", 'MODES = {"e_one": 1, "e_two": 2}\n__all__ = []\n')
+        self.add_file(
+            "other_static.py",
+            'MODES = {"s_one": 1, "s_two": 2}\nOTHER = EXTRA = MORE = LAST = 1\n'
+            '__all__ = ["OTHER"] + ["PLUS"]\n__all__ += ["EXTRA"]\n'
+            '__all__.append("MORE")\n__all__.extend(["LAST"])\n',
+        )
+        self.add_file("other_exp.py", 'MODES = {"x_one": 1, "x_two": 2}\n__all__ = ["MODES"]\n')
+        for mod, name, own_mod, lit in (
+            ("other_hid", "MODES", "owner", "alpha"),
+            ("other_empty", "MODES", "owner", "alpha"),
+            ("other_static", "MODES", "owner", "alpha"),
+            ("other_priv", "_PRIV", "owner_priv", "p_one"),
+        ):
+            with self.subTest(kept=mod):
+                self.add_file(
+                    "use.py",
+                    f"from {own_mod} import {name}\ndef c(k): return {name}[k]\nfrom {mod} import *\n"
+                    f"def f(k): return k == '{lit}'\n",
+                )
+                self._assert_owner("use.py:4", lit, f"{own_mod}.py", name)
+        self.add_file(
+            "use.py",
+            "from other_exp import *\ndef c(k): return MODES[k]\ndef f(k): return k == 'x_one'\n",
+        )
+        self._assert_owner("use.py:3", "x_one", "other_exp.py", "MODES")
+        self.add_file(
+            "use.py",
+            "from other_priv import *\ndef c(k): return _PRIV[k]\ndef f(k): return k == 'p_three'\n",
+        )
+        self.accepted()
+        self.add_file(
+            "use.py",
+            "from owner import MODES\ndef c(k): return MODES[k]\nfrom other_exp import *\n"
+            "def f(k): return k == 'alpha'\n",
+        )
+        self.accepted()
+        self.add_file(
+            "use.py",
+            "from owner_priv import _PRIV\ndef c(k): return _PRIV[k]\nfrom other_priv_exp import *\n"
+            "def f(k): return k == 'p_one'\n",
+        )
+        self.accepted()
+        for label, body in (
+            ("name", "NAMES = ['OTHER']\n__all__ = NAMES\n"),
+            ("mixed", "OTHER = 1\n__all__ = ['OTHER', OTHER]\n"),
+            ("cond", "OTHER = 1\nif OTHER:\n    __all__ = ['OTHER']\n"),
+            ("append", "OTHER = 'OTHER'\n__all__ = ['OTHER']\n__all__.append(OTHER)\n"),
+            ("alias", "OTHER = 1\n__all__ = ['OTHER']\nref = __all__\n"),
+            ("import", "from other_hid import __all__\n"),
+            ("del", "MODES = {'d_one': 1, 'd_two': 2}\n__all__ = ['OTHER']\ndel __all__\n"),
+        ):
+            with self.subTest(non_static_all=label):
+                self.add_file("other_dyn.py", body)
+                self.add_file(
+                    "use.py",
+                    "from owner import MODES\ndef c(k): return MODES[k]\nfrom other_dyn import *\n"
+                    "def f(k): return k == 'alpha'\n",
+                )
+                self.accepted()
+
+    def test_python_wildcard_visibility_exports_and_reexports(self) -> None:
+        self.add_file(
+            "a.py",
+            'MODES = {"alpha": 1, "beta": 2}\nOTHER = 1\n__all__ = ["OTHER"]\n'
+            "def pick_a(k): return MODES[k]\n",
+        )
+        self.add_file("z.py", 'REAL = {"alpha": 1, "gamma": 2}\ndef pick_z(k): return REAL[k]\n')
+        self.add_file("use.py", 'from z import REAL\nfrom a import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:3", "alpha", "z.py", "REAL")
+        self.add_file("use.py", 'from a import *\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file("b.py", "from a import *\n")
+        self.add_file("c.py", "from b import *\n")
+        self.add_file("use.py", 'from z import REAL\nfrom c import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:3", "alpha", "z.py", "REAL")
+        self.add_file("mid.py", 'from z import REAL\n__all__ = ["REAL"]\n')
+        self.add_file("api.py", "from mid import *\n")
+        self.add_file("top.py", 'from api import *\n__all__ = ["REAL"]\n')
+        self.add_file("use.py", 'from top import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:2", "alpha", "z.py", "REAL")
+        self.add_file(
+            "use.py",
+            'from top import *\ndef s(k): return REAL[k]\ndef f(k): return k == "alpha"\n',
+        )
+        self._assert_owner("use.py:3", "alpha", "z.py", "REAL")
+        self.add_file("mid_hide.py", 'from z import REAL\nOTHER = 1\n__all__ = ["OTHER"]\n')
+        self.add_file("api_hide.py", "from mid_hide import *\n")
+        self.add_file("use.py", 'from api_hide import *\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file("reexport_missing.py", 'from a import *\n__all__ = ["MODES"]\n')
+        self.add_file("use.py", 'from reexport_missing import *\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file("cyc_a.py", "from cyc_b import *\nfrom z import REAL\n")
+        self.add_file("cyc_b.py", "from cyc_a import *\n")
+        self.add_file("use.py", 'from cyc_b import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:2", "alpha", "z.py", "REAL")
+        self.add_file("alias_pub.py", "from z import REAL as ALIAS\n")
+        self.add_file("alias_priv.py", "from z import REAL as _ALIAS\n")
+        self.add_file("use.py", 'from alias_pub import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:2", "alpha", "z.py", "REAL")
+        self.add_file("use.py", 'from alias_priv import *\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file(
+            "a_dyn.py",
+            'MODES = {"alpha": 1, "delta": 2}\n__all__ = MODES\ndef p(k): return MODES[k]\n',
+        )
+        self.add_file("use.py", 'from z import REAL\nfrom a_dyn import *\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file("use.py", 'from a_dyn import *\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file("named_via_star.py", "from api import REAL\n")
+        self.add_file("use.py", 'from named_via_star import REAL\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:2", "alpha", "z.py", "REAL")
+        self.add_file("named_hide_star.py", "from api_hide import REAL\n")
+        self.add_file("use.py", 'from named_hide_star import REAL\ndef f(k): return k == "alpha"\n')
+        self.accepted()
+        self.add_file(
+            "enum_owner.py",
+            "from enum import StrEnum\nclass Kind(StrEnum):\n    ONE = 'e_one'\n    TWO = 'e_two'\n"
+            "TABLE = {Kind.ONE: 1, Kind.TWO: 2}\n__all__ = ['Kind']\n"
+            "def p(k): return TABLE[k]\n",
+        )
+        self.add_file("use.py", "from enum_owner import *\ndef f(k): return k == Kind.ONE\n")
+        self._assert_owner("use.py:2", "e_one", "enum_owner.py", "TABLE")
+        self.add_file(
+            "enum_owner.py",
+            "from enum import StrEnum\nclass Kind(StrEnum):\n    ONE = 'e_one'\n    TWO = 'e_two'\n"
+            "OTHER = 1\nTABLE = {Kind.ONE: 1, Kind.TWO: 2}\n__all__ = ['OTHER']\n"
+            "def p(k): return TABLE[k]\n",
+        )
+        self.add_file("use.py", "from enum_owner import *\ndef f(k): return k == Kind.ONE\n")
+        self.accepted()
+        self.add_file(
+            "enum_def.py",
+            "from enum import StrEnum\nclass ReKind(StrEnum):\n    ONE = 'r_one'\n    TWO = 'r_two'\n",
+        )
+        self.add_file(
+            "enum_re.py",
+            "from enum_def import ReKind\nTABLE = {ReKind.ONE: 1, ReKind.TWO: 2}\n"
+            "def p(k): return TABLE[k]\n",
+        )
+        self.add_file("use.py", "from enum_re import ReKind\ndef f(k): return k == ReKind.ONE\n")
+        self._assert_owner("use.py:2", "r_one", "enum_re.py", "TABLE")
+        self.add_file("use.py", "from enum_def import ReKind\ndef f(k): return k == ReKind.ONE\n")
+        self.accepted()
+        self.add_file("a.py", 'MODES = {"alpha": 1, "beta": 2}\nOTHER = 1\ndef pick_a(k): return MODES[k]\n')
+        self.add_file("use.py", 'from z import REAL\nfrom a import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:3", "alpha", "a.py", "MODES")
+
+    def test_python_dotted_identity(self) -> None:
+        table = 'MODES = {"alpha": 1, "beta": 2}\ndef pick(k): return MODES[k]\n'
+        self.add_file("z.py", table)
+        self.add_file("pkg/util.py", "")
+        self.add_file("pkg/parts.py", table)
+        self.add_file("legacy.py", table)
+        for init, imports, owner in (
+            (table, "from z import MODES\nimport pkg.util", "z.py"),
+            ("import legacy as parts\n", "import pkg.parts", "pkg/parts.py"),
+            ("", "import pkg\nimport pkg.parts", "pkg/parts.py"),
+            ("", "import pkg.parts\nimport pkg", "pkg/parts.py"),
+        ):
+            with self.subTest(imports=imports):
+                self.add_file("pkg/__init__.py", init)
+                self.add_file("use.py", imports + '\ndef f(k): return k == "alpha"\n')
+                self._assert_owner(f"use.py:{len(imports.splitlines()) + 1}", "alpha", owner, "MODES")
+
+    def test_python_visibility_ambiguity_and_module_reexports(self) -> None:
+        z_real = 'REAL = {"alpha": 1, "gamma": 2}\ndef pick_z(k): return REAL[k]\n'
+        self.add_file("a.py", 'MODES = {"alpha": 1, "beta": 2}\ndef pick_a(k): return MODES[k]\n')
+        self.add_file("z.py", 'MODES = {"alpha": 1, "gamma": 2}\ndef pick_z(k): return MODES[k]\n')
+        self.add_file("use.py", 'from z import MODES\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:2", "alpha", "z.py", "MODES")
+        for use_src in (
+            'from a import *\nfrom z import MODES\ndef f(k): return k == "alpha"\n',
+            'from a import MODES\nfrom z import MODES\ndef f(k): return k == "alpha"\n',
+            'from z import MODES\nMODES = 1\ndef f(k): return k == "alpha"\n',
+        ):
+            with self.subTest(ambiguous=use_src):
+                self.add_file("use.py", use_src)
+                self.accepted()
+        self.add_file("use.py", 'from z import MODES\nfrom z import *\ndef f(k): return k == "alpha"\n')
+        self._assert_owner("use.py:3", "alpha", "z.py", "MODES")
+        self.add_file(
+            "enum_def.py",
+            "from enum import StrEnum\nclass ReKind(StrEnum):\n    ONE = 'r_one'\n    TWO = 'r_two'\n",
+        )
+        self.add_file(
+            "enum_re.py",
+            "from enum_def import ReKind\nTABLE = {ReKind.ONE: 1, ReKind.TWO: 2}\n"
+            "def p(k): return TABLE[k]\n",
+        )
+        self.add_file(
+            "use.py",
+            "from enum_re import ReKind\nfrom enum_def import ReKind\ndef f(k): return k == ReKind.ONE\n",
+        )
+        self.accepted()
+        self.add_file("z.py", z_real)
+        self.add_file("mod_api.py", 'import z as tables\n__all__ = ["tables"]\n')
+        self.add_file("mod_api_hide.py", 'import z as tables\nOTHER = 1\n__all__ = ["OTHER"]\n')
+        self.add_file("mod_api_hop.py", "from mod_api import tables as mod\n")
+        self.add_file("mod_api_amb.py", "import z as tables\ntables = 1\n")
+        self.add_file("mod_api_alias.py", "import z\ntables = z\n")
+        self.add_file("pkg/__init__.py", "")
+        self.add_file("pkg/sub.py", 'SUB = {"s_one": 1, "s_two": 2}\ndef pick_s(k): return SUB[k]\n')
+        self.add_file("pkg_re.py", "from pkg import sub\n")
+        self.add_file(
+            "priv_exp.py",
+            '_PRIV = {"p_one": 1, "p_two": 2}\n__all__ = ["_PRIV"]\ndef p(k): return _PRIV[k]\n',
+        )
+        self.add_file("priv_re.py", "from priv_exp import *\n")
+        self.add_file("b_only.py", 'MODES = {"alpha": 1, "omega": 2}\nONLY_B = {"b_one": 1, "b_two": 2}\n'
+                      "def pb(k): return (MODES[k], ONLY_B[k])\n")
+        for use_src, owner_path, owner_name, lit in (
+            ('import z as tables\ndef f(k): return k == "alpha"\n', "z.py", "REAL", "alpha"),
+            ('from mod_api import tables\ndef f(k): return k == "alpha"\n', "z.py", "REAL", "alpha"),
+            ('from mod_api import *\ndef f(k): return k == "alpha"\n', "z.py", "REAL", "alpha"),
+            ('from mod_api_hop import mod\ndef f(k): return k == "alpha"\n', "z.py", "REAL", "alpha"),
+            ('from mod_api_alias import tables\ndef f(k): return k == "alpha"\n', "z.py", "REAL", "alpha"),
+            ('import pkg.sub\ndef f(k): return k == "s_one"\n', "pkg/sub.py", "SUB", "s_one"),
+            ('from pkg_re import sub\ndef f(k): return k == "s_one"\n', "pkg/sub.py", "SUB", "s_one"),
+            ('from priv_exp import *\ndef f(k): return k == "p_one"\n', "priv_exp.py", "_PRIV", "p_one"),
+            ('from a import *\nfrom b_only import *\ndef f(k): return k == "b_one"\n',
+             "b_only.py", "ONLY_B", "b_one"),
+        ):
+            with self.subTest(visible=use_src):
+                self.add_file("use.py", use_src)
+                loc = "use.py:3" if "b_only" in use_src else "use.py:2"
+                self._assert_owner(loc, lit, owner_path, owner_name)
+        for use_src in (
+            'import z as tables\ntables = 1\ndef f(k): return k == "alpha"\n',
+            'from mod_api_hide import *\ndef f(k): return k == "alpha"\n',
+            'from mod_api_amb import tables\ndef f(k): return k == "alpha"\n',
+            'from mod_api import tables\ntables = 1\ndef f(k): return k == "alpha"\n',
+            'import pkg.sub\npkg = 1\ndef f(k): return k == "s_one"\n',
+            'import pkg.sub as s\ns = 1\ndef f(k): return k == "s_one"\n',
+            'from priv_re import *\ndef f(k): return k == "p_one"\n',
+            'from a import *\nfrom b_only import *\ndef f(k): return k == "alpha"\n',
+        ):
+            with self.subTest(hidden=use_src):
+                self.add_file("use.py", use_src)
+                self.accepted()
+
+    def test_shell_selection_scope(self) -> None:
+        expected = set()
+        read = 'echo "${dirs[$1]}"'
+        for number, (body, selected) in enumerate((
+            ("[[ -v dirs[$1] ]]", True),
+            ("[[ -v 'dirs[$1]' ]]", True),
+            ("[[ -v dirs['$1'] ]]", True),
+            ('[[ -v "dirs[$1]" ]]', True),
+            ("[[ -v 'dirs[north]' ]]", False),
+            ('local dirs="${dirs[$1]}"', True),
+            (f"( local dirs=temp ); {read}", True),
+            (f"( local dirs=temp; {read} )", False),
+            (f"value=$(local dirs=temp; echo hi); {read}", True),
+            (f"while read -r line; do local dirs=$line; done | cat; {read}", True),
+            (f"cat |& while read -r line; do local dirs=$line; done; {read}", True),
+            (f"local dirs=temp | {read}", True),
+            (f"local dirs=temp & {read}", True),
+            (f"coproc {{ local dirs=temp; }}; {read}", True),
+            (f"declare -p dirs; {read}", True),
+            (f"declare -f dirs; {read}", True),
+            (f"declare; {read}", True),
+            ('local -A other=([left]=1 [right]=2); echo "${other[$1]}"', False),
+            (f"local -A dirs=([left]=1 [right]=2); {read}", False),
+            *((f"{word} -A dirs=([left]=1 [right]=2)\n"
+               f"inner{word}() {{ [[ -v 'dirs[$1]' ]]; }}\n{read}", False)
+              for word in ("local", "declare", "typeset")),
+        )):
+            owner = f"owner{number}.sh"
+            use = f"use{number}.sh"
+            key = f"north{number}"
+            table = f"declare -A dirs=([{key}]=1 [south{number}]=2)"
+            self.add_file(owner, f"{table}\nh{number}() {{ {body.replace('north', key)}; }}\n")
+            self.add_file(use, f'source ./{owner}\n[[ "$kind" == {key} ]]\n')
+            if selected:
+                expected.add((f"{use}:2", owner))
+        self.assertCountEqual(
+            [(report_text(row, "location"), report_text(row, "measurement", "owner", "path"))
+             for row in self.rejected()], expected,
+        )
+
+    def test_lisp_bash_and_file_order_ownership(self) -> None:
+        self.add_file("z_owner.py", 'MODES = {"alpha": 1, "beta": 2}\ndef c(k): return MODES[k]\n')
+        self.add_file("use.py", 'import z_owner\ndef f(k): return k == "alpha"\n')
+        for other in ("a_other.py", "m_other.py"):
+            self.add_file(other, 'OTHER = {"alpha": 1, "gamma": 2}\ndef p(k): return OTHER[k]\n')
+            try:
+                self.assert_vocabulary_literals("use.py", [2], "MODES", owner_path="z_owner.py")
+            finally:
+                (self.repo / other).unlink()
+        el_o = "(defconst mode-list '(l_one l_two))\n(defun v (k) (memq k mode-list))\n(provide 'owner)\n"
+        self.add_file("owner.el", el_o)
+        self.add_file("bridge.el", "(require 'owner)\n(provide 'bridge)\n")
+        self.add_file("chain.el", "(require 'bridge)\n(defun f (k) (eq k 'l_one))\n")
+        self.add_file("use.el", "(require 'owner)\n(defun f (k) (eq k 'l_one))\n")
+        self._assert_owner("use.el:2", "l_one", "owner.el", "mode-list")
+        self.add_file("owner.sh", 'declare -A mt=([sh_a]=1 [sh_b]=2)\nh() { [[ -v mt[$1] ]]; }\n')
+        self.add_file("bridge.sh", "source ./owner.sh\n")
+        self.add_file("use.sh", 'source ./bridge.sh\n[[ "$kind" == sh_a ]]\n')
+        self._assert_owner("use.sh:2", "sh_a", "owner.sh", "mt")
+
+    def test_parameter_flow_and_local_aliases(self) -> None:
+        self.add_file(
+            "owner.py",
+            'PASSED = {"alpha": 1, "beta": 2}\nALIASED = ("gamma", "delta")\nITER = ("eps", "zeta")\n'
+            'DEFAULT = {"eta": 1, "theta": 2}\nUNPACK = {"iota": 1, "kappa": 2}\n'
+            'KW_UNPACK = {"nu": 1, "xi": 2}\nAFTER = {"omi": 1, "pi_": 2}\n'
+            "class Picker:\n    def get(self, table, key): return table[key]\n"
+            "def pick(table, key): return Picker().get(table=table, key=key)\n"
+            "def pick_opts(table, key, **opts): return table[key]\n"
+            "def pick_kw(first, table, key): return table[key]\n"
+            "def pick_var(*args, table, key): return table[key]\n"
+            "def by_default(key, table=DEFAULT): return table[key]\n"
+            "def walk(items): return [i for i in items]\n"
+            "def run(k, rest, opts):\n    loc = ALIASED\n"
+            "    return (pick(PASSED, k), pick_opts(UNPACK, k, **opts),\n"
+            "            pick_kw(*rest, table=KW_UNPACK, key=k), pick_kw(*rest, AFTER, k),\n"
+            "            pick_var(AFTER, *rest, table=KW_UNPACK, key=k), pick(1, 2, 3),\n"
+            "            k in loc, walk(ITER))\n",
+        )
+        use_py = (
+            "from owner import PASSED, ALIASED, ITER, DEFAULT, UNPACK, KW_UNPACK, AFTER\n"
+            "def c(k): return (k == 'alpha', k == 'gamma', k == 'eps', k == 'eta',\n"
+            "                  k == 'iota', k == 'nu', k == 'omi')\n"
+        )
+        self.add_file("use.py", use_py)
+        self.add_file(
+            "owner.el",
+            "(defconst pm '((l_one . 1) (l_two . 2)))\n(defconst wf '(l_three l_four))\n"
+            "(defconst da '((l_five . 1) (l_six . 2)))\n(defconst sh '((l_seven . 1) (l_eight . 2)))\n"
+            "(defun lk (k t1) (cdr (assq k t1)))\n(defun wl (xs) (dolist (x xs) x))\n"
+            "(defun al (k) (let ((tbl da)) (cdr (assq k tbl))))\n"
+            "(defun sd (k) (let ((sh nil)) (cdr (assq k sh))))\n"
+            "(defun rm (k) (lk k pm) (wl wf))\n(provide 'owner)\n",
+        )
+        self.add_file(
+            "use.el",
+            "(require 'owner)\n"
+            "(defun c (k) (or (eq k 'l_one) (eq k 'l_three) (eq k 'l_five) (eq k 'l_seven)))\n",
+        )
+        got = {(report_text(r, "location"), report_text(r, "measurement", "literal"),
+                report_text(r, "measurement", "owner", "name")) for r in self.rejected()}
+        exp = {
+            ("use.py:2", "alpha", "PASSED"), ("use.py:2", "gamma", "ALIASED"),
+            ("use.py:2", "eta", "DEFAULT"), ("use.py:3", "iota", "UNPACK"),
+            ("use.py:3", "nu", "KW_UNPACK"), ("use.el:2", "l_one", "pm"), ("use.el:2", "l_five", "da"),
+        }
+        self.assertEqual(got, exp)
+
+    def test_vsd_pair_rule_per_owner_not_per_file(self) -> None:
+        self.add_file("owner.py", 'MODES = {"alpha": 1, "beta": 2}\ndef c(k): return MODES[k]\n')
+        self.add_file("bridge.py", "import owner\n")
+        self.add_file(
+            "use.py", 'import bridge\ndef f(k): return k == "alpha"\ndef g(k): return k == "beta"\n',
+        )
+        el_o = (
+            "(defconst mt '((l_one . 1) (l_two . 2)))\n(defun mg (k) (cdr (assq k mt)))\n(provide 'owner)\n"
+        )
+        self.add_file("owner.el", el_o)
+        self.add_file("bridge.el", "(require 'owner)\n(provide 'bridge)\n")
+        el_u = "(require 'bridge)\n(defun f (k) (eq k 'l_one))\n(defun g (k) (eq k 'l_two))\n"
+        self.add_file("use.el", el_u)
+        self.add_file("owner.sh", 'declare -A mt=([sh_one]=1 [sh_two]=2)\ng() { echo "${mt[$1]}"; }\n')
+        self.add_file("use.sh", 'f() { [[ "$1" == sh_one ]]; }\ng() { [[ "$1" == sh_two ]]; }\n')
+        self.accepted()
+        self.add_file("use.py", 'import bridge\ndef m(k): return k == "alpha" or k == "beta"\n')
+        el_m = "(require 'bridge)\n(defun m (k) (cond ((eq k 'l_one) 1) ((eq k 'l_two) 2)))\n"
+        self.add_file("use.el", el_m)
+        self.add_file("use.sh", 'case "$1" in sh_one) :;; sh_two) :;; esac\n')
+        findings = self.rejected()
+        self.assertEqual({r["rule"] for r in findings}, {"variant_dispatch/VSD"})
+        self.assertEqual(len(findings), 3)
 
 
 if __name__ == "__main__":

@@ -31,8 +31,11 @@ count deficit, a second scan tokenizes every selected path without a minimum and
 missing count consists only of files below the configured token or line limit. An unproved deficit
 is `unsupported`. The SARIF report must contain exactly one run
 produced by jscpd with a `results` list; absent, malformed or foreign evidence is `unsupported`
-(`no completed jscpd run`), never zero clones. A clone fingerprint is a subject; its value is how many reported clones have that
-fingerprint. Any occurrence exceeds the threshold of `0`.
+(`no completed jscpd run`), never zero clones. A clone fingerprint is a subject; its value is the total
+`nodes` across its locations (statements plus normalized expression structure ignoring identifier
+spelling, qualification, and line wrapping; at least one per location), and `measurement` records
+`occurrences` and `nodes`.
+Any node count exceeds the threshold of `0`.
 
 If either jscpd scan times out or terminates
 by signal, the raw outcome is `fail` with that scan's execution and diagnostics. The raw outcome is

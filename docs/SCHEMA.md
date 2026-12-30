@@ -1460,8 +1460,14 @@ their reason as `not measured: REASON` or `not applicable: REASON`.
 ## Change evidence
 
 The required [change](checks/change.md) measurement records `production_complexity` and `lines` as
-two-element arrays ordered base then candidate, and `not_compared` as suite check IDs.
-`change/findings` identifies a regressed or unmeasured reader. Its threshold is fixed at zero.
+two-element arrays ordered base then candidate, `not_compared` as uncompared checks,
+`unmeasured_on_both` as readers that failed on both trees for the same complete cause (leaving those checks unmeasured and any regressions in them unchecked), and `rules` as
+per-rule `{check, rule, unit, before, after, config}` entries (`config` is `"candidate"`, or `"base"`
+for the second comparison of checks whose policy or configuration changed). Every selected static
+reader runs on both trees with suppressions neutralized by the real tools, including clean candidate
+readers, so rules improved to zero are included. There is no combined total and no list of new,
+removed or moved problems. `change/findings` identifies a regressed rule, gap or unmeasured reader.
+Its threshold is fixed at zero.
 
 The comparison checks share the commit in `diff_base.commit`. A named revision wins,
 followed by the fork point with the default remote branch, or local main or master

@@ -94,6 +94,9 @@ class ResultField:
     LINES: Final = "lines"
     NOT_COMPARED: Final = "not_compared"
     UNMEASURED_ON_BOTH: Final = "unmeasured_on_both"
+    VALUE: Final = "value"
+    THRESHOLD: Final = "threshold"
+    RULES: Final = "rules"
     OWNERS: Final = "owners"
     PATH: Final = "path"
     SUBJECT: Final = "subject"
@@ -228,6 +231,21 @@ class LedgerEntry(TypedDict):
     detail: NotRequired[MeasurementValue]
 
 
+class FunctionDebt(NamedTuple):
+    """Keep only the evidence needed for identity and move matching."""
+    identity: str
+    body: tuple[str, tuple[str, ...], int]
+    debt: int
+
+
+@dataclass(frozen=True)
+class ComplexityTotals:
+    """Store total production decisions and excess over the complexity limit."""
+    decisions: int
+    excess: int
+    functions: tuple[FunctionDebt, ...] = ()
+
+
 @dataclass
 class CheckResult:
     """Retain an adapter's execution, raw outcome and evidence for later decision assembly."""
@@ -270,9 +288,11 @@ class CheckResult:
     unmeasured_sites: tuple[DynamicEvaluation, ...] = ()
     ledger: tuple[LedgerEntry, ...] = ()
     graph: Extraction | None = None
+    complexity: ComplexityTotals | None = None
     summary: str | None = None
     memory: str | None = None
     resource_lines: tuple[str, ...] = ()
+    best_lines: tuple[str, ...] = ()
     dependencies: set[str] = field(default_factory=set)
 
     def is_satisfied(self) -> bool:
@@ -606,6 +626,8 @@ class CheckRun:
     @property
     def budget_seconds(self) -> int:
         """Give the time the policy allows the check's child processes."""
+        if self.check.descriptor is not None:
+            return self.check.descriptor.budget_seconds(self.check.spec)
         spec = self.check.spec
         assert isinstance(spec, _TimedSpec)
         return spec.budget_seconds

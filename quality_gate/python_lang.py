@@ -37,7 +37,7 @@ from itertools import filterfalse
 from pathlib import Path, PurePosixPath
 from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
 
-from . import comments, compat_shims, module_graph, names, output_patterns
+from . import comments, compat_shims, coverage_tool, module_graph, names, output_patterns
 from . import swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
@@ -111,6 +111,7 @@ from .python_syntax import (
     PythonImports as ScopedImports,
     assignment_names,
     declared_exports,
+    export_list,
     read_python,
     syntax_handlers,
 )
@@ -121,35 +122,97 @@ from .static_findings import DIAGNOSTIC_CODE_FIELD
 from .tools import python_argument_start, python_tool_args, tool_binary, tool_cache_dir
 
 
-NOQA = re.compile(r"#\s*noqa\b", re.IGNORECASE)
+NOQA = re.compile(
+    r"#\s*noqa\b(?:\s*:\s*([A-Za-z]+[0-9]+(?:[\s,]+[A-Za-z]+[0-9]+)*))?",
+    re.IGNORECASE,
+)
+_TYPE_IGNORE = re.compile(r"#\s*type\s*:\s*ignore\b(?:\s*\[([^\]]*)\])?")
+_PRAGMA_NO_COVER = re.compile(coverage_tool.PRAGMA_NO_COVER)
 FILE_NOQA = re.compile(
     r"#\s*(?:ruff|flake8)\s*:\s*(?i:noqa)"
-    r"(?:\s*:\s*[A-Z]+[0-9]+(?:[\s,]+[A-Z]+[0-9]+)*"
+    r"(?:\s*:\s*[A-Za-z]+[0-9]+(?:[\s,]+[A-Za-z]+[0-9]+)*"
     r"|(?=$|#|\s+(?:$|[^\s:])))"
 )
 FLAKE8_FILE_NOQA = re.compile(r"# flake8[:=]\s*noqa", re.IGNORECASE)
 FILE_IGNORE = re.compile(
-    r"#\s*ruff\s*:\s*file-ignore\s*\[\s*"
+    r"^#\s*ruff\s*:\s*file-ignore\s*\[\s*"
     r"[A-Za-z][A-Za-z0-9-]*(?:\s*,\s*[A-Za-z][A-Za-z0-9-]*)*\s*,?\s*\]"
+)
+_MYPY_FILE = re.compile(r"#\s*mypy\s*:\s*(.+)")
+_MYPY_DISABLE_ONLY = re.compile(r"""disable[-_]error[-_]code\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,#]+)""", re.I)
+_NOQA_SPLIT = re.compile(r"(?i)noqa")
+_SKIP_HINT = re.compile(r"skip|SkipTest|xfail")
+_SKIP_TARGETS = re.compile(
+    r"^(?:(?:pytest|unittest)\.(?:mark\.)?(?:skip(?:[Ii]f|Unless|Test)?|SkipTest|xfail)|self\.skipTest)(?:\.|$)"
 )
 ISORT_FILE_SKIP = re.compile(r"isort: ?skip_file")
 
 
-def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
-    matches = list(ISORT_FILE_SKIP.finditer(token.string))
+def _file_noqa_labels(text: str) -> dict[int, str]:
+    """Merge overlapping spellings by comment position."""
+    matches = (FLAKE8_FILE_NOQA.match(text), FILE_NOQA.search(text))
+    return {m.start(): m.group() for m in matches if m}
+
+
+def _file_suppression_entries(token: tokenize.TokenInfo) -> list[tuple[int, str, bool, str]]:
+    """Return flat file-wide suppression sites parsed from comment TOKEN."""
+    line, text = token.start[0], token.string
+    entries = [(line, "isort", True, m.group()) for m in ISORT_FILE_SKIP.finditer(text)]
     if token.line[:token.start[1]].strip():
-        return matches
-    file_noqa = {
-        match.start(): match
-        for match in (FLAKE8_FILE_NOQA.match(token.string), FILE_NOQA.search(token.string))
-        if match is not None
-    }
-    matches.extend(file_noqa.values())
-    if token.start[1] == 0:
-        file_ignore = FILE_IGNORE.match(token.string)
-        if file_ignore is not None:
-            matches.append(file_ignore)
-    return sorted(matches, key=lambda match: match.start())
+        return entries
+    entries.extend((line, "lint", False, hit.group()) for hit in FILE_IGNORE.finditer(token.line))
+    entries.extend(
+        (line, "lint", ":" not in _NOQA_SPLIT.split(label, maxsplit=1)[-1], label)
+        for label in _file_noqa_labels(text).values()
+    )
+    entries.extend(
+        (line, "mypy", _MYPY_DISABLE_ONLY.fullmatch(directive[1].strip()) is None, directive[0])
+        for directive in _MYPY_FILE.finditer(text)
+    )
+    return entries
+
+
+def _inline_suppression_entries(line: int, text: str) -> list[tuple[int, str, bool, str]]:
+    """Return flat inline noqa and type: ignore sites with their blanket flags."""
+    return [
+        (line, family, not (match.group(1) or "").strip(), family)
+        for pattern, family in ((NOQA, "noqa"), (_TYPE_IGNORE, "type-ignore"))
+        for match in pattern.finditer(text)
+    ]
+
+
+def _skip_target(node: ast.expr, env: Mapping[str, str]) -> str:
+    while isinstance(node, ast.Call):
+        node = node.func
+    parts = callee_parts(node)
+    head = env.get(parts[0], "self" if parts[0] == "self" else "") if parts else ""
+    return ".".join((head, *parts[1:])) if head else ""
+
+
+def _skip_item(
+    node: ast.AST, owner: str, env: dict[str, str], found: list[tuple[int, str]],
+) -> tuple[str, dict[str, str], Sequence[ast.AST]]:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        owner = f"{owner}.{node.name}".lstrip(".")
+        found.extend((d.lineno, f"{owner}:@{ast.unparse(d)}") for d in node.decorator_list
+                     if _SKIP_TARGETS.match(_skip_target(d, env)))
+        return owner, env | ScopedImports(node.body).names, node.body
+    if isinstance(node, ast.Call) and _SKIP_TARGETS.match(_skip_target(node.func, env)):
+        found.append((node.lineno, f"{owner}:{ast.unparse(node)}"))
+    return owner, env, list(ast.iter_child_nodes(node))
+
+
+def _python_skip_lines(relative: str, source: str) -> list[tuple[int, str]]:
+    """Count calls and decorators resolving to unittest, pytest or self.skipTest imports."""
+    if _SKIP_HINT.search(source) is None:
+        return []
+    tree = read_python(relative, source).tree
+    found: list[tuple[int, str]] = []
+    pending: list[tuple[ast.AST, str, dict[str, str]]] = [(tree, "", ScopedImports(tree.body).names)]
+    while pending:
+        owner, env, children = _skip_item(*pending.pop(), found)
+        pending.extend((child, owner, env) for child in reversed(children))
+    return sorted(found)
 
 
 _EVALUATOR_HINT = re.compile(rb"\b(?:eval|exec)\b")
@@ -207,21 +270,21 @@ def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEva
 def measure_suppressions(
     relative: str, source: str
 ) -> Suppressions:
-    """Read the line and file-wide lint suppressions in one Python file."""
-    lines: list[int] = []
-    file_suppressions: list[tuple[int, str]] = []
+    """Read inline and file-wide suppressions plus static coverage exclusions and test skips."""
+    inline: list[tuple[int, str, bool, str]] = []
+    file_suppressions: list[tuple[int, str, bool, str]] = []
+    no_cover: list[int] = []
     try:
-        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
-        for token in tokens:
+        for token in tokenize.generate_tokens(io.StringIO(source).readline):
             if token.type != tokenize.COMMENT:
                 continue
             line = token.start[0]
-            if NOQA.search(token.string) is not None:
-                lines.append(line)
-            file_suppressions.extend((line, match.group()) for match in _file_suppression_matches(token))
+            inline.extend(_inline_suppression_entries(line, token.string))
+            file_suppressions.extend(_file_suppression_entries(token))
+            no_cover.extend(itertools.repeat(line, _PRAGMA_NO_COVER.search(token.string) is not None))
     except (tokenize.TokenError, SyntaxError) as error:
         raise GateError(f"cannot tokenize {relative}: {error}") from error
-    return lines, file_suppressions
+    return inline, file_suppressions, no_cover, _python_skip_lines(relative, source)
 
 
 def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
@@ -239,16 +302,17 @@ def _ruff_diagnostic(row: JsonObject, paths: dict[Path, str]) -> Diagnostic:
 _RUFF_FLOOR = (
     f"--select={','.join(RUFF_FLOOR_RULES)}",
     "--config=lint.per-file-ignores={}",
-    "--no-force-exclude",
     "--no-preview",
 )
 
 
 def _ruff_config(root: Path, spec: LintSpec) -> tuple[tuple[str, ...], RawTable]:
     """Select the check's Ruff configuration and settings, or Ruff's built-ins without the default file."""
-    if spec.ruff_config is None and not os.path.lexists(root / spec.ruff_path):
+    settings_root = spec.settings_root or root
+    if spec.ruff_config is None and not os.path.lexists(settings_root / spec.ruff_path):
         return ("--isolated",), {}
-    return ("--config", spec.ruff_path), validate_ruff_config(root, spec.ruff_path)
+    config_path = str(settings_root / spec.ruff_path) if settings_root != root else spec.ruff_path
+    return ("--config", config_path), validate_ruff_config(settings_root, spec.ruff_path)
 
 
 def _run_ruff(root: Path, files: list[str], command: tuple[str, ...], budget_seconds: int) -> RunResult:
@@ -290,7 +354,11 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
             f"--config=lint.{RUFF_MAX_LINE_LENGTH}={line}",
             f"--config=lint.{RUFF_MAX_ARGS}={arguments}",
         )
-        command = (ruff, "check", "--no-cache", "--no-fix", "--no-fix-only", *config)
+        unsuppress = ("--ignore-noqa",) if spec.ignore_suppressions else ()
+        command = (
+            ruff, "check", "--no-cache", "--no-fix", "--no-fix-only", "--no-force-exclude",
+            *unsuppress, *config,
+        )
         configured, floor = (
             Counter(_ruff_report(_run_ruff(root, files, command + rules, spec.budget_seconds), paths))
             for rules in ((), (*_RUFF_FLOOR, *floor_limits))
@@ -2850,6 +2918,7 @@ class _GeneralityImport:
     module: str
     directories: tuple[str, ...]
     name: str = ""
+    implicit: bool = False
 
 
 def _generality_positional(args: ast.arguments) -> list[Parameter]:
@@ -2914,6 +2983,8 @@ class _GeneralityPython(AstWalker):
         self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
         self.lexical: dict[ast.AST, _GeneralityScope] = {}
+        self.exports: dict[str, set[str] | None] = {}
+        self.table_keys: set[tuple[str, str]] = set()
 
     @override
     def walk(self, node: ast.AST) -> None:
@@ -3034,11 +3105,20 @@ class _GeneralityPython(AstWalker):
         directories = tuple(self.imports.directories(Path(self.scope.path)))
         for item in node.names:
             self.scope.imported_modules.add(item.name)
-            first = item.name.partition(".")[0]
-            imports = self.scope.bindings[item.asname or first]
-            binding = _GeneralityImport(item.name if item.asname else first, directories)
-            if binding not in imports:
-                imports.append(binding)
+            full = _GeneralityImport(item.name, directories)
+            if item.asname:
+                target, binding = item.asname, full
+            else:
+                target = item.name.partition(".")[0]
+                binding = replace(full, module=target, implicit=target != item.name)
+            items = self.scope.bindings[target]
+            implicit = replace(binding, implicit=True)
+            if implicit in items:
+                items.remove(implicit)
+            if replace(binding, implicit=False) not in items:
+                items.append(binding)
+            if binding.implicit:
+                self.scope.bindings[item.name] = [full]
 
     def _import_from(self, node: ast.ImportFrom) -> None:
         base = _from_base(self.imports, Path(self.scope.path), node)
@@ -3436,6 +3516,7 @@ class _EnumAnalysis:
         self.associations: dict[ast.Constant, _EnumMember | None] = {}
         self.var_enums: dict[tuple[_GeneralityScope, str], ast.ClassDef] = {}
         self.tables: dict[ast.expr, tuple[ast.expr, ...]] = {}
+        self.declared: dict[ast.Module, list[tuple[list[str], ast.expr]]] = {}
         self.proxies: dict[ast.Call, ast.Dict] = {}
         if definitions:
             self._build_members(definitions)
@@ -3444,7 +3525,7 @@ class _EnumAnalysis:
             for tree in trees.values():
                 self._collect_declared_tables(tree)
             self._associate_dispatch()
-        self.owned = self._owned_enums()
+        self.owned, self._owned_refs = self._owned_enums()
 
     def _build_members(self, definitions: _EnumMembers) -> None:
         for cls, values in definitions.items():
@@ -3500,10 +3581,14 @@ class _EnumAnalysis:
         return ()
 
     def _collect_declared_tables(self, tree: ast.Module) -> None:
+        entries: list[tuple[list[str], ast.expr]] = []
         for statement in tree.body:
-            if isinstance(statement, (ast.Assign, ast.AnnAssign)) and _table_names(statement):
+            if isinstance(statement, (ast.Assign, ast.AnnAssign)) and (names := _table_names(statement)):
                 if statement.value is not None:
-                    self._record_table(self._display(statement.value), declared=True)
+                    display = self._display(statement.value)
+                    self._record_table(display, declared=True)
+                    entries.append((names, display))
+        self.declared[tree] = entries
 
     def _record_table(self, display: ast.expr, *, declared: bool) -> None:
         nodes = self._candidate_nodes(display)
@@ -3639,6 +3724,19 @@ class _EnumAnalysis:
         for node in nodes:
             self._associate_string(node, (enum,))
 
+    def is_member(self, node: ast.expr) -> bool:
+        """Report whether NODE names a known enum member or its `.value`."""
+        return self._member(node) is not None
+
+    def table_symbols(
+        self, path: str, tree: ast.Module,
+    ) -> Iterator[tuple[tuple[str, str], frozenset[str]]]:
+        """Yield the local enum names keying each declared table of PATH."""
+        for targets, display in self.declared.get(tree, ()):
+            matched = self._owned_refs.intersection(self.tables.get(display, ()))
+            if symbols := frozenset(filter(None, map(_enum_base_name, matched))):
+                yield from zip(zip(itertools.repeat(path), targets), itertools.repeat(symbols))
+
     def _table_members(self, nodes: tuple[ast.expr, ...]) -> Iterator[_EnumMember]:
         literals = set()
         members = set()
@@ -3657,11 +3755,13 @@ class _EnumAnalysis:
             return self.associations.get(node)
         return self.refs.get(node)
 
-    def _owned_enums(self) -> set[ast.ClassDef]:
-        return {
+    def _owned_enums(self) -> tuple[set[ast.ClassDef], frozenset[ast.expr]]:
+        owned = {
             member.owner for nodes in self.tables.values()
             for member in self._table_members(nodes)
         }
+        refs = frozenset(node for node, member in self.refs.items() if member.owner in owned)
+        return owned, refs
 
 
 class _EnumLiteralRewriter(ast.NodeTransformer):
@@ -4464,6 +4564,319 @@ def _python_variant_references(bindings: _GeneralityPython, shapes: VariantShape
             ))
 
 
+def _enum_base_name(node: ast.expr) -> str | None:
+    if not isinstance(node, ast.Attribute):
+        return None
+    base = node.value
+    if node.attr == "value" and isinstance(base, ast.Attribute):
+        base = base.value
+    parts = callee_parts(base)
+    return parts[0] if len(parts) == 1 else None
+
+
+def _is_constant_selection_key(node: ast.expr, analysis: _EnumAnalysis) -> bool:
+    if isinstance(node, ast.Slice) or analysis.is_member(node):
+        return True
+    if isinstance(node, (ast.Tuple, ast.List)):
+        return all(_is_constant_selection_key(element, analysis) for element in node.elts)
+    return literal_flags(node)[0]
+
+
+def _compare_selection_names(expr: ast.Compare, analysis: _EnumAnalysis) -> Iterator[tuple[str, ...]]:
+    left = expr.left
+    for op, right in zip(expr.ops, expr.comparators, strict=True):
+        if isinstance(op, (ast.In, ast.NotIn)) and (parts := callee_parts(right)):
+            if not _is_constant_selection_key(left, analysis):
+                yield parts
+        left = right
+
+
+def _subscript_selection_name(expr: ast.expr, analysis: _EnumAnalysis) -> tuple[str, ...] | None:
+    base, key = _selection_parts(expr)
+    if base is None or key is None or _is_constant_selection_key(key, analysis):
+        return None
+    return callee_parts(base)
+
+
+def _expr_selection_names(expression: ast.expr, analysis: _EnumAnalysis) -> Iterator[tuple[str, ...]]:
+    if isinstance(expression, ast.Compare):
+        yield from _compare_selection_names(expression, analysis)
+    elif not (isinstance(expression, ast.Subscript) and not isinstance(expression.ctx, ast.Load)):
+        if (parts := _subscript_selection_name(expression, analysis)) is not None:
+            yield parts
+
+
+type _TableTarget = tuple[str, str]
+type _SelParam = tuple[_GeneralityScope, str]
+type _SelRef = _TableTarget | _SelParam
+type _SelSeen = frozenset[tuple[int | str, tuple[str, ...], tuple[str, ...]]]
+type _SelCall = tuple[str, _SelParam, _SelRef]
+
+
+def _filter_names(names: Iterable[str], *, include_private: bool = False) -> set[str]:
+    if include_private:
+        return set(names) - {"*"}
+    return {name for name in names if not name.startswith(("_", "*")) and "." not in name}
+
+
+def _star_names(
+    bindings: _GeneralityPython, scope: _GeneralityScope, seen: frozenset[int],
+    *, include_private: bool = False,
+) -> frozenset[str] | None:
+    names = _filter_names(scope.bindings, include_private=include_private)
+    for star in scope.bindings.get("*", ()):
+        if isinstance(star, _GeneralityImport):
+            if (more := _wildcard_names(bindings, star, seen)) is None:
+                return None
+            names.update(_filter_names(more, include_private=include_private))
+    return frozenset(names)
+
+
+def _wildcard_names(
+    bindings: _GeneralityPython, star: _GeneralityImport, seen: frozenset[int] = frozenset(),
+) -> frozenset[str] | None:
+    """List names a wildcard import provides, or None for non-static __all__."""
+    scope = bindings._import_scope(replace(star, name=""))
+    if scope is None or id(scope) in seen:
+        return frozenset()
+    if scope.path in bindings.exports:
+        return None if (exp := bindings.exports[scope.path]) is None else frozenset(exp)
+    return _star_names(bindings, scope, seen | {id(scope)})
+
+
+def _star_target(
+    bindings: _GeneralityPython, star: _GeneralityImport, parts: tuple[str, ...], seen: _SelSeen,
+) -> tuple[bool, _SelRef | None]:
+    names = _wildcard_names(bindings, star)
+    if names is None or parts[0] not in names:
+        return names is None, None
+    return _resolve_import_target(bindings, replace(star, name=""), parts, seen)
+
+
+def _star_targets(
+    bindings: _GeneralityPython, scope: _GeneralityScope, parts: tuple[str, ...], seen: _SelSeen,
+) -> set[_SelRef | None]:
+    return {
+        target for star in scope.bindings.get("*", ())
+        if isinstance(star, _GeneralityImport)
+        for found, target in (_star_target(bindings, star, parts, seen),) if found
+    }
+
+
+def _is_self_reexport(
+    bindings: _GeneralityPython, scope: _GeneralityScope, item: _GeneralityBinding, name: str,
+) -> bool:
+    return (
+        isinstance(item, _GeneralityImport) and item.name == name
+        and bindings._import_scope(_GeneralityImport(item.module, item.directories)) is scope
+    )
+
+
+def _unique_target(targets: set[_SelRef | None]) -> tuple[bool, _SelRef | None]:
+    if not targets:
+        return False, None
+    return True, next(iter(targets)) if len(targets) == 1 else None
+
+
+def _resolve_scope_parts(
+    bindings: _GeneralityPython, scope: _GeneralityScope, parts: tuple[str, ...], seen: _SelSeen,
+    *, skip_self: bool = False,
+) -> tuple[bool, _SelRef | None]:
+    targets = _star_targets(bindings, scope, parts, seen)
+    items = scope.bindings.get(parts[0], ())
+    root = parts[0].partition(".")[0]
+    if not items:
+        return _unique_target(targets)
+    if max(len(items), len(scope.bindings.get(root, ()))) > 1:
+        return True, None
+    if skip_self and _is_self_reexport(bindings, scope, items[0], parts[0]):
+        return bool(targets), None
+    targets.add(_resolve_table_binding(bindings, scope, parts, items[0], seen))
+    return _unique_target(targets)
+
+
+def _table_target(ref: _SelRef | None) -> _TableTarget | None:
+    return ref if ref is not None and isinstance(ref[0], str) else None
+
+
+def _import_scope_target(
+    bindings: _GeneralityPython, binding: _GeneralityImport, parts: tuple[str, ...], seen: _SelSeen,
+) -> tuple[bool, _TableTarget | None]:
+    scope = bindings._import_scope(binding)
+    if scope is None:
+        return False, None
+    if not parts:
+        return True, None if binding.implicit else (scope.path, "")
+    if not parts[1:] and (scope.path, parts[0]) in bindings.table_keys:
+        return True, (scope.path, parts[0])
+    found, ref = _resolve_scope_parts(bindings, scope, parts, seen, skip_self=True)
+    return found, _table_target(ref)
+
+
+def _resolve_import_target(
+    bindings: _GeneralityPython, binding: _GeneralityImport, tail: tuple[str, ...], seen: _SelSeen,
+) -> tuple[bool, _TableTarget | None]:
+    parts = (binding.name, *tail) if binding.name else tail
+    key = (binding.module, binding.directories, parts)
+    if key in seen:
+        return False, None
+    next_seen = seen | {key}
+    found, target = _import_scope_target(bindings, binding, parts, next_seen)
+    if found or not parts:
+        return found, target
+    child = _GeneralityImport(f"{binding.module}.{parts[0]}", binding.directories)
+    return _resolve_import_target(bindings, child, parts[1:], next_seen)
+
+
+def _is_module_table_binding(
+    scope: _GeneralityScope, item: _GeneralityBinding, tail: tuple[str, ...],
+) -> bool:
+    return item is not None and not tail and scope.parent is None and not isinstance(item, _Function)
+
+
+def _alias_parts(item: _GeneralityBinding) -> tuple[str, ...] | None:
+    return callee_parts(item) if isinstance(item, (ast.Name, ast.Attribute)) else None
+
+
+def _resolve_table_binding(
+    bindings: _GeneralityPython, scope: _GeneralityScope, parts: tuple[str, ...],
+    item: _GeneralityBinding, seen: _SelSeen,
+) -> _SelRef | None:
+    head, tail = parts[0], parts[1:]
+    if isinstance(item, _GeneralityImport):
+        return _resolve_import_target(bindings, item, tail, seen)[1]
+    if (alias := _alias_parts(item)) is not None:
+        return _resolve_table_parts(bindings, scope, (*alias, *tail), seen)
+    if isinstance(item, ast.arg):
+        return None if tail else (scope, item.arg)
+    return (scope.path, head) if _is_module_table_binding(scope, item, tail) else None
+
+
+def _resolve_table_parts(
+    bindings: _GeneralityPython, scope: _GeneralityScope, parts: tuple[str, ...],
+    seen: _SelSeen = frozenset(),
+) -> _SelRef | None:
+    key = (id(scope), parts, ())
+    if not parts or key in seen:
+        return None
+    owner, _ = scope.lookup(parts[0])
+    return _resolve_scope_parts(bindings, owner, parts, seen | {key})[1]
+
+
+def _selection_call_args(call: ast.Call) -> tuple[list[ast.expr], dict[str, ast.expr]]:
+    pos = list(itertools.takewhile(lambda arg: not isinstance(arg, ast.Starred), call.args))
+    return pos, {kw.arg: kw.value for kw in call.keywords if kw.arg is not None}
+
+
+def _record_param_arg(
+    bindings: _GeneralityPython, scope: _GeneralityScope, param: _SelParam,
+    arg: ast.expr, calls: list[_SelCall],
+) -> None:
+    if parts := callee_parts(arg):
+        if (target := _resolve_table_parts(bindings, scope, parts)) is not None:
+            calls.append((scope.path, param, target))
+
+
+def _record_call_params(
+    bindings: _GeneralityPython, scope: _GeneralityScope, call: ast.Call, calls: list[_SelCall],
+) -> None:
+    callee = bindings.resolve(scope, call.func)
+    if not isinstance(callee, _Function) or callee not in bindings.scopes:
+        return
+    positional, keywords = _selection_call_args(call)
+    try:
+        sig = bindings._call_signature(scope, callee, call.func)
+        arguments = sig.bind_partial(*positional, **keywords).arguments
+    except TypeError:
+        return
+    for param, arg in arguments.items():
+        if isinstance(arg, ast.expr):
+            _record_param_arg(bindings, scope, (bindings.scopes[callee], param), arg, calls)
+
+
+def _record_default_params(bindings: _GeneralityPython, calls: list[_SelCall]) -> None:
+    for func, fscope in bindings.scopes.items():
+        if isinstance(func, _Function):
+            def_scope = bindings.positions[func]
+            for param, info in bindings.functions[func].parameters.items():
+                if isinstance(info.default, ast.expr):
+                    _record_param_arg(bindings, def_scope, (fscope, param), info.default, calls)
+
+
+def _record_selection(
+    path: str, ref: _SelRef, selected_params: set[_SelParam], resolved: set[tuple[str, _TableTarget]],
+) -> bool:
+    if isinstance(ref[0], str):
+        before = len(resolved)
+        resolved.add((path, ref))
+        return len(resolved) > before
+    before = len(selected_params)
+    selected_params.add(ref)
+    return len(selected_params) > before
+
+
+def _propagate_selections(
+    calls: list[_SelCall], selected_params: set[_SelParam], resolved: set[tuple[str, _TableTarget]],
+) -> None:
+    changed = bool(selected_params)
+    while changed:
+        changed = False
+        for path, param, ref in calls:
+            if param in selected_params:
+                changed |= _record_selection(path, ref, selected_params, resolved)
+
+
+def _python_variant_selections(
+    bindings: _GeneralityPython, analysis: _EnumAnalysis, shapes: VariantShapes,
+) -> None:
+    """Record module-level tables selected through lexical bindings and parameter flow."""
+    selected_params: set[_SelParam] = set()
+    calls: list[_SelCall] = []
+    _record_default_params(bindings, calls)
+    for scope, expr in bindings.expressions:
+        for parts in _expr_selection_names(expr, analysis):
+            if (ref := _resolve_table_parts(bindings, scope, parts)) is not None:
+                _record_selection(scope.path, ref, selected_params, shapes.resolved_selections)
+        if isinstance(expr, ast.Call):
+            _record_call_params(bindings, scope, expr, calls)
+    _propagate_selections(calls, selected_params, shapes.resolved_selections)
+
+
+def _symbol_tables(
+    bindings: _GeneralityPython, shapes: VariantShapes,
+    table_symbols: Mapping[_TableTarget, AbstractSet[str]],
+) -> dict[_TableTarget, set[_TableTarget]]:
+    tables: dict[_TableTarget, set[_TableTarget]] = defaultdict(set)
+    names = {(owner.path, owner.name) for owner in shapes.owners if owner.table}
+    for sel_path, target in shapes.resolved_selections:
+        if target in names:
+            shapes.visible_tables.setdefault(sel_path, set()).add(target)
+            syms = table_symbols.get(target, frozenset())
+            enum_keys = set(zip(itertools.repeat(target[0]), syms, strict=False))
+            bindings.table_keys.update(enum_keys)
+            for key in ((target[0], ""), target, *enum_keys):
+                tables[key].add(target)
+    return tables
+
+
+def _python_variant_visibility(
+    bindings: _GeneralityPython, shapes: VariantShapes,
+    table_symbols: Mapping[_TableTarget, AbstractSet[str]],
+) -> None:
+    if not (tables := _symbol_tables(bindings, shapes, table_symbols)):
+        return
+    for scope in bindings.modules.values():
+        visible = shapes.visible_tables.setdefault(scope.path, set())
+        for name in _star_names(bindings, scope, frozenset(), include_private=True) or ():
+            if target := _table_target(_resolve_table_parts(bindings, scope, (name,))):
+                visible.update(tables.get(target, ()))
+
+
+def _module_exports(trees: Mapping[str, ast.Module]) -> dict[str, set[str] | None]:
+    parsed = {path: export_list(tree) for path, tree in trees.items()}
+    return {path: names if ok else None for path, (names, has, ok) in parsed.items() if has}
+
+
 def measure_variant_shapes(
     _root: Path, paths: VariantShapes.Paths, _fixed: Mapping[str, frozenset[str]],
 ) -> VariantShapes:
@@ -4472,9 +4885,13 @@ def measure_variant_shapes(
     trees = {path: _read_source(paths.root, path) for path in paths}
     bindings = _lexical_bindings(paths, trees)
     analysis = _EnumAnalysis(bindings, _enum_definitions(bindings), trees)
+    bindings.exports = _module_exports(trees)
     shapes.labels.update(analysis.labels)
+    _python_variant_selections(bindings, analysis, shapes)
     rewriter = _EnumLiteralRewriter(analysis)
+    table_symbols: dict[_TableTarget, frozenset[str]] = {}
     for path, tree in trees.items():
+        table_symbols.update(analysis.table_symbols(path, tree))
         for statement in tree.body:
             if _table_names(statement):
                 rewriter.visit(statement)
@@ -4486,6 +4903,7 @@ def measure_variant_shapes(
             shapes.add_use(path, line, literal, ())
         shapes.readers.update(_python_table_readers(path, tree))
         shapes.tables.extend(_python_variant_tables(path, tree, bindings))
+    _python_variant_visibility(bindings, shapes, table_symbols)
     _python_variant_definitions(bindings, shapes)
     _python_variant_references(bindings, shapes)
     return shapes
@@ -5068,15 +5486,6 @@ class _PythonFunction:
     def tokens(self) -> tuple[str, ...]:
         """Return normalized body tokens for duplicate-fragment detection."""
         return _normalised_tokens(self.node)
-
-    @cached_property
-    def decision_statements(self) -> tuple[tuple[str, ...], ...]:
-        """Preserve multiplicity when only one of several equivalent decisions moves."""
-        return tuple(
-            _normalised_tokens(statement)
-            for statement in ast.walk(ast.Module(body=self.node.body, type_ignores=[]))
-            if isinstance(statement, ast.stmt) and cyclomatic_complexity(statement, self.tables) > 1
-        )
 
 
 @dataclass(frozen=True)
@@ -5945,17 +6354,6 @@ def _lexical_bindings(
     return bindings
 
 
-def _spelled_calls(
-    indexes: dict[str, FileIndex[_PythonFunction]], trees: Mapping[str, ast.Module],
-) -> None:
-    """Read calls and value references by their spelling, without resolving imports or receivers."""
-    for path, index in indexes.items():
-        with _indexing_shape(path):
-            sites = _PythonShapeSites(path, {id(item.node): item.identity for item in index.functions})
-            sites.walk(trees[path])
-        indexes[path] = replace(index, calls=tuple(sites.calls), references=tuple(sites.references))
-
-
 def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFunction]]:
     """Index each live or historical Python file using the supplied revision bytes."""
     trees = {
@@ -5968,8 +6366,6 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFun
     }
     if sources.history is None:
         _shape_bindings(_lexical_bindings(sources, trees), indexes, trees)
-    elif sources.history == "calls":
-        _spelled_calls(indexes, trees)
     return indexes
 
 

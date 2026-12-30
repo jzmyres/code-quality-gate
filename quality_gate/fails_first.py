@@ -361,7 +361,6 @@ class _Evidence:
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     test_only: bool = False
     preserving: bool = False
-    growth: str = ""
 
     @property
     def counts_only(self) -> bool:
@@ -423,9 +422,9 @@ class _Evidence:
     def proof_summary(self) -> str:
         return " judged as preserving" if self.preserving else f", {len(self.red)} proved red"
 
-    def blocking_label(self) -> str | None:
+    def blocking_kinds(self) -> tuple[str, ...]:
         kinds = {str(row[ResultField.KIND]) for row in self.findings if row["blocking"]}
-        return _BLOCKING_LABELS.get(tuple(sorted(kinds)))
+        return tuple(sorted(kinds))
 
     def hidden_changes(self) -> list[str]:
         return sorted(row["subject"] for row in self.findings if row["status"] == _HIDDEN_CHANGE)
@@ -927,10 +926,9 @@ def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
             "unsupported", execution="not_run", satisfied=False,
             reason="; ".join(evidence.errors),
         )
-    if label := evidence.blocking_label():
-        return run.result("fail", reason=f"{label} tests passed on the base")
-    if evidence.growth:
-        return run.result("fail", reason=evidence.growth)
+    if kinds := evidence.blocking_kinds():
+        label = _BLOCKING_LABELS.get(kinds)
+        return run.result("fail", reason=f"{label} tests passed on the base" if label else None)
     reason = _TEST_ONLY_REASON if evidence.counts_only else None
     return run.result("pass", reason=reason)
 
@@ -968,20 +966,39 @@ def base_context(context: AdapterContext, base: Path) -> AdapterContext:
     return replace(context, root=base, config=config, inventory_files=files, files=files, classes=classes)
 
 
+def growth_refusal(before: int, after: int, *, red: bool) -> str:
+    """Require a changed test proved red on the comparison base for additional decisions."""
+    if after <= before or red:
+        return ""
+    return f"production decisions {before} -> {after} without a test proved red on the base"
+
+
+def replay_evidence(context: AdapterContext) -> tuple[bool, str]:
+    """Combine all replay checks that judged this checkout against the chosen commit."""
+    reason = "fails_first did not run on this base"
+    for result in context.replay:
+        if result.measurement and result.measurement.get("proved_red"):
+            return True, ""
+        reason = result.reason or "no changed test proved red"
+    suites = Languages(context.language_drivers).suites()
+    if suites.keys().isdisjoint(context.registered_languages(context.inventory_files).values()):
+        reason += ", no configured runner can prove a changed test red"
+    return False, reason
+
+
 def _judge_growth(
     context: AdapterContext, base: Path, evidence: _Evidence, production: list[str],
 ) -> None:
-    """Record unproven growth when production complexity exceeds the base total."""
-    if not production or evidence.red or evidence.errors:
+    """Record unproven growth when production decisions exceed the base total."""
+    if not production or evidence.errors:
         return
     before, _ = shape.production_totals(base_context(context, base))
     after, _ = shape.production_totals(context)
-    if after > before:
-        evidence.growth = f"production complexity {before} -> {after} without a test proved red on the base"
+    if refusal := growth_refusal(before, after, red=bool(evidence.red)):
         evidence.findings.append(_TestFinding(
-            subject="production complexity", file=context.config.path.name, kind="interface",
+            subject="production decisions", file=context.config.path.name, kind="interface",
             blocking=True, status="unproven_growth", rule="fails_first/unproven_growth",
-            diagnostic=evidence.growth,
+            diagnostic=refusal,
         ))
 
 
@@ -1051,6 +1068,6 @@ ADAPTER = AdapterDescriptor(
         ("python", "lisp"),
         _PASSED_ON_BASE, _HIDDEN_CHANGE, _NOT_RUNNABLE, _SETUP_CHANGED, _EXEMPTED,
         "unproven_growth", Scratch.LEFTOVER,
-        compares=_COMPARISON, comparison_only=True,
+        compares=_COMPARISON, comparison_only=True, unit=CatalogRule.OCCURRENCES,
     ),
 )

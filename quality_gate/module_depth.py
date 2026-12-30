@@ -201,18 +201,30 @@ def _bindings(files: Mapping[str, _ProductionFile], path: str) -> set[tuple[str,
     return files[path].bindings if path in files else set()
 
 
+def _moved_from(
+    graph: _NameUsers, source: str, removed: set[tuple[str, _Binding]],
+    added: Mapping[str, set[tuple[str, _Binding]]],
+) -> dict[str, set[str]]:
+    targets: set[str] = set()
+    entries: dict[str, set[str]] = defaultdict(set)
+    for target, new in added.items():
+        for _language, (_namespace, _scope, name) in removed & new:
+            if users := graph.users.get(target, {}).get(name, set()) - {source}:
+                targets.add(target)
+                entries[name] |= users
+    return entries if source in graph.files or len(targets) > 1 else {}
+
+
 def _moved_users(
     graph: _NameUsers, before: Mapping[str, _ProductionFile], changed: AbstractSet[str],
 ) -> Mapping[str, Mapping[str, set[str]]]:
     """Map each base file's names that moved into other changed files to the files that use them."""
     added = {path: _bindings(graph.files, path) - _bindings(before, path) for path in changed}
-    moved: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    moved: dict[str, Mapping[str, set[str]]] = {}
     for source in before:
         removed = _bindings(before, source) - _bindings(graph.files, source)
-        for target, new in added.items():
-            for _language, (_namespace, _scope, name) in removed & new:
-                if users := graph.users.get(target, {}).get(name, set()) - {source}:
-                    moved[source][name] |= users
+        if entries := _moved_from(graph, source, removed, added):
+            moved[source] = entries
     return moved
 
 
@@ -231,6 +243,7 @@ def _bound_finding(
     )
     return {
         ResultField.SUBJECT: path, "file": path, "count": len(users), "bound": check.threshold,
+        "value": len(users), "threshold": check.threshold,
         "names": [{"name": name, "files": sorted(files)} for name, files in widest],
         "message": f"file {path} has {len(users)} names used by other files{counted}, "
                    f"over the bound {check.threshold:g}: {listed}",
@@ -316,10 +329,10 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        *CatalogRule.catalog(("python", "lisp", "bash"), _BOUND_RULE),
+        *CatalogRule.catalog(("python", "lisp", "bash"), _BOUND_RULE, unit=CatalogRule.EXCESS),
         *CatalogRule.catalog(
             ("python", "lisp", "bash"), _MOVE_RULE,
-            compares=_COMPARISON, comparison_only=True,
+            compares=_COMPARISON, comparison_only=True, unit=CatalogRule.EXCESS,
         ),
     ),
 )

@@ -152,6 +152,9 @@ def is_private_name(name: str) -> bool:
 def assignment_names(target: ast.AST) -> Iterator[str]:
     """Yield bare names bound by a possibly unpacked assignment target."""
     match target:
+        case ast.Assign(targets=targets):
+            for item in targets:
+                yield from assignment_names(item)
         case ast.Name(id=name):
             yield name
         case ast.Tuple() | ast.List() | ast.Starred():
@@ -193,42 +196,87 @@ def definition_names(root: Path, path: str) -> Iterator[tuple[str, str]]:
     yield from _scope_definitions(tree, "")
 
 
-def _declared_string_items(value: ast.expr | None) -> set[str]:
+def clone_lines(root: Path, path: str) -> tuple[int, ...]:
+    """Return statement and normalized expression starting lines in PATH."""
+    lines: list[int] = []
+    pending: list[ast.AST] = [read_python(path, root / path).tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.stmt, ast.expr)):
+            lines.append(node.lineno)
+            head = node
+            while isinstance(head, ast.Attribute):
+                head = head.value
+            if isinstance(head, ast.Name):
+                continue
+        pending.extend(ast.iter_child_nodes(node))
+    return tuple(lines)
+
+
+def _export_items(items: list[ast.expr]) -> tuple[set[str], bool]:
+    strs = [item.value for item in items if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+    return set(strs), len(strs) == len(items)
+
+
+def _declared_string_items(value: ast.expr | None) -> tuple[set[str], bool]:
     match value:
         case ast.List(elts=items) | ast.Tuple(elts=items) | ast.Set(elts=items):
-            return {
-                item.value for item in items
-                if isinstance(item, ast.Constant) and isinstance(item.value, str)
-            }
+            return _export_items(items)
         case ast.BinOp(left=left, op=ast.Add(), right=right):
-            return _declared_string_items(left) | _declared_string_items(right)
-    return set()
+            (ln, lok), (rn, rok) = map(_declared_string_items, (left, right))
+            return ln | rn, lok and rok
+    return set(), False
 
 
 EXPORT_LIST: Final = "__all__"
 
 
-def declared_exports(tree: ast.Module, export_list: str = EXPORT_LIST) -> set[str]:
+def _export_step(stmt: ast.stmt, name: str, seen: set[int]) -> tuple[bool, set[str], bool, int] | None:
+    match stmt:
+        case (
+            ast.Assign(targets=[ast.Name(id=target) as node], value=value)
+            | ast.AnnAssign(target=ast.Name(id=target) as node, value=value)
+        ) if target == name:
+            items, ok = _declared_string_items(value)
+            return True, items, ok, id(node)
+        case (
+            ast.AugAssign(target=ast.Name(id=target) as node, op=ast.Add(), value=value)
+            | ast.Expr(value=ast.Call(
+                func=ast.Attribute(value=ast.Name(id=target) as node, attr="extend"),
+                args=[value], keywords=[],
+            ))
+        ) if target == name:
+            items, ok = _declared_string_items(value)
+            return False, items, ok and bool(seen), id(node)
+        case ast.Expr(value=ast.Call(
+            func=ast.Attribute(value=ast.Name(id=target) as node, attr="append"),
+            args=[ast.Constant(value=str() as item)], keywords=[],
+        )) if target == name:
+            return False, {item}, bool(seen), id(node)
+    return None
+
+
+def _export_mentions(tree: ast.Module, name: str) -> set[int]:
+    return {
+        id(node) for node in ast.walk(tree)
+        if (isinstance(node, ast.Name) and node.id == name)
+        or (isinstance(node, ast.alias) and name in (node.name, node.asname))
+    }
+
+
+def export_list(tree: ast.Module, name: str = EXPORT_LIST) -> tuple[set[str], bool, bool]:
+    """Read a module's export list with whether it appears and is statically known."""
+    names, static, seen = set[str](), True, set[int]()
+    for stmt in tree.body:
+        if (step := _export_step(stmt, name, seen)) is not None:
+            replace_all, items, ok, node_id = step
+            names = items if replace_all else names | items
+            static = static and ok
+            seen.add(node_id)
+    mentions = _export_mentions(tree, name)
+    return names, bool(mentions), static and mentions == seen
+
+
+def declared_exports(tree: ast.Module, name: str = EXPORT_LIST) -> set[str]:
     """Read the names a module declares in its export list."""
-    names: set[str] = set()
-    for statement in tree.body:
-        match statement:
-            case (
-                ast.Assign(targets=[ast.Name(id=target)], value=value)
-                | ast.AnnAssign(target=ast.Name(id=target), value=value)
-            ) if target == export_list:
-                names = _declared_string_items(value)
-            case (
-                ast.AugAssign(target=ast.Name(id=target), op=ast.Add(), value=value)
-                | ast.Expr(value=ast.Call(
-                    func=ast.Attribute(value=ast.Name(id=target), attr="extend"),
-                    args=[value], keywords=[],
-                ))
-            ) if target == export_list:
-                names.update(_declared_string_items(value))
-            case ast.Expr(value=ast.Call(
-                func=ast.Attribute(value=ast.Name(id=target), attr="append"),
-                args=[ast.Constant(value=str() as name)], keywords=[],
-            )) if target == export_list:
-                names.add(name)
-    return names
+    return export_list(tree, name)[0]

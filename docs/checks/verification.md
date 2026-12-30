@@ -1,7 +1,7 @@
 # verification
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
-Rules: `verification/noqa` (python, lisp, bash); `verification/file-suppression` (python, lisp, bash); `verification/no-cover` (python, lisp, bash); `verification/config-ignore` (python, lisp, bash); `verification/skipped` (python, lisp, bash); `verification/not-run` (python, lisp, bash).
+Rules: `verification/noqa` (python, lisp, bash); `verification/file-suppression` (python, lisp, bash); `verification/suppression` (python, lisp, bash); `verification/suppression-blanket` (python, lisp, bash); `verification/no-cover` (python, lisp, bash); `verification/config-ignore` (python, lisp, bash); `verification/not-run` (python, lisp, bash); `verification/skipped` (python, lisp, bash).
 Each finding carries its catalog rule id in the `rule` field.
 
 The requirement applies to languages with a suppression reader.
@@ -72,22 +72,26 @@ missing, verification reports an error naming the CRAP check.
 Verification uses the language's reader for each selected source file to count
 line and file-wide lint suppressions. Python, Emacs Lisp and Bash supply one. A policy that selects
 code in a language without one is refused when it loads.
-All exclusion metrics have direction `max`. Every language uses the same two subjects,
-`exclusions:FILE:noqa` for the directives that cover one line, form or definition and
-`exclusions:FILE:file-suppression` for those that cover the whole file:
+All exclusion metrics have direction `max`. Every language uses the same subjects:
+`exclusions:FILE:noqa` for inline directives, `exclusions:FILE:file-suppression` for file-wide
+directives, `exclusions:FILE:suppression` for all unmerged suppression sites (inline and
+file-wide), and `exclusions:FILE:suppression-blanket` for blanket suppression sites (emitted when
+nonzero):
 
-| Language | `noqa` | `file-suppression` |
+| Language | Inline (`noqa`) | File-wide (`file-suppression`) |
 | --- | --- | --- |
-| Python | `# noqa` comments | the file-wide directives described below |
-| Bash | a `# shellcheck` directive with `disable=` or `extended-analysis=false` after the first command | the same directive before the first command |
-| Emacs Lisp | `with-suppressed-warnings` and `with-no-warnings` forms, and `checkdoc-order:` and `checkdoc-params:` comments | the file-local variables `no-byte-compile`, `byte-compile-warnings`, `byte-compile-error-on-warn`, `byte-compile-docstring-max-column` and every other `checkdoc-` variable |
+| Python | `# noqa` and `# type: ignore` comments (no code list is blanket) | `# ruff: noqa`, `# flake8: noqa`, `# ruff: file-ignore[...]`, `# isort: skip_file`, and `# mypy:` file directives (anything other than `disable-error-code=...` alone is blanket) |
+| Bash | a `# shellcheck` directive with `disable=` or `extended-analysis=false` after the first command (`all` and `extended-analysis=false` are blanket; finite ranges are selective) | the same directive before the first command |
+| Emacs Lisp | `with-suppressed-warnings`, `with-no-warnings` (blanket), and `checkdoc-order:` and `checkdoc-params:` comments | `no-byte-compile` (blanket), `byte-compile-warnings` (`nil` or `()` is blanket), `byte-compile-error-on-warn`, `byte-compile-docstring-max-column` and every other `checkdoc-` variable |
 
-Python records `exclusions:FILE:noqa` for inline `# noqa` comments and
-`exclusions:FILE:file-suppression` for file-wide directives. File-wide directives include Ruff's `# ruff: noqa`,
-with or without codes, `# ruff: file-ignore[...]`, Flake8's `# flake8: noqa`
-forms, and isort's `# isort: skip_file` (also recognized by Ruff). Each directive
-contributes one to the file-wide count, separate from the inline count. The lint
-directives are recognized in comment tokens using their directive syntax;
+Each directive site counts as 1 without merging same-line forms.
+When `change` runs `verification`'s static subset without a suite, it reports unmerged
+`verification/suppression` and `verification/suppression-blanket` counts, Python
+`# pragma: no cover` comments under `verification/no-cover`, and potential skip references under `verification/skipped`.
+Python includes aliases and qualified expressions even when a name is shadowed.
+Emacs Lisp reads explicit skip forms. Comparison tracks each expression by file
+and line, so removing an unrelated attribute cannot offset an added skip.
+The lint directives are recognized in comment tokens using their directive syntax;
 matching text inside a string does not count. The file-wide finding's location
 includes the first directive and its line. Exclusion locations are numbered at
 each `\n` after universal-newline decoding, as Git and the tokenizer number
@@ -99,5 +103,11 @@ ignore entry in `ignore`, `extend-ignore`, `per-file-ignores`, or
 `extend-per-file-ignores`, in the `lint` table or at Ruff's top level. The fragment is
 `<key>:<code>` for a global list entry and `<key>:<pattern>:<code>` for a per-file entry.
 An absent config contributes no findings.
+A justified exemption belongs in the tool's configuration file (for example `per-file-ignores`),
+where changes are compared openly, whereas a file comment is a suppression whose hidden findings are
+counted. Today, `verification/config-ignore` still counts every `per-file-ignores` entry and the
+standard profile refuses floor-rule exemptions (and runs the floor pass with
+`lint.per-file-ignores={}`), so moving an existing file-wide `# ruff: noqa` into `per-file-ignores`
+is currently rejected.
 
 Every verification metric has threshold 0. Inline and file-wide directives are measured separately.

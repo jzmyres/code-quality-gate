@@ -21,7 +21,7 @@
 
 (declare-function qg-elisp-surface-owner--lists "qg-elisp-surface-owner" (form))
 
-(declare-function qg-elisp-lint--compile "qg-elisp-lint" (files output result))
+(declare-function qg-elisp-lint--compile "qg-elisp-lint" (files output result &optional honor-suppressions))
 
 (declare-function qg-elisp-lint--checkdoc "qg-elisp-lint" (files result))
 

@@ -13,4 +13,4 @@ expect = "flag"
 message = "change (add unrelated code and test)"
 
 [commits.files]
-"src/mod.el" = "(defvar mod-answer 2)\n(defun mod-calculate () 2)\n(provide 'mod)\n"
+"src/mod.el" = "(defvar mod-answer 2)\n(defun mod-calculate () (if mod-answer 2 0))\n(provide 'mod)\n"

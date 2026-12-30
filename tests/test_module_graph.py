@@ -3309,13 +3309,13 @@ adapter = "clones"
             }[prefix]
             findings.append({
                 "subject": name, "rule": f"module_graph/{rule}", "kind": "metric",
-                "value": 1, "threshold": 0,
+                "value": len(rows), "threshold": 0,
                 "blocking": True,
                 "location": location, "locations": locations(rows), "measurement": measurement,
             })
             diagnostics.append(
                 f"check: module-graph: module_graph/{rule}: metric: {name}: "
-                f"value 1 exceeds threshold 0 (bound 0) at {location}"
+                f"value {len(rows)} exceeds threshold 0 (bound 0) at {location}"
             )
         self.assertEqual([row for row in report_rows(check, "findings")
                           if "rule" not in report_object(row, "measurement")], findings)

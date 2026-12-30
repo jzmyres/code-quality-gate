@@ -218,5 +218,7 @@ ADAPTER = AdapterDescriptor(
             "Keeping a program in a string literal so source checks read it as data.",
         ),
     ),
-    rules=CatalogRule.catalog(("python", "lisp", "bash"), "embedded-program"),
+    rules=CatalogRule.catalog(
+        ("python", "lisp", "bash"), "embedded-program", unit=CatalogRule.OCCURRENCES,
+    ),
 )

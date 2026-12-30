@@ -139,5 +139,6 @@ ADAPTER = AdapterDescriptor(
     rules=CatalogRule.catalog(
         ("python", "lisp"),
         "cross-file-private", "foreign-exception", "placeholder-docstring", "unused-public",
+        unit=CatalogRule.OCCURRENCES,
     ),
 )

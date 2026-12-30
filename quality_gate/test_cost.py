@@ -561,7 +561,10 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        *CatalogRule.catalog((), "test-cost", Scratch.LEFTOVER, compares=_COMPARISON),
-        *CatalogRule.catalog((), _SPLIT_RULE, compares=_SPLIT_COMPARISON, comparison_only=True),
+        *CatalogRule.catalog((), "test-cost", compares=_COMPARISON, unit=CatalogRule.EXCESS),
+        *CatalogRule.catalog((), Scratch.LEFTOVER, compares=_COMPARISON, unit=CatalogRule.OCCURRENCES),
+        *CatalogRule.catalog(
+            (), _SPLIT_RULE, compares=_SPLIT_COMPARISON, comparison_only=True, unit=CatalogRule.EXCESS,
+        ),
     ),
 )

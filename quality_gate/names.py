@@ -164,5 +164,6 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp"), "banned", "min_length", "private_prefix", "file_prefix",
+        unit=CatalogRule.OCCURRENCES,
     ),
 )

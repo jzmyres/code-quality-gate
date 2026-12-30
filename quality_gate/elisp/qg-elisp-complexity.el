@@ -95,14 +95,6 @@
   "Count decisions in FORM, skipping quoted data."
   (apply #'+ (qg-elisp-walk-rows #'qg-elisp-complexity--counts form)))
 
-(defun qg-elisp-complexity-decision-forms (form)
-  "Collect executable subforms of FORM containing a decision."
-  (when (and (consp form) (> (qg-elisp-complexity--decisions form) 0))
-    (cons form
-          (mapcan (lambda (child)
-                    (qg-elisp-walk-later #'qg-elisp-complexity-decision-forms child))
-                  (qg-elisp-walk-elements form)))))
-
 (defun qg-elisp-complexity-definition (file form end)
   "Describe FORM in FILE with its source span and complexity, ending at END."
   (let ((start (car (qg-elisp-index-list (car form)))))

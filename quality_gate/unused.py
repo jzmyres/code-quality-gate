@@ -77,7 +77,7 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        CatalogRule("definition", ("python", "lisp", "bash"), delegated=True),
-        CatalogRule("unreachable", ("python",), delegated=True),
+        CatalogRule("definition", ("python", "lisp", "bash"), delegated=True, unit=CatalogRule.OCCURRENCES),
+        CatalogRule("unreachable", ("python",), delegated=True, unit=CatalogRule.OCCURRENCES),
     ),
 )

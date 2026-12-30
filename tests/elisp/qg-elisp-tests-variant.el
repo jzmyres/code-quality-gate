@@ -190,5 +190,32 @@
       (should (member [9 "finish" "run" t] rows))
       (should (member [9 "close" "run" t] rows)))))
 
+(ert-deftest qg-elisp-tests-variant-selection ()
+  "Record dynamic lookup and membership selections while ignoring literal keys."
+  (with-temp-buffer
+    (set-syntax-table emacs-lisp-mode-syntax-table)
+    (insert "(defun helper (key tbl &optional extra) (or extra (cdr (assq key tbl))))\n"
+            "(defun outer (key tbl) (helper key tbl))\n"
+            "(defun f (kind modes)\n"
+            "  (assq kind table) (memq kind items) (plist-get props kind)\n"
+            "  (let ((tbl aliased-table)) (cdr (assq kind tbl)))\n"
+            "  (let ((a chained-table)) (let ((b a)) (cdr (assq kind b))))\n"
+            "  (let ((shadow-global nil)) (cdr (assq kind shadow-global)))\n"
+            "  (let ((shadow-local '((a . 1)))) (cdr (assq kind shadow-local)))\n"
+            "  (let ((shadow-chain nil)) (let ((b shadow-chain)) (cdr (assq kind b))))\n"
+            "  (helper kind passed) (outer kind nested)\n"
+            "  (assq 'alpha ignored) (assq '(alpha) quoted-ignored) (assq kind modes)\n"
+            "  (funcall (lambda (shadowed) (assq kind shadowed)) nil))\n")
+    (goto-char (point-min))
+    (let ((symbols-with-pos-enabled t) forms)
+      (while (progn (skip-chars-forward " \t\n") (not (eobp)))
+        (push (read-positioning-symbols (current-buffer)) forms))
+      (let ((rows (append (qg-variant-rows (nreverse forms)) nil)))
+        (dolist (name '("table" "items" "props" "aliased-table" "chained-table" "passed" "nested"))
+          (should (member (vector "select" name t) rows)))
+        (dolist (name '("ignored" "quoted-ignored" "modes" "shadowed"
+                        "shadow-global" "shadow-local" "shadow-chain"))
+          (should-not (member (vector "select" name t) rows)))))))
+
 (provide 'qg-elisp-tests-variant)
 ;;; qg-elisp-tests-variant.el ends here

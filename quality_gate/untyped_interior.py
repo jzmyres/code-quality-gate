@@ -135,5 +135,7 @@ ADAPTER = AdapterDescriptor(
             "Using a cast or alias to disguise an unvalidated shape.",
         ),
     ),
-    rules=CatalogRule.catalog(("python",), "object-annotation", "untyped-source"),
+    rules=CatalogRule.catalog(
+        ("python",), "object-annotation", "untyped-source", unit=CatalogRule.OCCURRENCES,
+    ),
 )

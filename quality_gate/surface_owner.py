@@ -131,5 +131,6 @@ ADAPTER = AdapterDescriptor(
     ),
     rules=CatalogRule.catalog(
         ("python", "lisp", "bash"), *languages.Surface.ROLES, thresholds.DUPLICATE_LAUNCH,
+        unit=CatalogRule.EXCESS,
     ),
 )

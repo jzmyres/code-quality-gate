@@ -232,7 +232,7 @@ class ResultTests(FixtureCase):
         check = self.check_by_id(document, "clones")
         self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
         finding, = report_rows(check, "findings")
-        self.assertEqual((finding["subject"], finding["value"], finding["threshold"]), ("fp1", 1, 0))
+        self.assertEqual((finding["subject"], finding["value"], finding["threshold"]), ("fp1", 5, 0))
         self.assertTrue(finding["blocking"])
         self.assertIn("a.py:1-3", report_text(finding, "location"))
         self.assertEqual(report_rows(finding, "locations"), [

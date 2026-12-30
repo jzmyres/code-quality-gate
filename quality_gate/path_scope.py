@@ -177,5 +177,5 @@ ADAPTER = AdapterDescriptor(
             "Obscuring a hard-coded location with string construction.",
         ),
     ),
-    rules=CatalogRule.catalog((), "path-scope"),
+    rules=CatalogRule.catalog((), "path-scope", unit=CatalogRule.OCCURRENCES),
 )

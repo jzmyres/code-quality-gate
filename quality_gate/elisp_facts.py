@@ -137,3 +137,18 @@ def elisp_exempt_lines(
         line for kind, line in eligible.items()
         if _elisp_allowed(kind, physical_lines.get(line, ""), name)
     }
+
+
+_ELISP_FORM_TOKEN = re.compile(
+    r'("(?:\\.|[^"\\])*")|;[^\n]*|(\?\\?.)|(\()|([^\s()\'";,]+)'
+)
+
+
+def clone_lines(root: Path, path: str) -> tuple[int, ...]:
+    """Return list-form and expression starting lines in PATH."""
+    text = (root / path).read_text(encoding="utf-8", errors="replace")
+    return tuple(
+        text.count("\n", 0, match.start()) + 1
+        for match in _ELISP_FORM_TOKEN.finditer(text)
+        if any(match.group(i) for i in (1, 2, 3, 4))
+    )

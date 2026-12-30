@@ -46,7 +46,20 @@
                            '("clean.el" "warning.el")))
             (should (equal (append (alist-get 'failed report) nil)
                            '("warning.el")))
-            (should (= (length (alist-get 'issues report)) 0))))
+            (should (= (length (alist-get 'issues report)) 0)))
+          (qg-elisp-tests--write
+           directory "quiet.el"
+           (concat ";;; quiet.el --- Warning fixture -*- lexical-binding: t -*-\n"
+                   "(defun fixture-read () (with-no-warnings fixture-unknown))\n"))
+          (let ((default-directory (file-name-as-directory directory)))
+            (qg-elisp-lint--compile '("quiet.el") output (expand-file-name "strict.json" directory)))
+          (should (equal (append (alist-get 'failed (qg-elisp-tests--read
+                                                     (expand-file-name "strict.json" directory))) nil)
+                         '("quiet.el")))
+          (let ((default-directory (file-name-as-directory directory)))
+            (qg-elisp-lint--compile '("quiet.el") output (expand-file-name "ordinary.json" directory) t))
+          (should (equal (length (alist-get 'failed (qg-elisp-tests--read
+                                                     (expand-file-name "ordinary.json" directory)))) 0)))
       (qg-elisp-tests--delete directory)
       (qg-elisp-tests--delete output))))
 

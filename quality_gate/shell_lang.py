@@ -29,8 +29,8 @@ from .graph_evidence import (
 from .json_input import JsonObject, JsonValue
 from .launches import ContractLookup, Entry, Launch, command_launches, script_index
 from .languages import (
-    CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction, Owner,
-    ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
+    CallSite, EnvironmentFinding, FileIndex, FunctionShape, Mutation, Mutants, NativeFunction,
+    Owner, ShapeSources, Suppressions, Surface, VariantShapes, Wrapper,
 )
 from .module_graph import Edge, GraphRows, GraphSource, measured_path, unresolved
 from .runner import Scratch, ExecutionOutcome, RunLimits, explicit_environment, run
@@ -50,16 +50,7 @@ def _shell_comment_fields(node: JsonObject) -> dict[str, type]:
     return fields
 
 
-def _shell_comment_nodes[Value](tree: dict[str, Value]) -> Iterator[dict[str, Value]]:
-    pending: list[dict[str, Value] | Value] = [tree]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, list):
-            pending.extend(reversed(node))
-        if isinstance(node, dict):
-            if "Hash" in node:
-                yield node
-            pending.extend(reversed(node.values()))
+_shell_comment_nodes = shell_syntax.comment_nodes
 
 
 def _shell_comments(fields: _ShellFields, tree: JsonObject) -> Iterator[tuple[int, str]]:
@@ -102,6 +93,7 @@ _SHELL_FILE = "File"
 _SHELL_CALL = "CallExpr"
 _SHELL_BLOCK = "Block"
 _SHELL_SUBSHELL = "Subshell"
+_CHILD_SCOPES = frozenset({_SHELL_SUBSHELL, "CmdSubst", "ProcSubst"})
 _SHELL_ARITHMETIC_COMMAND = "ArithmCmd"
 _SHELL_BINARY_ARITHMETIC = "BinaryArithm"
 _SHELL_TEST = "TestClause"
@@ -312,35 +304,31 @@ def read_shell(
     return scripts
 
 
-_SHELLCHECK_SUPPRESSION = re.compile(
-    r"#\s*shellcheck\s(?:[^#]*\s)?(?:disable=|extended-analysis=false\b)"
-)
+_SHELLCHECK_SUPPRESSION = re.compile(r"^#\s*shellcheck\s([^#]*)")
+_SHELLCHECK_CLAUSE = re.compile(r"\b(?:disable=([^\s#]+)|extended-analysis=false\b)")
+_SHELLCHECK_BLANKET = re.compile(r"(?i)^$|(?:^|,)all(?:,|$)")
 
 
-def _suppressing_directives(fields: _ShellFields, tree: JsonObject) -> list[tuple[int, str]]:
-    return sorted(
-        (line, text) for line, text in _shell_comments(fields, tree)
-        if _SHELLCHECK_SUPPRESSION.match(text)
-    )
-
-
-def _shell_suppressions(fields: _ShellFields, tree: JsonObject) -> Suppressions:
-    """Split ShellCheck directives at the first command: those before it hold for the whole file."""
+def _first_statement_line(fields: _ShellFields, tree: JsonObject) -> float:
+    """In a comment-only file every directive has file scope."""
     statements = fields.nodes(tree, "Stmts", _SHELL_FILE)
-    first = fields.read(statements[0], "Pos.Line", int) if statements else math.inf
-    directives = _suppressing_directives(fields, tree)
-    return (
-        [line for line, _ in directives if line >= first],
-        [(line, text) for line, text in directives if line < first],
-    )
+    return fields.read(statements[0], "Pos.Line", int) if statements else math.inf
 
 
 def measure_suppressions(
     root: Path, files: list[str], *, parse_shell: ShellParser,
 ) -> Iterator[tuple[str, Suppressions]]:
     """Read the line and file-wide ShellCheck suppressions in Bash files."""
-    for path, script in read_shell(root, files, parse_shell).items():
-        yield path, _shell_suppressions(*script)
+    for path, (fields, tree) in read_shell(root, files, parse_shell).items():
+        first = _first_statement_line(fields, tree)
+        inline: list[tuple[int, str, bool, str]] = []
+        file_wide: list[tuple[int, str, bool, str]] = []
+        for line, text in sorted(_shell_comments(fields, tree)):
+            for match in _SHELLCHECK_SUPPRESSION.finditer(text):
+                target = inline if line >= first else file_wide
+                for raw in _SHELLCHECK_CLAUSE.findall(match.group(1)):
+                    target.append((line, "shellcheck", _SHELLCHECK_BLANKET.search(raw) is not None, text))
+        yield path, (inline, file_wide, [], [])
 
 
 def _shell_word(word: JsonObject, fields: _ShellFields) -> _ShellWord:
@@ -1733,19 +1721,6 @@ def _shell_literal_uses(
                 yield fields.source, fields.read(word, "Pos.Line", int), literal, callee
 
 
-def _shell_table_readers(
-    tree: JsonObject, fields: _ShellFields,
-) -> Iterator[tuple[tuple[str, str], frozenset[tuple[str, ...]]]]:
-    for node, kind in _shell_nodes(tree, fields):
-        if kind == "FuncDecl":
-            body = fields.node(node, "Body")
-            reads = frozenset(
-                (fields.read(child, "Param.Value", str),)
-                for child, role in _shell_nodes(body, fields, root_kind="Stmt") if role == "ParamExp"
-            )
-            yield (fields.source, fields.read(node, "Name.Value", str)), reads
-
-
 def _shell_word_text(word: JsonObject, fields: _ShellFields) -> str | None:
     literal = _source_word(_shell_word(word, fields), fields)
     return literal.decode(errors="replace") if literal else None
@@ -1786,6 +1761,36 @@ class _ShellVariantReader:
     shapes: VariantShapes
     owner: str
     aliases: dict[str, str | None]
+    locals: set[str] = field(default_factory=set)
+
+    def declaration(self, node: JsonObject) -> None:
+        match node:
+            case {"Variant": {"Value": "local" | "declare" | "typeset"}, "Args": _} if self.owner:
+                options, args = _declaration_arguments(self.fields.nodes(node, "Args"), self.fields)
+                if not set(options).intersection(b"gpfF"):
+                    self.locals.update(_assignment_name(arg, self.fields)[0] for arg in args)
+
+    def membership(self, node: JsonObject) -> None:
+        """Read the index Bash expands after removing quotes from a variable name."""
+        match node:
+            case {"Op": "-v", "X": dict() as word}:
+                parts, spelling = _shell_word(word, self.fields)
+                value = spelling.translate(None, b"'\"")
+                match = re.fullmatch(rb"([a-zA-Z_][a-zA-Z_0-9]*)\[(.*)\]", value, re.S)
+                if not match or (name := match[1].decode()) in self.locals:
+                    return
+                if not _shell_parts_constant(parts, self.fields) or re.search(rb"(?<!\\)[$`]", match[2]):
+                    self.shapes.selections.add((self.fields.source, (name,)))
+
+    def parameter(self, node: JsonObject) -> None:
+        name = self.fields.read(node, "Param.Value", str)
+        if name in self.locals:
+            return
+        key = self.fields.source, self.owner
+        self.shapes.readers[key] = self.shapes.readers.get(key, frozenset()) | {(name,)}
+        if (index := self.fields.optional_node(node, "Index", "ParamExp")) is not None:
+            if not _shell_parts_constant(self.fields.nodes(index, "Parts"), self.fields):
+                self.shapes.selections.add((self.fields.source, (name,)))
 
     def span(self, node: JsonObject) -> tuple[int, int]:
         return self.fields.read(node, "Pos.Line", int), self.fields.read(node, "End.Line", int)
@@ -1800,10 +1805,21 @@ class _ShellVariantReader:
             case {"Name": {"Value": str() as name}, "Value": dict() as value}:
                 self.aliases[name] = _shell_call_table(value, self.fields, self.aliases)
 
-    def function(self, node: JsonObject) -> _ShellVariantReader:
-        name = self.fields.read(node, "Name.Value", str)
-        self.shapes.definitions[self.fields.source, name] = self.span(node)
-        return replace(self, owner=name, aliases=self.aliases.copy())
+    def nested(self, node: JsonObject, kind: str) -> _ShellVariantReader:
+        owner = self.owner
+        if kind == "FuncDecl":
+            owner = self.fields.read(node, "Name.Value", str)
+            self.shapes.definitions[self.fields.source, owner] = self.span(node)
+        return replace(self, owner=owner, aliases=self.aliases.copy(), locals=self.locals.copy())
+
+    def children(
+        self, node: JsonObject, syntax: _ShellShapeSyntax,
+    ) -> Iterator[tuple[tuple[JsonObject, str], _ShellVariantReader]]:
+        if not syntax.child_shell:
+            return zip(reversed(syntax.children), repeat(self), strict=False)
+        if syntax.kind == _SHELL_BINARY_COMMAND:
+            return ((child, self.nested(node, syntax.kind)) for child in reversed(syntax.children))
+        return zip(reversed(syntax.children), repeat(self.nested(node, syntax.kind)), strict=False)
 
     def call(self, node: JsonObject) -> None:
         for command in self.fields.nodes(node, "Args", _SHELL_CALL)[:1]:
@@ -1817,20 +1833,42 @@ class _ShellVariantReader:
                 self.shapes.lookups.add((self.fields.source, (table,), None))
 
 
+def _shell_parts_constant(parts: list[JsonObject], fields: _ShellFields) -> bool:
+    return all(
+        _shell_parts_constant(fields.nodes(part, "Parts", _SHELL_DOUBLE_QUOTE), fields)
+        if part.get("Type") == _SHELL_DOUBLE_QUOTE
+        else part.get("Type") in {_SHELL_LITERAL, _SHELL_SINGLE_QUOTE}
+        for part in parts
+    )
+
+
 def _shell_variant_walk(reader: _ShellVariantReader, tree: JsonObject) -> None:
     pending = [((tree, _SHELL_FILE), reader)]
     fields = reader.fields
     while pending:
         (node, kind), scope = pending.pop()
-        kind = kind or fields.read(node, "Type", str)
-        if kind == "FuncDecl":
-            scope = scope.function(node)
-        elif kind == _SHELL_CALL:
-            scope.call(node)
-        elif kind == _SHELL_ASSIGNMENT:
-            scope.assignment(node)
-        children = _shell_children(node, kind, _shell_schema(kind, fields), fields)
-        pending.extend(zip(reversed(list(children)), repeat(scope), strict=False))
+        if kind == "bind":
+            scope.declaration(node)
+            continue
+        syntax = _shell_shape_syntax(node, kind, fields)
+        if syntax.kind == _SHELL_DECLARATION:
+            pending.append(((node, "bind"), scope))
+        elif syntax.kind == "FuncDecl":
+            scope = scope.nested(node, syntax.kind)
+        else:
+            _shell_variant_node(scope, node, syntax.kind)
+        pending.extend(scope.children(node, syntax))
+
+
+def _shell_variant_node(scope: _ShellVariantReader, node: JsonObject, kind: str) -> None:
+    if kind == _SHELL_CALL:
+        scope.call(node)
+    elif kind == _SHELL_ASSIGNMENT:
+        scope.assignment(node)
+    elif kind == "ParamExp":
+        scope.parameter(node)
+    elif kind == "UnaryTest":
+        scope.membership(node)
 
 
 def measure_variant_shapes(
@@ -1843,7 +1881,6 @@ def measure_variant_shapes(
         shapes.owners.extend(owner for owner, _array in tables)
         for use in _shell_literal_uses(tree, fields, tables, fixed):
             shapes.add_use(*use)
-        shapes.readers.update(_shell_table_readers(tree, fields))
         literals: set[str] = set()
         _variant_shell_scope(tree, _SHELL_FILE, fields, shapes.owners, literals)
         if literals:
@@ -1924,7 +1961,7 @@ class _ShellShapeSyntax:
     @property
     def child_shell(self) -> bool:
         return (
-            self.kind in {_SHELL_SUBSHELL, "CmdSubst", "ProcSubst", "CoprocClause"}
+            self.kind in {*_CHILD_SCOPES, "CoprocClause"}
             or self.background or (self.kind == _SHELL_BINARY_COMMAND and self.operator in ("|", "|&"))
         )
 
@@ -2032,7 +2069,6 @@ def _shell_value_words(syntax: _ShellShapeSyntax, fields: _ShellFields) -> Itera
 class _ShellBody:
     decisions: int
     tokens: tuple[str, ...]
-    statements: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2104,18 +2140,13 @@ class _ShellShape:
             self.calls.extend(_shell_call_sites(invocation, self.fields.source, enclosing, self.callbacks))
         decisions = syntax.decisions
         tokens = list(syntax.prefix)
-        statements: list[tuple[str, ...]] = []
         child_top = top and not syntax.child_shell
         for child, role in syntax.children:
             part = self.walk(child, role, enclosing, top=child_top)
             decisions += part.decisions
             tokens.extend(part.tokens)
-            statements.extend(part.statements)
         tokens.extend(syntax.suffix)
-        whole = tuple(tokens)
-        if (kind, bool(decisions)) == ("Stmt", True):
-            statements.append(whole)
-        return _ShellBody(decisions, whole, tuple(statements))
+        return _ShellBody(decisions, tuple(tokens))
 
     def literals(self, node: JsonObject, syntax: _ShellShapeSyntax) -> Iterator[tuple[str, int]]:
         """Read the literal portions of shell quotes from the parsed syntax."""
@@ -2146,7 +2177,6 @@ class _ShellShape:
             namespace=SourceLanguage.BASH.call_namespace,
             binding_scope="" if top else None,
             suffix=declaration.suffix, occurrence=declaration.occurrence,
-            decision_statements=body.statements,
         )
         self.functions.append(function)
         return function

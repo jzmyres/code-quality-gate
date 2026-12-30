@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 from .graph_evidence import SourceReadError
-from .json_input import JsonObject, array, load_json, mapping
+from .json_input import JsonObject, JsonValue, array, load_json, mapping
 from .policy import GateError, UnsupportedError
 from .runner import (
     CheckDeadline,
@@ -190,3 +190,37 @@ def parse_shell(
 
 
 GRAPH_SHELL_PARSER = partial(parse_shell, required_fields=lambda _node: {}, verify_reproduction=True)
+
+
+def clone_lines(root: Path, path: str) -> tuple[int, ...]:
+    """Return statement and expression starting lines in PATH."""
+    pending: list[JsonValue] = [GRAPH_SHELL_PARSER((root / path).read_bytes(), path)]
+    lines: list[int] = []
+    while pending:
+        match pending.pop():
+            case dict() as node:
+                match node:
+                    case (
+                        {"Cmd": _, "Pos": {"Line": int(line)}}
+                        | {"Parts": _, "Pos": {"Line": int(line)}}
+                        | {"X": _, "Pos": {"Line": int(line)}}
+                        | {"Param": _, "Pos": {"Line": int(line)}}
+                    ):
+                        lines.append(line)
+                pending.extend(node.values())
+            case list() as items:
+                pending.extend(items)
+    return tuple(lines)
+
+
+def comment_nodes[Value](tree: dict[str, Value]) -> Iterator[dict[str, Value]]:
+    """Yield comment nodes in syntax order, including nested statements."""
+    pending: list[dict[str, Value] | Value] = [tree]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(reversed(node))
+        if isinstance(node, dict):
+            if "Hash" in node:
+                yield node
+            pending.extend(reversed(node.values()))

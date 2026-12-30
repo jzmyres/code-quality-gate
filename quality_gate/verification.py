@@ -1,10 +1,11 @@
 """The verification-loss adapter: unrun test files, skipped tests, coverage exclusions and suppressions."""
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from functools import partial
+from operator import itemgetter
 from pathlib import Path
-from . import module_graph
+from . import module_graph, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, SourceGap, CatalogRule, run_readers, skip_language,
@@ -12,7 +13,7 @@ from .adapter_core import (
 from .files import InventoryClasses, Repository, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
 from .gate_result import CheckOutcome, CheckResult, CheckRun
-from .languages import Languages, Suppressions, SuppressionsReader
+from .languages import Languages, Suppression, Suppressions, SuppressionsReader
 from .lint import LintSpec, RUFF_IGNORE_SETTINGS
 from .policy import (
     CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, RawTable,
@@ -29,40 +30,52 @@ def _parse_spec(
     return ParsedSpec(None, "verification/1", (), threshold=0)
 
 
-def _location(relative: str, lines: list[int]) -> str:
+def _location(relative: str, lines: Sequence[int]) -> str:
     if not lines:
         return relative
     return f"{relative}:{lines[0]}"
 
 
-def _measure_exclusions(
-    relative: str, suppressions: Suppressions
-) -> list[Finding]:
-    lines, file_suppressions = suppressions
-    if file_suppressions:
-        line, directive = file_suppressions[0]
-        suppression_location = f"{relative}:{line} ({directive})"
-    else:
-        suppression_location = relative
+def _exclusion_finding(
+    relative: str, suffix: str, lines: Sequence[int], directives: Sequence[Suppression] = (),
+) -> Finding:
+    label = f"{relative}:{lines[0]} ({directives[0][3]})" if directives else _location(relative, lines)
+    return Finding(
+        f"exclusions:{relative}:{suffix}", len(lines), label,
+        locations=tuple(Location(relative, line, line) for line in lines),
+        kind="exclusion", rule=f"{ADAPTER.name}/{suffix}",
+    )
+
+
+def _suppression_findings(relative: str, rows: tuple[Suppression, ...]) -> list[Finding]:
+    """Count each directive once overall and once more when it is blanket."""
+    groups = {"suppression": rows, "suppression-blanket": tuple(r for r in rows if r[2])}
     return [
-        Finding(
-            f"exclusions:{relative}:noqa",
-            len(lines),
-            _location(relative, lines),
-            locations=tuple(Location(relative, line, line) for line in lines),
-            kind="exclusion",
-            rule=f"{ADAPTER.name}/noqa",
-        ),
-        Finding(
-            f"exclusions:{relative}:file-suppression",
-            len(file_suppressions),
-            suppression_location,
-            locations=tuple(
-                Location(relative, line, line) for line, _ in file_suppressions
-            ),
-            kind="exclusion",
-            rule=f"{ADAPTER.name}/file-suppression",
-        ),
+        _exclusion_finding(relative, suffix, [row[0] for row in entries], entries)
+        for suffix, entries in groups.items() if entries
+    ]
+
+
+def _measure_exclusions(
+    relative: str, suppressions: Suppressions, *, include_static: bool = False,
+) -> list[Finding]:
+    inline, file_wide, no_cover, skipped = suppressions
+    findings = _suppression_findings(relative, (*inline, *file_wide))
+    if include_static:
+        occurrences = (
+            static_findings.Occurrence.from_line(
+                relative, line, expression, {"rule": f"{relative}:{expression}"},
+                rule=f"{ADAPTER.name}/skipped",
+            )
+            for line, expression in skipped
+        )
+        if no_cover:
+            findings.append(_exclusion_finding(relative, "no-cover", no_cover))
+        return findings + static_findings.aggregate("skipped", occurrences)
+    return [
+        _exclusion_finding(relative, "noqa", list(map(itemgetter(0), inline))),
+        _exclusion_finding(relative, "file-suppression", list(map(itemgetter(0), file_wide)), file_wide),
+        *findings,
     ]
 
 
@@ -272,7 +285,7 @@ def _count_problem(
 
 def _verification_findings(
     context: AdapterContext, run: CheckRun, exemptions: list[Finding],
-) -> list[Finding] | CheckResult:
+) -> CheckResult:
     prior = context.prior
     no_cover = _CrapExclusions.measure(context)
     CheckDeadline.mark("verification test counts")
@@ -296,7 +309,7 @@ def _verification_findings(
             f"tests:{identifier}:skipped",
             skipped,
             f"test summary {identifier}",
-            measurement={"ran": ran, "skipped": skipped},
+            measurement={"ran": ran, "skipped": skipped, "rule": identifier},
             kind="skipped",
             rule=f"{ADAPTER.name}/skipped",
         ))
@@ -307,11 +320,12 @@ def _verification_findings(
     for identifier, suite_files in measured.items():
         findings.extend(_not_run_findings(context.config.checks[identifier], suite_files, excused))
     findings.sort(key=lambda item: item.subject)
-    return findings
+    return run.judge(findings, f"{len(findings)} subjects measured")
 
 
 def _source_exemptions(
     context: AdapterContext, selected: list[str], scanned: frozenset[str],
+    *, include_static: bool = False,
 ) -> list[Finding]:
     files = [path for path in selected if path not in scanned]
     findings = []
@@ -323,13 +337,13 @@ def _source_exemptions(
         lambda _language, reader, paths: reader(context.root, paths),
         missing=skip_language,
     ):
-        findings.extend(_measure_exclusions(relative, directives))
+        findings.extend(_measure_exclusions(relative, directives, include_static=include_static))
     return findings
 
 
 def _run_verification(
     context: AdapterContext, *, scanned: frozenset[str] = frozenset(),
-    exemptions: list[Finding] | None = None,
+    exemptions: list[Finding] | None = None, include_static: bool = False,
 ) -> CheckResult:
     """Compare skipped tests, unrun test files and measured source exemptions with their accepted bounds."""
     run = CheckRun(context.check, context.prefix)
@@ -340,15 +354,15 @@ def _run_verification(
     try:
         if exemptions is None:
             exemptions = _config_ignore_findings(context.root, context.config)
-        exemptions.extend(_source_exemptions(context, selected, scanned))
+        exemptions.extend(_source_exemptions(context, selected, scanned, include_static=include_static))
+        if include_static:
+            exemptions.sort(key=lambda item: item.subject)
+            return run.judge(exemptions, f"{len(exemptions)} static exclusion subjects measured")
         if context.pending:
             context.continuations[context.check.id] = partial(
                 _run_verification, scanned=frozenset(selected), exemptions=exemptions,
             )
-        findings = _verification_findings(context, run, exemptions)
-        if isinstance(findings, CheckResult):
-            return findings
-        return run.judge(findings, f"{len(findings)} subjects measured")
+        return _verification_findings(context, run, exemptions)
     except (GateError, OSError, ValueError) as error:
         return run.failed(error)
 
@@ -373,6 +387,7 @@ ADAPTER = AdapterDescriptor(
         "and it asks the test files of every tests check, so every tests check must come before it"
     ),
     source_gaps=_source_gaps,
+    static_subset=partial(_run_verification, include_static=True),
     guidance=AdapterGuidance(
         principle=(
             "Every documented guarantee needs a test that executes the relevant surface and asserts "
@@ -388,8 +403,13 @@ ADAPTER = AdapterDescriptor(
             "Claiming a guarantee backed only by a test that would also pass on the defect.",
         ),
     ),
-    rules=CatalogRule.catalog(
-        ("python", "lisp", "bash"),
-        "noqa", "file-suppression", "no-cover", "config-ignore", "skipped", "not-run",
+    rules=(
+        *CatalogRule.catalog(
+            ("python", "lisp", "bash"),
+            "noqa", "file-suppression", "suppression", "suppression-blanket",
+            "no-cover", "config-ignore", "not-run", unit=CatalogRule.OCCURRENCES,
+        ),
+        CatalogRule("skipped", ("python", "lisp", "bash"), unit=CatalogRule.OCCURRENCES,
+                    diagnostic_code=True),
     ),
 )

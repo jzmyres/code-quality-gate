@@ -47,6 +47,11 @@ class _LanguageRecord(Protocol):
         """Report whether this language's reader consumes the configured settings files."""
         ...
 
+    @property
+    def nested_cc_included(self) -> bool:
+        """Report whether nested definitions count inside their enclosing function's complexity."""
+        ...
+
     def measurement[Reader](self, kind: str) -> Reader | None:
         """Return the reader declared for KIND, or None when the language declares none."""
         ...

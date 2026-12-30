@@ -81,7 +81,7 @@ from .policy import ConfigError as ConfigError
 from .policy import ParsedSpec as ParsedSpec
 from .policy import CHECK_BUDGET_SECONDS, GateError
 from .runner import Scratch
-from .shell_syntax import GRAPH_SHELL_PARSER
+from .shell_syntax import GRAPH_SHELL_PARSER, clone_lines as _shell_clone_lines
 
 _adapter_names = AdapterDescriptor.adapter_names
 _remove_adapter = AdapterDescriptor.remove_adapter
@@ -269,6 +269,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         surfaces=elisp_lang.measure_surfaces,
         suppressions=elisp_lang.measure_suppressions,
         dynamic_evaluations=elisp_lang.measure_dynamic_evaluations,
+        clone_lines=elisp_facts.clone_lines,
         private_name=elisp_lang.is_private_name,
     ),
     SourceLanguage.BASH: languages.Language(
@@ -310,6 +311,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         ),
         surfaces=partial(shell_lang.measure_surfaces, parse_shell=GRAPH_SHELL_PARSER),
         dynamic_evaluations=partial(shell_lang.measure_dynamic_evaluations, parse_shell=GRAPH_SHELL_PARSER),
+        clone_lines=_shell_clone_lines,
     ),
     SourceLanguage.PYTHON: languages.Language(
         python_facts.measure_comments,
@@ -327,6 +329,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         outgoing_edges=python_lang.measure_outgoing_edges,
         environment_reads=_python_environment_reads,
         variant_shapes=python_lang.measure_variant_shapes,
+        symbol_imports=True,
         module_paths=python_facts.module_paths,
         launch_contract=python_facts.interpreter_entries,
         fixed_positions={
@@ -353,6 +356,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
             full_measurement_reason="Python suite runtime dependencies have no measurement contract",
         ),
         names=python_lang.measure_names,
+        nested_cc_included=True,
         shape_facts=python_lang.measure_shape_facts,
         mutants=python_lang.measure_mutants,
         mutation_runner=python_lang.MUTATION_RUNNER,
@@ -366,6 +370,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
         surfaces=python_lang.measure_surfaces,
         suppressions=_python_suppressions,
         dynamic_evaluations=python_lang.measure_dynamic_evaluations,
+        clone_lines=python_syntax.clone_lines,
         private_name=python_syntax.is_private_name,
     ),
     SourceLanguage.MAKE: languages.Language(

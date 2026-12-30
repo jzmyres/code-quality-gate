@@ -60,9 +60,11 @@ Return nil for a `:success' clause, which handles no error."
          (qg-elisp-swallowed--handlers form))))
 
 (defun qg-elisp-swallowed--warnings (form head)
-  "Find compiler warnings that HEAD suppresses in FORM."
-  (when (memq head '(with-suppressed-warnings with-no-warnings))
-    (list (qg-elisp-swallowed--row head (symbol-name head) form))))
+  "Find compiler warnings and skipped tests that HEAD marks in FORM."
+  (cond ((memq head '(with-suppressed-warnings with-no-warnings))
+         (list (qg-elisp-swallowed--row head (symbol-name head) form)))
+        ((memq head '(ert-skip ert-skip-unless))
+         (list (qg-elisp-swallowed--row head (symbol-name head) form)))))
 
 (defun qg-elisp-swallowed--evaluations (form head)
   "Find the evaluation of data as code in FORM, headed by HEAD."

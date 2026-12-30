@@ -2,9 +2,15 @@
 
 Standard profile: required; threshold 0; judges test files; skips files the inventory does not decide are code.
 Rules: `fails_first/passed_on_base` (python, lisp); `fails_first/hidden_behaviour_change` (python, lisp); `fails_first/not_runnable_on_base` (python, lisp); `fails_first/setup_changed` (python, lisp); `fails_first/exempted` (python, lisp); `fails_first/unproven_growth` (python, lisp); `fails_first/leftover` (python, lisp).
-Rule `fails_first/unproven_growth` (python, lisp) compares summed production complexity
+Rule `fails_first/unproven_growth` (python, lisp) compares production decisions (sum of CC minus one per function)
 with the [shared base](change.md) for every subject line. An increase requires a new
-or altered test proved red there. Delete needless code first, inline it or move it
+or altered test proved red there. Branchless helpers add zero decisions.
+The comparison reads replay results for the same base under any check identifier.
+If replay did not run or no native runner can supply proof, the comparison reports
+the missing evidence and refuses growth. This applies to every measured language.
+One red test can justify unrelated growth. The gate has no evidence tying an
+assertion to each new branch. [Function debt and RC](shape.md) apply independently.
+Delete needless code first, inline it or move it
 back beside the caller, then merge related code. Preserving ranges retain their stricter rules.
 
 Each finding carries its catalog rule id in the `rule` field.

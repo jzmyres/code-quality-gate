@@ -71,7 +71,7 @@
 
 (defun qg-variant--add-test (form subjects)
   "Record a literal comparison in FORM under SUBJECTS."
-  (when-let ((pair (qg-variant--comparison form)))
+  (when-let* ((pair (qg-variant--comparison form)))
     (push (cdr pair) (gethash (car pair) subjects))))
 
 (defun qg-variant--subject-sets (subjects)
@@ -91,7 +91,7 @@
   "Collect literal alternatives from pcase PATTERN."
   (if (eq (car-safe pattern) 'or)
       (mapcan (lambda (part) (qg-elisp-walk-later #'qg-variant--pcase part)) (cdr pattern))
-    (when-let ((value (qg-variant-literal pattern))) (list value))))
+    (when-let* ((value (qg-variant-literal pattern))) (list value))))
 
 (defun qg-variant--cl-case (pattern)
   "Collect literal alternatives from `cl-case' PATTERN."
@@ -165,7 +165,7 @@ SETS holds the vocabulary groups for the row."
 
 (defun qg-variant--table-row (form)
   "Return the dispatch table row for table definition FORM, or nil."
-  (when-let ((keys (qg-variant-table (caddr form))))
+  (when-let* ((keys (qg-variant-table (caddr form))))
     (qg-variant--row form (cadr form) "table" (vector keys))))
 
 (defun qg-variant--rows-form (form)
@@ -200,7 +200,7 @@ SETS holds the vocabulary groups for the row."
 
 (defun qg-variant--row-entries (row)
   "Return the field, key and name of each function in table ROW."
-  (when-let ((key (qg-variant-atom (car-safe row))))
+  (when-let* ((key (qg-variant-atom (car-safe row))))
     (let ((tail (cdr row))
           (entries (list (vector nil key (qg-variant--function-name (cdr row))))))
       (while (consp tail)
@@ -213,7 +213,7 @@ SETS holds the vocabulary groups for the row."
 (defun qg-variant--entries-row (form)
   "Return the functions in the rows of table definition FORM, or nil."
   (when (and (memq (car-safe form) qg-variant--table-heads) (qg-variant--quoted-p (caddr form)))
-    (when-let ((entries (mapcan #'qg-variant--row-entries
+    (when-let* ((entries (mapcan #'qg-variant--row-entries
                                 (qg-elisp-walk-elements (cadr (caddr form)))))
                (span (qg-variant--row form (cadr form) "table" nil)))
       (vector (aref span 0) (aref span 2) (aref span 3) (vconcat entries)))))
@@ -226,7 +226,7 @@ SETS holds the vocabulary groups for the row."
 
 (defun qg-variant--lookup (value aliases)
   "Return the table and the field whose entry supplies VALUE under ALIASES."
-  (if-let ((reader (or (assq (car-safe value) qg-elisp-generality-lookups)
+  (if-let* ((reader (or (assq (car-safe value) qg-elisp-generality-lookups)
                        (assq (car-safe value) qg-variant--part-readers))))
       (let ((entry (qg-variant--source (nth (nth 1 reader) value) aliases))
             (field (and (equal (nth 2 reader) "plist") (nth 2 value))))
@@ -244,9 +244,66 @@ SETS holds the vocabulary groups for the row."
   "Read the function quoted in FORM under OWNER and ALIASES."
   (qg-variant--reference (cadr form) owner aliases nil))
 
+(defconst qg-variant--selection-forms
+  (append
+   (mapcar (lambda (entry) (list (car entry) (nth 1 entry) (- 3 (nth 1 entry))))
+           qg-elisp-generality-lookups)
+   '((assoc-string 2 1) (assoc-default 2 1) (cl-assoc 2 1)
+     (memq 2 1) (member 2 1) (memql 2 1) (member-ignore-case 2 1)
+     (cl-member 2 1) (cl-find 2 1) (cl-position 2 1)
+     (cl-getf 1 2) (map-elt 1 2) (seq-contains-p 1 2)))
+  "Lookup and membership forms with table and key operand positions.")
+
+(defun qg-variant--param-symbol (arg)
+  "Return the variable symbol bound by lambda-list item ARG, or nil."
+  (let* ((entry (if (consp arg) (car arg) arg))
+         (name (if (consp entry) (cadr entry) entry)))
+    (and (symbolp name) (not (string-prefix-p "&" (symbol-name name))) name)))
+
+(defun qg-variant--bind-params (params locals &optional positional)
+  "Record parameter symbols from PARAMS in LOCALS.
+When POSITIONAL is non-nil, map required parameters to (:param . INDEX)."
+  (let ((index 0))
+    (dolist (arg (nreverse (qg-elisp-list-children params nil)) locals)
+      (if-let* ((name (qg-variant--param-symbol arg)))
+          (puthash name (and positional (cons :param (setq index (1+ index)))) locals)
+        (setq positional nil)))))
+
+(defun qg-variant--selection-source (spec form aliases)
+  "Return the table source read by FORM according to SPEC and ALIASES."
+  (let ((key (nth (nth 2 spec) form)))
+    (when (or (qg-variant--named-p key) (and (consp key) (not (eq (car key) 'quote))))
+      (qg-variant--source (nth (nth 1 spec) form) aliases))))
+
+(defun qg-variant--lookup-selection (form owner aliases)
+  "Record a table or parameter selection from lookup FORM under OWNER and ALIASES."
+  (when-let* ((spec (assq (car form) qg-variant--selection-forms))
+              (source (qg-variant--selection-source spec form aliases)))
+    (cond ((and owner (eq (car source) :param))
+           (list (list :param-select owner (cdr source))))
+          ((qg-variant--named-p (car source))
+           (list (vector "select" (symbol-name (car source)) t))))))
+
+(defun qg-variant--call-args (form owner aliases)
+  "Record symbol arguments of call FORM under OWNER and ALIASES."
+  (let ((index 0) rows)
+    (dolist (arg (cdr form) rows)
+      (setq index (1+ index))
+      (when (symbolp arg)
+        (let ((source (gethash arg aliases (list arg))))
+          (when (or (eq (car source) :param) (qg-variant--named-p (car source)))
+            (push (list :call-arg (car form) index owner source) rows)))))))
+
+(defun qg-variant--selection (form owner aliases)
+  "Record lookup selections and call arguments in FORM under OWNER and ALIASES."
+  (when (and (proper-list-p form) (qg-variant--named-p (car form)))
+    (append (qg-variant--lookup-selection form owner aliases)
+            (qg-variant--call-args form owner aliases))))
+
 (defun qg-variant--definition (form _owner _aliases)
   "Read the body of the definition FORM."
-  (qg-variant--children (cdddr form) (cadr form) (make-hash-table :test 'eq)))
+  (let ((locals (qg-variant--bind-params (caddr form) (make-hash-table :test 'eq) t)))
+    (qg-variant--children (cdddr form) (cadr form) locals)))
 
 (defun qg-variant--children (forms owner aliases)
   "Collect function references from FORMS under OWNER and ALIASES."
@@ -270,7 +327,7 @@ SETS holds the vocabulary groups for the row."
   (let (rows)
     (pcase-dolist (`(,name ,value) bindings)
       (setq rows (nconc rows (qg-elisp-walk-rows #'qg-variant--events value owner scope)))
-      (puthash name (qg-variant--lookup value scope) target))
+      (puthash name (qg-variant--source value scope) target))
     rows))
 
 (defun qg-variant--assignments (form owner aliases)
@@ -296,17 +353,51 @@ SETS holds the vocabulary groups for the row."
       (cond
        (reader (funcall reader form owner aliases))
        ((qg-elisp-list-binding-order head) (qg-variant--bindings form owner aliases))
+       ((eq (nth 3 (assq head qg-elisp-list-body-readers)) 'parameters)
+        (qg-variant--children
+         (cddr form) owner (qg-variant--bind-params (cadr form) (copy-hash-table aliases))))
        ((qg-elisp-list-body-reader head)
         (qg-variant--children (qg-elisp-list-children form head) owner aliases))
-       (t (append (qg-variant--reference head owner aliases t)
+       (t (append (qg-variant--selection form owner aliases)
+                  (qg-variant--reference head owner aliases t)
                   (qg-variant--children (cdr form) owner aliases)))))))
+
+(defun qg-variant--partition-events (events)
+  "Split EVENTS into a selected-param table, call-argument list and kept rows."
+  (let ((selected (make-hash-table :test 'equal)) calls kept)
+    (dolist (event events (list selected calls kept))
+      (cond ((eq (car-safe event) :param-select)
+             (puthash (cons (bare-symbol (nth 1 event)) (nth 2 event)) t selected))
+            ((eq (car-safe event) :call-arg) (push (cdr event) calls))
+            (t (push event kept))))))
+
+(defun qg-variant--step-call (call selected)
+  "Propagate one CALL against SELECTED parameter keys.
+Return a new selection row, t when SELECTED grew, or nil."
+  (pcase-let ((`(,callee ,index ,owner ,source) call))
+    (when (gethash (cons (bare-symbol callee) index) selected)
+      (if (and owner (eq (car source) :param))
+          (let ((key (cons (bare-symbol owner) (cdr source))))
+            (unless (gethash key selected)
+              (puthash key t selected)
+              t))
+        (when (qg-variant--named-p (car source))
+          (vector "select" (symbol-name (car source)) t))))))
 
 (defun qg-variant-rows (forms)
   "Return vocabulary owner and variant rows for Lisp FORMS."
-  (let ((owners (mapcan (lambda (form) (qg-elisp-walk-rows #'qg-variant--rows-form form)) forms))
-        (tables (mapcar #'qg-variant--entries-row forms))
-        (events (qg-elisp-walk-rows #'qg-variant--children forms nil (make-hash-table :test 'eq))))
-    (vconcat (delq nil owners) (delq nil tables) events)))
+  (let* ((owners (mapcan (lambda (form) (qg-elisp-walk-rows #'qg-variant--rows-form form)) forms))
+         (tables (mapcar #'qg-variant--entries-row forms))
+         (raw (qg-elisp-walk-rows #'qg-variant--children forms nil (make-hash-table :test 'eq))))
+    (pcase-let* ((`(,selected ,calls ,kept) (qg-variant--partition-events raw))
+                 (changed (> (hash-table-count selected) 0)))
+      (while changed
+        (setq changed nil)
+        (dolist (call calls)
+          (pcase (qg-variant--step-call call selected)
+            ('t (setq changed t))
+            ((and row (pred vectorp)) (push row kept)))))
+      (vconcat (delq nil owners) (delq nil tables) (nreverse kept)))))
 
 (defun qg-variant--main ()
   "Write vocabulary literals and dispatch shapes for the batch manifest."

@@ -1186,6 +1186,8 @@ adapter = "lint"
         }, {
             "exclusions:src/quiet.el:noqa": (2, "src/quiet.el:3"),
             "exclusions:src/quiet.el:file-suppression": (2, "src/quiet.el:1 (no-byte-compile)"),
+            "exclusions:src/quiet.el:suppression": (4, "src/quiet.el:3 (checkdoc-params)"),
+            "exclusions:src/quiet.el:suppression-blanket": (1, "src/quiet.el:1 (no-byte-compile)"),
         })
 
     def test_verification_reports_unrun_test_flagged_ert_files(self) -> None:

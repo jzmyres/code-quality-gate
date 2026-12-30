@@ -527,7 +527,7 @@ def _interface_finding(
     message = (f"{', '.join(map(str, locations))} -> {target} bypasses {relation} {folder} "
                f"interface ({_entry_points(folder, interfaces)})")
     return thresholds.Finding(
-        _subject(identity), 1, message,
+        _subject(identity), len(edges), message,
         dict(rule=rule, folder=folder, source=source, target=target, interface=entry_points,
              occurrences=[edge.to_json() for edge in edges]), locations, rule=_rule(rule),
     )
@@ -557,7 +557,7 @@ def _folder_cycle_finding(
     )
     message = f"Folder cycle [{', '.join(component)}] via {', '.join(details)}"
     return thresholds.Finding(
-        _subject((_FOLDER_CYCLE, *component)), 1, message,
+        _subject((_FOLDER_CYCLE, *component)), len(edges), message,
         dict(rule=_FOLDER_CYCLE, component=list(component), interfaces=entry_points,
              occurrences=[edge.to_json() for edge in edges]), _located_edges(edges),
         rule=_rule(_FOLDER_CYCLE),
@@ -732,7 +732,7 @@ def _graph_finding(
             locations.append(target)
             descriptions.append(f"{source} -> {target}")
     return thresholds.Finding(
-        subject, 1, ", ".join(descriptions), dict(measurement), tuple(locations), rule=rule,
+        subject, len(edges), ", ".join(descriptions), dict(measurement), tuple(locations), rule=rule,
     )
 
 
@@ -954,7 +954,10 @@ ADAPTER = AdapterDescriptor(
         ),
     ),
     rules=(
-        *(CatalogRule(rule, ("python", "lisp", "bash"), delegated=True) for rule in _GRAPH_RULES),
-        CatalogRule(_SINGLE_MODULE, ("python",), delegated=True),
+        *(
+            CatalogRule(rule, ("python", "lisp", "bash"), delegated=True, unit=CatalogRule.EDGES)
+            for rule in _GRAPH_RULES
+        ),
+        CatalogRule(_SINGLE_MODULE, ("python",), delegated=True, unit=CatalogRule.OCCURRENCES),
     ),
 )

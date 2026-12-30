@@ -264,6 +264,23 @@ class AcceptanceTests(_AcceptanceCase):
         self.assert_accepted(result, document)
         return _unmeasured(document, selected)
 
+    def test_growth_without_replay_driver(self) -> None:
+        """Reject new decisions even when the profile has no replay driver."""
+        shell = SourceLanguage.BASH
+        files = SOURCES[shell].files
+        (self.repo / "a.py").unlink()
+        for path, content in files.items():
+            self.add_file(path, content)
+        self.write_config(policy_for((shell,), (shell,)))
+        self.commit_all()
+        self.add_file("src/hail.sh", files["src/hail.sh"].replace(
+            'local reader="$1"', 'local reader="$1"\n    if [[ -z "$reader" ]]; then reader=guest; fi',
+        ))
+        self.commit_all("feat (greet a guest)")
+        _, document = self.run_json("--only", "change", "--diff-base", "HEAD^", env=self.default_tool_env())
+        self.assertIn("no configured runner", str(self.check_by_id(document, "change")))
+        self.assertEqual(document["decision"], "rejected")
+
     def test_a_clean_mixed_repository_leaves_only_the_rules_without_a_reader(self) -> None:
         files = {
             **SOURCES[SourceLanguage.PYTHON].files,
