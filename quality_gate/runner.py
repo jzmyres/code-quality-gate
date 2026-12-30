@@ -1685,7 +1685,6 @@ class _DrainState:
     tail: bytearray = field(default_factory=bytearray)
     execution: str = "completed"
     terminated_at: float | None = None
-    killed: bool = False
     hard_deadline: float | None = None
     signal_failure: str | None = None
     adopted_failure: str | None = None
@@ -1702,13 +1701,12 @@ class _DrainState:
             self.terminated_at = now
         if self._grace_expired(now):
             self.signal_failure = _combine_cleanup(self.signal_failure, _signal_group(pid, signal.SIGKILL))
-            self.killed = True
             self.hard_deadline = now + DRAIN_AFTER_KILL_SECONDS
 
     def _grace_expired(self, now: float) -> bool:
         return (
             self.terminated_at is not None
-            and not self.killed
+            and self.hard_deadline is None
             and now >= self.terminated_at + self.grace_seconds
         )
 
@@ -1722,15 +1720,13 @@ class _DrainState:
         return 0.1 if self.terminated_at is None else 0.05
 
     def timeout(self, now: float) -> float:
-        interval = self.poll_interval()
         if self.terminated_at is None:
-            return max(0.0, min(interval, self.deadline - now))
-        if self.killed:
-            return interval
-        return max(
-            0.0,
-            min(interval, self.terminated_at + self.grace_seconds - now),
-        )
+            deadline = self.deadline
+        elif self.hard_deadline is None:
+            deadline = self.terminated_at + self.grace_seconds
+        else:
+            deadline = self.hard_deadline
+        return max(0.0, min(self.poll_interval(), deadline - now))
 
 
 def _read_chunk(fd: int) -> bytes | None:
@@ -1793,6 +1789,26 @@ class _Pipes:
             self.selector.register(stream.fileno(), selectors.EVENT_READ, name)
         return self
 
+    def wait_for_activity(self, process: subprocess.Popen[bytes], timeout: float) -> None:
+        if self.selector.get_map() or process.returncode is not None:
+            events = self.selector.select(timeout)
+            _read_ready(events, self.selector, self.streams, self.capture)
+            return
+        try:
+            handle = os.pidfd_open(process.pid)
+        except (AttributeError, OSError):
+            handle = None
+        if handle is None:
+            try:
+                process.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                return
+        else:
+            try:
+                wait([handle], timeout)
+            finally:
+                os.close(handle)
+
     def __exit__(
         self, kind: type[BaseException] | None, error: BaseException | None, traceback: TracebackType | None,
     ) -> None:
@@ -1809,7 +1825,6 @@ def _drain(
     state: _DrainState,
     excluded: set[int],
 ) -> str:
-    capture = pipes.capture
     last_reap = float("-inf")
     while True:
         now = time.monotonic()
@@ -1824,8 +1839,7 @@ def _drain(
             state.adopted_failure = _combine_cleanup(state.adopted_failure, _reap_during_run(excluded))
             now = time.monotonic()
         until_reap = max(0.0, last_reap + interval - now)
-        events = pipes.selector.select(min(state.timeout(now), until_reap))
-        _read_ready(events, pipes.selector, pipes.streams, capture)
+        pipes.wait_for_activity(process, min(state.timeout(now), until_reap))
     return state.execution
 
 

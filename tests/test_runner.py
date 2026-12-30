@@ -432,6 +432,102 @@ class ReadChunkTests(unittest.TestCase):
         self.assertIn(scan_times, ([], [0.0, 0.125, 0.25, 0.3125]))
 
 
+class DrainWaitTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.now = 0.0
+        self.process = mock.Mock(pid=4242, returncode=None)
+        self.process.poll.side_effect = lambda: self.process.returncode
+        self.system = SimpleNamespace(set_blocking=mock.Mock(), close=mock.Mock())
+        self.selector = mock.Mock()
+        self.streams = {12: "stdout", 13: "stderr"}
+        self.process.stdout.fileno.return_value = 12
+        self.process.stderr.fileno.return_value = 13
+        self.selector.get_map.return_value = self.streams
+        self.selector.unregister.side_effect = self.streams.pop
+        self.selector.select.side_effect = self.select
+        self.enterContext(mock.patch.object(runner, "os", self.system))
+        self.enterContext(mock.patch.object(runner.selectors, "DefaultSelector", return_value=self.selector))
+        self.enterContext(mock.patch.object(runner, "time", SimpleNamespace(monotonic=lambda: self.now)))
+        self.enterContext(mock.patch.object(runner, "_read_chunk", return_value=b""))
+        self.enterContext(mock.patch.object(runner, "_reap_during_run", return_value=None))
+        self.group = self.enterContext(mock.patch.object(runner, "_group_alive", return_value=False))
+
+    def select(self, timeout: float) -> list[tuple[SimpleNamespace, int]]:
+        if self.streams:
+            self.now = 0.025
+            return [(SimpleNamespace(fd=fd, data=name), 1) for fd, name in self.streams.items()]
+        self.assertIsNotNone(self.process.returncode, "empty selector while the leader is pending")
+        self.assertEqual(self.now, 0.025)
+        self.assertGreater(timeout, 0)
+        self.now += timeout
+        return []
+
+    def drain(self) -> None:
+        state = runner._DrainState(1.0, 0.2, "child")
+        with runner._Pipes(self.process, None, state.tail) as pipes:
+            self.assertEqual(runner._drain(self.process, pipes, state, set()), "completed")
+
+    def test_leader_exit_wakes_drain_before_the_surviving_group_poll(self) -> None:
+        self.system.pidfd_open = mock.Mock(return_value=17)
+        self.group.side_effect = [True, False]
+
+        def readable(handles: list[int], timeout: float) -> list[int]:
+            self.assertEqual(handles, [17])
+            self.assertFalse(self.streams)
+            self.assertAlmostEqual(timeout, 0.075)
+            self.process.returncode = 0
+            return handles
+
+        with mock.patch.object(runner, "wait", side_effect=readable):
+            self.drain()
+        self.system.pidfd_open.assert_called_once_with(self.process.pid)
+        self.system.close.assert_called_once_with(17)
+        self.assertEqual(self.group.call_count, 2)
+        self.assertAlmostEqual(self.now, 0.1)
+
+    def test_no_pidfd_waits_on_child_again_after_a_slice_expires(self) -> None:
+        def wait(timeout: float) -> int:
+            if self.now < 0.1:
+                self.assertAlmostEqual(timeout, 0.075)
+                self.now += timeout
+                raise _timeout()
+            self.assertAlmostEqual(timeout, 0.1)
+            self.process.returncode = 0
+            return 0
+
+        self.process.wait.side_effect = wait
+        self.drain()
+        self.assertEqual(self.process.wait.call_count, 2)
+        self.assertAlmostEqual(self.now, 0.1)
+
+    def test_pidfd_open_failure_uses_the_bounded_child_wait(self) -> None:
+        self.system.pidfd_open = mock.Mock(side_effect=OSError("unavailable"))
+
+        def finish(timeout: float) -> int:
+            self.assertAlmostEqual(timeout, 0.075)
+            self.process.returncode = 0
+            return 0
+
+        self.process.wait.side_effect = finish
+        self.drain()
+        self.process.wait.assert_called_once()
+
+    def test_interrupt_closes_the_leader_handle(self) -> None:
+        self.system.pidfd_open = mock.Mock(return_value=17)
+        with (
+            mock.patch.object(runner, "wait", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            self.drain()
+        self.system.close.assert_called_once_with(17)
+
+    def test_last_wait_after_kill_stops_at_the_hard_deadline(self) -> None:
+        state = runner._DrainState(0.0, 0.0, "child")
+        with mock.patch.object(runner, "_signal_group", return_value=None):
+            state.advance(0.0, self.process.pid)
+        self.assertAlmostEqual(state.timeout(runner.DRAIN_AFTER_KILL_SECONDS - 0.01), 0.01)
+
+
 class ReapTests(unittest.TestCase):
     def test_reap_returns_when_the_child_exits(self) -> None:
         process = _FakeProcess([0])
