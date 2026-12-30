@@ -10,7 +10,7 @@ from .module_graph import UnresolvedReference
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
-from itertools import dropwhile, repeat, takewhile
+from itertools import dropwhile, takewhile
 from pathlib import Path
 from types import NoneType
 
@@ -1793,6 +1793,9 @@ class _ShellArray:
                 shapes.add_use(fields.source, line, key, ())
 
 
+_ShellScope = tuple[int, ...]
+
+
 @dataclass(frozen=True)
 class _ShellVariantReader:
     fields: _ShellFields
@@ -1800,9 +1803,10 @@ class _ShellVariantReader:
     owner: str
     fixed: Mapping[str, frozenset[str]]
     aliases: dict[str, str | None] = field(default_factory=dict)
-    arrays: dict[tuple[str, str], _ShellArray] = field(default_factory=dict)
-    reads: list[tuple[str, str, int]] = field(default_factory=list)
+    arrays: dict[tuple[_ShellScope, str], _ShellArray] = field(default_factory=dict)
+    reads: list[tuple[_ShellScope, str, int]] = field(default_factory=list)
     vocabulary: set[str] = field(default_factory=set)
+    scopes: _ShellScope = ()
 
     def span(self, node: JsonObject) -> tuple[int, int]:
         return self.fields.read(node, "Pos.Line", int), self.fields.read(node, "End.Line", int)
@@ -1810,14 +1814,14 @@ class _ShellVariantReader:
     def assignment(self, node: JsonObject) -> None:
         match node:
             case {"Name": {"Value": str() as name}, "Array": dict() as array}:
-                mapping = self.arrays[self.owner, name] = _ShellArray(node)
+                mapping = self.arrays[self.scopes, name] = _ShellArray(node)
                 for position, element in enumerate(self.fields.nodes(array, "Elems", "ArrayExpr")):
                     mapping.add(element, self.fields, position)
                 self.shapes.tables.append(
                     VariantShapes.Table(self.fields.source, name, *self.span(node), tuple(mapping.entries)),
                 )
             case {"Name": {"Value": str() as name}, "Index": _}:
-                mapping = self.arrays.setdefault((self.owner, name), _ShellArray(node))
+                mapping = self.arrays.setdefault((self.scopes, name), _ShellArray(node))
                 mapping.add(node, self.fields, len(mapping.keys))
             case {"Name": {"Value": str() as name}, "Value": dict() as value}:
                 self.aliases[name] = _shell_call_table(value, self.fields, self.aliases)
@@ -1834,7 +1838,7 @@ class _ShellVariantReader:
             case _:
                 deciding = index is not None and _shell_index_prefix(index, self.fields) is not None
         if deciding:
-            self.reads.append((self.owner, name, self.span(node)[0]))
+            self.reads.append((self.scopes, name, self.span(node)[0]))
 
     def unary_test(self, node: JsonObject) -> None:
         self.membership(self.fields.read(node, "Op", str), self.fields.node(node, "X"))
@@ -1844,27 +1848,46 @@ class _ShellVariantReader:
             return
         prefix = _shell_index_prefix(operand, self.fields, root_kind="Word")
         if prefix and (match := _SHELL_ARRAY_PREFIX.match(prefix)):
-            self.reads.append((self.owner, match.group(1), self.span(operand)[0]))
+            self.reads.append((self.scopes, match.group(1), self.span(operand)[0]))
 
     def decisions(self, tree: JsonObject, locations: Mapping[str, set[str]]) -> None:
         declarations = list(_variant_shell_declarations(tree, self.fields))
         decided = set()
-        for owner, name, line in self.reads:
-            scope = owner if (owner, name) in self.arrays else ""
-            if (scope, name) in self.arrays:
-                decided.add((scope, name))
+        for scopes, name, line in self.reads:
+            if (key := self.visible(scopes, name)) is not None:
+                decided.add(key)
             elif name in locations:
                 self.shapes.unresolved_lookup(
                     self.fields.source, line, other_file=self.fields.source not in locations[name],
                 )
-        for scope, name in sorted(decided):
-            mapping = self.arrays[scope, name]
-            mapping.record(self.fields, name, self.shapes, declared=mapping.assignment in declarations)
+        for key in sorted(decided):
+            mapping = self.arrays[key]
+            mapping.record(self.fields, key[1], self.shapes, declared=mapping.assignment in declarations)
+
+    def visible(self, scopes: _ShellScope, name: str) -> tuple[_ShellScope, str] | None:
+        return max(
+            (key for key in self.arrays if key[1] == name and scopes[:len(key[0])] == key[0]),
+            key=lambda key: len(key[0]), default=None,
+        )
+
+    def child(self, node: JsonObject) -> _ShellVariantReader:
+        return replace(self, aliases=self.aliases.copy(), scopes=(*self.scopes, id(node)))
+
+    def children(
+        self, node: JsonObject, kind: str,
+    ) -> Iterator[tuple[tuple[JsonObject, str], _ShellVariantReader]]:
+        syntax = _shell_shape_syntax(node, kind, self.fields)
+        if syntax.pipeline:
+            return ((child, self.child(child[0])) for child in reversed(syntax.children))
+        next_scope = self.child(node) if syntax.child_shell else self
+        return ((child, next_scope) for child in reversed(syntax.children))
 
     def function(self, node: JsonObject) -> _ShellVariantReader:
         name = self.fields.read(node, "Name.Value", str)
         self.shapes.readers[self.fields.source, name] = frozenset()
-        return replace(self, owner=name, aliases=self.aliases.copy(), vocabulary=set())
+        return replace(
+            self, owner=name, aliases=self.aliases.copy(), vocabulary=set(), scopes=(id(node),),
+        )
 
     def call(self, node: JsonObject) -> None:
         args = self.fields.nodes(node, "Args", _SHELL_CALL)
@@ -1926,8 +1949,7 @@ def _shell_variant_walk(reader: _ShellVariantReader, tree: JsonObject) -> None:
             handler(scope, node)
         else:
             scope.operands(node, kind)
-        children = _shell_children(node, kind, _shell_schema(kind, fields), fields)
-        pending.extend(zip(reversed(list(children)), repeat(scope), strict=False))
+        pending.extend(scope.children(node, kind))
     for node, scope in functions:
         reader.shapes.add_owner(_variant_shell_owner(fields, node, scope.owner, frozenset(scope.vocabulary)))
 
@@ -2031,10 +2053,14 @@ class _ShellShapeSyntax:
     background: bool
 
     @property
+    def pipeline(self) -> bool:
+        return self.kind == _SHELL_BINARY_COMMAND and self.operator in ("|", "|&")
+
+    @property
     def child_shell(self) -> bool:
         return (
             self.kind in {_SHELL_SUBSHELL, "CoprocClause"} or self.kind in _SHELL_SUBSTITUTIONS
-            or self.background or (self.kind == _SHELL_BINARY_COMMAND and self.operator in ("|", "|&"))
+            or self.background or self.pipeline
         )
 
 

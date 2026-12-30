@@ -937,6 +937,227 @@ class MappingDecisionTests(VariantCase):
         )
         self.assert_vocabulary_literals("run.sh", [4], "variants")
 
+    def test_shell_child_process_declarations_do_not_hide_the_visible_table(self) -> None:
+        self.default_tool_env()
+        cases = [
+            (
+                "owner_subshell.sh", "caller_subshell.sh",
+                "declare -A dirs=([sunrise]=1 [sunset]=2)\n"
+                "lookup() {\n"
+                "  ( local -A dirs=([cinder]=1 [cobble]=2) )\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_subshell.sh\n"
+                '[[ "$kind" == sunrise ]]\n',
+                [("caller_subshell.sh:2", "sunrise", "owner_subshell.sh", 1, "dirs")],
+            ),
+            (
+                "owner_cmdsubst.sh", "caller_cmdsubst.sh",
+                "declare -A dirs=([meadow]=1 [marsh]=2)\n"
+                "lookup() {\n"
+                "  value=$( local -A dirs=([quill]=1 [quartz]=2) )\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_cmdsubst.sh\n"
+                '[[ "$kind" == meadow ]]\n',
+                [("caller_cmdsubst.sh:2", "meadow", "owner_cmdsubst.sh", 1, "dirs")],
+            ),
+            (
+                "owner_procsubst.sh", "caller_procsubst.sh",
+                "declare -A dirs=([harbor]=1 [haven]=2)\n"
+                "lookup() {\n"
+                "  cat < <( local -A dirs=([sable]=1 [solace]=2) )\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_procsubst.sh\n"
+                '[[ "$kind" == harbor ]]\n',
+                [("caller_procsubst.sh:2", "harbor", "owner_procsubst.sh", 1, "dirs")],
+            ),
+            (
+                "owner_pipe.sh", "caller_pipe.sh",
+                "declare -A dirs=([pollen]=1 [petal]=2)\n"
+                "lookup() {\n"
+                "  local -A dirs=([amber]=1 [onyx]=2) | cat\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_pipe.sh\n"
+                '[[ "$kind" == pollen ]]\n',
+                [("caller_pipe.sh:2", "pollen", "owner_pipe.sh", 1, "dirs")],
+            ),
+            (
+                "owner_pipe_and.sh", "caller_pipe_and.sh",
+                "declare -A dirs=([cedar]=1 [cypress]=2)\n"
+                "lookup() {\n"
+                "  local -A dirs=([dune]=1 [drift]=2) |& cat\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_pipe_and.sh\n"
+                '[[ "$kind" == cedar ]]\n',
+                [("caller_pipe_and.sh:2", "cedar", "owner_pipe_and.sh", 1, "dirs")],
+            ),
+            (
+                "owner_background.sh", "caller_background.sh",
+                "declare -A dirs=([falcon]=1 [finch]=2)\n"
+                "lookup() {\n"
+                "  local -A dirs=([gale]=1 [grove]=2) &\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_background.sh\n"
+                '[[ "$kind" == falcon ]]\n',
+                [("caller_background.sh:2", "falcon", "owner_background.sh", 1, "dirs")],
+            ),
+            (
+                "owner_coproc.sh", "caller_coproc.sh",
+                "declare -A dirs=([lantern]=1 [locket]=2)\n"
+                "lookup() {\n"
+                "  coproc { local -A dirs=([moss]=1 [maple]=2); }\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_coproc.sh\n"
+                '[[ "$kind" == lantern ]]\n',
+                [("caller_coproc.sh:2", "lantern", "owner_coproc.sh", 1, "dirs")],
+            ),
+            (
+                "owner_pipe_first.sh", "caller_pipe_first.sh",
+                "declare -A dirs=([orion]=1 [osiris]=2)\n"
+                "lookup() {\n"
+                '  local -A dirs=([pine]=1 [pearl]=2) | echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_pipe_first.sh\n"
+                '[[ "$kind" == orion ]]\n',
+                [("caller_pipe_first.sh:2", "orion", "owner_pipe_first.sh", 1, "dirs")],
+            ),
+            (
+                "owner_pipe_second.sh", "caller_pipe_second.sh",
+                "declare -A dirs=([raven]=1 [robin]=2)\n"
+                "lookup() {\n"
+                '  echo "${dirs[$1]}" | local -A dirs=([sage]=1 [sorrel]=2)\n'
+                "}\n",
+                "source ./owner_pipe_second.sh\n"
+                '[[ "$kind" == raven ]]\n',
+                [("caller_pipe_second.sh:2", "raven", "owner_pipe_second.sh", 1, "dirs")],
+            ),
+            (
+                "owner_enclosing.sh", "caller_enclosing.sh",
+                "declare -A dirs=([tundra]=1 [taiga]=2)\n"
+                "declare -A shared=([umber]=1 [upland]=2)\n"
+                'shared_lookup() { echo "${shared[$1]}"; }\n'
+                "lookup() {\n"
+                "  local -A dirs=([umber]=1 [upland]=2)\n"
+                "  ( local -A dirs=([violet]=1 [velvet]=2) )\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_enclosing.sh\n"
+                '[[ "$kind" == tundra ]]\n',
+                [
+                    ("owner_enclosing.sh:5", "umber", "owner_enclosing.sh", 2, "shared"),
+                    ("owner_enclosing.sh:5", "upland", "owner_enclosing.sh", 2, "shared"),
+                ],
+            ),
+            (
+                "owner_nested.sh", "caller_nested.sh",
+                "declare -A dirs=([wren]=1 [willow]=2)\n"
+                "declare -A shared=([xenon]=1 [xylem]=2)\n"
+                'shared_lookup() { echo "${shared[$1]}"; }\n'
+                "lookup() {\n"
+                "  ( local -A dirs=([yarrow]=1 [yonder]=2); "
+                '( local -A dirs=([xenon]=1 [xylem]=2); echo "${dirs[$1]}" ) )\n'
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_nested.sh\n"
+                '[[ "$kind" == wren ]]\n',
+                [
+                    ("caller_nested.sh:2", "wren", "owner_nested.sh", 1, "dirs"),
+                    ("owner_nested.sh:5", "xenon", "owner_nested.sh", 2, "shared"),
+                    ("owner_nested.sh:5", "xylem", "owner_nested.sh", 2, "shared"),
+                ],
+            ),
+            (
+                "owner_inherit.sh", "caller_inherit.sh",
+                "declare -A dirs=([zephyr]=1 [zebra]=2)\n"
+                "declare -A shared=([anchor]=1 [almond]=2)\n"
+                'shared_lookup() { echo "${shared[$1]}"; }\n'
+                "lookup() {\n"
+                "  local -A dirs=([anchor]=1 [almond]=2)\n"
+                '  ( echo "${dirs[$1]}" )\n'
+                "}\n",
+                "source ./owner_inherit.sh\n"
+                '[[ "$kind" == zephyr ]]\n',
+                [
+                    ("owner_inherit.sh:5", "anchor", "owner_inherit.sh", 2, "shared"),
+                    ("owner_inherit.sh:5", "almond", "owner_inherit.sh", 2, "shared"),
+                ],
+            ),
+            (
+                "owner_own_local.sh", "caller_own_local.sh",
+                "declare -A dirs=([brick]=1 [bronze]=2)\n"
+                "declare -A shared=([caspian]=1 [cobalt]=2)\n"
+                'shared_lookup() { echo "${shared[$1]}"; }\n'
+                "lookup() {\n"
+                "  local -A dirs=([caspian]=1 [cobalt]=2)\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_own_local.sh\n"
+                '[[ "$kind" == brick ]]\n',
+                [
+                    ("owner_own_local.sh:5", "caspian", "owner_own_local.sh", 2, "shared"),
+                    ("owner_own_local.sh:5", "cobalt", "owner_own_local.sh", 2, "shared"),
+                ],
+            ),
+            (
+                "owner_child_read.sh", "caller_child_read.sh",
+                "declare -A dirs=([dagger]=1 [diamond]=2)\n"
+                "declare -A shared=([emerald]=1 [ember]=2)\n"
+                'shared_lookup() { echo "${shared[$1]}"; }\n'
+                "lookup() {\n"
+                '  ( local -A dirs=([emerald]=1 [ember]=2); echo "${dirs[$1]}" )\n'
+                "}\n",
+                "source ./owner_child_read.sh\n"
+                '[[ "$kind" == dagger ]]\n',
+                [
+                    ("owner_child_read.sh:5", "emerald", "owner_child_read.sh", 2, "shared"),
+                    ("owner_child_read.sh:5", "ember", "owner_child_read.sh", 2, "shared"),
+                ],
+            ),
+            (
+                "owner_scalar.sh", "caller_scalar.sh",
+                "declare -A dirs=([fjord]=1 [fable]=2)\n"
+                "lookup() {\n"
+                "  local dirs\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_scalar.sh\n"
+                '[[ "$kind" == fjord ]]\n',
+                [("caller_scalar.sh:2", "fjord", "owner_scalar.sh", 1, "dirs")],
+            ),
+            (
+                "owner_scalar_value.sh", "caller_scalar_value.sh",
+                "declare -A dirs=([ivory]=1 [iris]=2)\n"
+                "lookup() {\n"
+                "  local dirs=plain\n"
+                '  echo "${dirs[$1]}"\n'
+                "}\n",
+                "source ./owner_scalar_value.sh\n"
+                '[[ "$kind" == ivory ]]\n',
+                [("caller_scalar_value.sh:2", "ivory", "owner_scalar_value.sh", 1, "dirs")],
+            ),
+        ]
+        for owner_path, caller_path, owner_text, caller_text, _expected in cases:
+            self.add_file(owner_path, owner_text)
+            self.add_file(caller_path, caller_text)
+        actual: list[tuple[str, str, str, int, str]] = []
+        for finding in self.rejected():
+            detail = report_object(finding, "measurement")
+            owner = report_object(finding, "measurement", "owner")
+            owner_line = report_value(owner, "line")
+            assert isinstance(owner_line, int)
+            actual.append((
+                report_text(finding, "location"), report_text(detail, "literal"),
+                report_text(owner, "path"), owner_line, report_text(owner, "name"),
+            ))
+        expected = sorted(item for *_case, wanted in cases for item in wanted)
+        self.assertEqual(sorted(actual), expected, actual)
+
     def test_elisp_lookup_in_another_function_is_not_measured(self) -> None:
         self.add_file(
             "dispatch.el",

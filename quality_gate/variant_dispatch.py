@@ -607,6 +607,8 @@ ADAPTER = AdapterDescriptor(
             'Callback registries without a project lookup and call do not declare variants.',
             'shared-steps follows helpers only inside each variant file and stops at the first '
             'call into another file; only standalone functions count.',
+            'Bash pipeline members run in child processes under the default pipeline semantics '
+            'the reader assumes; lastpipe is not seen.',
         ),
     ),
     rules=CatalogRule.catalog(
