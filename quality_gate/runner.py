@@ -135,38 +135,33 @@ class _Scratch:
         return {"operation": operation, "check": scope.check if scope else check, "phase": phase}
 
     def ask(
-        self, argv: Sequence[str], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
+        self, argv: Sequence[str], cwd: os.PathLike[str] | str | None, tools: tuple[str, str],
         stdin: bytes | None,
     ) -> _Question:
-        """Count even a refused request before consulting the run's answers."""
+        """Take the question before launching a child or consulting the run's answers."""
         owner = self.owner(argv[0])
         started = time.monotonic()
+        files: dict[Path, JsonObject] = {}
         try:
-            tools = _require_executable(argv, cwd, env)
-            files: dict[Path, JsonObject] = {}
-            try:
-                identities = list(map(self._tool, dict.fromkeys(tools)))
-                folder = self._identify(os.path.abspath("." if cwd is None else cwd), files)
-                arguments = [self._identify(arg, files) for arg in argv[1:]]
-            except OSError as error:
-                raise UsageError(f"{argv[0]}: cannot identify command inputs: {error}") from error
-            input_digest, size = (
-                (None, 0) if stdin is None else (hashlib.sha256(stdin).hexdigest(), len(stdin))
-            )
-            record = {
-                "program": self._normalize(argv[0]),
-                "tool": identities[0][0],
-                "tool_sha256": hashlib.sha256(json.dumps(identities).encode()).hexdigest(),
-                "arguments": arguments,
-                "folder": folder,
-                "input": input_digest,
-                "input_bytes": size,
-                "files": list(files.values()),
-            }
-            text = json.dumps(record, separators=(",", ":"))
-            return _Question(self.commands, text, _changing.get(), owner)
-        finally:
-            _append(self.commands, {**owner, "question_seconds": time.monotonic() - started})
+            identities = list(map(self._tool, dict.fromkeys(tools)))
+            folder = self._identify(os.path.abspath("." if cwd is None else cwd), files)
+            arguments = [self._identify(arg, files) for arg in argv[1:]]
+        except OSError as error:
+            raise UsageError(f"{argv[0]}: cannot identify command inputs: {error}") from error
+        input_digest, size = (None, 0) if stdin is None else (hashlib.sha256(stdin).hexdigest(), len(stdin))
+        record = {
+            "program": self._normalize(argv[0]),
+            "tool": identities[0][0],
+            "tool_sha256": hashlib.sha256(json.dumps(identities).encode()).hexdigest(),
+            "arguments": arguments,
+            "folder": folder,
+            "input": input_digest,
+            "input_bytes": size,
+            "files": list(files.values()),
+        }
+        question = _Question(self.commands, json.dumps(record, separators=(",", ":")), _changing.get(), owner)
+        _append(self.commands, {**owner, "question_seconds": time.monotonic() - started})
+        return question
 
 
 _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
@@ -1702,12 +1697,11 @@ class ProcessSupervisor:
         The child itself starts with the caller's signal mask.
         """
         routing = ProcessSupervisor.Options() if options is None else options
+        tools = _require_executable(argv, routing.cwd, routing.env)
         question = None
         if active := _scratch.get():
             with Scratch.changing_state():
-                question = active.ask(argv, routing.cwd, routing.env, None)
-        else:
-            _require_executable(argv, routing.cwd, routing.env)
+                question = active.ask(argv, routing.cwd, tools, None)
         launch = subprocess.Popen if question is None else _SupervisedChild
         with _blocked_worker_signals() as caller_mask:
             started = time.monotonic()
@@ -2142,11 +2136,12 @@ class _CommandRequest:
             return None
         environment = self.env if isinstance(self.env, dict) else None
         try:
-            return active.ask(self.argv, self.cwd, environment, self.stdin)
+            tools = _require_executable(self.argv, self.cwd, environment)
         except FileNotFoundError as error:
             if error.filename == self.argv[0]:
                 _record_missing_command(self.argv[0], self.cwd, environment)
             raise
+        return active.ask(self.argv, self.cwd, tools, self.stdin)
 
 
 def _read_answer(path: Path, argv: tuple[str, ...]) -> RunResult:

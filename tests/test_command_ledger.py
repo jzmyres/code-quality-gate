@@ -221,7 +221,12 @@ class CommandLedgerTests(FixtureCase):
     def test_standard_names_unseen_in_process_work(self) -> None:
         result = self.run_qg("standard")
         self.assertEqual(result.returncode, 0, output(result))
-        self.assertIn("work inside the gate process that starts no program", result.stdout)
+        lines = result.stdout.splitlines()
+        self.assertIn("Does not see:", lines)
+        self.assertEqual(
+            lines[lines.index("Does not see:") + 1],
+            "  - Command counts do not see work inside the gate process that starts no program.",
+        )
 
     def test_report_lists_repeated_questions_costs_checks_and_the_costliest_ten(self) -> None:
         def run(context: AdapterContext) -> CheckResult:

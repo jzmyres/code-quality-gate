@@ -494,7 +494,7 @@ class GuidanceTests(FixtureCase):
         self.assertIn("guidance", document)
         guidance = report_object(document, "guidance")
         general = report_object(guidance, "general")
-        self.assertEqual(set(general), {"order", "principles", "refused"})
+        self.assertEqual(set(general), {"order", "principles", "refused", "limits"})
         self.assertEqual(
             set(report_object(guidance, "adapters")),
             {row["adapter"] for row in report_rows(document, "checks")},

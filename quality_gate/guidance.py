@@ -31,7 +31,7 @@ _PRINCIPLE = "principle"
 _FIXES = "fixes"
 _REFUSED = "refused"
 _LIMITS = "limits"
-_GENERAL_KEYS = (_ORDER, _PRINCIPLES, _REFUSED)
+_GENERAL_KEYS = (_ORDER, _PRINCIPLES, _REFUSED, _LIMITS)
 _ADAPTER_KEYS = (_PRINCIPLE, _FIXES, _REFUSED, _LIMITS)
 _FIELD = "guidance"
 _GAMING = re.compile(
@@ -44,6 +44,7 @@ class _GeneralGuidance(TypedDict):
     order: tuple[str, ...]
     principles: tuple[str, ...]
     refused: tuple[str, ...]
+    limits: tuple[str, ...]
 
 
 class AdapterGuidance(TypedDict):
@@ -90,6 +91,9 @@ _GENERAL_GUIDANCE = _GeneralGuidance(
         "helpers, long sequential call chains or speculative indirection.",
         "Compatibility layers, fallbacks, shims, aliases or migrations kept for old inputs.",
         "A silent fallback or default where an input is missing or invalid.",
+    ),
+    limits=(
+        "Command counts do not see work inside the gate process that starts no program.",
     ),
 )
 
@@ -161,8 +165,8 @@ def _required_list(table: PolicyTable, field: str) -> tuple[str, ...]:
 
 def _read_general(table: PolicyTable) -> _GeneralGuidance:
     table.check_keys(_GENERAL_KEYS)
-    order, principles, refused = (_required_list(table, key) for key in _GENERAL_KEYS)
-    return _GeneralGuidance(order=order, principles=principles, refused=refused)
+    order, principles, refused, limits = (_required_list(table, key) for key in _GENERAL_KEYS)
+    return _GeneralGuidance(order=order, principles=principles, refused=refused, limits=limits)
 
 
 def _read_adapter(table: PolicyTable) -> AdapterGuidance:
@@ -227,12 +231,12 @@ def _refusal_lines(items: Iterable[str], indent: str = "") -> list[str]:
 
 
 def general_lines(guidance: Guidance) -> list[str]:
-    """Format the general fix order, principles and refusals shared by every run."""
+    """Format the general fix order, principles, refusals and limits shared by every run."""
     general = guidance["general"]
     return [
         "Fix order:", *general["order"], "Principles:", *general["principles"],
         *_refusal_lines(general["refused"]),
-        "Command counts do not see work inside the gate process that starts no program.",
+        "Does not see:", *(f"  - {limit}" for limit in general["limits"]),
     ]
 
 
