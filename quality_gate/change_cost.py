@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass
 from functools import cached_property, partial
 from pathlib import Path
 from typing import Hashable
@@ -24,19 +23,6 @@ _LOCK = "tools.lock.toml"
 
 
 type _PolicyKey = tuple[str | int, ...]
-
-
-@dataclass(frozen=True)
-class _ChangedPath:
-    path: str
-    old_mode: str
-    new_mode: str
-
-
-def _changed_paths(root: Path, base: str, head: str) -> list[_ChangedPath]:
-    records = iter(Repository(root).records(["diff", "--raw", "-z", base, head, "--"], "change-cost paths"))
-    return [_ChangedPath(path, *header[1:].split()[:2])
-            for header, path in zip(records, records, strict=True)]
 
 
 class _Endpoint:
@@ -142,7 +128,7 @@ def _lines(root: Path, base: str, head: str) -> Counts:
     return added, removed
 
 
-def _modules(before: _Endpoint, after: _Endpoint, paths: list[_ChangedPath]) -> Counts:
+def _modules(before: _Endpoint, after: _Endpoint, paths: list[Repository.DiffEntry]) -> Counts:
     changed_membership = any(
         row.old_mode.startswith("100") != row.new_mode.startswith("100") for row in paths
     )
@@ -206,7 +192,7 @@ def _environment_change(before: _Endpoint, after: _Endpoint, driver_for: DriverL
 def _measure_diff(
     root: Path, base: str, head: str, stage: Path, driver_for: DriverLookup,
 ) -> Cost:
-    paths = _changed_paths(root, base, head)
+    paths = Repository(root).raw_diff(base, head, "change-cost paths")
     before = _Endpoint(root, base, stage / "before", {row.path: row.old_mode for row in paths})
     after = _Endpoint(root, head, stage / "after", {row.path: row.new_mode for row in paths})
     files = (

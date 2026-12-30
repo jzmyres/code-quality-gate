@@ -278,7 +278,7 @@ adapter = "module_graph"
         for path in ("quality-gate.toml", "tools.lock.toml"):
             (self.repo / path).unlink()
         self.commit_all()
-        paths = change_cost._changed_paths(self.repo, "HEAD^", "HEAD")
+        paths = files.Repository(self.repo).raw_diff("HEAD^", "HEAD", "change-cost paths")
         before = change_cost._Endpoint(self.repo, "HEAD^", self.base / "before",
                                       {row.path: row.old_mode for row in paths})
         after = change_cost._Endpoint(self.repo, "HEAD", self.base / "after",

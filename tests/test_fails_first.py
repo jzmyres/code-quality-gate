@@ -398,8 +398,8 @@ class FailsFirstTests(FixtureCase):
         })
         self.assertEqual(tests, [])
         self.assertIn(
-            "removed public name gone in c.py: the preserving commit range changes the public "
-            "interface, so its commits must be labelled behaviour change", output,
+            "removed public name gone in c.py: the preserving commit changes the public "
+            "interface, so it must be labelled behaviour change", output,
         )
 
     def test_refactor_reports_code_without_a_public_name_reader_as_not_measured(self) -> None:
@@ -409,6 +409,7 @@ class FailsFirstTests(FixtureCase):
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
         self.assertEqual(
             report_text(result, "reason"),
+            self.git("rev-parse", "HEAD").stdout.strip() + ": not measured: "
             "run.sh: public names not measured (bash)",
         )
 
@@ -599,25 +600,296 @@ class FailsFirstTests(FixtureCase):
         result, _ = self.judge_commit_kind(FIX_SUBJECT, ert=True)
         self.assert_strict_failure(result, "gpw-new")
 
-    def test_mixed_commits_use_the_strict_rule(self) -> None:
+    def test_mixed_commits_require_the_fix_to_have_its_own_proof(self) -> None:
         result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, later_commit=FIX_SUBJECT)
-        self.assert_strict_failure(result, TEST_ID)
+        self.assert_no_red_test(result, "b.py")
 
-    def test_ert_mixed_commits_use_the_strict_rule(self) -> None:
+    def test_ert_mixed_commits_require_the_fix_to_have_its_own_proof(self) -> None:
         result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, later_commit=FIX_SUBJECT, ert=True)
-        self.assert_strict_failure(result, "gpw-new")
+        self.assert_no_red_test(result, "b.py")
 
     def test_unstaged_changes_use_the_strict_rule(self) -> None:
         result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="unstaged")
-        self.assert_strict_failure(result, TEST_ID)
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual([row["commit_kind"] for row in report_rows(result, "measurement", "commits")],
+                         ["preserving", "strict"])
 
     def test_ert_staged_changes_use_the_strict_rule(self) -> None:
         result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="staged", ert=True)
-        self.assert_strict_failure(result, "gpw-new")
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual([row["commit_kind"] for row in report_rows(result, "measurement", "commits")],
+                         ["preserving", "strict"])
 
     def test_untracked_changes_use_the_strict_rule(self) -> None:
         result, _ = self.judge_commit_kind(REFACTOR_SUBJECT, dirty="untracked")
-        self.assert_strict_failure(result, TEST_ID)
+        self.assert_no_red_test(result, "b.py")
+
+    def commit_answer(self, subject: str = FIX_SUBJECT) -> str:
+        self.add_file("a.py", "answer = 2\ndef value():\n    return answer\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
+        self.commit_all(subject)
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def change_value(self) -> str:
+        self.add_file("a.py", "answer = 2\ndef value():\n    return answer + 1\n")
+        changed = NEW_TEST.replace("a.answer, 2", "a.value(), 3")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + changed)
+        self.commit_all(FIX_SUBJECT)
+        return self.git("rev-parse", "HEAD").stdout.strip()
+
+    def test_each_revision_of_one_test_fails_on_its_own_parent(self) -> None:
+        first = self.commit_answer()
+        self.assert_passes(1)
+        second = self.change_value()
+        original, self.base_sha = self.base_sha, first
+        self.assert_passes(0)
+        self.base_sha = original
+        result = self.assert_passes(1)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID, TEST_ID])
+        rows = report_rows(result, "measurement", "commits")
+        self.assertEqual([(row["commit"], row["parent"], row["altered_tests"], row["proved_red"])
+                          for row in rows], [(first, original, 0, 1), (second, first, 1, 1)])
+
+    def test_refactor_cannot_hide_a_public_name_beside_a_fix(self) -> None:
+        self.add_file("extra.py", "def exposed():\n    return 42\n")
+        self.commit_all(REFACTOR_SUBJECT)
+        refactor = self.git("rev-parse", "HEAD").stdout.strip()
+        self.commit_answer()
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["commit"], finding["status"], finding["subject"]),
+                         (refactor, "hidden_behaviour_change", "exposed"))
+
+    def test_another_commits_trailer_cannot_excuse_a_passing_test(self) -> None:
+        self.commit_answer(f"{FIX_SUBJECT}\n\nCharacterization-Test: test_feature.Feature.test_again")
+        self.add_file("a.py", self.read_file("a.py") + "other = 1\n")
+        self.add_file(TEST_FILE, self.read_file(TEST_FILE) + NEW_TEST.replace("test_new", "test_again"))
+        self.commit_all(FIX_SUBJECT)
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["commit"], finding["status"]),
+                         (self.git("rev-parse", "HEAD").stdout.strip(), "passed_on_base"))
+
+    def test_a_later_fix_cannot_clear_a_replay_leftover(self) -> None:
+        log_test = self.add_file("tests/test_log.py", PYTHON_TEST_HEADER + (
+            "import pathlib, tempfile\n"
+            "class Logging(unittest.TestCase):\n"
+            "    def test_log(self):\n"
+            "        path = pathlib.Path(tempfile.gettempdir()) / 'trace.log'\n"
+            "        path.touch()\n"
+            "        self.assertTrue(path.exists())\n"
+        ))
+        self.commit_all(REFACTOR_SUBJECT)
+        refactor = self.git("rev-parse", "HEAD").stdout.strip()
+        log_test.unlink()
+        self.commit_answer()
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        leftover, = [row for row in report_rows(result, "findings") if row["blocking"]]
+        self.assertEqual((leftover["commit"], leftover["rule"], leftover["subject"]),
+                         (refactor, "fails_first/leftover", "trace.log"))
+
+    def test_a_replay_error_keeps_the_other_commits_proof(self) -> None:
+        first = self.commit_answer()
+        self.add_file("a.py", self.read_file("a.py") + "settings = [1]\n")
+        self.add_file(TEST_FILE, self.read_file(TEST_FILE) + "\n    def test_other(self):\n"
+                      "        self.assertEqual(a.settings[0], 1)\n")
+        self.commit_all(FIX_SUBJECT)
+        result = self.check()
+        self.assertEqual(result["outcome"], "unsupported", result)
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+        proved, errored = report_rows(result, "measurement", "commits")
+        self.assertEqual((proved["commit"], proved["outcome"], errored["outcome"]),
+                         (first, "pass", "unsupported"))
+        self.assertIn("test_other", report_text(errored, "reason"))
+
+    def test_a_merge_judges_the_side_branch_and_compares_with_the_first_parent(self) -> None:
+        self.git("checkout", "-qb", "side")
+        side = self.commit_answer()
+        self.git("checkout", "-q", "main")
+        self.add_file("notes.md", "main\n")
+        self.commit_all()
+        main = self.git("rev-parse", "HEAD").stdout.strip()
+        self.git("merge", "-q", "--no-ff", "-m", FIX_SUBJECT, "side")
+        merge = self.git("rev-parse", "HEAD").stdout.strip()
+        result = self.check()
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 2)
+        rows = report_rows(result, "measurement", "commits")
+        self.assertEqual({row["commit"]: row["parent"] for row in rows},
+                         {side: self.base_sha, main: self.base_sha, merge: main})
+
+    def test_reverted_interface_still_fails_with_zero_net_cost(self) -> None:
+        extra = self.add_file("extra.py", "def exposed():\n    return 42\n")
+        self.commit_all(REFACTOR_SUBJECT)
+        extra.unlink()
+        self.commit_all(REFACTOR_SUBJECT)
+        _, document = self.run_json("--full", "--diff-base", self.base_sha)
+        self.assertEqual(report_value(document, "change_cost", "definitions_added"), 0)
+        self.assertEqual(report_value(document, "change_cost", "definitions_removed"), 0)
+        result = self.check_by_id(document, "fails-first")
+        self.assertEqual(result["outcome"], "fail", result)
+        self.assertEqual([row["change"] for row in report_rows(result, "findings")], ["added", "removed"])
+
+    def test_a_link_to_code_removed_by_the_next_fix_still_needs_proof(self) -> None:
+        link = self.repo / "another.py"
+        link.symlink_to("a.py")
+        self.commit_all(FIX_SUBJECT)
+        link.unlink()
+        self.commit_answer()
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding["subject"], finding["status"]), ("another.py", "no_red_test"))
+
+    def test_document_range_needs_no_checkout(self) -> None:
+        self.add_file("notes.md", "notes\n")
+        self.commit_all()
+        with mock.patch.object(fails_first, "_checkout", wraps=fails_first._checkout) as checkout:
+            self.assert_passes(0)
+        checkout.assert_not_called()
+
+    def test_adjacent_comparisons_discover_the_shared_revision_once(self) -> None:
+        self.commit_answer()
+        self.change_value()
+        with mock.patch.object(fails_first, "_probe_suite", wraps=fails_first._probe_suite) as probe:
+            result = self.check()
+        self.assertEqual(sum(call.args[2] is None for call in probe.call_args_list), 3)
+        self.assertEqual(result["outcome"], "pass", result)
+
+    def test_document_commit_between_code_commits_reuses_discovery_and_live_head(self) -> None:
+        self.commit_answer()
+        self.add_file("notes.md", "notes\n")
+        self.commit_all()
+        head = self.change_value()
+        with (
+            mock.patch.object(fails_first, "_probe_suite", wraps=fails_first._probe_suite) as probe,
+            mock.patch.object(fails_first, "_checkout", wraps=fails_first._checkout) as checkout,
+        ):
+            result = self.check()
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(sum(call.args[2] is None for call in probe.call_args_list), 3)
+        self.assertNotIn(head, [call.args[1] for call in checkout.call_args_list])
+
+    def test_earlier_commit_passes_when_a_later_commit_adds_a_suite(self) -> None:
+        self.add_file("a.py", "answer = 1\n_local = answer\n")
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + GREEN_TEST)
+        self.commit_all(REFACTOR_SUBJECT)
+        self.write_config(self.read_file("quality-gate.toml") + ERT_SUITE)
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        self.add_file("tests/suite.el", (
+            "(require 'ert)\n"
+            '(load (expand-file-name "a.el") t t)\n'
+            '(load (expand-file-name "tests/cases.el") nil t)\n'
+            "(ert-run-tests-batch-and-exit t)\n"
+        ))
+        self.add_file(
+            "tests/cases.el",
+            "(ert-deftest gpw-new () (should (equal (and (boundp 'gpw-answer) gpw-answer) 2)))\n",
+        )
+        self.commit_all(FIX_SUBJECT)
+        result = self.check()
+        self.assertEqual(result["outcome"], "pass", result)
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+
+    def test_a_suite_is_judged_from_the_commit_that_declares_it(self) -> None:
+        self.add_file("a.el", "(setq gpw-answer 2)\n")
+        self.add_file("tests/suite.el", ERT_LAUNCHER)
+        self.add_file("tests/cases.el", "(ert-deftest gpw-old () (should (equal gpw-answer 2)))\n")
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.commit_answer()
+        self.write_config(self.read_file("quality-gate.toml") + ERT_SUITE)
+        self.commit_all()
+        declaring = self.git("rev-parse", "HEAD").stdout.strip()
+        result = self.check()
+        self.assertEqual(result["outcome"], "fail", result)
+        finding, = report_rows(result, "findings")
+        self.assertEqual((finding.get("commit"), finding["status"], finding["subject"]),
+                         (declaring, "passed_on_base", "gpw-old"))
+        self.assertEqual(report_value(result, "measurement", "red_tests"), [TEST_ID])
+
+    def test_a_commit_without_the_inputs_of_its_declared_suite_is_named_as_not_measured(self) -> None:
+        self.git("rm", "-q", TEST_FILE)
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 1\nother = 5\n")
+        self.commit_all(FIX_SUBJECT)
+        without = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 2\nother = 5\n")
+        feature = "\nimport a\n\nclass Feature(unittest.TestCase):" + NEW_TEST
+        self.add_file(TEST_FILE, PYTHON_TEST_HEADER + feature)
+        self.commit_all(FIX_SUBJECT)
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
+        unmeasured, proved = report_rows(result, "measurement", "commits")
+        self.assertEqual((unmeasured["commit"], unmeasured["status"]), (without, "not measured"))
+        self.assertIn("suite unit on the candidate could not collect", report_text(unmeasured, "reason"))
+        self.assertEqual((proved["outcome"], proved["red_tests"]), ("pass", [TEST_ID]))
+
+    def test_source_read_error_is_not_downgraded_by_a_later_unmeasured_commit(self) -> None:
+        self.add_file("broken.py", "def broken(:\n")
+        self.commit_all(REFACTOR_SUBJECT)
+        broken = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 1\nsettings = [1]\n")
+        self.add_file(TEST_FILE, self.read_file(TEST_FILE) + "\n    def test_other(self):\n"
+                      "        self.assertEqual(a.settings[0], 1)\n")
+        self.commit_all(FIX_SUBJECT)
+        result = self.check()
+        self.assertEqual((result["execution"], result["outcome"]), ("error", "error"), result)
+        self.assertIn(broken, report_text(result, "reason"))
+        self.assertEqual(
+            [row["outcome"] for row in report_rows(result, "measurement", "commits")],
+            ["error", "unsupported"],
+        )
+
+    def test_shallow_boundary_names_the_commit_without_its_parent(self) -> None:
+        first = self.commit_answer()
+        self.change_value()
+        (self.repo / ".git/shallow").write_text(first + "\n", encoding="ascii")
+        result = self.check()
+        self.assertIn(first, report_text(result, "reason"))
+        self.assertEqual(result["outcome"], "unsupported")
+        self.assertIn("parent", report_text(result, "reason"))
+
+    def test_each_judgment_has_the_whole_check_budget(self) -> None:
+        self.commit_answer()
+        self.change_value()
+        self.assert_replay_budget(0.75, "pass")
+
+    def test_expired_judgment_names_the_commit_and_keeps_the_next_proof(self) -> None:
+        first = self.commit_answer()
+        self.change_value()
+        result = self.assert_replay_budget(1.1, "unsupported")
+        self.assertIn(first, report_text(result, "reason"))
+        self.assertIn("timeout", report_text(result, "reason"))
+        self.assertEqual(report_value(result, "measurement", "proved_red"), 1)
+
+    def assert_replay_budget(self, fraction: float, outcome: str) -> dict[str, object]:
+        from quality_gate.policy import CHECK_BUDGET_SECONDS
+        from quality_gate.runner import CheckDeadline
+        from quality_gate.run_state import RepositoryInventory
+
+        clock = DrivenClock()
+        remaining: list[float] = []
+        original = fails_first._probe_suite
+
+        def timed(
+            suite: fails_first._Suite, inventory: RepositoryInventory,
+            selection: dict[str, str] | None, *, historical: bool,
+        ) -> SuiteEvidence:
+            receipt = original(suite, inventory, selection, historical=historical)
+            if selection is not None:
+                remaining.append(CheckDeadline.remaining(CHECK_BUDGET_SECONDS))
+                clock.now += CHECK_BUDGET_SECONDS * (fraction if len(remaining) == 1 else 0.5)
+            return receipt
+
+        with clock.driving(), mock.patch.object(fails_first, "_probe_suite", timed):
+            result = self.check()
+        self.assertEqual(remaining, [CHECK_BUDGET_SECONDS] * 2)
+        self.assertEqual(result["outcome"], outcome, result)
+        return result
 
     def test_new_test_fails_on_the_base(self) -> None:
         self.add_file(TEST_FILE, PYTHON_TEST_HEADER + OLD_TEST + NEW_TEST)
@@ -1150,7 +1422,7 @@ class Feature(unittest.TestCase):
         result = self.check()
         self.assertEqual(result["outcome"], "fail")
         self.assertEqual([row["subject"] for row in report_rows(result, "findings") if row["blocking"]],
-                         ["test_feature.Feature.test_other"])
+                         ["a.py"])
 
     def test_import_of_new_module_is_not_red(self) -> None:
         self.add_file("new_module.py", "def answer():\n    return 2\n")
@@ -1307,6 +1579,7 @@ new_value = 2
     def test_base_checkout_failure_is_not_measured(self) -> None:
         from quality_gate.policy import GateError
 
+        commit = self.commit_answer()
         real_run = Repository.run
 
         def run(
@@ -1320,6 +1593,7 @@ new_value = 2
             result = self.check()
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"))
         self.assertIn("base checkout failed", report_text(result, "reason"))
+        self.assertIn(commit, report_text(result, "reason"))
 
     def test_pass_line_times_the_entire_fails_first_check(self) -> None:
         with DrivenClock(step=0.01).driving():

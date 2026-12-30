@@ -10,7 +10,6 @@ or invalid input is a configuration error, never a skipped rule.
 from __future__ import annotations
 
 import itertools
-import os
 import re
 from collections import ChainMap, Counter, defaultdict, deque
 from collections.abc import (
@@ -1211,25 +1210,6 @@ _REFACTOR_RULE = "RC"
 
 
 @dataclass(frozen=True)
-class _CommitRecord:
-    sha: str
-    parents: tuple[str, ...]
-    subject: str
-
-    @property
-    def parent(self) -> str | None:
-        """Return the first parent commit, or None for a root commit."""
-        return self.parents[0] if self.parents else None
-
-
-@dataclass(frozen=True)
-class _DiffEntry:
-    path: str
-    old_mode: str
-    new_mode: str
-
-
-@dataclass(frozen=True)
 class _CodeFunction:
     path: str
     category: str
@@ -1353,48 +1333,8 @@ class _RefactorReport:
 type _RefactorEntry = tuple[JsonObject, str, _CodeFunction]
 
 
-def _range_commits(root: Path, base: str) -> list[_CommitRecord]:
-    """Read the commits in the judged range with their first parent and subject."""
-    log = Repository(root).run(
-        ["log", "-z", "--topo-order", "--format=%H%n%P%n%s", f"{base}..HEAD", "--"],
-        "shape refactor commits",
-    )
-    if log.output_truncated:
-        raise MeasurementUnavailableError("incomplete history for shape refactor commits")
-    text = log.stdout_text.removesuffix("\0")
-    if not text:
-        return []
-    commits: list[_CommitRecord] = []
-    for row in text.split("\0"):
-        lines = row.split("\n", 2)
-        if len(lines) != 3:
-            raise GateError(f"shape refactor commits: malformed commit record {row!r}")
-        sha, raw_parents, subject = lines
-        commits.append(_CommitRecord(sha, tuple(raw_parents.split()), subject))
-    return commits
-
-
-def _diff_entries(repository: Repository, parent: str | None, commit: str) -> list[_DiffEntry]:
-    """List the paths one commit changes, with their parent and commit modes."""
-    base = parent or repository.run(
-        ["hash-object", "-t", "tree", os.devnull], "shape refactor empty tree",
-    ).stdout_text.strip()
-    records = repository.records(
-        ["diff", "--raw", "-z", "--no-renames", base, commit, "--"], "shape refactor diff",
-    )
-    if len(records) % 2:
-        raise GateError("shape refactor diff: expected a path after each raw diff header")
-    entries: list[_DiffEntry] = []
-    for header, path in zip(records[0::2], records[1::2], strict=True):
-        fields = header.split()
-        if len(fields) < 5:
-            raise GateError(f"shape refactor diff: malformed header {header!r}")
-        entries.append(_DiffEntry(path, fields[0].lstrip(":"), fields[1]))
-    return entries
-
-
 def _blobs_at(
-    repository: Repository, revision: str | None, entries: Sequence[_DiffEntry], *, old: bool,
+    repository: Repository, revision: str | None, entries: Sequence[Repository.DiffEntry], *, old: bool,
 ) -> dict[str, bytes]:
     """Read the regular-file blobs of one side of the commit diff."""
     if revision is None:
@@ -1505,7 +1445,7 @@ def _propagate_parents(
 ) -> None:
     for index, parent in enumerate(parents):
         branch = state if index == len(parents) - 1 else state.copy()
-        entries = _diff_entries(env.repository, parent, commit_sha)
+        entries = env.repository.raw_diff(parent, commit_sha, "shape refactor diff")
         blobs = _blobs_at(env.repository, parent, entries, old=True)
         branch.apply(
             [entry.path for entry in entries],
@@ -1515,12 +1455,12 @@ def _propagate_parents(
 
 
 def _visit_refactor(
-    env: _RefactorEnv, commit: _CommitRecord, current: _RefactorState,
+    env: _RefactorEnv, commit: Repository.Commit, current: _RefactorState,
     states: dict[str, _RefactorState], needed: AbstractSet[str],
 ) -> tuple[Finding | None, list[_RefactorUnmeasured], JsonObject]:
     extra = _unvisited_needed(commit.parents[1:], needed, states)
     branch_base = current.copy() if extra else None
-    entries = _diff_entries(env.repository, commit.parent, commit.sha)
+    entries = env.repository.raw_diff(commit.parent, commit.sha, "shape refactor diff")
     paths = [entry.path for entry in entries]
     commit_read = _read_tree(
         env, _blobs_at(env.repository, commit.sha, entries, old=False), all_categories=True,
@@ -1541,7 +1481,7 @@ def _visit_refactor(
 
 
 def _judge_commits(
-    env: _RefactorEnv, commits: Sequence[_CommitRecord], head: str, state: _RefactorState,
+    env: _RefactorEnv, commits: Sequence[Repository.Commit], head: str, state: _RefactorState,
 ) -> tuple[list[Finding], list[_RefactorUnmeasured], list[JsonObject]]:
     """Judge each refactor commit against its first parent along the commit graph."""
     needed = _needed_commits(commits)
@@ -1672,7 +1612,7 @@ def _move_effects(
 
 
 def _unmeasured_records(
-    commit: _CommitRecord, parent: Mapping[str, str], current: Mapping[str, str],
+    commit: Repository.Commit, parent: Mapping[str, str], current: Mapping[str, str],
 ) -> list[_RefactorUnmeasured]:
     """Deduplicate the unmeasured sources of one comparison."""
     paths = parent.keys() | current.keys()
@@ -1691,7 +1631,7 @@ def _unmeasured_records(
 
 
 def _refactor_finding(
-    commit: _CommitRecord, before: int, after: int,
+    commit: Repository.Commit, before: int, after: int,
     entries: Sequence[_RefactorEntry], functions: list[JsonObject],
 ) -> Finding:
     """Build the finding for one refactor commit whose total complexity rose."""
@@ -1723,7 +1663,7 @@ def _refactor_finding(
 
 
 def _evaluate_refactor(
-    commit: _CommitRecord,
+    commit: Repository.Commit,
     parent_state: _RefactorState,
     commit_state: _RefactorState,
     parent_read: _TreeRead,
@@ -1796,7 +1736,7 @@ def _dirty_paths(repository: Repository, head: str) -> set[str]:
     )
 
 
-def _needed_commits(commits: Sequence[_CommitRecord]) -> set[str]:
+def _needed_commits(commits: Sequence[Repository.Commit]) -> set[str]:
     """Select commits that are refactors or can reach one along parent links in range."""
     needed: set[str] = set()
     for commit in reversed(commits):
@@ -1996,7 +1936,7 @@ class _SplitReader:
         return {row.partition(":")[2] for row in matches.stdout_text.split("\0")} - {""}
 
     def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
-        entries = _diff_entries(self.repository, parent, commit)
+        entries = self.repository.raw_diff(parent, commit, "shape refactor diff")
         paths = set(map(attrgetter("path"), traces))
         names = set(map(attrgetter("name"), traces))
         new = set()
@@ -2018,7 +1958,7 @@ class _SplitReader:
         if not separator:
             raise MeasurementUnavailableError(f"incomplete commit header at {commit}")
         parents = tuple(re.findall(r"^parent (\S+)$", header, re.MULTILINE))
-        record = _CommitRecord(commit, parents, "")
+        record = Repository.Commit(commit, parents, "")
         parent = record.parent
         if parent is None:
             return
@@ -2045,7 +1985,7 @@ class _SplitReader:
                 self.judge(commit, traces, result)
             except GateError as error:
                 reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
-                result.missing.extend(_unmeasured_records(_CommitRecord(commit, (), ""), {}, reasons))
+                result.missing.extend(_unmeasured_records(Repository.Commit(commit, (), ""), {}, reasons))
         return result
 
     def history(self, head: str, traces: list[_Trace]) -> _History:
@@ -2176,7 +2116,7 @@ def _judge_extractions(
 
 
 def _splits(
-    context: AdapterContext, shapes: list[_ShapeInput], head: str, commits: list[_CommitRecord],
+    context: AdapterContext, shapes: list[_ShapeInput], head: str, commits: list[Repository.Commit],
     report: _RefactorReport,
 ) -> _RefactorReport:
     findings = list(report.findings)
@@ -2198,7 +2138,7 @@ def _splits(
             previous = reader.indexes(
                 head, dirty & set(shape.paths) & source.regular_paths, reasons, calls=False,
             )
-            missing.extend(_unmeasured_records(_CommitRecord(head, (), ""), {}, reasons))
+            missing.extend(_unmeasured_records(Repository.Commit(head, (), ""), {}, reasons))
             traces = standing.committed(traces, dirty, previous)
         history = reader.history(head, traces)
         missing.extend(history.missing)
@@ -2233,7 +2173,7 @@ def _run_shape(context: AdapterContext) -> CheckResult:
         driver_for = _shape_driver(context.language_drivers)
         shapes = _shape_inputs(context, limit, base, driver_for=driver_for)
         repository = Repository(context.root)
-        committed = _range_commits(context.root, base.commit)
+        committed = repository.commits(base.commit, "HEAD", "shape refactor commits")
         head = repository.run(
             ["rev-parse", "--verify", "HEAD^{commit}"], "shape refactor HEAD",
         ).stdout_text.strip()

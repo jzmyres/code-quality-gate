@@ -784,6 +784,24 @@ class Repository:
         raw = self.run(args, what).stdout
         return [record for record in raw.decode("utf-8", "surrogateescape").split("\0") if record]
 
+    @dataclass(frozen=True)
+    class Commit:
+        sha: str
+        parents: tuple[str, ...]
+        subject: str
+        trailers: frozenset[str] = frozenset()
+
+        @property
+        def parent(self) -> str | None:
+            """Return the first parent commit, or None for a root or shallow boundary commit."""
+            return self.parents[0] if self.parents else None
+
+    @dataclass(frozen=True)
+    class DiffEntry:
+        path: str
+        old_mode: str
+        new_mode: str
+
     def commit(self, value: str) -> tuple[str | None, str]:
         """Give the commit VALUE names, and why it does not when it names none."""
         checked = self.run(
@@ -793,6 +811,39 @@ class Repository:
         if checked.returncode == 1:
             return None, "got no such revision"
         return checked.stdout_text.strip(), ""
+
+    def commits(
+        self, base: str, head: str, operation: str, *, trailer: str | None = None,
+    ) -> list[Repository.Commit]:
+        """Read BASE..HEAD in topological order with parents, subject and optional trailer values."""
+        expected, tail = (
+            (4, f"%n%(trailers:key={trailer},valueonly,unfold=true)")
+            if trailer is not None else (3, "")
+        )
+        log = self.run(
+            ["log", "-z", "--topo-order", f"--format=%H%n%P%n%s{tail}", f"{base}..{head}", "--"],
+            operation,
+        )
+        if log.output_truncated:
+            raise MeasurementUnavailableError(f"incomplete history for {operation}")
+        text = log.stdout_text.removesuffix("\0")
+        if not text:
+            return []
+        return [_commit_record(row, operation, expected) for row in text.split("\0")]
+
+    def raw_diff(self, base: str | None, commit: str, operation: str) -> list[Repository.DiffEntry]:
+        """List the paths one diff changes, with their old and new modes."""
+        source = base or self.run(
+            ["hash-object", "-t", "tree", os.devnull], f"{operation}: empty tree",
+        ).stdout_text.strip()
+        records = self.records(["diff", "--raw", "-z", source, commit, "--"], operation)
+        if len(records) % 2:
+            raise GateError(f"{operation}: expected a path after each raw diff header")
+        entries: list[Repository.DiffEntry] = []
+        for header, path in zip(records[0::2], records[1::2], strict=True):
+            old_mode, new_mode, _, _, _ = header.removeprefix(":").split()
+            entries.append(Repository.DiffEntry(path, old_mode, new_mode))
+        return entries
 
     def entries(self) -> list[_GitFile]:
         """Enumerate repository entries, including gitlinks with no worktree entry.
@@ -970,6 +1021,14 @@ _GIT_OPTION_REFUSAL = re.compile(
     r"|(?:error: invalid option|fatal: unrecognized argument): (-\S+)"
 )
 _GIT_OPTION_PREFIX = {"option": "--", "switch": "-"}
+
+
+def _commit_record(row: str, operation: str, expected: int) -> Repository.Commit:
+    parts = row.split("\n", expected - 1)
+    if len(parts) != expected:
+        raise GateError(f"{operation}: malformed commit record {row!r}")
+    trailers = frozenset(line.strip() for line in "".join(parts[3:]).splitlines()) - {""}
+    return Repository.Commit(parts[0], tuple(parts[1].split()), parts[2], trailers)
 
 
 def _git_command_index(args: list[str]) -> int:

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import stat
+import time
 from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
@@ -17,11 +18,11 @@ from .adapter_core import (
     run_readers,
 )
 from .files import (
-    InventoryClasses, MeasurementUnavailableError, Repository, Source,
+    Inventory, InventoryClasses, MeasurementUnavailableError, Repository, Source,
     partition_languages,
 )
 from .gate_result import (
-    CheckOutcome, CheckResult, CheckRun, FindingDocument, measurement_payload, ResultField,
+    CheckOutcome, CheckResult, CheckRun, FindingDocument, Measurement, measurement_payload, ResultField,
 )
 from .graph_evidence import SourceReadError
 from .json_input import mapping
@@ -48,20 +49,20 @@ _SETUP_CHANGED: Final = "setup_changed"
 _NO_RED_TEST: Final = "no_red_test"
 _NO_RED_TEST_TEXT: Final = (
     "Production code changed in {files}. Add or alter a test that fails on the base by an assertion, "
-    "or label every commit '{prefix}...)', keep the working tree clean and meet the preserving rules."
+    "or label the commit '{prefix}...)' and meet the preserving rules."
 )
 _FINDING_TEXT = {
     _PASSED_ON_BASE: "{kind} test {subject} passed on the base",
     _EXEMPTED: "{kind} test {subject} exempted by {commit}",
     _HIDDEN_CHANGE: (
-        "{kind} test {subject} failed on the base (hidden behaviour change in a preserving commit range)"
+        "{kind} test {subject} failed on the base (hidden behaviour change in a preserving commit)"
     ),
     _NOT_RUNNABLE: "{kind} test {subject} not runnable on the base (missing definition)",
     _SETUP_CHANGED: "test {subject} setup changed",
 }
 _INTERFACE_TEXT = (
-    "{change} public name {name} in {file}: the preserving commit range changes the public interface, "
-    "so its commits must be labelled behaviour change"
+    "{change} public name {name} in {file}: the preserving commit changes the public interface, "
+    "so it must be labelled behaviour change"
 )
 
 
@@ -121,36 +122,50 @@ def _collection_failure(errors: Mapping[str, str]) -> str:
     return "; ".join(f"{file}: {detail}" for file, detail in sorted(errors.items()))
 
 
-def _range_log(root: Path, base: str, git_format: str, operation: str) -> str:
-    log = Repository(root).run(["log", "-z", f"--format={git_format}", f"{base}..HEAD", "--"], operation)
-    if log.output_truncated:
-        raise MeasurementUnavailableError(f"incomplete history for {operation}")
-    return log.stdout_text
+_WORKTREE = "worktree"
 
 
-def _characterizations(root: Path, base: str, *, preserving: bool) -> dict[str, str]:
-    if preserving:
-        return {}
-    CheckDeadline.mark("fails-first characterization trailers")
-    log = _range_log(
-        root, base, "%H%n%(trailers:key=Characterization-Test,valueonly,unfold=true)",
-        "fails-first characterization trailers",
-    )
-    commits: dict[str, str] = {}
-    for row in log.split("\0"):
-        commit, _, trailers = row.partition("\n")
-        for name in trailers.splitlines():
-            commits.setdefault(name.strip(), commit)
-    return commits
+def _judged_entry(context: AdapterContext, commit: Repository.Commit, entry: Repository.DiffEntry) -> bool:
+    path = entry.path
+    for mode, revision in ((entry.old_mode, commit.parent), (entry.new_mode, commit.sha)):
+        if mode == "120000":
+            return True
+        if mode.startswith("100"):
+            shown = Repository(context.root).run(["show", f"{revision}:{path}"], "fails-first changed file")
+            source = Source.of_blob(path, shown.stdout)
+            if source.code or InventoryClasses.is_test(source.file_class(path, discovery=())):
+                return True
+    return path == context.config.path.name
 
 
-def _is_preserving(root: Path, base: str) -> bool:
-    operation = "fails-first commit kind"
-    subjects = _range_log(root, base, "%s", operation).removesuffix("\0").split("\0")
-    if not all(subject.startswith(REFACTOR_PREFIX) for subject in subjects):
-        return False
+def _comparison_paths(context: AdapterContext, commit: Repository.Commit) -> set[str]:
+    repository = Repository(context.root)
+    operation = "fails-first changed files"
+    if commit.sha == _WORKTREE:
+        assert commit.parent is not None
+        paths = repository.changed_paths(commit.parent, operation)
+        return paths.union(repository.untracked_files(operation))
+    if not commit.parent:
+        raise MeasurementUnavailableError("first parent unavailable")
+    entries = repository.raw_diff(commit.parent, commit.sha, operation)
+    if any(_judged_entry(context, commit, entry) for entry in entries):
+        return {entry.path for entry in entries}
+    return set()
+
+
+def _comparisons(root: Path, base: str) -> tuple[list[Repository.Commit], str]:
     repository = Repository(root)
-    return repository.worktree_clean("HEAD", operation)
+    head, error = repository.commit("HEAD")
+    if head is None:
+        raise MeasurementUnavailableError(error)
+    operation = "fails-first commit range"
+    comparisons = list(reversed(repository.commits(
+        base, head, operation, trailer="Characterization-Test",
+    )))
+    if not repository.worktree_clean(head, operation):
+        comparisons.append(Repository.Commit(_WORKTREE, (head,), ""))
+        return comparisons, _WORKTREE
+    return comparisons, head
 
 
 def _test_blob(root: Path, name: str) -> tuple[bytes, str]:
@@ -356,7 +371,33 @@ class _BaseResult:
 
 
 @dataclass
+class _HistoricDiscovery:
+    seen: dict[tuple[str, str], dict[str, _TestDefinition]] = field(default_factory=dict)
+    started: dict[tuple[str, str], bool] = field(default_factory=dict)
+    errors: list[str] = field(default_factory=list)
+
+    def record(self, suite: _Suite, receipt: SuiteEvidence) -> None:
+        self.seen.setdefault(suite.key, {}).update({
+            name: _TestDefinition(
+                receipt.definitions.get(name), receipt.assertions.get(name), receipt.tests[name],
+            )
+            for name in receipt.tests
+        })
+        if receipt.collection_errors:
+            self.failed(suite.key, _collection_failure(receipt.collection_errors))
+        elif not receipt.input_missing:
+            self.started[suite.key] = True
+
+    def failed(self, key: tuple[str, str], reason: str) -> None:
+        self.started[key] = False
+        self.errors.append(f"suite {key[0]} on the unmodified base: {reason}")
+
+
+@dataclass
 class _Evidence:
+    discovered: _HistoricDiscovery = field(default_factory=_HistoricDiscovery)
+    exemptions: dict[str, str] = field(default_factory=dict)
+    refusal: SourceReadError | None = None
     counts: Counter[_TestKind] = field(default_factory=Counter)
     red: set[_JudgedTest] = field(default_factory=set)
     findings: list[_TestFinding] = field(default_factory=list)
@@ -407,6 +448,11 @@ class _Evidence:
         for test in group.tests.values():
             self.record(test, _BaseResult.for_test(test, evidence, startup), group.definitions)
 
+    def proof(self) -> list[_JudgedTest]:
+        if self.errors:
+            return []
+        return sorted(self.red, key=lambda test: (test.name, test.file))
+
     def counts_text(self) -> str | None:
         new, altered = self.counts["new"], self.counts["altered"]
         if self.errors:
@@ -437,9 +483,13 @@ class _Evidence:
     def hidden_changes(self) -> list[str]:
         return sorted(row["subject"] for row in self.findings if row["status"] == _HIDDEN_CHANGE)
 
-    def ordered_findings(self) -> list[FindingDocument]:
+    def ordered_findings(self, commit: str, result: CheckResult) -> list[FindingDocument]:
         rows = sorted(self.findings, key=lambda row: (row[ResultField.SUBJECT], row["file"]))
-        return [dict(mapping(row, "fails-first finding")) for row in rows]
+        findings = [dict(mapping(row, "fails-first finding")) for row in rows]
+        findings.extend(result.finding_documents())
+        for finding in findings:
+            finding["commit"] = commit
+        return findings
 
 type _TestKind = Literal["new", "altered"]
 type _FindingStatus = Literal[
@@ -554,29 +604,6 @@ class _Replay:
         return preserving or not evidence.collection_errors
 
 
-@dataclass
-class _HistoricDiscovery:
-    seen: dict[tuple[str, str], dict[str, _TestDefinition]] = field(default_factory=dict)
-    started: dict[tuple[str, str], bool] = field(default_factory=dict)
-    errors: list[str] = field(default_factory=list)
-
-    def record(self, suite: _Suite, receipt: SuiteEvidence) -> None:
-        self.seen.setdefault(suite.key, {}).update({
-            name: _TestDefinition(
-                receipt.definitions.get(name), receipt.assertions.get(name), receipt.tests[name],
-            )
-            for name in receipt.tests
-        })
-        if receipt.collection_errors:
-            self.failed(suite.key, _collection_failure(receipt.collection_errors))
-        elif not receipt.input_missing:
-            self.started[suite.key] = True
-
-    def failed(self, key: tuple[str, str], reason: str) -> None:
-        self.started[key] = False
-        self.errors.append(f"suite {key[0]} on the unmodified base: {reason}")
-
-
 @dataclass(frozen=True)
 class _TestDefinition:
     source: str | None
@@ -676,6 +703,7 @@ def _discover_changed(
             raise MeasurementUnavailableError(
                 f"suite {suite.name} on the candidate could not collect {detail}"
             )
+        evidence.discovered.record(suite, candidate_evidence)
         known = historic.seen.get(suite.key, {})
         tests, setup = _changed_tests(candidate_evidence, known)
         counts.update(test.kind for test in tests.values())
@@ -685,17 +713,19 @@ def _discover_changed(
     return groups
 
 
-def _discover_base(
-    root: Path, document: ConfigDocument, candidate: Mapping[str, _Suite],
-) -> _HistoricDiscovery:
+def _base_suites(document: ConfigDocument, candidate: Mapping[str, _Suite]) -> list[_Suite]:
     checks = document.table.fields.get("checks", {})
     if not isinstance(checks, dict):
         raise MeasurementUnavailableError("expected a table of base check declarations")
+    return [suite for name, suite in candidate.items() if name in checks]
+
+
+def _discover_base(
+    root: Path, document: ConfigDocument, candidate: Mapping[str, _Suite],
+) -> _HistoricDiscovery:
     discovery = _HistoricDiscovery()
     inventory = _checkout_inventory(root)
-    for name, suite in candidate.items():
-        if name not in checks:
-            continue
+    for suite in _base_suites(document, candidate):
         try:
             discovery.record(suite, _probe_suite(suite, inventory, None, historical=True))
         except (OSError, GateError, ValueError) as error:
@@ -731,7 +761,7 @@ def _configured_suites(
 def _replay_changed(
     context: AdapterContext, sha: str, replay: Path, groups: list[_Replay], evidence: _Evidence,
 ) -> None:
-    commits = _characterizations(context.root, sha, preserving=evidence.preserving)
+    commits = evidence.exemptions
     pending = []
     for group in groups:
         tests = group.tests
@@ -856,85 +886,187 @@ def _check_red_proof(
         ))
 
 
-def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Evidence:
-    evidence = _Evidence()
-    if not suites:
-        evidence.errors.append("no configured suites with native test IDs")
+def _retire_discovery(
+    discoveries: dict[str, _HistoricDiscovery], parents: Counter[str | None],
+    commit: Repository.Commit, *, carry: bool,
+) -> None:
+    parent = commit.parent
+    if parent is None:
+        return
+    parents[parent] -= 1
+    cached = discoveries.get(parent) if parents[parent] else discoveries.pop(parent, None)
+    if carry and cached is not None and commit.sha in parents:
+        discoveries[commit.sha] = cached
+
+
+@dataclass
+class _Range:
+    context: AdapterContext
+    suites: Mapping[str, _Suite]
+    result: CheckResult
+    parents: Counter[str | None]
+    live: str = ""
+    discoveries: dict[str, _HistoricDiscovery] = field(default_factory=dict)
+    counts: Counter[_TestKind] = field(default_factory=Counter)
+    proved: list[_JudgedTest] = field(default_factory=list)
+    findings: list[FindingDocument] = field(default_factory=list)
+    rows: list[Measurement] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    failed: list[CheckResult] = field(default_factory=list)
+    unmeasured: int = 0
+    preserving: bool = True
+    test_only: bool = True
+
+    def record(self, commit: Repository.Commit, evidence: _Evidence, result: CheckResult) -> None:
+        incomplete = not result.is_measured()
+        local = evidence.ordered_findings(commit.sha, result)
+        self.findings.extend(local)
+        red = evidence.proof()
+        self.counts.update(evidence.counts)
+        self.proved.extend(red)
+        self.preserving &= evidence.preserving
+        self.test_only &= evidence.test_only
+        self.result = result
+        status = "measured"
+        if incomplete:
+            status = "not measured"
+            self.unmeasured += 1
+            self.failed.append(result)
+            self.errors.append(f"{commit.sha}: not measured: {result.reason}")
+        elif result.outcome != CheckOutcome.PASS:
+            self.failed.append(result)
+            self.errors.append(f"{commit.sha}: {result.reason}")
+        self.rows.append(measurement_payload({
+            **_proof(red, evidence.counts), "commit": commit.sha, "parent": commit.parent or "",
+            "subject": commit.subject, "commit_kind": _kind(preserving=evidence.preserving),
+            "test_only": evidence.test_only, "outcome": result.outcome, "reason": result.reason,
+            "status": status, "findings": local,
+        }))
+
+    def judge(self, commit: Repository.Commit) -> _Evidence:
+        evidence = _Evidence(preserving=commit.subject.startswith(REFACTOR_PREFIX))
+        budget = ADAPTER.budget_seconds(self.context.check.spec)
+        carry = False
+        with CheckDeadline.scope(self.context.check.id, time.monotonic(), budget):
+            try:
+                paths = _comparison_paths(self.context, commit)
+                carry = not paths
+                if paths:
+                    with Scratch.directory(prefix="qg-fails-first-") as directory:
+                        self.compare(commit, paths, Path(directory), evidence)
+            except SourceReadError as error:
+                evidence.refusal = error
+            except (OSError, GateError, ValueError, KeyError, TypeError) as error:
+                evidence.errors.append(str(error))
+            if not CheckDeadline.remaining(budget):
+                evidence.errors.append(f"timeout after {budget} seconds")
+        _retire_discovery(self.discoveries, self.parents, commit, carry=carry)
         return evidence
-    try:
-        evidence.preserving = _is_preserving(context.root, sha)
-        with Scratch.directory(prefix="qg-fails-first-") as directory:
-            base = Path(directory) / "repo"
-            _checkout(context.root, sha, base)
-            policy_path = base / context.config.path.name
-            base_policy = _base_policy(policy_path)
-            operation = "fails-first changed files"
-            repository = Repository(context.root)
-            paths = repository.changed_paths(sha, operation)
-            paths.update(repository.untracked_files(operation))
-            changed = _Changes(context, base, paths)
-            evidence.test_only = changed.test_only
-            if evidence.preserving:
-                findings, errors = _interface_changes(context, base, changed.production)
-                evidence.findings.extend(findings)
-                evidence.errors.extend(errors)
-            historic = _discover_base(base, base_policy, suites)
-            evidence.errors.extend(historic.errors)
-            groups = _discover_changed(context, suites.values(), historic, evidence)
-            if evidence.requires_replay():
-                groups = _with_definitions(
-                    context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
-                )
-                _replay_changed(context, sha, Path(directory) / "replay", groups, evidence)
-            _check_red_proof(context, base, changed.production, evidence)
-    except SourceReadError:
-        raise
-    except (OSError, GateError, ValueError, KeyError, TypeError) as error:
-        evidence.errors.append(str(error))
-    return evidence
+
+    def compare(
+        self, commit: Repository.Commit, paths: set[str], directory: Path, evidence: _Evidence,
+    ) -> None:
+        base = directory / "repo"
+        parent = commit.parent
+        assert parent is not None
+        _checkout(self.context.root, parent, base)
+        context = self.context
+        suites = list(self.suites.values())
+        if commit.sha != self.live:
+            target = directory / "candidate"
+            _checkout(self.context.root, commit.sha, target)
+            files, classes, _ = Inventory(target, self.context.config).classify()
+            context = replace(self.context, root=target, inventory_files=files, classes=classes)
+            suites = _base_suites(_base_policy(target / context.config.path.name), self.suites)
+        changed = _Changes(context, base, paths)
+        evidence.test_only = changed.test_only
+        if evidence.preserving:
+            findings, errors = _interface_changes(context, base, changed.production)
+            evidence.findings.extend(findings)
+            evidence.errors.extend(errors)
+        else:
+            evidence.exemptions = dict.fromkeys(commit.trailers, commit.sha)
+        if parent not in self.discoveries:
+            policy = _base_policy(base / context.config.path.name)
+            self.discoveries[parent] = _discover_base(base, policy, self.suites)
+        historic = self.discoveries[parent]
+        evidence.errors.extend(historic.errors)
+        groups = _discover_changed(context, suites, historic, evidence)
+        if commit.sha in self.parents:
+            self.discoveries[commit.sha] = evidence.discovered
+        if evidence.requires_replay():
+            groups = _with_definitions(
+                context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
+            )
+            _replay_changed(context, parent, directory / "replay", groups, evidence)
+        _check_red_proof(context, base, changed.production, evidence)
+
+
+def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) -> _Range:
+    run = CheckRun(context.check, context.prefix)
+    comparisons, live = _comparisons(context.root, sha)
+    parents = Counter(commit.parent for commit in comparisons)
+    measured = _Range(context, suites, run.result("pass"), parents, live)
+    for commit in comparisons:
+        evidence = measured.judge(commit)
+        result = run.report_leftovers(_verdict(run, evidence), evidence.leftovers)
+        result.summary = evidence.counts_text()
+        measured.record(commit, evidence, result)
+    measured.result = min(measured.failed, key=CheckResult.severity, default=measured.result)
+    if len(comparisons) > 1:
+        measured.result.summary = None
+        measured.result.reason = "; ".join(measured.errors) or None
+    elif not comparisons:
+        measured.preserving = measured.test_only = False
+        measured.result.summary = "no new tests"
+    return measured
 
 
 def _verdict(run: CheckRun, evidence: _Evidence) -> CheckResult:
+    if evidence.refusal:
+        return run.failed(evidence.refusal)
     if hidden := evidence.hidden_changes():
         return run.result(
             "fail",
-            reason=f"hidden behaviour change in a preserving commit range: {', '.join(hidden)}",
+            reason=f"hidden behaviour change in a preserving commit: {', '.join(hidden)}",
         )
     if evidence.errors:
-        return run.result(
-            "unsupported", execution="not_run", satisfied=False,
-            reason="; ".join(evidence.errors),
-        )
+        return run.not_measured("; ".join(evidence.errors))
     if reason := evidence.blocking_reason():
         return run.result("fail", reason=reason)
     reason = _TEST_ONLY_REASON if evidence.counts_only else None
     return run.result("pass", reason=reason)
 
 
-def _report(run: CheckRun, sha: str, evidence: _Evidence, unsupported: list[str]) -> CheckResult:
-    result = _verdict(run, evidence)
-    result.findings = evidence.ordered_findings()
-    result.summary = evidence.counts_text()
-    result.resolved_base = sha
-    red = () if evidence.errors else sorted(evidence.red, key=lambda test: (test.name, test.file))
-    red_names: list[str] = []
-    red_details: list[_TestDetails] = []
-    for test in red:
-        red_names.append(test.name)
-        red_details.append(test.report())
-    result.measurement = measurement_payload({
-        "new_tests": evidence.counts["new"],
-        "altered_tests": evidence.counts["altered"],
+def _kind(*, preserving: bool) -> str:
+    return "preserving" if preserving else "strict"
+
+
+def _proof(red: list[_JudgedTest], counts: Counter[_TestKind]) -> Measurement:
+    return measurement_payload({
+        "new_tests": counts["new"],
+        "altered_tests": counts["altered"],
         "proved_red": len(red),
-        "red_tests": red_names,
-        "red_test_details": red_details,
-        "unmeasured_suites": unsupported,
-        "test_only": evidence.test_only,
-        "commit_kind": ("strict", "preserving")[evidence.preserving],
+        "red_tests": [test.name for test in red],
+        "red_test_details": [test.report() for test in red],
+    })
+
+
+def _report(sha: str, measured: _Range, unsupported: list[str]) -> CheckResult:
+    result = measured.result
+    result.findings = measured.findings
+    result.resolved_base = sha
+    result.measurement = measurement_payload({
+        **_proof(measured.proved, measured.counts),
+        "commits": measured.rows, "unmeasured_suites": unsupported,
+        "test_only": measured.test_only, "commit_kind": _kind(preserving=measured.preserving),
     })
     if unsupported:
         result.record_gap("no native suite driver", len(unsupported), source="unmeasured_suites")
-    return run.report_leftovers(result, evidence.leftovers)
+    if measured.unmeasured:
+        result.reason = "; ".join(measured.errors)
+        result.record_gap(result.cause(), measured.unmeasured, source="commits")
+    return result
 
 
 def _run(
@@ -951,10 +1083,14 @@ def _run(
     suites, unsupported = _configured_suites(context.config, Languages(context.language_drivers).suites())
     sha = choice.base.commit
     try:
-        evidence = _measure(context, sha, suites)
-    except SourceReadError as error:
-        return run.failed(error)
-    return _report(run, sha, evidence, unsupported)
+        if suites:
+            evidence = _measure(context, sha, suites)
+        else:
+            result = run.not_measured("no configured suites with native test IDs")
+            evidence = _Range(context, suites, result, Counter(), preserving=False, test_only=False)
+    except (OSError, GateError, ValueError) as error:
+        return run.not_measured(str(error))
+    return _report(sha, evidence, unsupported)
 
 
 _fails_first_spec = partial(occurrence_spec, metric_version="fails-first/1")
