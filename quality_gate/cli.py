@@ -5,7 +5,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Never
 
@@ -18,7 +18,7 @@ from .files import (
     ReadRecord,
     Repository,
 )
-from .gate_result import RESULT_SCHEMA, Measurement, RunDocument, measurement_payload
+from .gate_result import RESULT_SCHEMA, RunDocument
 from .interface import table
 from .policy import Config, ConfigDocument, GateError, UsageError
 from .survey import command_survey
@@ -204,9 +204,7 @@ class _Options:
 class _Invocation:
     scope: CheckScope | None = None
     policy: ConfigDocument | None = None
-    commands: Measurement = field(
-        default_factory=lambda: measurement_payload(runner.Scratch.command_report()),
-    )
+    commands: runner.Scratch.CommandReport | None = None
 
 
 def _read_options(raw: list[str]) -> tuple[_Options, UsageError | None]:
@@ -242,7 +240,8 @@ def _print_error_document(message: str, options: _Options, invocation: _Invocati
     document = _error_document(message, policy.sha256 if policy is not None else None)
     scope = invocation.scope or options.check_scope()
     if scope is not None:
-        document = {**document, **scope.report(), "commands": invocation.commands}
+        commands = invocation.commands or runner.Scratch.command_report()
+        document = {**document, **scope.report(), "commands": commands}
     print(
         json.dumps(
             document,
@@ -362,7 +361,7 @@ def _main(raw: list[str], args: _Options) -> int:
                         with RunTools.pinned(default_lock_path()) as tools:
                             return _IDENTIFIED_COMMANDS[args.command](root, config, tools, args, invocation)
                     except GateError:
-                        invocation.commands = measurement_payload(runner.Scratch.command_report())
+                        invocation.commands = runner.Scratch.command_report()
                         raise
     except GateError as error:
         return _report_cli_error(error, args, raw, invocation)

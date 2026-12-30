@@ -52,6 +52,177 @@ class CommandLedgerTests(FixtureCase):
         ):
             return self.run_json("--only", *names)
 
+    def test_operations_reconcile_with_launches_in_one_ledger_pass(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "busy":
+                limits = runner.RunLimits(budget_seconds=10)
+                for index in range(4):
+                    runner.run(["echo", str(index)], limits=limits)
+                with runner.Scratch.changing_state():
+                    runner.run(["true"], limits=limits)
+                with mock.patch.object(runner, "_popen", side_effect=OSError("denied")):
+                    runner.run(["false"], limits=limits)
+            return stub_check_result(context.check, 1)
+
+        self.write_config(_config("busy", "idle"))
+        self.commit_all()
+        with (
+            mock.patch.object(runner, "_rows", wraps=runner._rows) as rows,
+            mock.patch.object(runner, "_popen", wraps=runner._popen) as launch,
+        ):
+            result, document = self._run_at_real_clock(_descriptor(run), "busy", "idle")
+        self.assertEqual(result.returncode, 0, output(result))
+        commands = report_object(document, "commands")
+        self.assertIn("checks", commands)
+        busy = report_object(commands, "checks", "busy")
+        self.assertEqual(report_object(commands, "checks", "idle", "operations"), {})
+        self.assertEqual(set(report_object(busy, "operations")), {"echo", "true", "false"})
+        for program, requests, starts in (("echo", 4, 4), ("true", 1, 1), ("false", 1, 0)):
+            cost = report_object(busy, "operations", program)
+            self.assertEqual((cost["requests"], cost["starts"]), (requests, starts))
+        owners = [
+            report_object(commands, group, name)
+            for group in ("checks", "phases") for name in report_object(commands, group)
+        ]
+        for owner in owners:
+            for key in ("requests", "starts", "seconds"):
+                self.assertEqual(owner[key], sum(
+                    report_field(owner, float if key == "seconds" else int, "operations", name, key)
+                    for name in report_object(owner, "operations")
+                ))
+        self.assertEqual(sum(report_field(row, int, "starts") for row in owners), launch.call_count)
+        self.assertAlmostEqual(sum(report_field(row, float, "seconds") for row in owners),
+                               report_field(commands, float, "seconds"))
+        self.assertEqual(rows.call_count, 1)
+
+    def test_git_requests_follow_the_reader_even_when_another_check_started_git(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            repository = Repository(context.root)
+            for revision in ("HEAD", "HEAD~1", "HEAD"):
+                repository.run(["-c", "color.ui=false", "show", f"{revision}:a.py"], "read old file")
+            return stub_check_result(context.check, 1)
+
+        for order in (("first", "second"), ("second", "first")):
+            self.write_config(_config(*order))
+            self.commit_all()
+            self.add_file("other.txt", order[0])
+            self.commit_all()
+            result, document = self._run_at_real_clock(_descriptor(run), *order)
+            self.assertEqual(result.returncode, 0, output(result))
+            commands = report_object(document, "commands")
+            self.assertIn("checks", commands)
+            for name, starts in zip(order, (2, 0), strict=True):
+                cost = report_object(commands, "checks", name, "operations", "git show")
+                self.assertEqual((cost["requests"], cost["starts"], cost["distinct_objects"]), (3, starts, 1))
+            self.assertEqual(commands["repeated_seconds"], 0.0)
+
+    def test_history_and_builtin_work_have_owners(self) -> None:
+        self.commit_all()
+        result, document = self.run_json("--only", "smoke")
+        self.assertEqual(result.returncode, 0, output(result))
+        commands = report_object(document, "commands")
+        self.assertIn("phases", commands)
+        history = report_object(commands, "phases", "history", "operations")
+        self.assertEqual(report_field(history, int, "git log", "starts"), 1)
+        for name in ("inventory", "hygiene"):
+            self.assertGreater(report_field(commands, int, "checks", name, "operations", "git ls-files",
+                                            "requests"), 0)
+
+    def test_wait_starts_at_last_output_close_and_supervised_wait_is_unknown(self) -> None:
+        limits = runner.RunLimits(budget_seconds=20)
+        clock = DrivenClock()
+        read = runner._read_chunk
+        alive = runner._group_alive
+        reap = runner._reap
+
+        def receive(descriptor: int) -> bytes | None:
+            chunk = read(descriptor)
+            if chunk == b"":
+                clock.now += 2.0
+            return chunk
+
+        def observe_exit(pid: int) -> bool:
+            if clock.now == 4.0:
+                clock.now += 1.0
+            return alive(pid)
+
+        def cleanup(child: subprocess.Popen[bytes]) -> str | None:
+            clock.now += 3.0
+            return reap(child)
+
+        supervisor = runner.ProcessSupervisor
+        with runner.Scratch.run():
+            with (
+                clock.driving(), mock.patch.object(runner, "_read_chunk", receive),
+                mock.patch.object(runner, "_group_alive", observe_exit),
+                mock.patch.object(runner, "_reap", cleanup),
+            ):
+                runner.run(["true"], limits=limits)
+            with supervisor.supervise(supervisor.Mode.INHERITED) as workers:
+                workers.start(["false"]).wait()
+            commands = runner.Scratch.command_report()
+        self.assertIn("phases", commands)
+        costs = report_object(commands, "phases", "setup", "operations")
+        self.assertEqual(report_field(costs, float, "true", "seconds"), 8.0)
+        self.assertEqual(report_field(costs, float, "true", "wait_seconds"), 4.0)
+        self.assertIsNone(report_object(costs, "false")["wait_seconds"])
+        self.assertEqual(report_field(costs, int, "false", "starts"), 1)
+
+    def test_digest_tracks_selected_live_paths_and_bytes_before_commands(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            self.add_file("a.py", "changed = True\n")
+            runner.run(["true"], limits=runner.RunLimits(budget_seconds=10))
+            return stub_check_result(context.check, 1)
+
+        def digest() -> str:
+            result, document = self._run_at_real_clock(descriptor, "sources")
+            self.assertEqual(result.returncode, 0, output(result))
+            commands = report_object(document, "commands")
+            self.assertIn("checks", commands)
+            return report_field(commands, str, "checks", "sources", "selection_digest")
+
+        descriptor = dataclasses.replace(_descriptor(run), judges_non_code=False)
+        self.write_config(_config("sources"))
+        self.commit_all()
+        before = digest()
+        changed = digest()
+        self.assertNotEqual(before, changed)
+        self.add_file("README.md", "unrelated\n")
+        self.assertEqual(digest(), changed)
+        (self.repo / "a.py").rename(self.repo / "renamed.py")
+        self.assertNotEqual(digest(), changed)
+
+    def test_comparison_checks_have_unknown_selection(self) -> None:
+        self.write_config('schema = 2\n[checks.depth]\nadapter = "module_depth"\n')
+        self.commit_all()
+        result, document = self.run_json("--only", "depth")
+        self.assertEqual(result.returncode, 0, output(result))
+        commands = report_object(document, "commands")
+        self.assertIn("checks", commands)
+        self.assertIsNone(report_object(commands, "checks", "depth")["selection_digest"])
+
+    def test_log_ranks_three_pairs_by_starts_and_omits_singletons(self) -> None:
+        def run(context: AdapterContext) -> CheckResult:
+            for program, count in (("echo", 9), ("true", 8), ("false", 7), ("pwd", 6), ("whoami", 1)):
+                for _ in range(count):
+                    runner.run([program], limits=runner.RunLimits(budget_seconds=10))
+            return stub_check_result(context.check, 1)
+
+        self.write_config(_config("busy"))
+        with mock.patch.dict(adapters.ADAPTERS, {_ADAPTER: _descriptor(run)}):
+            result, _ = self.run_json("--only", "busy")
+        self.assertEqual(result.returncode, 0, output(result))
+        lines = [line for line in result.stderr.splitlines() if line.startswith("check: commands:")]
+        self.assertEqual(lines, [
+            f"check: commands: busy: {program} ({count} requests, {count} starts, 0.000s)"
+            for program, count in (("echo", 9), ("true", 8), ("false", 7))
+        ])
+
+    def test_standard_names_unseen_in_process_work(self) -> None:
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertIn("work inside the gate process that starts no program", result.stdout)
+
     def test_report_lists_repeated_questions_costs_checks_and_the_costliest_ten(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
             if context.check.id == "alpha":

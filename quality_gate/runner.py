@@ -125,33 +125,48 @@ class _Scratch:
                 files[path] = _command_input(path, self._normalize(str(path)))
         return normalized
 
+    def owner(self, program: str) -> JsonObject:
+        scope = _check_deadline.get()
+        check, phase = _owner.get()
+        verb = _sharing.get()
+        operation = self._normalize(program)
+        if verb and not _changing.get():
+            operation = f"{operation} {verb}"
+        return {"operation": operation, "check": scope.check if scope else check, "phase": phase}
+
     def ask(
-        self, argv: Sequence[str], cwd: os.PathLike[str] | str | None, tools: tuple[str, str],
+        self, argv: Sequence[str], cwd: os.PathLike[str] | str | None, env: dict[str, str] | None,
         stdin: bytes | None,
     ) -> _Question:
-        """Take the question before launching a child or consulting the run's answers."""
+        """Count even a refused request before consulting the run's answers."""
+        owner = self.owner(argv[0])
         started = time.monotonic()
-        files: dict[Path, JsonObject] = {}
         try:
-            identities = list(map(self._tool, dict.fromkeys(tools)))
-            folder = self._identify(os.path.abspath("." if cwd is None else cwd), files)
-            arguments = [self._identify(arg, files) for arg in argv[1:]]
-        except OSError as error:
-            raise UsageError(f"{argv[0]}: cannot identify command inputs: {error}") from error
-        input_digest, size = (None, 0) if stdin is None else (hashlib.sha256(stdin).hexdigest(), len(stdin))
-        record = {
-            "program": self._normalize(argv[0]),
-            "tool": identities[0][0],
-            "tool_sha256": hashlib.sha256(json.dumps(identities).encode()).hexdigest(),
-            "arguments": arguments,
-            "folder": folder,
-            "input": input_digest,
-            "input_bytes": size,
-            "files": list(files.values()),
-        }
-        question = _Question(self.commands, json.dumps(record, separators=(",", ":")), _changing.get())
-        _append(self.commands, {"question_seconds": time.monotonic() - started})
-        return question
+            tools = _require_executable(argv, cwd, env)
+            files: dict[Path, JsonObject] = {}
+            try:
+                identities = list(map(self._tool, dict.fromkeys(tools)))
+                folder = self._identify(os.path.abspath("." if cwd is None else cwd), files)
+                arguments = [self._identify(arg, files) for arg in argv[1:]]
+            except OSError as error:
+                raise UsageError(f"{argv[0]}: cannot identify command inputs: {error}") from error
+            input_digest, size = (
+                (None, 0) if stdin is None else (hashlib.sha256(stdin).hexdigest(), len(stdin))
+            )
+            record = {
+                "program": self._normalize(argv[0]),
+                "tool": identities[0][0],
+                "tool_sha256": hashlib.sha256(json.dumps(identities).encode()).hexdigest(),
+                "arguments": arguments,
+                "folder": folder,
+                "input": input_digest,
+                "input_bytes": size,
+                "files": list(files.values()),
+            }
+            text = json.dumps(record, separators=(",", ":"))
+            return _Question(self.commands, text, _changing.get(), owner)
+        finally:
+            _append(self.commands, {**owner, "question_seconds": time.monotonic() - started})
 
 
 _scratch: contextvars.ContextVar[_Scratch | None] = contextvars.ContextVar("scratch", default=None)
@@ -179,7 +194,10 @@ def _command_input(path: Path, name: str) -> JsonObject:
     }
 
 
-_sharing: contextvars.ContextVar[bool] = contextvars.ContextVar("share_answer", default=False)
+_owner: contextvars.ContextVar[tuple[str | None, str]] = contextvars.ContextVar(
+    "command_owner", default=(None, "setup"),
+)
+_sharing: contextvars.ContextVar[str | None] = contextvars.ContextVar("share_answer", default=None)
 _changing: contextvars.ContextVar[bool] = contextvars.ContextVar("changing_state", default=False)
 
 
@@ -196,11 +214,12 @@ class _Question:
     directory: Path
     text: str
     changing: bool
+    owner: JsonObject
 
     @property
     def share(self) -> bool:
         """Only a stable reader may consume a prior answer."""
-        return _sharing.get() and not self.changing
+        return _sharing.get() is not None and not self.changing
 
     @contextlib.contextmanager
     def answer(self, capture_limit: int | None) -> Iterator[Path]:
@@ -211,12 +230,17 @@ class _Question:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield path
 
-    def record(self, check: str | None, started: float, seconds: float) -> None:
-        """Count a launched command once, in start order even when checks finish out of order."""
-        _append(self.directory, {
-            "question": None if self.changing else self.text,
-            "check": check, "started": started, "seconds": seconds,
-        })
+
+def _record(question: _Question | None, started: float, output_end: float | None) -> None:
+    """Count a launched command once, in start order even when checks finish out of order."""
+    if question is None:
+        return
+    end = time.monotonic()
+    _append(question.directory, {
+        **question.owner, "wait_seconds": None if output_end is None else end - output_end,
+        "question": None if question.changing else question.text,
+        "started": started, "seconds": end - started,
+    })
 
 
 def _append(directory: Path, row: JsonObject) -> None:
@@ -235,12 +259,20 @@ class _Occurrence:
     check: str | None
 
 
-class _CommandReport(TypedDict):
+class _OperationReport(TypedDict):
+    requests: int
+    starts: int
     seconds: float
-    question_seconds: float
-    repeated_seconds: float
-    repeated: list[JsonObject]
-    other_seconds: float
+    wait_seconds: float | None
+    distinct_objects: NotRequired[int]
+
+
+class _Breakdown(TypedDict):
+    requests: int
+    starts: int
+    seconds: float
+    operations: dict[str, _OperationReport]
+    selection_digest: str | None
 
 
 def _rows() -> Iterator[JsonObject]:
@@ -281,22 +313,75 @@ class _Repeat:
         return {**self.question, "seconds": self.seconds, "count": self.count, "checks": list(self.checks)}
 
 
+@dataclass
+class _Operation:
+    requests: int = 0
+    starts: int = 0
+    seconds: float = 0.0
+    wait: float | None = 0.0
+    objects: set[str] = field(default_factory=set)
+
+    def started(self, seconds: float, wait_seconds: float | None) -> None:
+        self.starts += 1
+        self.seconds += seconds
+        self.wait = None if self.wait is None or wait_seconds is None else self.wait + wait_seconds
+
+    def report(self) -> _OperationReport:
+        cost = _OperationReport(
+            requests=self.requests, starts=self.starts, seconds=self.seconds, wait_seconds=self.wait,
+        )
+        if self.objects:
+            cost["distinct_objects"] = len(self.objects)
+        return cost
+
+
+class _CommandCosts:
+    def __init__(self, digest: str | None = None) -> None:
+        self.digest = digest
+        self.operations: dict[str, _Operation] = defaultdict(_Operation)
+
+    def report(self) -> _Breakdown:
+        costs = self.operations.values()
+        return _Breakdown(
+            requests=sum(cost.requests for cost in costs), starts=sum(cost.starts for cost in costs),
+            seconds=sum((cost.seconds for cost in costs), 0.0), selection_digest=self.digest,
+            operations={name: cost.report() for name, cost in self.operations.items()},
+        )
+
+
+def _breakdowns(owners: Mapping[str, _CommandCosts]) -> dict[str, _Breakdown]:
+    return {name: work.report() for name, work in owners.items()}
+
+
 class _Totals:
-    def __init__(self) -> None:
+    def __init__(self, selections: Iterable[tuple[str, str | None]]) -> None:
         self.seconds = 0.0
         self.question_seconds = 0.0
+        self.checks: dict[str, _CommandCosts] = defaultdict(_CommandCosts)
+        for name, digest in selections:
+            self.checks[name] = _CommandCosts(digest)
+        self.phases: dict[str, _CommandCosts] = defaultdict(_CommandCosts)
         self.groups: dict[str, list[_Occurrence]] = defaultdict(list)
 
     def add(self, row: JsonObject) -> None:
+        check = optional_field(row["check"], str, "command check")
+        phase = json_field(row["phase"], str, "phase")
+        work = self.checks[check] if check is not None else self.phases[phase]
+        operation = work.operations[json_field(row["operation"], str, "operation")]
+        if "object" in row:
+            operation.objects.add(json_field(row["object"], str, "object"))
+            return
         if "question_seconds" in row:
+            operation.requests += 1
             self.question_seconds += json_field(row["question_seconds"], float, "question time")
             return
         seconds = json_field(row["seconds"], float, "command seconds")
+        operation.started(seconds, optional_field(row["wait_seconds"], float, "output wait"))
         self.seconds += seconds
         if row["question"] is not None:
             self.groups[json_field(row["question"], str, "command question")].append(_Occurrence(
                 json_field(row["started"], float, "command start"), seconds,
-                optional_field(row["check"], str, "command check"),
+                check,
             ))
 
     def repeats(self) -> Iterator[_Repeat]:
@@ -310,6 +395,16 @@ class Scratch:
 
     LEFTOVER = "leftover"
     TEMPORARY_PATH_LIMIT = 10
+
+    class CommandReport(TypedDict):
+        """Account for every command by owner and retain the most expensive repeated questions."""
+        checks: dict[str, _Breakdown]
+        phases: dict[str, _Breakdown]
+        seconds: float
+        question_seconds: float
+        repeated_seconds: float
+        repeated: list[JsonObject]
+        other_seconds: float
 
     class CleanupError(UsageError):
         """Signal that the run completed and its scratch could not be removed."""
@@ -348,9 +443,25 @@ class Scratch:
 
     @staticmethod
     @contextlib.contextmanager
-    def shared_answer() -> Iterator[None]:
+    def owner(*, check: str | None = None, phase: str = "") -> Iterator[None]:
+        """Name work outside a check deadline without changing its execution budget."""
+        token = _owner.set((check, phase))
+        try:
+            yield
+        finally:
+            _owner.reset(token)
+
+    @staticmethod
+    def read_object(program: str, content: bytes) -> None:
+        """Count distinct historical contents without retaining their bytes."""
+        if active := _scratch.get():
+            _append(active.commands, {**active.owner(program), "object": hashlib.sha256(content).hexdigest()})
+
+    @staticmethod
+    @contextlib.contextmanager
+    def shared_answer(verb: str = "") -> Iterator[None]:
         """Reuse completed answers to read-only commands with captured output."""
-        token = _sharing.set(True)
+        token = _sharing.set(verb)
         try:
             yield
         finally:
@@ -367,13 +478,14 @@ class Scratch:
             _changing.reset(token)
 
     @staticmethod
-    def command_report() -> _CommandReport:
+    def command_report(selections: Iterable[tuple[str, str | None]] = ()) -> CommandReport:
         """Summarize all command time and the ten most expensive repeated questions."""
-        totals = _Totals()
+        totals = _Totals(selections)
         for row in _rows():
             totals.add(row)
         repeats = sorted(totals.repeats(), key=_Repeat.order)
-        return _CommandReport(
+        return Scratch.CommandReport(
+            checks=_breakdowns(totals.checks), phases=_breakdowns(totals.phases),
             seconds=totals.seconds, question_seconds=totals.question_seconds,
             repeated_seconds=sum((item.seconds for item in repeats), 0.0),
             repeated=[item.document() for item in repeats[:_REPEATED_LIMIT]],
@@ -1538,12 +1650,6 @@ def _require_executable(
     return path, _executable_file(interpreter, [os.path.join(directory, interpreter)])
 
 
-def _record(question: _Question | None, started: float, seconds: float) -> None:
-    if question is not None:
-        scope = _check_deadline.get()
-        question.record(scope.check if scope is not None else None, started, seconds)
-
-
 class _SupervisedChild(subprocess.Popen[bytes]):
     observation: tuple[_Question, float] | None = None
 
@@ -1551,7 +1657,7 @@ class _SupervisedChild(subprocess.Popen[bytes]):
         if self.observation is not None and self.returncode is not None:
             question, started = self.observation
             self.observation = None
-            _record(question, started, time.monotonic() - started)
+            _record(question, started, None)
 
     @override
     def poll(self) -> int | None:
@@ -1596,11 +1702,12 @@ class ProcessSupervisor:
         The child itself starts with the caller's signal mask.
         """
         routing = ProcessSupervisor.Options() if options is None else options
-        tools = _require_executable(argv, routing.cwd, routing.env)
         question = None
         if active := _scratch.get():
             with Scratch.changing_state():
-                question = active.ask(argv, routing.cwd, tools, None)
+                question = active.ask(argv, routing.cwd, routing.env, None)
+        else:
+            _require_executable(argv, routing.cwd, routing.env)
         launch = subprocess.Popen if question is None else _SupervisedChild
         with _blocked_worker_signals() as caller_mask:
             started = time.monotonic()
@@ -1684,6 +1791,7 @@ class _DrainState:
     program: InitVar[str]
     tail: bytearray = field(default_factory=bytearray)
     execution: str = "completed"
+    output_end: float | None = None
     terminated_at: float | None = None
     hard_deadline: float | None = None
     signal_failure: str | None = None
@@ -1762,10 +1870,14 @@ def _read_ready(
                 del streams[name]
 
 
-def _finished(process: subprocess.Popen[bytes], selector: selectors.BaseSelector) -> bool:
+def _finished(
+    process: subprocess.Popen[bytes], selector: selectors.BaseSelector, state: _DrainState, now: float,
+) -> bool:
     """Whether the leader exited and its group is gone; cleanup reports a group it cannot inspect."""
     if selector.get_map():
         return False
+    if state.output_end is None:
+        state.output_end = now
     if process.poll() is None:
         return False
     try:
@@ -1829,7 +1941,7 @@ def _drain(
     while True:
         now = time.monotonic()
         state.advance(now, process.pid)
-        if _finished(process, pipes.selector):
+        if _finished(process, pipes.selector, state, now):
             break
         if state.past_hard_deadline(now):
             break
@@ -2030,12 +2142,11 @@ class _CommandRequest:
             return None
         environment = self.env if isinstance(self.env, dict) else None
         try:
-            tools = _require_executable(self.argv, self.cwd, environment)
+            return active.ask(self.argv, self.cwd, environment, self.stdin)
         except FileNotFoundError as error:
             if error.filename == self.argv[0]:
                 _record_missing_command(self.argv[0], self.cwd, environment)
             raise
-        return active.ask(self.argv, self.cwd, tools, self.stdin)
 
 
 def _read_answer(path: Path, argv: tuple[str, ...]) -> RunResult:
@@ -2193,4 +2304,4 @@ def _run_command(
         _report_cleanup(error, _stop_adopted(known), diagnostics, group=(process.pid, group_error))
         raise
     finally:
-        _record(question, started, time.monotonic() - started)
+        _record(question, started, state.output_end)

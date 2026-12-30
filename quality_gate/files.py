@@ -732,10 +732,13 @@ class Repository:
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
         return ["--git-dir", str(directory), "--attr-source", empty_tree]
 
-    def _launch_git(self, argv: list[str]) -> RunResult:
+    def _launch_git(self, argv: list[str], verb: str) -> RunResult:
         launch = run if self.execute is None else self.execute
-        with Scratch.shared_answer():
-            return launch(argv, env=self.env, limits=self.limits)
+        with Scratch.shared_answer(verb):
+            result = launch(argv, env=self.env, limits=self.limits)
+            if verb in {"show", "cat-file"} and result.returncode == 0 and not result.output_truncated:
+                Scratch.read_object(argv[0], result.stdout)
+            return result
 
     def _run_git(
         self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
@@ -768,13 +771,13 @@ class Repository:
             *worktree,
             *args,
         ]
-        result = self._launch_git(argv)
+        result = self._launch_git(argv, args[_git_command_index(args)])
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed:
             if result.returncode in expected:
                 return result
             if ability := _unsupported_git_ability(result.stderr_text, args):
-                version = self._launch_git(["git", "--version"]).stdout_text.strip()
+                version = self._launch_git(["git", "--version"], "").stdout_text.strip()
                 raise UsageError(f"{version} does not support {ability}")
         detail = _git_failure_detail(result, expected)
         raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
@@ -1148,7 +1151,13 @@ def _worktree_digest(content: bytes | None, expected: str | None) -> str | None:
     if content is None or expected is None:
         return None
     algorithm = "sha1" if len(expected) == 40 else "sha256"
-    return hashlib.new(algorithm, f"blob {len(content)}\0".encode() + content).hexdigest()
+    return _blob_name(content, algorithm)
+
+
+def _blob_name(content: bytes, algorithm: str) -> str:
+    digest = hashlib.new(algorithm, f"blob {len(content)}\0".encode())
+    digest.update(content)
+    return digest.hexdigest()
 
 
 @dataclass
@@ -1736,10 +1745,22 @@ class InventoryClasses(dict[str, str]):
     ) -> None:
         super().__init__(classes)
         self.gitlinks = gitlinks
+        self._blobs: dict[str, str] = {}
         self.tracked = frozenset(tracked)
         self.code_paths = frozenset(path for path, source in sources.items() if source.code)
         self.tracked_code_paths = self.code_paths & tracked
         self.languages: dict[str, str | None] = {path: source.language for path, source in sources.items()}
+
+    def identify(self, path: str, content: bytes) -> None:
+        """Use Git SHA-256 blob names for live inventory bytes, including unstaged changes."""
+        self._blobs[path] = _blob_name(content, "sha256")
+
+    def selection_digest(self, paths: list[str]) -> str | None:
+        """Identify a sorted selection only when inventory saw every input."""
+        if not self._blobs.keys() >= set(paths):
+            return None
+        pairs = [(path, self._blobs[path]) for path in paths]
+        return hashlib.sha256(json.dumps(pairs, separators=(",", ":")).encode()).hexdigest()
 
     def detected_languages(self) -> dict[str, list[str]]:
         """Group the inventoried source files by their known language."""

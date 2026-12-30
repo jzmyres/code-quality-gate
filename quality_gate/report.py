@@ -430,6 +430,20 @@ def _change_cost_line(cost: dict[str, int | dict[str, str]]) -> str:
     return f"check: change cost: {fields}".rstrip()
 
 
+def _print_commands(commands: runner.Scratch.CommandReport | None) -> None:
+    if commands is None:
+        return
+    ranked = sorted(
+        (-cost["starts"], owner, name, cost["requests"], cost["seconds"])
+        for owner, work in chain(commands["checks"].items(), commands["phases"].items())
+        for name, cost in work["operations"].items()
+        if cost["starts"] > 1
+    )
+    for order, owner, name, requests, seconds in ranked[:3]:
+        pair = _one_line(f"{owner}: {name}")
+        print(f"check: commands: {pair} ({requests} requests, {-order} starts, {seconds:.3f}s)", flush=True)
+
+
 def publish_check(
     document: gate_result.RunDocument, results: list[CheckResult], *, json_output: bool,
 ) -> None:
@@ -439,6 +453,7 @@ def publish_check(
     if json_output:
         print(json.dumps(document, indent=2, allow_nan=False), flush=True)
     with output_stream(json_output=json_output):
+        _print_commands(document.get("commands"))
         if cost := document.get("change_cost"):
             print(_change_cost_line(cost), flush=True)
         if document["scope"] == "targeted" and document["widening_reasons"]:

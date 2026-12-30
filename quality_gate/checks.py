@@ -51,6 +51,7 @@ from .files import (
     SourceLanguage,
     Violation,
     partition_languages,
+    select_files,
     selection_classes,
     source_languages,
 )
@@ -503,6 +504,17 @@ class CheckOptions:
 _DEFAULT_CHECK_OPTIONS = CheckOptions()
 
 
+def _selection_digest(context: AdapterContext, descriptor: AdapterDescriptor) -> str | None:
+    if descriptor.needs_suite or descriptor.compares or descriptor.affected_by_change:
+        return None
+    if not isinstance(context.classes, InventoryClasses):
+        return None
+    paths, _ = select_files(
+        context.config, context.check, context.files, context.classes, context.language_drivers,
+    )
+    return context.classes.selection_digest(paths)
+
+
 def _run_check(
     check: CheckDef,
     *,
@@ -541,6 +553,7 @@ def _run_check(
             selection_note=narrowing.selection_note(check),
         )
         try:
+            digest = _selection_digest(context, descriptor)
             with runner.missing_tools(SourceLanguage.of_interpreter) as missing:
                 empty = empty_class_selection(context)
                 if empty is None:
@@ -557,6 +570,7 @@ def _run_check(
                         reason=reason, measurement={_FILES_MEASURED: 0},
                     )
                     result.duration_seconds = 0.0
+            result.selection_digest = digest
             ledger.record(context, descriptor, result, missing)
             result.reports_function_measurements = descriptor.reports_function_measurements
             result.coverage_scored_functions = descriptor.coverage_scored_functions
@@ -699,7 +713,8 @@ class CheckProgress:
         if self._pending is not None:
             self._pending[name] = None
             self.start(name)
-        yield
+        with Scratch.owner(phase=name):
+            yield
         if self._pending is not None:
             self._complete(name, "completed")
 
@@ -1215,6 +1230,7 @@ def _inventory_row(
         violations.append(Violation.unreadable(path, str(error)))
         return row
     if raw is not None:
+        classes.identify(path, raw)
         if b"\x00" in raw:
             row[ResultField.KIND] = "binary"
         else:
@@ -1445,7 +1461,8 @@ def _run_builtins(
     reported: Sequence[Violation | GateError] = violations
     rows = []
     try:
-        files, classified, violations = Inventory(root, config).classify()
+        with Scratch.owner(check=Builtin.INVENTORY):
+            files, classified, violations = Inventory(root, config).classify()
         reported = violations
         classes = classified
         rows = [_inventory_row(root, path, classified, violations) for path in files]
@@ -1466,7 +1483,8 @@ def _run_builtins(
     results.append(inventory)
     progress.start(Builtin.HYGIENE)
     hygiene_start = time.monotonic()
-    hygiene = Inventory(root, config).hygiene()
+    with Scratch.owner(check=Builtin.HYGIENE):
+        hygiene = Inventory(root, config).hygiene()
     result = _builtin_result(
         Builtin.HYGIENE,
         messages=hygiene.messages,
@@ -1569,7 +1587,6 @@ def _attach_run_measurements(
     base = _change_cost_base(selection.scope)
     if base is not None:
         document["change_cost"] = measure_change_cost(root, base, revision)
-    document["commands"] = measurement_payload(Scratch.command_report())
 
 
 def _run_check_engine(
@@ -1674,6 +1691,7 @@ def command_check(
         progress.end(ExecutionOutcome.RUN_ERROR)
         raise
     with progress.phase("result"):
+        document["commands"] = Scratch.command_report((row.id, row.selection_digest) for row in results)
         report.publish_check(document, results, json_output=json_output)
     progress.end(document["decision"])
     return code

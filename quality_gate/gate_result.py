@@ -254,6 +254,7 @@ class CheckResult:
     excluded_lines: dict[str, tuple[int, ...]] | None = None
     test_sources: frozenset[str] | None = None
     test_selection: frozenset[str] | None = None
+    selection_digest: str | None = None
     resolved_base: str | None = None
     declared_location_coverage: str = "none"
     reports_function_measurements: bool = False
@@ -864,7 +865,7 @@ class RunDocument(CheckScope.Report, total=False):
     omitted: list[str]
     preflight: Measurement
     change_cost: dict[str, int | dict[str, str]]
-    commands: Measurement
+    commands: runner.Scratch.CommandReport
     ledger: list[LedgerEntry]
     rules: Measurement
 

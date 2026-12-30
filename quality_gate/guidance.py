@@ -232,6 +232,7 @@ def general_lines(guidance: Guidance) -> list[str]:
     return [
         "Fix order:", *general["order"], "Principles:", *general["principles"],
         *_refusal_lines(general["refused"]),
+        "Command counts do not see work inside the gate process that starts no program.",
     ]
 
 
