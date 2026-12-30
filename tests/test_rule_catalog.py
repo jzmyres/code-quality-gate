@@ -10,6 +10,7 @@ from support import (
     report_rows, stub_check_result,
 )
 from support_adapters import CATALOG, STUB_ADAPTER
+from typing import override
 
 from quality_gate import files, module_depth, shape
 from quality_gate.adapter_core import AdapterContext
@@ -369,6 +370,7 @@ class Sample(unittest.TestCase):
 class RuleCatalogTests(FixtureCase):
     """Run the gate over trees that together break every catalog rule."""
 
+    @override
     def _prepare_repo(self) -> None:
         super()._prepare_repo()
         self.git("commit", "--allow-empty", "-q", "-m", "empty base")

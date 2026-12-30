@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import subprocess
+from typing import override
 
 
 from support import report_value
@@ -192,6 +193,7 @@ class MeasurementTests(FixtureCase):
 
 
 class SourceCharsCheckTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(source_chars_config())

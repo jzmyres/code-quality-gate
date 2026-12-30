@@ -22,6 +22,7 @@ from support import (
     syntax_node,
 )
 from support_json import report_object, report_rows
+from typing import override
 
 from quality_gate import (
     adapters, elisp_lang, languages, python_lang, shell_lang, thresholds as ratchet, variant_dispatch,
@@ -445,6 +446,7 @@ def load(records):
 
 
 class VariantCase(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config())
@@ -1377,6 +1379,7 @@ class VocabularyLiteralTests(VariantCase):
                 f'{row["location"]} uses "alpha" outside its owning table owner.py:1 TABLE', witness,
             )
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config())
@@ -1573,6 +1576,7 @@ class VocabularyReferenceTests(unittest.TestCase):
 
 
 class LispDispatchTests(VariantCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config())
@@ -1733,6 +1737,7 @@ class LispDispatchTests(VariantCase):
 
 
 class ShellDispatchTests(VariantCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(variant_config())

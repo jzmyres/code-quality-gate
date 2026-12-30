@@ -6,6 +6,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 from unittest import TestCase, mock
+from typing import override
 
 from quality_gate import checks, gate_result, map_rows, python_crap
 from quality_gate.adapters import ADAPTERS
@@ -312,6 +313,7 @@ class MapRowTests(TestCase):
 
 
 class RepoMapTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()

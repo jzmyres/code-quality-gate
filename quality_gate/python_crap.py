@@ -1047,9 +1047,7 @@ def _measure_crap(
     for record in records:
         lines = record.extra_fields[EXCLUDED_LINES]
         assert isinstance(lines, (tuple, list))
-        excluded_by_file.setdefault(record.path, set()).update(
-            line for line in lines if isinstance(line, int)
-        )
+        excluded_by_file.setdefault(record.path, set()).update(lines)
     return CrapFacts(
         records,
         excluded_lines={path: tuple(sorted(lines)) for path, lines in excluded_by_file.items()},

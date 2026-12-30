@@ -5,6 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from unittest import mock
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -26,6 +27,7 @@ adapter = "{CHECK}"
 
 
 class CompatShimsTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(CONFIG)

@@ -7,7 +7,7 @@ import sys
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Never
+from typing import Never, override
 
 from . import checks, runner
 from .adapters import (
@@ -51,6 +51,7 @@ class _StoreOnce(argparse.Action):
 
     given = False
 
+    @override
     def __call__(
         self,
         parser: argparse.ArgumentParser,
@@ -68,9 +69,11 @@ class _StoreOnce(argparse.Action):
 class _OptionParser(argparse.ArgumentParser):
     """An argument parser whose options store once by default and whose errors are UsageError."""
 
+    @override
     def error(self, message: str) -> Never:
         raise UsageError(f"{self.prog}: {message}")
 
+    @override
     def register(
         self,
         registry_name: str,

@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from importlib import import_module
 from types import SimpleNamespace
 from unittest import mock
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -54,6 +55,7 @@ _DEFAULT_SHELL_TIMING = _ShellTiming()
 
 
 class CommentsTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / ".gitignore").unlink()

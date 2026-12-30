@@ -25,7 +25,7 @@ from .elisp_tests import (
     sum_edebug_definitions,
 )
 from .suite_evidence import EdebugDefinition
-from .json_input import JsonObject, load_json
+from .json_input import JsonObject, JsonValue, load_json
 from .policy import CHECK_BUDGET_SECONDS, GateError
 from .run_state import RunState, read_result
 from .runner import ExecutionOutcome, RunLimits, RunResult, CheckDeadline, run
@@ -79,7 +79,7 @@ def _definition_numbers(item: JsonObject) -> bool:
     return False
 
 
-def _identity_pair[Value](item: Value) -> bool:
+def _identity_pair(item: JsonValue) -> bool:
     match item:
         case [str() | None, int(occurrence)]:
             return _positive_integer(occurrence)

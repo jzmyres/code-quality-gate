@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from dataclasses import dataclass
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, override
 
 from support import FixtureCase, report_rows, report_strings
 
@@ -199,6 +199,7 @@ class IsolatedLanguageTests(_AcceptanceCase):
     runs: ClassVar[dict[tuple[str | None, tuple[str, ...]], subprocess.CompletedProcess[str]]]
 
     @classmethod
+    @override
     def setUpClass(cls) -> None:
         """Share each full run between the acceptance and rule coverage assertions."""
         super().setUpClass()

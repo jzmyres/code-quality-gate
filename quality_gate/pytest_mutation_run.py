@@ -10,10 +10,11 @@ import os
 import sys
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
+from importlib import import_module
 from operator import attrgetter
 from pathlib import Path as Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Protocol
+from typing import Protocol
 
 
 _collected_filename = attrgetter("obj.__file__")
@@ -234,22 +235,15 @@ def _parse_invocation(argv: list[str]) -> _Invocation:
 
 def _main(argv: list[str]) -> int:
     invocation = _parse_invocation(argv)
-    loaded: ModuleType | None = None
-    if not TYPE_CHECKING:
-        try:
-            import pytest
-        except ImportError as error:
-            invocation.report.write_text(json.dumps({
-                "collected": [], "executed": [], "assertions": [],
-                "errors": [f"pytest is unavailable: {error}"],
-                "unavailable": True,
-            }), encoding="utf-8")
-            return 1
-        loaded = pytest
-    else:
-        raise AssertionError("pytest runs in the mutation child")
-    assert loaded is not None
-    pytest_module = loaded
+    try:
+        pytest_module = import_module("pytest")
+    except ImportError as error:
+        invocation.report.write_text(json.dumps({
+            "collected": [], "executed": [], "assertions": [],
+            "errors": [f"pytest is unavailable: {error}"],
+            "unavailable": True,
+        }), encoding="utf-8")
+        return 1
     sys.path[:] = invocation.import_path
     files, functions = _selected_tests(invocation.copy, invocation.tests)
     evidence = _Evidence(

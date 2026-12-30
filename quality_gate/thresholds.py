@@ -4,7 +4,7 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Protocol
+from typing import Protocol, override
 
 from .policy import GateError as GateError
 from .policy import JsonValue, UnsupportedError
@@ -36,6 +36,7 @@ class Location:
         """Expose the source path and inclusive line bounds in a finding record."""
         return {"path": self.path, "start_line": self.start_line, "end_line": self.end_line}
 
+    @override
     def __str__(self) -> str:
         if self.start_line == self.end_line:
             return f"{self.path}:{self.start_line}"

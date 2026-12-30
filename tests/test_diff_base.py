@@ -5,6 +5,7 @@ import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
+from typing import override
 
 from support import report_value
 from support import (
@@ -49,6 +50,7 @@ def combined_config() -> str:
 
 
 class OneResolutionTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(combined_config())

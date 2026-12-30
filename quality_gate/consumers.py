@@ -9,7 +9,7 @@ from . import languages, programs
 from .adapter_core import AdapterContext, refuse_language, run_readers, skip_language
 from .files import partition_languages
 from .launches import COMPUTED, ContractLookup, Entry, Launch, LaunchDriver, command_launches
-from .policy import ConfigDocument, DeclaredSuite, PolicyTable
+from .policy import AdapterSpec, ConfigDocument, DeclaredSuite, PolicyTable
 
 
 def _launches(
@@ -24,9 +24,10 @@ def _launches(
         missing=skip_language,
     )
     for check in context.config.checks.values():
-        if isinstance(check.spec, DeclaredSuite):
+        spec: AdapterSpec | DeclaredSuite = check.spec
+        if isinstance(spec, DeclaredSuite):
             yield from command_launches(
-                context.config.path.name, 1, check.spec.declared_paths, contracts=contracts,
+                context.config.path.name, 1, spec.declared_paths, contracts=contracts,
             )
 
 

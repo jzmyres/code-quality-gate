@@ -8,7 +8,7 @@ import unittest
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, override
 
 from support import GATE
 from support_rewrites import rewrites
@@ -115,6 +115,7 @@ def _diagnostics(examples: _Examples) -> dict[str, set[str]]:
     """Run the delegated tools once on independent modules under the same policy."""
     inputs: dict[str, str] = {}
     owners: dict[str, str] = {}
+    message = ""
     for index, (name, fixture) in enumerate(examples.items()):
         (commits,) = rewrites(fixture.commits)
         ((message, files),) = commits
@@ -147,6 +148,7 @@ class CatalogRewriteTests(unittest.TestCase):
     diagnostics: ClassVar[dict[str, set[str]]]
 
     @classmethod
+    @override
     def setUpClass(cls) -> None:
         cls.parts = _parts()
         cls.diagnostics = {}

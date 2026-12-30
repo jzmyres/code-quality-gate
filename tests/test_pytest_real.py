@@ -17,6 +17,7 @@ from support import FixtureCase, SHARD_RUNNER, output, report_rows, report_value
 from support_crap import crap_config
 from support_pytest import PYTEST_RUN, create_pytest_venv, pinned_pytest_directories, pytest_config
 from support_python_tests import tests_config
+from typing import override
 
 from quality_gate import adapters, runner as gate_runner, test_results
 from quality_gate.adapter_core import AdapterContext, SelectedRun
@@ -30,6 +31,7 @@ class PytestRealTests(FixtureCase):
     pytest_python: Path
 
     @classmethod
+    @override
     def setUpClass(cls) -> None:
         """Provision one disposable virtual environment with the pinned pytest wheels."""
         super().setUpClass()
@@ -37,11 +39,13 @@ class PytestRealTests(FixtureCase):
         cls.addClassCleanup(temporary.cleanup)
         cls.pytest_python = create_pytest_venv(Path(temporary.name) / "venv")
 
+    @override
     def setUp(self) -> None:
         """Expose the pinned tool cache under the fixture's disposable home."""
         super().setUp()
         self.default_tool_env()
 
+    @override
     def python_prefix(self) -> list[str]:
         """Run child gate processes with the disposable pytest virtual environment."""
         prefix = super().python_prefix()

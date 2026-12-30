@@ -1,5 +1,6 @@
 """Exercise swallowed-error findings through the gate command."""
 from unittest import mock
+from typing import override
 
 from support import report_rows, report_text, report_value
 from support import BASE_CONFIG, FixtureCase, output
@@ -42,6 +43,7 @@ LISP = (
 
 
 class SwallowedErrorsTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(CONFIG)

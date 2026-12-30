@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from unittest import mock
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -26,6 +27,7 @@ PARENT = ".."
 
 
 class PathScopeTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file(TEST_DATA, "")

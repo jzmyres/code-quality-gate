@@ -80,6 +80,7 @@ def command_environment(
 ) -> Iterator[EnvironmentFinding]:
     """Judge the environment operands of a launch, including nested env commands."""
     arguments = deque(command)
+    program = ""
     while arguments:
         program = _program(arguments)
         if program == "printenv":

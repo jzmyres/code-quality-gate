@@ -16,7 +16,7 @@ from .gate_result import CheckOutcome, CheckResult, CheckRun
 from .languages import Languages, Suppressions, SuppressionsReader
 from .lint import LintSpec, RUFF_IGNORE_SETTINGS
 from .policy import (
-    CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, RawTable,
+    AdapterSpec, CheckDef, Config, ConfigDocument, DeclaredSuite, GateError, Layer, ParsedSpec, RawTable,
 )
 from .thresholds import Finding, Location
 from .runner import Diagnostics, CheckDeadline
@@ -69,7 +69,7 @@ def _measure_exclusions(
 
 def _suite_files(context: AdapterContext, test_check: CheckDef) -> list[str]:
     """List the suite's test files in its runner language and those its declaration names."""
-    spec = test_check.spec
+    spec: AdapterSpec | DeclaredSuite = test_check.spec
     declared_paths = spec.declared_paths if isinstance(spec, DeclaredSuite) else ()
     files: list[str] = []
     language = test_check.suite_language
@@ -118,8 +118,9 @@ def _suite_coverage(context: AdapterContext) -> tuple[dict[str, list[str]], set[
         if _missing_suite_evidence(result, files) is not None:
             continue
         measured[identifier] = files
-        assert isinstance(check.spec, DeclaredSuite)
-        accounted.update(check.spec.declared_paths)
+        spec: AdapterSpec | DeclaredSuite = check.spec
+        assert isinstance(spec, DeclaredSuite)
+        accounted.update(spec.declared_paths)
         assert result.test_sources is not None
         accounted.update(result.test_sources)
     if measured:

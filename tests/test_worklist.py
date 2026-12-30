@@ -16,6 +16,7 @@ from support import (
     report_rows,
 )
 from support_adapters import STUB_ADAPTER
+from typing import override
 
 from quality_gate import adapters, checks, files, gate_result, policy
 from quality_gate.adapter_core import AdapterContext
@@ -87,6 +88,7 @@ def ceiling_config(subjects: str) -> str:
 class DebtAgreementTests(FixtureCase):
     """The ledger and the map agree on which findings are debt."""
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file("pkg/beta.py", BETA)

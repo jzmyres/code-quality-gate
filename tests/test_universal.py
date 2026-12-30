@@ -14,7 +14,7 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import ModuleType
-from typing import ClassVar
+from typing import ClassVar, override
 
 from support import (
     PARTIAL_EXIT,
@@ -147,6 +147,7 @@ class OutsideCodeTests(SharedRepoCase):
             failures.append(f"checks missing on {sorted(files)}: {sorted(absent)}")
         return failures
 
+    @override
     def _seed_repo(self) -> None:
         self.repo.mkdir()
         self.git("init", "-q", "-b", "main")

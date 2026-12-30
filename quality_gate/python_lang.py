@@ -86,7 +86,7 @@ from .module_graph import (
     unresolved,
 )
 from .python_graph import PythonImports, callee_parts, parse_source as parse_source
-from .policy import CheckDef, GateError, PolicyTable, RawTable, UnsupportedError
+from .policy import AdapterSpec, CheckDef, GateError, PolicyTable, RawTable, UnsupportedError
 from .python_crap import (
     TYPING_MODULES,
     TYPING_PROTOCOL,
@@ -921,11 +921,12 @@ class _UntypedCalls(AstWalker):
 
     def _assign(self, node: ast.Assign | ast.AnnAssign) -> None:
         self._walk_children(node)
-        match node:
-            case ast.AnnAssign(target=target, annotation=annotation):
-                targets, spelling = [target], self._type_target(annotation)
-            case ast.Assign(targets=targets, value=value):
-                spelling = self._receiver(value)
+        if isinstance(node, ast.AnnAssign):
+            targets: list[ast.expr] = [node.target]
+            spelling = self._type_target(node.annotation)
+        else:
+            targets = node.targets
+            spelling = self._receiver(node.value)
         for target in targets:
             if isinstance(target, ast.Name):
                 self.names[target.id] = spelling
@@ -1313,9 +1314,10 @@ def _repository_finder() -> Callable[[str, Sequence[str]], ModuleSpec]:
             lambda path: FileFinder(path, *loaders)
         ))
 
-    if not isinstance(RepositoryFinder, _SpecFinder):
+    finder: _SpecFinder | type[PathFinder] = RepositoryFinder
+    if not isinstance(finder, _SpecFinder):
         raise AttributeError("PathFinder._get_spec is unavailable")
-    return RepositoryFinder._get_spec
+    return finder._get_spec
 
 
 @dataclass(frozen=True)
@@ -1324,12 +1326,14 @@ class _PythonDiscovery:
     find: Callable[[str, Sequence[str]], ModuleSpec]
 
     def spec(self, name: str, directories: Sequence[str] | None) -> ModuleSpec | None:
+        found: ModuleSpec | None = None
         for part in name.split("."):
             if not directories:
                 return None
-            spec = self.find(part, directories)
-            directories = spec.submodule_search_locations
-        return spec if spec.loader is not None or directories else None
+            found = self.find(part, directories)
+            directories = found.submodule_search_locations
+        assert found is not None
+        return found if found.loader is not None or directories else None
 
     def origin(self, name: str, directories: Sequence[str] | None) -> str | None:
         if name == "*" or (spec := self.spec(name, directories)) is None:
@@ -1473,7 +1477,7 @@ def _loader_import_positions(tree: ast.Module) -> dict[str, int]:
     }
 
 
-def _call_arguments(call: ast.Call, parameters: Signature) -> dict[str, ast.expr]:
+def _call_arguments(call: ast.Call, parameters: Signature) -> dict[str, ast.expr | tuple[ast.expr, ...]]:
     if any(isinstance(arg, ast.Starred) for arg in call.args):
         raise TypeError("positional argument unpacking")
     keywords = {}
@@ -1488,7 +1492,12 @@ def _call_arguments(call: ast.Call, parameters: Signature) -> dict[str, ast.expr
 
 def _loader_arguments(call: ast.Call, target: str) -> dict[str, ast.expr]:
     loader_signature, _parameter = _PATH_LOADERS[target]
-    return _call_arguments(call, loader_signature)
+    bound = _call_arguments(call, loader_signature)
+    result: dict[str, ast.expr] = {}
+    for key, value in bound.items():
+        assert isinstance(value, ast.expr)
+        result[key] = value
+    return result
 
 
 def _sole_imports(
@@ -1706,7 +1715,7 @@ def _path_loads(
                 )
                 continue
             reason = _unmeasured_path(established)
-        assert reason is not None and reference.node.end_lineno is not None
+        assert reference.node.end_lineno is not None
         imports.outside.append(unresolved(
             source,
             reference.node.end_lineno,
@@ -1849,14 +1858,19 @@ def _writes_expression_binding(node: ast.AST) -> bool:
 def _exec_in_private_namespace(
     call: ast.Call, parents: dict[ast.AST, ast.AST], *, builtin_dict: bool,
 ) -> bool:
-    if any(isinstance(arg, ast.Starred) for arg in call.args):
-        return False
-    match call.args, call.keywords, parents.get(call):
-        case [_, ast.Dict()], [], _:
-            return True
-        case [code, ast.Name(id=name)], [], ast.Expr() as statement:
-            return not _writes_expression_binding(code) and _private_namespace_assignment(
-                name, statement, parents, builtin_dict=builtin_dict,
+    match call.args:
+        case [code, ast.Dict() | ast.Name() as namespace] if (
+            not call.keywords and not isinstance(code, ast.Starred)
+        ):
+            if isinstance(namespace, ast.Dict):
+                return True
+            parent = parents.get(call)
+            return (
+                isinstance(parent, ast.Expr)
+                and not _writes_expression_binding(code)
+                and _private_namespace_assignment(
+                    namespace.id, parent, parents, builtin_dict=builtin_dict,
+                )
             )
         case _:
             return False
@@ -2213,10 +2227,14 @@ class _DynamicOperand:
     @classmethod
     def read(cls, call: ast.Call) -> _DynamicOperand:
         arguments = _call_arguments(call, _MODULE_IMPORT_SIGNATURE)
-        name = _string_literal(arguments["name"])
+        name_node = arguments["name"]
+        assert isinstance(name_node, ast.expr)
+        name = _string_literal(name_node)
         if name is None:
             raise ValueError("module name must be a string literal")
-        return cls(name, arguments.get("package"))
+        package = arguments.get("package")
+        assert package is None or isinstance(package, ast.expr)
+        return cls(name, package)
 
     @property
     def suffix(self) -> str | None:
@@ -3729,14 +3747,17 @@ class _EnumLiteralRewriter(ast.NodeTransformer):
             return literal
         return None
 
+    @override
     def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
         replacement = self._replacement(node, self.analysis.refs.get(node))
         return replacement if replacement is not None else self.generic_visit(node)
 
+    @override
     def visit_Constant(self, node: ast.Constant) -> ast.AST:
         replacement = self._replacement(node, self.analysis.associations.get(node))
         return replacement if replacement is not None else node
 
+    @override
     def visit_Compare(self, node: ast.Compare) -> ast.AST:
         self.generic_visit(node)
         left = node.left
@@ -3748,6 +3769,7 @@ class _EnumLiteralRewriter(ast.NodeTransformer):
             left = right
         return node
 
+    @override
     def visit_Call(self, node: ast.Call) -> ast.AST:
         display = self.analysis.proxies.get(node)
         if display is not None and display in self.analysis.tables:
@@ -4489,15 +4511,16 @@ def _called_entry(
     fields: list[str] = []
     node = _selection_origin(scope, called)
     while True:
-        match _selection_parts(node), node:
-            case (ast.expr() as source, ast.expr() as key), _:
+        match _selection_parts(node):
+            case (ast.expr() as source, ast.expr() as key):
                 if table := callee_parts(_selection_origin(scope, source)):
                     return _lexical_name(scope, table), ".".join(reversed(fields)) or None
                 fields.append(_key_text(key))
-            case _, ast.Attribute(value=source, attr=label):
-                fields.append(label)
             case _:
-                return None
+                if not isinstance(node, ast.Attribute):
+                    return None
+                source = node.value
+                fields.append(node.attr)
         node = _selection_origin(scope, source)
 
 
@@ -4645,6 +4668,7 @@ def _process_launch(
         return None
     argv = arguments.get("argv", arguments.get("args"))
     executable = arguments.get("file", arguments.get("path"))
+    assert executable is None or isinstance(executable, ast.expr)
     if isinstance(argv, tuple):
         spread = argv[:-1] if env_last else argv
         return _Launch(executable=executable, spread=spread, search_path=search_path)
@@ -7220,7 +7244,7 @@ class _SuiteCommand(Protocol):
 def _test_discovery(context: AdapterContext) -> list[tuple[str, str]]:
     discovery = []
     for check in _python_checks(context):
-        spec = check.spec
+        spec: AdapterSpec | _SuiteCommand = check.spec
         run: tuple[str, ...] = spec.run if isinstance(spec, _SuiteCommand) else ()
         pattern = InventoryClasses.DISCOVERY_PATTERN
         for index, argument in enumerate(run[:-1]):
@@ -7747,7 +7771,7 @@ def _required_unittest_reason(result: RunResult, remaining: float) -> str | None
 
 def required_mutation_suite(context: AdapterContext, check: CheckDef) -> MutationSuite | None:
     """Build the isolated required-suite command for a Python test check."""
-    spec = check.spec
+    spec: AdapterSpec | _SuiteCommand = check.spec
     if check.suite_language != SourceLanguage.PYTHON or not isinstance(spec, _SuiteCommand):
         return None
     tests = tuple(_test_file_paths(context))
@@ -7762,7 +7786,8 @@ def required_mutation_suite(context: AdapterContext, check: CheckDef) -> Mutatio
 
 def _discovery_mode(checks: list[CheckDef]) -> str:
     for check in checks:
-        if isinstance(check.spec, _SuiteCommand) and any("pytest" in word for word in check.spec.run):
+        spec: AdapterSpec | _SuiteCommand = check.spec
+        if isinstance(spec, _SuiteCommand) and any("pytest" in word for word in spec.run):
             return "pytest"
     return "unittest"
 

@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import mock
+from typing import override
 
 from support import GATE, fixture_check, fixture_context
 
@@ -170,8 +171,9 @@ def _language_declarations(path: Path, tree: ast.Module) -> set[ast.AST]:
 
 
 class LanguageRegistryTests(unittest.TestCase):
-    maxDiff = None
+    maxDiff: int | None = None
 
+    @override
     def setUp(self) -> None:
         self.drivers = dict(adapters.language_drivers())
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import override
 
 from support import PARTIAL_EXIT, FixtureCase, output, report_rows, report_text
 
@@ -48,6 +49,7 @@ class DocumentStandardTests(FixtureCase):
 
     enforce_profile = True
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()

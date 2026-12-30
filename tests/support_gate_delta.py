@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest import mock
 
 import support
+from typing import override
 from support import (
     BASE_FILES, GATE, PYTHON_TEST_HEADER, SHARD_COMMAND, TOOLS_LOCK, fixture_mapping, output, report_rows,
     report_value,
@@ -185,12 +186,14 @@ def _diagnostics(check: object) -> dict[str, object]:
 class GateDeltaCase(support.SharedRepoCase):
     """Run each test in the seeded gate delta candidate repository."""
 
+    @override
     def setUp(self) -> None:
         self.delta = GateDeltaFixture(self)
         self.delta.tools_dir = tools.tool_cache_dir().resolve()
         super().setUp()
         self.use_tool_cache(self.delta.tools_dir)
 
+    @override
     def _seed_repo(self) -> None:
         super()._seed_repo()
         GateDeltaFixture(self).seed_candidate()

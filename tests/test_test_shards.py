@@ -22,7 +22,7 @@ from unittest import mock
 
 from support import GATE
 from support_python_tests import write_probe_suite
-from typing import TYPE_CHECKING, Never
+from typing import TYPE_CHECKING, Never, override
 
 __all__ = ()
 
@@ -52,6 +52,7 @@ EXPECTED = {
 
 
 class _ShardFixture(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.temporary = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.root = self.temporary / "fixture"
@@ -66,6 +67,7 @@ class _ShardFixture(unittest.TestCase):
 
 
 class UnittestSelectionTests(_ShardFixture):
+    @override
     def setUp(self) -> None:
         super().setUp()
         tests = self.root / "tests"
@@ -511,7 +513,7 @@ class CoverageRestartTests(unittest.TestCase):
 
 
 class ShardsTests(_ShardFixture):
-    maxDiff = None
+    maxDiff: int | None = None
 
     def test_unittest_case_in_a_fileless_module_has_no_source(self) -> None:
         module = types.ModuleType("fileless_test_module")
@@ -519,6 +521,7 @@ class ShardsTests(_ShardFixture):
         with mock.patch.dict(sys.modules, {module.__name__: module}):
             self.assertIsNone(shards._case_source(case()))
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.inventory = self.temporary / "inventory"
@@ -859,6 +862,7 @@ class Releasing(unittest.TestCase):
     def test_shards_fixture_setup_and_subtest_outcomes(self) -> None:
         class Blocked(unittest.TestCase):
             @classmethod
+            @override
             def setUpClass(cls) -> Never:
                 raise unittest.SkipTest("fixture skip")
 
@@ -867,10 +871,9 @@ class Releasing(unittest.TestCase):
 
         class Subtests(unittest.TestCase):
             def test_subtests(self) -> None:
-                with self.subTest(value=1):
-                    self.fail("one")
-                with self.subTest(value=2):
-                    self.fail("two")
+                for value, message in ((1, "one"), (2, "two")):
+                    with self.subTest(value=value):
+                        self.fail(message)
 
         tests = [Blocked("test_blocked"), Subtests("test_subtests")]
         ids = [test.id() for test in tests]
@@ -885,6 +888,7 @@ class Releasing(unittest.TestCase):
     def test_shards_store_null_fixture_durations_and_invoked_subtest_evidence(self) -> None:
         class Fixture(unittest.TestCase):
             @classmethod
+            @override
             def setUpClass(cls) -> Never:
                 raise unittest.SkipTest("fixture prevents invocation")
 
@@ -1384,6 +1388,7 @@ class Releasing(unittest.TestCase):
 
 
 class UnittestShardEntryTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(sys, "path", list(sys.path)))
@@ -1440,6 +1445,7 @@ def _leak_record(change: Callable[[], None]) -> tuple[str, str]:
 
 
 class InterpreterLeakTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.enterContext(run_state.inventory_scope(GATE, ["tests/test_test_shards.py"]))
 

@@ -9,7 +9,7 @@ from pathlib import Path
 import tomllib
 import unittest
 from types import SimpleNamespace
-from typing import Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable, override
 from unittest import mock
 
 from support_pytest import create_pytest_venv
@@ -105,6 +105,7 @@ class FailsFirstTests(FixtureCase):
         from quality_gate.run_state import inventory_scope
         return inventory_scope(self.repo, [entry.path for entry in Repository(self.repo).entries()])
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         config = BASE_CONFIG.replace('["smoke"]', '["unit", "fails-first"]')

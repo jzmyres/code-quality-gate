@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import islice
 from pathlib import Path, PurePath, PurePosixPath
-from typing import ClassVar, Final, NamedTuple, TypedDict
+from typing import ClassVar, Final, NamedTuple, TypedDict, override
 from xml.parsers import expat
 
 from .json_input import load_json
@@ -70,6 +70,7 @@ class Violation(NamedTuple):
     subject: str
     message: str
 
+    @override
     def __str__(self) -> str:
         return f"{self.rule}: {self.message}"
 

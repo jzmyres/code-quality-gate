@@ -44,6 +44,7 @@ from .map_derived import (
 )
 from .map_rows import board_column_definitions, build_map_rows
 from .policy import (
+    AdapterSpec,
     Builtin,
     CheckDef,
     Config,
@@ -605,7 +606,7 @@ class CheckRun:
     @property
     def budget_seconds(self) -> int:
         """Give the time the policy allows the check's child processes."""
-        spec = self.check.spec
+        spec: AdapterSpec | _TimedSpec = self.check.spec
         assert isinstance(spec, _TimedSpec)
         return spec.budget_seconds
 

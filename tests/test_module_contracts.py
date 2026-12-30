@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 from unittest import mock
+from typing import override
 
 from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, SharedRepoCase, output, report_array, report_text
 
@@ -40,6 +41,7 @@ class StructuralModuleGraphTests(FixtureCase):
 class ModuleGraphScopeTests(SharedRepoCase):
     config = GRAPH_BASE_CONFIG + MODULE_GRAPH_CHECK
 
+    @override
     def _seed_repo(self) -> None:
         super()._seed_repo()
         (self.repo / "a.py").unlink()

@@ -170,6 +170,7 @@ def _scan_findings(
     passes: list[tuple[str, ...]] = [(".",)]
     if stashed:
         passes.append(tuple(stashed))
+    safe_child: RunResult | None = None
     for targets in passes:
         child = run(
             [*argv, *targets], cwd=directory, env={},
@@ -184,6 +185,7 @@ def _scan_findings(
         for name, content in stashed.items():
             (directory / name).write_bytes(content)
         stashed.clear()
+    assert safe_child is not None
     return reports_by_exit.get(_FINDINGS_EXIT, safe_child), findings
 
 

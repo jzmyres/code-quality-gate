@@ -15,6 +15,7 @@ from support import (
     output,
 )
 from support_environment_skips import undeclared_skips
+from typing import override
 
 from quality_gate import adapters, policy, static_findings
 
@@ -35,6 +36,7 @@ adapter = "crap"
 python = {}
 """
 class LayerOrderTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.config = BASE_CONFIG

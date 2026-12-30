@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
+from typing import override
 
 from quality_gate.json_input import JsonValue
 from support import (
@@ -28,6 +29,7 @@ adapter = "embedded_programs"
 
 
 class EmbeddedProgramsTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(CONFIG)

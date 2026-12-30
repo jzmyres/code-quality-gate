@@ -5,6 +5,7 @@ import unittest
 
 from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_rows, report_text, search_path
 from support_lint import LINT_CONFIG
+from typing import override
 
 __all__ = ()
 
@@ -13,6 +14,7 @@ UNQUOTED = "#!/bin/bash\necho $1\n"
 
 
 class ShellLintTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()

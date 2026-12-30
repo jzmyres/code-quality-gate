@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import IO
+from typing import IO, override
 from unittest import mock
 
 from support import (
@@ -210,6 +210,7 @@ class CandidateJudgedTests(FixtureCase):
 
 
 class IdentityTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.default_tool_env()
@@ -381,6 +382,7 @@ class UnreadableStream(io.FileIO):
         super().__init__(handle, "rb")
         self.code = code
 
+    @override
     def read(self, size: int | None = -1, /) -> bytes:
         raise OSError(self.code, os.strerror(self.code))
 

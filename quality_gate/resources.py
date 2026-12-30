@@ -11,7 +11,7 @@ import time as time
 from collections import defaultdict
 from pathlib import Path
 from types import TracebackType
-from typing import NamedTuple, TypedDict, TypeGuard
+from typing import NamedTuple, TypedDict, TypeGuard, override
 
 INTERVAL_SECONDS = 0.1
 _PROC = Path("/proc")
@@ -199,6 +199,7 @@ class _SamplingThread(threading.Thread):
         self.sampler = sampler
         self.stop_requested = threading.Event()
 
+    @override
     def run(self) -> None:
         sampler = self.sampler
         try:

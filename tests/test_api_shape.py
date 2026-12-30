@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from typing import override
 
 from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_object, report_rows
 
@@ -20,6 +21,7 @@ adapter = "api_shape"
 
 
 class _ApiShapeTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.default_tool_env()

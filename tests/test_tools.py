@@ -22,7 +22,7 @@ import urllib.error
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Literal, TypedDict
+from typing import Literal, TypedDict, override
 from unittest import mock
 
 from support import report_text
@@ -1494,6 +1494,7 @@ class ToolsTests(FixtureCase):
 
     def test_fetch_conda_accepts_zip64_with_data_descriptors(self) -> None:
         class Unseekable(io.BytesIO):
+            @override
             def seek(self, *args: int) -> int:
                 raise OSError("stream is not seekable")
 
@@ -2076,6 +2077,7 @@ class ToolUseVerificationTests(FixtureCase):
 
 
 class PayloadDigestTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-payload-")
         self.addCleanup(self._temporary.cleanup)

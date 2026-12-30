@@ -1,5 +1,6 @@
 """Verify through the check command what consumes a public definition besides a reference."""
 from __future__ import annotations
+from typing import override
 
 from support import BASE_CONFIG, FixtureCase, output, report_object, report_rows
 
@@ -40,6 +41,7 @@ _IDLE = ("pkg.el", "pkg-idle", "unused-public")
 
 
 class _ConsumerCase(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.default_tool_env()
@@ -77,6 +79,7 @@ class _ConsumerCase(FixtureCase):
 
 
 class LaunchConsumerTests(_ConsumerCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file("pkg.el", _PACKAGE)

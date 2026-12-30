@@ -8,6 +8,7 @@ from unittest import mock
 
 from support import BASE_CONFIG, GATE, FixtureCase, output
 from support_lint import LINT_CONFIG, LISP_SOURCE
+from typing import override
 
 from quality_gate import lint
 from quality_gate.adapters import load_config
@@ -22,6 +23,7 @@ def config(options: str = "") -> str:
 
 
 class LintTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file("a.py", '"""Print the fixture value."""\nprint(\'a\')\n')
@@ -280,6 +282,7 @@ _label(enabled=_Ticket(enabled=True).enabled)
                     load_config(self.repo)
 
 class RuffConfigTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.lint_policy = BASE_CONFIG

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from unittest import mock
+from typing import override
 
 from support import (
     FixtureCase,
@@ -160,6 +161,7 @@ def word_functions(sources: languages.ShapeSources) -> dict[str, FileIndex[Funct
 
 
 class SharedShapeTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.enterContext(mock.patch.object(shape, "DEFAULT_MAX_CHAIN", 2))

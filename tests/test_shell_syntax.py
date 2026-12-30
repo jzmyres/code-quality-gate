@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase, mock
 
 import support
+from typing import override
 
 from quality_gate import runner, shell_syntax
 from quality_gate.graph_evidence import SourceReadError
@@ -16,6 +17,7 @@ __all__ = ()
 
 
 class ShellSyntaxTests(TestCase):
+    @override
     def setUp(self) -> None:
         self.parse = shell_syntax.parse_shell
         self.binary = support.GATE / "tools" / "bin" / "shfmt"

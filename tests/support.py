@@ -24,7 +24,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack
+from typing import TYPE_CHECKING, NotRequired, TypedDict, Unpack, override
 from unittest import mock
 
 __all__ = ()
@@ -357,6 +357,7 @@ class FixtureCase(unittest.TestCase):
 
     enforce_profile = False
 
+    @override
     def setUp(self) -> None:
         global _REAL_PROFILE_VALIDATE
         from quality_gate import profile
@@ -755,6 +756,7 @@ class FixtureCase(unittest.TestCase):
         package = self.base / "checker/mypy"
         package.mkdir(parents=True)
         (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "errorcodes.py").write_text("error_codes = {}\n", encoding="utf-8")
         (package / "__main__.py").write_text(
             f"import sys\nraise SystemExit(sys.argv[sys.argv.index('--') + 1:] != {files!r})\n",
             encoding="utf-8",
@@ -936,6 +938,7 @@ class SharedRepoCase(FixtureCase):
     _fixture_repo: Path
 
     @classmethod
+    @override
     def setUpClass(cls) -> None:
         super().setUpClass()
         temporary = tempfile.TemporaryDirectory(prefix="qg-template-")
@@ -945,6 +948,7 @@ class SharedRepoCase(FixtureCase):
         fixture._seed_repo()
         cls._fixture_repo = fixture.repo
 
+    @override
     def _prepare_repo(self) -> None:
         shutil.copytree(self._fixture_repo, self.repo, symlinks=True)
 

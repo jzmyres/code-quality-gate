@@ -526,7 +526,7 @@ def _current_paths(kinds: Mapping[str, str], readable: Container[str | None]) ->
     return {
         language: paths
         for language, paths in partition_languages(kinds).items()
-        if language is not None and language in readable
+        if language in readable
     }
 
 

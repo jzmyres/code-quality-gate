@@ -7,6 +7,7 @@ import unittest
 import dataclasses
 from dataclasses import replace
 from unittest import mock
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -76,6 +77,7 @@ def _drivers_without_shell_lint() -> dict[str, languages.Language]:
 class ProfileTests(FixtureCase):
     enforce_profile = True
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file("entry.sh", "#!/bin/bash\nexit 0\n")

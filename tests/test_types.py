@@ -4,8 +4,11 @@ from __future__ import annotations
 import ast
 import json
 import subprocess
+import sys
 import tomllib
 import unittest
+from unittest import mock
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -14,6 +17,8 @@ from support import (
 )
 
 from quality_gate import python_types
+from quality_gate.tools import tool_cache_dir
+from quality_gate.type_check import TypesSpec
 
 __all__ = ()
 
@@ -23,8 +28,34 @@ TYPES_POLICY = BASE_CONFIG + """
 adapter = "types"
 """
 
+OPTIONAL_CODE_SAMPLE = """def stop() -> int:
+    return 1
+    return 2
+
+def check(value: int) -> bool:
+    return isinstance(value, int) and value > 0
+
+def maybe(flag: bool) -> int:
+    if flag:
+        value = 1
+    return value
+
+class Base:
+    items: list[int] | None = None
+
+    def item(self) -> int:
+        return 1
+
+class Child(Base):
+    items = None
+
+    def item(self) -> int:
+        return 2
+"""
+
 
 class TypesTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(TYPES_POLICY)
@@ -126,6 +157,7 @@ def computed(value: object, name: str) -> object:
         binary = mypy / lock["mypy"]["binary"]
         binary.parent.mkdir(parents=True)
         (binary.parent / "__init__.py").write_text("", encoding="utf-8")
+        (binary.parent / "errorcodes.py").write_text("error_codes = {}\n", encoding="utf-8")
         for source in ("raise RuntimeError('cannot start mypy')", "print('invalid mypy report')"):
             with self.subTest(source=source):
                 binary.write_text(source + "\n", encoding="utf-8")
@@ -177,6 +209,109 @@ def computed(value: object, name: str) -> object:
             "from pkg.mod import value\n\ndef get() -> int:\n    return value()\n",
         )
         self.passing_types()
+
+    def test_mypy_enables_warn_unreachable_and_every_optional_code_except_exhaustive_match(self) -> None:
+        lock = tomllib.loads(TOOLS_LOCK.read_text(encoding="utf-8"))
+        cache = tool_cache_dir().resolve()
+        paths = [
+            str(cache / f"{name}-{lock[name]['version']}")
+            for name in ("mypy", "mypy_extensions", "pathspec", "typing_extensions")
+        ]
+        probe = subprocess.run(
+            [
+                sys.executable, "-I", "-B", "-S", "-c",
+                "import json, sys; sys.path[:0] = sys.argv[1:]; "
+                "from mypy.errorcodes import error_codes; "
+                "print(json.dumps([[c, e.default_enabled] for c, e in sorted(error_codes.items())]))",
+                *paths,
+            ],
+            capture_output=True, text=True, check=True,
+        )
+        entries: list[list[object]] = json.loads(probe.stdout)
+        optional = {str(code) for code, default in entries if not default}
+        self.assertIn("exhaustive-match", optional)
+
+        wrapper = self.base / "mypy_wrapper"
+        package = wrapper / "mypy"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        recorded = self.base / "mypy_args.json"
+        (package / "__main__.py").write_text(
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(recorded)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n",
+            encoding="utf-8",
+        )
+        self.add_file("a.py", "VALUE: int = 1\n")
+
+        cases = [
+            ("pinned", entries, optional - {"exhaustive-match"}),
+            (
+                "added",
+                [
+                    ["exhaustive-match", False],
+                    ["future-optional-check", False],
+                    ["future-default-check", True],
+                ],
+                {"future-optional-check"},
+            ),
+        ]
+        for label, table, expected in cases:
+            with self.subTest(label=label):
+                (package / "errorcodes.py").write_text(
+                    "from types import SimpleNamespace\n"
+                    f"error_codes = {{c: SimpleNamespace(default_enabled=d) for c, d in {table!r}}}\n",
+                    encoding="utf-8",
+                )
+                with mock.patch.object(python_types, "installed_tool", return_value=(None, wrapper)):
+                    python_types.measure(self.repo, ["a.py"], TypesSpec(budget_seconds=10))
+                args: list[str] = json.loads(recorded.read_text(encoding="utf-8"))
+                self.assertIn("--warn-unreachable", args)
+                enabled = {
+                    arg.removeprefix("--enable-error-code=")
+                    for arg in args if arg.startswith("--enable-error-code=")
+                }
+                self.assertEqual(enabled, expected)
+                self.assertNotIn("exhaustive-match", enabled)
+
+    def test_unreachable_and_optional_error_codes_are_reported(self) -> None:
+        self.add_file("a.py", OPTIONAL_CODE_SAMPLE + """
+from enum import Enum
+
+class Color(Enum):
+    RED = 1
+    BLUE = 2
+
+def describe(color: Color) -> str:
+    match color:
+        case Color.RED:
+            return "red"
+    return "other"
+""")
+        check = self.failed_types()
+        codes = {str(row["rule"]) for row in report_rows(check, "measurement", "diagnostics")}
+        self.assertEqual(
+            codes,
+            {"unreachable", "redundant-expr", "possibly-undefined", "explicit-override", "mutable-override"},
+        )
+        self.assertNotIn("exhaustive-match", codes)
+
+    def test_repository_mypy_config_cannot_disable_unreachable_or_optional_codes(self) -> None:
+        self.add_file("pyproject.toml", """[tool.mypy]
+warn_unreachable = false
+disable_error_code = ["redundant-expr", "possibly-undefined", "explicit-override", "mutable-override"]
+""")
+        self.add_file("mypy.ini", """[mypy]
+warn_unreachable = False
+disable_error_code = redundant-expr, possibly-undefined, explicit-override, mutable-override
+""")
+        self.add_file("a.py", OPTIONAL_CODE_SAMPLE)
+        check = self.failed_types()
+        codes = {str(row["rule"]) for row in report_rows(check, "measurement", "diagnostics")}
+        self.assertEqual(
+            codes,
+            {"unreachable", "redundant-expr", "possibly-undefined", "explicit-override", "mutable-override"},
+        )
 
     def test_mypy_blockers_keep_errors_without_line_or_code_and_skip_notes(self) -> None:
         def blockers(lines: list[str]) -> list[tuple[str, int, str, str]]:

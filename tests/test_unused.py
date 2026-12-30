@@ -1,5 +1,6 @@
 """Exercise the unused-definition check through the shared language readers."""
 from __future__ import annotations
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -512,6 +513,7 @@ Resource().close()
 
 
 class UnusedReaderTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.default_tool_env()

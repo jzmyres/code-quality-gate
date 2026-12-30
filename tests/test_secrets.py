@@ -14,7 +14,7 @@ import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Unpack
+from typing import Unpack, override
 from unittest import mock
 
 from support import (
@@ -82,14 +82,17 @@ class SecretsTests(SharedRepoCase):
     _scanner: Path | None
 
     @classmethod
+    @override
     def setUpClass(cls) -> None:
         super().setUpClass()
         cls._scanner = None
 
+    @override
     def _seed_repo(self) -> None:
         super()._seed_repo()
         self.write_config(BASE_CONFIG + DECLARATION)
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.evidence = self.base / "evidence"

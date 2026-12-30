@@ -11,7 +11,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 from itertools import zip_longest
 from pathlib import Path
-from typing import ClassVar, NotRequired, TypedDict, TypeGuard
+from typing import ClassVar, NotRequired, TypedDict, TypeGuard, override
 
 from quality_gate import lint, resources, test_results
 from quality_gate.adapter_core import AdapterContext
@@ -57,6 +57,7 @@ class ElispTestsSpec(SuiteSpec):
         return (self.suite,)
 
     @property
+    @override
     def entry_points(self) -> tuple[str, ...]:
         """Return the loader file whose change requires running every ERT test."""
         return (self.suite,)

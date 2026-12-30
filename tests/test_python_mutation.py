@@ -22,6 +22,7 @@ from support import (
     syntax_node,
 )
 from support_python_tests import tests_config
+from typing import override
 
 from quality_gate import adapters, python_lang, runner
 from quality_gate.languages import Mutation
@@ -836,6 +837,7 @@ class AdapterUnitTests(unittest.TestCase):
 class ContractTests(unittest.TestCase):
     """Direct tests of the adapter's helpers, one contract each."""
 
+    @override
     def setUp(self) -> None:
         self.enterContext(DrivenClock().driving())
 

@@ -24,7 +24,7 @@ from multiprocessing.connection import Connection
 from pathlib import Path
 from types import SimpleNamespace
 from contextlib import AbstractContextManager
-from typing import IO, NoReturn
+from typing import IO, NoReturn, override
 from unittest import mock
 
 from support import GATE, DrivenClock, FixtureCase, process_state, written
@@ -190,6 +190,7 @@ def _timeout() -> subprocess.TimeoutExpired:
 
 
 class WorkerCountTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.cgroup_root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.cgroup_membership = self.cgroup_root / "self-cgroup"
@@ -433,6 +434,7 @@ class ReadChunkTests(unittest.TestCase):
 
 
 class DrainWaitTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.now = 0.0
         self.process = mock.Mock(pid=4242, returncode=None)

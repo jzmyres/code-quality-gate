@@ -13,6 +13,7 @@ import subprocess
 import time
 import unittest
 from pathlib import Path
+from typing import override
 
 from support import (
     GATE, PARTIAL_EXIT, FixtureCase, caller_environment, output, report_rows, wait_until, written,
@@ -24,6 +25,7 @@ __all__ = ()
 class ScratchTests(FixtureCase):
     """Check where a gate leaves scratch after each kind of exit."""
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.scratch = self.base / "caller-tmp"

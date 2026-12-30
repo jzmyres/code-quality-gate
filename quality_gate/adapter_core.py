@@ -218,7 +218,7 @@ class AdapterDescriptor:
                 lambda: _rule_comparisons(descriptor),
                 "compares must describe each base comparison on both the check and its rules",
             ),
-            (lambda: _validate_adapter_keys(descriptor.keys, label), "keys must be a tuple"),
+            (lambda: _validate_adapter_keys(descriptor, label), "keys must be a tuple"),
             (lambda: callable(descriptor.budget) or descriptor.budget is None, "budget must be callable"),
             (lambda: descriptor.measures in ("tree", "history"), "measures must be 'tree' or 'history'"),
             (
@@ -273,9 +273,9 @@ class _BudgetedSpec(Protocol):
 
 def spec_budget(spec: AdapterSpec) -> int:
     """Read the execution limit from a parsed specification."""
-    assert isinstance(spec, _BudgetedSpec)
-    budgeted: _BudgetedSpec = spec
-    return budgeted.budget_seconds
+    narrowed: AdapterSpec | _BudgetedSpec = spec
+    assert isinstance(narrowed, _BudgetedSpec)
+    return narrowed.budget_seconds
 
 
 ADAPTERS: dict[str, AdapterDescriptor] = {}
@@ -317,7 +317,7 @@ def _names_rules(descriptor: AdapterDescriptor) -> bool:
 def _valid_comparison(value: str | None, *, required: bool) -> bool:
     if value is None:
         return not required
-    return isinstance(value, str) and bool(value.strip())
+    return bool(value.strip())
 
 
 def _rule_comparisons(descriptor: AdapterDescriptor) -> bool:
@@ -338,7 +338,8 @@ def _validate_spread(
         raise ValueError(f"{label}: {gaps[0]}")
 
 
-def _validate_adapter_keys(keys: tuple[str, ...], label: str) -> bool:
+def _validate_adapter_keys(descriptor: AdapterDescriptor, label: str) -> bool:
+    keys = vars(descriptor).get("keys")
     if not isinstance(keys, tuple):
         return False
     seen = set(CheckDef.COMMON_KEYS)

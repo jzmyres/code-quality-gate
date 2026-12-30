@@ -493,11 +493,14 @@ def _extract_wheel(archive_path: Path, destination: Path, tool: Tool) -> None:
 
 
 class _ZstdBuffer(ctypes.Structure):
-    _fields_ = [
-        ("data", ctypes.c_void_p),
-        ("size", ctypes.c_size_t),
-        ("position", ctypes.c_size_t),
-    ]
+    pass
+
+
+_ZstdBuffer._fields_ = [
+    ("data", ctypes.c_void_p),
+    ("size", ctypes.c_size_t),
+    ("position", ctypes.c_size_t),
+]
 
 
 def _zstd_chunk(
@@ -854,8 +857,9 @@ def _check_search_path(root: Path, parts: tuple[str, ...], parent: int) -> Itera
                 raise OSError(
                     f"cannot open {prefix} without following symbolic links: {error}"
                 ) from error
-            os.close(fd)
-            fd = child
+            else:
+                os.close(fd)
+                fd = child
         yield fd
     finally:
         os.close(fd)

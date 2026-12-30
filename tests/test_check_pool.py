@@ -7,6 +7,7 @@ import unittest
 
 from support import PARTIAL_EXIT, BASE_CONFIG, GATE, FixtureCase
 from support_runner import write_siblings
+from typing import override
 
 
 __all__ = ()
@@ -20,6 +21,7 @@ _CHILD = (
 
 
 class CheckPoolTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.membership = self.base / "cgroup"

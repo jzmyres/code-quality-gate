@@ -48,6 +48,7 @@ from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
+from typing import override
 
 from support import (
     PARTIAL_EXIT,
@@ -776,6 +777,7 @@ def chain_module(links: int) -> str:
 class ShapeCase(FixtureCase):
     """A fixture repository whose last commit is the change under test."""
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(shape_config())
@@ -1162,6 +1164,7 @@ class SingleUseMethodTests(ShapeCase):
 class DiffBaseTests(ShapeCase):
     """--diff-base names the change, and the measurement says which one."""
 
+    @override
     def run_shape(
         self, *args: str
     ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], dict[str, object]]:
@@ -1845,6 +1848,7 @@ class ShippedPolicyTests(FixtureCase):
 
     enforce_profile = True
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(SHIPPED_POLICY)

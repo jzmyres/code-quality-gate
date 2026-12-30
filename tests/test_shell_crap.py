@@ -9,6 +9,7 @@ from support import (
     SHARD_RUNNER, FixtureCase, output, report_field, report_rows, report_text, report_value,
 )
 from support_python_tests import tests_config
+from typing import override
 
 __all__ = ()
 
@@ -34,6 +35,7 @@ SIMPLE_SCRIPT = "#!/bin/bash\nhello() {\n    printf 'hello\\n'\n}\nhello\n"
 
 
 class ShellCrapTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
@@ -226,6 +228,7 @@ class SuiteUnionTests(FixtureCase):
 
 
 class BashOnlySuiteTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()

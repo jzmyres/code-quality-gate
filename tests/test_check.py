@@ -42,6 +42,7 @@ from support import (
 from support_adapters import SLEEP_STUB, STUB_ADAPTER, still_alarm
 from support_crap import crap_config
 from support_python_tests import tests_config
+from typing import override
 
 from quality_gate import elisp_lint, python_lang, python_types
 from quality_gate.adapter_core import AdapterContext
@@ -177,6 +178,7 @@ raise SystemExit(1)
 
     def test_types_reads_a_complete_large_mypy_report(self) -> None:
         self.add_file("mypy/__init__.py", "")
+        self.add_file("mypy/errorcodes.py", "error_codes = {}\n")
         self.add_file("mypy/__main__.py", """\
 import json
 
@@ -562,6 +564,7 @@ class PartialRunArgumentTests(FixtureCase):
 
 
 class RunDirectoryTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.temporary_root = self.base / "tmp"
@@ -629,6 +632,7 @@ def _without_durations(stdout: bytes) -> bytes:
 
 
 class ConcurrentCheckTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.run_log = self.base / "adapter-runs"
@@ -1089,6 +1093,7 @@ class ConcurrentCheckTests(FixtureCase):
 
 
 class RunLimitTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         adapters._register_adapter(SLEEP_STUB)

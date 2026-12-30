@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import dataclasses
 import unittest
+from typing import override
 
 from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_array, report_rows, report_text
 
@@ -105,6 +106,7 @@ _PYTHON_LAUNCHES: tuple[tuple[str, list[str | None]], ...] = (
 
 
 class SurfaceOwnerTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.default_tool_env()

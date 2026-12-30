@@ -22,10 +22,18 @@ from .type_check import MYPY, TypesSpec
 
 
 _PACKAGES = ("mypy", "mypy_extensions", "pathspec", "typing_extensions")
+_OMITTED_ERROR_CODE = "exhaustive-match"
 _BOOTSTRAP = (
     "import runpy, sys\n"
     "sys.path[:0] = sys.argv[1:5]\n"
-    "del sys.argv[1:5]\n"
+    "omitted = sys.argv[5]\n"
+    "del sys.argv[1:6]\n"
+    "from mypy.errorcodes import error_codes\n"
+    "sys.argv[1:1] = [\n"
+    "    f'--enable-error-code={code}'\n"
+    "    for code, entry in sorted(error_codes.items())\n"
+    "    if not entry.default_enabled and code != omitted\n"
+    "]\n"
     "runpy.run_module('mypy', run_name='__main__')\n"
 )
 _BLOCKER = re.compile(r"(.+?)(?::([1-9][0-9]*))?: (error|note): (.+?)(?:  \[([\w-]+)\])?")
@@ -205,9 +213,9 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
             "MYPYPATH": os.pathsep.join(str(root / item) for item in spec.python_import_roots),
         }
         child = run(
-            [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, "--strict", "--config-file=",
-             "--cache-dir=/dev/null", "--explicit-package-bases", "--output=json", "--no-error-summary",
-             "--", *files],
+            [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, _OMITTED_ERROR_CODE,
+             "--strict", "--warn-unreachable", "--config-file=", "--cache-dir=/dev/null",
+             "--explicit-package-bases", "--output=json", "--no-error-summary", "--", *files],
             cwd=root, env=environment,
             limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
         )

@@ -14,7 +14,7 @@ import tomllib
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from typing import TypedDict, Unpack
+from typing import TypedDict, Unpack, override
 from unittest import mock
 
 from support import (
@@ -768,6 +768,7 @@ class LedgerBoundaryTests(FixtureCase):
 class FailureCauseTests(FixtureCase):
     """A rejected check names its root failures and reports consequences apart."""
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.default_tool_env()

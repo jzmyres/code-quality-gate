@@ -25,6 +25,7 @@ from support import (
 from support_verification import (
     verification_config,
 )
+from typing import override
 
 from quality_gate import checks, verification
 from quality_gate.adapters import language_drivers, load_config
@@ -111,6 +112,7 @@ class VerificationTests(FixtureCase):
                 return item
         raise AssertionError(f"no finding {subject!r} in {check['findings']!r}")
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()

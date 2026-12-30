@@ -40,12 +40,6 @@ def _subject(relative: str, name: str) -> str:
     return f"{relative}:{name}"
 
 
-def _line_starts(text: str | bytes) -> list[int]:
-    """The offset of each line, preceded by -1 so line 1 starts there."""
-    newline = ord("\n") if isinstance(text, bytes) else "\n"
-    return [-1] + [index for index, value in enumerate(text) if value == newline]
-
-
 _EncodedText = TypeVar("_EncodedText", str, bytes)
 
 
@@ -53,12 +47,11 @@ def _rejected_findings(
     relative: str, text: _EncodedText, pattern: re.Pattern[_EncodedText]
 ) -> list[Finding]:
     """One finding per rejected code point, counting every occurrence."""
-    starts = _line_starts(text)
+    starts = [-1] + [index for index, value in enumerate(text) if value in (10, "\n")]
     grouped: dict[int, list[tuple[int, int]]] = {}
     for match in pattern.finditer(text):
         start = match.start()
-        value = text[start]
-        code = value if isinstance(value, int) else ord(value)
+        code = ord(text[start:start + 1])
         line = bisect.bisect_left(starts, start)
         grouped.setdefault(code, []).append((line, start - starts[line - 1]))
     return [

@@ -162,7 +162,7 @@ class _EnvironmentRecord:
             self._hooked = True
             sys.addaudithook(self._audit)
 
-    def _audit[Arguments](self, event: str, arguments: Arguments) -> None:
+    def _audit(self, event: str, arguments: tuple[bytes | str | int | None, ...]) -> None:
         match event, arguments:
             case "os.putenv", (bytes() as key, bytes() as value):
                 self.values[os.fsdecode(key)] = os.fsdecode(value)

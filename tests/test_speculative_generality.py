@@ -13,6 +13,7 @@ from support import (
 from support import syntax_node
 from support import GATE, FixtureCase, output
 from support_speculative_generality import CHECK, CONFIG
+from typing import override
 
 from quality_gate import elisp_lang, python_lang, speculative_generality as generality
 
@@ -20,6 +21,7 @@ __all__ = ()
 
 
 class SpeculativeGeneralityTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.write_config(CONFIG)
@@ -467,6 +469,7 @@ settings_files = ["custom.toml"]
 
 
 class PythonGeneralityIndexTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.path = "sample.py"
         self.index = python_lang._GeneralityPython(

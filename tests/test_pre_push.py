@@ -1,5 +1,6 @@
 """Exercise the installed pre-push hook against disposable Git repositories."""
 import subprocess
+from typing import override
 
 from support import GATE, FixtureCase, inheriting, output, search_path
 
@@ -7,6 +8,7 @@ __all__ = ()
 
 
 class PrePushTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file("qg.py", 'raise SystemExit("fixture base judge was called")\n')

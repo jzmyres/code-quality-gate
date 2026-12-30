@@ -44,6 +44,7 @@ from support import (
 )
 from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
+from typing import override
 
 from quality_gate import (
     adapters, pytest_cost, python_tests, runner, suite_probe, suites, test_results,
@@ -114,6 +115,7 @@ class CopyTreeWritableTests(unittest.TestCase):
 
 
 class PythonTestsTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
@@ -1006,6 +1008,7 @@ class CovrunTests(unittest.TestCase):
                 self.assertEqual(code, 2)
                 self.assertIn(expected, stderr.getvalue())
 
+    @override
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-covrun-")
         self.addCleanup(self._temporary.cleanup)
@@ -1408,6 +1411,7 @@ class CovrunTests(unittest.TestCase):
 
 
 class CoverageRegistryTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self._temporary = tempfile.TemporaryDirectory(prefix="qg-registry-")
         self.addCleanup(self._temporary.cleanup)
@@ -1529,6 +1533,7 @@ class CoverageRegistryTests(unittest.TestCase):
 
 
 class PythonTestsCheckHelperTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.check = policy.CheckDef(
             id="tests",
@@ -2009,6 +2014,7 @@ class PythonTestsCheckHelperTests(unittest.TestCase):
 
 
 class SuiteProbeEntryTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(mock.patch.object(sys, "path", [*map(str, pinned_pytest_directories()), *sys.path]))

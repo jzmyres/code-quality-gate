@@ -8,6 +8,7 @@ from unittest import mock
 
 from support import FixtureCase, caller_environment, output, report_rows, report_text, search_path
 from support_lint import CLEAN_MODULE, LINT_CONFIG, LISP_SOURCE, config
+from typing import override
 
 from quality_gate.elisp import _batch_command
 from quality_gate import elisp_lint, runner
@@ -17,6 +18,7 @@ __all__ = ()
 
 
 class ElispLintTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.emacs = shutil.which("emacs")

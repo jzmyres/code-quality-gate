@@ -20,6 +20,7 @@ from support import (
     search_path,
 )
 from support_elisp_tests import MODULE, SUITE, config
+from typing import override
 
 from quality_gate import adapters, crap, elisp_crap
 from quality_gate.gate_result import CheckRun, EdebugDefinition
@@ -147,6 +148,7 @@ def by_subject(check: dict[str, object]) -> dict[str, dict[str, object]]:
 
 
 class ElispCrapTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         for path, contents in (("src/core.el", MODULE), ("tests/suite.el", SUITE)):

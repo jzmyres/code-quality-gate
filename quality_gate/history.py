@@ -347,13 +347,12 @@ def _removed_spans(hunks: list[_Hunk], span: tuple[bytes, ...]) -> list[int]:
 
 
 def _moved_span(hunks: list[_Hunk], start: int, end: int) -> int | None:
+    span: tuple[bytes, ...] = ()
     for hunk in hunks:
         offset = start - hunk.new_start
         if 0 <= offset and end < hunk.new_start + len(hunk.added):
             span = hunk.added[offset:offset + end - start + 1]
             break
-    else:
-        span = ()
     matches = _removed_spans(hunks, span) if span else []
     return matches[0] if len(matches) == 1 else None
 

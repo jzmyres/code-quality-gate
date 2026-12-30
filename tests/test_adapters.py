@@ -30,6 +30,7 @@ from support import (
 )
 from support_adapters import STUB_ADAPTER, STUB_PROFILE_RULE, StubSpec, chain_adapter, run_stub
 from support_python_tests import tests_config
+from typing import override
 
 from quality_gate import (
     adapter_core,
@@ -879,6 +880,7 @@ class PythonTestsAdapterTests(FixtureCase):
 
 
 class StubAdapterTests(unittest.TestCase):
+    @override
     def setUp(self) -> None:
         adapters._register_adapter(STUB)
         self.addCleanup(adapters._remove_adapter, "stub")

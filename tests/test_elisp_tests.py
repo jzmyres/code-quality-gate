@@ -41,6 +41,7 @@ from support import (
 from support_adapters import STUB_ADAPTER
 from support_elisp_tests import MODULE, SUITE, config
 from support_runner import interruptible
+from typing import override
 
 from quality_gate import adapters, elisp_shards, policy
 from quality_gate import elisp_tests as collector
@@ -108,6 +109,7 @@ def _unsuppressed(*paths: str) -> list[tuple[str, int]]:
 
 
 class ElispTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.emacs = shutil.which("emacs")
@@ -1331,6 +1333,7 @@ adapter = "lint"
 class ElispShardSupervisionTests(FixtureCase):
     """Run the shard command on stand-in workers that record their pid, then wait to be stopped."""
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.directory = self.base / "shards"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 from unittest import mock
+from typing import override
 
 from support import PARTIAL_EXIT, BASE_CONFIG, FixtureCase, output, report_array, report_object, report_rows
 from quality_gate import module_graph
@@ -13,6 +14,7 @@ __all__ = ()
 class FolderRuleTests(FixtureCase):
     """Run the adapter against real dependency edges in temporary repositories."""
 
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").rename(self.repo / "fixture.py")

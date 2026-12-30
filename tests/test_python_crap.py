@@ -10,7 +10,7 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
-from typing import NotRequired, TypedDict, TypeGuard
+from typing import NotRequired, TypedDict, TypeGuard, override
 from unittest import mock
 
 from support import report_field, report_object, report_rows, report_text, report_value
@@ -68,6 +68,7 @@ def _crap_finding(value: object) -> TypeGuard[_CrapFinding]:
 
 
 class PythonCrapTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         (self.repo / "a.py").unlink()
@@ -1192,6 +1193,7 @@ RISKY_SOURCE = (
 
 
 class CoverageConfigurationAttackTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.enterContext(mock.patch.object(crap, "DEFAULT_CRAP_THRESHOLD", 8))
@@ -1369,10 +1371,11 @@ class CoverageConfigurationAttackTests(FixtureCase):
             actual_settings = coverage_config_text(root)
         except UsageError:
             accepted = False
+            actual_settings = None
         else:
             accepted = True
         self.assertEqual(accepted, unchanged, (collection_sources, analysis_sources))
-        if accepted:
+        if actual_settings is not None:
             collection.read_string(actual_settings)
             analysis.read_string(actual_settings)
             self.assertEqual(collection.getlist("run", "source"), [source])

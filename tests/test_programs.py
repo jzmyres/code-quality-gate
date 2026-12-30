@@ -7,6 +7,7 @@ import io
 from support import BASE_CONFIG, FixtureCase, output, report_rows
 
 import quality_gate
+from typing import override
 
 __all__ = ()
 
@@ -34,6 +35,7 @@ class _PackageEntryTests(FixtureCase):
 
 
 class ConsumerTests(FixtureCase):
+    @override
     def setUp(self) -> None:
         super().setUp()
         self.add_file("errors.py", "class PackageError(Exception):\n    pass\n")
