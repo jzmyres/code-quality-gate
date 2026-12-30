@@ -104,6 +104,7 @@ ADAPTER = AdapterDescriptor(
         ),
         fixes=(
             "Remove an unnecessary catch or fallback so the original error reaches its owner.",
+            "Remove the empty default or handle the remaining values.",
             "Report what failed, the offending input and the expected and actual values.",
             "If degraded operation is required, report that mode and test it.",
         ),
@@ -115,6 +116,10 @@ ADAPTER = AdapterDescriptor(
             'A shell fallback that is not a literal simple command is unmeasurable and fails '
             'with its location.',
             'A language without a swallowed-error reader is not measured by this check.',
+            'Empty defaults are checked for Python match statements only; an empty Python else '
+            'waits for ruff RUF047 to leave preview, Bash *) branches are omitted because '
+            'fall-through (;&) can change the exit status, and Emacs Lisp cond and pcase are '
+            'expressions where (t nil) states the value.',
         ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), "swallowed-error"),

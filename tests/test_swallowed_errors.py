@@ -1,4 +1,5 @@
 """Exercise swallowed-error findings through the gate command."""
+import subprocess
 from unittest import mock
 from typing import override
 
@@ -434,6 +435,181 @@ class SwallowedErrorsTests(FixtureCase):
             with self.assertRaisesRegex(ValueError, "shfmt deadline exceeded"):
                 shell_lang._read_swallowed(context, self.repo / path, path)
         self.assertEqual(parse.call_args.args[:2], (b"work || true\n", path))
+
+    def _assert_python_findings(
+        self, expected: list[tuple[str, int, str]],
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+        self.git("add", "-A")
+        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        check = self.check_by_id(report, CHECK)
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            [row["locations"] for row in findings],
+            [[{"path": path, "start_line": line, "end_line": line}] for path, line, _ in expected],
+        )
+        rows = report_rows(check, "measurement", "findings")
+        self.assertEqual(
+            [(row["path"], row["line"], row["language"], row["construct"]) for row in rows],
+            [(path, line, "python", construct) for path, line, construct in expected],
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+        return result, check
+
+    def test_python_empty_default_match_cases(self) -> None:
+        samples = {
+            "sample-pass.py": "match value:\n    case 1:\n        handle()\n    case _:\n        pass\n",
+            "sample-ellipsis.py": "match value:\n    case 1:\n        handle()\n    case _:\n        ...\n",
+            "sample-string.py": (
+                "match value:\n    case 1:\n        handle()\n    case _:\n        'ignored'\n"
+            ),
+            "sample-const.py": (
+                "match value:\n    case 1:\n        handle()\n"
+                "    case _:\n        pass\n        0\n        'note'\n"
+            ),
+            "sample-nested.py": (
+                "match value:\n    case 1:\n        handle()\n    case _:\n"
+                "        match other:\n            case 2:\n                handle()\n"
+                "            case _:\n                pass\n"
+            ),
+            "sample-nested-in-branch.py": (
+                "match value:\n    case 1:\n        match other:\n"
+                "            case 2:\n                handle()\n            case _:\n                ...\n"
+            ),
+        }
+        for path, source in samples.items():
+            self.add_file(path, source)
+        _, check = self._assert_python_findings([
+            ("sample-const.py", 4, "case _: pass; 0; 'note'"),
+            ("sample-ellipsis.py", 4, "case _: ..."),
+            ("sample-nested-in-branch.py", 6, "case _: ..."),
+            ("sample-nested.py", 8, "case _: pass"),
+            ("sample-pass.py", 4, "case _: pass"),
+            ("sample-string.py", 4, "case _: 'ignored'"),
+        ])
+        self.assertEqual(check["outcome"], "fail")
+
+    def test_python_non_empty_and_non_wildcard_match_defaults_are_not_findings(self) -> None:
+        samples = {
+            "sample-guard.py": (
+                "match value:\n    case 1:\n        handle()\n    case _ if ready():\n        pass\n"
+            ),
+            "sample-capture.py": (
+                "match value:\n    case 1:\n        handle()\n    case other:\n        pass\n"
+            ),
+            "sample-as-name.py": (
+                "match value:\n    case 1:\n        handle()\n    case _ as name:\n        pass\n"
+            ),
+            "sample-or.py": "match value:\n    case 1 | _:\n        pass\n",
+            "sample-return.py": (
+                "def run(value):\n    match value:\n        case 1:\n            return 0\n"
+                "        case _:\n            return 1\n"
+            ),
+            "sample-raise.py": (
+                "match value:\n    case 1:\n        handle()\n    case _:\n        raise ValueError('x')\n"
+            ),
+            "sample-continue.py": (
+                "for value in items:\n    match value:\n        case 1:\n            handle()\n"
+                "        case _:\n            continue\n"
+            ),
+            "sample-break.py": (
+                "for value in items:\n    match value:\n        case 1:\n            handle()\n"
+                "        case _:\n            break\n"
+            ),
+            "sample-assign.py": (
+                "match value:\n    case 1:\n        handle()\n    case _:\n        result = 1\n"
+            ),
+            "sample-call.py": (
+                "match value:\n    case 1:\n        handle()\n    case _:\n        fallback()\n"
+            ),
+            "sample-flag.py": (
+                "match value:\n    case 1:\n        handle()\n    case _:\n        pass\n"
+            ),
+        }
+        for path, source in samples.items():
+            self.add_file(path, source)
+        self._assert_python_findings([("sample-flag.py", 4, "case _: pass")])
+
+    def test_empty_default_reports_once_under_swallowed_errors_with_places(self) -> None:
+        self.add_file(
+            "first.py",
+            "match value:\n    case 1:\n        handle()\n    case _:\n        pass\n"
+            "match other:\n    case 2:\n        handle()\n    case _:\n        ...\n"
+            "match third:\n    case 3:\n        handle()\n    case _:\n        pass\n",
+        )
+        self.add_file(
+            "second.py",
+            "match value:\n    case 1:\n        handle()\n    case _:\n        'ignored'\n"
+            "match other:\n    case 2:\n        handle()\n    case _:\n        pass\n",
+        )
+        self.add_file("third.py", "try:\n    work()\nexcept ValueError:\n    pass\n")
+        self.git("add", "-A")
+        result, report = self.run_json("--only", CHECK, env=self.default_tool_env())
+        check = self.check_by_id(report, CHECK)
+        findings = report_rows(check, "findings")
+        self.assertEqual(
+            sorted(
+                ((row["location"], row["rule"], row["value"], row["locations"]) for row in findings),
+                key=lambda item: item[0],
+            ),
+            [
+                (
+                    "first.py:4", "swallowed_errors/swallowed-error", 2,
+                    [
+                        {"path": "first.py", "start_line": 4, "end_line": 4},
+                        {"path": "first.py", "start_line": 14, "end_line": 14},
+                    ],
+                ),
+                (
+                    "first.py:9", "swallowed_errors/swallowed-error", 1,
+                    [{"path": "first.py", "start_line": 9, "end_line": 9}],
+                ),
+                (
+                    "second.py:4", "swallowed_errors/swallowed-error", 1,
+                    [{"path": "second.py", "start_line": 4, "end_line": 4}],
+                ),
+                (
+                    "second.py:9", "swallowed_errors/swallowed-error", 1,
+                    [{"path": "second.py", "start_line": 9, "end_line": 9}],
+                ),
+                (
+                    "third.py:3", "swallowed_errors/swallowed-error", 1,
+                    [{"path": "third.py", "start_line": 3, "end_line": 3}],
+                ),
+            ],
+        )
+        rows = report_rows(check, "measurement", "findings")
+        self.assertEqual(
+            [(row["path"], row["line"], row["construct"]) for row in rows],
+            [
+                ("first.py", 4, "case _: pass"), ("first.py", 9, "case _: ..."),
+                ("first.py", 14, "case _: pass"), ("second.py", 4, "case _: 'ignored'"),
+                ("second.py", 9, "case _: pass"), ("third.py", 3, "except ValueError: pass"),
+            ],
+        )
+        fix = "Remove the empty default or handle the remaining values"
+        self.assertEqual(
+            [line for line in result.stderr.splitlines() if fix in line], [f"  2. {fix}."], result.stderr,
+        )
+        self.assertEqual(result.returncode, 1, output(result))
+
+    def test_empty_default_cannot_be_disabled_and_judges_production_and_tests(self) -> None:
+        self.add_file(
+            "ruff.toml",
+            '[lint]\nignore = ["ALL"]\n\n[lint.per-file-ignores]\n"*" = ["ALL"]\n',
+        )
+        source = (
+            "match value:\n    case 1:\n        handle()\n"
+            "    case _:\n        pass  # noqa  # swallowed_errors: ignore\n"
+        )
+        self.add_file("src/app.py", source)
+        self.add_file("tests/test_app.py", source)
+        self._assert_python_findings([
+            ("src/app.py", 4, "case _: pass"),
+            ("tests/test_app.py", 4, "case _: pass"),
+        ])
+        self.write_config(CONFIG + "threshold = 1\n")
+        refused, _ = self.run_json("--only", CHECK, env=self.default_tool_env())
+        self.assertEqual(refused.returncode, 2, output(refused))
 
     def test_elisp_reader_preserves_batch_errors(self) -> None:
         paths = ["sample.el", "second.el"]

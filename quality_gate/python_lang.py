@@ -1274,13 +1274,37 @@ def _subsequent_reads(handler: ast.ExceptHandler, parents: dict[ast.AST, ast.AST
     }
 
 
+def _empty_default_match(path: str, node: ast.Match) -> swallowed_errors.Finding | None:
+    match node.cases[-1]:
+        case ast.match_case(
+            guard=None,
+            pattern=ast.MatchAs(pattern=None, name=None) as pattern,
+            body=body,
+        ) as case if all(
+            isinstance(statement, ast.Pass)
+            or (isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant))
+            for statement in body
+        ):
+            rendered = "; ".join(ast.unparse(statement) for statement in body)
+            return swallowed_errors.Finding(
+                path, pattern.lineno, "python", f"case _: {rendered}", ast.dump(case),
+            )
+    return None
+
+
 def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]:
     tree = read_python(path, source).tree
     parents = _syntax_parents(ast.walk(tree))
-    rows = [
-        row for node in parents if isinstance(node, ast.ExceptHandler)
-        if (row := _swallowed_handler(path, node, _subsequent_reads(node, parents))) is not None
-    ]
+    rows: list[swallowed_errors.Finding] = []
+    for node in parents:
+        if isinstance(node, ast.ExceptHandler):
+            row = _swallowed_handler(path, node, _subsequent_reads(node, parents))
+        elif isinstance(node, ast.Match):
+            row = _empty_default_match(path, node)
+        else:
+            continue
+        if row is not None:
+            rows.append(row)
     bindings: dict[str, str] = {}
     rows.extend(_scan_suppression_scope(tree.body, _SuppressionScope(bindings, bindings), path))
     return sorted(rows, key=lambda row: (row.line, row.construct))
