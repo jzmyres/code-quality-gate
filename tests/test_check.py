@@ -705,6 +705,27 @@ class ConcurrentCheckTests(FixtureCase):
 
         self.run_independent_checks(run)
 
+    def test_fast_worker_starts_next_check_while_slow_earlier_check_runs(self) -> None:
+        third_started = self.base / "third-started"
+
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "first":
+                _wait_for_marker(third_started)
+            elif context.check.id == "third":
+                third_started.touch()
+            return stub_check_result(context.check, 60)
+
+        self.configure_checks(
+            dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run,
+        )
+        with mock.patch.object(runner, "CHECK_POOL", 2):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(
+            [row["id"] for row in report_rows(document, "checks")],
+            ["inventory", "hygiene", "first", "second", "third"],
+        )
+
     def test_suite_and_command_run_alone_in_the_parent(self) -> None:
         parent = os.getpid()
         finished = [self.base / name for name in ("first-finished", "peer-finished")]

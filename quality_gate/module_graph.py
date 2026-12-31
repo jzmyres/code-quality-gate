@@ -745,9 +745,13 @@ def read_graph(
     context: AdapterContext, sources: dict[str, str],
     execution: GraphExecution,
 ) -> Extraction:
-    """Read a dependency graph within the active check budget."""
+    """Read a dependency graph within the active check budget, reusing cached clean extractions."""
     _require_graph_budget()
     CheckDeadline.mark("module graph dependencies")
+    cache = context.graph_cache
+    key = tuple(sorted(sources.items())), context.config.python_import_roots
+    if cache is not None and key in cache.completed:
+        return cache.completed[key]
     extraction = _dependencies(
         context.root,
         sources,
@@ -755,6 +759,8 @@ def read_graph(
         execution=execution,
     )
     _require_graph_budget()
+    if cache is not None and not _extraction_rows(extraction.evidence):
+        cache.completed[key] = extraction
     return extraction
 
 
@@ -784,17 +790,10 @@ class _GraphRun:
         source_kinds = self.context.registered_languages(candidates)
         self._step("module graph dependencies")
         context = self.context
-        key = tuple(sorted(source_kinds.items())), context.config.python_import_roots
-        _require_graph_budget()
-        cache = context.graph_cache
-        if cache is not None and key in cache.completed:
-            return cache.completed[key], source_kinds
         extraction = read_graph(context, source_kinds, GraphExecution(
             partial=self.partial, evidence_dir=context.evidence_dir,
             budget=CHECK_BUDGET_SECONDS, drivers=context.language_drivers,
         ))
-        if cache is not None and not _extraction_rows(extraction.evidence):
-            cache.completed[key] = extraction
         return extraction, source_kinds
 
     def _finish(

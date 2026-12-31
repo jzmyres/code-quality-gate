@@ -4453,3 +4453,22 @@ class DefinesTestsTests(FixtureCase):
                 self.assertEqual(first_dyn, second_dyn)
                 self.assertEqual(len(first_dyn), 1)
                 self.assertEqual(parse.call_count, 1)
+
+    def test_read_only_static_checks_reuse_cached_graph_extraction(self) -> None:
+        self.write_config(
+            'schema = 2\n'
+            '[checks.module-graph]\nadapter = "module_graph"\n'
+            '[checks.module-depth]\nadapter = "module_depth"\n'
+        )
+        self.add_file("pkg/a.py", "def helper():\n    return 1\n")
+        self.add_file("pkg/b.py", "from pkg.a import helper\ndef run():\n    return helper()\n")
+        self.commit_all()
+        with (
+            mock.patch.object(runner, "CHECK_POOL", 1),
+            mock.patch.object(
+                module_graph, "_dependencies", wraps=module_graph._dependencies,
+            ) as extract,
+        ):
+            result, _document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(extract.call_count, 1)

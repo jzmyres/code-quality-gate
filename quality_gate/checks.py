@@ -822,24 +822,30 @@ class _ConfiguredDispatch:
         return not plan.standalone and not needed.isdisjoint(plan.unfinished)
 
     def measure(self, unit: _Unit) -> Iterator[CheckResult]:
-        self.dependencies.graph_cache.clear()
-        for check in unit:
-            plan = self.dependencies.changed_only
-            plan.select(check.id, self.completed, self.workspace.classes)
-            visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
-            prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
-            if check.id in plan.deferred:
-                continue
-            outcome = _run_selected_check(
-                check,
-                self.directory,
-                prior,
-                workspace=self.workspace,
-                dependencies=self.dependencies,
-            )
-            outcome.dependencies = self.closures[check.id]
-            self.completed[check.id] = outcome
-            yield outcome
+        alone = _unit_runs_alone(unit)
+        if alone:
+            self.dependencies.graph_cache.clear()
+        try:
+            for check in unit:
+                plan = self.dependencies.changed_only
+                plan.select(check.id, self.completed, self.workspace.classes)
+                visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
+                prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
+                if check.id in plan.deferred:
+                    continue
+                outcome = _run_selected_check(
+                    check,
+                    self.directory,
+                    prior,
+                    workspace=self.workspace,
+                    dependencies=self.dependencies,
+                )
+                outcome.dependencies = self.closures[check.id]
+                self.completed[check.id] = outcome
+                yield outcome
+        finally:
+            if alone:
+                self.dependencies.graph_cache.clear()
 
     def discard(self, unit: _Unit) -> None:
         for check in unit:
@@ -916,26 +922,34 @@ def _dispatch_workers(
     dispatch: _ConfiguredDispatch, batch: list[_Unit],
     results: list[CheckResult], progress: CheckProgress,
 ) -> _BatchDelivery:
-    """Collect every delivery, emitting the successful prefix as it arrives."""
-    execute = partial(_measure_unit_in_worker, dispatch=dispatch)
+    """Collect every delivery as workers finish, emitting the successful prefix in policy order."""
+    def execute(entry: tuple[int, _Unit]) -> tuple[int, _UnitDelivery]:
+        index, unit = entry
+        return index, _measure_unit_in_worker(unit, dispatch=dispatch)
+
+    collected: list[_UnitDelivery | None] = [None] * len(batch)
+    emitted = 0
     with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
         deadline.step = "concurrent batch"
-        jobs = ((progress.start_unit(unit), unit) for unit in batch)
-        with runner.Workers.concurrent(jobs, execute) as deliveries:
-            collected: list[_UnitDelivery] = []
-            failures: list[_UnitDelivery] = []
-            emitted = 0
-            for index, delivery in enumerate(deliveries):
-                deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
-                collected.append(delivery)
-                ReadRecord.current().failures.extend(delivery.failed_reads)
+        jobs = ((progress.start_unit(unit), (index, unit)) for index, unit in enumerate(batch))
+        with runner.Workers.concurrent(jobs, execute, ordered=False) as deliveries:
+            for index, delivery in deliveries:
+                collected[index] = delivery
                 if delivery.failure:
-                    failures.append(delivery)
                     jobs.close()
-                elif index == emitted:
-                    _emit_delivery(delivery, dispatch, results, progress)
+                while emitted < len(batch) and (ready := collected[emitted]) is not None:
+                    if ready.failure:
+                        break
+                    deadline.check = batch[min(emitted + 1, len(batch) - 1)][0].id
+                    _emit_delivery(ready, dispatch, results, progress)
                     emitted += 1
-    return _BatchDelivery(collected, emitted, tuple(failures))
+    while collected and collected[-1] is None:
+        collected.pop()
+    for item in collected:
+        if item is not None:
+            ReadRecord.current().failures.extend(item.failed_reads)
+    failures = tuple(item for item in collected if item is not None and item.failure)
+    return _BatchDelivery(collected, emitted, failures)
 
 
 def _emit_delivery(
