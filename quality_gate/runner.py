@@ -897,6 +897,7 @@ class Workers:
     ) -> Iterator[Iterator[_Delivery]]:
         """Deliver forked work in job order or completion order and clean up on exit.
 
+        A worker that ends without a delivery is an error once all work started before it is delivered.
         JOBS yields work in order, or supplies the next available work each time it is called.
         Up to LIMIT workers run at once, or the check pool's size without one.
         """
@@ -1493,15 +1494,19 @@ def _blocked_worker_signals() -> Iterator[set[int | signal.Signals]]:
         signal.pthread_sigmask(signal.SIG_SETMASK, previous_mask)
 
 
-def _missing_delivery(worker: _Worker[_Delivery]) -> UsageError:
+class _MissingDeliveryError(UsageError):
+    """A worker ended before it could deliver."""
+
+
+def _missing_delivery(worker: _Worker[_Delivery]) -> _MissingDeliveryError:
     worker.process.join()
-    return UsageError(
+    return _MissingDeliveryError(
         f"check: {worker.name}: worker ended without a delivery (exit status {worker.process.exitcode}, "
         f"process memory bound {RunLimits.memory_bound()})"
     )
 
 
-def _receive_worker(worker: _Worker[_Delivery]) -> _Delivery:
+def _receive_worker(workers: deque[_Worker[_Delivery]], worker: _Worker[_Delivery]) -> _Delivery:
     ready = wait((worker.receiver, worker.process.sentinel))
     if worker.receiver not in ready:
         raise _missing_delivery(worker)
@@ -1509,6 +1514,10 @@ def _receive_worker(worker: _Worker[_Delivery]) -> _Delivery:
         delivery: _Delivery = worker.receiver.recv()
     except (EOFError, OSError) as error:
         raise _missing_delivery(worker) from error
+    worker.process.join()
+    with _blocked_worker_signals():
+        workers.remove(worker)
+        worker.close()
     return delivery
 
 
@@ -1554,10 +1563,20 @@ def _next_scheduled_job(
     return next(jobs, None)
 
 
-def _completed_worker(workers: deque[_Worker[_Delivery]]) -> _Worker[_Delivery]:
+def _next_worker(workers: deque[_Worker[_Delivery]], *, ordered: bool) -> _Worker[_Delivery]:
+    """Choose the oldest worker in job order, or else the first one that completed."""
+    if ordered:
+        return workers[0]
     ready = wait([worker.receiver for worker in workers])
     receiver = ready[0]
     return next(worker for worker in workers if worker.receiver is receiver)
+
+
+def _deliveries_before(
+    workers: deque[_Worker[_Delivery]], lost: _Worker[_Delivery],
+) -> Iterator[_Delivery]:
+    while workers[0] is not lost:
+        yield _receive_worker(workers, workers[0])
 
 
 def _worker_deliveries(
@@ -1573,12 +1592,12 @@ def _worker_deliveries(
             _start_worker(workers, *job, execute)
         if not workers:
             return
-        worker = workers[0] if ordered else _completed_worker(workers)
-        result = _receive_worker(worker)
-        worker.process.join()
-        with _blocked_worker_signals():
-            workers.remove(worker)
-            worker.close()
+        worker = _next_worker(workers, ordered=ordered)
+        try:
+            result = _receive_worker(workers, worker)
+        except _MissingDeliveryError:
+            yield from _deliveries_before(workers, worker)
+            raise
         yield result
 
 

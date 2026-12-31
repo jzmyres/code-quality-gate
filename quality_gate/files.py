@@ -1573,10 +1573,18 @@ class ReadRecord:
         """Give the record of the enclosing complete block, or an unkept one outside of it."""
         return _CURRENT_READS.get() or cls()
 
+    def _refusal(self, *diagnostics: str) -> _InputError:
+        """Name the first failed read, and note every other distinct one before the DIAGNOSTICS."""
+        first, *others = dict.fromkeys((*self.failures, *diagnostics))
+        refusal = _InputError(first)
+        for note in others:
+            refusal.add_note(note)
+        return refusal
+
     def require_complete(self) -> None:
         """Refuse to publish a run in which a file failed to read."""
         if self.failures:
-            raise _InputError(self.failures[0])
+            raise self._refusal()
 
     @contextlib.contextmanager
     def complete(self) -> Iterator[None]:
@@ -1587,7 +1595,7 @@ class ReadRecord:
                 yield
             except GateError as error:
                 if self.failures:
-                    raise _InputError(self.failures[0]) from error
+                    raise self._refusal(str(error), *vars(error).get("__notes__", ())) from error
                 raise
             self.require_complete()
         finally:

@@ -15,7 +15,8 @@ import tempfile
 import threading
 import unittest
 import weakref
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from unittest import mock
 
@@ -54,7 +55,7 @@ from quality_gate.checks import (
     _UnitDelivery,
     CheckProgress,
 )
-from quality_gate.files import DiffBaseOverride, InventoryClasses
+from quality_gate.files import _CURRENT_READS, DiffBaseOverride, InventoryClasses, ReadRecord
 from quality_gate.gate_result import CheckResult
 from quality_gate.lint import LintSpec
 from quality_gate.policy import CheckDef, ParsedSpec, RawTable
@@ -634,6 +635,57 @@ def _without_durations(stdout: bytes) -> bytes:
     return re.sub(rb'(?m)^( +"duration_seconds": )[-+\d.eE]+', rb'\g<1>0', stdout)
 
 
+@dataclasses.dataclass
+class _HeldFirstWorkers:
+    """Run each worker in this process, and hold the oldest back while completion order allows it."""
+
+    lose_first: Callable[[], Exception] | None = None
+    events: list[str] = dataclasses.field(default_factory=list)
+    working: bool = False
+
+    @contextlib.contextmanager
+    def concurrent[Work, Delivery](
+        self, jobs: Iterator[tuple[str, Work]], execute: Callable[[Work], Delivery],
+        *, limit: int | None = None, ordered: bool = True,
+    ) -> Iterator[Iterator[Delivery]]:
+        yield self._deliveries(jobs, execute, runner.CHECK_POOL if limit is None else limit, ordered=ordered)
+
+    def _deliveries[Work, Delivery](
+        self, jobs: Iterator[tuple[str, Work]], execute: Callable[[Work], Delivery],
+        limit: int, *, ordered: bool,
+    ) -> Iterator[Delivery]:
+        running: deque[tuple[str, Work]] = deque()
+        while True:
+            while len(running) < limit and (job := next(jobs, None)) is not None:
+                self.events.append(f"start {job[0]}")
+                running.append(job)
+            if not running:
+                return
+            name, work = running.popleft() if ordered else running.pop()
+            self.events.append(f"deliver {name}")
+            if name == "first" and self.lose_first is not None:
+                raise self.lose_first()
+            yield self._isolated(execute, work)
+
+    def _isolated[Work, Delivery](self, execute: Callable[[Work], Delivery], work: Work) -> Delivery:
+        reads = ReadRecord()
+        reads.failures.extend(ReadRecord.current().failures)
+        token = _CURRENT_READS.set(reads)
+        self.working = True
+        try:
+            return execute(work)
+        finally:
+            self.working = False
+            _CURRENT_READS.reset(token)
+
+
+def _progress_events(stderr: str) -> list[dict[str, object]]:
+    prefix = "qg-progress "
+    return [
+        json.loads(line.removeprefix(prefix)) for line in stderr.splitlines() if line.startswith(prefix)
+    ]
+
+
 class ConcurrentCheckTests(FixtureCase):
     @override
     def setUp(self) -> None:
@@ -697,6 +749,150 @@ class ConcurrentCheckTests(FixtureCase):
         self.configure_checks(entries, run)
         with mock.patch.object(runner, "CHECK_POOL", pool):
             return self.run_qg("check")
+
+    def run_held_first(
+        self, workers: _HeldFirstWorkers, names: tuple[str, ...],
+        run: Callable[[AdapterContext], CheckResult], pool: int = 2,
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], list[str]]:
+        """Return the run, its only document and the policy checks reported done, in order."""
+        self.configure_checks(dict.fromkeys(names, 'adapter = "pooled-stub"'), run)
+        with (
+            mock.patch.object(runner.Workers, "concurrent", workers.concurrent),
+            mock.patch.object(runner, "CHECK_POOL", pool),
+        ):
+            result, document = self.run_json("--progress")
+        done = [
+            str(event["check"]) for event in _progress_events(result.stderr)
+            if event["event"] == "done" and event["check"] in names and event["state"] != "not measured"
+        ]
+        return result, document, done
+
+    def run_timed_checks(
+        self, workers: _HeldFirstWorkers, seconds: dict[str, float],
+    ) -> tuple[subprocess.CompletedProcess[str], dict[str, object], list[str]]:
+        """Let each check take its SECONDS on a clock that nothing else moves."""
+        clock = DrivenClock()
+
+        def run(context: AdapterContext) -> CheckResult:
+            clock.now += seconds[context.check.id]
+            return stub_check_result(context.check, 60)
+
+        with clock.driving():
+            return self.run_held_first(workers, tuple(seconds), run)
+
+    def test_a_free_worker_starts_the_next_check_while_the_first_still_runs(self) -> None:
+        workers = _HeldFirstWorkers()
+        seconds = {"first": 2.0, "second": 4.0, "third": 8.0}
+        result, document, done = self.run_timed_checks(workers, seconds)
+        self.assertEqual(workers.events, [
+            "start first", "start second", "deliver second", "start third", "deliver third", "deliver first",
+        ])
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(done, list(seconds))
+        rows = {str(row["id"]): row["duration_seconds"] for row in report_rows(document, "checks")}
+        self.assertEqual(list(rows.items())[2:], list(seconds.items()))
+
+    def test_progress_reports_the_time_a_check_measured_not_the_wait_for_its_turn(self) -> None:
+        seconds = {"first": 2.0, "second": 4.0, "third": 8.0}
+        result, _document, _done = self.run_timed_checks(_HeldFirstWorkers(), seconds)
+        reported = {
+            event["check"]: event["seconds"] for event in _progress_events(result.stderr)
+            if event["event"] == "done" and event["check"] in seconds
+        }
+        self.assertEqual(reported, seconds)
+
+    def test_a_worker_failure_stops_the_refill_while_the_first_check_still_runs(self) -> None:
+        names = ("first", "second", "third", "fourth", "fifth")
+        worker = "concurrent worker for check third"
+        cases = {
+            "third worker failed": (["first", "second"], "third worker failed", ()),
+            "third replay failed": (["first", "second"], "third replay failed", (
+                "sequential replay for check third failed differently",
+                f"{worker} also failed: GateError: third worker failed",
+            )),
+            "": (["first", "second", "third"], f"{worker} failed: GateError: third worker failed", ()),
+        }
+        for replay, (reported, error, notes) in cases.items():
+            with self.subTest(replay=replay):
+                workers = _HeldFirstWorkers()
+
+                def run(
+                    context: AdapterContext, held: _HeldFirstWorkers = workers, replayed: str = replay,
+                ) -> CheckResult:
+                    message = "third worker failed" if held.working else replayed
+                    if context.check.id == "third" and message:
+                        raise policy.GateError(message)
+                    return stub_check_result(context.check, 60)
+
+                result, document, done = self.run_held_first(workers, names, run)
+                self.assertEqual(workers.events, [
+                    "start first", "start second", "deliver second", "start third", "deliver third",
+                    "deliver first",
+                ])
+                self.assert_check_runs("first", "second", "third", "third")
+                self.assertEqual(result.returncode, 1, output(result))
+                self.assertEqual(done, reported)
+                self.assertTrue(report_text(document, "error").startswith(error), output(result))
+                lines = result.stderr.splitlines()
+                self.assertEqual([line for line in lines if line in notes], list(notes), output(result))
+
+    def test_an_aborted_batch_keeps_the_reads_and_failures_already_delivered(self) -> None:
+        names = ("first", "second", "third", "fourth")
+        failing = ("second", "third")
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            ReadRecord.current().failures.append(f"{identifier}: unreadable")
+            if identifier in failing:
+                raise policy.GateError(f"{identifier} worker failed")
+            return stub_check_result(context.check, 60)
+
+        limit = "the run exceeded its 9 s limit (its checks' budgets plus 3 s)"
+        for lose_first, message in (
+            (lambda: policy.UsageError("first worker ended"), "first worker ended"),
+            (lambda: runner.CheckDeadline.TimeoutError(9, 3), f"{limit} during first: concurrent batch"),
+        ):
+            with self.subTest(message=message):
+                workers = _HeldFirstWorkers(lose_first=lose_first)
+                result, document, done = self.run_held_first(workers, names, run, pool=3)
+                self.assertEqual(result.returncode, 2, output(result))
+                self.assertEqual(document["error"], "second: unreadable")
+                self.assertEqual(done, [])
+                lines = [
+                    line for line in result.stderr.splitlines()
+                    if line.endswith(("unreadable", message, "worker failed"))
+                ]
+                self.assertEqual(lines, [
+                    "second: unreadable", "third: unreadable", message,
+                    *(
+                        f"concurrent worker for check {name} also failed: GateError: {name} worker failed"
+                        for name in failing
+                    ),
+                ])
+
+    def test_a_failed_read_leaves_the_replay_and_worker_diagnostics_visible(self) -> None:
+        parent = os.getpid()
+
+        def run(context: AdapterContext) -> CheckResult:
+            identifier = context.check.id
+            ReadRecord.current().failures.append(f"{identifier}: unreadable")
+            if identifier == "second":
+                raise policy.GateError("replay failed" if os.getpid() == parent else "worker failed")
+            return stub_check_result(context.check, 60)
+
+        self.use_independent_checks(run)
+        with mock.patch.object(runner, "CHECK_POOL", 2):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 2, output(result))
+        self.assertEqual(document["error"], "first: unreadable")
+        lines = result.stderr.splitlines()
+        self.assertEqual(lines[lines.index("first: unreadable"):], [
+            "first: unreadable", "second: unreadable", "replay failed",
+            "check: second: failed while running the check",
+            "sequential replay for check second failed differently",
+            "concurrent worker for check second also failed: GateError: worker failed",
+            "check: second: failed while running the check",
+        ])
 
     def test_independent_checks_wait_for_each_others_start(self) -> None:
         def run(context: AdapterContext) -> CheckResult:
@@ -1228,6 +1424,15 @@ class MeasureUnitInWorkerTests(unittest.TestCase):
                     return _measure_unit_in_worker((check,), dispatch=dispatch)
                 except TypeError as error:
                     self.fail(f"measure unit requires removed console capture parameter: {error}")
+
+    def test_a_worker_delivers_only_the_reads_that_failed_in_it(self) -> None:
+        inherited = ReadRecord()
+        inherited.failures.append("earlier: unreadable")
+        token = _CURRENT_READS.set(inherited)
+        self.addCleanup(_CURRENT_READS.reset, token)
+        for failing in (False, True):
+            with self.subTest(failing=failing):
+                self.assertEqual(self.measure_unit(failing=failing).failed_reads, [])
 
     def test_measure_returns_the_results(self) -> None:
         delivery = self.measure_unit()

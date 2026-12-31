@@ -311,6 +311,34 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
              "test_through.Through.test_through"],
         )
 
+    def test_progress_adds_up_the_measured_time_of_both_stages(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        stages = [self.repo / "first-stage", self.repo / "second-stage"]
+        self.add_file("pkg/a.py", "value = 1\n\ndef covered():\n    return 1\n")
+        self.add_file("tests/test_other.py", PYTHON_TEST_HEADER + (
+            "\nfrom pathlib import Path\nfrom pkg import a\n\n\nclass Other(unittest.TestCase):\n"
+            f"    def test_other(self):\n        Path({str(stages[1])!r}).touch()\n"
+            "        self.assertEqual(a.covered(), 1)\n"
+        ))
+        base = self._base()
+        self.add_file("pkg/c.py", "def selected():\n    return 3\n")
+        self.delta.write_case(
+            "from pathlib import Path\nfrom pkg import c",
+            f"Path({str(stages[0])!r}).touch()\n        self.assertEqual(c.selected(), 3)",
+        )
+        with support.DrivenClock((stages[0].exists, 4.0), (stages[1].exists, 8.0)).driving():
+            result, document = self.delta.run_gate("--full", "--progress", "--diff-base", base)
+        self.assertEqual((result.returncode, document["decision"]), (0, "accepted"), output(result))
+        reported = [
+            (str(row["check"]), row["seconds"]) for row in _progress_events(result)
+            if row["event"] == "done" and row["check"] in {"tests", "crap"}
+        ]
+        self.assertEqual(reported, [("tests", 12.0), ("crap", 0.0)], output(result))
+        self.assertEqual(
+            [(name, self.check_by_id(document, name)["duration_seconds"]) for name, _seconds in reported],
+            reported,
+        )
+
     def test_second_stage_runs_the_tests_that_the_inventory_does_not_list(self) -> None:
         self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
         self.add_file(".gitignore", "test_a_generated.py\n")

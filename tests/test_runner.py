@@ -27,7 +27,7 @@ from contextlib import AbstractContextManager
 from typing import IO, NoReturn, override
 from unittest import mock
 
-from support import GATE, DrivenClock, FixtureCase, process_state, written
+from support import GATE, DrivenClock, FixtureCase, process_state, wait_until, written
 from support_runner import (
     _detached_child_program,
     _kill_and_reap,
@@ -93,6 +93,33 @@ class CheckPoolTests(unittest.TestCase):
                     line,
                     f"workers: {workers} logical workers; checks run up to {expected_pool} at once",
                 )
+
+    def test_a_lost_worker_is_reported_after_the_work_started_before_it(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            noticed = Path(directory) / "noticed"
+            describe = runner._missing_delivery
+
+            def notice(worker: _Worker[str]) -> Exception:
+                error: Exception = describe(worker)
+                noticed.touch()
+                return error
+
+            def execute(name: str) -> str:
+                if name == "second":
+                    os._exit(17)
+                wait_until(noticed.exists)
+                return name
+
+            delivered = []
+            with (
+                mock.patch.object(runner, "_missing_delivery", notice),
+                self.assertRaisesRegex(runner.UsageError, "second: worker ended without a delivery"),
+                runner.Workers.concurrent(
+                    ((name, name) for name in ("first", "second", "third")), execute, limit=2, ordered=False,
+                ) as deliveries,
+            ):
+                delivered.extend(deliveries)
+        self.assertEqual(delivered, ["first"])
 
     def test_workers_in_flight_never_exceed_the_pool(self) -> None:
         pool = 2

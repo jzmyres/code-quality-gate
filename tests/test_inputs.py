@@ -495,6 +495,25 @@ class RefusedInputTests(FixtureCase):
                 result, document = self.run_json("--full")
                 self.assert_failed_read(source, result, document)
 
+    def test_every_failed_read_is_visible_once_beside_the_one_json_error(self) -> None:
+        """The character scan loses the source and lint its config, both after the inventory read them."""
+        self.write_config(RUFF_POLICY + '\n[checks.chars]\nadapter = "source_chars"\n')
+        ruff_config = self.add_file("ruff.toml", UNUSED_IMPORT_IS_REFUSED)
+        source = self.repo / "a.py"
+        for pool in (1, 2):
+            with (
+                self.subTest(pool=pool),
+                mock.patch.object(runner, "CHECK_POOL", pool),
+                reads_failing(ruff_config, after=2), reads_failing(source, after=1),
+            ):
+                result, document = self.run_json("--full", env=self.default_tool_env())
+                self.assert_failed_read(source, result, document)
+                refused = [
+                    line.split(": input: ")[0] for line in result.stderr.splitlines()
+                    if "input: expected a readable file" in line
+                ]
+                self.assertEqual(refused, [str(source), str(ruff_config)])
+
     def test_a_read_error_while_the_scope_is_resolved_is_one_json_error(self) -> None:
         self.commit_all()
         self.git("update-index", "--assume-unchanged", "a.py")

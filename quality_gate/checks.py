@@ -723,35 +723,40 @@ class CheckProgress:
         with Scratch.owner(phase=name):
             yield
         if self._pending is not None:
-            self._complete(name, "completed")
+            self._complete(name, "completed", self._since_start(name))
 
     def start_unit(self, unit: _Unit) -> str:
         """Announce each check at dispatch and identify the unit by its first check."""
         self.start(*(check.id for check in unit))
         return unit[0].id
 
-    def _complete(self, identifier: str, state: str) -> None:
+    def _since_start(self, identifier: str) -> float:
         assert self._pending is not None
-        started = self._pending.pop(identifier)
+        started = self._pending[identifier]
         assert started is not None
-        self._write("done", check=identifier, state=state, seconds=time.monotonic() - started)
+        return time.monotonic() - started
+
+    def _complete(self, identifier: str, state: str, seconds: float) -> None:
+        assert self._pending is not None
+        del self._pending[identifier]
+        self._write("done", check=identifier, state=state, seconds=seconds)
 
     def done(self, result: CheckResult, dispatch: _ConfiguredDispatch | None = None) -> None:
-        """Report the completed check's state and elapsed time."""
+        """Report the completed check's state and its own measured time."""
         if self._pending is not None and result.id in self._pending:
             if dispatch is not None and dispatch.awaiting(result.id):
                 return
             state = "not measured"
             if result.is_measured():
                 state = result.outcome.replace("_", " ")
-            self._complete(result.id, state)
+            self._complete(result.id, state, result.duration_seconds)
 
     def end(self, decision: str) -> None:
         """Close pending checks as unmeasured and report the run decision."""
         if self._pending is not None:
             for identifier in tuple(self._pending):
                 self.start(identifier)
-                self._complete(identifier, "not measured")
+                self._complete(identifier, "not measured", self._since_start(identifier))
             self._write("end", decision=decision)
 
 
@@ -795,14 +800,16 @@ def _failing_check(unit: _Unit, completed_ids: Collection[str]) -> str:
 def _measure_unit_in_worker(
     unit: _Unit, *, dispatch: _ConfiguredDispatch,
 ) -> _UnitDelivery:
+    inherited = len(ReadRecord.current().failures)
     try:
         results = list(dispatch.measure(unit))
     except BaseException as error:
         failing = _failing_check(unit, set(dispatch.completed))
-        return _UnitDelivery(None, None, ReadRecord.current().failures, _failure_chain(error), failing)
+        failed_reads = ReadRecord.current().failures[inherited:]
+        return _UnitDelivery(None, None, failed_reads, _failure_chain(error), failing)
     resume = dispatch.dependencies.changed_only.continuations
     return _UnitDelivery(
-        results, resolved_tools(), ReadRecord.current().failures,
+        results, resolved_tools(), ReadRecord.current().failures[inherited:],
         continuations={row.id: resume[row.id] for row in results if row.id in resume},
     )
 
@@ -912,30 +919,55 @@ def _chain_description(failure: tuple[_FailureLink, ...]) -> str:
     )
 
 
+def _in_batch_order(arrived: Mapping[int, _UnitDelivery]) -> list[_UnitDelivery]:
+    return [arrived[place] for place in sorted(arrived)]
+
+
+def _worker_failures(arrived: Mapping[int, _UnitDelivery]) -> tuple[_UnitDelivery, ...]:
+    return tuple(delivery for delivery in _in_batch_order(arrived) if delivery.failure)
+
+
+@contextlib.contextmanager
+def _retained_diagnostics(arrived: Mapping[int, _UnitDelivery]) -> Iterator[None]:
+    """Keep the failed reads and, if the batch aborts, the failures of the ARRIVED units in batch order."""
+    try:
+        yield
+    except BaseException as error:
+        _add_worker_notes(error, _worker_failures(arrived))
+        raise
+    finally:
+        for delivery in _in_batch_order(arrived):
+            ReadRecord.current().failures.extend(delivery.failed_reads)
+
+
 def _dispatch_workers(
     dispatch: _ConfiguredDispatch, batch: list[_Unit],
     results: list[CheckResult], progress: CheckProgress,
 ) -> _BatchDelivery:
-    """Collect every delivery, emitting the successful prefix as it arrives."""
-    execute = partial(_measure_unit_in_worker, dispatch=dispatch)
-    with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
+    """Collect deliveries as workers finish, emitting the successful prefix in batch order."""
+    def execute(job: tuple[int, _Unit]) -> tuple[int, _UnitDelivery]:
+        place, unit = job
+        return place, _measure_unit_in_worker(unit, dispatch=dispatch)
+
+    places = range(len(batch))
+    arrived: dict[int, _UnitDelivery] = {}
+    emitted = 0
+    with (
+        _retained_diagnostics(arrived),
+        CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline,
+    ):
         deadline.step = "concurrent batch"
-        jobs = ((progress.start_unit(unit), unit) for unit in batch)
-        with runner.Workers.concurrent(jobs, execute) as deliveries:
-            collected: list[_UnitDelivery] = []
-            failures: list[_UnitDelivery] = []
-            emitted = 0
-            for index, delivery in enumerate(deliveries):
-                deadline.check = batch[min(index + 1, len(batch) - 1)][0].id
-                collected.append(delivery)
-                ReadRecord.current().failures.extend(delivery.failed_reads)
+        jobs = ((progress.start_unit(batch[place]), (place, batch[place])) for place in places)
+        with runner.Workers.concurrent(jobs, execute, ordered=False) as deliveries:
+            for place, delivery in deliveries:
+                arrived[place] = delivery
+                deadline.check = batch[min(set(places) - arrived.keys(), default=-1)][0].id
                 if delivery.failure:
-                    failures.append(delivery)
                     jobs.close()
-                elif index == emitted:
-                    _emit_delivery(delivery, dispatch, results, progress)
+                while (ready := arrived.get(emitted)) is not None and not ready.failure:
+                    _emit_delivery(ready, dispatch, results, progress)
                     emitted += 1
-    return _BatchDelivery(collected, emitted, tuple(failures))
+    return _BatchDelivery(_in_batch_order(arrived), emitted, _worker_failures(arrived))
 
 
 def _emit_delivery(
