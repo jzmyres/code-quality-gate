@@ -44,7 +44,6 @@ from .graph_evidence import (
     GRAPH_MODULES_FIELD,
     EdgeRow,
     FunctionEvidence,
-    ReaderDiagnostic,
     UnresolvedDiagnostic,
 )
 from .graph_evidence import (
@@ -178,14 +177,6 @@ def unresolved(
     if reference.extraction_finding:
         row["extraction_finding"] = True
     return row
-
-
-def _extraction_rows(evidence: DependencyEvidence) -> list[ReaderDiagnostic]:
-    """Give the rows that carry extraction findings, whatever list holds them."""
-    return [
-        *evidence.reader_refusals,
-        *(row for row in evidence.unresolved if row.get("extraction_finding")),
-    ]
 
 
 Outgoing = dict[str, dict[str, Edge]]
@@ -748,20 +739,21 @@ def read_graph(
     """Read a dependency graph within the active check budget, reusing cached clean extractions."""
     _require_graph_budget()
     CheckDeadline.mark("module graph dependencies")
-    cache = context.graph_cache
+
+    def extract() -> Extraction:
+        extraction = _dependencies(
+            context.root,
+            sources,
+            selection=_DependencyInputs(import_roots=context.config.python_import_roots),
+            execution=execution,
+        )
+        _require_graph_budget()
+        return extraction
+
+    if context.graph_cache is None:
+        return extract()
     key = tuple(sorted(sources.items())), context.config.python_import_roots
-    if cache is not None and key in cache.completed:
-        return cache.completed[key]
-    extraction = _dependencies(
-        context.root,
-        sources,
-        selection=_DependencyInputs(import_roots=context.config.python_import_roots),
-        execution=execution,
-    )
-    _require_graph_budget()
-    if cache is not None and not _extraction_rows(extraction.evidence):
-        cache.completed[key] = extraction
-    return extraction
+    return context.graph_cache.cached(key, extract)
 
 
 _GRAPH_RULES = (
@@ -846,7 +838,7 @@ class _GraphRun:
 
     def failed(self, error: Exception) -> CheckResult:
         result = self.run.failed(error)
-        if _extraction_rows(self.partial):
+        if self.partial.extraction_rows():
             result.measurement = measurement_payload(self.partial.report())
             _record_graph_gaps(result, self.partial)
         return result

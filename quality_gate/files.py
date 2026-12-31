@@ -42,32 +42,30 @@ from .runner import run as run
 _SHEBANG_LIMIT = 4096
 _GIT_INSPECTION_BUDGET_SECONDS = 600
 
-_DIFF_OPTIONS: Final = (
+_SHARED_DIFF_OPTIONS: Final = (
     "--no-ext-diff",
     "--no-textconv",
     "--ignore-submodules=none",
     "--no-relative",
     "--no-color",
+    "--submodule=short",
+)
+
+_DIFF_OPTIONS: Final = (
+    *_SHARED_DIFF_OPTIONS,
     "--inter-hunk-context=0",
     "--src-prefix=a/",
     "--dst-prefix=b/",
-    "--submodule=short",
 )
 
 _DIFF_TREE_OPTIONS: Final = (
     "diff-tree",
     "--stdin",
-    "--root",
     "-r",
     "--raw",
     "-z",
     "--no-renames",
-    "--no-ext-diff",
-    "--no-textconv",
-    "--ignore-submodules=none",
-    "--no-relative",
-    "--no-color",
-    "--submodule=short",
+    *_SHARED_DIFF_OPTIONS,
 )
 
 _UNSUPPORTED_FILE: Final = "unsupported-file"

@@ -4472,3 +4472,18 @@ class DefinesTestsTests(FixtureCase):
             result, _document = self.run_json()
         self.assertEqual(result.returncode, 0, output(result))
         self.assertEqual(extract.call_count, 1)
+        cache = module_graph.GraphCache()
+        clean = module_graph.Extraction(
+            ["pkg/a.py"], [], module_graph.DependencyEvidence(python_import_roots=()),
+        )
+        calls = 0
+
+        def build() -> module_graph.Extraction:
+            nonlocal calls
+            calls += 1
+            return clean
+
+        key = ((("pkg/a.py", "python"),), ())
+        self.assertIs(cache.cached(key, build), clean)
+        self.assertIs(cache.cached(key, build), clean)
+        self.assertEqual(calls, 1)
