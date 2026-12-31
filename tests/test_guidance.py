@@ -19,6 +19,16 @@ from quality_gate.json_input import JsonObject, load_json, mapping
 
 __all__ = ()
 
+ADDED_PRINCIPLES = [
+    "If two fixes fail the same check, write down their shared assumption and run a test that could "
+    "disprove it.",
+    "On retry, verify which effects of the same request already occurred and apply only the missing ones.",
+    "Give workers separate outputs where possible and use one writer or atomic updates for shared state.",
+    "Before claiming a measured gain, verify comparable work ran, compare the gain with variation across "
+    "trials and measure any suspected bottleneck.",
+    "Check the promised effect directly against the requirement and write tests that still pass when only "
+    "the implementation changes.",
+]
 
 class GuidanceTests(FixtureCase):
     def item_lines(self, text: str) -> list[str]:
@@ -349,6 +359,58 @@ class GuidanceTests(FixtureCase):
         self.assertIn("Fix order:", result.stdout)
         self.assertIn("Principles:", result.stdout)
         self.assertNotIn("plan's top items", result.stdout)
+
+    def test_general_principles_end_with_repeat_retry_sharing_gain_and_effect(self) -> None:
+        """End the principles with the five lessons in the standard and in JSON, but not in a rejection."""
+        lines = self.run_qg("standard").stdout.splitlines()
+        principles = lines[lines.index("Principles:") + 1:lines.index("Never:")]
+        self.assertEqual(principles[-5:], ADDED_PRINCIPLES)
+        self.assertTrue(principles[-6].startswith("A behaviour-preserving refactor keeps semantics"))
+        self.reject_smoke()
+        result, document = self.run_json()
+        self.assertEqual(result.returncode, 1, output(result))
+        general = report_object(self.assert_report_guidance(document), "general")
+        self.assertEqual(general["principles"], principles)
+        self.assertIn("check: standard: python3 -I qg.py standard", result.stderr.splitlines())
+        for principle in principles:
+            self.assertNotIn(principle, result.stderr)
+
+    def test_standard_states_each_remedy_about_tests_once(self) -> None:
+        """Print the shortened fails-first and verification advice before each check's limits."""
+        self.write_config(
+            BASE_CONFIG + '[checks.fails-first]\nadapter = "fails_first"\n'
+            '[checks.verification]\nadapter = "verification"\n'
+        )
+        result = self.run_qg("standard")
+        self.assertEqual(result.returncode, 0, output(result))
+        lines = result.stdout.splitlines()
+        for measures, expected in (
+            ("fails-first: measures", [
+                "fails-first: Every new or altered test for a behavior change must fail on the base "
+                "for its defect.",
+                "  1. Remove a test whose guarantee is already proved.",
+                "  2. Replay on the base and confirm why each test failed.",
+                "  3. Keep test files loadable on the base: reach new definitions only inside tests.",
+                "  4. An existing test's setup changes only where the change makes that setup invalid "
+                "input, and only as far as makes it valid again.",
+                "  5. An existing assertion changes only where it states behaviour the change replaces, "
+                "and the changed test then fails on the base; every other assertion stays.",
+                "  6. A test whose only subject is a removed mechanism is deleted with it.",
+                "  Never:",
+                "    - Counting setup failures, skips or changed fixtures as red.",
+            ]),
+            ("verification: measures", [
+                "verification: Every documented guarantee needs a test asserting its result and failure "
+                "path through the real interface.",
+                "  1. Delete an obsolete guarantee along with its behavior.",
+                "  2. Show the test failing on the original defect.",
+                "  Never:",
+                "    - Searching for text or implementation details instead of executing the surface.",
+            ]),
+        ):
+            with self.subTest(check=measures):
+                start = next(index for index, line in enumerate(lines) if line.startswith(measures))
+                self.assertEqual(lines[start + 1:lines.index("  Does not see:", start)], expected)
 
     def test_standard_prints_general_measures_bound_and_guidance(self) -> None:
         """Print each enabled check's measures, bound and failure guidance without running checks."""

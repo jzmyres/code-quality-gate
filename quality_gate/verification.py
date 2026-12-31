@@ -393,17 +393,15 @@ ADAPTER = AdapterDescriptor(
     source_gaps=_source_gaps,
     guidance=AdapterGuidance(
         principle=(
-            "Every documented guarantee needs a test that executes the relevant surface and asserts "
-            "the behavior."
+            "Every documented guarantee needs a test asserting its result and failure path "
+            "through the real interface."
         ),
         fixes=(
-            "Delete an obsolete guarantee along with the behavior it described.",
-            "Exercise the real interface and assert both the promised result and the failure path.",
-            "Show that the new or altered test fails on the original defect.",
+            "Delete an obsolete guarantee along with its behavior.",
+            "Show the test failing on the original defect.",
         ),
         refused=(
-            "Searching for text or implementation details in place of executing the surface.",
-            "Claiming a guarantee backed only by a test that would also pass on the defect.",
+            "Searching for text or implementation details instead of executing the surface.",
         ),
         limits=(
             'Only Python CRAP supplies excluded-line evidence.',

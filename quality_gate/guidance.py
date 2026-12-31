@@ -83,6 +83,16 @@ _GENERAL_GUIDANCE = _GeneralGuidance(
         "Scope found while fixing that the goal does not need becomes its own item.",
         "A behaviour-preserving refactor keeps semantics, defaults, ordering, side effects, return "
         "values and error messages. Behaviour changes go in separate commits.",
+        "If two fixes fail the same check, write down their shared assumption and run a test that "
+        "could disprove it.",
+        "On retry, verify which effects of the same request already occurred and apply only the "
+        "missing ones.",
+        "Give workers separate outputs where possible and use one writer or atomic updates for "
+        "shared state.",
+        "Before claiming a measured gain, verify comparable work ran, compare the gain with "
+        "variation across trials and measure any suspected bottleneck.",
+        "Check the promised effect directly against the requirement and write tests that still "
+        "pass when only the implementation changes.",
     ),
     refused=(
         "Raising a threshold or bound, or adding a baseline entry, to make a finding pass.",
