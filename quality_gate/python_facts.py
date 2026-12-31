@@ -102,7 +102,7 @@ def measure_code_forms(root: Path, files: list[str]) -> dict[str, str]:
     """Serialize each Python file's syntax tree without comments, layout or docstrings."""
     forms = {}
     for path in files:
-        tree = read_python(path, root / path).tree
+        tree = read_python(path, root / path, fresh=True).tree
         tree.body = code_body(tree)
         for node in ast.walk(tree):
             if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):

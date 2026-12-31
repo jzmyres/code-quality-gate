@@ -1620,18 +1620,19 @@ class StaticCache:
     """Hold derived read-only measurements keyed by stat version within one run."""
 
     def __init__(self) -> None:
-        self._dynamic: dict[tuple[object, Path, tuple[int, ...]], tuple[DynamicEvaluation, ...]] = {}
+        self._dynamic: dict[tuple[str, str, Path, tuple[int, ...]], tuple[DynamicEvaluation, ...]] = {}
 
     def clear(self) -> None:
         """Discard cached derived results when the working tree may have changed."""
         self._dynamic.clear()
 
     def dynamic(
-        self, path: Path, measurer: object, measure: Callable[[bytes], list[DynamicEvaluation]],
+        self, path: Path, measurer: str, relative: str,
+        measure: Callable[[bytes], list[DynamicEvaluation]],
     ) -> list[DynamicEvaluation]:
         """Reuse dynamic-evaluation results while the file's identity and timestamps agree."""
         version, content = ReadRecord.current().versioned_bytes(path)
-        key = (measurer, path, version)
+        key = (measurer, relative, path, version)
         cached = self._dynamic.get(key)
         if cached is not None:
             return list(cached)

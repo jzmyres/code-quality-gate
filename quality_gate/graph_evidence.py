@@ -141,13 +141,6 @@ class DependencyEvidence:
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
 
-    def extraction_rows(self) -> list[ReaderDiagnostic]:
-        """Give the rows that carry extraction findings, whatever list holds them."""
-        return [
-            *self.reader_refusals,
-            *(row for row in self.unresolved if row.get("extraction_finding")),
-        ]
-
     def diagnostics(self) -> list[ReaderDiagnostic]:
         """Order unresolved dependencies and reader refusals by source location."""
         return sorted([*self.unresolved, *self.reader_refusals], key=_LOCATED_ORDER)
@@ -255,10 +248,9 @@ class GraphCache:
         self.completed.clear()
 
     def cached(self, key: GraphKey, measure: Callable[[], Extraction]) -> Extraction:
-        """Return a previously completed extraction for KEY or measure and store a clean one."""
+        """Return a previously completed extraction for KEY or measure and store it."""
         if key in self.completed:
             return self.completed[key]
         extraction = measure()
-        if not extraction.evidence.extraction_rows():
-            self.completed[key] = extraction
+        self.completed[key] = extraction
         return extraction

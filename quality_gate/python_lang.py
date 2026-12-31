@@ -201,7 +201,7 @@ def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
             for name in _evaluators(node, modules, reads)
         })
 
-    return StaticCache.current().dynamic(source, (_python_dynamic_file, path), measure)
+    return StaticCache.current().dynamic(source, "python", path, measure)
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
@@ -4488,8 +4488,8 @@ def _python_table_readers(
         yield (path, name), reads
 
 
-def _read_source(root: Path, path: str) -> ast.Module:
-    return read_python(path, root / path).tree
+def _read_source(root: Path, path: str, *, fresh: bool = False) -> ast.Module:
+    return read_python(path, root / path, fresh=fresh).tree
 
 
 def _key_text(key: ast.expr) -> str:
@@ -4617,7 +4617,7 @@ def measure_variant_shapes(
 ) -> VariantShapes:
     """Read dispatch owners, vocabulary uses, and trial parsing from Python."""
     shapes = VariantShapes()
-    trees = {path: _read_source(paths.root, path) for path in paths}
+    trees = {path: _read_source(paths.root, path, fresh=True) for path in paths}
     bindings = _lexical_bindings(paths, trees)
     analysis = _EnumAnalysis(bindings, _enum_definitions(bindings), trees, shapes)
     shapes.labels.update(analysis.labels)

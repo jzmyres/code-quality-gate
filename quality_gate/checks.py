@@ -25,7 +25,7 @@ from types import FrameType, MappingProxyType
 from typing import Final, NotRequired, TypedDict
 
 from . import gate_result as gate_result
-from . import guidance, ledger, report, runner
+from . import guidance, ledger, python_syntax, report, runner, shape
 from .adapter_core import AdapterContext, CatalogRule, ProfileRule
 from .adapters import (
     ADAPTERS,
@@ -842,6 +842,8 @@ class _ConfiguredDispatch:
         if not read_only:
             self.dependencies.graph_cache.clear()
             StaticCache.current().clear()
+            python_syntax.clear_read_only_trees()
+            shape.clear_current_shape_cache()
         try:
             with _without_cyclic_gc(enabled=read_only):
                 for check in unit:
@@ -865,6 +867,8 @@ class _ConfiguredDispatch:
             if not read_only:
                 self.dependencies.graph_cache.clear()
                 StaticCache.current().clear()
+                python_syntax.clear_read_only_trees()
+                shape.clear_current_shape_cache()
 
     def discard(self, unit: _Unit) -> None:
         for check in unit:
@@ -1219,7 +1223,8 @@ def run_policy_checks(
                 results=results,
             )
             execute = _run_batches if selection.changed_only is None else _run_stages
-            execute(dispatch, selected_checks, results, progress)
+            with python_syntax.read_only_trees(), shape.current_shape_cache():
+                execute(dispatch, selected_checks, results, progress)
         except BaseException:
             _remove_run_directory(run_directory, report=True)
             raise

@@ -46,6 +46,7 @@ _ESCAPE_NAMES = {
 }
 _BUILTIN_NAMES = {name: f"builtins.{name}" for name in _ESCAPE_NAMES["builtins"]}
 _CAST_NAMES = frozenset(f"{module}.cast" for module in TYPING_MODULES)
+_ESCAPE_HINT = re.compile(r"\b(?:cast|getattr|hasattr)\b")
 
 
 def _escape_imports(body: list[ast.stmt]) -> dict[str, str]:
@@ -199,7 +200,10 @@ def _mypy_report(child: RunResult, root: Path) -> list[Diagnostic]:
 def _escape_diagnostics(root: Path, files: list[str]) -> list[Diagnostic]:
     rows: list[Diagnostic] = []
     for path in files:
-        rows.extend(_TypeEscapes(path, read_python(path, root / path).tree).rows)
+        parsed = read_python(path, root / path)
+        if parsed.text.isascii() and _ESCAPE_HINT.search(parsed.text) is None:
+            continue
+        rows.extend(_TypeEscapes(path, parsed.tree).rows)
     return rows
 
 
@@ -215,7 +219,8 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
         child = run(
             [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, _OMITTED_ERROR_CODE,
              "--strict", "--warn-unreachable", "--config-file=", "--cache-dir=/dev/null",
-             "--explicit-package-bases", "--output=json", "--no-error-summary", "--", *files],
+             "--no-incremental", "--fast-module-lookup", "--explicit-package-bases",
+             "--output=json", "--no-error-summary", "--", *files],
             cwd=root, env=environment,
             limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),
         )

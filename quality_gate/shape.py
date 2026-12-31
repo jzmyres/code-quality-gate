@@ -9,6 +9,7 @@ or invalid input is a configuration error, never a skipped rule.
 """
 from __future__ import annotations
 
+import contextlib
 import difflib
 import itertools
 import re
@@ -16,6 +17,7 @@ from collections import ChainMap, Counter, defaultdict, deque
 from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from operator import attrgetter
@@ -400,6 +402,28 @@ def _tree_selection(
     return functions, added
 
 
+type _ShapeCacheKey = tuple[int, Path, tuple[str, ...], frozenset[str], tuple[str, ...]]
+_CURRENT_SHAPES: ContextVar[dict[_ShapeCacheKey, _ShapeIndexes[FunctionShape]] | None] = (
+    ContextVar("current_shapes", default=None)
+)
+
+
+@contextlib.contextmanager
+def current_shape_cache() -> Iterator[None]:
+    """Reuse immutable working-tree shape indexes across read-only checks within one run."""
+    token = _CURRENT_SHAPES.set({})
+    try:
+        yield
+    finally:
+        _CURRENT_SHAPES.reset(token)
+
+
+def clear_current_shape_cache() -> None:
+    """Discard cached working-tree shape indexes when the checkout may have changed."""
+    if (cache := _CURRENT_SHAPES.get()) is not None:
+        cache.clear()
+
+
 @dataclass(frozen=True)
 class _ShapeReader:
     driver: ShapeDriver
@@ -407,12 +431,27 @@ class _ShapeReader:
     python_import_roots: tuple[str, ...]
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> _ShapeIndexes[FunctionShape]:
+        cache = (
+            _CURRENT_SHAPES.get()
+            if sources and all(value is None for value in sources.values())
+            else None
+        )
+        key: _ShapeCacheKey | None = (
+            (id(self.driver), root, tuple(sorted(sources)), self.suites, self.python_import_roots)
+            if cache is not None
+            else None
+        )
+        if cache is not None and key is not None and key in cache:
+            return cache[key]
         request = ShapeSources(
             root, sources, suites=self.suites, python_import_roots=self.python_import_roots,
             origins=False,
         )
         files = self.driver(request) if sources else {}
-        return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
+        indexes = _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
+        if cache is not None and key is not None:
+            cache[key] = indexes
+        return indexes
 
 
 @dataclass(frozen=True, kw_only=True)

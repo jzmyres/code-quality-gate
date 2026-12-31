@@ -839,7 +839,9 @@ class _GraphRun:
 
     def failed(self, error: Exception) -> CheckResult:
         result = self.run.failed(error)
-        if self.partial.extraction_rows():
+        if self.partial.reader_refusals or any(
+            row.get("extraction_finding") for row in self.partial.unresolved
+        ):
             result.measurement = measurement_payload(self.partial.report())
             _record_graph_gaps(result, self.partial)
         return result

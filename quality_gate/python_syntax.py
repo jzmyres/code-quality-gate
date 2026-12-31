@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import io
 import tokenize
 from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from typing import ClassVar, Final, NamedTuple
 
@@ -130,8 +132,41 @@ def _unwrapped(statements: list[ast.stmt]) -> Iterator[ast.stmt]:
                 yield statement
 
 
-def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
+_READ_ONLY_TREES: ContextVar[dict[tuple[str, Path, tuple[int, ...]], _PythonSource] | None] = (
+    ContextVar("read_only_trees", default=None)
+)
+
+
+@contextlib.contextmanager
+def read_only_trees() -> Iterator[None]:
+    """Enable stat-versioned reuse of parsed read-only Python syntax trees for one run."""
+    token = _READ_ONLY_TREES.set({})
+    try:
+        yield
+    finally:
+        _READ_ONLY_TREES.reset(token)
+
+
+def clear_read_only_trees() -> None:
+    """Discard cached read-only Python syntax trees when the working tree may have changed."""
+    if (cache := _READ_ONLY_TREES.get()) is not None:
+        cache.clear()
+
+
+def read_python(path: str, source: bytes | Path | str, *, fresh: bool = False) -> _PythonSource:
     """Parse Python from disk, revision bytes, or decoded text, and lift top-level blocks that always run."""
+    cache = None if fresh or not isinstance(source, Path) else _READ_ONLY_TREES.get()
+    key: tuple[str, Path, tuple[int, ...]] | None = None
+    if cache is not None:
+        assert isinstance(source, Path)
+        try:
+            version, raw = ReadRecord.current().versioned_bytes(source)
+        except OSError as error:
+            raise SourceReadError(f"{path}: {error}", stage="preparation") from error
+        key = (path, source, version)
+        if key in cache:
+            return cache[key]
+        source = raw
     text, encoding = _source_text(path, source)
     try:
         tree = ast.parse(text, filename=path)
@@ -141,7 +176,10 @@ def read_python(path: str, source: bytes | Path | str) -> _PythonSource:
         reason = str(error) or type(error).__name__
         raise SourceReadError(f"{path}: {reason}") from error
     tree.body = list(_unwrapped(tree.body))
-    return _PythonSource(tree, text, encoding)
+    parsed = _PythonSource(tree, text, encoding)
+    if cache is not None and key is not None:
+        cache[key] = parsed
+    return parsed
 
 
 def is_private_name(name: str) -> bool:

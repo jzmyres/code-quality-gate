@@ -173,6 +173,30 @@ class PythonReadTests(FixtureCase):
             self.add_file(name, "value = 20\n")
             self.assertEqual(read_python(name, source).text, "value = 20\n")
 
+    def test_read_only_tree_cache_reuses_unchanged_ast_and_respects_fresh(self) -> None:
+        import ast
+        from unittest.mock import patch
+
+        from quality_gate import python_syntax
+        from quality_gate.files import ReadRecord
+
+        name = "cached.py"
+        self.add_file(name, "value = 1\n")
+        source = self.repo / name
+        with ReadRecord().complete(), python_syntax.read_only_trees():
+            with patch.object(ast, "parse", wraps=ast.parse) as parse:
+                first = read_python(name, source)
+                second = read_python(name, source)
+                self.assertIs(first, second)
+                self.assertEqual(parse.call_count, 1)
+                fresh = read_python(name, source, fresh=True)
+                self.assertIsNot(fresh, first)
+                self.assertEqual(parse.call_count, 2)
+                python_syntax.clear_read_only_trees()
+                third = read_python(name, source)
+                self.assertIsNot(third, first)
+                self.assertEqual(parse.call_count, 3)
+
     def configure(self, *checks: str) -> None:
         config = BASE_CONFIG
         tables = [
