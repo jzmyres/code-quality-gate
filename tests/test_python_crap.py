@@ -1036,6 +1036,195 @@ class PythonCrapTests(FixtureCase):
             findings["pkg/ownership.py:<module>"]["measurement"]["cc"], 3
         )
 
+    def test_only_the_proven_type_only_arm_leaves_runtime_scoring(self) -> None:
+        self.add_file(
+            "pkg/guarded.py",
+            """from typing import TYPE_CHECKING
+if (
+    TYPE_CHECKING
+):
+    def declaration():
+        return 0
+else:
+    value = 42
+""",
+        )
+        self.add_file(
+            "pkg/patched.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    def kept():\n        return 7\n",
+        )
+        self.add_file(
+            "pkg/excluded.py",
+            "from __future__ import annotations\nfrom typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    from pathlib import Path  # pragma: no cover\n",
+        )
+        self.add_file("pkg/unseen.py", "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    value = 1\n")
+        self.add_file(
+            "pkg/decorated.py",
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    @int('bad')\n    def kept():\n        pass\n",
+        )
+        self.add_file(
+            "pkg/twice.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    raise ValueError\n    value = 1\n"
+            "if TYPE_CHECKING:\n    def kept():\n        pass\n",
+        )
+        self.add_file(
+            "pkg/late.py",
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    value = 1\n    other = 2  # pragma: no cover\n",
+        )
+        self.add_file(
+            "pkg/interrupted.py",
+            "from typing import TYPE_CHECKING\nraise ValueError\n"
+            "if TYPE_CHECKING:\n    value = 1\n",
+        )
+        self.add_file(
+            "pkg/header.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:  # pragma: no cover\n    'documentation'\n",
+        )
+        self.add_file(
+            "pkg/stable.py",
+            "from typing import TYPE_CHECKING\nTABLE = {True: 1, False: 2}\nif TYPE_CHECKING:\n"
+            "    TABLE = 'typed'\n"
+            "    def helper():\n        return 0\nelse:\n    def helper():\n        return 1\n"
+            "    if not helper():\n        missed = True\ndef lookup(flag):\n    return TABLE[flag]\n",
+        )
+        self.add_file(
+            "pkg/stubs.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    from pathlib import Path\nelse:\n"
+            "    from typing import Protocol, overload\n@overload\ndef f(x: int) -> int:\n    ...\n"
+            "def f(x):\n    return x\nclass Reader(Protocol):\n    def read(self) -> str:\n        ...\n",
+        )
+        mutations = (
+            "import typing as t\nt.TYPE_CHECKING = True\nfrom typing import TYPE_CHECKING",
+            "from typing import TYPE_CHECKING\ndef flip():\n    global TYPE_CHECKING\n"
+            "    TYPE_CHECKING = True\nflip()",
+            "from typing import TYPE_CHECKING\nglobals().update(TYPE_CHECKING=True)",
+        )
+        for i, setup in enumerate(mutations):
+            self.add_file(
+                f"pkg/change{i}.py", f"{setup}\nif TYPE_CHECKING:\n    def kept():\n        return 7\n",
+            )
+        self.add_tests(
+            "    def test_runtime(self):\n"
+            "        import pkg.excluded\n"
+            "        from pkg.guarded import value\n"
+            "        self.assertEqual(value, 42)\n"
+            "        with self.assertRaises(ValueError):\n"
+            "            import pkg.interrupted\n"
+            "        import pkg.header, pkg.late, pkg.stable, pkg.twice, pkg.stubs\n"
+            "        self.assertEqual(pkg.stable.lookup(True), 1)\n"
+            "        from unittest.mock import patch\n"
+            "        from importlib import reload\n"
+            "        with patch('typing.TYPE_CHECKING', True):\n"
+            "            with self.assertRaises(ValueError):\n"
+            "                import pkg.decorated\n"
+            "            with self.assertRaises(ValueError):\n"
+            "                reload(pkg.twice)\n"
+            "            from pkg.patched import kept\n"
+            "            self.assertEqual(kept(), 7)\n"
+            + "".join(
+                "        with patch('typing.TYPE_CHECKING', False):\n"
+                f"            import pkg.change{i}\n            self.assertEqual(pkg.change{i}.kept(), 7)\n"
+                for i in range(len(mutations))
+            ),
+        )
+        result, _document, check = self.run_crap()
+        findings = self.findings(check)
+        self.assertIn("pkg/patched.py:kept", findings, output(result))
+        self.assertIn(4, findings["pkg/excluded.py:<module>"]["measurement"]["excluded_lines"])
+        module = findings["pkg/guarded.py:<module>"]["measurement"]
+        self.assertEqual(module["cc"], 1, output(result))
+        self.assertEqual((module["executed"], module["statements"]), (3, 3))
+        self.assertNotIn("pkg/guarded.py:declaration", findings)
+        self.assertIn("pkg/stubs.py:Reader.read", findings)
+        self.assertIn("pkg/stubs.py:f@6", findings)
+        for i in range(len(mutations)):
+            self.assertIn(f"pkg/change{i}.py:kept", findings)
+        self.assertEqual(findings["pkg/interrupted.py:<module>"]["measurement"]["cc"], 2)
+        for name in ("decorated", "twice"):
+            self.assertIn(f"pkg/{name}.py:kept", findings)
+        for name, line in (("header", 2), ("late", 4)):
+            self.assertIn(line, findings[f"pkg/{name}.py:<module>"]["measurement"]["excluded_lines"])
+        self.assertEqual(findings["pkg/unseen.py:<module>"]["measurement"]["cc"], 2)
+        self.assertIn("pkg/stable.py:helper@8", findings)
+        self.assertNotIn("pkg/stable.py:helper@5", findings)
+        self.assertEqual(findings["pkg/stable.py:lookup"]["measurement"]["cc"], 1)
+        stable = findings["pkg/stable.py:<module>"]["measurement"]
+        self.assertEqual((stable["cc"], stable["statements"] - stable["executed"]), (2, 1))
+
+    def test_typing_import_must_be_unique_and_precede_each_observed_guard(self) -> None:
+        self.add_file(
+            "pkg/normal.py",
+            '"""Example."""\nfrom __future__ import annotations\nimport math\n'
+            "from typing import Any, TYPE_CHECKING\nscale = 2\n"
+            "if TYPE_CHECKING:\n    from pathlib import Path\nelse:\n    value = math.ceil(scale)\n"
+            "if TYPE_CHECKING:\n    def omitted():\n        return 0\n"
+            "if not TYPE_CHECKING:\n    value = 2\n",
+        )
+        origin = "from typing import TYPE_CHECKING"
+        cases = (
+            origin + "\nif enabled:\n    TYPE_CHECKING = True",
+            origin + "\ndef flip():\n    global TYPE_CHECKING\n    TYPE_CHECKING = True",
+            "import typing as t\nif enabled:\n    t.TYPE_CHECKING = True\n" + origin,
+            origin + "\nfrom pkg.star import *",
+            origin + ", Any as TYPE_CHECKING",
+            origin + "\n" + origin,
+            origin + " as TYPE_CHECKING",
+            "from .typing import TYPE_CHECKING",
+            "from pkg.typing import TYPE_CHECKING",
+            origin + "\ndef inspect(TYPE_CHECKING):\n    return TYPE_CHECKING",
+            origin + "\nif enabled:\n    del t.TYPE_CHECKING",
+            origin + "\nif enabled:\n    class TYPE_CHECKING:\n        pass",
+            origin + "\nif enabled:\n    del TYPE_CHECKING",
+            origin + "\nif enabled:\n    def TYPE_CHECKING():\n        pass",
+            origin + "\ndef generic[TYPE_CHECKING]():\n    pass",
+            "if not enabled:\n    from typing import TYPE_CHECKING",
+            origin + "\nglobals().update(TYPE_CHECKING=True)",
+        )
+        self.add_file("pkg/star.py", "__all__ = []\n")
+        self.add_file("pkg/typing.py", "TYPE_CHECKING = False\n")
+        for index, setup in enumerate(cases):
+            self.add_file(
+                f"pkg/ambiguous{index}.py",
+                f"enabled = False\n{setup}\nif TYPE_CHECKING:\n    def kept():\n        return 1\n",
+            )
+        self.add_file(
+            "pkg/order.py",
+            "globals().update(TYPE_CHECKING=False)\nif TYPE_CHECKING:\n    def kept():\n        return 1\n"
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING:\n    value = 1\n",
+        )
+        self.add_file(
+            "pkg/ordinary.py",
+            "from typing import TYPE_CHECKING\nflag = False\nif flag:\n    value = 1\n"
+            "if TYPE_CHECKING:\n    value = 2\n",
+        )
+        self.add_file(
+            "pkg/inline.py",
+            "from typing import TYPE_CHECKING\nif TYPE_CHECKING: value = 1\n",
+        )
+        self.add_tests(
+            "    def test_imports(self):\n"
+            "        from pkg.normal import value\n"
+            "        self.assertEqual(value, 2)\n"
+            "        import pkg.order, pkg.ordinary, pkg.inline\n"
+            + "".join(f"        import pkg.ambiguous{i}\n" for i in range(len(cases))),
+        )
+        result, _, check = self.run_crap()
+        findings = self.findings(check)
+        self.assertIn("pkg/normal.py:<module>", findings, output(result))
+        module = findings["pkg/normal.py:<module>"]["measurement"]
+        self.assertEqual(module["cc"], 2)
+        self.assertEqual(module["executed"], module["statements"])
+        self.assertNotIn("pkg/normal.py:omitted", findings)
+        self.assertEqual(findings["pkg/order.py:<module>"]["measurement"]["cc"], 2)
+        self.assertEqual(findings["pkg/ordinary.py:<module>"]["measurement"]["cc"], 2)
+        self.assertEqual(findings["pkg/inline.py:<module>"]["measurement"]["cc"], 2)
+        for index, setup in enumerate(cases):
+            with self.subTest(setup=setup):
+                self.assertIn(f"pkg/ambiguous{index}.py:kept", findings)
+
     def test_cc_table_counts_each_construct_once(self) -> None:
         self.add_file(
             "pkg/constructs.py",

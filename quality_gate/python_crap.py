@@ -12,7 +12,7 @@ import ast
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeGuard
 
 from .adapter_core import (
     AdapterContext,
@@ -436,7 +436,8 @@ def _decorator_name(node: ast.AST) -> str | None:
     return None
 
 
-TYPING_MODULES = ("typing", "typing_extensions")
+STANDARD_TYPING = "typing"
+TYPING_MODULES = (STANDARD_TYPING, "typing_extensions")
 
 
 def _typing_alias(alias: ast.alias) -> str:
@@ -508,6 +509,7 @@ def is_overload(
 
 
 TYPING_PROTOCOL = "Protocol"
+_TYPING_FLAG = "TYPE_CHECKING"
 
 
 def _written_name(node: ast.AST) -> str | None:
@@ -620,11 +622,9 @@ def function_identity(
     return f"{prefix}{node.name}"
 
 
-def start_line(
-    node: ast.FunctionDef | ast.AsyncFunctionDef,
-) -> int:
+def start_line(node: ast.stmt) -> int:
     """Include decorators when locating the beginning of a Python definition."""
-    if node.decorator_list:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and node.decorator_list:
         return node.decorator_list[0].lineno
     return node.lineno
 
@@ -906,6 +906,14 @@ class _FileCoverage:
     missing: list[int]
     executed: list[int]
 
+    def observed_false(self, guard: ast.If) -> bool:
+        """Require a measured header and no executed or excluded body lines."""
+        if guard.lineno not in self.statements or guard.lineno in self.missing:
+            return False
+        start = start_line(guard.body[0])
+        end = guard.body[-1].end_lineno
+        return end is not None and not _lines_between(self.executed + self.excluded, start, end)
+
     def measured(
         self, function: _MeasuredFunction, lines: list[int], excluded_lines: list[int],
     ) -> Measurement:
@@ -985,6 +993,76 @@ def definition_identities(root: Path, selected: list[str]) -> list[str]:
     ]
 
 
+def _flag_binding(node: ast.AST) -> bool:
+    if isinstance(node, ast.alias):
+        return _typing_alias(node) in ("*", _TYPING_FLAG)
+    if isinstance(node, (
+        ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple,
+    )):
+        return node.name == _TYPING_FLAG
+    if isinstance(node, ast.Attribute):
+        return node.attr == _TYPING_FLAG and isinstance(node.ctx, (ast.Store, ast.Del))
+    return _written_name(node) == _TYPING_FLAG
+
+
+def _typing_guard(node: ast.AST) -> TypeGuard[ast.If]:
+    match node:
+        case ast.If(test=ast.Name(id="TYPE_CHECKING")):
+            return True
+    return False
+
+
+def _typing_import(tree: ast.Module, file: _FileCoverage) -> ast.ImportFrom | None:
+    bindings = []
+    for node in ast.walk(tree):
+        if _typing_guard(node) and not file.observed_false(node):
+            return None
+        if _flag_binding(node):
+            bindings.append(node)
+    match bindings:
+        case [ast.alias(name="TYPE_CHECKING", asname=None) as flag]:
+            return _flag_import(tree, flag)
+    return None
+
+
+def _flag_import(tree: ast.Module, flag: ast.alias) -> ast.ImportFrom | None:
+    for statement in tree.body:
+        if isinstance(statement, ast.ImportFrom) and flag in statement.names:
+            return statement if (statement.module, statement.level) == (STANDARD_TYPING, 0) else None
+    return None
+
+
+def _runtime_functions(
+    relative: str, functions: list[_MeasuredFunction], file: _FileCoverage,
+) -> list[_MeasuredFunction]:
+    for item in functions:
+        if isinstance(item.node, ast.Module) and any(map(_typing_guard, item.node.body)):
+            return _score_guards(relative, functions, file, item.node)
+    return functions
+
+
+def _score_guards(
+    relative: str, functions: list[_MeasuredFunction], file: _FileCoverage, tree: ast.Module,
+) -> list[_MeasuredFunction]:
+    if (origin := _typing_import(tree, file)) is None:
+        return functions
+    index = tree.body.index(origin) + 1
+    body = tree.body[:index]
+    dropped: set[ast.AST] = set()
+    for statement in tree.body[index:]:
+        if _typing_guard(statement):
+            dropped.update(ast.walk(ast.Module(body=statement.body, type_ignores=[])))
+            body.append(ast.copy_location(ast.Expr(value=statement.test), statement))
+            body.extend(statement.orelse)
+        else:
+            body.append(statement)
+    runtime = ast.Module(body=body, type_ignores=tree.type_ignores)
+    module = _module_subject(runtime, relative, boolean_tables(tree.body, scoped=True))
+    assert module is not None
+    dropped.add(tree)
+    return [module, *[item for item in functions if item.node not in dropped]]
+
+
 def _analyse_file(
     cover: _Coverage, root: Path, relative: str, functions: list[_MeasuredFunction],
 ) -> list[Measurement]:
@@ -994,7 +1072,7 @@ def _analyse_file(
     _filename, statements, excluded, missing, _formatted = cover.analysis2(filename)
     file = _FileCoverage(statements, excluded, missing, _executed_lines(cover, filename))
     measurements: list[Measurement] = []
-    for function in functions:
+    for function in _runtime_functions(relative, functions, file):
         node = function.node
         if isinstance(node, ast.Module):
             assert function.lines is not None
