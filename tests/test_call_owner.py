@@ -283,7 +283,62 @@ class CallOwnerResolutionTests(FixtureCase):
             "late_rebind.py",
             "db = None\ndef f():\n    return db.connect(':memory:')\nimport sqlite3 as db\nf()\n",
         )
-        self._assert_owners(["sqlite3.connect"], ["late_rebind.py", "owner.py"])
+        self._assert_unsupported(["sqlite3.connect"], "late_rebind.py:3")
+
+    def test_immediate_class_call_uses_the_binding_at_execution(self) -> None:
+        self.add_file("a.py", "import sqlite3\nsqlite3.connect('a')\n")
+        body = "class C:\n    value = f(':memory:')\n"
+        self.add_file("b.py", "import sqlite3\nf = sqlite3.connect\n" + body + "f = str\n")
+        self._assert_owners(["sqlite3.connect"], ["a.py", "b.py"])
+        self.add_file("b.py", "import sqlite3\nf = str\n" + body + "f = sqlite3.connect\n")
+        self._assert_passes(["sqlite3.connect"])
+
+    def test_second_caller_with_uncertain_bindings_blocks_a_clean_verdict(self) -> None:
+        self.add_file("a.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        self.add_file("facade.py", "from sqlite3 import connect\n")
+        self.add_file("other.py", "def connect(x): return x\n")
+        cases = (
+            (
+                "import sqlite3\nf = sqlite3.connect\n"
+                "def helper(): return f(':memory:')\nhelper()\nf = str\n",
+                3,
+            ),
+            (
+                "def f(flag):\n    if flag: import facade as db\n    else: import other as db\n"
+                "    return db.connect(':memory:')\nf(True)\n",
+                4,
+            ),
+            (
+                "import sqlite3, os\ndef f(flag, name):\n    db = sqlite3 if flag else os\n"
+                "    return vars(db)[name](':memory:')\nf(True, 'connect')\n",
+                4,
+            ),
+            ("import sqlite3\nf = str\ng = lambda: f('b')\nf = sqlite3.connect\ng()\n", 3),
+            ("import facade, other, sys\ndb = facade if sys.argv else other\ndb.connect('b')\n", 3),
+            ("import sqlite3, os, sys\ndb = sqlite3 if sys.argv else os\nvars(db)['connect']('b')\n", 3),
+            ("import sys,sqlite3\nmods = sys.modules if sys.argv else {}\nmods['sqlite3'].connect('b')\n", 3),
+            ("import sqlite3 as db\nglobals()['db'].connect('b')\ndb = None\n", 2),
+            (
+                "import sys, sqlite3\nlookup = locals if sys.argv else globals\n"
+                "lookup()['sqlite3'].connect('b')\n",
+                3,
+            ),
+        )
+        for source, line in cases:
+            with self.subTest(source=source):
+                self.add_file("b.py", source)
+                self._assert_unsupported(["sqlite3.connect"], f"b.py:{line}")
+
+    def test_exported_attribute_on_conditional_base_withholds_both_target_spellings(self) -> None:
+        self.add_file("a.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        self.add_file("other.py", "def connect(x): return x\n")
+        self.add_file(
+            "bridge.py", "import sqlite3, other, sys\nfn = (sqlite3 if sys.argv else other).connect\n",
+        )
+        self.add_file("b.py", "from bridge import fn\nfn(':memory:')\n")
+        for target in ("sqlite3.connect", "bridge.fn"):
+            with self.subTest(target=target):
+                self._assert_unsupported([target], "b.py:2")
 
     def test_class_comprehension_and_lambda_skip_class_locals(self) -> None:
         self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a')\n")
@@ -645,6 +700,132 @@ class CallOwnerResolutionTests(FixtureCase):
         self.assertEqual(
             [(row.target, row.path) for row in evidence],
             [("sqlite3.connect", "a.py"), ("subprocess.Popen", "b.py")],
+        )
+
+
+class CallOwnerBindingTests(FixtureCase):
+    def _assert_sites(
+        self, source: str, expected: list[tuple[int, str]], *dependencies: str,
+    ) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        reader = importlib.import_module("quality_gate.python_call_owner")
+        self.add_file("b.py", source)
+        evidence = reader.measure_call_owner(
+            self.repo, ["b.py", *dependencies], (".",), frozenset({"sqlite3.connect"}),
+        )
+        self.assertEqual([(row.path, row.line, row.status) for row in evidence], [
+            ("b.py", line, status) for line, status in expected
+        ])
+
+    def test_deferred_calls_preserve_prior_and_later_bindings(self) -> None:
+        helper = "def helper(): return f(':memory:')\n"
+        assign = "f = sqlite3.connect\n"
+        reset = "f = str\n"
+        cases = (
+            (helper + assign + "helper()\n", 2, "resolved"),
+            (reset + "helper = lambda: f(':memory:')\n" + assign + "helper()\n", 3, "ambiguous"),
+            (reset + helper + assign + "helper()\n" + reset, 3, "ambiguous"),
+            (reset + helper + "if sys.argv: f = sqlite3.connect\nhelper()\n", 3, "ambiguous"),
+            (
+                reset + helper + "if sys.argv:\n    f = sqlite3.connect\n    helper()\n" + reset,
+                3, "ambiguous",
+            ),
+            (
+                assign + helper + "if sys.argv:\n    helper()\n    f = str\nelse:\n    f = bytes\n",
+                3, "ambiguous",
+            ),
+        )
+        for source, line, status in cases:
+            with self.subTest(source=source):
+                self._assert_sites("import sqlite3, sys\n" + source, [(line, status)])
+
+    def test_global_history_crosses_blocks_and_respects_lexical_declarations(self) -> None:
+        for block in ("for _ in range(1):", "try:", "if True:"):
+            with self.subTest(block=block):
+                finish = "finally: pass\n" if block == "try:" else ""
+                self._assert_sites(
+                    "import sqlite3\nasync def helper(): return f('b')\n"
+                    f"{block}\n    f = sqlite3.connect\n    f = str\n{finish}",
+                    [(2, "ambiguous")],
+                )
+        self._assert_sites(
+            "from sqlite3 import connect\ndef outer(connect):\n"
+            "    def inner():\n        global connect\n        connect('b')\n"
+            "    def shadow():\n        nonlocal connect\n        connect('b')\n        connect = str\n",
+            [(5, "resolved")],
+        )
+
+    def test_facade_modules_resolve_attributes_after_the_choice(self) -> None:
+        self.add_file("facade.py", "from sqlite3 import connect\n")
+        self.add_file("other.py", "def connect(x): return x\n")
+        self.add_file("bridge.py", "import facade, other, sys\ndb = facade if sys.argv else other\n")
+        cases = (
+            (
+                "import facade, other\ndef f(flag):\n    db = facade if flag else other\n"
+                "    return db.connect('b')\nf(True)\n",
+                4,
+            ),
+            ("from bridge import db\ndb.connect('b')\n", 2),
+        )
+        for source, line in cases:
+            with self.subTest(source=source):
+                self._assert_sites(source, [(line, "ambiguous")], "facade.py", "other.py", "bridge.py")
+
+    def test_attribute_on_conditional_module_survives_assignment_and_export(self) -> None:
+        self.add_file("other.py", "def connect(x): return x\n")
+        for module in ("os", "other"):
+            with self.subTest(module=module):
+                binding = f"import sqlite3, {module}, sys\nfn = (sqlite3 if sys.argv else {module}).connect\n"
+                self._assert_sites(binding + "fn('b')\n", [(3, "ambiguous")], "other.py")
+                self._assert_sites(
+                    binding + "def helper(): return fn('b')\nhelper()\n", [(3, "ambiguous")], "other.py",
+                )
+                self.add_file("bridge.py", binding)
+                self._assert_sites(
+                    "from bridge import fn\nfn('b')\n", [(2, "ambiguous")], "bridge.py", "other.py",
+                )
+
+    def test_conditional_module_lookups_keep_dynamic_evidence(self) -> None:
+        for lookup in (
+            "vars(db)['connect']", "vars(db)[name]", "getattr(db, name)", "getattr(db, 'connect')",
+            "locals()['db'].connect", "db.__dict__['connect']",
+        ):
+            with self.subTest(lookup=lookup):
+                self._assert_sites(
+                    "import sqlite3, os\ndef f(flag, name):\n    db = sqlite3 if flag else os\n"
+                    f"    return {lookup}(':memory:')\nf(True, 'connect')\n",
+                    [(4, "ambiguous")],
+                )
+
+    def test_conditional_namespace_and_lookup_aliases(self) -> None:
+        cases = (
+            ("if sys.argv: db = sqlite3\nelse: db = os\nvars(db)['connect']('b')\n", 4),
+            ("key = 'sqlite3'\ntable = globals() if sys.argv else {}\ntable[key].connect('b')\n", 4),
+            ("table = sqlite3.__dict__ if sys.argv else {}\ntable['connect']('b')\n", 3),
+            ("table = vars(sqlite3)\ntable['connect']('b')\n", 3),
+            ("table = vars(sqlite3) if sys.argv else {}\ntable['connect']('b')\n", 3),
+            ("table = globals() if sys.argv else {}\ntable['sqlite3'].connect('b')\n", 3),
+            ("lookup = vars if sys.argv else dict\nlookup(sqlite3)['connect']('b')\n", 3),
+            ("mods = sys.modules if sys.argv else {}\nmods['sqlite3'].connect('b')\n", 3),
+            ("lookup = getattr if sys.argv else str\nlookup(sqlite3, 'connect')('b')\n", 3),
+            ("lookup = locals if sys.argv else globals\nlookup()['sqlite3'].connect('b')\n", 3),
+            ("if sys.argv:\n    db = sqlite3\n    globals()['db'].connect('b')\ndb = None\n", 4),
+            ("import sqlite3 as db\nglobals()['db'].connect('b')\ndb = None\n", 3),
+        )
+        for source, line in cases:
+            with self.subTest(source=source):
+                self._assert_sites("import sqlite3, os, sys\n" + source, [(line, "ambiguous")])
+
+    def test_local_and_global_namespaces_distinguish_shadowed_bindings(self) -> None:
+        self._assert_sites(
+            "import sqlite3 as db\ndef f(db):\n    locals()['db'].connect('b')\n"
+            "    globals()['db'].connect('b')\nf(None)\n",
+            [(4, "ambiguous")],
+        )
+        self._assert_sites(
+            "db = None\ndef f():\n    import sqlite3 as db\n    globals()['db'].connect('b')\n"
+            "    locals()['db'].connect('b')\n",
+            [(5, "ambiguous")],
         )
 
 
