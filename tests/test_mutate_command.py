@@ -741,30 +741,51 @@ class NativeSuiteTests(MutationCommandCase):
         self.assertGreater(counts["untested"], 0)
 
 
+def overlap_fixture(events: Path) -> str:
+    return f"""
+import pathlib, sys, time, unittest
+sys.path.insert(0, '.')
+events = pathlib.Path({str(events)!r})
+
+def wait_for(marker):
+    for _ in range(3000):
+        if marker.exists():
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"never observed {{marker.name}}")
+
+def meet_peer(*required):
+    try:
+        events.mkdir()
+    except FileExistsError:
+        (events / 'peer').touch()
+    else:
+        for name in ('peer', *required):
+            wait_for(events / name)
+            (events / ('observed-' + name)).touch()
+"""
+
+
 class SharedBaselineTests(MutationCommandCase):
     def test_unchanged_test_file_runs_once_for_every_function_it_reaches(self) -> None:
         self.use_policy(TEST_CHECK)
         marker = self.base / "unchanged"
-        spans = self.base / "mutant-spans"
+        events = self.base / "mutants"
         alpha = "def alpha(value):\n    return value >= 1\n"
         beta = "def beta(value):\n    return value > 0\n"
         self.add_file("pkg/alpha.py", alpha)
         self.add_file("pkg/beta.py", beta)
         self.add_file(
             "tests/test_both.py",
-            "import pathlib, sys, time, unittest\n"
-            "sys.path.insert(0, '.')\n"
-            "from pkg.alpha import alpha\n"
+            overlap_fixture(events)
+            + "from pkg.alpha import alpha\n"
             "from pkg.beta import beta\n"
             f"if (pathlib.Path('pkg/alpha.py').read_text() == {alpha!r} and "
             f"pathlib.Path('pkg/beta.py').read_text() == {beta!r}):\n"
             f"    with pathlib.Path({str(marker)!r}).open('a') as stream:\n"
             "        stream.write('unchanged\\n')\n"
             "else:\n"
-            "    started = time.time()\n"
-            "    time.sleep(0.3)\n"
-            f"    with pathlib.Path({str(spans)!r}).open('a') as stream:\n"
-            "        stream.write(f'{started} {time.time()}\\n')\n"
+            "    meet_peer()\n"
             "class BothTests(unittest.TestCase):\n"
             "    def test_both(self):\n"
             "        self.assertTrue(alpha(1))\n"
@@ -775,13 +796,7 @@ class SharedBaselineTests(MutationCommandCase):
         self.assertNotEqual(result.returncode, 2, output(result))
         self.assertEqual(marker.read_text(encoding="utf-8").splitlines(), ["unchanged"])
         self.assertEqual(self.counts(document)["not_reached"], 0)
-        times = [
-            tuple(map(float, line.split()))
-            for line in spans.read_text(encoding="utf-8").splitlines()
-        ]
-        self.assertTrue(any(
-            first[0] < second[0] < first[1] for first in times for second in times
-        ), times)
+        self.assertTrue((events / "observed-peer").exists(), "mutants did not overlap")
 
     def test_a_fully_skipped_test_file_runs_once_and_blocks_no_function(self) -> None:
         self.use_policy(TEST_CHECK)
@@ -959,27 +974,26 @@ class SharedBaselineTests(MutationCommandCase):
         for name in names:
             self.add_file(
                 f"tests/test_heavy_{name}.py",
-                "import pathlib, sys, time, unittest\n"
-                "sys.path.insert(0, '.')\n"
-                "from pkg.heavy import heavy\n"
+                overlap_fixture(events)
+                + "from pkg.heavy import heavy\n"
                 f"if pathlib.Path('pkg/heavy.py').read_text() == {heavy!r}:\n"
-                f"    with pathlib.Path({str(events)!r}).open('a') as stream:\n"
-                f"        stream.write(f'heavy_{name} {{time.time()}}\\n')\n"
-                "    time.sleep(0.3)\n"
-                f"    with pathlib.Path({str(events)!r}).open('a') as stream:\n"
-                f"        stream.write(f'heavy_{name}-end {{time.time()}}\\n')\n"
+                f"    marker = pathlib.Path({str(self.base / name)!r})\n"
+                "    marker.touch(exist_ok=False)\n"
+                "    meet_peer('light-mutant')\n"
+                "    marker.write_text('done')\n"
                 f"class Heavy{name.title()}Tests(unittest.TestCase):\n"
                 "    def test_heavy(self):\n"
                 "        self.assertTrue(heavy(1))\n",
             )
         self.add_file(
             "tests/test_light.py",
-            "import pathlib, sys, time, unittest\n"
-            "sys.path.insert(0, '.')\n"
-            "from pkg.light import light\n"
+            overlap_fixture(events)
+            + "from pkg.light import light\n"
             f"if pathlib.Path('pkg/light.py').read_text() != {light!r}:\n"
-            f"    with pathlib.Path({str(events)!r}).open('a') as stream:\n"
-            "        stream.write(f'light-mutant {time.time()}\\n')\n"
+            "    wait_for(events)\n"
+            f"    if any(not (events.parent / name).exists() for name in {names!r}):\n"
+            "        (events / 'early-release').touch()\n"
+            "    (events / 'light-mutant').touch()\n"
             "class LightTests(unittest.TestCase):\n"
             "    def test_light(self):\n"
             "        self.assertTrue(light(1))\n",
@@ -987,22 +1001,13 @@ class SharedBaselineTests(MutationCommandCase):
         self.commit_all()
         result, _document = self.mutate("pkg/heavy.py", "pkg/light.py", workers=2)
         self.assertNotEqual(result.returncode, 2, output(result))
-        times: dict[str, list[float]] = {}
-        for line in events.read_text(encoding="utf-8").splitlines():
-            label, _, stamp = line.partition(" ")
-            times.setdefault(label, []).append(float(stamp))
-        starts = {name: times[f"heavy_{name}"][0] for name in names}
-        ends = {name: times[f"heavy_{name}-end"][0] for name in names}
-        self.assertTrue(any(
-            starts[first] < ends[second] and starts[second] < ends[first]
-            for index, first in enumerate(names)
-            for second in names[index + 1:]
-        ))
-        self.assertTrue(any(
-            starts[name] < stamp < ends[name]
-            for name in names
-            for stamp in times.get("light-mutant", ())
-        ))
+        self.assertTrue((events / "observed-peer").exists(), "heavy files did not overlap")
+        self.assertTrue((events / "observed-light-mutant").exists(), "light mutant ran too late")
+        self.assertTrue(
+            (events / "early-release").exists(), "all heavy files started before any light mutant",
+        )
+        for name in names:
+            self.assertEqual((self.base / name).read_text(encoding="utf-8"), "done", name)
 
     def test_same_commit_reuses_unchanged_answers_before_mutants_finish(self) -> None:
         self.use_policy(TEST_CHECK)
