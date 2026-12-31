@@ -9,6 +9,7 @@ or invalid input is a configuration error, never a skipped rule.
 """
 from __future__ import annotations
 
+import difflib
 import itertools
 import re
 from collections import ChainMap, Counter, defaultdict, deque
@@ -1123,16 +1124,9 @@ def _clone_pairs(
 def _longest_common_run(
     first: tuple[str, ...], second: tuple[str, ...]
 ) -> int:
-    previous = [0] * (len(second) + 1)
-    best = 0
-    for left in first:
-        current = [0] * (len(second) + 1)
-        for index, right in enumerate(second, 1):
-            if left == right:
-                current[index] = previous[index - 1] + 1
-                best = max(best, current[index])
-        previous = current
-    return best
+    if first == second:
+        return len(first)
+    return difflib.SequenceMatcher(None, first, second, autojunk=False).find_longest_match().size
 
 
 def _clone_finding(

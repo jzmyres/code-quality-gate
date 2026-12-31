@@ -1659,6 +1659,22 @@ class HelperTests(unittest.TestCase):
         ]
         self.assertEqual(rendered, ["if", "ID", "N", "S"])
 
+    def test_longest_common_run_matches_contiguous_suffix_lengths(self) -> None:
+        repeated = ("x",) * 250
+        for first, second in (
+            ((), ()), ((), ("a",)), (("a",), ()), (("a",), ("b",)),
+            (("a", "b"), ("a", "b")), (("a",) + repeated, ("b",) + repeated),
+        ):
+            previous = [0] * (len(second) + 1)
+            best = 0
+            for left in first:
+                previous = [0] + [
+                    previous[index] + 1 if left == right else 0
+                    for index, right in enumerate(second)
+                ]
+                best = max(best, max(previous))
+            self.assertEqual(_longest_common_run(first, second), best, (first, second))
+
     def test_longest_common_run_finds_a_discontiguous_run(self) -> None:
         self.assertEqual(
             _longest_common_run(("a", "b", "c", "d"), ("x", "b", "c", "y")),

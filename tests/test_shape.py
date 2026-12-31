@@ -548,8 +548,8 @@ steps=(cleanup)
                         self.repo, {path: source}, python_import_roots=(),
                     ))[path]
                     function, = index.functions
-                    calls = (site for site in index.calls if site.name == function.final_name)
-                    self.assertTrue(any(shape._outside_sites(calls, function)))
+                    uses = shape._uses(shape._ShapeIndexes({path: index}, ()), None)
+                    self.assertTrue(shape._caller_sets(function, uses))
 
     def test_old_adapter_name_is_unknown(self) -> None:
         self.configure_shape("sh", adapter="python_shape")
