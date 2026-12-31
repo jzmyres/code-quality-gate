@@ -103,6 +103,16 @@ adapter = "path_scope"
         self.commit_all()
         self.assert_paths([(SOURCE, line, literal) for line, literal in enumerate(outside, 2)])
 
+    def test_path_after_a_million_others_in_a_line_is_found_within_the_memory_bound(self) -> None:
+        self.add_file(SOURCE, "a/b " * (1 << 20) + "/root/settings\n")
+        self.commit_all()
+        bounded = ["prlimit", f"--data={128 << 20}", *self.python_prefix()]
+        with (
+            mock.patch.object(self, "python_prefix", return_value=bounded),
+            mock.patch.object(self, "run_qg", self.run_qg_process),
+        ):
+            self.assert_paths([(SOURCE, 1, "/root/settings")])
+
     def test_escaping_relative_path_is_found(self) -> None:
         literal = f"cache/{PARENT}/{PARENT}/{PARENT}/settings"
         self.add_file(SOURCE, f'settings = "{literal}"\n')

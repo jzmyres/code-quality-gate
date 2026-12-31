@@ -535,11 +535,11 @@ class GateDeltaFixture:
     def change_gate_source(self) -> None:
         path = self.test.gate / "quality_gate" / "source_chars.py"
         source = path.read_text(encoding="utf-8")
-        original = "return _rejected_findings(relative, text, _REJECTED)"
+        original = "return _rejected_findings(relative, text,"
         self.test.assertEqual(source.count(original), 1)
         path.write_text(source.replace(
             original,
-            'return _rejected_findings(relative, text.replace("value", "\\x1balue"), _REJECTED)',
+            'return _rejected_findings(relative, text.replace("value", "\\x1balue"),',
         ), encoding="utf-8")
 
     def seed_dependency_sensitive_lint(self) -> Callable[..., _CheckRun]:

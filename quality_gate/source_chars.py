@@ -26,14 +26,10 @@ from .thresholds import Finding, Location
 from .runner import CheckDeadline
 
 METRIC_VERSION = "source-chars/1"
-_CONTEXT = r"|(?<=[^\n])\x0c|\r(?!\n)"
-_REJECTED = re.compile(
-    r"[\x00-\x08\x0b\x0e-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069]"
-    + _CONTEXT
-)
-_REJECTED_BYTES = re.compile(
-    rb"[\x00-\x08\x0b\x0e-\x1f\x7f]" + _CONTEXT.encode()
-)
+_CONTROLS = r"\x00-\x08\x0b-\x1f\x7f"
+_IN_PLACE = r"(?<!\A\x0c)(?<!\n\x0c)(?<!\r(?=\n))"
+_REJECTED = re.compile(rf"[{_CONTROLS}\x80-\x9f\u202a-\u202e\u2066-\u2069]{_IN_PLACE}")
+_REJECTED_BYTES = re.compile(f"[{_CONTROLS}]{_IN_PLACE}".encode())
 
 
 def _subject(relative: str, name: str) -> str:
@@ -44,10 +40,12 @@ _EncodedText = TypeVar("_EncodedText", str, bytes)
 
 
 def _rejected_findings(
-    relative: str, text: _EncodedText, pattern: re.Pattern[_EncodedText]
+    relative: str, text: _EncodedText, pattern: re.Pattern[_EncodedText], newline: _EncodedText
 ) -> list[Finding]:
     """One finding per rejected code point, counting every occurrence."""
-    starts = [-1] + [index for index, value in enumerate(text) if value in (10, "\n")]
+    if pattern.search(text) is None:
+        return []
+    starts = [-1] + [match.start() for match in re.finditer(newline, text)]
     grouped: dict[int, list[tuple[int, int]]] = {}
     for match in pattern.finditer(text):
         start = match.start()
@@ -123,7 +121,7 @@ def _scan_file(root: Path, relative: str) -> list[Finding]:
         line = source_bytes.count(b"\n", 0, error.start) + 1
         column = error.start - source_bytes.rfind(b"\n", 0, error.start)
         return [
-            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES),
+            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES, b"\n"),
             Finding(
                 _subject(relative, "decode"),
                 1,
@@ -136,7 +134,7 @@ def _scan_file(root: Path, relative: str) -> list[Finding]:
                 rule=f"{ADAPTER.name}/decode",
             ),
         ]
-    return _rejected_findings(relative, text, _REJECTED)
+    return _rejected_findings(relative, text, _REJECTED, "\n")
 
 
 def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:

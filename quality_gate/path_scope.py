@@ -17,7 +17,9 @@ from .gate_result import CheckResult, ResultField, measurement_payload
 from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .thresholds import FindingResult
 
-_HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
+_HOME_PARENTS = "(?:home|Users)/"
+_HOME_PATH = re.compile(rf"^/(?:{_HOME_PARENTS}[^/]+|root)(?:/|$)")
+_CANDIDATE_LINE = re.compile(rf"/(?:(?<=\.\./)|\.\.|{_HOME_PARENTS}|root)")
 _TOKEN = re.compile(
     r"""(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s"'\x60<>]*"""
     r"""|(?P<quote>["'\x60])(?P<quoted>(?:/|[\w.+-]+/)[^"'\x60\n\\]*)(?P=quote)"""
@@ -73,14 +75,13 @@ def _violates_scope(root: Path, relative: str, literal: str) -> bool:
 
 def _lines_with_paths(text: str) -> Iterator[tuple[int, str]]:
     for line, content in enumerate(text.split("\n"), 1):
-        literals: list[str] = []
-        for match in _TOKEN.finditer(content):
-            quoted = match["quoted"]
-            if quoted is not None:
-                literals.append(quoted)
-            elif (bare := match["bare"]) is not None:
-                literals.append(bare)
-        yield from ((line, literal) for literal in dict.fromkeys(literals))
+        if _CANDIDATE_LINE.search(content) is None:
+            continue
+        yield from dict.fromkeys(
+            (line, literal)
+            for match in _TOKEN.finditer(content)
+            if (literal := match["quoted"] or match["bare"])
+        )
 
 
 def _file_occurrences(root: Path, relative: str) -> Iterator[static_findings.Occurrence]:
