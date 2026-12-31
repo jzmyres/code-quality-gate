@@ -872,7 +872,7 @@ class Repository:
         source = base or self.run(
             ["hash-object", "-t", "tree", os.devnull], f"{operation}: empty tree",
         ).stdout_text.strip()
-        records = self.records(["diff", "--raw", "-z", source, commit, "--"], operation)
+        records = self.records(["diff", "--raw", "--no-abbrev", "-z", source, commit, "--"], operation)
         if len(records) % 2:
             raise GateError(f"{operation}: expected a path after each raw diff header")
         entries: list[Repository.DiffEntry] = []
@@ -882,21 +882,15 @@ class Repository:
         return entries
 
     def raw_diffs_batch(
-        self, pairs: Sequence[tuple[str | None, str]], operation: str,
-    ) -> dict[tuple[str | None, str], list[Repository.DiffEntry]]:
+        self, pairs: Sequence[tuple[str, str]], operation: str,
+    ) -> dict[tuple[str, str], list[Repository.DiffEntry]]:
         """List the raw diff entries for multiple (base, commit) pairs in batched diff-tree calls."""
         unique = list(dict.fromkeys(pairs))
-        results: dict[tuple[str | None, str], list[Repository.DiffEntry]] = {pair: [] for pair in unique}
-        batched: list[tuple[str, str]] = []
-        for base, commit in unique:
-            if base is None:
-                results[(None, commit)] = self.raw_diff(None, commit, operation)
-            else:
-                batched.append((base, commit))
-        if not batched:
+        results: dict[tuple[str, str], list[Repository.DiffEntry]] = {pair: [] for pair in unique}
+        if not unique:
             return results
         rounds: list[list[tuple[str, str]]] = []
-        for pair in batched:
+        for pair in unique:
             for group in rounds:
                 if all(existing_commit != pair[1] for _, existing_commit in group):
                     group.append(pair)
@@ -904,9 +898,7 @@ class Repository:
             else:
                 rounds.append([pair])
         for group in rounds:
-            by_commit: dict[str, tuple[str | None, str]] = {
-                commit: (base, commit) for base, commit in group
-            }
+            by_commit = {commit: (base, commit) for base, commit in group}
             payload = "".join(f"{commit} {base}\n" for base, commit in group).encode("ascii")
             output = self._run_git([*_DIFF_TREE_OPTIONS], operation, stdin=payload)
             if output.output_truncated:
@@ -1580,37 +1572,21 @@ class ReadRecord:
     def __init__(self) -> None:
         self.failures: list[str] = []
         self._sources: dict[Path, tuple[tuple[int, ...], bytes]] = {}
-        self._dynamic: dict[tuple[Path, tuple[int, ...]], tuple[DynamicEvaluation, ...]] = {}
 
-    def source_bytes(self, path: Path) -> bytes:
+    def versioned_bytes(self, path: Path) -> tuple[tuple[int, ...], bytes]:
         """Reuse immutable input within this run while its file identity and timestamps agree."""
         status = path.stat()
         version = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
         previous = self._sources.get(path)
         if previous is not None and previous[0] == version:
-            return previous[1]
+            return previous
         content = path.read_bytes()
         self._sources[path] = version, content
-        return content
+        return version, content
 
-    def cached_dynamic(
-        self, path: Path, measure: Callable[[bytes], list[DynamicEvaluation]],
-    ) -> list[DynamicEvaluation]:
-        """Reuse dynamic-evaluation results while the file's identity and timestamps agree."""
-        status = path.stat()
-        version = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
-        key = (path, version)
-        if key in self._dynamic:
-            return list(self._dynamic[key])
-        previous = self._sources.get(path)
-        if previous is not None and previous[0] == version:
-            content = previous[1]
-        else:
-            content = path.read_bytes()
-            self._sources[path] = version, content
-        rows = measure(content)
-        self._dynamic[key] = tuple(rows)
-        return rows
+    def source_bytes(self, path: Path) -> bytes:
+        """Reuse immutable input within this run while its file identity and timestamps agree."""
+        return self.versioned_bytes(path)[1]
 
     @classmethod
     def current(cls) -> ReadRecord:
@@ -1626,6 +1602,7 @@ class ReadRecord:
     def complete(self) -> Iterator[None]:
         """Make every failed read of the block an input error, also one that a check handled or reworded."""
         token = _CURRENT_READS.set(self)
+        cache_token = _STATIC_CACHE.set(StaticCache())
         try:
             try:
                 yield
@@ -1635,10 +1612,41 @@ class ReadRecord:
                 raise
             self.require_complete()
         finally:
+            _STATIC_CACHE.reset(cache_token)
             _CURRENT_READS.reset(token)
 
 
+class StaticCache:
+    """Hold derived read-only measurements keyed by stat version within one run."""
+
+    def __init__(self) -> None:
+        self._dynamic: dict[tuple[object, Path, tuple[int, ...]], tuple[DynamicEvaluation, ...]] = {}
+
+    def clear(self) -> None:
+        """Discard cached derived results when the working tree may have changed."""
+        self._dynamic.clear()
+
+    def dynamic(
+        self, path: Path, measurer: object, measure: Callable[[bytes], list[DynamicEvaluation]],
+    ) -> list[DynamicEvaluation]:
+        """Reuse dynamic-evaluation results while the file's identity and timestamps agree."""
+        version, content = ReadRecord.current().versioned_bytes(path)
+        key = (measurer, path, version)
+        cached = self._dynamic.get(key)
+        if cached is not None:
+            return list(cached)
+        rows = measure(content)
+        self._dynamic[key] = tuple(rows)
+        return rows
+
+    @classmethod
+    def current(cls) -> StaticCache:
+        """Give the active run's static cache, or a fresh unkept one outside a run."""
+        return _STATIC_CACHE.get() or cls()
+
+
 _CURRENT_READS: ContextVar[ReadRecord | None] = ContextVar("current_reads", default=None)
+_STATIC_CACHE: ContextVar[StaticCache | None] = ContextVar("static_cache", default=None)
 
 
 def _read_regular_at(parent: int, name: str, *, path: Path, nonregular: str) -> bytes:

@@ -48,6 +48,7 @@ from .files import (
     ReadRecord,
     Repository,
     SourceLanguage,
+    StaticCache,
     Violation,
     partition_languages,
     select_files,
@@ -822,9 +823,10 @@ class _ConfiguredDispatch:
         return not plan.standalone and not needed.isdisjoint(plan.unfinished)
 
     def measure(self, unit: _Unit) -> Iterator[CheckResult]:
-        alone = _unit_runs_alone(unit)
-        if alone:
+        read_only = _unit_read_only(unit)
+        if not read_only:
             self.dependencies.graph_cache.clear()
+            StaticCache.current().clear()
         try:
             for check in unit:
                 plan = self.dependencies.changed_only
@@ -844,8 +846,9 @@ class _ConfiguredDispatch:
                 self.completed[check.id] = outcome
                 yield outcome
         finally:
-            if alone:
+            if not read_only:
                 self.dependencies.graph_cache.clear()
+                StaticCache.current().clear()
 
     def discard(self, unit: _Unit) -> None:
         for check in unit:
@@ -853,6 +856,18 @@ class _ConfiguredDispatch:
             if path.exists():
                 Scratch.make_writable(path)
                 shutil.rmtree(path)
+
+
+_READ_ONLY_STATIC_ADAPTERS: Final = MappingProxyType({
+    name: descriptor for name, descriptor in ADAPTERS.items() if not descriptor.runs_suite
+})
+
+
+def _unit_read_only(unit: _Unit) -> bool:
+    return all(
+        _READ_ONLY_STATIC_ADAPTERS.get((descriptor := check_descriptor(check)).name) is descriptor
+        for check in unit
+    )
 
 
 def _unit_runs_alone(unit: _Unit) -> bool:
@@ -929,25 +944,27 @@ def _dispatch_workers(
 
     collected: list[_UnitDelivery | None] = [None] * len(batch)
     emitted = 0
-    with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
-        deadline.step = "concurrent batch"
-        jobs = ((progress.start_unit(unit), (index, unit)) for index, unit in enumerate(batch))
-        with runner.Workers.concurrent(jobs, execute, ordered=False) as deliveries:
-            for index, delivery in deliveries:
-                collected[index] = delivery
-                if delivery.failure:
-                    jobs.close()
-                while emitted < len(batch) and (ready := collected[emitted]) is not None:
-                    if ready.failure:
-                        break
-                    deadline.check = batch[min(emitted + 1, len(batch) - 1)][0].id
-                    _emit_delivery(ready, dispatch, results, progress)
-                    emitted += 1
+    try:
+        with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
+            deadline.step = "concurrent batch"
+            jobs = ((progress.start_unit(unit), (index, unit)) for index, unit in enumerate(batch))
+            with runner.Workers.concurrent(jobs, execute, ordered=False) as deliveries:
+                for index, delivery in deliveries:
+                    collected[index] = delivery
+                    if delivery.failure:
+                        jobs.close()
+                    while emitted < len(batch) and (ready := collected[emitted]) is not None:
+                        if ready.failure:
+                            break
+                        deadline.check = batch[min(emitted + 1, len(batch) - 1)][0].id
+                        _emit_delivery(ready, dispatch, results, progress)
+                        emitted += 1
+    finally:
+        for item in collected:
+            if item is not None:
+                ReadRecord.current().failures.extend(item.failed_reads)
     while collected and collected[-1] is None:
         collected.pop()
-    for item in collected:
-        if item is not None:
-            ReadRecord.current().failures.extend(item.failed_reads)
     failures = tuple(item for item in collected if item is not None and item.failure)
     return _BatchDelivery(collected, emitted, failures)
 

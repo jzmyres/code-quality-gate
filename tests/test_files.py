@@ -308,8 +308,7 @@ class RepositoryBatchTests(FixtureCase):
         self.commit_all()
         third, _ = repository.commit("HEAD")
         assert third is not None
-        pairs: list[tuple[str | None, str]] = [
-            (None, first),
+        pairs = [
             (first, second),
             (second, second),
             (second, third),
@@ -317,14 +316,8 @@ class RepositoryBatchTests(FixtureCase):
         ]
         batched = repository.raw_diffs_batch(pairs, "test batched diffs")
         for base, commit in pairs:
-            expected = [
-                (entry.path, entry.old_mode, entry.new_mode)
-                for entry in repository.raw_diff(base, commit, "test raw diff")
-            ]
-            actual = [(entry.path, entry.old_mode, entry.new_mode) for entry in batched[(base, commit)]]
-            self.assertEqual(actual, expected)
-            for entry in batched[(base, commit)]:
+            expected = repository.raw_diff(base, commit, "test raw diff")
+            self.assertEqual(batched[(base, commit)], expected)
+            for entry in expected:
                 if entry.new_mode.startswith("100"):
-                    self.assertTrue(entry.new_sha)
-                    if base is not None:
-                        self.assertEqual(len(entry.new_sha), 40)
+                    self.assertEqual(len(entry.new_sha), 40)

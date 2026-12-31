@@ -43,7 +43,7 @@ from . import python_tests, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .definition_identity import Definition, distinguish
-from .files import DynamicEvaluation, InventoryClasses, ReadRecord, SourceLanguage
+from .files import DynamicEvaluation, InventoryClasses, SourceLanguage, StaticCache
 from .run_state import current_inventory
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
@@ -201,7 +201,7 @@ def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
             for name in _evaluators(node, modules, reads)
         })
 
-    return ReadRecord.current().cached_dynamic(source, measure)
+    return StaticCache.current().dynamic(source, (_python_dynamic_file, path), measure)
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
@@ -306,7 +306,6 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
 
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
-_SeenBinding = tuple["_GeneralityScope", int]
 
 
 def _annotations(tree: ast.Module) -> Iterator[tuple[str, ast.expr, ast.expr | None]]:
@@ -1634,14 +1633,16 @@ def _reference_at(
     yield _LoaderReference(node, call, index, target, _in_annotation(node, parents))
 
 
+def _is_loader_node(node: ast.AST) -> TypeGuard[ast.Name | ast.Attribute]:
+    return (isinstance(node, ast.Name) and node.id in _LOADER_NAMES) or (
+        isinstance(node, ast.Attribute) and node.attr in _LOADER_NAMES
+    )
+
+
 def _loader_references(tree: ast.Module) -> Iterator[_LoaderReference]:
     for index, statement in enumerate(tree.body):
         nodes = list(ast.walk(statement))
-        candidates = [
-            node for node in nodes
-            if (isinstance(node, ast.Name) and node.id in _LOADER_NAMES)
-            or (isinstance(node, ast.Attribute) and node.attr in _LOADER_NAMES)
-        ]
+        candidates = [node for node in nodes if _is_loader_node(node)]
         if not candidates:
             continue
         parents = _syntax_parents(nodes)
@@ -2417,11 +2418,7 @@ def _extract_python(
         return _PythonSource(imports, {}, {}, [], [], _sole_imports(table, imports), bindings)
     if discovery is None:
         discovery = _PythonDiscovery(PythonImports(root, (".",)), _repository_finder())
-    has_loader = any(
-        (isinstance(node, ast.Name) and node.id in _LOADER_NAMES)
-        or (isinstance(node, ast.Attribute) and node.attr in _LOADER_NAMES)
-        for node in nodes
-    )
+    has_loader = any(_is_loader_node(node) for node in nodes)
     return _PythonSource(
         imports, _loader_import_positions(tree), _loader_binding_refusals(table, nodes, imports),
         list(_loader_references(tree)) if has_loader else [],
@@ -2825,12 +2822,13 @@ def measure_compat_shims(
     """Find forwarding imports, assignments, and direct type aliases by static inspection."""
     imports = PythonImports(context.root, context.python_import_roots)
     discovery = _PythonDiscovery(imports, _repository_finder())
-    trees, errors = comments.read_files(
-        context.root, files, _shim_python_tree, (OSError, SyntaxError, ValueError, RecursionError),
+    parsed, errors = comments.read_files(
+        context.root, files,
+        lambda source, path: [(path, *_shim_python_bindings(path, read_python(path, source).tree))],
+        (OSError, SyntaxError, ValueError, RecursionError),
     )
     modules, candidates = {}, []
-    for path, tree in trees:
-        bindings, rows = _shim_python_bindings(path, tree)
+    for path, bindings, rows in parsed:
         modules[str(context.root / path)] = bindings
         candidates.extend(rows)
     findings = []
@@ -2846,6 +2844,7 @@ def measure_compat_shims(
 
 type _GeneralityBinding = ast.stmt | ast.expr | ast.arg | _GeneralityImport | None
 type _GeneralityTarget = _GeneralityBinding | _GeneralityInstance
+type _SeenBinding = tuple[_GeneralityScope, _GeneralityBinding]
 
 
 @dataclass(eq=False)
@@ -2968,7 +2967,7 @@ class _GeneralityPython(AstWalker):
         self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
         self.lexical: dict[ast.AST, _GeneralityScope] = {}
-        self._resolved: dict[tuple[_GeneralityScope, int], _GeneralityTarget] = {}
+        self._resolved: dict[_SeenBinding, _GeneralityTarget] = {}
 
     @override
     def walk(self, node: ast.AST) -> None:
@@ -3203,7 +3202,7 @@ class _GeneralityPython(AstWalker):
     def resolve(
         self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding] = frozenset(),
     ) -> _GeneralityTarget:
-        key = (scope, id(node))
+        key: _SeenBinding = (scope, node)
         if not seen and key in self._resolved:
             return self._resolved[key]
         if key in seen:

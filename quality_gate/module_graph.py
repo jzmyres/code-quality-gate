@@ -752,7 +752,8 @@ def read_graph(
 
     if context.graph_cache is None:
         return extract()
-    key = tuple(sorted(sources.items())), context.config.python_import_roots
+    driver_key = tuple(sorted((name, id(driver)) for name, driver in execution.drivers.items()))
+    key = tuple(sorted(sources.items())), context.config.python_import_roots, driver_key
     return context.graph_cache.cached(key, extract)
 
 

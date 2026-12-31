@@ -4483,7 +4483,7 @@ class DefinesTestsTests(FixtureCase):
             calls += 1
             return clean
 
-        key = ((("pkg/a.py", "python"),), ())
+        key = ((("pkg/a.py", "python"),), (), ())
         self.assertIs(cache.cached(key, build), clean)
         self.assertIs(cache.cached(key, build), clean)
         self.assertEqual(calls, 1)

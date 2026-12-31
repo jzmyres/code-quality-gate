@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import weakref
 from collections.abc import Callable
@@ -710,7 +711,11 @@ class ConcurrentCheckTests(FixtureCase):
 
         def run(context: AdapterContext) -> CheckResult:
             if context.check.id == "first":
-                _wait_for_marker(third_started)
+                deadline = time.monotonic() + 10.0
+                while not third_started.exists():
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("third did not start while first waited")
+                    time.sleep(0.01)
             elif context.check.id == "third":
                 third_started.touch()
             return stub_check_result(context.check, 60)

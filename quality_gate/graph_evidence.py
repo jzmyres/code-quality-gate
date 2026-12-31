@@ -226,7 +226,7 @@ class DependencyGraph:
         return reached
 
 
-GraphKey = tuple[tuple[tuple[str, str], ...], tuple[str, ...]]
+GraphKey = tuple[tuple[tuple[str, str], ...], tuple[str, ...], tuple[tuple[str, int], ...]]
 
 
 @dataclass(frozen=True)

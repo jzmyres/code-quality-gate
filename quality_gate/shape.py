@@ -1966,7 +1966,7 @@ def _run_ordered_histories[Item](
 @dataclass(frozen=True)
 class _SplitPrefetch:
     headers: dict[str, str]
-    diffs: dict[tuple[str | None, str], list[Repository.DiffEntry]]
+    diffs: dict[tuple[str, str], list[Repository.DiffEntry]]
     blobs: dict[tuple[str, str], bytes]
     oversized: dict[str, set[str]]
 
@@ -2122,11 +2122,7 @@ class _SplitReader:
             pairs: list[tuple[str, str, str]] = []
             for path in new - trace_paths:
                 entry = by_path[path]
-                old_sha = (
-                    entry.old_sha
-                    if entry.old_mode.startswith("100") or entry.old_mode == "120000"
-                    else ""
-                )
+                old_sha = entry.old_sha if entry.old_mode.startswith("100") else ""
                 pairs.append((path, entry.new_sha, old_sha))
                 if entry.new_sha:
                     candidate_shas.append(entry.new_sha)
@@ -2179,8 +2175,11 @@ class _SplitReader:
             chunk = active[offset:offset + _SPLIT_BATCH_SIZE]
             try:
                 prefetch: _SplitPrefetch | None = self.prefetch_chunk(chunk) if len(chunk) > 1 else None
-            except GateError:
-                prefetch = None
+            except GateError as error:
+                for commit, traces in chunk:
+                    reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
+                    result.missing.extend(_unmeasured_records(Repository.Commit(commit, (), ""), {}, reasons))
+                continue
             for commit, traces in chunk:
                 try:
                     self.judge(commit, traces, result, prefetch=prefetch)
