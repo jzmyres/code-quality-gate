@@ -1058,13 +1058,17 @@ def _not_run(check: CheckDef, reason: str, blockers: list[str] | None = None) ->
     return result
 
 
-def _first_stage_checks(
-    checks: list[CheckDef], plan: _ChangedOnly,
-) -> list[CheckDef]:
-    first = [check for check in checks if check.id not in plan.deferred]
-    if plan.graph:
-        first.sort(key=lambda check: not check_descriptor(check).read_only_graph)
-    return first
+def _first_stage_parts(
+    dispatch: _ConfiguredDispatch, checks: list[CheckDef], *, whole_policy: bool,
+) -> list[list[CheckDef]]:
+    """Put the checks that need no suite, directly or through a prerequisite, ahead of the others."""
+    plan = dispatch.dependencies.changed_only
+    suites = {check.id for check in checks if whole_policy and check_descriptor(check).needs_suite}
+    parts: list[list[CheckDef]] = [[], []]
+    for check in sorted(checks, key=lambda check: not check_descriptor(check).read_only_graph):
+        if check.id not in plan.deferred:
+            parts[not suites.isdisjoint(dispatch.closures[check.id] | {check.id})].append(check)
+    return parts
 
 
 def _stage_blockers(results: list[CheckResult], plan: _ChangedOnly) -> list[str]:
@@ -1080,7 +1084,7 @@ def _stopped_checks(
     completed = dispatch.completed
     reason = f"not started because the first stage failed ({', '.join(blockers)})"
     for check in checks:
-        if check.id in plan.deferred:
+        if check.id in plan.deferred or check.id not in completed:
             completed[check.id] = _not_run(check, reason, blockers)
             continue
         result = completed[check.id]
@@ -1115,13 +1119,15 @@ def _deferred_pending_entries(config: Config, plan: _ChangedOnly | None) -> list
 
 def _run_stages(
     dispatch: _ConfiguredDispatch, checks: list[CheckDef],
-    results: list[CheckResult], progress: CheckProgress,
+    results: list[CheckResult], progress: CheckProgress, *, whole_policy: bool,
 ) -> None:
     plan = dispatch.dependencies.changed_only
     offset = len(results)
-    _run_batches(dispatch, _first_stage_checks(checks, plan), results, progress)
-    if blockers := _stage_blockers(results, plan):
-        _stopped_checks(dispatch, checks, blockers, progress)
+    for part in _first_stage_parts(dispatch, checks, whole_policy=whole_policy):
+        _run_batches(dispatch, part, results, progress)
+        if blockers := _stage_blockers(results, plan):
+            _stopped_checks(dispatch, checks, blockers, progress)
+            break
     else:
         _finish_suites(dispatch, checks, results, progress)
         if plan.standalone:
@@ -1200,8 +1206,13 @@ def run_policy_checks(
                 ),
                 results=results,
             )
-            execute = _run_batches if selection.changed_only is None else _run_stages
-            execute(dispatch, selected_checks, results, progress)
+            if selection.changed_only is None:
+                _run_batches(dispatch, selected_checks, results, progress)
+            else:
+                _run_stages(
+                    dispatch, selected_checks, results, progress,
+                    whole_policy=selection.selected_ids is None,
+                )
         except BaseException:
             _remove_run_directory(run_directory, report=True)
             raise
@@ -1551,7 +1562,7 @@ def _check_command(
             root=root, config=config, files=files, classes=classes, inventory_code=code,
         ),
         selection=CheckSelectionPlan(
-            selected_ids=selected,
+            selected_ids=selection.selected,
             base_override=selection.scope.judged,
             changed_only=selection.changed_only,
         ),

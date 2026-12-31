@@ -548,6 +548,24 @@ adapter = "tests"
 [checks.tests.python]
 run = {UNITTEST_COMMAND}
 """
+LINT_CLEAN_FILES = {
+    "pkg/a.py": '"""Hold the changed value."""\n\nvalue = 1\n',
+    "pkg/b.py": '"""Reach the changed value."""\n\nimport pkg.a\n\nvalue = pkg.a.value\n',
+    "pkg/c.py": '"""Hold a value with its own test."""\n\nvalue = 3\n',
+    "pkg/d.py": '"""Hold a value without a test."""\n\nvalue = 4\n',
+    "tests/test_cases.py": (
+        '"""Read an unchanged value."""\n\nimport unittest\n\nfrom pkg import c\n\n\n'
+        'class Example(unittest.TestCase):\n    """Leave the changed module unreached."""\n\n'
+        '    def test_value(self) -> None:\n        """Require the original constant."""\n'
+        "        self.assertEqual(c.value, 3)\n"
+    ),
+    "tests/test_through.py": (
+        '"""Read the changed module through another one."""\n\nimport unittest\n\nimport pkg.b\n\n\n'
+        'class Through(unittest.TestCase):\n    """Reach the changed module."""\n\n'
+        '    def test_through(self) -> None:\n        """Require the forwarded constant."""\n'
+        "        self.assertEqual(pkg.b.value, 1)\n"
+    ),
+}
 GATE_FILES = {
     "gate/__init__.py": "",
     "gate/tools.lock.toml": "schema = 1\n",
@@ -693,7 +711,10 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
 
     def test_suite_only_policy_runs_the_tests_that_reach_the_change(self) -> None:
         self.delta.seed_suite_selection(SUITE_ONLY)
-        self.add_file("pkg/a.py", "value = 1\nother = 2\n")
+        for path, content in LINT_CLEAN_FILES.items():
+            self.add_file(path, content)
+        self.delta.commit_base()
+        self.add_file("pkg/a.py", LINT_CLEAN_FILES["pkg/a.py"] + "other = 2\n")
         self.accept_types_of([
             "pkg/__init__.py", "pkg/a.py", "pkg/b.py", "pkg/c.py", "pkg/d.py",
             "tests/test_cases.py", "tests/test_through.py",
@@ -883,9 +904,11 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         )
 
     def test_no_verdict_yet_reports_open_subjects_and_deferred_checks(self) -> None:
-        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        self.delta.seed_suite_selection(
+            suite_policy() + CRAP + '[checks.verification]\nadapter = "verification"\n',
+        )
         self.add_file("pkg/a.py", self._unresolved_a("def open_fn():\n    return 1\n\nvalue = 1"))
-        self.add_file("bad.py", "value = 1  # " + chr(27) + "\n")
+        self.add_file("bad.py", "value = 1  # noqa\n")
         result, document = self._preflight()
         self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
         pending = [

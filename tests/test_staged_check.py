@@ -7,9 +7,10 @@ from dataclasses import replace
 from unittest import mock
 
 import support
-from quality_gate import checks
+from quality_gate import adapters, checks
 
 import support_gate_delta
+from support_adapters import STUB_ADAPTER, chain_adapter
 from support import PYTHON_TEST_HEADER, UNITTEST_COMMAND, output, report_rows, report_value
 from support_gate_delta import CONFIG, CRAP, suite_policy
 
@@ -22,12 +23,30 @@ MARKER_TEST = (
 )
 
 
+CONSUMERS = """
+[checks.replay]
+adapter = "fails_first"
+[checks.verification]
+adapter = "verification"
+[checks.comments]
+adapter = "comments"
+"""
+
+
 def _marker(path: str) -> str:
     return MARKER_TEST + (
         f"        marker = Path({path!r})\n"
         "        marker.write_text((marker.read_text() if marker.exists() else '') + 'x')\n"
         "        self.assertTrue(True)\n"
     )
+
+
+def _progress_events(result: subprocess.CompletedProcess[str]) -> list[dict[str, object]]:
+    prefix = "qg-progress "
+    return [
+        json.loads(line.removeprefix(prefix)) for line in result.stderr.splitlines()
+        if line.startswith(prefix)
+    ]
 
 
 class StageOrderTests(support_gate_delta.GateDeltaCase):
@@ -137,9 +156,90 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
         self.assertFalse((self.repo / "marker").exists())
         self.assertEqual(self.check_by_id(document, "chars")["outcome"], "fail")
         suite = self.check_by_id(document, "tests")
-        self.assertEqual(suite["outcome"], "pass")
-        self.assertIn("remaining tests not run", str(suite["summary"]))
-        self.assertIn("remaining tests not run", result.stderr)
+        self.assertEqual(
+            (suite["execution"], suite["outcome"], suite["satisfied"], suite["caused_by"]),
+            ("not_run", "unsupported", False, ["chars"]),
+        )
+        self.assertIn(f"check: not run (tests): {suite['reason']}", result.stderr)
+
+    def test_independent_failures_withhold_the_affected_tests_and_their_consumers(self) -> None:
+        policy = suite_policy(run=UNITTEST_COMMAND) + CRAP + CONSUMERS
+        self.delta.seed_suite_selection(policy + '[hygiene]\nforbidden_paths = ["banned.txt"]\n')
+        marker = self.repo / "marker"
+        self.add_file("tests/test_marker.py", _marker(str(marker)).replace(
+            "from pathlib import Path\n", "from pathlib import Path\nimport pkg.a\n",
+        ))
+        base = self._base()
+        self.add_file("pkg/a.py", "value = 1\n# " + chr(27) + "\n")
+        blocked = {"inventory": ("tool.xyz", "#!/usr/bin/env perl\n"), "hygiene": ("banned.txt", "x\n")}
+        cases: tuple[tuple[str, ...], ...] = ((), ("inventory",), ("hygiene",), ("inventory", "hygiene"))
+        for builtins in cases:
+            for name in builtins:
+                self.add_file(*blocked[name])
+            for mode in ("--preflight", "--full"):
+                with self.subTest(mode=mode, builtins=builtins):
+                    marker.unlink(missing_ok=True)
+                    result, document = self.delta.run_gate(mode, "--diff-base", base)
+                    self.assertFalse(marker.exists(), output(result))
+                    self.assertEqual(
+                        (result.returncode, document["decision"]), (1, "rejected"), output(result),
+                    )
+                    rows = {str(row["id"]): row for row in report_rows(document, "checks")}
+                    withheld = {
+                        name: (row["outcome"], row["satisfied"], row["caused_by"])
+                        for name, row in rows.items() if row["execution"] == "not_run"
+                    }
+                    causes = [*builtins, "chars", "comments"]
+                    self.assertEqual(withheld, dict.fromkeys(
+                        ("tests", "crap", "replay", "verification"), ("unsupported", False, causes),
+                    ))
+                    self.assertEqual(
+                        [name for name, row in rows.items() if row["outcome"] == "fail"], causes,
+                    )
+                    self.assertEqual(report_value(document, "preflight", "selected"), [])
+            for name in builtins:
+                (self.repo / blocked[name][0]).unlink()
+
+    def test_a_check_behind_a_suite_prerequisite_waits_for_independent_checks(self) -> None:
+        chained = replace(chain_adapter(STUB_ADAPTER), name="chained", keys=("count",))
+        self.enterContext(mock.patch.dict(adapters.ADAPTERS, {"chained": chained}))
+        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND) + "".join(
+            f'[checks.{name}]\nadapter = "chained"\ncount = 1\nreasons.count = "one stub case"\n'
+            for name in ("direct", "indirect")
+        ))
+        self.add_file("pkg/a.py", "value = 1\n# " + chr(27) + "\n")
+        for mode in ("--preflight", "--full"):
+            with self.subTest(mode=mode):
+                result, document = self.delta.run_gate(mode, "--diff-base", self.delta.revision)
+                self.assertEqual(
+                    {
+                        name: (row["execution"], row["caused_by"])
+                        for name in ("tests", "direct", "indirect")
+                        for row in (self.check_by_id(document, name),)
+                    },
+                    dict.fromkeys(("tests", "direct", "indirect"), ("not_run", ["chars"])),
+                    output(result),
+                )
+
+    def test_independent_checks_finish_before_the_first_suite_starts(self) -> None:
+        self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND) + CRAP + CONSUMERS)
+        self.add_file("pkg/c.py", "value = 5\n")
+        self.delta.write_case("from pkg import c", "self.assertEqual(c.value, 5)")
+        for mode in ("--preflight", "--full"):
+            with self.subTest(mode=mode):
+                result, document = self.delta.run_gate(mode, "--progress", "--diff-base", self.delta.revision)
+                self.assertEqual(result.returncode, 0, output(result))
+                events = _progress_events(result)
+                started = [row["check"] for row in events if row["event"] == "start"]
+                suite = events.index({"event": "start", "check": "tests"})
+                finished = {row["check"] for row in events[:suite] if row["event"] == "done"}
+                independent = {"inventory", "hygiene", "lint", "chars", "graph", "comments"}
+                self.assertEqual(finished, independent)
+                self.assertEqual(set(started[:len(independent)]), independent)
+                self.assertEqual(
+                    {row["id"] for row in report_rows(document, "checks")},
+                    independent | {"tests", "crap", "replay", "verification"},
+                )
 
     def test_without_a_diff_base_suite_checks_are_named_not_run(self) -> None:
         self.write_config(suite_policy(run=UNITTEST_COMMAND))
@@ -239,8 +339,7 @@ class StageOrderTests(support_gate_delta.GateDeltaCase):
             [row["id"] for row in report_rows(suite, "test_results")],
             ["test_new.Marker.test_marker", "test_cases.Example.test_value"],
         )
-        events = [json.loads(line.removeprefix("qg-progress ")) for line in result.stderr.splitlines()
-                  if line.startswith("qg-progress ")]
+        events = _progress_events(result)
         self.assertEqual(
             [(row["event"], row.get("state")) for row in events if row.get("check") == "tests"],
             [("start", None), ("done", "fail")],
