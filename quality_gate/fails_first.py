@@ -5,7 +5,7 @@ import os
 import stat
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
@@ -821,116 +821,84 @@ def _public_names(
     return dict(names), languages
 
 
-def _unresolved_sourcing(rows: Iterable[UnresolvedDiagnostic]) -> dict[str, set[str]]:
-    possible: dict[str, set[str]] = {}
-    for row in rows:
-        if row["kind"] != _SOURCE_EDGE:
-            continue
-        for target in set(row["possible_targets"]) - {row["file"]}:
-            possible.setdefault(target, set()).add(
-                f"{row['file']}:{row['line']}: public names not measured ({target}: {row['message']})"
-            )
-    return possible
+def _tree_context(context: AdapterContext, root: Path) -> AdapterContext:
+    """Judge the files of another checkout under the same policy."""
+    files, classes, _ = Inventory(root, context.config).classify()
+    return replace(context, root=root, inventory_files=files, classes=classes)
 
 
 def _source_targets(edges: Iterable[Edge]) -> set[str]:
     return {edge.target for edge in edges if edge.kind == _SOURCE_EDGE and edge.source != edge.target}
 
 
-def _tree_sourcing(
-    tree: AdapterContext, sourced_langs: frozenset[str],
-) -> tuple[set[str], dict[str, set[str]], list[str]]:
+def _possible_sourcing(rows: Iterable[UnresolvedDiagnostic]) -> Iterator[tuple[str, str]]:
+    """Name each file that a computed source command may read, with the caller that leaves it open."""
+    for row in rows:
+        if row["kind"] == _SOURCE_EDGE:
+            for target in set(row["possible_targets"]) - {row["file"]}:
+                yield target, (
+                    f"{row['file']}:{row['line']}: public names not measured ({target}: {row['message']})"
+                )
+
+
+@dataclass
+class _Sourcing:
+    """Hold which files of the sourced languages another file sources in either tree, or may source."""
+    languages: frozenset[str]
+    targets: set[str] = field(default_factory=set)
+    possible: dict[str, set[str]] = field(default_factory=dict)
+    errors: set[str] = field(default_factory=set)
+
+
+def _add_sourcing(sourcing: _Sourcing, tree: AdapterContext) -> None:
     sources = {
         path: language for path, language in tree.registered_languages(tree.inventory_files).items()
-        if language in sourced_langs
+        if language in sourcing.languages
     }
     extraction = read_graph(tree, sources, GraphExecution(drivers=tree.language_drivers))
-    refusals = [
+    sourcing.targets.update(_source_targets(extraction.edges))
+    sourcing.errors.update(
         f"{row['file']}:{row['line']}: {row['message']}" for row in extraction.evidence.reader_refusals
-    ]
-    return (
-        _source_targets(extraction.edges),
-        _unresolved_sourcing(extraction.evidence.unresolved),
-        refusals,
     )
+    for target, caller in _possible_sourcing(extraction.evidence.unresolved):
+        sourcing.possible.setdefault(target, set()).add(caller)
 
 
-def _names_by_path(names: Mapping[tuple[str, str, str], str]) -> dict[str, set[tuple[str, str, str]]]:
-    grouped: dict[str, set[tuple[str, str, str]]] = {}
-    for key, path in names.items():
-        grouped.setdefault(path, set()).add(key)
-    return grouped
-
-
-def _sourcing_verdict(
-    context: AdapterContext, base: Path, sourced_langs: frozenset[str],
-) -> tuple[set[str], dict[str, set[str]], set[str]]:
-    for language in sorted(sourced_langs):
-        language_measurement(context.language_drivers, "module_edges", language)
-    base_files, base_classes, _ = Inventory(base, context.config).classify()
-    base_context = replace(context, root=base, inventory_files=base_files, classes=base_classes)
-    sourced: set[str] = set()
-    possible: dict[str, set[str]] = {}
-    errors: set[str] = set()
-    for tree in (base_context, context):
-        tree_sourced, tree_possible, tree_refusals = _tree_sourcing(tree, sourced_langs)
-        sourced.update(tree_sourced)
-        errors.update(tree_refusals)
-        for target, callers in tree_possible.items():
-            possible.setdefault(target, set()).update(callers)
-    return sourced, possible, errors
-
-
-def _sourced_candidates(
-    context: AdapterContext, paths: list[str],
-    base_languages: Mapping[str, str], after_languages: Mapping[str, str],
-) -> tuple[set[str], frozenset[str]]:
-    sourced_langs = frozenset(
-        name for name, record in Languages(context.language_drivers).items() if record.sourced_tables
-    )
-    non_sourced = {
-        path for path, language in (*base_languages.items(), *after_languages.items())
-        if language not in sourced_langs
-    }
-    present = set(base_languages) | set(after_languages)
-    return (set(paths) & present) - non_sourced, sourced_langs
-
-
-def _unsourced_paths(
-    context: AdapterContext, base: Path,
-    before: Mapping[tuple[str, str, str], str], after: Mapping[tuple[str, str, str], str],
-    candidates: tuple[set[str], frozenset[str]],
-) -> tuple[set[str], set[str]]:
-    paths, sourced_langs = candidates
-    if not paths:
-        return set(), set()
-    sourced, possible, errors = _sourcing_verdict(context, base, sourced_langs)
-    unsourced = paths - sourced
-    before_by_path, after_by_path = _names_by_path(before), _names_by_path(after)
-    for path in sorted(unsourced):
-        if before_by_path.get(path, set()) != after_by_path.get(path, set()):
-            errors.update(possible.get(path, ()))
-    return unsourced, errors
+def _read_sourcing(context: AdapterContext, base: Path, changed: Iterable[str]) -> _Sourcing:
+    """Read the source commands of both trees when a changed file is in a sourced language."""
+    records = Languages(context.language_drivers)
+    sourcing = _Sourcing(frozenset(
+        name for name, record in records.items() if record.sourced_private_name is not None
+    ))
+    if not sourcing.languages.isdisjoint(changed):
+        for language in sorted(sourcing.languages):
+            language_measurement(records, "module_edges", language)
+        for tree in (_tree_context(context, base), context):
+            _add_sourcing(sourcing, tree)
+    return sourcing
 
 
 def _interface_changes(
     context: AdapterContext, base: Path, paths: list[str],
 ) -> tuple[list[_TestFinding], list[str]]:
     before, base_languages = _public_names(context, base, paths)
-    after, after_languages = _public_names(context, context.root, paths)
-    candidates = _sourced_candidates(context, paths, base_languages, after_languages)
-    unsourced, sourcing_errors = _unsourced_paths(context, base, before, after, candidates)
-    findings = [
-        _TestFinding(
-            subject=name, file=defined[owner, namespace, name], kind="interface", blocking=True,
-            status=_HIDDEN_CHANGE, rule=f"{ADAPTER.name}/{_HIDDEN_CHANGE}", change=change,
-            diagnostic=_INTERFACE_TEXT.format(change=change, name=name, file=defined[owner, namespace, name]),
-        )
-        for change, defined, other in (("added", after, before), ("removed", before, after))
-        for owner, namespace, name in sorted(defined.keys() - other.keys())
-        if defined[owner, namespace, name] not in unsourced
-    ]
-    return findings, sorted(sourcing_errors)
+    after, languages = _public_names(context, context.root, paths)
+    sourcing = _read_sourcing(context, base, {*base_languages.values(), *languages.values()})
+    findings: list[_TestFinding] = []
+    for change, defined, kinds, other in (
+        ("added", after, languages, before), ("removed", before, base_languages, after),
+    ):
+        for key in sorted(defined.keys() - other.keys()):
+            name, file = key[-1], defined[key]
+            if kinds[file] in sourcing.languages and file not in sourcing.targets:
+                sourcing.errors.update(sourcing.possible.get(file, ()))
+                continue
+            findings.append(_TestFinding(
+                subject=name, file=file, kind="interface", blocking=True,
+                status=_HIDDEN_CHANGE, rule=f"{ADAPTER.name}/{_HIDDEN_CHANGE}", change=change,
+                diagnostic=_INTERFACE_TEXT.format(change=change, name=name, file=file),
+            ))
+    return findings, sorted(sourcing.errors)
 
 
 def _file_kind(repository: Repository, path: str) -> tuple[int, str | None, list[str]] | None:
@@ -1064,8 +1032,7 @@ class _Range:
         if commit.sha != self.live:
             target = directory / "candidate"
             _checkout(self.context.root, commit.sha, target)
-            files, classes, _ = Inventory(target, self.context.config).classify()
-            context = replace(self.context, root=target, inventory_files=files, classes=classes)
+            context = _tree_context(self.context, target)
             suites = _base_suites(_base_policy(target / context.config.path.name), self.suites)
         changed = _Changes(context, base, paths)
         evidence.test_only = changed.test_only

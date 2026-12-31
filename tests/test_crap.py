@@ -16,6 +16,7 @@ from support_crap import crap_descriptor
 from support_elisp_tests import MODULE
 
 from quality_gate import adapter_core, adapters, crap, elisp_tests, policy
+from quality_gate.crap_evidence import CrapDriver, CrapFacts, CrapUnmeasured
 from quality_gate.gate_result import CheckResult, CheckRun
 from quality_gate.languages import Language
 from quality_gate.thresholds import FindingResult, Location
@@ -266,6 +267,46 @@ class CrapLanguageStepTests(unittest.TestCase):
                             assert isinstance(finding, FindingResult)
                             self.assertTrue(finding.blocking)
                             self.assertAlmostEqual(finding.value, 4.125)
+
+    def test_partial_coverage_names_open_functions_and_unmeasured_files(self) -> None:
+        reporting = Reporting("statements", "executed", "no coverage")
+        rows = {
+            "unexecuted": (2, 2, 0), "short": (3, 2, 1), "covered": (6, 2, 2), "partly": (5, 2, 1),
+        }
+        facts = CrapFacts(
+            [
+                Measurement(f"sample.py:{name}", "sample.py", 2, 4, *counts, reporting)
+                for name, counts in rows.items()
+            ],
+            (CrapUnmeasured("sample.py", "no trace"),),
+        )
+        drivers = dict(adapters.language_drivers())
+        drivers["python"] = replace(drivers["python"], crap=CrapDriver(
+            measure=lambda _context, _selected: facts, check_id="crap-python", metric_version="fixture/1",
+        ))
+        context = self._context("python", self._passing_prior(), drivers)
+        result = crap._run(replace(context, partial_coverage=True))
+        self.assertEqual(result.outcome, "pass")
+        self.assertEqual(
+            [finding.subject for finding in result.findings if isinstance(finding, FindingResult)],
+            ["sample.py:covered", "sample.py:short"],
+        )
+        incomplete = "no verdict yet: incomplete coverage: remaining tests have not run"
+        self.assertEqual(
+            [
+                (row["subject"], row["reason"], row["language"], row["paths"], row["detail"])
+                for row in result.ledger if row.get("kind") == "pending"
+            ],
+            [
+                (subject, reason, "python", ["sample.py"],
+                 {"location": location, "remedy": "python3 -I qg.py check --full"})
+                for subject, reason, location in (
+                    ("sample.py:unexecuted", incomplete, "sample.py:2-4"),
+                    ("sample.py:partly", incomplete, "sample.py:2-4"),
+                    ("sample.py", "no verdict yet: no trace", "sample.py"),
+                )
+            ],
+        )
 
 
 class CrapTests(unittest.TestCase):

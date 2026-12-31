@@ -617,7 +617,8 @@ def _remaining_tests(
     directory.mkdir()
     second = driver.run(replace(context, evidence_dir=directory), CaseSelection(excluded=excluded))
     if second.tests_ran == 0 and second.is_satisfied():
-        return replace(first, test_selection=None, ledger=())
+        counted = first.measurement and {ResultField.TESTS: first.measurement[ResultField.TESTS]}
+        return replace(first, test_selection=None, ledger=(), measurement=counted)
     if second.is_satisfied():
         driver.merge_evidence(first.adapter_data, second.adapter_data, directory)
     if first.tests_ran:

@@ -426,8 +426,6 @@ class NextItemsUnitTests(unittest.TestCase):
         builtin = stub_check_result(fixture_check("inventory", "inventory"), 1, satisfied=False)
         builtin.kind = "inventory"
         builtin.id = "inventory"
-        self.assertEqual(report._builtin_failures([builtin, failing]), ["inventory"])
-        self.assertEqual(report._check_failures([builtin, failing, consequence]), ["smoke", "later"])
         self.assertEqual(report._nonempty_text("text"), "text")
         self.assertIsNone(report._nonempty_text(""))
         self.assertEqual(report._first_text({"a": "one"}, ("a",), "none"), "one")
@@ -460,16 +458,13 @@ class NextItemsUnitTests(unittest.TestCase):
         )
         self.assertIsNone(report._later_line({"remaining": []}))
         self.assertIsNone(report._later_line({}))
-        roots, unfinished, consequences = report._failure_parts([builtin, failing, consequence])
-        self.assertEqual(roots, [])
-        self.assertEqual(unfinished, ["inventory", "smoke"])
-        self.assertEqual(consequences, ["later because smoke"])
-        headers = report._header_lines(model, report._later_line(model), consequences)
+        failures = report._failure_summary([builtin, failing, consequence])
+        self.assertEqual(failures, "inventory, smoke; consequences: later because smoke")
+        headers = report._header_lines(model, report._later_line(model))
         self.assertIn("check: standard: python3 -I qg.py standard", headers)
         self.assertIn("check: churn not measured; detail ordered by value alone", headers)
-        self.assertIn("check: consequences (later because smoke)", headers)
-        lines = report._rejection_lines({}, model, unfinished, headers)
-        self.assertEqual(lines[-1], "check: failed (inventory, smoke)")
+        lines = report._rejection_lines({}, model, failures, headers)
+        self.assertEqual(lines[-1], f"check: failed ({failures})")
         self.assertIn("check: standard: python3 -I qg.py standard", lines)
         error_document = gate_result.RunDocument(
             schema=3, gate_version="unknown", revision=None, dirty=None,

@@ -225,11 +225,6 @@ class LedgerEntry(TypedDict):
     detail: NotRequired[MeasurementValue]
 
 
-_CAUSE_FIELDS: Final = frozenset({"outcome", "execution", "satisfied", "reason", "diagnostics"})
-_GENERIC_THRESHOLD_REASON: Final = "findings did not satisfy the threshold"
-FULL_CHECK_REMEDY: Final = "python3 -I qg.py check --full"
-
-
 @dataclass(frozen=True)
 class PendingSubject:
     """Identify an open subject or deferred check awaiting remaining suite evidence."""
@@ -239,52 +234,34 @@ class PendingSubject:
     language: str | None = None
     paths: tuple[str, ...] = ()
 
+    def entry(self, check: str, rule: str) -> LedgerEntry:
+        """Record the open subject as a gap of CHECK, with the command that settles it."""
+        if not (self.subject.strip() and self.location.strip() and self.reason.strip()):
+            raise GateError(f"{check}: pending entry requires nonblank subject, location and reason")
+        return {
+            "check": check, "rule": rule, "language": self.language, "status": _NOT_MEASURED,
+            "reason": f"no verdict yet: {self.reason}", "paths": list(self.paths),
+            "kind": "pending", "subject": self.subject,
+            "detail": {"location": self.location, "remedy": "python3 -I qg.py check --full"},
+        }
 
-def _nonblank(text: str | None) -> bool:
-    return bool(text and text.strip())
 
-
-def _validate_cause(result: CheckResult) -> None:
-    if result.is_satisfied():
+def _set_with_cause[Value](result: CheckResult, name: str, value: Value) -> None:
+    """Refuse a creation or change that leaves an unsatisfied result without a cause."""
+    before = vars(result).copy()
+    object.__setattr__(result, name, value)
+    if "diagnostics" not in vars(result) or result.is_satisfied():
         return
-    reason = result.reason
-    if reason is not None and not reason.strip():
+    reason = result.diagnostics.error if result.reason is None else result.reason
+    if reason is None or not reason.strip():
+        vars(result).update(before)
         raise GateError(
-            f"check {result.id}: unsatisfied result requires a nonblank cause "
-            f"(got blank reason {reason!r})"
-        )
-    if not (_nonblank(reason) or _nonblank(result.diagnostics.error)):
-        raise GateError(
-            f"check {result.id}: unsatisfied result requires a nonblank cause "
+            f"check {result.id}: unsatisfied result requires a nonblank cause, got {reason!r} "
             f"(execution {result.execution}, outcome {result.outcome})"
         )
 
 
-def _enforce_cause(cls: type[CheckResult]) -> type[CheckResult]:
-    def post_init(self: CheckResult) -> None:
-        _validate_cause(self)
-
-    original_setattr = cls.__setattr__
-
-    def validated_setattr[Value](self: CheckResult, name: str, value: Value) -> None:
-        if name in _CAUSE_FIELDS and all(key in self.__dict__ for key in _CAUSE_FIELDS):
-            previous = self.__dict__.get(name)
-            original_setattr(self, name, value)
-            try:
-                _validate_cause(self)
-            except GateError:
-                original_setattr(self, name, previous)
-                raise
-            return
-        original_setattr(self, name, value)
-
-    for name, hook in (("__post_init__", post_init), ("__setattr__", validated_setattr)):
-        setattr(cls, name, hook)
-    return cls
-
-
 @dataclass
-@_enforce_cause
 class CheckResult:
     """Retain an adapter's execution, raw outcome and evidence for later decision assembly."""
     id: str
@@ -404,8 +381,6 @@ class CheckResult:
         """Fold a problem found after the verdict into the result, keeping the earlier reason first."""
         if reason is None:
             return
-        if not reason.strip():
-            raise GateError(f"check {self.id}: failure requires a nonblank reason")
         self.reason = f"{self.reason}; {reason}" if self.reason else reason
         if self.outcome == CheckOutcome.PASS:
             self.outcome = CheckOutcome.FAIL
@@ -439,29 +414,10 @@ class CheckResult:
 
     def record_pending(self, pending: PendingSubject) -> None:
         """Record an open subject whose verdict awaits remaining suite evidence."""
-        if not (pending.subject.strip() and pending.location.strip() and pending.reason.strip()):
-            raise GateError(
-                f"{self.id}: pending entry requires nonblank subject, location and reason"
-            )
-        reason = pending.reason
-        text = reason if reason.startswith("no verdict yet") else f"no verdict yet: {reason}"
-        entry: LedgerEntry = {
-            "check": self.id,
-            "rule": self.adapter,
-            "language": pending.language,
-            "status": _NOT_MEASURED,
-            "reason": text,
-            "paths": list(pending.paths),
-            "kind": "pending",
-            "subject": pending.subject,
-            "count": 1,
-            "detail": {"location": pending.location, "remedy": FULL_CHECK_REMEDY},
-        }
-        self.ledger = (*self.ledger, entry)
+        self.ledger = (*self.ledger, pending.entry(self.id, self.adapter))
 
     def to_json(self) -> _CheckReport:
         """Serialize one check with its diagnostics, policy status and applicable evidence."""
-        _validate_cause(self)
         self._validate_fields()
         document = _CheckReport(
             id=self.id,
@@ -499,6 +455,9 @@ class CheckResult:
         ):
             return "partial"
         return coverage
+
+
+type.__setattr__(CheckResult, "__setattr__", _set_with_cause)
 
 
 def reported_test_rows(result: CheckResult) -> list[TestResultRow]:
@@ -734,44 +693,29 @@ class CheckRun:
             self._errors.append(str(error))
             return None, "unsupported" if isinstance(error, UnsupportedError) else CheckOutcome.ERROR
 
-    @staticmethod
-    def _signal_marker(diagnostics: Diagnostics, reason: str) -> str:
-        if diagnostics.exit_code is not None and diagnostics.exit_code < 0:
-            marker = f"signal {-diagnostics.exit_code}"
-            return reason if marker in reason else f"{reason} ({marker})"
-        return reason
-
-    @staticmethod
-    def _evaluation_reason(reason: str | None, evaluation: ThresholdResult | None) -> str | None:
-        if evaluation is not None and (evaluation.outcome != CheckOutcome.PASS or not evaluation.satisfied):
-            return reason or _GENERIC_THRESHOLD_REASON
-        return reason
-
-    def annotate_execution(
-        self, reason: str | None, execution: str, diagnostics: Diagnostics, budget: float,
-    ) -> str | None:
-        """Preserve budget deadline or signal number in a check's cause text."""
-        if not _nonblank(reason):
-            return reason
-        assert reason is not None
-        state = ExecutionOutcome.from_execution(execution)
-        if state.budget and "deadline:" not in reason:
+    def _ended(self, reason: str, execution: str, diagnostics: Diagnostics | None, budget: float) -> str:
+        """Name the budget or the signal that ended the run in the reason for its result."""
+        if ExecutionOutcome.from_execution(execution).budget:
             return self.overran(reason, budget)
-        if state.signal:
-            return self._signal_marker(diagnostics, reason)
-        return reason
+        if diagnostics is None or diagnostics.signal is None:
+            return reason
+        marker = f"signal {diagnostics.signal}"
+        return reason if marker in reason else f"{reason} ({marker})"
 
     def measured(self, outcome: str, **evidence: Unpack[_EvaluationFields]) -> CheckResult:
         """Record a threshold decision, or why in-process measurement reached none."""
         execution = evidence.get("execution", ExecutionOutcome.COMPLETED)
+        diagnostics = evidence.get("diagnostics")
         evaluation = evidence.get("evaluation")
-        diagnostics = evidence.get("diagnostics") or Diagnostics()
-        reason = self._evaluation_reason(evidence.get("reason"), evaluation)
-        reason = self.annotate_execution(reason, execution, diagnostics, CHECK_BUDGET_SECONDS)
+        reason = evidence.get("reason")
+        if evaluation is not None and evaluation.outcome != CheckOutcome.PASS:
+            reason = "findings did not satisfy the threshold"
+        if reason is not None:
+            reason = self._ended(reason, execution, diagnostics, CHECK_BUDGET_SECONDS)
         result = self.result(
             outcome, execution=execution, budget_seconds=CHECK_BUDGET_SECONDS,
             measurement=evidence.get("measurement"),
-            diagnostics=diagnostics, reason=reason,
+            diagnostics=diagnostics or Diagnostics(), reason=reason,
         )
         if evaluation is not None:
             result.evaluation, result.findings, result.satisfied = (
@@ -829,8 +773,7 @@ class CheckRun:
         **fields: Unpack[_StopFields],
     ) -> CheckResult:
         """Record why the check's child process, or the work around it, gave no passing result."""
-        diagnostics = fields.get("diagnostics") or Diagnostics()
-        reason = self.annotate_execution(reason, execution, diagnostics, self.budget_seconds) or reason
+        reason = self._ended(reason, execution, fields.get("diagnostics"), self.budget_seconds)
         return self.result(
             outcome, execution=execution, budget_seconds=self.budget_seconds, reason=reason, **fields,
         )

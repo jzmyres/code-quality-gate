@@ -25,6 +25,9 @@ DECISION_MESSAGES = {
         "check: preflight passed"
     ),
 }
+_FAILED = ""
+_UNFINISHED = "unfinished: "
+_STOPPED = "consequences: "
 _DETAIL_LINE = "check: --json holds every detail this log leaves out"
 _GENERIC_THRESHOLD_REASON = "findings did not satisfy the threshold"
 
@@ -41,22 +44,6 @@ def unexpected_note(deadline: runner.CheckDeadline) -> str:
 def output_stream(*, json_output: bool) -> contextlib.AbstractContextManager[TextIO | None]:
     """Send human report lines to stderr when stdout carries the JSON document."""
     return contextlib.redirect_stdout(sys.stderr) if json_output else contextlib.nullcontext()
-
-
-def _builtin_failures(results: list[CheckResult]) -> list[str]:
-    return [
-        result.id
-        for result in results
-        if result.kind in Builtin and not result.is_satisfied()
-    ]
-
-
-def _check_failures(results: list[CheckResult]) -> list[str]:
-    return [
-        result.id
-        for result in results
-        if result.kind == "check" and not result.is_satisfied()
-    ]
 
 
 def _nonempty_text(value: JsonValue | None) -> str | None:
@@ -123,31 +110,27 @@ def _later_line(model: JsonObject) -> str | None:
     )
 
 
-def _failure_parts(results: list[CheckResult]) -> tuple[list[str], list[str], list[str]]:
-    by_id = {result.id: result for result in results}
-    measured: list[str] = []
-    unfinished: list[str] = []
-    consequences: list[str] = []
-    for name in dict.fromkeys(_builtin_failures(results) + _check_failures(results)):
-        result = by_id[name]
-        if result.caused_by is not None:
-            consequences.append(f"{name} because {', '.join(result.caused_by)}")
-        elif result.execution == ExecutionOutcome.COMPLETED and result.outcome == CheckOutcome.FAIL:
-            measured.append(name)
-        else:
-            unfinished.append(name)
-    measured.sort(key=lambda name: by_id[name].severity())
-    unfinished.sort(key=lambda name: by_id[name].severity())
-    return measured, unfinished, consequences
+def _failure_group(result: CheckResult) -> tuple[str, str]:
+    """Tell a measured failure from an unfinished check and from one that another check stopped."""
+    if result.caused_by is not None:
+        return _STOPPED, f"{result.id} because {', '.join(result.caused_by)}"
+    return _FAILED if result.is_measured() else _UNFINISHED, result.id
 
 
-def _header_lines(
-    model: JsonObject, later: str | None, consequences: list[str],
-) -> list[str]:
-    lines: list[str] = []
-    if consequences:
-        lines.append(f"check: consequences ({'; '.join(consequences)})")
-    lines.append("check: standard: python3 -I qg.py standard")
+def _failure_summary(results: list[CheckResult]) -> str:
+    """Name each rejecting result once, grouped by how it failed."""
+    groups: dict[str, list[str]] = {_FAILED: [], _UNFINISHED: [], _STOPPED: []}
+    for result in sorted(results, key=CheckResult.severity):
+        if not result.is_satisfied():
+            label, name = _failure_group(result)
+            groups[label].append(name)
+    return "; ".join(
+        label + ("; " if label == _STOPPED else ", ").join(names) for label, names in groups.items() if names
+    )
+
+
+def _header_lines(model: JsonObject, later: str | None) -> list[str]:
+    lines = ["check: standard: python3 -I qg.py standard"]
     if ordered := array(model.get(guidance.VALUE_ONLY, []), "value_only"):
         lines.append(f"check: churn not measured; {', '.join(map(str, ordered))} ordered by value alone")
     if later is not None:
@@ -156,7 +139,7 @@ def _header_lines(
 
 
 def _rejection_lines(
-    advice: _CheckAdvice, model: JsonObject, roots: list[str], headers: list[str],
+    advice: _CheckAdvice, model: JsonObject, failures: str, headers: list[str],
 ) -> list[str]:
     raw_items = model.get(guidance.ITEMS)
     items = [mapping(raw, "next item") for raw in array(raw_items or [], "next_items")]
@@ -166,7 +149,7 @@ def _rejection_lines(
         for rank, item in enumerate(items, 1):
             lines.extend(_item_lines(rank, item))
     lines.extend(_item_advice_lines(advice, items))
-    lines.append(f"check: failed ({', '.join(roots)})")
+    lines.append(f"check: failed ({failures})")
     return lines
 
 
@@ -296,7 +279,7 @@ def _reason_needed(result: CheckResult, blocking: Sequence[str]) -> str | None:
     reason = result.reason
     if reason is None or reason in result.report_fields.get("output", ""):
         return None
-    if (bool(blocking), reason) == (True, _GENERIC_THRESHOLD_REASON):
+    if reason == _GENERIC_THRESHOLD_REASON:
         return None
     flat = _one_line(reason)
     searchable = "\n".join((_summary_override(result) or "", *blocking))
@@ -346,9 +329,7 @@ def _output_lines(result: CheckResult) -> list[str]:
 def _failure_notes(result: CheckResult, blocking: Sequence[str]) -> list[str]:
     lines: list[str] = []
     reason = None if result.kind in Builtin and blocking else _reason_needed(result, blocking)
-    for line in (reason, _error_line(result)):
-        if line is not None:
-            lines.append(line)
+    lines.extend(filter(None, (reason, _error_line(result))))
     if result.diagnostics.argv:
         lines.append(f"check: {result.id}: process memory bound {runner.RunLimits.memory_bound()}")
     lines.extend(_reader_refusal_lines(result))
@@ -357,45 +338,30 @@ def _failure_notes(result: CheckResult, blocking: Sequence[str]) -> list[str]:
 
 
 def _pending_entries(document: gate_result.RunDocument) -> list[JsonObject]:
-    raw = document.get("ledger")
-    if not isinstance(raw, list):
-        return []
-    entries: list[JsonObject] = []
-    for item in raw:
-        row = mapping(item, "ledger")
-        if row.get("kind") == "pending":
-            entries.append(row)
-    return entries
+    rows = (mapping(row, "ledger") for row in array(document.get("ledger", []), "ledger"))
+    return [row for row in rows if row.get("kind") == "pending"]
 
 
 def _print_pending(pending: Sequence[JsonObject], *, rejected: bool) -> None:
-    if not pending:
-        return
-    stream = sys.stderr if rejected else sys.stdout
     for entry in pending:
-        check = _text_or(entry.get("check"), "check")
-        subject = _text_or(entry.get("subject"), check)
-        reason = _one_line(_text_or(entry.get("reason"), "no verdict yet"))
-        detail = mapping(entry.get("detail") or {}, "pending detail")
-        location = _text_or(detail.get("location"), subject)
-        remedy = _text_or(detail.get("remedy"), gate_result.FULL_CHECK_REMEDY)
-        print(
-            f"check: {check}: {subject} ({location}): {reason}; remedy: {remedy}",
-            file=stream, flush=True,
+        detail = mapping(entry["detail"], "pending detail")
+        line = (
+            f"check: {entry['check']}: {entry['subject']} ({detail['location']}): {entry['reason']}; "
+            f"remedy: {detail['remedy']}"
         )
+        print(_one_line(line), file=sys.stderr if rejected else sys.stdout, flush=True)
 
 
 def _pending_summary(pending: Sequence[JsonObject]) -> str:
     if not pending:
         return ""
-    counts = Counter(_text_or(entry.get("check"), "check") for entry in pending)
+    counts = Counter(str(entry["check"]) for entry in pending)
     parts = ", ".join(f"{name} ({count})" for name, count in counts.items())
     return f"; no verdict yet: {len(pending)} ({parts})"
 
 
 def _print_pass_summary(
     decision: str, results: list[CheckResult], rules: JsonValue, pending: Sequence[JsonObject],
-    *, is_preflight: bool,
 ) -> None:
     omitted = sum(result.outcome == CheckOutcome.NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
@@ -408,10 +374,9 @@ def _print_pass_summary(
     ]
     ran = _text_or(", ".join(ran_rules), "none")
     not_run = _text_or(", ".join(missing_rules), "none")
-    pending_text = _pending_summary(pending) if is_preflight else ""
     print(
-        f"{verdict} ({len(results) - omitted} checks){pending_text}; {len(ran_rules)} rules ran: {ran}; "
-        f"{len(missing_rules)} rules not run: {not_run}",
+        f"{verdict} ({len(results) - omitted} checks){_pending_summary(pending)}; "
+        f"{len(ran_rules)} rules ran: {ran}; {len(missing_rules)} rules not run: {not_run}",
         flush=True,
     )
 
@@ -457,24 +422,13 @@ def _print_results(results: list[CheckResult]) -> None:
 
 def _rejection_report(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
     model = guidance.ranked_items(mapping(document, "check result"))
-    measured, unfinished, consequences = _failure_parts(results)
     advice = {
         row.id: (row.required_advice or document["guidance"]["adapters"][row.adapter],
                  row.required_advice is not None)
         for row in results
     }
-    lines = _rejection_lines(
-        advice, model, measured, _header_lines(model, _later_line(model), consequences),
-    )
-    parts: list[str] = []
-    if measured:
-        parts.append(", ".join(measured))
-    if unfinished:
-        parts.append(f"unfinished: {', '.join(unfinished)}")
-    if consequences:
-        parts.append(f"consequences: {'; '.join(consequences)}")
-    lines[-1] = f"check: failed ({'; '.join(parts)})"
-    return lines
+    headers = _header_lines(model, _later_line(model))
+    return _rejection_lines(advice, model, _failure_summary(results), headers)
 
 
 _FAILURE_LINES = {
@@ -524,10 +478,7 @@ def _publish_verdict(
         if selected:
             print(_selected_verdict_line(results, not_run), flush=True)
         else:
-            _print_pass_summary(
-                decision, results, document.get("rules"), pending,
-                is_preflight=document.get("preflight") is not None,
-            )
+            _print_pass_summary(decision, results, document.get("rules"), pending)
         print(_DETAIL_LINE, flush=True)
         return
     lines = list(failure_lines(document, results))

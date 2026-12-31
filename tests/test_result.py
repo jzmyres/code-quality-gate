@@ -821,10 +821,7 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         self.assertIn("check: failed (tests; consequences: crap because tests)\n", result.stderr)
-        self.assertIn(
-            "check: consequences (crap because tests)\n",
-            result.stderr,
-        )
+        self.assertNotIn("check: consequences", result.stderr)
         self.assertIsNone(self.check_by_id(document, "tests")["caused_by"])
         self.assertEqual(
             self.check_by_id(document, "crap")["caused_by"], ["tests"]
@@ -857,9 +854,7 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         self.assertIn("check: failed (a; consequences: b because a; c because a)\n", result.stderr)
-        self.assertIn(
-            "check: consequences (b because a; c because a)", result.stderr
-        )
+        self.assertNotIn("check: consequences", result.stderr)
         self.assertIsNone(self.check_by_id(document, "a")["caused_by"])
         self.assertEqual(self.check_by_id(document, "b")["caused_by"], ["a"])
         self.assertEqual(self.check_by_id(document, "c")["caused_by"], ["a"])
@@ -876,10 +871,7 @@ class FailureCauseTests(FixtureCase):
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
         self.assertIn("check: failed (tests; consequences: verification because tests)\n", result.stderr)
-        self.assertIn(
-            "check: consequences (verification because tests)\n",
-            result.stderr,
-        )
+        self.assertNotIn("check: consequences", result.stderr)
         self.assertNotIn("check: failed (tests, verification)", result.stderr)
         self.assertEqual(
             self.check_by_id(document, "verification")["caused_by"], ["tests"]
@@ -895,9 +887,10 @@ class FailureCauseTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertIn(
-            "check: consequences (verification because z, a)\n",
+            "check: failed (z, a; consequences: verification because z, a)\n",
             result.stderr,
         )
+        self.assertNotIn("check: consequences", result.stderr)
         self.assertEqual(
             self.check_by_id(document, "verification")["caused_by"],
             ["z", "a"],
@@ -921,10 +914,7 @@ class FailureCauseTests(FixtureCase):
             "a because d; b because d; c because d; verification because d)\n",
             result.stderr,
         )
-        self.assertIn(
-            "check: consequences (a because d; b because d; c because d; verification because d)\n",
-            result.stderr,
-        )
+        self.assertNotIn("check: consequences", result.stderr)
         self.assertEqual(self.check_by_id(document, "c")["caused_by"], ["d"])
         for identifier in ("a", "b", "verification"):
             with self.subTest(check=identifier):

@@ -1228,6 +1228,34 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 rows = report_rows(crap, "findings")
                 self.assertEqual([row["subject"] for row in rows if row["blocking"]], blocking)
 
+    def test_preflight_resumes_no_suite_whose_selection_is_complete(self) -> None:
+        self._seed_elisp_selection(extra=(
+            '\n[checks.later-tests]\nadapter = "tests"\n\n[checks.later-tests.lisp]\n'
+            'suite = "tests/later.el"\nload_path = ["src"]\n'
+            '\n[checks.crap]\nadapter = "crap"\n[checks.crap.lisp]\n'
+        ))
+        for name in ("a-tests.el", "b-tests.el"):
+            (self.repo / "tests" / name).unlink()
+        finish = "(ert-run-tests-batch-and-exit t)\n"
+        self.add_file("tests/suite.el", "(ert-deftest fixture-one () (should t))\n" + finish)
+        self.add_file(
+            "tests/later.el",
+            '(ert-deftest fixture-later () (write-region "" nil "later-ran") (should t))\n' + finish,
+        )
+        self.commit_all()
+        base = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("src/c.el", '(defun open-subject () "Open." 2)\n(provide \'c)\n')
+        self.add_file("tests/suite.el", "(ert-deftest fixture-one () (should 1))\n" + finish)
+        result, document = self._elisp_preflight(base)
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertEqual(report_value(document, "preflight", "graph", "unresolved"), 0)
+        self.assertEqual(
+            [row["subject"] for row in report_rows(self.check_by_id(document, "crap"), "findings")
+             if row["blocking"]],
+            ["src/c.el:open-subject"],
+        )
+        self.assertFalse((self.repo / "later-ran").exists())
+
     def test_preflight_selected_failure_is_rejected(self) -> None:
         self.delta.seed_suite_selection(suite_policy())
         self.add_file("pkg/a.py", "value = 2\n")

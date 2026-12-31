@@ -485,9 +485,12 @@ class DecisionHelperTests(unittest.TestCase):
             failing.reason = "   "
         with self.assertRaises(policy.GateError):
             failing.reason = None
+        child = runner.run(
+            ["/bin/sh", "-c", "kill -9 $$"], cwd=Path("/"), env={},
+            limits=runner.RunLimits(budget_seconds=10),
+        )
         signaled = run.stopped(
-            "suite terminated", outcome="fail", execution="signal",
-            diagnostics=gate_result.Diagnostics(exit_code=-9),
+            "suite terminated", outcome="fail", execution=child.execution, diagnostics=child.diagnostics(),
         )
         self.assertIn("signal 9", str(signaled.reason))
         self.assertIn("signal 9", str(signaled.to_json()["reason"]))

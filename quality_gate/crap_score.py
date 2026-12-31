@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import chain
 from typing import NotRequired, TypedDict, TypeGuard
 
 from .adapter_core import Measurement as AdapterMeasurement
 from .crap_evidence import EXCLUDED_LINES, EXECUTED, HITS, POINTS, STATEMENTS
-from .gate_result import CheckResult, CheckRun, Measurement
+from .gate_result import CheckResult, CheckRun, Measurement, PendingSubject
 from .json_input import mapping
 from .thresholds import Finding, Location
 
@@ -45,9 +45,10 @@ class _CoverageReport(TypedDict):
 
 @dataclass
 class _Scores:
-    """Separate valid score findings from evidence failures that prevented scoring."""
+    """Separate valid score findings, evidence failures and subjects that more coverage could settle."""
     findings: list[Finding]
     failures: list[str]
+    pending: list[PendingSubject]
 
 
 def _scored_coverage(hits: int, points: int) -> float:
@@ -100,7 +101,12 @@ def report(
     return document
 
 
-def _finding(record: AdapterMeasurement, location: str, *, message: str = "") -> Finding:
+def _location(record: AdapterMeasurement) -> str:
+    start = f"{record.path}:{record.start_line}"
+    return start if record.reporting.line_only else f"{start}-{record.end_line}"
+
+
+def _finding(record: AdapterMeasurement, *, message: str = "") -> Finding:
     coverage = _scored_coverage(record.hits, record.points)
     value = record.cc**2 * (1 - coverage)**3 + record.cc
     own_hits = record.hits if record.own_hits is None else record.own_hits
@@ -109,7 +115,7 @@ def _finding(record: AdapterMeasurement, location: str, *, message: str = "") ->
         record.reporting.hits_key: record.hits, **record.extra_fields,
     }, "crap measurement")
     return Finding(
-        record.identity, value, location, measurement,
+        record.identity, value, _location(record), measurement,
         (Location(record.path, record.start_line, record.end_line),),
         threshold=0.0 if record.requires_execution and own_hits == 0 else None,
         rule=_SCORE_RULE,
@@ -117,20 +123,35 @@ def _finding(record: AdapterMeasurement, location: str, *, message: str = "") ->
     )
 
 
-def score(records: list[AdapterMeasurement], *, message: str = "") -> _Scores:
-    """Convert measurements to findings and report subjects with zero points."""
-    findings = []
-    failures = []
+def _is_open(record: AdapterMeasurement, finding: Finding, threshold: float | None) -> bool:
+    """Tell whether more coverage could turn a finding above the threshold into a pass."""
+    assert threshold is not None
+    if record.hits == record.points or record.cc > threshold:
+        return False
+    return finding.threshold is not None or finding.value > threshold
+
+
+def score(
+    records: list[AdapterMeasurement], *, message: str = "", partial: bool = False,
+    threshold: float | None = None,
+) -> _Scores:
+    """Convert measurements to findings, or with PARTIAL coverage hold back the subjects it leaves open."""
+    scores = _Scores([], [], [])
     for record in records:
-        start = f"{record.path}:{record.start_line}"
-        location = start if record.reporting.line_only else f"{start}-{record.end_line}"
         if record.points == 0:
             reason = record.reporting.zero_points_reason
-            failures.append(f"{record.identity}: unmeasured ({reason} at {location})")
+            scores.failures.append(f"{record.identity}: unmeasured ({reason} at {_location(record)})")
+            continue
+        finding = _finding(record, message=message if record.hits < record.points else "")
+        if partial and _is_open(record, finding, threshold):
+            scores.pending.append(PendingSubject(
+                finding.subject, finding.location, "incomplete coverage: remaining tests have not run",
+                paths=(record.path,),
+            ))
         else:
-            note = message if record.hits < record.points else ""
-            findings.append(_finding(record, location, message=note))
-    return _Scores(sorted(findings, key=lambda finding: finding.subject), failures)
+            scores.findings.append(finding)
+    scores.findings.sort(key=lambda finding: finding.subject)
+    return scores
 
 
 def judge_scores(
@@ -144,4 +165,6 @@ def judge_scores(
     if not result.is_satisfied():
         result.summary = f"{len(scores.findings)} {noun} measured"
     result.measurement = measurement
+    for pending in scores.pending:
+        result.record_pending(replace(pending, language=run.check.crap_language))
     return result
