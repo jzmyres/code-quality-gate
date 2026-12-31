@@ -299,6 +299,7 @@ LANGUAGE_DRIVERS: Mapping[str, languages.Language] = MappingProxyType({
             "command": frozenset({"command", "exec"}),
         },
         sourced_tables=True,
+        sourced_private_name=shell_facts.is_private_name,
         shape_facts=partial(shell_lang.measure_shape_facts, parse_shell=GRAPH_SHELL_PARSER),
         mutants=partial(shell_lang.measure_mutants, parse_shell=GRAPH_SHELL_PARSER),
         mutation_runner=languages.MutationRunner(),

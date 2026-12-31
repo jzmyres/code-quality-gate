@@ -9,13 +9,13 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Final, Literal, Never, NotRequired, TypedDict
+from typing import Final, Literal, NotRequired, TypedDict
 
 from .comments import shebang_words
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, occurrence_spec, refuse_language,
-    run_readers,
+    AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, language_measurement, occurrence_spec,
+    refuse_language, run_readers,
 )
 from .files import (
     Inventory, InventoryClasses, MeasurementUnavailableError, Repository, Source,
@@ -24,9 +24,10 @@ from .files import (
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, FindingDocument, Measurement, measurement_payload, ResultField,
 )
-from .graph_evidence import SourceReadError
+from .graph_evidence import Edge, SourceReadError, UnresolvedDiagnostic
 from .json_input import mapping
 from .languages import CodeFormsDriver, Languages, ShapeSources
+from .module_graph import GraphExecution, read_graph
 from .policy import (
     AdapterSpec,
     CheckDef,
@@ -66,6 +67,7 @@ _INTERFACE_TEXT = (
 )
 
 
+_SOURCE_EDGE: Final = "source"
 REFACTOR_PREFIX: Final = "refactor ("
 
 
@@ -803,16 +805,8 @@ def _base_policy(path: Path) -> ConfigDocument:
 
 def _public_names(
     context: AdapterContext, root: Path, paths: list[str],
-) -> tuple[dict[tuple[str, str, str], str], set[str]]:
-    """Map each public name to its file, and report each file whose names no reader can list."""
-    unmeasured: set[str] = set()
-
-    def missing(
-        language: str, files: list[str], _error: MeasurementUnavailableError,
-    ) -> tuple[Never, ...]:
-        unmeasured.update(f"{path}: public names not measured ({language})" for path in files)
-        return ()
-
+) -> tuple[dict[tuple[str, str, str], str], dict[str, str]]:
+    """Map each public name to its file, alongside each file's detected language."""
     languages = {
         path: Source.of_file(root / path).language or "unknown language"
         for path in paths if (root / path).is_file()
@@ -822,16 +816,110 @@ def _public_names(
         lambda _language, reader, files: reader(ShapeSources(
             root, dict.fromkeys(files), python_import_roots=context.config.python_import_roots,
         )).items(),
-        missing=missing,
+        missing=refuse_language,
     )
-    return dict(names), unmeasured
+    return dict(names), languages
+
+
+def _unresolved_sourcing(rows: Iterable[UnresolvedDiagnostic]) -> dict[str, set[str]]:
+    possible: dict[str, set[str]] = {}
+    for row in rows:
+        if row["kind"] != _SOURCE_EDGE:
+            continue
+        for target in set(row["possible_targets"]) - {row["file"]}:
+            possible.setdefault(target, set()).add(
+                f"{row['file']}:{row['line']}: public names not measured ({target}: {row['message']})"
+            )
+    return possible
+
+
+def _source_targets(edges: Iterable[Edge]) -> set[str]:
+    return {edge.target for edge in edges if edge.kind == _SOURCE_EDGE and edge.source != edge.target}
+
+
+def _tree_sourcing(
+    tree: AdapterContext, sourced_langs: frozenset[str],
+) -> tuple[set[str], dict[str, set[str]], list[str]]:
+    sources = {
+        path: language for path, language in tree.registered_languages(tree.inventory_files).items()
+        if language in sourced_langs
+    }
+    extraction = read_graph(tree, sources, GraphExecution(drivers=tree.language_drivers))
+    refusals = [
+        f"{row['file']}:{row['line']}: {row['message']}" for row in extraction.evidence.reader_refusals
+    ]
+    return (
+        _source_targets(extraction.edges),
+        _unresolved_sourcing(extraction.evidence.unresolved),
+        refusals,
+    )
+
+
+def _names_by_path(names: Mapping[tuple[str, str, str], str]) -> dict[str, set[tuple[str, str, str]]]:
+    grouped: dict[str, set[tuple[str, str, str]]] = {}
+    for key, path in names.items():
+        grouped.setdefault(path, set()).add(key)
+    return grouped
+
+
+def _sourcing_verdict(
+    context: AdapterContext, base: Path, sourced_langs: frozenset[str],
+) -> tuple[set[str], dict[str, set[str]], set[str]]:
+    for language in sorted(sourced_langs):
+        language_measurement(context.language_drivers, "module_edges", language)
+    base_files, base_classes, _ = Inventory(base, context.config).classify()
+    base_context = replace(context, root=base, inventory_files=base_files, classes=base_classes)
+    sourced: set[str] = set()
+    possible: dict[str, set[str]] = {}
+    errors: set[str] = set()
+    for tree in (base_context, context):
+        tree_sourced, tree_possible, tree_refusals = _tree_sourcing(tree, sourced_langs)
+        sourced.update(tree_sourced)
+        errors.update(tree_refusals)
+        for target, callers in tree_possible.items():
+            possible.setdefault(target, set()).update(callers)
+    return sourced, possible, errors
+
+
+def _sourced_candidates(
+    context: AdapterContext, paths: list[str],
+    base_languages: Mapping[str, str], after_languages: Mapping[str, str],
+) -> tuple[set[str], frozenset[str]]:
+    sourced_langs = frozenset(
+        name for name, record in Languages(context.language_drivers).items() if record.sourced_tables
+    )
+    non_sourced = {
+        path for path, language in (*base_languages.items(), *after_languages.items())
+        if language not in sourced_langs
+    }
+    present = set(base_languages) | set(after_languages)
+    return (set(paths) & present) - non_sourced, sourced_langs
+
+
+def _unsourced_paths(
+    context: AdapterContext, base: Path,
+    before: Mapping[tuple[str, str, str], str], after: Mapping[tuple[str, str, str], str],
+    candidates: tuple[set[str], frozenset[str]],
+) -> tuple[set[str], set[str]]:
+    paths, sourced_langs = candidates
+    if not paths:
+        return set(), set()
+    sourced, possible, errors = _sourcing_verdict(context, base, sourced_langs)
+    unsourced = paths - sourced
+    before_by_path, after_by_path = _names_by_path(before), _names_by_path(after)
+    for path in sorted(unsourced):
+        if before_by_path.get(path, set()) != after_by_path.get(path, set()):
+            errors.update(possible.get(path, ()))
+    return unsourced, errors
 
 
 def _interface_changes(
     context: AdapterContext, base: Path, paths: list[str],
 ) -> tuple[list[_TestFinding], list[str]]:
-    before, base_unmeasured = _public_names(context, base, paths)
-    after, unmeasured = _public_names(context, context.root, paths)
+    before, base_languages = _public_names(context, base, paths)
+    after, after_languages = _public_names(context, context.root, paths)
+    candidates = _sourced_candidates(context, paths, base_languages, after_languages)
+    unsourced, sourcing_errors = _unsourced_paths(context, base, before, after, candidates)
     findings = [
         _TestFinding(
             subject=name, file=defined[owner, namespace, name], kind="interface", blocking=True,
@@ -840,8 +928,9 @@ def _interface_changes(
         )
         for change, defined, other in (("added", after, before), ("removed", before, after))
         for owner, namespace, name in sorted(defined.keys() - other.keys())
+        if defined[owner, namespace, name] not in unsourced
     ]
-    return findings, sorted(base_unmeasured | unmeasured)
+    return findings, sorted(sourcing_errors)
 
 
 def _file_kind(repository: Repository, path: str) -> tuple[int, str | None, list[str]] | None:
@@ -1135,8 +1224,9 @@ ADAPTER = AdapterDescriptor(
             "Relying on unrelated setup failures, skips or changed fixtures for a red result.",
         ),
         limits=(
-            'The public-name comparison for preserving changes cannot measure a changed '
-            'language without a public-name reader, such as Bash.',
+            'For Bash, the public-name comparison checks top-level bindings only in files '
+            'the repository sources; outside callers and startup files are not checked. '
+            'A changed language without a public-name reader cannot be measured.',
             'A test-only behaviour change is counted without replay against production code.',
             'A change to setup alone is reported separately and does not prove a test red.',
             'Under a strict change, new variables get no stub, so a test that only fails to '

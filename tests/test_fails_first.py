@@ -286,19 +286,27 @@ class FailsFirstTests(FixtureCase):
         self.assert_missing_definition("gpw-new", ert=True)
 
     def preserve(
-        self, before: dict[str, str], after: dict[str, str],
+        self,
+        before: dict[str, str],
+        after: dict[str, str],
+        modes: dict[str, int] | None = None,
+        *,
+        tools_dir: Path | None = None,
     ) -> tuple[dict[str, object], str]:
         """Judge a refactor that replaces the files BEFORE with the files AFTER."""
+        selected = modes or {}
         for path, source in before.items():
-            self.add_file(path, source)
+            self.add_file(path, source).chmod(selected.get(path, 0o644))
         self.commit_all()
         self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
         for path in before.keys() - after.keys():
             (self.repo / path).unlink()
         for path, source in after.items():
-            self.add_file(path, source)
+            self.add_file(path, source).chmod(selected.get(path, 0o644))
         self.commit_all(REFACTOR_SUBJECT)
-        process, document = self.run_json("--only", "fails-first", "--diff-base", self.base_sha)
+        process, document = self.run_json(
+            "--only", "fails-first", "--diff-base", self.base_sha, tools_dir=tools_dir,
+        )
         return self.check_by_id(document, "fails-first"), process.stderr
 
     def refactor_sources(
@@ -406,13 +414,174 @@ class FailsFirstTests(FixtureCase):
     def test_refactor_reports_code_without_a_public_name_reader_as_not_measured(self) -> None:
         result, _ = self.preserve(
             {"run.sh": "value=1\n", "tool.js": "one\n"}, {"run.sh": "value=2\n", "tool.js": "two\n"},
+            tools_dir=self.restricted_tools("shfmt"),
         )
+        self.assertEqual((result["execution"], result["outcome"]), ("completed", "pass"), result)
+
+    def test_refactor_compares_bash_bindings_by_file_namespace_and_privacy(self) -> None:
+        caller = "#!/usr/bin/env bash\nsource ./a.sh\n. ./b.sh\n"
+        result, _ = self.preserve(
+            {
+                "caller.sh": caller,
+                "a.sh": (
+                    "shared=1\nold() { echo 1; }\nmoved() { echo 1; }\n"
+                    "_helper() { echo 1; }\n_count=1\n"
+                ),
+                "b.sh": "kept=1\n",
+            },
+            {
+                "caller.sh": caller,
+                "a.sh": "shared() { echo 1; }\n_renamed() { echo 1; }\n_total=2\n",
+                "b.sh": "kept=1\nmoved() { echo 1; }\n",
+            },
+            {"caller.sh": 0o755, "a.sh": 0o644, "b.sh": 0o644},
+            tools_dir=self.restricted_tools("shfmt"),
+        )
+        self.assertEqual(result["outcome"], "fail", result)
+        rows = [
+            (report_text(row, "subject"), report_text(row, "file"), report_text(row, "change"))
+            for row in report_rows(result, "findings")
+        ]
+        self.assertEqual(sorted(rows), [
+            ("moved", "a.sh", "removed"),
+            ("moved", "b.sh", "added"),
+            ("old", "a.sh", "removed"),
+            ("shared", "a.sh", "added"),
+            ("shared", "a.sh", "removed"),
+        ])
+
+    def assert_bash_pass(
+        self, before: dict[str, str], after: dict[str, str], modes: dict[str, int],
+    ) -> None:
+        result, _ = self.preserve(before, after, modes, tools_dir=self.restricted_tools("shfmt"))
+        self.assertEqual((result["execution"], result["outcome"]), ("completed", "pass"), result)
+        self.assertEqual(report_rows(result, "findings"), [])
+
+    def assert_bash_rename_blocked(
+        self, before: dict[str, str], after: dict[str, str], modes: dict[str, int],
+    ) -> None:
+        result, _ = self.preserve(before, after, modes, tools_dir=self.restricted_tools("shfmt"))
+        self.assertEqual(result["outcome"], "fail", result)
+        interface, tests = self.interface_findings(result)
+        self.assertEqual(interface, {"old": ("lib.sh", "removed"), "new": ("lib.sh", "added")})
+        self.assertEqual(tests, [])
+
+    def assert_bash_not_measured(
+        self, before: dict[str, str], after: dict[str, str],
+        expected: str, modes: dict[str, int] | None = None,
+    ) -> None:
+        result, _ = self.preserve(before, after, modes, tools_dir=self.restricted_tools("shfmt"))
         self.assertEqual((result["execution"], result["outcome"]), ("not_run", "unsupported"), result)
-        self.assertEqual(
-            report_text(result, "reason"),
-            self.git("rev-parse", "HEAD").stdout.strip() + ": not measured: "
-            "run.sh: public names not measured (bash)",
+        reason = report_text(result, "reason")
+        self.assertIn("not measured", reason)
+        self.assertIn(expected, reason)
+
+    def test_refactor_allows_bash_helper_rename_in_0644_file_run_via_bash(self) -> None:
+        entry = "#!/usr/bin/env bash\nbash ./lib.sh\n"
+        self.assert_bash_pass(
+            {"entry.sh": entry, "lib.sh": "old() { echo 1; }\nold\n"},
+            {"entry.sh": entry, "lib.sh": "new() { echo 1; }\nnew\n"},
+            {"entry.sh": 0o755, "lib.sh": 0o644},
         )
+
+    def test_refactor_allows_five_executable_bash_scripts_inlining_a_helper(self) -> None:
+        names = ("one.sh", "two.sh", "three.sh", "four.sh", "five.sh")
+        before = {
+            "one.sh": "#!/usr/bin/env bash\nhelper() { echo \"$1\"; }\nhelper ok\n",
+            "two.sh": "#!/usr/bin/env bash\nalpha() { echo 2; }\nalpha\n",
+            "three.sh": "#!/usr/bin/env bash\nbeta() { echo 3; }\nbeta\n",
+            "four.sh": "#!/usr/bin/env bash\ngamma() { echo 4; }\ngamma\n",
+            "five.sh": "#!/usr/bin/env bash\ndelta() { echo 5; }\ndelta\n",
+        }
+        after = {
+            "one.sh": "#!/usr/bin/env bash\necho ok\n",
+            "two.sh": "#!/usr/bin/env bash\nalpha_two() { echo 2; }\nalpha_two\n",
+            "three.sh": "#!/usr/bin/env bash\nbeta_three() { echo 3; }\nbeta_three\n",
+            "four.sh": "#!/usr/bin/env bash\ngamma_four() { echo 4; }\ngamma_four\n",
+            "five.sh": "#!/usr/bin/env bash\ndelta_five() { echo 5; }\ndelta_five\n",
+        }
+        self.assert_bash_pass(before, after, dict.fromkeys(names, 0o755))
+
+    def test_refactor_reports_bash_rename_when_sourced_on_parent_only(self) -> None:
+        self.assert_bash_rename_blocked(
+            {"caller.sh": "#!/usr/bin/env bash\nsource ./lib.sh\n", "lib.sh": "old() { echo 1; }\n"},
+            {"caller.sh": "#!/usr/bin/env bash\necho done\n", "lib.sh": "new() { echo 1; }\n"},
+            {"caller.sh": 0o755, "lib.sh": 0o644},
+        )
+
+    def test_refactor_reports_bash_rename_when_dotted_on_candidate_only(self) -> None:
+        self.assert_bash_rename_blocked(
+            {
+                "caller.sh": "#!/usr/bin/env bash\necho done\n",
+                "lib.sh": "#!/usr/bin/env bash\nold() { echo 1; }\n",
+            },
+            {
+                "caller.sh": "#!/usr/bin/env bash\n. ./lib.sh\n",
+                "lib.sh": "#!/usr/bin/env bash\nnew() { echo 1; }\n",
+            },
+            {"caller.sh": 0o644, "lib.sh": 0o755},
+        )
+
+    def test_refactor_passes_unchanged_bash_bindings_with_computed_sourcing(self) -> None:
+        caller = '#!/usr/bin/env bash\nsource "$target"\n'
+        self.assert_bash_pass(
+            {"caller.sh": caller, "lib.sh": "value=1\n"},
+            {"caller.sh": caller, "lib.sh": "value=2\n"},
+            {"caller.sh": 0o755, "lib.sh": 0o644},
+        )
+
+    def test_refactor_reports_definite_bash_change_despite_computed_sourcing(self) -> None:
+        fixed = "#!/usr/bin/env bash\nsource ./lib.sh\n"
+        computed = '#!/usr/bin/env bash\nsource "$target"\n'
+        self.assert_bash_rename_blocked(
+            {"fixed.sh": fixed, "computed.sh": computed, "lib.sh": "old() { echo 1; }\n"},
+            {"fixed.sh": fixed, "computed.sh": computed, "lib.sh": "new() { echo 1; }\n"},
+            {"fixed.sh": 0o755, "computed.sh": 0o755, "lib.sh": 0o644},
+        )
+
+    def test_refactor_reports_unresolved_bash_sourcing_with_caller_location(self) -> None:
+        computed = '#!/usr/bin/env bash\necho ready\nsource "$target"\n'
+        self.assert_bash_not_measured(
+            {"computed.sh": computed, "lib.sh": "old() { echo 1; }\n"},
+            {"computed.sh": computed, "lib.sh": "new() { echo 1; }\n"},
+            "computed.sh:3:",
+            {"computed.sh": 0o755, "lib.sh": 0o644},
+        )
+
+    def test_refactor_reports_bash_read_failure_in_unchanged_caller_as_not_measured(self) -> None:
+        self.assert_bash_not_measured(
+            {"caller.sh": "if true; then\n", "lib.sh": "value=1\n"},
+            {"caller.sh": "if true; then\n", "lib.sh": "value=2\n"},
+            "caller.sh:",
+        )
+
+    def test_refactor_reports_missing_bash_module_edges_reader_as_not_measured(self) -> None:
+        from dataclasses import replace
+
+        from quality_gate import adapters
+        from quality_gate.files import SourceLanguage
+        from quality_gate.languages import Languages
+        from quality_gate.policy import ConfigDocument
+
+        self.add_file("lib.sh", "value=1\n")
+        self.commit_all()
+        base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("lib.sh", "value=2\n")
+        self.commit_all(REFACTOR_SUBJECT)
+        shipped = GATE / "quality-gate.toml"
+        declaration = CHECK.replace("checks.fails-first", "checks.edges")
+        document = ConfigDocument(shipped, shipped.read_bytes() + (SUITE + declaration).encode())
+        config = load_config(GATE, document)
+        bash = replace(adapters.LANGUAGE_DRIVERS[SourceLanguage.BASH], module_edges=None)
+        drivers = {**adapters.LANGUAGE_DRIVERS, SourceLanguage.BASH: bash}
+        context = replace(
+            fixture_context(root=self.repo, config=config, check=config.checks["edges"]),
+            language_drivers=drivers,
+        )
+        suites, _ = fails_first._configured_suites(config, Languages(drivers).suites())
+        measured = fails_first._measure(context, base_sha, suites)
+        self.assertEqual(measured.result.outcome, "unsupported")
+        self.assertIn("bash: module edges not measured", str(measured.result.reason))
 
     def test_refactor_allows_a_missing_import_during_collection(self) -> None:
         result, output = self.judge_commit_kind(REFACTOR_SUBJECT, assertion="import")

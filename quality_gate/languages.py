@@ -123,6 +123,7 @@ class Language:
     suppressions: SuppressionsReader | None = None
     dynamic_evaluations: DynamicEvaluations | None = None
     private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
+    sourced_private_name: Callable[[str], bool] | None = field(default=None, metadata=_FACT)
     suite_languages: tuple[str, ...] = field(default=(), metadata=_FACT)
     requires_error_root: bool = field(default=False, kw_only=True, metadata=_FACT)
     profile: bool = field(default=True, kw_only=True, metadata=_FACT)
@@ -163,15 +164,24 @@ class Languages(dict[str, Language]):
         """Bind the lookup of a language's measurement to these records."""
         return partial(language_measurement, self, kind)
 
+    def _public_name_rule(self, language: str) -> tuple[Callable[[str], bool], bool]:
+        record = self[language]
+        if record.private_name is not None:
+            return record.private_name, False
+        if record.sourced_tables and record.sourced_private_name is not None:
+            return record.sourced_private_name, True
+        raise MeasurementUnavailableError(f"{language}: public names not measured")
+
     def public_names(self, language: str) -> Callable[[ShapeSources], dict[tuple[str, str, str], str]]:
         """Bind the reader that maps a language's public names, keyed with owner and namespace, to files."""
         shape_facts: ShapeDriver = language_measurement(self, "shape_facts", language)
-        private_name = self[language].private_name
-        if private_name is None:
-            raise MeasurementUnavailableError(f"{language}: public names not measured")
+        private_name, by_file = self._public_name_rule(language)
         return lambda sources: {
             key: path for path, index in shape_facts(sources).items()
-            for key in index.public_names(path, private_name, SourceLanguage(language))
+            for key in (
+                index.sourced_public_names(path, private_name, SourceLanguage(language))
+                if by_file else index.public_names(path, private_name, SourceLanguage(language))
+            )
         }
 
 
@@ -528,6 +538,15 @@ class FileIndex(Generic[_ShapeFunction]):
         return {
             (owner, namespace, f"{scope}{name}") for namespace, scope, name in self.bindings(namespaces)
             if not any(map(private, f"{scope}{name}".split(".")))
+        }
+
+    def sourced_public_names(
+        self, path: str, private: Callable[[str], bool], namespaces: SourceLanguage,
+    ) -> set[tuple[str, str, str]]:
+        """Key each public binding in a sourced file by PATH, its namespace and full name."""
+        return {
+            (path, namespace, f"{scope}{name}") for namespace, scope, name in self.bindings(namespaces)
+            if not private(f"{scope}{name}")
         }
 
 

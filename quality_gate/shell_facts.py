@@ -19,3 +19,8 @@ def interpreter_entries[Word](
 def test_definitions(_root: Path, _path: str) -> bool:
     """Report that Bash source declares no test cases of its own."""
     return False
+
+
+def is_private_name(name: str) -> bool:
+    """Recognize the leading-underscore convention for private Bash bindings."""
+    return name.startswith("_")
