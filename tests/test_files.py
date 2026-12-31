@@ -266,3 +266,65 @@ class FileHelperContractTests(unittest.TestCase):
         self.assertEqual(
             automatic.reason, "scope base unavailable: 'missing-ref' got no such revision",
         )
+
+
+class RepositoryBatchTests(FixtureCase):
+    def test_cat_file_batch_and_sizes_match_single_reads_and_report_missing(self) -> None:
+        self.add_file("a.py", "alpha = 1\n")
+        self.commit_all()
+        repository = files.Repository(self.repo)
+        head, _ = repository.commit("HEAD")
+        assert head is not None
+        specs = [head, f"{head}:a.py", f"{head}:missing.py", f"{head}:a.py"]
+        sizes = repository.cat_file_sizes(specs, "test sizes")
+        self.assertEqual(sizes[f"{head}:a.py"], ("blob", len(b"alpha = 1\n")))
+        self.assertIsNotNone(sizes[head])
+        assert sizes[head] is not None
+        self.assertEqual(sizes[head][0], "commit")
+        self.assertIsNone(sizes[f"{head}:missing.py"])
+        objects = repository.cat_file_batch(specs, "test batch")
+        self.assertEqual(objects[f"{head}:a.py"], ("blob", b"alpha = 1\n"))
+        self.assertIsNone(objects[f"{head}:missing.py"])
+        commit_object = objects[head]
+        self.assertIsNotNone(commit_object)
+        assert commit_object is not None
+        self.assertEqual(commit_object[0], "commit")
+        self.assertEqual(
+            commit_object[1], repository.run(["cat-file", "commit", head], "single commit").stdout,
+        )
+
+    def test_raw_diffs_batch_matches_raw_diff_across_commits_and_empty_diffs(self) -> None:
+        repository = files.Repository(self.repo)
+        self.add_file("a.py", "x = 1\n")
+        self.commit_all()
+        first, _ = repository.commit("HEAD")
+        assert first is not None
+        self.add_file("a.py", "x = 2\n")
+        self.add_file("b.py", "y = 3\n")
+        self.commit_all()
+        second, _ = repository.commit("HEAD")
+        assert second is not None
+        self.add_file("c.py", "z = 4\n")
+        self.commit_all()
+        third, _ = repository.commit("HEAD")
+        assert third is not None
+        pairs: list[tuple[str | None, str]] = [
+            (None, first),
+            (first, second),
+            (second, second),
+            (second, third),
+            (first, third),
+        ]
+        batched = repository.raw_diffs_batch(pairs, "test batched diffs")
+        for base, commit in pairs:
+            expected = [
+                (entry.path, entry.old_mode, entry.new_mode)
+                for entry in repository.raw_diff(base, commit, "test raw diff")
+            ]
+            actual = [(entry.path, entry.old_mode, entry.new_mode) for entry in batched[(base, commit)]]
+            self.assertEqual(actual, expected)
+            for entry in batched[(base, commit)]:
+                if entry.new_mode.startswith("100"):
+                    self.assertTrue(entry.new_sha)
+                    if base is not None:
+                        self.assertEqual(len(entry.new_sha), 40)

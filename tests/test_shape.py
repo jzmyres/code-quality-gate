@@ -20,7 +20,7 @@ from support import (
     shape_function,
 )
 
-from quality_gate import adapters, elisp_lang, languages, runner, shape, shell_lang
+from quality_gate import adapters, elisp_lang, files, languages, runner, shape, shell_lang
 from quality_gate.files import SourceLanguage
 from quality_gate.json_input import JsonObject
 from quality_gate.languages import FileIndex, FunctionShape
@@ -557,3 +557,82 @@ steps=(cleanup)
         self.assertNotEqual(result.returncode, 0, output(result))
         self.assertIn("checks.shape.adapter: expected one of", output(result))
         self.assertIn("got str 'python_shape'", output(result))
+
+    def test_shape_uses_indexed_lookup_matches_resolved_and_bare_keys(self) -> None:
+        first = shape_function("def run():\n    return 1\n", path="a.py")
+        second = shape_function("def run():\n    return 2\n", path="b.py")
+        call_first = languages.CallSite(
+            "run", "run", "caller.py", 10, "caller.py:main", definition=first.identity, namespace="module",
+        )
+        call_second = languages.CallSite(
+            "run", "run", "caller.py", 11, "caller.py:main", definition=second.identity, namespace="module",
+        )
+        call_bare_name = languages.CallSite(
+            "run", "run", "caller.py", 12, "caller.py:main", namespace="module",
+        )
+        ref_first = languages.CallSite(
+            "run", "run", "caller.py", 14, "caller.py:main", definition=first.identity, namespace="module",
+        )
+        uses = shape._ShapeUses(
+            calls={"run": (call_first, call_second, call_bare_name)},
+            references={"run": (ref_first,)},
+        )
+        self.assertEqual(set(uses.calls_for(first)), {call_first, call_bare_name})
+        self.assertEqual(set(uses.calls_for(second)), {call_second, call_bare_name})
+        self.assertEqual(list(uses.references_for(first)), [ref_first])
+        self.assertEqual(list(uses.references_for(second)), [])
+
+    def test_longest_common_run_matches_exact_overlap_without_autojunk(self) -> None:
+        repeated = ("x",) * 250 + ("a", "b", "c") + ("y",) * 10
+        second = ("z",) * 5 + ("x",) * 250 + ("q",)
+        self.assertEqual(shape._longest_common_run(repeated, second), 250)
+        self.assertEqual(shape._longest_common_run((), repeated), 0)
+        self.assertEqual(shape._longest_common_run(("a", "b"), ("a", "b")), 2)
+        self.assertEqual(shape._longest_common_run(("a", "b", "c", "d"), ("x", "b", "c", "y")), 2)
+
+    def test_split_reader_prefetch_chunk_batches_reads_and_falls_back_on_oversized(self) -> None:
+        repository = files.Repository(self.repo)
+        self.add_file("a.py", "def helper(x):\n    return x + 1\n")
+        self.add_file("caller.py", "from a import helper\ndef main(x):\n    return helper(x)\n")
+        self.commit_all()
+        first, _ = repository.commit("HEAD")
+        assert first is not None
+        self.add_file("a.py", "def helper(x):\n    return x + 2\n")
+        self.add_file("caller.py", "from a import helper\ndef main(x):\n    return helper(x) + 1\n")
+        self.commit_all()
+        second, _ = repository.commit("HEAD")
+        assert second is not None
+        self.add_file("b.py", "def other(x):\n    return x * 2\n")
+        self.commit_all()
+        third, _ = repository.commit("HEAD")
+        assert third is not None
+        config = adapters.load_config(self.repo)
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.PYTHON)
+        context = adapters.AdapterContext(
+            self.repo, config, next(iter(config.checks.values())), ["a.py", "b.py", "caller.py"],
+            {"a.py": "python", "b.py": "python", "caller.py": "python"}, "check: shape", {},
+            self.repo, files.DiffBaseOverride(), inventory_files=["a.py", "b.py", "caller.py"],
+            language_drivers=adapters.language_drivers(),
+        )
+        reader = shape._SplitReader(repository, context, driver, "python", {first, second, third})
+        traced = reader.trace_files((third, [shape._Trace("a.py", 1, "a.py:helper", "helper")]))
+        self.assertIn(first, traced.origins)
+        chunk = [
+            (second, [shape._Trace("a.py", 1, "a.py:helper", "helper")]),
+            (third, [shape._Trace("b.py", 1, "b.py:other", "other")]),
+        ]
+        prefetch = reader.prefetch_chunk(chunk)
+        self.assertIn(second, prefetch.headers)
+        self.assertIn(third, prefetch.headers)
+        self.assertIn((second, "caller.py"), prefetch.blobs)
+        self.assertEqual(
+            reader.comparison(second, first, chunk[0][1], prefetch=prefetch),
+            reader.comparison(second, first, chunk[0][1]),
+        )
+        with mock.patch.object(shape, "_MAX_BATCH_BLOB_BYTES", 4):
+            oversized = reader.prefetch_chunk(chunk)
+        self.assertIn("caller.py", oversized.oversized[second])
+        self.assertEqual(
+            reader.comparison(second, first, chunk[0][1], prefetch=oversized),
+            reader.comparison(second, first, chunk[0][1]),
+        )

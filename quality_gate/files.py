@@ -16,7 +16,7 @@ import shlex
 import shutil
 import stat
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import StrEnum
@@ -51,6 +51,22 @@ _DIFF_OPTIONS: Final = (
     "--inter-hunk-context=0",
     "--src-prefix=a/",
     "--dst-prefix=b/",
+    "--submodule=short",
+)
+
+_DIFF_TREE_OPTIONS: Final = (
+    "diff-tree",
+    "--stdin",
+    "--root",
+    "-r",
+    "--raw",
+    "-z",
+    "--no-renames",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--ignore-submodules=none",
+    "--no-relative",
+    "--no-color",
     "--submodule=short",
 )
 
@@ -733,16 +749,32 @@ class Repository:
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
         return ["--git-dir", str(directory), "--attr-source", empty_tree]
 
-    def _launch_git(self, argv: list[str], verb: str) -> RunResult:
+    def _launch_git(
+        self, argv: list[str], verb: str, *, stdin: bytes | None = None,
+    ) -> RunResult:
         launch = run if self.execute is None else self.execute
         with Scratch.shared_answer(verb):
-            result = launch(argv, env=self.env, limits=self.limits)
-            if verb in {"show", "cat-file"} and result.returncode == 0 and not result.output_truncated:
+            result = (
+                launch(argv, env=self.env, limits=self.limits)
+                if stdin is None
+                else launch(argv, env=self.env, stdin=stdin, limits=self.limits)
+            )
+            if (
+                verb in {"show", "cat-file"}
+                and stdin is None
+                and result.returncode == 0
+                and not result.output_truncated
+            ):
                 Scratch.read_object(argv[0], result.stdout)
             return result
 
     def _run_git(
-        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+        self,
+        args: list[str],
+        what: str,
+        *,
+        expected: tuple[int, ...] = (0,),
+        stdin: bytes | None = None,
     ) -> RunResult:
         worktree = (
             ["--work-tree", str(self.root.absolute())]
@@ -772,7 +804,7 @@ class Repository:
             *worktree,
             *args,
         ]
-        result = self._launch_git(argv, args[_git_command_index(args)])
+        result = self._launch_git(argv, args[_git_command_index(args)], stdin=stdin)
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed:
             if result.returncode in expected:
@@ -805,6 +837,8 @@ class Repository:
         path: str
         old_mode: str
         new_mode: str
+        old_sha: str = ""
+        new_sha: str = ""
 
     def commit(self, value: str) -> tuple[str | None, str]:
         """Give the commit VALUE names, and why it does not when it names none."""
@@ -845,9 +879,127 @@ class Repository:
             raise GateError(f"{operation}: expected a path after each raw diff header")
         entries: list[Repository.DiffEntry] = []
         for header, path in zip(records[0::2], records[1::2], strict=True):
-            old_mode, new_mode, _, _, _ = header.removeprefix(":").split()
-            entries.append(Repository.DiffEntry(path, old_mode, new_mode))
+            old_mode, new_mode, old_sha, new_sha, _ = header.removeprefix(":").split()
+            entries.append(Repository.DiffEntry(path, old_mode, new_mode, old_sha, new_sha))
         return entries
+
+    def raw_diffs_batch(
+        self, pairs: Sequence[tuple[str | None, str]], operation: str,
+    ) -> dict[tuple[str | None, str], list[Repository.DiffEntry]]:
+        """List the raw diff entries for multiple (base, commit) pairs in batched diff-tree calls."""
+        unique = list(dict.fromkeys(pairs))
+        results: dict[tuple[str | None, str], list[Repository.DiffEntry]] = {pair: [] for pair in unique}
+        batched: list[tuple[str, str]] = []
+        for base, commit in unique:
+            if base is None:
+                results[(None, commit)] = self.raw_diff(None, commit, operation)
+            else:
+                batched.append((base, commit))
+        if not batched:
+            return results
+        rounds: list[list[tuple[str, str]]] = []
+        for pair in batched:
+            for group in rounds:
+                if all(existing_commit != pair[1] for _, existing_commit in group):
+                    group.append(pair)
+                    break
+            else:
+                rounds.append([pair])
+        for group in rounds:
+            by_commit: dict[str, tuple[str | None, str]] = {
+                commit: (base, commit) for base, commit in group
+            }
+            payload = "".join(f"{commit} {base}\n" for base, commit in group).encode("ascii")
+            output = self._run_git([*_DIFF_TREE_OPTIONS], operation, stdin=payload)
+            if output.output_truncated:
+                raise MeasurementUnavailableError(f"incomplete {operation}")
+            records = output.stdout.decode("utf-8", "surrogateescape").split("\0")
+            if records and not records[-1]:
+                records.pop()
+            index = 0
+            current: list[Repository.DiffEntry] | None = None
+            while index < len(records):
+                record = records[index]
+                if not record.startswith(":"):
+                    found = by_commit.get(record)
+                    if found is None:
+                        raise GateError(f"{operation}: unexpected diff-tree commit {record!r}")
+                    current = results[found]
+                    index += 1
+                    continue
+                if current is None or index + 1 >= len(records):
+                    raise GateError(f"{operation}: expected a path after each raw diff header")
+                old_mode, new_mode, old_sha, new_sha, _ = record.removeprefix(":").split()
+                current.append(
+                    Repository.DiffEntry(records[index + 1], old_mode, new_mode, old_sha, new_sha)
+                )
+                index += 2
+        return results
+
+    def cat_file_batch(
+        self, specs: Sequence[str], what: str,
+    ) -> dict[str, tuple[str, bytes] | None]:
+        """Read multiple Git objects in one batch, returning (kind, content) or None if missing."""
+        unique = list(dict.fromkeys(specs))
+        if not unique:
+            return {}
+        payload = b"".join(spec.encode("utf-8", "surrogateescape") + b"\0" for spec in unique)
+        result = self._run_git(["cat-file", "--batch", "-Z"], what, stdin=payload)
+        if result.output_truncated:
+            raise MeasurementUnavailableError(f"incomplete {what}")
+        raw = result.stdout
+        objects: dict[str, tuple[str, bytes] | None] = {}
+        position = 0
+        with Scratch.shared_answer("cat-file"):
+            for spec in unique:
+                end = raw.find(b"\0", position)
+                if end < 0:
+                    raise MeasurementUnavailableError(f"incomplete {what} for {spec}")
+                header = raw[position:end]
+                if _cat_file_missing(header, spec):
+                    objects[spec] = None
+                    position = end + 1
+                    continue
+                parts = header.rsplit(b" ", 2)
+                if len(parts) != 3 or not parts[2].isdigit():
+                    raise GateError(f"{what}: malformed cat-file header {header!r}")
+                size = int(parts[2])
+                start = end + 1
+                finish = start + size
+                if finish >= len(raw) or raw[finish:finish + 1] != b"\0":
+                    raise MeasurementUnavailableError(f"incomplete {what} body for {spec}")
+                content = raw[start:finish]
+                Scratch.read_object("git", content)
+                objects[spec] = (parts[1].decode("ascii", "replace"), content)
+                position = finish + 1
+        return objects
+
+    def cat_file_sizes(
+        self, specs: Sequence[str], what: str,
+    ) -> dict[str, tuple[str, int] | None]:
+        """Read object types and byte sizes in one batch without inflating object contents."""
+        unique = list(dict.fromkeys(specs))
+        if not unique:
+            return {}
+        payload = b"".join(spec.encode("utf-8", "surrogateescape") + b"\0" for spec in unique)
+        result = self._run_git(
+            ["cat-file", "--batch-check=%(objecttype) %(objectsize)", "-Z"], what, stdin=payload,
+        )
+        if result.output_truncated:
+            raise MeasurementUnavailableError(f"incomplete {what}")
+        records = result.stdout.split(b"\0")
+        if len(records) != len(unique) + 1 or records[-1]:
+            raise MeasurementUnavailableError(f"incomplete {what}")
+        sizes: dict[str, tuple[str, int] | None] = {}
+        for spec, header in zip(unique, records[:-1], strict=True):
+            if _cat_file_missing(header, spec):
+                sizes[spec] = None
+                continue
+            parts = header.rsplit(b" ", 1)
+            if len(parts) != 2 or not parts[1].isdigit():
+                raise GateError(f"{what}: malformed cat-file size header {header!r}")
+            sizes[spec] = (parts[0].decode("ascii", "replace"), int(parts[1]))
+        return sizes
 
     def entries(self) -> list[_GitFile]:
         """Enumerate repository entries, including gitlinks with no worktree entry.
@@ -1025,6 +1177,11 @@ _GIT_OPTION_REFUSAL = re.compile(
     r"|(?:error: invalid option|fatal: unrecognized argument): (-\S+)"
 )
 _GIT_OPTION_PREFIX = {"option": "--", "switch": "-"}
+
+
+def _cat_file_missing(header: bytes, spec: str) -> bool:
+    encoded = spec.encode("utf-8", "surrogateescape")
+    return header == encoded + b" missing" or header == encoded + b" ambiguous"
 
 
 def _commit_record(row: str, operation: str, expected: int) -> Repository.Commit:

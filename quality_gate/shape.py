@@ -9,6 +9,7 @@ or invalid input is a configuration error, never a skipped rule.
 """
 from __future__ import annotations
 
+import difflib
 import itertools
 import re
 from collections import ChainMap, Counter, defaultdict, deque
@@ -118,12 +119,53 @@ class _ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
         self.references = references
 
 
+def _group_by_use_key(
+    sites_by_name: Mapping[str, tuple[CallSite, ...]],
+) -> dict[tuple[str, str | None], tuple[CallSite, ...]]:
+    grouped: dict[tuple[str, str | None], list[CallSite]] = {}
+    for name, sites in sites_by_name.items():
+        for site in sites:
+            grouped.setdefault((name, site.use_key), []).append(site)
+    return {key: tuple(matches) for key, matches in grouped.items()}
+
+
+def _matching_sites(
+    by_key: Mapping[tuple[str, str | None], tuple[CallSite, ...]], function: FunctionShape,
+) -> Iterable[CallSite]:
+    name = function.final_name
+    by_id = by_key.get((name, function.identity), ())
+    if function.identity == name:
+        return by_id
+    by_name = by_key.get((name, name), ())
+    if not by_id:
+        return by_name
+    if not by_name:
+        return by_id
+    return itertools.chain(by_id, by_name)
+
+
 @dataclass(frozen=True)
 class _ShapeUses:
     calls: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     tests: frozenset[str] = frozenset()
     references: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     unresolved: tuple[CallSite, ...] = ()
+
+    @cached_property
+    def _calls_by_key(self) -> dict[tuple[str, str | None], tuple[CallSite, ...]]:
+        return _group_by_use_key(self.calls)
+
+    @cached_property
+    def _references_by_key(self) -> dict[tuple[str, str | None], tuple[CallSite, ...]]:
+        return _group_by_use_key(self.references)
+
+    def calls_for(self, function: FunctionShape) -> Iterable[CallSite]:
+        """Select calls whose name and resolved target can match FUNCTION."""
+        return _matching_sites(self._calls_by_key, function)
+
+    def references_for(self, function: FunctionShape) -> Iterable[CallSite]:
+        """Select value references whose name and resolved target can match FUNCTION."""
+        return _matching_sites(self._references_by_key, function)
 
 
 @dataclass(frozen=True)
@@ -652,12 +694,13 @@ def _shape_inputs(
 
 def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:
     """Return the sole outside call when there are no other outside uses."""
-    name = function.final_name
-    references = shape.uses.references.get(name, ())
-    values = (reference for reference in references if not reference.direct_callee)
+    values = (
+        reference for reference in shape.uses.references_for(function)
+        if not reference.direct_callee
+    )
     if any(_outside_sites(values, function)):
         return None
-    sites = list(_outside_sites(shape.uses.calls.get(name, ()), function))
+    sites = list(_outside_sites(shape.uses.calls_for(function), function))
     return sites[0] if len(sites) == 1 and not sites[0].unresolved else None
 
 
@@ -721,8 +764,8 @@ def _caller_sets(
 ) -> tuple[frozenset[str], ...]:
     """Return the enclosing production identities of each outside use of a definition."""
     sites = itertools.chain(
-        _outside_sites(uses.calls.get(function.final_name, ()), function),
-        _outside_sites(uses.references.get(function.final_name, ()), function),
+        _outside_sites(uses.calls_for(function), function),
+        _outside_sites(uses.references_for(function), function),
     )
     return tuple(
         frozenset()
@@ -1124,16 +1167,11 @@ def _clone_pairs(
 def _longest_common_run(
     first: tuple[str, ...], second: tuple[str, ...]
 ) -> int:
-    previous = [0] * (len(second) + 1)
-    best = 0
-    for left in first:
-        current = [0] * (len(second) + 1)
-        for index, right in enumerate(second, 1):
-            if left == right:
-                current[index] = previous[index - 1] + 1
-                best = max(best, current[index])
-        previous = current
-    return best
+    if first == second:
+        return len(first)
+    return difflib.SequenceMatcher(None, first, second, autojunk=False).find_longest_match(
+        0, len(first), 0, len(second),
+    ).size
 
 
 def _clone_finding(
@@ -1830,12 +1868,11 @@ _BLAME_BLOCK = re.compile(
 
 def _sole_caller(function: FunctionShape, uses: _ShapeUses, tests: frozenset[str]) -> str | None:
     """Count distinct callers, including repeated calls from the same body."""
-    name = function.final_name
-    sites = _outside_sites(uses.calls.get(name, ()), function)
+    sites = _outside_sites(uses.calls_for(function), function)
     callers = {site.caller for site in sites}
     if len(callers) != 1:
         return None
-    references = _outside_sites(uses.references.get(name, ()), function)
+    references = _outside_sites(uses.references_for(function), function)
     owners = {site.caller for site in references if site.path not in tests}
     return callers.pop() if owners <= callers else None
 
@@ -1900,6 +1937,40 @@ class _SplitTrees:
                 return
 
 
+_SPLIT_BATCH_SIZE: Final = 32
+_MAX_BATCH_BLOB_BYTES: Final = 2 * 1024 * 1024
+_MAX_BATCH_TOTAL_BYTES: Final = 16 * 1024 * 1024
+
+
+def _run_ordered_histories[Item](
+    items: Sequence[tuple[str, Item]],
+    execute: Callable[[Item], _History],
+    limit: int,
+    result: _History,
+) -> None:
+    """Run history chunks without head-of-line blocking and merge results in input order."""
+    indexed = ((name, (index, item)) for index, (name, item) in enumerate(items))
+
+    def run_indexed(entry: tuple[int, Item]) -> tuple[int, _History]:
+        return entry[0], execute(entry[1])
+
+    collected: list[_History | None] = [None] * len(items)
+    with Workers.concurrent(indexed, run_indexed, limit=limit, ordered=False) as deliveries:
+        for index, part in deliveries:
+            collected[index] = part
+    for completed in collected:
+        if completed is not None:
+            result.extend(completed)
+
+
+@dataclass(frozen=True)
+class _SplitPrefetch:
+    headers: dict[str, str]
+    diffs: dict[tuple[str | None, str], list[Repository.DiffEntry]]
+    blobs: dict[tuple[str, str], bytes]
+    oversized: dict[str, set[str]]
+
+
 @dataclass(frozen=True)
 class _SplitReader:
     repository: Repository
@@ -1910,11 +1981,13 @@ class _SplitReader:
 
     def indexes(
         self, revision: str, paths: Iterable[str], reasons: dict[str, str], *, calls: bool,
+        blobs: Mapping[tuple[str, str], bytes] | None = None,
     ) -> _ShapeIndexes[FunctionShape]:
         """Only production files of the helper's language can supply callers."""
         contents = {}
         for path in paths:
-            blob = _base_blob(self.repository, revision, path)
+            cached = None if blobs is None else blobs.get((revision, path))
+            blob = _base_blob(self.repository, revision, path) if cached is None else cached
             if _blob_kind(self.context, path, blob) == ("production", self.language):
                 contents[path] = blob
         files = read_shapes(self.driver, ShapeSources(
@@ -1936,26 +2009,50 @@ class _SplitReader:
             raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
         return {row.partition(":")[2] for row in matches.stdout_text.split("\0")} - {""}
 
-    def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
-        entries = self.repository.raw_diff(parent, commit, "shape refactor diff")
+    def comparison(
+        self, commit: str, parent: str, traces: list[_Trace], *,
+        prefetch: _SplitPrefetch | None = None,
+    ) -> tuple[set[str], set[str]]:
+        entries = None if prefetch is None else prefetch.diffs.get((parent, commit))
+        if entries is None:
+            entries = self.repository.raw_diff(parent, commit, "shape refactor diff")
         paths = set(map(attrgetter("path"), traces))
         names = set(map(attrgetter("name"), traces))
-        new = set()
-        old = set()
-        for entry in entries:
-            if entry.new_mode.startswith("100"):
-                new.add(entry.path)
-            if entry.old_mode.startswith("100"):
-                old.add(entry.path)
-        paths.update(self.mentions(commit, parent, names, new - paths))
+        new = {entry.path for entry in entries if entry.new_mode.startswith("100")}
+        old = {entry.path for entry in entries if entry.old_mode.startswith("100")}
+        candidates = new - paths
+        if prefetch is None:
+            paths.update(self.mentions(commit, parent, names, candidates))
+        else:
+            needles = tuple(name.encode("utf-8", "surrogateescape") for name in names)
+            oversized: AbstractSet[str] = prefetch.oversized.get(commit, frozenset())
+            fallback: set[str] = set()
+            for path in candidates:
+                new_blob = None if path in oversized else prefetch.blobs.get((commit, path))
+                if new_blob is None:
+                    fallback.add(path)
+                    continue
+                old_blob = prefetch.blobs.get((parent, path))
+                if any(needle in new_blob for needle in needles) or (
+                    old_blob is not None and any(needle in old_blob for needle in needles)
+                ):
+                    paths.add(path)
+            if fallback:
+                paths.update(self.mentions(commit, parent, names, fallback))
         return old & paths | (old - new), paths
 
-    def judge(self, commit: str, traces: list[_Trace], result: _History) -> None:
+    def judge(
+        self, commit: str, traces: list[_Trace], result: _History, *,
+        prefetch: _SplitPrefetch | None = None,
+    ) -> None:
         """Release both source indexes before inspecting another commit."""
-        source = self.repository.run(
-            ["cat-file", "commit", commit], f"GSPLIT parent of {commit}",
-        )
-        header, separator, _message = source.stdout_text.partition("\n\n")
+        header_text = None if prefetch is None else prefetch.headers.get(commit)
+        if header_text is None:
+            source = self.repository.run(
+                ["cat-file", "commit", commit], f"GSPLIT parent of {commit}",
+            )
+            header_text = source.stdout_text
+        header, separator, _message = header_text.partition("\n\n")
         if not separator:
             raise MeasurementUnavailableError(f"incomplete commit header at {commit}")
         parents = tuple(re.findall(r"^parent (\S+)$", header, re.MULTILINE))
@@ -1963,11 +2060,12 @@ class _SplitReader:
         parent = record.parent
         if parent is None:
             return
-        old_paths, paths = self.comparison(commit, parent, traces)
+        old_paths, paths = self.comparison(commit, parent, traces, prefetch=prefetch)
         old_errors: dict[str, str] = {}
         new_errors: dict[str, str] = {}
-        after = self.indexes(commit, paths, new_errors, calls=True)
-        before = self.indexes(parent, old_paths, old_errors, calls=False)
+        blobs = None if prefetch is None else prefetch.blobs
+        after = self.indexes(commit, paths, new_errors, calls=True, blobs=blobs)
+        before = self.indexes(parent, old_paths, old_errors, calls=False, blobs=blobs)
         result.missing.extend(_unmeasured_records(record, old_errors, new_errors))
         trees = _SplitTrees(
             ChainMap(*_index_definitions(before, list(before)).values()),
@@ -1976,22 +2074,150 @@ class _SplitReader:
         )
         result.trace(self.repository, parent, trees.follow(commit, traces, result))
 
+    def prefetch_chunk(self, chunk: Sequence[tuple[str, list[_Trace]]]) -> _SplitPrefetch:
+        """Batch commit headers, tree diffs and bounded candidate blobs for one chunk."""
+        commit_objects = self.repository.cat_file_batch(
+            [commit for commit, _ in chunk], "GSPLIT parents",
+        )
+        headers: dict[str, str] = {}
+        resolved: list[tuple[str, str, list[_Trace]]] = []
+        for commit, traces in chunk:
+            item = commit_objects.get(commit)
+            if item is None or item[0] != "commit":
+                continue
+            text = item[1].decode("utf-8", "surrogateescape")
+            headers[commit] = text
+            header, separator, _message = text.partition("\n\n")
+            if not separator:
+                continue
+            parents = re.findall(r"^parent (\S+)$", header, re.MULTILINE)
+            if parents:
+                resolved.append((commit, parents[0], traces))
+        diffs = self.repository.raw_diffs_batch(
+            [(parent, commit) for commit, parent, _ in resolved], "shape refactor diff",
+        )
+        wanted: dict[tuple[str, str], str] = {}
+        candidates: dict[str, tuple[str, list[tuple[str, str, str]]]] = {}
+        candidate_shas: list[str] = []
+        for commit, parent, traces in resolved:
+            entries = diffs[(parent, commit)]
+            by_path = {entry.path: entry for entry in entries}
+            trace_paths = set(map(attrgetter("path"), traces))
+            new = {entry.path for entry in entries if entry.new_mode.startswith("100")}
+            old = {entry.path for entry in entries if entry.old_mode.startswith("100")}
+            for path in trace_paths:
+                entry = by_path.get(path)
+                wanted[(commit, path)] = (
+                    entry.new_sha
+                    if entry is not None and entry.new_mode.startswith("100") and entry.new_sha
+                    else f"{commit}:{path}"
+                )
+                if path in old:
+                    wanted[(parent, path)] = (
+                        entry.old_sha if entry is not None and entry.old_sha else f"{parent}:{path}"
+                    )
+            for path in old - new:
+                entry = by_path[path]
+                wanted[(parent, path)] = entry.old_sha if entry.old_sha else f"{parent}:{path}"
+            pairs: list[tuple[str, str, str]] = []
+            for path in new - trace_paths:
+                entry = by_path[path]
+                old_sha = (
+                    entry.old_sha
+                    if entry.old_mode.startswith("100") or entry.old_mode == "120000"
+                    else ""
+                )
+                pairs.append((path, entry.new_sha, old_sha))
+                if entry.new_sha:
+                    candidate_shas.append(entry.new_sha)
+                if old_sha:
+                    candidate_shas.append(old_sha)
+            candidates[commit] = (parent, pairs)
+        sizes = self.repository.cat_file_sizes(candidate_shas, "GSPLIT candidate sizes")
+        oversized: dict[str, set[str]] = defaultdict(set)
+        total_bytes = 0
+        counted_shas: set[str] = set()
+        for commit, (parent, pairs) in candidates.items():
+            for path, new_sha, old_sha in pairs:
+                required = (new_sha, old_sha) if old_sha else (new_sha,)
+                infos = [sizes.get(sha) for sha in required]
+                if any(
+                    info is None or info[0] != "blob" or info[1] > _MAX_BATCH_BLOB_BYTES
+                    for info in infos
+                ):
+                    oversized[commit].add(path)
+                    continue
+                added_bytes = sum(
+                    info[1] for sha, info in zip(required, infos, strict=True)
+                    if info is not None and sha not in counted_shas
+                )
+                if total_bytes + added_bytes > _MAX_BATCH_TOTAL_BYTES:
+                    oversized[commit].add(path)
+                    continue
+                total_bytes += added_bytes
+                counted_shas.update(required)
+                wanted[(commit, path)] = new_sha
+                if old_sha:
+                    wanted[(parent, path)] = old_sha
+        fetched = self.repository.cat_file_batch(list(wanted.values()), "GSPLIT blobs")
+        blobs: dict[tuple[str, str], bytes] = {}
+        for key, spec in wanted.items():
+            item = fetched.get(spec)
+            if item is not None and item[0] == "blob":
+                blobs[key] = item[1]
+        return _SplitPrefetch(headers, diffs, blobs, oversized)
+
     def batch(self, batch: list[tuple[str, list[_Trace]]]) -> _History:
         result = _History()
+        active: list[tuple[str, list[_Trace]]] = []
         for commit, traces in batch:
             if self.context.preflight and commit not in self.fresh:
                 result.outside += len(traces)
-                continue
+            else:
+                active.append((commit, traces))
+        for offset in range(0, len(active), _SPLIT_BATCH_SIZE):
+            chunk = active[offset:offset + _SPLIT_BATCH_SIZE]
             try:
-                self.judge(commit, traces, result)
-            except GateError as error:
-                reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
-                result.missing.extend(_unmeasured_records(Repository.Commit(commit, (), ""), {}, reasons))
+                prefetch: _SplitPrefetch | None = self.prefetch_chunk(chunk) if len(chunk) > 1 else None
+            except GateError:
+                prefetch = None
+            for commit, traces in chunk:
+                try:
+                    self.judge(commit, traces, result, prefetch=prefetch)
+                except GateError as error:
+                    reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
+                    result.missing.extend(_unmeasured_records(Repository.Commit(commit, (), ""), {}, reasons))
         return result
+
+    def trace_files(self, request: tuple[str, list[_Trace]]) -> _History:
+        """Trace one chunk of declaration lines at a revision."""
+        revision, traces = request
+        history = _History()
+        history.trace(self.repository, revision, traces)
+        return history
 
     def history(self, head: str, traces: list[_Trace]) -> _History:
         result = _History()
-        result.trace(self.repository, head, traces)
+        by_path: dict[str, list[_Trace]] = defaultdict(list)
+        for trace in traces:
+            by_path[trace.path].append(trace)
+        groups = list(by_path.items())
+        workers = min(Workers.default(), len(groups))
+        if workers <= 1:
+            result.extend(self.trace_files((head, traces)))
+        else:
+            chunk_size = max(1, (len(groups) + workers * 4 - 1) // (workers * 4))
+            chunks = [
+                (
+                    groups[offset][0],
+                    (
+                        head,
+                        [trace for _, group in groups[offset:offset + chunk_size] for trace in group],
+                    ),
+                )
+                for offset in range(0, len(groups), chunk_size)
+            ]
+            _run_ordered_histories(chunks, self.trace_files, workers, result)
         while result.origins:
             pending = list(result.origins.items())
             result.origins.clear()
@@ -1999,10 +2225,14 @@ class _SplitReader:
             if workers == 1:
                 result.extend(self.batch(pending))
             else:
-                jobs = ((pending[index][0], pending[index::workers]) for index in range(workers))
-                with Workers.concurrent(jobs, self.batch, limit=workers) as batches:
-                    for batch in batches:
-                        result.extend(batch)
+                chunk_size = max(
+                    1, min(_SPLIT_BATCH_SIZE, (len(pending) + workers * 4 - 1) // (workers * 4)),
+                )
+                jobs = [
+                    (pending[offset][0], pending[offset:offset + chunk_size])
+                    for offset in range(0, len(pending), chunk_size)
+                ]
+                _run_ordered_histories(jobs, self.batch, workers, result)
         return result
 
 
