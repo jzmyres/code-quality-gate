@@ -174,6 +174,9 @@ class CatalogFixtureTests(_CatalogCase):
     def test_untyped_interior_rules(self) -> None:
         self.prove("untyped_interior", "python")
 
+    def test_call_owner_rules(self) -> None:
+        self.prove("call_owner", "python")
+
     def test_compat_shims_rules(self) -> None:
         self.prove("compat_shims", *_LANGUAGES)
 

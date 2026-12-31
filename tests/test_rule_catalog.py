@@ -21,8 +21,8 @@ __all__ = ()
 
 _OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first")
 _SOURCE_ADAPTERS = (
-    "api_shape", "clones", "comments", "compat_shims", "documents", "embedded_programs", "env_surface",
-    "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
+    "api_shape", "call_owner", "clones", "comments", "compat_shims", "documents", "embedded_programs",
+    "env_surface", "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
 _SUITE_ADAPTERS = ("crap", "module_depth", "shape", "unused", "tests", "verification")
@@ -83,6 +83,10 @@ adapter = "path_scope"
 
 [checks.surface]
 adapter = "surface_owner"
+
+[checks.call-owner]
+adapter = "call_owner"
+calls = ["subprocess.run"]
 
 [checks.swallowed]
 adapter = "swallowed_errors"

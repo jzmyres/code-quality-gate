@@ -35,6 +35,25 @@ shell lint needs ShellCheck 0.7 or later.
 
 Every standard check is on, with fixed settings.
 
+## Optional checks
+
+### Single-owner calls (`call_owner`)
+
+Add an optional `call_owner` check when a specific low-level Python callable should be invoked by
+exactly one production file:
+
+    [checks.call-owner]
+    adapter = "call_owner"
+    calls = ["sqlite3.connect", "subprocess.Popen"]
+
+Each entry in `calls` must be a unique qualified callable name with at least two identifier
+segments. The gate infers the owner from resolved production call sites across the whole tree and
+reports one `call_owner/multiple-owners` finding per target with value `owners - 1`. Test files and
+non-code languages are excluded. Unresolved ambiguities, dynamic lookups of configured targets and
+targets with zero resolved production calls withhold a clean result. The check does not pin which
+file must own a target, accept owner lists or exemptions, or inspect instance-method dispatch by
+attribute suffix. Omitting the check disables it with no extra work.
+
 ## Daily use
 
 The commands below are run as `python3 -I code-quality-gate/qg.py COMMAND`.
