@@ -237,17 +237,33 @@ ADAPTER = AdapterDescriptor(
     guidance=AdapterGuidance(
         principle="Reduce decision complexity through cohesive design and cover real behavior.",
         fixes=(
-            "Delete decisions that no requirement needs.",
-            "Move remaining decisions into tables, maps, pattern dispatch or configuration values.",
+            "Delete decisions that no requirement needs, and look for the data shape that causes the rest.",
+            "Check an input once before using it for several results.",
+            "Compare whole records in Python or Emacs Lisp when structural equality matches the contract.",
+            "Keep one record for each item in Python or Emacs Lisp when fields travel together.",
+            "Build an index in one pass and look results up instead of searching again.",
+            "Let the kind of an input choose one row of data instead of testing the kind repeatedly.",
+            "Use the operation that a library already offers for the whole collection.",
+            "Derive several results in one pass when they share a traversal.",
+            "Use an immutable default for an omitted value when absence has no separate meaning.",
             "Give related state and behavior one owner with a small interface.",
-            "Extract a meaningfully named helper when it is reused or independently tested.",
-            "Add a test for an uncovered behavior or failure path.",
+            "Separate the phases of a function at a clear interface. Test a single-caller phase "
+            "directly and lower the combined complexity of the split. Keep total complexity from "
+            "rising in a refactor.",
+            "Test an uncovered behavior or refusal through an input that causes it, and delete a "
+            "path that no input can reach.",
         ),
         refused=(
             "Fragmenting a function to move complexity outside its reported span.",
+            "Packing independent predicates into collections, reducers, arithmetic or patterns to "
+            "hide decisions.",
+            "Hiding bespoke single-use branches behind an operation table.",
             "Exercising lines without asserting behavior.",
         ),
         limits=(
+            'Python scoring can miss predicates packed into collections, reducers over variables, '
+            'arithmetic and regular expressions. Outside value references can hide single-use '
+            'helpers from shape.',
             'Python coverage is line-only.',
             'Python decisions are recognised by called name, not resolved imports: a user '
             'function with a measured name counts and an aliased import is not recognised.',

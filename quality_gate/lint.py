@@ -264,6 +264,10 @@ ADAPTER = AdapterDescriptor(
         fixes=(
             "Delete unused constructs or redundant expressions.",
             "Rewrite the construct in the language's supported, idiomatic form.",
+            "Declare what a Python module offers in __all__, and describe each offered definition by "
+            "what its caller can rely on. Use an empty list of exports in a module that only holds "
+            "tests, and keep its module docstring. List and describe fixtures and helpers offered "
+            "by conftest.py and shared support modules.",
             "Restore the declared tool and its required inputs if the check could not run.",
         ),
         refused=(
