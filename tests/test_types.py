@@ -3,10 +3,16 @@ from __future__ import annotations
 
 import ast
 import json
+import os
+import platform
 import subprocess
 import sys
+import sysconfig
 import tomllib
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
 from unittest import mock
 from typing import override
 
@@ -17,7 +23,8 @@ from support import (
 )
 
 from quality_gate import python_types
-from quality_gate.tools import tool_cache_dir
+from quality_gate.lint import LintToolError
+from quality_gate.tools import tool_cache_dir, tool_cache_override
 from quality_gate.type_check import TypesSpec
 
 __all__ = ()
@@ -430,4 +437,136 @@ class ClassHeaderEscapeTests(unittest.TestCase):
             [(row.path, row.line, row.rule) for row in escapes.rows],
             [("fixture.py", 3, "cast"), ("fixture.py", 6, "cast")],
         )
+
+
+class CompiledMypySelectionTests(FixtureCase):
+    _COMPATIBLE = (
+        (".cpython-312-x86_64-linux-gnu.so", "mypy_cp312"),
+        (".cpython-313-x86_64-linux-gnu.so", "mypy_cp313"),
+    )
+
+    @override
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_config(TYPES_POLICY)
+        self.add_file(
+            "a.py",
+            "from typing import cast\n"
+            "\n"
+            "def f(x: int) -> str:\n"
+            "    return cast(str, x)\n"
+            "    return 'dead'\n"
+            "\n"
+            "bad: int = 'no'\n",
+        )
+
+    @contextmanager
+    def _simulated_runtime(self, ext_suffix: str, glibc: str | None = "glibc 2.35") -> Iterator[None]:
+        real_config_var = sysconfig.get_config_var
+        real_confstr = os.confstr
+
+        def fake_config_var(name: str) -> object:
+            return ext_suffix if name == "EXT_SUFFIX" else real_config_var(name)
+
+        def fake_confstr(name: str | int) -> str | None:
+            if name != "CS_GNU_LIBC_VERSION":
+                return real_confstr(name)
+            if glibc is None:
+                raise ValueError("unrecognized configuration name")
+            return glibc
+
+        with (
+            mock.patch.object(sysconfig, "get_config_var", side_effect=fake_config_var),
+            mock.patch.object(os, "confstr", side_effect=fake_confstr),
+        ):
+            yield
+
+    def _linked_cache(self, name: str, pins: tuple[str, ...]) -> Path:
+        lock = tomllib.loads(TOOLS_LOCK.read_text(encoding="utf-8"))
+        source = tool_cache_dir().resolve()
+        cache = self.base / name
+        cache.mkdir()
+        for pin in pins:
+            version = lock.get(pin, lock["mypy"])["version"]
+            (cache / f"{pin}-{version}").symlink_to(source / f"{pin}-{version}")
+        return cache
+
+    def _corrupt_compiled_cache(self, name: str, pins: tuple[str, ...]) -> Path:
+        cache = self._linked_cache(name, ("mypy", "mypy_extensions", "pathspec", "typing_extensions"))
+        lock = tomllib.loads(TOOLS_LOCK.read_text(encoding="utf-8"))
+        for pin in pins:
+            version = lock.get(pin, lock["mypy"])["version"]
+            broken = cache / f"{pin}-{version}" / "mypy"
+            broken.mkdir(parents=True)
+            (broken / "__main__.py").write_text("raise RuntimeError('corrupt')\n", encoding="utf-8")
+        return cache
+
+    def test_compiled_and_pure_mypy_produce_identical_diagnostics(self) -> None:
+        suffix = str(sysconfig.get_config_var("EXT_SUFFIX"))
+        pin = dict(self._COMPATIBLE).get(suffix)
+        support = ("mypy_extensions", "pathspec", "typing_extensions")
+        spec = TypesSpec(budget_seconds=30)
+        with tool_cache_override(self._linked_cache("pure-tools", ("mypy", *support))):
+            pure_rows = python_types.measure(self.repo, ["a.py"], spec)
+        self.assertTrue(pure_rows)
+        libc, version = platform.libc_ver()
+        compiled_wheel_runs_here = libc == "glibc" and tuple(map(int, version.split(".")[:2])) >= (2, 17)
+        if pin is None or not compiled_wheel_runs_here:
+            return
+        compiled_cache = self._linked_cache("compiled-tools", (pin, *support))
+        packages = [str(path) for path in compiled_cache.iterdir()]
+        loaded = subprocess.run(
+            [sys.executable, "-I", "-S", "-c",
+             "import sys; sys.path[:0] = sys.argv[1:]; import mypy.build; print(mypy.build.__file__)",
+             *packages],
+            check=True, capture_output=True, text=True,
+        ).stdout.strip()
+        self.assertTrue(loaded.endswith(suffix), f"mypy.build is not native: {loaded}")
+        with tool_cache_override(compiled_cache):
+            try:
+                compiled_rows = python_types.measure(self.repo, ["a.py"], spec)
+            except LintToolError as error:
+                self.fail(f"expected compiled {pin} to run cleanly: {error}")
+        self.assertEqual(compiled_rows, pure_rows)
+
+    def test_corrupted_compiled_mypy_fails_without_fallback(self) -> None:
+        suffix, pin = self._COMPATIBLE[0]
+        cache = self._corrupt_compiled_cache("corrupt-tools", (pin,))
+        spec = TypesSpec(budget_seconds=30)
+        with tool_cache_override(cache), self._simulated_runtime(suffix):
+            with self.assertRaisesRegex(LintToolError, pin) as caught:
+                python_types.measure(self.repo, ["a.py"], spec)
+        self.assertIn("payload digest mismatch", str(caught.exception))
+        unreadable = self.base / "not-a-directory"
+        unreadable.write_text("", encoding="utf-8")
+        with tool_cache_override(unreadable), self._simulated_runtime(suffix):
+            with self.assertRaisesRegex(LintToolError, "mypy .* is invalid"):
+                python_types.measure(self.repo, ["a.py"], spec)
+
+    def test_incompatible_runtime_uses_pure_mypy(self) -> None:
+        pins = tuple(pin for _suffix, pin in self._COMPATIBLE)
+        cache = self._corrupt_compiled_cache("fallback-tools", pins)
+        spec = TypesSpec(budget_seconds=30)
+        self.add_file("ok.py", "VALUE: int = 1\n")
+        with tool_cache_override(cache):
+            for suffix, pin in self._COMPATIBLE:
+                with (
+                    self.subTest(compatible=pin),
+                    self._simulated_runtime(suffix),
+                    self.assertRaisesRegex(LintToolError, pin),
+                ):
+                    python_types.measure(self.repo, ["ok.py"], spec)
+            cases = (
+                ("free-threaded-3.13", ".cpython-313t-x86_64-linux-gnu.so", "glibc 2.35"),
+                ("musl", ".cpython-312-x86_64-linux-gnu.so", None),
+                ("musl-suffix", ".cpython-312-x86_64-linux-musl.so", "glibc 2.35"),
+                ("old-glibc", ".cpython-312-x86_64-linux-gnu.so", "glibc 2.16"),
+                ("py311", ".cpython-311-x86_64-linux-gnu.so", "glibc 2.35"),
+                ("pypy", ".pypy312-pp73-x86_64-linux-gnu.so", "glibc 2.35"),
+                ("darwin", ".cpython-312-darwin.so", "glibc 2.35"),
+                ("aarch64", ".cpython-312-aarch64-linux-gnu.so", "glibc 2.35"),
+            )
+            for label, ext_suffix, glibc in cases:
+                with self.subTest(case=label), self._simulated_runtime(ext_suffix, glibc):
+                    self.assertEqual(python_types.measure(self.repo, ["ok.py"], spec), [])
 

@@ -6,6 +6,7 @@ import itertools
 import os
 import re
 import sys
+import sysconfig
 from os.path import abspath
 from pathlib import Path
 from typing import ClassVar, override
@@ -21,7 +22,38 @@ from .tools import installed_tool
 from .type_check import MYPY, TypesSpec
 
 
-_PACKAGES = ("mypy", "mypy_extensions", "pathspec", "typing_extensions")
+_MYPY_PINS = {
+    ".cpython-312-x86_64-linux-gnu.so": "mypy_cp312",
+    ".cpython-313-x86_64-linux-gnu.so": "mypy_cp313",
+}
+_MIN_GLIBC = (2, 17)
+_SUPPORT_PACKAGES = ("mypy_extensions", "pathspec", "typing_extensions")
+
+
+def _glibc_supports_compiled() -> bool:
+    try:
+        value = os.confstr("CS_GNU_LIBC_VERSION")
+    except (AttributeError, OSError, ValueError):
+        return False
+    if not value:
+        return False
+    name, _, version = value.partition(" ")
+    if name != "glibc":
+        return False
+    parts = version.split(".")
+    return len(parts) >= 2 and all(part.isascii() and part.isdigit() for part in parts[:2]) and (
+        int(parts[0]), int(parts[1])
+    ) >= _MIN_GLIBC
+
+
+def _mypy_package() -> Path:
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    pin = _MYPY_PINS.get(suffix) if isinstance(suffix, str) else None
+    if pin is not None and _glibc_supports_compiled():
+        return installed_tool(pin, fallback=MYPY)[1]
+    return installed_tool(MYPY)[1]
+
+
 _OMITTED_ERROR_CODE = "exhaustive-match"
 _BOOTSTRAP = (
     "import runpy, sys\n"
@@ -208,7 +240,7 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
     escapes = _escape_diagnostics(root, files)
     CheckDeadline.mark("mypy types command")
     try:
-        packages = [str(installed_tool(name)[1]) for name in _PACKAGES]
+        packages = [str(_mypy_package()), *(str(installed_tool(name)[1]) for name in _SUPPORT_PACKAGES)]
         environment = {
             "MYPYPATH": os.pathsep.join(str(root / item) for item in spec.python_import_roots),
         }

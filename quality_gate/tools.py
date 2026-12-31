@@ -284,10 +284,12 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
     return actual
 
 
-def installed_tool(name: str) -> tuple[Tool, Path]:
+def installed_tool(name: str, *, fallback: str | None = None) -> tuple[Tool, Path]:
     """The pinned tool and its verified install directory."""
     _lock, tool = _pinned_tool(name)
     directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
+    if fallback is not None and not os.path.lexists(directory):
+        return installed_tool(fallback)
     digest = _verify_tool_payload(tool, directory)
     if (resolved := resolved_tools()) is not None:
         resolved.setdefault(name, ResolvedTool(tool, directory, digest))

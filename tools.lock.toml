@@ -51,6 +51,22 @@ payload_sha256 = "b1d0f62c1addfca421da5d33484114a47a5016a9eb1434c926920e060b204f
 format = "wheel"
 binary = "mypy/__main__.py"
 
+[mypy_cp312]
+version = "1.18.2"
+url = "https://files.pythonhosted.org/packages/77/ae/6c3d2c7c61ff21f2bee938c917616c92ebf852f015fb55917fd6e2811db2/mypy-1.18.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+sha256 = "01199871b6110a2ce984bde85acd481232d17413868c9807e95c1b0739a58914"
+payload_sha256 = "b371ace8aaf1cdda09d5af0d252f230fa662e6fb862a3cbfcc7647d8769213fa"
+format = "wheel"
+binary = "mypy/__main__.py"
+
+[mypy_cp313]
+version = "1.18.2"
+url = "https://files.pythonhosted.org/packages/83/45/4798f4d00df13eae3bfdf726c9244bcb495ab5bd588c0eed93a2f2dd67f3/mypy-1.18.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+sha256 = "a431a6f1ef14cf8c144c6b14793a23ec4eae3db28277c358136e79d7d062f62d"
+payload_sha256 = "de1fd47ef5faae3e852b59e53b1efedbf299f3bffcd128a1758e2cf991935246"
+format = "wheel"
+binary = "mypy/__main__.py"
+
 [mypy_extensions]
 version = "1.2.0"
 url = "https://files.pythonhosted.org/packages/b5/99/7b1adac7e97ce7bbda34792dc6e9b2f5cc5cffd1875883f78a818b2a2687/mypy_extensions-1.2.0-py3-none-any.whl"
