@@ -235,17 +235,21 @@ ADAPTER = AdapterDescriptor(
     guidance=AdapterGuidance(
         principle="Reduce decision complexity through cohesive design and cover real behavior.",
         fixes=(
-            "Delete decisions that no requirement needs.",
-            "Move remaining decisions into tables, maps, pattern dispatch or configuration values.",
+            "Delete needless decisions and unreachable paths.",
+            "Share checks and traversals. Replace repeated decisions with a record comparison, "
+            "keyed lookup or collection operation when equivalent.",
             "Give related state and behavior one owner with a small interface.",
-            "Extract a meaningfully named helper when it is reused or independently tested.",
-            "Add a test for an uncovered behavior or failure path.",
+            "Name and share common behavior. Extract a single-caller phase only with a directly "
+            "tested contract and lower combined complexity.",
+            "Assert uncovered behavior and failures with inputs that trigger them.",
         ),
         refused=(
-            "Fragmenting a function to move complexity outside its reported span.",
+            "Moving branches into helpers or dispatch tables just to lower a score.",
+            "Disguising independent conditions as data, arithmetic or patterns.",
             "Exercising lines without asserting behavior.",
         ),
         limits=(
+            "Python can miss conditions in stored predicates, arithmetic and regular expressions.",
             'Python coverage is line-only.',
             'Python decisions are recognised by called name, not resolved imports: a user '
             'function with a measured name counts and an aliased import is not recognised.',
