@@ -29,3 +29,7 @@ load_path = ["quality_gate/elisp"]
 
 [checks.module-depth]
 adapter = "module_depth"
+
+[checks.call-owner]
+adapter = "call_owner"
+calls = ["tomllib.loads"]

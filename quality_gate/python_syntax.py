@@ -18,8 +18,9 @@ SUBPROCESS_LAUNCHES = frozenset({
     "subprocess.check_call", "subprocess.check_output",
 })
 PYTHON_EVALUATORS = frozenset("eval exec".split())
+NAMESPACE_DICT = "__dict__"
 PYTHON_NAMESPACE_FIELDS = frozenset({
-    "__builtins__", "__dict__", "__getattribute__", "__globals__", "f_globals", "modules",
+    "__builtins__", NAMESPACE_DICT, "__getattribute__", "__globals__", "f_globals", "modules",
 })
 
 

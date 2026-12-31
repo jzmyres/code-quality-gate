@@ -173,6 +173,12 @@ _ENTRIES = MappingProxyType({
         "person",
         "name the pinned tool whose expected binary path is printed",
     ),
+    "call_owner": _Entry(
+        "check",
+        "does each configured qualified callable have one production owner?",
+        "worker",
+        "require each configured low-level callable to be invoked from one production file",
+    ),
     "module_depth": _Entry(
         "check",
         "how many module-level names may other production files use from one file?",
@@ -196,6 +202,12 @@ _ENTRIES = MappingProxyType({
         "how long may a check or suite run?",
         "person",
         "set the wall-clock budget with its reason",
+    ),
+    "calls": _Entry(
+        "policy",
+        "which qualified callables require a single production owner?",
+        "person",
+        "list qualified Python callable names checked by call_owner",
     ),
     "checks": _Entry(
         "policy",

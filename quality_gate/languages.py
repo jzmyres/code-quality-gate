@@ -27,6 +27,7 @@ from .type_check import TypesSpec
 if TYPE_CHECKING:
     from . import compat_shims, embedded_programs, names, speculative_generality, swallowed_errors
     from .api_contract import ApiDriver
+    from .call_owner import Driver as CallOwnerDriver
     from .untyped_interior import Driver as UntypedInteriorDriver
 
 
@@ -113,6 +114,7 @@ class Language:
     names: _CommentDriver[names.Binding] | None = None
     types: DiagnosticDriver[TypesSpec] | None = None
     api_shape: ApiDriver | None = None
+    call_owner: CallOwnerDriver | None = None
     untyped_interior: UntypedInteriorDriver | None = None
     module_initializer: str | None = field(default=None, metadata=_FACT)
     interfaces: InterfaceDriver | None = None

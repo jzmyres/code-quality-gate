@@ -21,8 +21,8 @@ __all__ = ()
 
 _OTHER_ADAPTERS = ("inventory", "hygiene", "profile", "module_graph", "fails_first")
 _SOURCE_ADAPTERS = (
-    "api_shape", "clones", "comments", "compat_shims", "documents", "embedded_programs", "env_surface",
-    "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
+    "api_shape", "call_owner", "clones", "comments", "compat_shims", "documents", "embedded_programs",
+    "env_surface", "lint", "names", "path_scope", "secrets", "source_chars", "speculative_generality",
     "surface_owner", "swallowed_errors", "types", "untyped_interior", "variant_dispatch",
 )
 _SUITE_ADAPTERS = ("crap", "module_depth", "shape", "unused", "tests", "verification")
@@ -427,6 +427,18 @@ class RuleCatalogTests(FixtureCase):
         named = {adapter for adapter, rules in CATALOG.items() if rules}
         self.assertEqual(named, {*_OTHER_ADAPTERS, *_SOURCE_ADAPTERS, *_SUITE_ADAPTERS})
 
+    def test_call_owner_names_every_rule(self) -> None:
+        self.assertIn("call_owner", CATALOG)
+        self.write_config(_UNCHECKED_CONFIG + """
+[checks.call-owner]
+adapter = "call_owner"
+calls = ["subprocess.run"]
+""")
+        self.add_file("app.py", _APP)
+        self.add_file("other.py", _OTHER)
+        self.commit_all("shared call owner")
+        self.assert_every_rule(("call_owner",), self.reported_rules("--only", "call-owner"))
+
     def test_source_checks_name_every_rule(self) -> None:
         self.write_config(_SOURCE_CONFIG)
         self.add_file("app.py", _APP)
@@ -443,7 +455,9 @@ class RuleCatalogTests(FixtureCase):
         self.add_file("bytes.md", b"\xff\xfe\n")
         (self.repo / "link.md").symlink_to("note.md")
         self.commit_all("broken tree")
-        self.assert_every_rule(_SOURCE_ADAPTERS, self.reported_rules())
+        self.assert_every_rule(
+            tuple(name for name in _SOURCE_ADAPTERS if name != "call_owner"), self.reported_rules(),
+        )
 
     def test_inventory_names_every_rule(self) -> None:
         self.write_config(_INVENTORY_CONFIG)
