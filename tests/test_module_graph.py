@@ -4430,3 +4430,26 @@ class DefinesTestsTests(FixtureCase):
     def test_languages_without_test_definitions_hold_no_suite(self) -> None:
         self.assertFalse(self.defines_tests("sample.sh", "bash"))
         self.assertFalse(self.defines_tests("sample", None))
+
+    def test_python_discovery_and_dynamic_eval_cache_within_a_run(self) -> None:
+        from quality_gate import python_syntax
+        from quality_gate.files import ReadRecord
+        from quality_gate.python_graph import PythonImports
+
+        self.add_file("pkg/mod.py", "model.eval()\n")
+        self.add_file("pkg/dyn.py", "eval('1')\n")
+        finder = mock.Mock(wraps=python_lang._repository_finder())
+        discovery = python_lang._PythonDiscovery(PythonImports(self.repo, (".",)), finder)
+        first = discovery.origin("pkg.mod", [str(self.repo)])
+        second = discovery.origin("pkg.mod", [str(self.repo)])
+        self.assertEqual(first, second)
+        self.assertEqual(finder.call_count, 2)
+        with ReadRecord().complete():
+            with mock.patch.object(python_lang, "read_python", wraps=python_syntax.read_python) as parse:
+                self.assertEqual(python_lang.measure_dynamic_evaluations(self.repo, ["pkg/mod.py"]), [])
+                self.assertEqual(parse.call_count, 0)
+                first_dyn = python_lang.measure_dynamic_evaluations(self.repo, ["pkg/dyn.py"])
+                second_dyn = python_lang.measure_dynamic_evaluations(self.repo, ["pkg/dyn.py"])
+                self.assertEqual(first_dyn, second_dyn)
+                self.assertEqual(len(first_dyn), 1)
+                self.assertEqual(parse.call_count, 1)

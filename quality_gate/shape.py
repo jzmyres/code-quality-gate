@@ -367,6 +367,7 @@ class _ShapeReader:
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> _ShapeIndexes[FunctionShape]:
         request = ShapeSources(
             root, sources, suites=self.suites, python_import_roots=self.python_import_roots,
+            origins=False,
         )
         files = self.driver(request) if sources else {}
         return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))

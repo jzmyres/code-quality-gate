@@ -1425,6 +1425,7 @@ class ReadRecord:
     def __init__(self) -> None:
         self.failures: list[str] = []
         self._sources: dict[Path, tuple[tuple[int, ...], bytes]] = {}
+        self._dynamic: dict[tuple[Path, tuple[int, ...]], tuple[DynamicEvaluation, ...]] = {}
 
     def source_bytes(self, path: Path) -> bytes:
         """Reuse immutable input within this run while its file identity and timestamps agree."""
@@ -1436,6 +1437,25 @@ class ReadRecord:
         content = path.read_bytes()
         self._sources[path] = version, content
         return content
+
+    def cached_dynamic(
+        self, path: Path, measure: Callable[[bytes], list[DynamicEvaluation]],
+    ) -> list[DynamicEvaluation]:
+        """Reuse dynamic-evaluation results while the file's identity and timestamps agree."""
+        status = path.stat()
+        version = (status.st_dev, status.st_ino, status.st_size, status.st_mtime_ns, status.st_ctime_ns)
+        key = (path, version)
+        if key in self._dynamic:
+            return list(self._dynamic[key])
+        previous = self._sources.get(path)
+        if previous is not None and previous[0] == version:
+            content = previous[1]
+        else:
+            content = path.read_bytes()
+            self._sources[path] = version, content
+        rows = measure(content)
+        self._dynamic[key] = tuple(rows)
+        return rows
 
     @classmethod
     def current(cls) -> ReadRecord:

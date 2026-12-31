@@ -155,7 +155,7 @@ def _file_suppression_matches(token: tokenize.TokenInfo) -> list[re.Match[str]]:
     return sorted(matches, key=lambda match: match.start())
 
 
-_EVALUATOR_HINT = re.compile(rb"\b(?:eval|exec)\b")
+_EVALUATOR_HINT = re.compile(rb"(?<!\.)\b(?:eval|exec)\b|builtins")
 
 
 def _builtin_modules(nodes: list[ast.AST]) -> set[str]:
@@ -190,16 +190,18 @@ def _evaluators(node: ast.AST, modules: set[str], reads: frozenset[str]) -> froz
 
 
 def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
-    content = ReadRecord.current().source_bytes(source)
-    if content.isascii() and _EVALUATOR_HINT.search(content) is None:
-        return []
-    nodes = list(ast.walk(read_python(path, content).tree))
-    modules, reads = _builtin_modules(nodes), PYTHON_EVALUATORS - _rebound_evaluators(nodes)
-    return sorted({
-        DynamicEvaluation(path, node.lineno, name)
-        for node in nodes if isinstance(node, (ast.expr, ast.stmt))
-        for name in _evaluators(node, modules, reads)
-    })
+    def measure(content: bytes) -> list[DynamicEvaluation]:
+        if content.isascii() and _EVALUATOR_HINT.search(content) is None:
+            return []
+        nodes = list(ast.walk(read_python(path, content).tree))
+        modules, reads = _builtin_modules(nodes), PYTHON_EVALUATORS - _rebound_evaluators(nodes)
+        return sorted({
+            DynamicEvaluation(path, node.lineno, name)
+            for node in nodes if isinstance(node, (ast.expr, ast.stmt))
+            for name in _evaluators(node, modules, reads)
+        })
+
+    return ReadRecord.current().cached_dynamic(source, measure)
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:
@@ -868,7 +870,7 @@ class _UntypedCalls(AstWalker):
         self.owners = {source.rpartition(".")[0] for source in sources}
         self.names: dict[str, str] = {}
         self.returns: dict[str, str] = {}
-        self.parents = _syntax_parents(ast.walk(tree))
+        self.parents = _tree_parents((tree,))
         self.recorded: list[tuple[ast.expr, str]] = []
 
     def _qualified(self, node: ast.expr) -> str:
@@ -1276,7 +1278,7 @@ def _subsequent_reads(handler: ast.ExceptHandler, parents: dict[ast.AST, ast.AST
 
 def _python_swallowed(source: Path, path: str) -> list[swallowed_errors.Finding]:
     tree = read_python(path, source).tree
-    parents = _syntax_parents(ast.walk(tree))
+    parents = _tree_parents((tree,))
     rows = [
         row for node in parents if isinstance(node, ast.ExceptHandler)
         if (row := _swallowed_handler(path, node, _subsequent_reads(node, parents))) is not None
@@ -1324,16 +1326,35 @@ def _repository_finder() -> Callable[[str, Sequence[str]], ModuleSpec]:
 class _PythonDiscovery:
     imports: PythonImports
     find: Callable[[str, Sequence[str]], ModuleSpec]
+    _steps: dict[tuple[str, tuple[str, ...]], ModuleSpec] = field(
+        default_factory=dict, repr=False, compare=False,
+    )
+    _specs: dict[tuple[str, tuple[str, ...]], ModuleSpec | None] = field(
+        default_factory=dict, repr=False, compare=False,
+    )
 
     def spec(self, name: str, directories: Sequence[str] | None) -> ModuleSpec | None:
+        if not directories:
+            return None
+        key = (name, tuple(directories))
+        if key in self._specs:
+            return self._specs[key]
         found: ModuleSpec | None = None
+        search: Sequence[str] | None = directories
         for part in name.split("."):
-            if not directories:
+            if not search:
+                self._specs[key] = None
                 return None
-            found = self.find(part, directories)
-            directories = found.submodule_search_locations
+            step = (part, tuple(search))
+            found = self._steps.get(step)
+            if found is None:
+                found = self.find(part, search)
+                self._steps[step] = found
+            search = found.submodule_search_locations
         assert found is not None
-        return found if found.loader is not None or directories else None
+        result = found if found.loader is not None or search else None
+        self._specs[key] = result
+        return result
 
     def origin(self, name: str, directories: Sequence[str] | None) -> str | None:
         if name == "*" or (spec := self.spec(name, directories)) is None:
@@ -1616,10 +1637,16 @@ def _reference_at(
 def _loader_references(tree: ast.Module) -> Iterator[_LoaderReference]:
     for index, statement in enumerate(tree.body):
         nodes = list(ast.walk(statement))
-        parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
-        for node in nodes:
-            if isinstance(node, (ast.Name, ast.Attribute)):
-                yield from _reference_at(node, parents, index)
+        candidates = [
+            node for node in nodes
+            if (isinstance(node, ast.Name) and node.id in _LOADER_NAMES)
+            or (isinstance(node, ast.Attribute) and node.attr in _LOADER_NAMES)
+        ]
+        if not candidates:
+            continue
+        parents = _syntax_parents(nodes)
+        for node in candidates:
+            yield from _reference_at(node, parents, index)
 
 
 def _loader_reference_refusal(
@@ -1811,7 +1838,33 @@ def _ordinary_dict_builtin(nodes: list[ast.AST], table: symtable.SymbolTable) ->
 
 
 def _syntax_parents(nodes: Iterable[ast.AST]) -> dict[ast.AST, ast.AST]:
-    return {child: node for node in nodes for child in ast.iter_child_nodes(node)}
+    parents: dict[ast.AST, ast.AST] = {}
+    for node in nodes:
+        for value in node.__dict__.values():
+            if isinstance(value, ast.AST):
+                parents[value] = node
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        parents[item] = node
+    return parents
+
+
+def _tree_parents(roots: Iterable[ast.AST]) -> dict[ast.AST, ast.AST]:
+    parents: dict[ast.AST, ast.AST] = {}
+    stack = list(roots)
+    while stack:
+        node = stack.pop()
+        for value in node.__dict__.values():
+            if isinstance(value, ast.AST):
+                parents[value] = node
+                stack.append(value)
+            elif isinstance(value, list):
+                for item in value:
+                    if isinstance(item, ast.AST):
+                        parents[item] = node
+                        stack.append(item)
+    return parents
 
 
 def _exec_changes_namespace(
@@ -2005,10 +2058,9 @@ def _global_rebindings(table: symtable.SymbolTable, names: set[str]) -> set[str]
 
 
 def _module_scope_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
-    nodes = list(ast.walk(tree))
-    parents = _syntax_parents(nodes)
+    parents = _tree_parents((tree,))
     return [
-        node for node in nodes if isinstance(node, _IMPORTS) and _import_scope(node, parents) is tree
+        node for node in parents if isinstance(node, _IMPORTS) and _import_scope(node, parents) is tree
     ]
 
 
@@ -2354,17 +2406,25 @@ class _PythonSource:
 def _extract_python(
     root: Path, source: str, *,
     discovery: _PythonDiscovery | None = None, providers: dict[str, str] | None = None,
+    include_loaders: bool = True,
 ) -> _PythonSource:
     """Read imports and dynamic loader references together with their source binding context."""
     tree, table = parse_source(root, source)
     nodes = list(ast.walk(tree))
     imports = [node for node in nodes if isinstance(node, _IMPORTS)]
+    bindings = _DynamicBindings(tree, table, nodes, imports)
+    if not include_loaders:
+        return _PythonSource(imports, {}, {}, [], [], _sole_imports(table, imports), bindings)
     if discovery is None:
         discovery = _PythonDiscovery(PythonImports(root, (".",)), _repository_finder())
-    bindings = _DynamicBindings(tree, table, nodes, imports)
+    has_loader = any(
+        (isinstance(node, ast.Name) and node.id in _LOADER_NAMES)
+        or (isinstance(node, ast.Attribute) and node.attr in _LOADER_NAMES)
+        for node in nodes
+    )
     return _PythonSource(
         imports, _loader_import_positions(tree), _loader_binding_refusals(table, nodes, imports),
-        list(_loader_references(tree)),
+        list(_loader_references(tree)) if has_loader else [],
         list(bindings.calls(discovery, Path(source), providers)),
         _sole_imports(table, imports),
         bindings,
@@ -2908,6 +2968,7 @@ class _GeneralityPython(AstWalker):
         self.value_references: list[tuple[_GeneralityScope, ast.Name | ast.Attribute]] = []
         self.annotations: list[tuple[_GeneralityScope, ast.AnnAssign]] = []
         self.lexical: dict[ast.AST, _GeneralityScope] = {}
+        self._resolved: dict[tuple[_GeneralityScope, int], _GeneralityTarget] = {}
 
     @override
     def walk(self, node: ast.AST) -> None:
@@ -3143,9 +3204,14 @@ class _GeneralityPython(AstWalker):
         self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding] = frozenset(),
     ) -> _GeneralityTarget:
         key = (scope, id(node))
+        if not seen and key in self._resolved:
+            return self._resolved[key]
         if key in seen:
             return None
-        return self._resolve_node(scope, node, seen | {key})
+        result = self._resolve_node(scope, node, seen | {key})
+        if not seen:
+            self._resolved[key] = result
+        return result
 
     def _resolve_node(
         self, scope: _GeneralityScope, node: _GeneralityBinding, seen: frozenset[_SeenBinding],
@@ -4765,21 +4831,34 @@ class _LaunchModule:
         self._source = source
         self._parents = _syntax_parents(self.nodes)
         self._scopes = _launch_bindings(source, facts.bindings, self._parents)
+        self._resolved_scopes: dict[_ImportScope, dict[str, str]] = {}
+        self._module_only = len(self._scopes) <= 1 and (not self._scopes or 0 in self._scopes)
+        self._module_names = self._scopes.get(0, {})
         self.callees = {node: self.callee(node) for node in self.nodes if isinstance(node, ast.Call)}
 
     def names(self, node: ast.AST) -> dict[str, str]:
         """Give what each name in the scopes around NODE stands for, innermost last."""
+        if self._module_only:
+            return self._module_names
+        scope = _import_scope(node, self._parents)
+        if scope in self._resolved_scopes:
+            return self._resolved_scopes[scope]
         names: dict[str, str] = {}
         for line in reversed(tuple(_visible_scopes(node, self._parents))):
             names.update(self._scopes.get(line, {}))
+        self._resolved_scopes[scope] = names
         return names
 
     def callee(self, call: ast.Call) -> str:
         """Name the imported or local function CALL calls from the import root, or nothing for another."""
-        names = self.names(call)
-        if (callee_parts(call.func) or ("",))[0] not in names:
+        parts = callee_parts(call.func)
+        if not parts:
             return ""
-        name = _surface_name(call.func, names)
+        names = self.names(call)
+        first = parts[0]
+        if first not in names:
+            return ""
+        name = ".".join((names[first], *parts[1:]))
         member = name.lstrip(".")
         level = len(name) - len(member)
         package = PurePosixPath(self._source).parts[:-level] if level else ()
@@ -4970,7 +5049,7 @@ class Launches:
         root: Path, paths: list[str], contracts: ContractLookup,
     ) -> list[Launch]:
         """Read the entries of each process launch, with None where the source does not spell one."""
-        sources = {path: _extract_python(root, path) for path in paths}
+        sources = {path: _extract_python(root, path, include_loaders=False) for path in paths}
         project = _ProjectLaunches(sources, {}, contracts)
         launches = []
         for path, facts in sources.items():
@@ -6275,10 +6354,32 @@ class _ShapeOrigins:
 
 
 def _unreachable(tree: ast.Module) -> Iterator[int]:
-    for parent in ast.walk(tree):
-        for _, value in ast.iter_fields(parent):
-            if suite := _statement_list(value):
-                yield from _after_exit(suite)
+    suites: list[list[ast.stmt]] = [tree.body]
+    while suites:
+        suite = suites.pop()
+        yield from _after_exit(suite)
+        for statement in suite:
+            match statement:
+                case (
+                    ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef()
+                    | ast.With() | ast.AsyncWith()
+                ):
+                    suites.append(statement.body)
+                case ast.For() | ast.AsyncFor() | ast.While() | ast.If():
+                    suites.append(statement.body)
+                    if statement.orelse:
+                        suites.append(statement.orelse)
+                case ast.Try() | ast.TryStar():
+                    suites.append(statement.body)
+                    for handler in statement.handlers:
+                        suites.append(handler.body)
+                    if statement.orelse:
+                        suites.append(statement.orelse)
+                    if statement.finalbody:
+                        suites.append(statement.finalbody)
+                case ast.Match():
+                    for case in statement.cases:
+                        suites.append(case.body)
 
 
 def _after_exit(suite: list[ast.stmt]) -> Iterator[int]:
@@ -6303,12 +6404,13 @@ def _shape_bindings(
     bindings: _GeneralityPython,
     indexes: dict[str, FileIndex[_PythonFunction]],
     trees: Mapping[str, ast.Module],
+    *,
+    include_origins: bool = True,
 ) -> None:
     identities, methods = _shape_definitions(bindings, indexes)
     links = _shape_links(_shape_hierarchy(bindings, identities))
     external = _shape_protocol_methods(bindings, methods)
-    nodes = itertools.chain.from_iterable(ast.walk(tree) for tree in trees.values())
-    references = _shape_class_references(bindings, _syntax_parents(nodes), identities, methods)
+    references = _shape_class_references(bindings, _tree_parents(trees.values()), identities, methods)
     modules = bindings.imports.identities(trees)
     module = cache(bindings._import_scope)
     paths = {origin: scope.path for origin, scope in bindings.modules.items()}
@@ -6318,6 +6420,10 @@ def _shape_bindings(
             sites = _PythonShapeSites(path, identities, links[path])
             sites.walk(trees[path])
             tests = _shape_direct_tests(trees[path], sites.links) if index.is_test else frozenset()
+        origins = (
+            frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses())
+            if include_origins else None
+        )
         indexes[path] = replace(
             index, calls=tuple(sites.calls), strings=tuple(sites.strings), tests=tests,
             functions=tuple(
@@ -6326,7 +6432,7 @@ def _shape_bindings(
             ),
             references=(*sites.references, *references.get(path, ())),
             unreachable=tuple(sorted(_unreachable(trees[path]))), module_names=modules[path],
-            origins=frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses()),
+            origins=origins,
         )
 
 
@@ -6366,7 +6472,7 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFun
         for path, tree in trees.items()
     }
     if sources.history is None:
-        _shape_bindings(_lexical_bindings(sources, trees), indexes, trees)
+        _shape_bindings(_lexical_bindings(sources, trees), indexes, trees, include_origins=sources.origins)
     elif sources.history == "calls":
         _spelled_calls(indexes, trees)
     return indexes

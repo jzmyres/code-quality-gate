@@ -41,6 +41,8 @@ def _embedded_python_literals(node: ast.AST) -> Iterator[tuple[int, str]]:
 
 def _python_program_definitions(text: str) -> int:
     """Count functions and classes when TEXT is Python, else zero."""
+    if "def" not in text and "class" not in text:
+        return 0
     try:
         program = read_python("<embedded>", text).tree
     except SourceReadError:

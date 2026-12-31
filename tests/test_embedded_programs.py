@@ -347,6 +347,16 @@ class EmbeddedProgramsTests(FixtureCase):
         self.assertEqual(_shell_program_definitions("func\\\ntion f { :; }", "sample.sh:1"), 1)
         self.assertEqual(_shell_program_definitions("fu\\\nn\\\nc\\\ntion f { :; }", "sample.sh:2"), 1)
 
+    def test_program_parsers_prefilter_strings_without_definition_markers(self) -> None:
+        from quality_gate import python_programs, shell_lang
+
+        with mock.patch.object(python_programs, "read_python") as parse_python:
+            self.assertEqual(python_programs._python_program_definitions("plain value"), 0)
+        parse_python.assert_not_called()
+        with mock.patch.object(shell_lang, "_bash_accepts") as bash_check:
+            self.assertEqual(shell_lang._shell_program_definitions("loss (train)", "sample.sh:1"), 0)
+        bash_check.assert_not_called()
+
     def test_bash_syntax_check_failure_is_an_error(self) -> None:
         from quality_gate import shell_lang
         from quality_gate.runner import RunResult

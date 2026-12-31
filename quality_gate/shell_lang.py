@@ -1399,6 +1399,7 @@ def _shell_json_nodes(document: JsonValue) -> Iterator[JsonObject]:
 
 
 _SHELL_SYNTAX_BUDGET_SECONDS = 30
+_SHELL_FUNCTION_HINT = re.compile(r"\([ \t]*\)|function")
 
 
 def _bash_accepts(text: str, path: str) -> bool:
@@ -1422,7 +1423,7 @@ def _bash_accepts(text: str, path: str) -> bool:
 
 
 def _shell_program_definitions(text: str, path: str) -> int:
-    if "(" not in text and "function" not in text.replace("\\\n", ""):
+    if _SHELL_FUNCTION_HINT.search(text.replace("\\\n", "")) is None:
         return 0
     if not _bash_accepts(text, path):
         return 0

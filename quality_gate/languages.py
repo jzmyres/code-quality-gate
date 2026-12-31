@@ -548,6 +548,7 @@ class ShapeSources:
     python_import_roots: tuple[str, ...] = field(kw_only=True)
     suites: frozenset[str] = frozenset()
     history: Literal["definitions", "calls"] | None = field(default=None, kw_only=True)
+    origins: bool = field(default=True, kw_only=True)
 
 
 type ShapeDriver = Callable[[ShapeSources], Mapping[str, FileIndex[FunctionShape]]]
