@@ -18,10 +18,10 @@ from .adapter_core import (
     adapter_selection,
     language_measurement,
     run_readers,
-    skip_language,
 )
 from .files import (
     DynamicEvaluation,
+    MeasurementUnavailableError,
     partition_languages,
     select_files,
     source_languages,
@@ -51,9 +51,14 @@ class CallEvidence:
     enclosing: str
     status: Literal["resolved", "ambiguous"]
     detail: str = ""
+    same_file_only: bool = False
 
 
 type Driver = Callable[[Path, list[str], tuple[str, ...], frozenset[str]], list[CallEvidence]]
+
+
+def _supported_languages() -> frozenset[str]:
+    return frozenset(language for rule in ADAPTER.rules for language in rule.languages)
 
 
 def _validate_target(table: PolicyTable, index: int, value: str, seen: set[str]) -> str:
@@ -89,20 +94,15 @@ def _parse_spec(raw: RawTable, root: Path, path: Path, key: str) -> ParsedSpec:
 
 
 def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
-    """Report the selected language partitions that supply a call_owner reader."""
-    selected, _ = select_files(
-        context.config, context.check, context.files, context.classes, context.language_drivers,
-    )
+    """Report applicable language partitions, preserving missing readers for the ledger."""
+    selected, _ = select_files(context.config, context.check, context.files, context.classes)
     partitioned = partition_languages(source_languages(context.root, selected, context.classes))
-    driver_for: Callable[[str | None], Driver] = partial(
-        language_measurement, context.language_drivers, ADAPTER.name,
-    )
-    return dict(run_readers(
-        partitioned,
-        driver_for,
-        lambda language, _driver, paths: [(language, paths)],
-        missing=skip_language,
-    ))
+    supported = _supported_languages()
+    return {
+        language: paths
+        for language, paths in partitioned.items()
+        if language in supported
+    }
 
 
 def _owner_finding(
@@ -166,6 +166,8 @@ def _aggregate(
         if len(owners) > 1:
             findings.append(_owner_finding(target, owners))
         for site in ambiguous[target]:
+            if site.same_file_only and site.path in owners:
+                continue
             reason = site.detail or f"ambiguous call to {target}"
             not_measured.append(f"{site.path}:{site.line}: {target}: {reason}")
             unmeasured_sites.append(DynamicEvaluation(site.path, site.line, reason))
@@ -182,17 +184,43 @@ def _run(context: AdapterContext) -> CheckResult:
         language_measurement, context.language_drivers, ADAPTER.name,
     )
     partitioned = partition_languages(source_languages(context.root, selected, context.classes))
+    supported = _supported_languages()
+    applicable = {
+        language: paths for language, paths in partitioned.items() if language in supported
+    }
+    missing_readers: list[str] = []
+
+    def record_missing(
+        language: str | None, paths: list[str], error: MeasurementUnavailableError,
+    ) -> tuple[CallEvidence, ...]:
+        missing_readers.append(f"{error} ({len(paths)} {language} files)")
+        return ()
+
     try:
         rows = run_readers(
-            partitioned,
+            applicable,
             driver_for,
             lambda _language, driver, paths: driver(
                 context.root, sorted(paths), context.config.python_import_roots, frozenset(spec.calls),
             ),
-            missing=skip_language,
+            missing=record_missing,
         )
     except (GateError, OSError, SyntaxError, ValueError, RecursionError) as error:
         return run.failed(error)
+
+    if missing_readers:
+        owner_map: dict[str, list[str]] = {target: [] for target in sorted(spec.calls)}
+        payload = measurement_payload({
+            "owners": owner_map,
+            "findings": [],
+            "not_measured": missing_readers,
+        })
+        result = run.judge([], "call_owner reader unavailable", payload)
+        result.record_gap("no call_owner reader", len(missing_readers), source="not_measured")
+        result.outcome = "unsupported"
+        result.satisfied = False
+        result.reason = "\n".join(missing_readers)
+        return result
 
     findings, owner_map, not_measured, unmeasured_sites = _aggregate(spec.calls, rows)
     payload = measurement_payload({
@@ -258,8 +286,11 @@ ADAPTER = AdapterDescriptor(
             "Arbitrary instance-method dispatch, general points-to analysis, monkey-patching and "
             "unrestricted higher-order callback flow are outside this check.",
             "Test files and non-code files do not count as production owners.",
-            "Configured targets with zero resolved production calls and relevant ambiguous or "
-            "dynamic lookups withhold a clean result.",
+            "Dynamic lookup tracking follows simple attribute, alias, getattr, vars, globals, "
+            "locals and sys.modules chains for configured targets and their owner modules, while "
+            "unrelated root-package lookups pass.",
+            "Configured targets with zero resolved production calls and relevant ambiguous, "
+            "cyclic or dynamic lookups withhold a clean result.",
         ),
     ),
     rules=CatalogRule.catalog(("python",), _RULE_ID),

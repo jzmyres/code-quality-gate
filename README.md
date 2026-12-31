@@ -49,9 +49,11 @@ exactly one production file:
 Each entry in `calls` must be a unique qualified callable name with at least two identifier
 segments. The gate infers the owner from resolved production call sites across the whole tree and
 reports one `call_owner/multiple-owners` finding per target with value `owners - 1`. Test files and
-non-code languages are excluded. Unresolved ambiguities, dynamic lookups of configured targets and
-targets with zero resolved production calls withhold a clean result. The check does not pin which
-file must own a target, accept owner lists or exemptions, or inspect instance-method dispatch by
+non-code languages are excluded. Unresolved ambiguities, cyclic re-exports, dynamic lookups tracked
+through simple attribute, alias, `getattr`, `vars`, `globals`, `locals` and `sys.modules` chains
+for configured targets and their owner modules, and targets with zero resolved production calls
+withhold a clean result. Unrelated root-package lookups pass. The check does not pin which file
+must own a target, accept owner lists or exemptions, or inspect instance-method dispatch by
 attribute suffix. Omitting the check disables it with no extra work.
 
 ## Daily use

@@ -2,17 +2,23 @@
 from __future__ import annotations
 
 import dataclasses
+import importlib
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from support import (
-    BASE_CONFIG, PARTIAL_EXIT, FixtureCase, fixture_context, output, report_array, report_object,
-    report_rows, report_text,
+    BASE_CONFIG,
+    PARTIAL_EXIT,
+    FixtureCase,
+    fixture_context,
+    report_array,
+    report_object,
+    report_rows,
+    report_text,
 )
 
-from quality_gate import adapters, call_owner, policy, python_call_owner, python_syntax
-from quality_gate.call_owner import CallEvidence
+from quality_gate import adapters, checks, ledger, policy, python_syntax
 
 __all__ = ()
 
@@ -23,7 +29,7 @@ def _config(calls: list[str] | None = None, *, extra: str = "", import_roots: li
         roots = ", ".join(f'"{root}"' for root in import_roots)
         prefix = f"python_import_roots = [{roots}]\n" + prefix
     if calls is None:
-        return prefix + "\n[checks.call-owner]\nadapter = \"call_owner\"\n" + extra
+        return prefix + '\n[checks.call-owner]\nadapter = "call_owner"\n' + extra
     formatted = ", ".join(f'"{name}"' for name in calls)
     return prefix + f'\n[checks.call-owner]\nadapter = "call_owner"\ncalls = [{formatted}]\n' + extra
 
@@ -33,7 +39,14 @@ def _location_paths(finding: dict[str, object]) -> list[str]:
 
 
 class CallOwnerPolicyTests(FixtureCase):
+    def _expect_config_error(self, config_text: str, expected: str) -> None:
+        self.write_config(config_text)
+        result = self.run_qg("check", "--only", "call-owner")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(expected, result.stderr)
+
     def test_valid_opt_in_and_descriptor_contract(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
         descriptor = adapters.ADAPTERS["call_owner"]
         self.assertEqual(descriptor.name, "call_owner")
         self.assertEqual(descriptor.keys, ("calls",))
@@ -51,33 +64,59 @@ class CallOwnerPolicyTests(FixtureCase):
         self.assertEqual(tuple(rule.id for rule in descriptor.rules), ("multiple-owners",))
         self.assertEqual(descriptor.rules[0].languages, ("python",))
         self.write_config(_config(["sqlite3.connect", "subprocess.Popen"]))
-        loaded = adapters.load_config(self.repo)
-        check = loaded.checks["call-owner"]
+        check = adapters.load_config(self.repo).checks["call-owner"]
         self.assertEqual(check.metric_version, "call-owner/1")
         self.assertEqual(check.evidence, ("static",))
         self.assertEqual(check.threshold, 0)
 
-    def test_omitted_check_adds_no_call_owner_work(self) -> None:
-        self.write_config(BASE_CONFIG)
+    def test_omitted_check_never_invokes_registered_driver(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
         self.add_file("app.py", "import sqlite3\nsqlite3.connect('a.db')\n")
-        with mock.patch.object(python_call_owner, "measure_call_owner") as measure:
-            result, document = self.run_json("--only", "smoke")
-        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
-        measure.assert_not_called()
-        self.assertNotIn("call-owner", [row["id"] for row in report_rows(document, "checks")])
+        original = adapters.LANGUAGE_DRIVERS["python"]
+        bound = original.call_owner
+        assert bound is not None
+        spy = mock.Mock(wraps=bound)
+        patched = dict(adapters.LANGUAGE_DRIVERS)
+        patched["python"] = dataclasses.replace(original, call_owner=spy)
+
+        self.write_config(BASE_CONFIG)
+        omitted_cfg = adapters.load_config(self.repo)
+        with mock.patch.object(checks, "language_drivers", return_value=patched):
+            for identifier in omitted_cfg.checks:
+                checks._run_check(
+                    omitted_cfg.checks[identifier],
+                    workspace=checks._CheckWorkspace(
+                        root=self.repo, config=omitted_cfg, files=["app.py"], classes={"app.py": "python"},
+                    ),
+                    execution=checks._CheckExecution(prior={}),
+                    destination=checks._CheckDestination(prefix=identifier, evidence_dir=self.repo),
+                )
+        spy.assert_not_called()
+
+        self.write_config(_config(["sqlite3.connect"]))
+        enabled_cfg = adapters.load_config(self.repo)
+        with mock.patch.object(checks, "language_drivers", return_value=patched):
+            checks._run_check(
+                enabled_cfg.checks["call-owner"],
+                workspace=checks._CheckWorkspace(
+                    root=self.repo, config=enabled_cfg, files=["app.py"], classes={"app.py": "python"},
+                ),
+                execution=checks._CheckExecution(prior={}),
+                destination=checks._CheckDestination(prefix="call-owner", evidence_dir=self.repo),
+            )
+        spy.assert_called_once()
 
     def test_missing_and_empty_calls_are_rejected(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
         for text, expected in (
             (_config(None), "checks.call-owner.calls"),
             (_config([]), "an empty list"),
         ):
             with self.subTest(expected=expected):
-                self.write_config(text)
-                result = self.run_qg("check", "--only", "call-owner")
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(expected, result.stderr)
+                self._expect_config_error(text, expected)
 
     def test_invalid_target_spellings_and_duplicates_are_rejected(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
         cases = [
             (["connect"], "calls[0]"),
             (["sqlite3.*"], "calls[0]"),
@@ -93,12 +132,10 @@ class CallOwnerPolicyTests(FixtureCase):
         ]
         for targets, expected in cases:
             with self.subTest(targets=targets):
-                self.write_config(_config(targets))
-                result = self.run_qg("check", "--only", "call-owner")
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(expected, result.stderr)
+                self._expect_config_error(_config(targets), expected)
 
     def test_unknown_policy_keys_are_rejected(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
         for extra_key in (
             'owner_modules = ["a.py"]\n',
             'allowed_sites = ["a.py"]\n',
@@ -107,23 +144,68 @@ class CallOwnerPolicyTests(FixtureCase):
         ):
             key_name = extra_key.split("=", maxsplit=1)[0].strip()
             with self.subTest(key=key_name):
-                self.write_config(_config(["sqlite3.connect"], extra=extra_key))
-                result = self.run_qg("check", "--only", "call-owner")
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertIn(f"checks.call-owner.{key_name}: unknown key", result.stderr)
+                self._expect_config_error(
+                    _config(["sqlite3.connect"], extra=extra_key),
+                    f"checks.call-owner.{key_name}: unknown key",
+                )
 
 
 class CallOwnerResolutionTests(FixtureCase):
-    def run_check(
+    def _run_check(
         self,
         calls: list[str],
         *,
         import_roots: list[str] | None = None,
         extra_flags: tuple[str, ...] = (),
     ) -> tuple[int, dict[str, object], str]:
+        self.assertIn("call_owner", adapters.ADAPTERS)
         self.write_config(_config(calls, import_roots=import_roots))
         result, document = self.run_json("--only", "call-owner", *extra_flags)
         return result.returncode, self.check_by_id(document, "call-owner"), result.stderr
+
+    def _assert_passes(
+        self, calls: list[str], *, import_roots: list[str] | None = None,
+    ) -> dict[str, object]:
+        code, check, stderr = self._run_check(calls, import_roots=import_roots)
+        self.assertEqual(code, PARTIAL_EXIT, stderr)
+        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True), stderr)
+        self.assertEqual(report_rows(check, "findings"), [])
+        self.assertEqual(report_array(check, "measurement", "not_measured"), [])
+        return check
+
+    def _assert_unsupported(
+        self,
+        calls: list[str],
+        needle: str,
+        *,
+        import_roots: list[str] | None = None,
+    ) -> dict[str, object]:
+        code, check, stderr = self._run_check(calls, import_roots=import_roots)
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False), stderr)
+        not_measured = report_array(check, "measurement", "not_measured")
+        self.assertTrue(any(needle in str(item) for item in not_measured), not_measured)
+        return check
+
+    def _assert_owners(
+        self,
+        calls: list[str],
+        expected_paths: list[str],
+        *,
+        subject: str | None = None,
+        import_roots: list[str] | None = None,
+        extra_flags: tuple[str, ...] = (),
+    ) -> dict[str, object]:
+        code, check, stderr = self._run_check(calls, import_roots=import_roots, extra_flags=extra_flags)
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False), stderr)
+        findings = report_rows(check, "findings")
+        self.assertEqual(len(findings), 1, findings)
+        self.assertEqual(findings[0]["rule"], "call_owner/multiple-owners")
+        self.assertEqual(findings[0]["subject"], subject or calls[0])
+        self.assertEqual(findings[0]["value"], len(expected_paths) - 1)
+        self.assertEqual(_location_paths(findings[0]), expected_paths)
+        return findings[0]
 
     def test_single_owner_multiple_calls_passes(self) -> None:
         self.add_file(
@@ -132,245 +214,266 @@ class CallOwnerResolutionTests(FixtureCase):
             "def first():\n    return sqlite3.connect('a.db')\n"
             "def second():\n    return sqlite3.connect('b.db')\n",
         )
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, PARTIAL_EXIT, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
-        self.assertEqual(report_rows(check, "findings"), [])
-        self.assertEqual(report_array(check, "measurement", "not_measured"), [])
+        self._assert_passes(["sqlite3.connect"])
 
     def test_two_and_five_owners_report_exact_cardinality(self) -> None:
         self.add_file("one.py", "import sqlite3\nsqlite3.connect('1.db')\n")
         self.add_file("two.py", "from sqlite3 import connect\nconnect('2.db')\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("fail", False))
-        findings = report_rows(check, "findings")
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(findings[0]["rule"], "call_owner/multiple-owners")
-        self.assertEqual(findings[0]["subject"], "sqlite3.connect")
-        self.assertEqual(findings[0]["value"], 1)
-        self.assertIn("sqlite3.connect has 2 production owners", report_text(findings[0], "message"))
-        self.assertIn("one.py:2", report_text(findings[0], "message"))
-        self.assertIn("two.py:2", report_text(findings[0], "message"))
+        finding = self._assert_owners(["sqlite3.connect"], ["one.py", "two.py"])
+        message = report_text(finding, "message")
+        self.assertIn("sqlite3.connect has 2 production owners", message)
+        self.assertIn("one.py:2", message)
+        self.assertIn("two.py:2", message)
 
         for name in ("three", "four", "five"):
             self.add_file(f"{name}.py", "import sqlite3 as db\ndb.connect('x.db')\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(findings[0]["value"], 4)
+        self._assert_owners(
+            ["sqlite3.connect"],
+            ["five.py", "four.py", "one.py", "three.py", "two.py"],
+        )
 
     def test_multiple_targets_are_judged_independently(self) -> None:
         self.add_file("db.py", "import sqlite3\nsqlite3.connect('a.db')\n")
         self.add_file("p1.py", "import subprocess\nsubprocess.Popen(['echo'])\n")
         self.add_file("p2.py", "from subprocess import Popen\nPopen(['echo'])\n")
-        code, check, stderr = self.run_check(["sqlite3.connect", "subprocess.Popen"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual([item["subject"] for item in findings], ["subprocess.Popen"])
-        self.assertEqual(findings[0]["value"], 1)
+        self._assert_owners(
+            ["sqlite3.connect", "subprocess.Popen"], ["p1.py", "p2.py"], subject="subprocess.Popen",
+        )
 
     def test_aliases_local_imports_and_single_binding_aliases(self) -> None:
-        self.add_file(
-            "a.py",
-            "import sqlite3 as db\n"
-            "def f():\n    return db.connect('a.db')\n",
-        )
+        self.add_file("a.py", "import sqlite3 as db\ndef f():\n    return db.connect('a.db')\n")
         self.add_file(
             "b.py",
-            "def f():\n"
-            "    from sqlite3 import connect as open_db\n"
-            "    factory = open_db\n"
-            "    return factory('b.db')\n",
+            "def f():\n    from sqlite3 import connect as open_db\n"
+            "    factory = open_db\n    return factory('b.db')\n",
         )
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual(findings[0]["value"], 1)
-        self.assertEqual(_location_paths(findings[0]), ["a.py", "b.py"])
+        self._assert_owners(["sqlite3.connect"], ["a.py", "b.py"])
 
     def test_relative_imports_package_reexports_and_qualified_module_alias(self) -> None:
         self.add_file("src/pkg/__init__.py", "from .engine import open_conn as connect_db\n")
         self.add_file("src/pkg/engine.py", "def open_conn():\n    return 1\n")
         self.add_file("src/pkg/sub/a.py", "from .. import engine\nengine.open_conn()\n")
         self.add_file("src/pkg/sub/b.py", "from pkg import connect_db\nconnect_db()\n")
-        code, check, stderr = self.run_check(["pkg.engine.open_conn"], import_roots=["src"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual(findings[0]["subject"], "pkg.engine.open_conn")
-        self.assertEqual(findings[0]["value"], 1)
-        self.assertEqual(_location_paths(findings[0]), ["src/pkg/sub/a.py", "src/pkg/sub/b.py"])
+        self._assert_owners(
+            ["pkg.engine.open_conn"], ["src/pkg/sub/a.py", "src/pkg/sub/b.py"], import_roots=["src"],
+        )
 
-    def test_reexport_cycle_terminates_cleanly(self) -> None:
+    def test_import_after_conditional_late_global_and_defining_module_call(self) -> None:
+        self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a')\n")
+        self.add_file(
+            "after_branch.py",
+            "if __debug__:\n    pass\nimport sqlite3\ndef f():\n    return sqlite3.connect('b')\n",
+        )
+        self._assert_owners(["sqlite3.connect"], ["after_branch.py", "owner.py"])
+
+        (self.repo / "after_branch.py").unlink()
+        self.add_file(
+            "late_global.py",
+            "def f():\n    return sqlite3.connect('b')\nimport sqlite3\nf()\n",
+        )
+        self._assert_owners(["sqlite3.connect"], ["late_global.py", "owner.py"])
+
+        self.add_file("src/lib.py", "def op():\n    return 1\ndef caller():\n    return op()\n")
+        self.add_file("src/other.py", "from lib import op\nop()\n")
+        self._assert_owners(["lib.op"], ["src/lib.py", "src/other.py"], import_roots=["src"])
+
+    def test_class_comprehension_and_lambda_skip_class_locals(self) -> None:
+        self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a')\n")
+        self.add_file(
+            "cls_comp.py",
+            "from sqlite3 import connect\n"
+            "class Box:\n"
+            "    connect = str\n"
+            "    xs = [connect('b') for _ in range(1)]\n",
+        )
+        self._assert_owners(["sqlite3.connect"], ["cls_comp.py", "owner.py"])
+
+        (self.repo / "cls_comp.py").unlink()
+        self.add_file(
+            "cls_lambda.py",
+            "from sqlite3 import connect\n"
+            "class Box:\n"
+            "    connect = str\n"
+            "    fn = lambda self: connect('b')\n",
+        )
+        self._assert_owners(["sqlite3.connect"], ["cls_lambda.py", "owner.py"])
+
+    def test_reexport_cycles_terminate_and_withhold_certainty_for_target(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        reader = importlib.import_module("quality_gate.python_call_owner")
         self.add_file("src/pkg/a.py", "from .b import target\n")
         self.add_file("src/pkg/b.py", "from .a import target\n")
         self.add_file("src/pkg/c.py", "from .a import target\ntarget()\n")
-        evidence = python_call_owner.measure_call_owner(
+        self.add_file("src/pkg/x.py", "from .y import helper\n")
+        self.add_file("src/pkg/y.py", "from .x import helper\n")
+        self.add_file("src/pkg/z.py", "from .x import helper\nhelper()\n")
+        evidence = reader.measure_call_owner(
             self.repo,
-            ["src/pkg/a.py", "src/pkg/b.py", "src/pkg/c.py"],
+            [
+                "src/pkg/a.py", "src/pkg/b.py", "src/pkg/c.py",
+                "src/pkg/x.py", "src/pkg/y.py", "src/pkg/z.py",
+            ],
             ("src",),
             frozenset({"pkg.a.target"}),
         )
         self.assertEqual([row.path for row in evidence], ["src/pkg/c.py"])
-        self.assertEqual(evidence[0].status, "resolved")
+        self.assertEqual(evidence[0].status, "ambiguous")
+        self.assertIn("cycle", evidence[0].detail)
 
     def test_target_configured_as_reexport_matches_direct_and_reexport_calls(self) -> None:
         self.add_file("src/pkg/__init__.py", "from .real import open_conn\n")
         self.add_file("src/pkg/real.py", "def open_conn():\n    return 1\n")
         self.add_file("src/u1.py", "from pkg import open_conn\nopen_conn()\n")
         self.add_file("src/u2.py", "from pkg.real import open_conn\nopen_conn()\n")
-        code, check, stderr = self.run_check(["pkg.open_conn"], import_roots=["src"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual(findings[0]["subject"], "pkg.open_conn")
-        self.assertEqual(findings[0]["value"], 1)
+        self._assert_owners(["pkg.open_conn"], ["src/u1.py", "src/u2.py"], import_roots=["src"])
 
     def test_constructors_decorators_references_and_suffix_non_matches(self) -> None:
         self.add_file(
             "real_one.py",
             "import torch.cuda\n"
             "def make(value):\n"
-            "    if isinstance(value, torch.cuda.CUDAGraph):\n"
-            "        return None\n"
+            "    if isinstance(value, torch.cuda.CUDAGraph):\n        return None\n"
             "    return torch.cuda.CUDAGraph()\n",
         )
-        self.add_file(
-            "dec_one.py",
-            "import pkg\n"
-            "@pkg.register()\n"
-            "def first():\n    pass\n",
-        )
-        self.add_file(
-            "dec_two.py",
-            "from pkg import register\n"
-            "@register\n"
-            "def second():\n    pass\n",
-        )
+        self.add_file("dec_one.py", "import pkg\n@pkg.register()\ndef first():\n    pass\n")
+        self.add_file("dec_two.py", "from pkg import register\n@register\ndef second():\n    pass\n")
         self.add_file(
             "unrelated.py",
-            "class Local:\n"
-            "    def CUDAGraph(self):\n        return 1\n"
+            "class Local:\n    def CUDAGraph(self):\n        return 1\n"
             "    def use(self, obj):\n        return (self.CUDAGraph(), obj.CUDAGraph())\n"
-            "def register():\n    return 2\n"
-            "register()\n",
+            "def register():\n    return 2\nregister()\n",
         )
-        code, check, stderr = self.run_check(["torch.cuda.CUDAGraph", "pkg.register"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual([item["subject"] for item in findings], ["pkg.register"])
-        self.assertEqual(_location_paths(findings[0]), ["dec_one.py", "dec_two.py"])
+        self._assert_owners(
+            ["torch.cuda.CUDAGraph", "pkg.register"], ["dec_one.py", "dec_two.py"], subject="pkg.register",
+        )
 
     def test_shadowing_closures_lambdas_comprehensions_and_class_scope(self) -> None:
         self.add_file(
             "owner.py",
-            "import sqlite3\n"
-            "class Box:\n"
-            "    sqlite3 = None\n"
-            "    def method(self):\n"
-            "        return sqlite3.connect('a.db')\n",
+            "import sqlite3\nclass Box:\n    sqlite3 = None\n"
+            "    def method(self):\n        return sqlite3.connect('a.db')\n",
         )
         self.add_file(
             "shadowed.py",
-            "import sqlite3\n"
-            "from sqlite3 import connect\n"
-            "def param_shadow(sqlite3, connect):\n"
-            "    return sqlite3.connect('a'), connect('b')\n"
-            "def reassign_shadow():\n"
-            "    factory = sqlite3.connect\n"
-            "    factory = lambda path: path\n"
-            "    return factory('a')\n"
+            "import sqlite3\nfrom sqlite3 import connect\n"
+            "def param_shadow(sqlite3, connect):\n    return sqlite3.connect('a'), connect('b')\n"
+            "def reassign_shadow():\n    factory = sqlite3.connect\n"
+            "    factory = lambda path: path\n    return factory('a')\n"
             "fn = lambda connect: connect('a')\n"
             "items = [connect('a') for connect in [str]]\n",
         )
         self.add_file(
             "closure.py",
-            "import sqlite3\n"
-            "def outer():\n"
-            "    factory = sqlite3.connect\n"
-            "    def inner():\n"
-            "        return factory('b.db')\n"
-            "    return inner\n",
+            "import sqlite3\ndef outer():\n    factory = sqlite3.connect\n"
+            "    def inner():\n        return factory('b.db')\n    return inner\n",
         )
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual(_location_paths(findings[0]), ["closure.py", "owner.py"])
+        self._assert_owners(["sqlite3.connect"], ["closure.py", "owner.py"])
 
-    def test_conditional_imports_and_same_target_branches(self) -> None:
+    def test_conditional_alternatives_facade_reexports_and_ifexp(self) -> None:
         self.add_file(
             "same.py",
             "def load(flag):\n"
-            "    if flag:\n"
-            "        import sqlite3 as db\n"
-            "    else:\n"
-            "        import sqlite3 as db\n"
+            "    if flag:\n        import sqlite3 as db\n"
+            "    else:\n        import sqlite3 as db\n"
             "    return db.connect('a.db')\n",
         )
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, PARTIAL_EXIT, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
+        self._assert_passes(["sqlite3.connect"])
 
         self.add_file(
-            "ambig.py",
-            "def load(flag):\n"
-            "    if flag:\n"
-            "        from sqlite3 import connect as open_db\n"
-            "    else:\n"
-            "        from other import connect as open_db\n"
-            "    return open_db('a.db')\n",
+            "ambig_mod.py",
+            "def f(flag):\n"
+            "    if flag:\n        import sqlite3 as db\n"
+            "    else:\n        import other as db\n"
+            "    return db.connect('b')\n",
         )
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
-        not_measured = report_array(check, "measurement", "not_measured")
-        self.assertTrue(any("ambig.py:6" in str(item) for item in not_measured), not_measured)
+        self._assert_unsupported(["sqlite3.connect"], "ambig_mod.py:6")
 
-    def test_dynamic_lookups_withhold_pass_without_flagging_unrelated_code(self) -> None:
-        self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a.db')\n")
-        self.add_file("unrelated.py", "def read(obj, key):\n    return getattr(obj, key)\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, PARTIAL_EXIT, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
+        (self.repo / "ambig_mod.py").unlink()
+        self.add_file(
+            "ifexp.py",
+            "import sqlite3\n"
+            "def alt(x):\n    return x\n"
+            "def f(flag):\n    fn = sqlite3.connect if flag else alt\n    return fn('b')\n",
+        )
+        self._assert_unsupported(["sqlite3.connect"], "ifexp.py:6")
 
-        self.add_file("dyn.py", "import sqlite3\nfn = getattr(sqlite3, 'connect')\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
-        not_measured = report_array(check, "measurement", "not_measured")
-        self.assertTrue(any("dyn.py:2" in str(item) for item in not_measured), not_measured)
+        (self.repo / "ifexp.py").unlink()
+        self.add_file("src/facade.py", "from sqlite3 import connect\n")
+        self.add_file(
+            "src/bridge.py",
+            "def load(flag):\n    pass\n"
+            "if True:\n    pass\n"
+            "if __debug__:\n    from facade import connect\n"
+            "else:\n    from other import connect\n",
+        )
+        self.add_file("src/user.py", "from bridge import connect\nconnect('b')\n")
+        self._assert_unsupported(["sqlite3.connect"], "src/user.py:2", import_roots=["src"])
 
-    def test_root_package_dynamic_lookup_ignores_unrelated_deep_target(self) -> None:
+    def test_dynamic_lookup_chains_and_negative_controls(self) -> None:
         self.add_file("graph.py", "import torch.cuda\ntorch.cuda.CUDAGraph()\n")
         self.add_file("dtype.py", "import torch\ndef get_dtype(name):\n    return getattr(torch, name)\n")
-        code, check, stderr = self.run_check(["torch.cuda.CUDAGraph"])
-        self.assertEqual(code, PARTIAL_EXIT, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
-        self.add_file(
-            "dyn_cuda.py",
-            "import torch.cuda\ndef lookup(name):\n    return getattr(torch.cuda, name)\n",
-        )
-        code, check, stderr = self.run_check(["torch.cuda.CUDAGraph"])
-        self.assertEqual(code, 1, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
-        not_measured = report_array(check, "measurement", "not_measured")
-        self.assertTrue(any("dyn_cuda.py:3" in str(item) for item in not_measured), not_measured)
+        self._assert_passes(["torch.cuda.CUDAGraph"])
+
+        cases = [
+            ("esc_const.py", "import torch\ngetattr(torch, 'cuda').CUDAGraph()\n", "esc_const.py:2"),
+            (
+                "esc_alias.py",
+                "import torch\ndef f(var):\n    m = getattr(torch, var)\n    return m.CUDAGraph()\n",
+                "esc_alias.py:4",
+            ),
+            (
+                "dyn_cuda.py",
+                "import torch.cuda\ndef f(name):\n    return getattr(torch.cuda, name)\n",
+                "dyn_cuda.py:3",
+            ),
+        ]
+        for filename, source, needle in cases:
+            with self.subTest(filename=filename):
+                self.add_file(filename, source)
+                self._assert_unsupported(["torch.cuda.CUDAGraph"], needle)
+                (self.repo / filename).unlink()
+
+    def test_namespace_lookups_vars_constant_key_and_reexport_owner_dynamic(self) -> None:
+        self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a')\n")
+        self.add_file("vars_const.py", "import sqlite3\nver = vars(sqlite3)['sqlite_version']\n")
+        self.add_file("unrelated.py", "def read(obj, key):\n    return getattr(obj, key)\n")
+        self._assert_passes(["sqlite3.connect"])
+
+        cases = [
+            ("glob.py", "import sqlite3\nglobals()['sqlite3'].connect('b')\n", "glob.py:2"),
+            (
+                "mods.py",
+                "from sys import modules as mods\nmods['sqlite3'].connect('b')\n",
+                "mods.py:2",
+            ),
+            (
+                "loc.py",
+                "from sqlite3 import connect\ndef f():\n    return locals()['connect']('b')\n",
+                "loc.py:3",
+            ),
+        ]
+        for filename, source, needle in cases:
+            with self.subTest(filename=filename):
+                self.add_file(filename, source)
+                self._assert_unsupported(["sqlite3.connect"], needle)
+                (self.repo / filename).unlink()
+
+        (self.repo / "owner.py").unlink()
+        self.add_file("src/pkg/__init__.py", "from sqlite3 import connect as open_conn\n")
+        self.add_file("src/use.py", "from pkg import open_conn\nopen_conn('a')\n")
+        self.add_file("src/dyn.py", "import sqlite3\ndef f(name):\n    return getattr(sqlite3, name)\n")
+        self._assert_unsupported(["pkg.open_conn"], "src/dyn.py:3", import_roots=["src"])
 
     def test_stale_target_and_test_only_target_are_unmeasured(self) -> None:
         self.add_file("app.py", "def ok():\n    return 1\n")
         self.add_file("tests/test_app.py", "import sqlite3\nsqlite3.connect('test.db')\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"])
-        self.assertEqual(code, 1, stderr)
-        self.assertEqual((check["outcome"], check["satisfied"]), ("unsupported", False))
-        not_measured = report_array(check, "measurement", "not_measured")
-        self.assertTrue(
-            any("sqlite3.connect: no resolved production calls" in str(item) for item in not_measured),
-            not_measured,
+        self._assert_unsupported(
+            ["sqlite3.connect"], "sqlite3.connect: no resolved production calls",
         )
 
     def test_syntax_error_fails_cleanly(self) -> None:
         self.add_file("broken.py", "def incomplete(\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"])
+        code, check, stderr = self._run_check(["sqlite3.connect"])
         self.assertEqual(code, 1, stderr)
         self.assertEqual(check["execution"], "error")
         self.assertIn("broken.py", report_text(check, "reason"))
@@ -379,61 +482,63 @@ class CallOwnerResolutionTests(FixtureCase):
         self.add_file("db.py", "import sqlite3\nsqlite3.connect('a.db')\n")
         self.add_file("helper.sh", "#!/bin/sh\necho hi\n")
         self.add_file("notes.md", "plain text\n")
-        self.write_config(_config(["sqlite3.connect"]))
-        result, document = self.run_json("--only", "call-owner")
-        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
-        check = self.check_by_id(document, "call-owner")
-        self.assertEqual((check["outcome"], check["satisfied"]), ("pass", True))
+        check = self._assert_passes(["sqlite3.connect"])
         self.assertNotIn("missing_readers", report_object(check.get("measurement", {})))
-        bash_rows = [
-            row for row in report_rows(document, "ledger")
-            if row["check"] == "call-owner" and row["language"] == "bash"
-        ]
-        self.assertEqual(len(bash_rows), 1)
-        self.assertEqual(bash_rows[0]["status"], "excluded")
 
     def test_whole_tree_detects_unchanged_owner_when_changed_file_adds_second_caller(self) -> None:
         self.add_file("first.py", "import sqlite3\nsqlite3.connect('a.db')\n")
         self.commit_all("initial owner")
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("second.py", "import sqlite3\nsqlite3.connect('b.db')\n")
-        code, check, stderr = self.run_check(["sqlite3.connect"], extra_flags=("--diff-base", base))
-        self.assertEqual(code, 1, stderr)
-        findings = report_rows(check, "findings")
-        self.assertEqual(len(findings), 1)
-        self.assertEqual(_location_paths(findings[0]), ["first.py", "second.py"])
+        self._assert_owners(["sqlite3.connect"], ["first.py", "second.py"], extra_flags=("--diff-base", base))
 
-    def test_missing_python_reader_withholds_pass(self) -> None:
+    def test_missing_python_reader_reports_missing_reader_not_excluded_or_stale(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        descriptor = adapters.ADAPTERS["call_owner"]
         self.add_file("db.py", "import sqlite3\nsqlite3.connect('a.db')\n")
+        self.add_file("helper.sh", "#!/bin/sh\necho hi\n")
         self.write_config(_config(["sqlite3.connect"]))
         config = adapters.load_config(self.repo)
         drivers = dict(adapters.language_drivers())
         drivers["python"] = dataclasses.replace(drivers["python"], call_owner=None)
         context = dataclasses.replace(
             fixture_context(root=self.repo, config=config, check=config.checks["call-owner"]),
-            files=["db.py"],
-            classes={"db.py": "python"},
-            inventory_files=["db.py"],
+            files=["db.py", "helper.sh"],
+            classes={"db.py": "python", "helper.sh": "bash"},
+            inventory_files=["db.py", "helper.sh"],
             language_drivers=drivers,
         )
-        run = call_owner.ADAPTER.run
+        run = descriptor.run
         assert run is not None
         result = run(context)
+        ledger.record(context, descriptor, result, {})
         self.assertEqual((result.outcome, result.satisfied), ("unsupported", False))
+        measurement = result.measurement or {}
+        self.assertIn("missing_readers", measurement)
+        self.assertEqual(
+            measurement["missing_readers"],
+            [{"language": "python", "driver": "call_owner", "paths": ["db.py"]}],
+        )
+        self.assertNotIn("stale target", result.reason or "")
+        rows = {row["language"]: row for row in result.ledger if row.get("kind") != "gap"}
+        self.assertEqual(rows["python"]["status"], "not measured")
+        self.assertEqual(rows["python"]["reason"], "no call_owner reader")
+        self.assertEqual(rows["python"]["paths"], ["db.py"])
+        self.assertEqual(rows["bash"]["status"], "excluded")
 
     def test_parses_each_file_once_for_multiple_targets(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        reader = importlib.import_module("quality_gate.python_call_owner")
         self.add_file("a.py", "import sqlite3\nsqlite3.connect('a.db')\n")
         self.add_file("b.py", "import subprocess\nsubprocess.Popen(['echo'])\n")
-        with mock.patch.object(
-            python_call_owner, "read_python", wraps=python_syntax.read_python,
-        ) as reader:
-            evidence = python_call_owner.measure_call_owner(
+        with mock.patch.object(reader, "read_python", wraps=python_syntax.read_python) as parse:
+            evidence = reader.measure_call_owner(
                 self.repo,
                 ["a.py", "b.py"],
                 (".",),
                 frozenset({"sqlite3.connect", "subprocess.Popen", "os.system"}),
             )
-        self.assertEqual(reader.call_count, 2)
+        self.assertEqual(parse.call_count, 2)
         self.assertEqual(
             [(row.target, row.path) for row in evidence],
             [("sqlite3.connect", "a.py"), ("subprocess.Popen", "b.py")],
@@ -442,15 +547,18 @@ class CallOwnerResolutionTests(FixtureCase):
 
 class CallOwnerUnitTests(unittest.TestCase):
     def test_aggregate_combines_findings_and_ambiguous_sites(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        module = importlib.import_module("quality_gate.call_owner")
+        evidence_cls = module.CallEvidence
         rows = [
-            CallEvidence(target="a.b", path="p1.py", line=2, enclosing="f", status="resolved"),
-            CallEvidence(target="a.b", path="p2.py", line=5, enclosing="g", status="resolved"),
-            CallEvidence(
+            evidence_cls(target="a.b", path="p1.py", line=2, enclosing="f", status="resolved"),
+            evidence_cls(target="a.b", path="p2.py", line=5, enclosing="g", status="resolved"),
+            evidence_cls(
                 target="c.d", path="p3.py", line=9, enclosing="h", status="ambiguous",
                 detail="conditional binding",
             ),
         ]
-        findings, owner_map, not_measured, unmeasured = call_owner._aggregate(("a.b", "c.d", "e.f"), rows)
+        findings, owner_map, not_measured, unmeasured = module._aggregate(("a.b", "c.d", "e.f"), rows)
         self.assertEqual([item.subject for item in findings], ["a.b"])
         self.assertEqual(findings[0].value, 1)
         self.assertEqual(owner_map, {"a.b": ["p1.py", "p2.py"], "c.d": [], "e.f": []})
