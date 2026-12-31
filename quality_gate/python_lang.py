@@ -43,7 +43,7 @@ from . import python_tests, swallowed_errors, untyped_interior
 from . import speculative_generality as generality
 from .adapter_core import AdapterContext
 from .definition_identity import Definition, distinguish
-from .files import DynamicEvaluation, InventoryClasses, SourceLanguage, StaticCache
+from .files import DynamicEvaluation, InventoryClasses, SourceLanguage
 from .run_state import current_inventory
 from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
@@ -113,6 +113,7 @@ from .python_syntax import (
     NodeHandlers,
     PythonImports as ScopedImports,
     assignment_names,
+    cached_dynamic,
     declared_exports,
     read_python,
     syntax_handlers,
@@ -201,7 +202,7 @@ def _python_dynamic_file(source: Path, path: str) -> list[DynamicEvaluation]:
             for name in _evaluators(node, modules, reads)
         })
 
-    return StaticCache.current().dynamic(source, "python", path, measure)
+    return cached_dynamic(source, path, measure)
 
 
 def measure_dynamic_evaluations(root: Path, files: list[str]) -> list[DynamicEvaluation]:

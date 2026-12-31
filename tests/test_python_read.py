@@ -178,12 +178,12 @@ class PythonReadTests(FixtureCase):
         from unittest.mock import patch
 
         from quality_gate import python_syntax
-        from quality_gate.files import ReadRecord
+        from quality_gate.files import DynamicEvaluation, ReadRecord
 
         name = "cached.py"
         self.add_file(name, "value = 1\n")
         source = self.repo / name
-        with ReadRecord().complete(), python_syntax.read_only_trees():
+        with ReadRecord().complete(), ReadRecord.current().enable_read_only_caches():
             with patch.object(ast, "parse", wraps=ast.parse) as parse:
                 first = read_python(name, source)
                 second = read_python(name, source)
@@ -192,10 +192,23 @@ class PythonReadTests(FixtureCase):
                 fresh = read_python(name, source, fresh=True)
                 self.assertIsNot(fresh, first)
                 self.assertEqual(parse.call_count, 2)
-                python_syntax.clear_read_only_trees()
+                ReadRecord.current().clear_caches()
                 third = read_python(name, source)
                 self.assertIsNot(third, first)
                 self.assertEqual(parse.call_count, 3)
+            measured = 0
+
+            def count_dynamic(_raw: bytes) -> list[DynamicEvaluation]:
+                nonlocal measured
+                measured += 1
+                return []
+
+            self.assertEqual(python_syntax.cached_dynamic(source, name, count_dynamic), [])
+            self.assertEqual(python_syntax.cached_dynamic(source, name, count_dynamic), [])
+            self.assertEqual(measured, 1)
+            ReadRecord.current().clear_caches()
+            self.assertEqual(python_syntax.cached_dynamic(source, name, count_dynamic), [])
+            self.assertEqual(measured, 2)
 
     def configure(self, *checks: str) -> None:
         config = BASE_CONFIG

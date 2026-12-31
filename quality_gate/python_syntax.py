@@ -2,15 +2,14 @@
 from __future__ import annotations
 
 import ast
-import contextlib
 import io
 import tokenize
+import weakref
 from collections.abc import Callable, Iterable, Iterator
-from contextvars import ContextVar
 from pathlib import Path
 from typing import ClassVar, Final, NamedTuple
 
-from .files import ReadRecord
+from .files import DynamicEvaluation, ReadRecord
 from .graph_evidence import SourceReadError
 
 
@@ -132,30 +131,52 @@ def _unwrapped(statements: list[ast.stmt]) -> Iterator[ast.stmt]:
                 yield statement
 
 
-_READ_ONLY_TREES: ContextVar[dict[tuple[str, Path, tuple[int, ...]], _PythonSource] | None] = (
-    ContextVar("read_only_trees", default=None)
+type _RecordKey = tuple[str, Path, tuple[int, ...]]
+_RECORD_TREES: weakref.WeakKeyDictionary[ReadRecord, dict[_RecordKey, _PythonSource]] = (
+    weakref.WeakKeyDictionary()
 )
+_RECORD_DYNAMIC: weakref.WeakKeyDictionary[
+    ReadRecord, dict[_RecordKey, tuple[DynamicEvaluation, ...]]
+] = weakref.WeakKeyDictionary()
 
 
-@contextlib.contextmanager
-def read_only_trees() -> Iterator[None]:
-    """Enable stat-versioned reuse of parsed read-only Python syntax trees for one run."""
-    token = _READ_ONLY_TREES.set({})
-    try:
-        yield
-    finally:
-        _READ_ONLY_TREES.reset(token)
+def _record_cache[Value](
+    table: weakref.WeakKeyDictionary[ReadRecord, dict[_RecordKey, Value]],
+    *, require_read_only: bool,
+) -> dict[_RecordKey, Value] | None:
+    record = ReadRecord.active()
+    if record is None or (require_read_only and not record.read_only_cache):
+        return None
+    bucket = table.get(record)
+    if bucket is None:
+        bucket = {}
+        table[record] = bucket
+        record.register_cache(bucket.clear)
+    return bucket
 
 
-def clear_read_only_trees() -> None:
-    """Discard cached read-only Python syntax trees when the working tree may have changed."""
-    if (cache := _READ_ONLY_TREES.get()) is not None:
-        cache.clear()
+def cached_dynamic(
+    path: Path, relative: str, measure: Callable[[bytes], list[DynamicEvaluation]],
+) -> list[DynamicEvaluation]:
+    """Reuse Python dynamic-evaluation results while the file's identity and timestamps agree."""
+    version, content = ReadRecord.current().versioned_bytes(path)
+    cache = _record_cache(_RECORD_DYNAMIC, require_read_only=False)
+    key = (relative, path, version)
+    if cache is not None and (cached := cache.get(key)) is not None:
+        return list(cached)
+    rows = measure(content)
+    if cache is not None:
+        cache[key] = tuple(rows)
+    return rows
 
 
 def read_python(path: str, source: bytes | Path | str, *, fresh: bool = False) -> _PythonSource:
     """Parse Python from disk, revision bytes, or decoded text, and lift top-level blocks that always run."""
-    cache = None if fresh or not isinstance(source, Path) else _READ_ONLY_TREES.get()
+    cache = (
+        None
+        if fresh or not isinstance(source, Path)
+        else _record_cache(_RECORD_TREES, require_read_only=True)
+    )
     key: tuple[str, Path, tuple[int, ...]] | None = None
     if cache is not None:
         assert isinstance(source, Path)

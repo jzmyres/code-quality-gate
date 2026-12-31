@@ -637,11 +637,13 @@ steps=(cleanup)
             reader.comparison(second, first, chunk[0][1]),
         )
         shape_reader = shape._ShapeReader(driver, frozenset(), ())
-        with shape.current_shape_cache():
+        with files.ReadRecord().complete(), files.ReadRecord.current().enable_read_only_caches():
             first_idx = shape_reader.read(self.repo, {"a.py": None})
             second_idx = shape_reader.read(self.repo, {"a.py": None})
             self.assertIs(first_idx, second_idx)
-            shape.clear_current_shape_cache()
+            historical_idx = shape_reader.read(self.repo, {"a.py": b"def helper(x):\n    return x\n"})
+            self.assertIsNot(historical_idx, first_idx)
+            files.ReadRecord.current().clear_caches()
             third_idx = shape_reader.read(self.repo, {"a.py": None})
             self.assertIsNot(third_idx, first_idx)
 

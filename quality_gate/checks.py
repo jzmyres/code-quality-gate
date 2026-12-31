@@ -25,7 +25,7 @@ from types import FrameType, MappingProxyType
 from typing import Final, NotRequired, TypedDict
 
 from . import gate_result as gate_result
-from . import guidance, ledger, python_syntax, report, runner, shape
+from . import guidance, ledger, report, runner
 from .adapter_core import AdapterContext, CatalogRule, ProfileRule
 from .adapters import (
     ADAPTERS,
@@ -49,7 +49,6 @@ from .files import (
     ReadRecord,
     Repository,
     SourceLanguage,
-    StaticCache,
     Violation,
     partition_languages,
     select_files,
@@ -841,9 +840,7 @@ class _ConfiguredDispatch:
         read_only = _unit_read_only(unit)
         if not read_only:
             self.dependencies.graph_cache.clear()
-            StaticCache.current().clear()
-            python_syntax.clear_read_only_trees()
-            shape.clear_current_shape_cache()
+            ReadRecord.current().clear_caches()
         try:
             with _without_cyclic_gc(enabled=read_only):
                 for check in unit:
@@ -866,9 +863,7 @@ class _ConfiguredDispatch:
         finally:
             if not read_only:
                 self.dependencies.graph_cache.clear()
-                StaticCache.current().clear()
-                python_syntax.clear_read_only_trees()
-                shape.clear_current_shape_cache()
+                ReadRecord.current().clear_caches()
 
     def discard(self, unit: _Unit) -> None:
         for check in unit:
@@ -1223,7 +1218,7 @@ def run_policy_checks(
                 results=results,
             )
             execute = _run_batches if selection.changed_only is None else _run_stages
-            with python_syntax.read_only_trees(), shape.current_shape_cache():
+            with ReadRecord.current().enable_read_only_caches():
                 execute(dispatch, selected_checks, results, progress)
         except BaseException:
             _remove_run_directory(run_directory, report=True)

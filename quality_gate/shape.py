@@ -9,15 +9,14 @@ or invalid input is a configuration error, never a skipped rule.
 """
 from __future__ import annotations
 
-import contextlib
 import difflib
 import itertools
 import re
+import weakref
 from collections import ChainMap, Counter, defaultdict, deque
 from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
-from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from operator import attrgetter
@@ -36,6 +35,7 @@ from .files import (
     DiffBase,
     InventoryClasses,
     MeasurementUnavailableError,
+    ReadRecord,
     Repository,
     Source,
     partition_languages,
@@ -403,25 +403,9 @@ def _tree_selection(
 
 
 type _ShapeCacheKey = tuple[int, Path, tuple[str, ...], frozenset[str], tuple[str, ...]]
-_CURRENT_SHAPES: ContextVar[dict[_ShapeCacheKey, _ShapeIndexes[FunctionShape]] | None] = (
-    ContextVar("current_shapes", default=None)
-)
-
-
-@contextlib.contextmanager
-def current_shape_cache() -> Iterator[None]:
-    """Reuse immutable working-tree shape indexes across read-only checks within one run."""
-    token = _CURRENT_SHAPES.set({})
-    try:
-        yield
-    finally:
-        _CURRENT_SHAPES.reset(token)
-
-
-def clear_current_shape_cache() -> None:
-    """Discard cached working-tree shape indexes when the checkout may have changed."""
-    if (cache := _CURRENT_SHAPES.get()) is not None:
-        cache.clear()
+_RECORD_SHAPES: weakref.WeakKeyDictionary[
+    ReadRecord, dict[_ShapeCacheKey, _ShapeIndexes[FunctionShape]]
+] = weakref.WeakKeyDictionary()
 
 
 @dataclass(frozen=True)
@@ -431,11 +415,17 @@ class _ShapeReader:
     python_import_roots: tuple[str, ...]
 
     def read(self, root: Path, sources: Mapping[str, bytes | None]) -> _ShapeIndexes[FunctionShape]:
-        cache = (
-            _CURRENT_SHAPES.get()
-            if sources and all(value is None for value in sources.values())
-            else None
-        )
+        record = ReadRecord.active()
+        cache: dict[_ShapeCacheKey, _ShapeIndexes[FunctionShape]] | None = None
+        if (
+            record is not None and record.read_only_cache
+            and sources and all(value is None for value in sources.values())
+        ):
+            cache = _RECORD_SHAPES.get(record)
+            if cache is None:
+                cache = {}
+                _RECORD_SHAPES[record] = cache
+                record.register_cache(cache.clear)
         key: _ShapeCacheKey | None = (
             (id(self.driver), root, tuple(sorted(sources)), self.suites, self.python_import_roots)
             if cache is not None

@@ -706,6 +706,15 @@ class ConcurrentCheckTests(FixtureCase):
 
         self.run_independent_checks(run)
 
+    def assert_pooled_check_order(self, expected_ids: list[str]) -> None:
+        with mock.patch.object(runner, "CHECK_POOL", 2):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(
+            [row["id"] for row in report_rows(document, "checks")],
+            expected_ids,
+        )
+
     def test_fast_worker_starts_next_check_while_slow_earlier_check_runs(self) -> None:
         third_started = self.base / "third-started"
 
@@ -723,13 +732,7 @@ class ConcurrentCheckTests(FixtureCase):
         self.configure_checks(
             dict.fromkeys(("first", "second", "third"), 'adapter = "pooled-stub"'), run,
         )
-        with mock.patch.object(runner, "CHECK_POOL", 2):
-            result, document = self.run_json()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(
-            [row["id"] for row in report_rows(document, "checks")],
-            ["inventory", "hygiene", "first", "second", "third"],
-        )
+        self.assert_pooled_check_order(["inventory", "hygiene", "first", "second", "third"])
 
     def test_heavy_check_priority_dispatches_first_and_emits_in_policy_order(self) -> None:
         import gc
@@ -748,9 +751,9 @@ class ConcurrentCheckTests(FixtureCase):
             return stub_check_result(context.check, 60)
 
         def parse(
-            _raw: policy.RawTable, _root: Path | None, _path: Path, _key: str,
-        ) -> policy.ParsedSpec:
-            return policy.ParsedSpec(None, "stub/1", ("static",), threshold=0)
+            _raw: RawTable, _root: Path | None, _path: Path, _key: str,
+        ) -> ParsedSpec:
+            return ParsedSpec(None, "stub/1", ("static",), threshold=0)
 
         light = dataclasses.replace(
             STUB_ADAPTER, name="light-stub", parse=parse, run=run, runs_suite=False, schedule_priority=10,
@@ -765,16 +768,8 @@ class ConcurrentCheckTests(FixtureCase):
             '[checks.heavy]\nadapter = "heavy-stub"\n'
         )
         self.commit_all()
-        with (
-            mock.patch.dict(adapters.ADAPTERS, {"light-stub": light, "heavy-stub": heavy}),
-            mock.patch.object(runner, "CHECK_POOL", 2),
-        ):
-            result, document = self.run_json()
-        self.assertEqual(result.returncode, 0, output(result))
-        self.assertEqual(
-            [row["id"] for row in report_rows(document, "checks")],
-            ["inventory", "hygiene", "light-a", "light-b", "heavy"],
-        )
+        with mock.patch.dict(adapters.ADAPTERS, {"light-stub": light, "heavy-stub": heavy}):
+            self.assert_pooled_check_order(["inventory", "hygiene", "light-a", "light-b", "heavy"])
         self.assertTrue(gc.isenabled())
         with checks._without_cyclic_gc(enabled=True):
             self.assertFalse(gc.isenabled())

@@ -926,18 +926,25 @@ class Repository:
                 index += 2
         return results
 
+    def _run_cat_file(
+        self, specs: Sequence[str], flag: str, what: str,
+    ) -> tuple[list[str], bytes]:
+        unique = list(dict.fromkeys(specs))
+        if not unique:
+            return [], b""
+        payload = b"".join(spec.encode("utf-8", "surrogateescape") + b"\0" for spec in unique)
+        result = self._run_git(["cat-file", flag, "-Z"], what, stdin=payload)
+        if result.output_truncated:
+            raise MeasurementUnavailableError(f"incomplete {what}")
+        return unique, result.stdout
+
     def cat_file_batch(
         self, specs: Sequence[str], what: str,
     ) -> dict[str, tuple[str, bytes] | None]:
         """Read multiple Git objects in one batch, returning (kind, content) or None if missing."""
-        unique = list(dict.fromkeys(specs))
+        unique, raw = self._run_cat_file(specs, "--batch", what)
         if not unique:
             return {}
-        payload = b"".join(spec.encode("utf-8", "surrogateescape") + b"\0" for spec in unique)
-        result = self._run_git(["cat-file", "--batch", "-Z"], what, stdin=payload)
-        if result.output_truncated:
-            raise MeasurementUnavailableError(f"incomplete {what}")
-        raw = result.stdout
         objects: dict[str, tuple[str, bytes] | None] = {}
         position = 0
         with Scratch.shared_answer("cat-file"):
@@ -968,16 +975,10 @@ class Repository:
         self, specs: Sequence[str], what: str,
     ) -> dict[str, tuple[str, int] | None]:
         """Read object types and byte sizes in one batch without inflating object contents."""
-        unique = list(dict.fromkeys(specs))
+        unique, raw = self._run_cat_file(specs, "--batch-check=%(objecttype) %(objectsize)", what)
         if not unique:
             return {}
-        payload = b"".join(spec.encode("utf-8", "surrogateescape") + b"\0" for spec in unique)
-        result = self._run_git(
-            ["cat-file", "--batch-check=%(objecttype) %(objectsize)", "-Z"], what, stdin=payload,
-        )
-        if result.output_truncated:
-            raise MeasurementUnavailableError(f"incomplete {what}")
-        records = result.stdout.split(b"\0")
+        records = raw.split(b"\0")
         if len(records) != len(unique) + 1 or records[-1]:
             raise MeasurementUnavailableError(f"incomplete {what}")
         sizes: dict[str, tuple[str, int] | None] = {}
@@ -1572,6 +1573,8 @@ class ReadRecord:
     def __init__(self) -> None:
         self.failures: list[str] = []
         self._sources: dict[Path, tuple[tuple[int, ...], bytes]] = {}
+        self._clearers: list[Callable[[], None]] = []
+        self.read_only_cache: bool = False
 
     def versioned_bytes(self, path: Path) -> tuple[tuple[int, ...], bytes]:
         """Reuse immutable input within this run while its file identity and timestamps agree."""
@@ -1588,6 +1591,31 @@ class ReadRecord:
         """Reuse immutable input within this run while its file identity and timestamps agree."""
         return self.versioned_bytes(path)[1]
 
+    def register_cache(self, clear: Callable[[], None]) -> None:
+        """Register one run-scoped read-only cache clearer to run before and after mutable units."""
+        self._clearers.append(clear)
+
+    def clear_caches(self) -> None:
+        """Invalidate every registered run-scoped read-only cache."""
+        for clear in self._clearers:
+            clear()
+
+    @contextlib.contextmanager
+    def enable_read_only_caches(self) -> Iterator[None]:
+        """Allow read-only caches attached to this run to reuse parsed structures."""
+        previous = self.read_only_cache
+        self.read_only_cache = True
+        try:
+            yield
+        finally:
+            self.read_only_cache = previous
+            self.clear_caches()
+
+    @classmethod
+    def active(cls) -> ReadRecord | None:
+        """Give the active run's record, or None outside a complete block."""
+        return _CURRENT_READS.get()
+
     @classmethod
     def current(cls) -> ReadRecord:
         """Give the record of the enclosing complete block, or an unkept one outside of it."""
@@ -1602,7 +1630,6 @@ class ReadRecord:
     def complete(self) -> Iterator[None]:
         """Make every failed read of the block an input error, also one that a check handled or reworded."""
         token = _CURRENT_READS.set(self)
-        cache_token = _STATIC_CACHE.set(StaticCache())
         try:
             try:
                 yield
@@ -1612,42 +1639,10 @@ class ReadRecord:
                 raise
             self.require_complete()
         finally:
-            _STATIC_CACHE.reset(cache_token)
             _CURRENT_READS.reset(token)
 
 
-class StaticCache:
-    """Hold derived read-only measurements keyed by stat version within one run."""
-
-    def __init__(self) -> None:
-        self._dynamic: dict[tuple[str, str, Path, tuple[int, ...]], tuple[DynamicEvaluation, ...]] = {}
-
-    def clear(self) -> None:
-        """Discard cached derived results when the working tree may have changed."""
-        self._dynamic.clear()
-
-    def dynamic(
-        self, path: Path, measurer: str, relative: str,
-        measure: Callable[[bytes], list[DynamicEvaluation]],
-    ) -> list[DynamicEvaluation]:
-        """Reuse dynamic-evaluation results while the file's identity and timestamps agree."""
-        version, content = ReadRecord.current().versioned_bytes(path)
-        key = (measurer, relative, path, version)
-        cached = self._dynamic.get(key)
-        if cached is not None:
-            return list(cached)
-        rows = measure(content)
-        self._dynamic[key] = tuple(rows)
-        return rows
-
-    @classmethod
-    def current(cls) -> StaticCache:
-        """Give the active run's static cache, or a fresh unkept one outside a run."""
-        return _STATIC_CACHE.get() or cls()
-
-
 _CURRENT_READS: ContextVar[ReadRecord | None] = ContextVar("current_reads", default=None)
-_STATIC_CACHE: ContextVar[StaticCache | None] = ContextVar("static_cache", default=None)
 
 
 def _read_regular_at(parent: int, name: str, *, path: Path, nonregular: str) -> bytes:
