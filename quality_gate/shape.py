@@ -2212,12 +2212,12 @@ def _run_shape(context: AdapterContext) -> CheckResult:
 def _withhold_pass(result: CheckResult, report: _RefactorReport) -> None:
     """Report a clean result as unsupported when a judged commit could not be measured."""
     if report.unmeasured and result.outcome == CheckOutcome.PASS:
-        result.outcome = "unsupported"
-        result.execution = "not_run"
-        result.satisfied = False
         result.reason = "; ".join(
             f"{item.path}: not measured ({item.reason})" for item in report.unmeasured
         )
+        result.outcome = "unsupported"
+        result.execution = "not_run"
+        result.satisfied = False
 
 
 _WORKING_TREE_REASON = "working tree changes have no commit subject"

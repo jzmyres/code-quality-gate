@@ -84,8 +84,8 @@ def _run_chain(context: AdapterContext) -> CheckResult:
     result: CheckResult = stub_check_result(context.check, 60)
     required, = context.check.required
     if not context.prior[required].is_satisfied():
-        result.outcome = "unsupported"
         result.reason = f"{required} did not pass"
+        result.outcome = "unsupported"
     return result
 
 
@@ -820,7 +820,7 @@ class FailureCauseTests(FixtureCase):
         result, document = self.run_json(env=self.default_tool_env())
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertIn("check: failed (tests)\n", result.stderr)
+        self.assertIn("check: failed (tests; consequences: crap because tests)\n", result.stderr)
         self.assertIn(
             "check: consequences (crap because tests)\n",
             result.stderr,
@@ -856,7 +856,7 @@ class FailureCauseTests(FixtureCase):
             result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertIn("check: failed (a)\n", result.stderr)
+        self.assertIn("check: failed (a; consequences: b because a; c because a)\n", result.stderr)
         self.assertIn(
             "check: consequences (b because a; c because a)", result.stderr
         )
@@ -875,7 +875,7 @@ class FailureCauseTests(FixtureCase):
         result, document = self.run_json()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertIn("check: failed (tests)\n", result.stderr)
+        self.assertIn("check: failed (tests; consequences: verification because tests)\n", result.stderr)
         self.assertIn(
             "check: consequences (verification because tests)\n",
             result.stderr,
@@ -916,8 +916,15 @@ class FailureCauseTests(FixtureCase):
         result, document = self.run_with_test_chain()
         self.assertEqual(result.returncode, 1, output(result))
         self.assertEqual(document["decision"], "rejected")
-        self.assertIn("check: failed (d)\n", result.stderr)
-        self.assertIn("check: consequences (c because d)\n", result.stderr)
+        self.assertIn(
+            "check: failed (d; consequences: "
+            "a because d; b because d; c because d; verification because d)\n",
+            result.stderr,
+        )
+        self.assertIn(
+            "check: consequences (a because d; b because d; c because d; verification because d)\n",
+            result.stderr,
+        )
         self.assertEqual(self.check_by_id(document, "c")["caused_by"], ["d"])
         for identifier in ("a", "b", "verification"):
             with self.subTest(check=identifier):
@@ -940,6 +947,59 @@ class FailureCauseTests(FixtureCase):
         self.assertIn(
             "check: not run (tests): not started because the first stage failed (root, child)",
             result.stderr,
+        )
+
+    def test_verdict_line_names_not_run_root_and_distinguishes_unfinished_checks(self) -> None:
+        from quality_gate import gate_result, guidance, report
+
+        advice: dict[str, guidance.AdapterGuidance] = {
+            name: {
+                "principle": "p", "fixes": ("f",), "refused": ("r",), "limits": ("l",),
+            }
+            for name in ("source_chars", "hygiene")
+        }
+        lone = gate_result.CheckResult(
+            "only", "check", "source_chars", (), "source_chars/1",
+            "unsupported", "not_run", 0.0, None, satisfied=False,
+            reason="missing prerequisite tool",
+        )
+        measured = gate_result.CheckResult(
+            "measured", "check", "source_chars", (), "source_chars/1",
+            "fail", "completed", 0.0, None, satisfied=False,
+            reason="bad character",
+        )
+        consequence = gate_result.CheckResult(
+            "later", "check", "source_chars", (), "source_chars/1",
+            "unsupported", "not_run", 0.0, None, satisfied=False,
+            caused_by=["measured"], reason="not started because the first stage failed (measured)",
+        )
+        builtin = gate_result.CheckResult(
+            "hygiene", "hygiene", "hygiene", (), "hygiene/1",
+            "fail", "completed", 0.0, None, satisfied=False,
+            reason="file too large",
+        )
+        document = gate_result.RunDocument(
+            schema=3, gate_version="fixture", revision=None, dirty=None,
+            policy_sha256=None, decision="rejected", state="rejected", checks=[],
+            scope="full", widening_reasons=[],
+            guidance={
+                "general": {"order": (), "principles": (), "refused": (), "limits": ()},
+                "adapters": advice,
+            },
+        )
+        stream = io.StringIO()
+        with contextlib.redirect_stderr(stream):
+            report.publish_check(document, [lone], json_output=False, not_run=())
+        self.assertIn("check: failed (unfinished: only)", stream.getvalue())
+        stream = io.StringIO()
+        with contextlib.redirect_stderr(stream):
+            report.publish_check(
+                document, [builtin, measured, lone, consequence], json_output=False, not_run=(),
+            )
+        verdict = [line for line in stream.getvalue().splitlines() if line.startswith("check: failed (")]
+        self.assertEqual(
+            verdict,
+            ["check: failed (hygiene, measured; unfinished: only; consequences: later because measured)"],
         )
 
 

@@ -330,7 +330,7 @@ class CheckTests(FixtureCase):
     def test_check_reports_missing_tool(self) -> None:
         self.write_config(with_clones())
         self.use_tool_cache(self.base / "empty-tools")
-        self.check_failure("tools fetch", "check: failed (clones)")
+        self.check_failure("tools fetch", "check: failed (unfinished: clones)")
 
     def test_check_reports_enumeration_failure(self) -> None:
         env = self.fake_git_failing_ls_files()
@@ -338,7 +338,10 @@ class CheckTests(FixtureCase):
         text = output(result)
         self.assertEqual(result.returncode, 1, text)
         self.assertIn("file enumeration failed", text)
-        self.assertIn("check: failed (inventory, hygiene)", text)
+        self.assertIn(
+            "check: failed (unfinished: inventory, hygiene; consequences: smoke because inventory)",
+            text,
+        )
 
     def test_check_with_missing_config_exits_2(self) -> None:
         self.config_path.unlink()

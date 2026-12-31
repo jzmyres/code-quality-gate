@@ -62,7 +62,7 @@ def _run_ceiling(context: AdapterContext) -> CheckResult:
     assert isinstance(spec, _CeilingSpec)
     run = CheckRun(context.check, context.prefix)
     if spec.subjects == ("opaque",):
-        return run.result("fail")
+        return run.result("fail", reason="opaque fixture failure")
     findings = [
         Finding(f"pkg/beta.py:{name}", 5, "pkg/beta.py:1",
                 locations=(Location("pkg/beta.py", 1, 1),), threshold=10 if name == "accepted" else None,
@@ -247,7 +247,9 @@ class DebtAgreementTests(FixtureCase):
             {"subject": "reported", "blocking": False}, {"subject": "blocking", "blocking": True},
         ]
         config = load_config(self.repo)
-        result = CheckRun(config.checks["ceiling"], "check: ceiling").result("fail", findings=rows)
+        result = CheckRun(config.checks["ceiling"], "check: ceiling").result(
+            "fail", findings=rows, reason="fixture failure",
+        )
         self.assertEqual(result.remaining_findings(), rows[1:])
         detail = next(row for row in LayerLedger.measure(config, [result]).rows if row.name == "detail")
         self.assertEqual(detail.debt, 1)

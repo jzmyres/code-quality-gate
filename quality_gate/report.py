@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import sys
+from collections import Counter
 from collections.abc import Sequence
 from itertools import chain
 from typing import TextIO
@@ -54,8 +55,7 @@ def _check_failures(results: list[CheckResult]) -> list[str]:
     return [
         result.id
         for result in results
-        if result.kind == "check" and result.execution != "not_run"
-        and not result.is_satisfied()
+        if result.kind == "check" and not result.is_satisfied()
     ]
 
 
@@ -123,18 +123,22 @@ def _later_line(model: JsonObject) -> str | None:
     )
 
 
-def _failure_summary(results: list[CheckResult]) -> tuple[list[str], list[str]]:
+def _failure_parts(results: list[CheckResult]) -> tuple[list[str], list[str], list[str]]:
     by_id = {result.id: result for result in results}
-    roots: list[str] = []
+    measured: list[str] = []
+    unfinished: list[str] = []
     consequences: list[str] = []
-    for name in _builtin_failures(results) + _check_failures(results):
-        caused_by = by_id[name].caused_by
-        if caused_by is None:
-            roots.append(name)
+    for name in dict.fromkeys(_builtin_failures(results) + _check_failures(results)):
+        result = by_id[name]
+        if result.caused_by is not None:
+            consequences.append(f"{name} because {', '.join(result.caused_by)}")
+        elif result.execution == ExecutionOutcome.COMPLETED and result.outcome == CheckOutcome.FAIL:
+            measured.append(name)
         else:
-            consequences.append(f"{name} because {', '.join(caused_by)}")
-    roots.sort(key=lambda name: by_id[name].severity())
-    return roots, consequences
+            unfinished.append(name)
+    measured.sort(key=lambda name: by_id[name].severity())
+    unfinished.sort(key=lambda name: by_id[name].severity())
+    return measured, unfinished, consequences
 
 
 def _header_lines(
@@ -208,7 +212,7 @@ def _other_rule_suffix(result: CheckResult) -> str:
 def _ledger_gaps(result: CheckResult) -> dict[str, int]:
     gaps: dict[str, int] = {}
     for entry in result.ledger:
-        if entry["status"] == ledger.MEASURED or not entry["count"]:
+        if entry["status"] == ledger.MEASURED or entry.get("kind") == "pending" or not entry["count"]:
             continue
         reason = entry["reason"]
         if entry.get("kind") == "dynamic-evaluation":
@@ -292,7 +296,7 @@ def _reason_needed(result: CheckResult, blocking: Sequence[str]) -> str | None:
     reason = result.reason
     if reason is None or reason in result.report_fields.get("output", ""):
         return None
-    if reason == _GENERIC_THRESHOLD_REASON:
+    if (bool(blocking), reason) == (True, _GENERIC_THRESHOLD_REASON):
         return None
     flat = _one_line(reason)
     searchable = "\n".join((_summary_override(result) or "", *blocking))
@@ -342,7 +346,9 @@ def _output_lines(result: CheckResult) -> list[str]:
 def _failure_notes(result: CheckResult, blocking: Sequence[str]) -> list[str]:
     lines: list[str] = []
     reason = None if result.kind in Builtin and blocking else _reason_needed(result, blocking)
-    lines.extend(filter(None, (reason, _error_line(result))))
+    for line in (reason, _error_line(result)):
+        if line is not None:
+            lines.append(line)
     if result.diagnostics.argv:
         lines.append(f"check: {result.id}: process memory bound {runner.RunLimits.memory_bound()}")
     lines.extend(_reader_refusal_lines(result))
@@ -350,7 +356,47 @@ def _failure_notes(result: CheckResult, blocking: Sequence[str]) -> list[str]:
     return lines
 
 
-def _print_pass_summary(decision: str, results: list[CheckResult], rules: JsonValue) -> None:
+def _pending_entries(document: gate_result.RunDocument) -> list[JsonObject]:
+    raw = document.get("ledger")
+    if not isinstance(raw, list):
+        return []
+    entries: list[JsonObject] = []
+    for item in raw:
+        row = mapping(item, "ledger")
+        if row.get("kind") == "pending":
+            entries.append(row)
+    return entries
+
+
+def _print_pending(pending: Sequence[JsonObject], *, rejected: bool) -> None:
+    if not pending:
+        return
+    stream = sys.stderr if rejected else sys.stdout
+    for entry in pending:
+        check = _text_or(entry.get("check"), "check")
+        subject = _text_or(entry.get("subject"), check)
+        reason = _one_line(_text_or(entry.get("reason"), "no verdict yet"))
+        detail = mapping(entry.get("detail") or {}, "pending detail")
+        location = _text_or(detail.get("location"), subject)
+        remedy = _text_or(detail.get("remedy"), gate_result.FULL_CHECK_REMEDY)
+        print(
+            f"check: {check}: {subject} ({location}): {reason}; remedy: {remedy}",
+            file=stream, flush=True,
+        )
+
+
+def _pending_summary(pending: Sequence[JsonObject]) -> str:
+    if not pending:
+        return ""
+    counts = Counter(_text_or(entry.get("check"), "check") for entry in pending)
+    parts = ", ".join(f"{name} ({count})" for name, count in counts.items())
+    return f"; no verdict yet: {len(pending)} ({parts})"
+
+
+def _print_pass_summary(
+    decision: str, results: list[CheckResult], rules: JsonValue, pending: Sequence[JsonObject],
+    *, is_preflight: bool,
+) -> None:
     omitted = sum(result.outcome == CheckOutcome.NOT_APPLICABLE for result in results)
     verdict = DECISION_MESSAGES[decision]
     if omitted:
@@ -362,8 +408,9 @@ def _print_pass_summary(decision: str, results: list[CheckResult], rules: JsonVa
     ]
     ran = _text_or(", ".join(ran_rules), "none")
     not_run = _text_or(", ".join(missing_rules), "none")
+    pending_text = _pending_summary(pending) if is_preflight else ""
     print(
-        f"{verdict} ({len(results) - omitted} checks); {len(ran_rules)} rules ran: {ran}; "
+        f"{verdict} ({len(results) - omitted} checks){pending_text}; {len(ran_rules)} rules ran: {ran}; "
         f"{len(missing_rules)} rules not run: {not_run}",
         flush=True,
     )
@@ -410,13 +457,24 @@ def _print_results(results: list[CheckResult]) -> None:
 
 def _rejection_report(document: gate_result.RunDocument, results: list[CheckResult]) -> list[str]:
     model = guidance.ranked_items(mapping(document, "check result"))
-    roots, consequences = _failure_summary(results)
+    measured, unfinished, consequences = _failure_parts(results)
     advice = {
         row.id: (row.required_advice or document["guidance"]["adapters"][row.adapter],
                  row.required_advice is not None)
         for row in results
     }
-    return _rejection_lines(advice, model, roots, _header_lines(model, _later_line(model), consequences))
+    lines = _rejection_lines(
+        advice, model, measured, _header_lines(model, _later_line(model), consequences),
+    )
+    parts: list[str] = []
+    if measured:
+        parts.append(", ".join(measured))
+    if unfinished:
+        parts.append(f"unfinished: {', '.join(unfinished)}")
+    if consequences:
+        parts.append(f"consequences: {'; '.join(consequences)}")
+    lines[-1] = f"check: failed ({'; '.join(parts)})"
+    return lines
 
 
 _FAILURE_LINES = {
@@ -457,6 +515,7 @@ def _selected_verdict_line(results: list[CheckResult], not_run: Sequence[str]) -
 
 def _publish_verdict(
     document: gate_result.RunDocument, results: list[CheckResult], not_run: Sequence[str],
+    pending: Sequence[JsonObject],
 ) -> None:
     decision = document["decision"]
     failure_lines = _FAILURE_LINES.get(decision)
@@ -465,7 +524,10 @@ def _publish_verdict(
         if selected:
             print(_selected_verdict_line(results, not_run), flush=True)
         else:
-            _print_pass_summary(decision, results, document.get("rules"))
+            _print_pass_summary(
+                decision, results, document.get("rules"), pending,
+                is_preflight=document.get("preflight") is not None,
+            )
         print(_DETAIL_LINE, flush=True)
         return
     lines = list(failure_lines(document, results))
@@ -483,6 +545,7 @@ def publish_check(
     sys.stderr.flush()
     if json_output:
         print(json.dumps(document, indent=2, allow_nan=False), flush=True)
+    pending = _pending_entries(document)
     with output_stream(json_output=json_output):
         _print_commands(document.get("commands"))
         if cost := document.get("change_cost"):
@@ -491,4 +554,5 @@ def publish_check(
             reasons = ", ".join(document["widening_reasons"])
             print(f"check: targeted widening ({reasons})", flush=True)
         _print_results(results)
-        _publish_verdict(document, results, not_run)
+        _print_pending(pending, rejected=document["decision"] in _FAILURE_LINES)
+        _publish_verdict(document, results, not_run, pending)

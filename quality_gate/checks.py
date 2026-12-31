@@ -55,8 +55,8 @@ from .files import (
     source_languages,
 )
 from .gate_result import (
-    CheckOutcome, CheckResult as CheckResult, CheckRun, measurement_payload,
-    ResultField, tail_diagnostics,
+    CheckOutcome, CheckResult as CheckResult, CheckRun, FULL_CHECK_REMEDY, LedgerEntry,
+    measurement_payload, ResultField, tail_diagnostics,
 )
 from .graph_evidence import DependencyGraph, Direction, Extraction
 from .guidance import (
@@ -710,7 +710,7 @@ class CheckProgress:
         """Announce the first start of each given check."""
         if self._pending is not None:
             for identifier in identifiers:
-                if self._pending[identifier] is None:
+                if identifier in self._pending and self._pending[identifier] is None:
                     self._pending[identifier] = time.monotonic()
                     self._write("start", check=identifier)
 
@@ -738,7 +738,7 @@ class CheckProgress:
 
     def done(self, result: CheckResult, dispatch: _ConfiguredDispatch | None = None) -> None:
         """Report the completed check's state and elapsed time."""
-        if self._pending is not None:
+        if self._pending is not None and result.id in self._pending:
             if dispatch is not None and dispatch.awaiting(result.id):
                 return
             state = "not measured"
@@ -1090,6 +1090,81 @@ def _stopped_checks(
             progress.done(result)
 
 
+def _open_suites(
+    completed: Mapping[str, CheckResult], plan: _ChangedOnly, config: Config,
+) -> set[str]:
+    suites: set[str] = set()
+    for check_id, result in completed.items():
+        if check_id not in config.checks:
+            continue
+        if any(entry.get("kind") == "pending" for entry in result.ledger):
+            suites.update(plan.pending.intersection(config.checks[check_id].required))
+    return suites
+
+
+def _resumed_checks(
+    checks: list[CheckDef], resuming: set[str],
+    continuations: Mapping[str, Callable[[AdapterContext], CheckResult]],
+) -> list[CheckDef]:
+    return [
+        check for check in checks
+        if check.id in continuations
+        and (check.id in resuming or not resuming.isdisjoint(check.required))
+    ]
+
+
+def _resume_preflight_suites(
+    dispatch: _ConfiguredDispatch, checks: list[CheckDef],
+    results: list[CheckResult], progress: CheckProgress,
+) -> None:
+    plan = dispatch.dependencies.changed_only
+    resuming = _open_suites(dispatch.completed, plan, dispatch.workspace.config)
+    if not resuming:
+        return
+    remaining = _resumed_checks(checks, resuming, plan.continuations)
+    resumed_plan = replace(
+        plan,
+        suites={},
+        runs={check.id: plan.continuations[check.id] for check in remaining},
+        pending=plan.pending - resuming,
+        uncertain=plan.uncertain - resuming,
+        elapsed={result.id: result.duration_seconds for result in results},
+        continuations={},
+    )
+    resumed = replace(dispatch, dependencies=replace(dispatch.dependencies, changed_only=resumed_plan))
+    _run_batches(resumed, remaining, results, progress)
+
+
+def _widened_reasons(plan: _ChangedOnly) -> dict[str, str]:
+    if plan.report is None:
+        return {}
+    return {row["id"]: row["reason"] for row in plan.report["widened"]}
+
+
+def _deferred_pending_entries(config: Config, plan: _ChangedOnly | None) -> list[LedgerEntry]:
+    if plan is None or not plan.standalone or not plan.deferred:
+        return []
+    widened = _widened_reasons(plan)
+    entries: list[LedgerEntry] = []
+    for identifier in config.ordered_checks(plan.deferred):
+        check = config.checks[identifier]
+        reason = widened.get(identifier) or (
+            f"deferred because required check {', '.join(check.required)} did not run in stage one"
+        )
+        entries.append({
+            "check": identifier,
+            "rule": check.adapter,
+            "language": None,
+            "status": "not measured",
+            "reason": f"no verdict yet: {reason}",
+            "paths": [],
+            "kind": "pending",
+            "subject": identifier,
+            "detail": {"location": identifier, "remedy": FULL_CHECK_REMEDY},
+        })
+    return entries
+
+
 def _run_stages(
     dispatch: _ConfiguredDispatch, checks: list[CheckDef],
     results: list[CheckResult], progress: CheckProgress,
@@ -1102,6 +1177,7 @@ def _run_stages(
     elif not plan.standalone:
         _finish_suites(dispatch, checks, results, progress)
     else:
+        _resume_preflight_suites(dispatch, checks, results, progress)
         for identifier in plan.deferred:
             dispatch.completed.pop(identifier, None)
     ordered = dispatch.workspace.config.ordered_checks(set(dispatch.completed))
@@ -1208,7 +1284,10 @@ def _result_document(
             for name in sorted(set(inventoried))
         },
         checks=[result.to_json() for result in evidence.results],
-        ledger=ledger.public_rows(evidence.results),
+        ledger=(
+            ledger.public_rows(evidence.results)
+            + _deferred_pending_entries(config, selection.changed_only)
+        ),
         rules=measurement_payload(rule_report(evidence.results)),
     ))
     if selection.changed_only is not None:

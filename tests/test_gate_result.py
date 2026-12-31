@@ -317,8 +317,10 @@ class TestResultReportingTests(unittest.TestCase):
 
 class DecisionHelperTests(unittest.TestCase):
     def _result(self, identifier: str, kind: str, outcome: str) -> CheckResult:
+        reason = None if outcome == "pass" else "fixture failure"
         return CheckResult(
             identifier, kind, kind, (), f"{kind}/1", outcome, "completed", 0.0, None,
+            reason=reason,
         )
 
     def test_builtins_pass_checks_only_builtin_result_kinds(self) -> None:
@@ -367,7 +369,7 @@ class DecisionHelperTests(unittest.TestCase):
         verdict = ratchet.ThresholdResult([found], {"subject": 2.0}, "fail", satisfied=False)
         result = CheckResult(
             "shape", "check", "shape", (), "shape/1", "fail", "completed", 0.0, None,
-            evaluation=verdict, declared_location_coverage="complete",
+            evaluation=verdict, declared_location_coverage="complete", reason="fixture failure",
         )
         self.assertEqual(result.to_json()["location_coverage"], "partial")
         located = ratchet.FindingResult(
@@ -377,7 +379,7 @@ class DecisionHelperTests(unittest.TestCase):
         complete = ratchet.ThresholdResult([located], {"subject": 2.0}, "fail", satisfied=False)
         result = CheckResult(
             "shape", "check", "shape", (), "shape/1", "fail", "completed", 0.0, None,
-            evaluation=complete, declared_location_coverage="complete",
+            evaluation=complete, declared_location_coverage="complete", reason="fixture failure",
         )
         self.assertEqual(result.to_json()["location_coverage"], "complete")
 
@@ -402,16 +404,16 @@ class DecisionHelperTests(unittest.TestCase):
         })
         failed = [
             gate_result.CheckRun(inventory, "check: fixture").result("pass"),
-            gate_result.CheckRun(tests, "check: fixture").result("fail"),
-            gate_result.CheckRun(detail, "check: fixture").result("fail"),
+            gate_result.CheckRun(tests, "check: fixture").result("fail", reason="fixture failure"),
+            gate_result.CheckRun(detail, "check: fixture").result("fail", reason="fixture failure"),
         ]
         self.assertEqual(checks._check_causes(config, failed), {
             "inventory": None, "tests": None, "detail": ["tests"],
         })
         inventory_failed = [
-            gate_result.CheckRun(inventory, "check: fixture").result("fail"),
-            gate_result.CheckRun(tests, "check: fixture").result("fail"),
-            gate_result.CheckRun(detail, "check: fixture").result("fail"),
+            gate_result.CheckRun(inventory, "check: fixture").result("fail", reason="fixture failure"),
+            gate_result.CheckRun(tests, "check: fixture").result("fail", reason="fixture failure"),
+            gate_result.CheckRun(detail, "check: fixture").result("fail", reason="fixture failure"),
         ]
         self.assertEqual(checks._check_causes(config, inventory_failed), {
             "inventory": None, "tests": None, "detail": ["tests"],
@@ -431,13 +433,17 @@ class DecisionHelperTests(unittest.TestCase):
             checks={"stage": stage, "stopped": stopped, "child": child, "skipped": skipped},
             policy_sha256="0" * 64,
         )
-        hygiene_result = gate_result.CheckRun(hygiene, "check: fixture").result("fail")
-        stage_result = gate_result.CheckRun(stage, "check: fixture").result("fail")
+        hygiene_result = gate_result.CheckRun(hygiene, "check: fixture").result(
+            "fail", reason="fixture failure",
+        )
+        stage_result = gate_result.CheckRun(stage, "check: fixture").result(
+            "fail", reason="fixture failure",
+        )
         stopped_result = gate_result.CheckRun(stopped, "check: fixture").result(
-            "unsupported", execution="not_run", satisfied=False,
+            "unsupported", execution="not_run", satisfied=False, reason="fixture stopped",
         )
         stopped_result.caused_by = ["hygiene", "stage", "child"]
-        child_result = gate_result.CheckRun(child, "check: fixture").result("fail")
+        child_result = gate_result.CheckRun(child, "check: fixture").result("fail", reason="fixture failure")
         skipped_result = gate_result.CheckRun(skipped, "check: fixture").result("pass")
         skipped_result.caused_by = ["stage"]
         self.assertEqual(
@@ -452,6 +458,42 @@ class DecisionHelperTests(unittest.TestCase):
                 "skipped": None,
             },
         )
+
+    def test_unsatisfied_result_requires_nonblank_cause_and_preserves_signal_and_budget(self) -> None:
+        from types import SimpleNamespace
+
+        check = policy.CheckDef(
+            "sample", "sample", "sample/1", (), SimpleNamespace(budget_seconds=10), None,
+        )
+        run = gate_result.CheckRun(check, "check: sample")
+        for label, kwargs in (
+            ("missing reason", {"outcome": "fail"}),
+            ("blank reason", {
+                "outcome": "unsupported", "execution": "not_run", "satisfied": False, "reason": "   ",
+            }),
+        ):
+            with self.subTest(case=label):
+                with self.assertRaises(policy.GateError):
+                    run.result(**kwargs)
+        passing = run.result("pass")
+        with self.assertRaises(policy.GateError):
+            passing.outcome = "fail"
+        with self.assertRaises(policy.GateError):
+            passing.satisfied = False
+        failing = run.result("fail", reason="measured failure")
+        with self.assertRaises(policy.GateError):
+            failing.reason = "   "
+        with self.assertRaises(policy.GateError):
+            failing.reason = None
+        signaled = run.stopped(
+            "suite terminated", outcome="fail", execution="signal",
+            diagnostics=gate_result.Diagnostics(exit_code=-9),
+        )
+        self.assertIn("signal 9", str(signaled.reason))
+        self.assertIn("signal 9", str(signaled.to_json()["reason"]))
+        timed_out = run.stopped("suite ran too long", outcome="fail", execution="budget")
+        self.assertIn("deadline:", str(timed_out.reason))
+        self.assertIn("deadline:", str(timed_out.to_json()["reason"]))
 
 
 class GateVersionTests(unittest.TestCase):

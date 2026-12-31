@@ -1283,6 +1283,7 @@ def stub_check_result(
     """The passing CheckResult a stub adapter returns for CHECK."""
     from quality_gate.gate_result import CheckResult, measurement_payload
 
+    reason = "fixture failure" if fields.get("satisfied") is False else None
     return CheckResult(
         id=check.id,
         kind="check",
@@ -1295,5 +1296,6 @@ def stub_check_result(
         budget_seconds=budget_seconds,
         threshold=check.threshold,
         measurement=measurement_payload(measurement),
+        reason=reason,
         **fields,
     )

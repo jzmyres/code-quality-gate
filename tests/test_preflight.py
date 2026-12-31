@@ -826,23 +826,23 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         self.assertEqual(self._ran(document), [THROUGH])
         self.assertEqual(_tests_widened_reason(document), "")
 
+    def _unresolved_a(self, extra: str) -> str:
+        return f"{UNRESOLVED}\n{extra}\n"
+
     def test_coverage_finding_on_incomplete_selection_names_unselected_tests(self) -> None:
         self.delta.seed_suite_selection(suite_policy() + CRAP)
-        self.add_file(
-            "pkg/a.py",
-            "import runpy\n\n\ndef load(name):\n    return runpy.run_path(name)\n\n\n"
-            "def unexecuted():\n    return 1\n\n\nvalue = 1\n",
-        )
+        self.add_file("pkg/a.py", self._unresolved_a("def unexecuted():\n    return 1\n\n\nvalue = 1"))
         result, document = self._preflight()
-        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
-        self.assertEqual(self._ran(document), [THROUGH])
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertEqual(document["scope"], "preflight", output(result))
+        self.assertIn(THROUGH, self._ran(document))
         self.assertEqual(report_value(document, "preflight", "graph"), {
             "incomplete": True, "unresolved": 1,
         })
-        self.assertEqual(
+        self.assertIn(
+            "pkg/a.py:unexecuted",
             [row["subject"] for row in report_rows(self.check_by_id(document, "crap"), "findings")
              if row["blocking"]],
-            [],
         )
         full, full_document = self.delta.run_gate("--full", "--diff-base", self.delta.revision)
         self.assertEqual((full.returncode, full_document["decision"]), (1, "rejected"), output(full))
@@ -852,6 +852,77 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                 self.check_by_id(full_document, "crap"), "findings",
             ) if row["blocking"]],
         )
+
+    def test_preflight_resumes_suite_for_open_function_and_skips_when_covered(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        self.add_file(
+            "tests/test_later.py",
+            PYTHON_TEST_HEADER
+            + "\nfrom pathlib import Path\nfrom pkg import c\n\n\nclass Later(unittest.TestCase):\n"
+            "    def test_later(self):\n"
+            "        Path('later-ran').touch()\n"
+            "        self.assertEqual(c.value, 3)\n",
+        )
+        self.add_file("pkg/a.py", self._unresolved_a("value = 1"))
+        self.commit_all()
+        self.delta.revision = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", self._unresolved_a("def covered():\n    return 1\n\nvalue = covered()"))
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        self.assertFalse((self.repo / "later-ran").exists())
+        self.assertEqual(self._ran(document), [THROUGH])
+        self.add_file("pkg/a.py", self._unresolved_a("def uncovered():\n    return 2\n\nvalue = 1"))
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        self.assertEqual(document["scope"], "preflight", output(result))
+        self.assertTrue((self.repo / "later-ran").exists())
+        self.assertIn(
+            "pkg/a.py:uncovered",
+            [row["subject"] for row in report_rows(self.check_by_id(document, "crap"), "findings")
+             if row["blocking"]],
+        )
+
+    def test_no_verdict_yet_reports_open_subjects_and_deferred_checks(self) -> None:
+        self.delta.seed_suite_selection(suite_policy() + CRAP)
+        self.add_file("pkg/a.py", self._unresolved_a("def open_fn():\n    return 1\n\nvalue = 1"))
+        self.add_file("bad.py", "value = 1  # " + chr(27) + "\n")
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
+        pending = [
+            row for row in report_rows(document, "ledger")
+            if row.get("kind") == "pending" and row.get("subject") == "pkg/a.py:open_fn"
+        ]
+        self.assertEqual(len(pending), 1, output(result))
+        self.assertIn("no verdict yet", report_text(pending[0], "reason"))
+        detail = report_object(pending[0], "detail")
+        self.assertTrue(str(detail.get("location", "")).startswith("pkg/a.py:"))
+        self.assertTrue(str(detail.get("remedy", "")).strip())
+        self.assertIn("no verdict yet", result.stderr)
+        self.assertIn("pkg/a.py:open_fn", result.stderr)
+        self.assertIn(str(detail["remedy"]), result.stderr)
+
+        (self.repo / "bad.py").unlink()
+        self.write_config(
+            suite_policy(run='["{python}", "-m", "unittest", "tests.test_through"]') + CRAP,
+        )
+        self.commit_all()
+        self.delta.revision = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("pkg/a.py", "value = 2\n")
+        result, document = self._preflight()
+        self.assertEqual((result.returncode, document["decision"]), (0, "preflight"), output(result))
+        deferred = {
+            report_text(row, "subject"): row
+            for row in report_rows(document, "ledger")
+            if row.get("kind") == "pending"
+        }
+        self.assertEqual(set(deferred), {"tests", "crap"}, output(result))
+        for name, row in deferred.items():
+            self.assertIn("no verdict yet", report_text(row, "reason"))
+            detail = report_object(row, "detail")
+            self.assertTrue(str(detail.get("remedy", "")).strip())
+            self.assertIn(name, result.stderr)
+        self.assertIn("check: preflight passed", result.stderr)
+        self.assertIn("no verdict yet: 2", result.stderr)
 
     def test_preflight_suite_widens_with_reason(self) -> None:
         self.delta.seed_suite_selection(suite_policy(run=UNITTEST_COMMAND))
@@ -1115,17 +1186,12 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         base = self.git("rev-parse", "HEAD").stdout.strip()
         self.add_file("src/helper.el", '(defun helper () "Helper." 5)\n(provide \'helper)\n')
         result, document = self._elisp_preflight(base)
-        check = self._assert_legacy_no_selection(
-            result, document, ["tests/helper.el", "tests/suite.el"],
-        )
-        self.assertEqual(report_value(check, "measurement", "tests"), 0)
-        self.assertIn("check: legacy-tests (tests): passed (0 tests, no test file imports the change",
-                      result.stderr)
-        self.assertNotIn("test_results", check)
+        self.assertEqual((result.returncode, document["decision"]), (1, "rejected"), output(result))
         crap = self.check_by_id(document, "crap")
-        self.assertEqual(crap["outcome"], "pass", output(result))
+        self.assertEqual(crap["outcome"], "fail", output(result))
         self.assertEqual(
-            [row["subject"] for row in report_rows(crap, "findings") if row["blocking"]], [],
+            [row["subject"] for row in report_rows(crap, "findings") if row["blocking"]],
+            ["src/helper.el:helper"],
         )
 
     def test_preflight_scores_lisp_code_only_a_python_test_reaches(self) -> None:
@@ -1144,7 +1210,7 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
         base = self.git("rev-parse", "HEAD").stdout.strip()
         cases: tuple[tuple[str, list[str]], ...] = (
             ("(defvar launched 2)\n(provide 'c)\n", []),
-            ("(defun launched () \"Launched.\" 2)\n(provide 'c)\n", []),
+            ("(defun launched () \"Launched.\" 2)\n(provide 'c)\n", ["src/c.el:launched"]),
         )
         for content, blocking in cases:
             with self.subTest(blocking=blocking):
@@ -1155,7 +1221,8 @@ class SuiteSelectionTests(support_gate_delta.GateDeltaCase):
                     {"id": "tests", "files": ["tests/test_launch.py"]},
                 ])
                 suite = self.check_by_id(document, "legacy-tests")
-                self.assertEqual(suite.get("reason"), "no test file imports the change: no test ran")
+                if not blocking:
+                    self.assertEqual(suite.get("reason"), "no test file imports the change: no test ran")
                 crap = self.check_by_id(document, "crap")
                 self.assertEqual(crap["outcome"], "fail" if blocking else "pass", output(result))
                 rows = report_rows(crap, "findings")

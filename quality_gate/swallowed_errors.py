@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from . import static_findings, thresholds
-from .json_input import JsonObject
+from .json_input import JsonObject, JsonValue
 from .policy import Layer
 from .adapter_core import (
     AdapterContext,
@@ -32,7 +32,7 @@ class Finding:
     construct: str
     signature: str
 
-    def report(self) -> dict[str, str | int]:
+    def report(self) -> JsonObject:
         """Serialize the location, language and construct used by the check diagnostics."""
         return {
             ResultField.PATH: self.path, ResultField.LINE: self.line, "language": self.language,
@@ -67,19 +67,24 @@ def _run_swallowed_errors(context: AdapterContext) -> CheckResult:
     run, _, languages = source_selection(context)
     source = CommentSource(context.root, CheckDeadline.remaining, 30)
     findings, errors = _measure(source, languages, driver_for=driver_for)
-    measurement: JsonObject = {"findings": [row.report() for row in findings]}
+    reported: list[JsonValue] = []
+    rows: list[static_findings.Occurrence] = []
+    reasons: list[str] = []
+    for row in findings:
+        reported.append(row.report())
+        rows.append(_swallowed_occurrence(row))
+        reasons.append(f"{row.path}:{row.line}: {row.language}: {row.construct}")
+    measurement: JsonObject = {"findings": reported}
     result = static_findings.source_occurrences(
         run,
         measurement,
         "swallowed-error",
         evidence=static_findings.SourceEvidence(
-            rows=map(_swallowed_occurrence, findings), errors=[error.text for error in errors],
+            rows=rows, errors=[error.text for error in errors],
         ),
     )
-    if result.outcome == "fail":
-        result.reason = "\n".join(
-            f"{row.path}:{row.line}: {row.language}: {row.construct}" for row in findings
-        )
+    if result.outcome == "fail" and findings:
+        result.reason = "\n".join(reasons)
     return result
 
 

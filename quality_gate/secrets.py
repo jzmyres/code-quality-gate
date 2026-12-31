@@ -211,16 +211,10 @@ def _secrets_spec(raw: RawTable, _root: Path, _path: Path, _key: str) -> ParsedS
     return ParsedSpec(None, "secrets/1", ("static",))
 
 
-def _secrets_result(check_run: CheckRun, scan: _Scan, budget: int) -> CheckResult:
-    child = scan.child
-    reason = child.error
-    if child.execution == ExecutionOutcome.COMPLETED and scan.findings:
-        reason = f"Betterleaks reported {len(scan.findings)} unresolved finding(s)"
-    return check_run.result(
-        "pass" if child.execution == ExecutionOutcome.COMPLETED and not scan.findings else "fail",
-        execution=child.execution, reason=reason, diagnostics=child.diagnostics(),
-        budget_seconds=budget, measurement={}, findings=scan.findings,
-    )
+def _secrets_failure_reason(child: RunResult, findings: Sequence[FindingDocument]) -> str:
+    if child.execution == ExecutionOutcome.COMPLETED and findings:
+        return f"Betterleaks reported {len(findings)} unresolved finding(s)"
+    return child.error or f"Betterleaks did not finish ({child.execution})"
 
 
 def _run_secrets(context: AdapterContext) -> CheckResult:
@@ -239,7 +233,18 @@ def _run_secrets(context: AdapterContext) -> CheckResult:
                 context.language_drivers,
             )
             scan = _scan(binary, context.root.resolve(), Path(directory), selected)
-            result = _secrets_result(check_run, scan, CHECK_BUDGET_SECONDS)
+            child = scan.child
+            diagnostics = child.diagnostics()
+            passed = child.execution == ExecutionOutcome.COMPLETED and not scan.findings
+            reason = child.error if passed else _secrets_failure_reason(child, scan.findings)
+            reason = check_run.annotate_execution(
+                reason, child.execution, diagnostics, CHECK_BUDGET_SECONDS,
+            )
+            result = check_run.result(
+                "pass" if passed else "fail",
+                execution=child.execution, reason=reason, diagnostics=diagnostics,
+                budget_seconds=CHECK_BUDGET_SECONDS, measurement={}, findings=scan.findings,
+            )
             result.summary = f"{len(selected)} files scanned"
             return result
     except (GateError, OSError, ValueError) as error:

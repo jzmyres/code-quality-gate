@@ -238,7 +238,7 @@ def _add_measurement(
 def _withhold_pass(result: CheckResult, causes: Iterable[str]) -> None:
     """Leave a check without a verdict, keeping the reason of one that already failed to run."""
     if result.is_satisfied() or result.reason is None:
-        result.reason = "; ".join(causes)
+        result.reason = "; ".join(part for cause in causes if (part := cause.strip()))
     result.outcome = "unsupported"
     result.satisfied = False
 

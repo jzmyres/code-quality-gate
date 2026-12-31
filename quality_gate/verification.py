@@ -12,7 +12,7 @@ from .adapter_core import (
 from .crap_evidence import EXCLUDED_LINES
 from .files import InventoryClasses, Repository, partition_languages, select_files
 from .graph_evidence import DependencyGraph, Direction
-from .gate_result import CheckOutcome, CheckResult, CheckRun
+from .gate_result import CheckOutcome, CheckResult, CheckRun, PendingSubject
 from .languages import Languages, Suppressions, SuppressionsReader
 from .lint import LintSpec, RUFF_IGNORE_SETTINGS
 from .policy import (
@@ -281,7 +281,7 @@ def _count_problem(
 
 def _verification_findings(
     context: AdapterContext, run: CheckRun, exemptions: list[Finding],
-) -> list[Finding] | CheckResult:
+) -> CheckResult:
     prior = context.prior
     no_cover = _CrapExclusions.measure(context)
     CheckDeadline.mark("verification test counts")
@@ -314,7 +314,13 @@ def _verification_findings(
     CheckDeadline.mark("verification test sources")
     findings.extend(_not_run_findings(context))
     findings.sort(key=lambda item: item.subject)
-    return findings
+    verdict = run.judge(findings, f"{len(findings)} subjects measured")
+    if context.partial_coverage and not context.preflight:
+        verdict.record_pending(PendingSubject(
+            subject=context.check.id, location=context.check.id,
+            reason="remaining test suites have not run",
+        ))
+    return verdict
 
 
 def _source_exemptions(
@@ -352,10 +358,7 @@ def _run_verification(
             context.continuations[context.check.id] = partial(
                 _run_verification, scanned=frozenset(selected), exemptions=exemptions,
             )
-        findings = _verification_findings(context, run, exemptions)
-        if isinstance(findings, CheckResult):
-            return findings
-        return run.judge(findings, f"{len(findings)} subjects measured")
+        return _verification_findings(context, run, exemptions)
     except (GateError, OSError, ValueError) as error:
         return run.failed(error)
 

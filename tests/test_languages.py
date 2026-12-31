@@ -415,7 +415,7 @@ class LanguageRegistryTests(unittest.TestCase):
                 self.assertEqual(
                     (result.outcome, result.execution, result.satisfied), ("unsupported", "not_run", False),
                 )
-                self.assertIsNone(result.reason)
+                self.assertEqual(result.reason, f"no CRAP reader for {language}")
 
     def test_shape_descriptor_uses_the_shared_spec_and_rules(self) -> None:
         descriptor = adapters.ADAPTERS["shape"]

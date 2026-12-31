@@ -18,7 +18,7 @@ from .crap_score import judge_scores as judge_scores
 from .crap_score import report as report
 from .crap_score import score as score
 from .files import selection_classes
-from .gate_result import CheckResult, CheckRun, ResultField, measurement_payload
+from .gate_result import CheckResult, CheckRun, PendingSubject, ResultField, measurement_payload
 from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
 from .runner import Diagnostics, ExecutionOutcome
 
@@ -86,20 +86,35 @@ def _duplicate_failures(records: list[adapter_core.Measurement]) -> list[str]:
     return failures
 
 
-def _settled_records(
+def _coverage_can_pass(row: adapter_core.Measurement, threshold: float) -> bool:
+    own_hits = row.hits if row.own_hits is None else row.own_hits
+    value = row.cc**2 * (1 - row.hits / row.points)**3 + row.cc
+    return (row.requires_execution and own_hits == 0) or value > threshold
+
+
+def _record_is_open(row: adapter_core.Measurement, threshold: float) -> bool:
+    if row.points == 0 or row.cc > threshold or row.hits == row.points:
+        return False
+    return _coverage_can_pass(row, threshold)
+
+
+def _partition_settled(
     context: AdapterContext, records: list[adapter_core.Measurement],
-) -> list[adapter_core.Measurement]:
-    """Keep a score when more coverage cannot change its verdict."""
+) -> tuple[list[adapter_core.Measurement], list[adapter_core.Measurement]]:
     if not context.partial_coverage:
-        return records
+        return records, []
     threshold = context.check.threshold
     assert threshold is not None
-    return [row for row in records if row.cc > threshold or row.hits == row.points]
+    settled: list[adapter_core.Measurement] = []
+    open_records: list[adapter_core.Measurement] = []
+    for row in records:
+        (open_records if _record_is_open(row, threshold) else settled).append(row)
+    return settled, open_records
 
 
 def _judge(
     context: AdapterContext, run: CheckRun, selected: list[str], facts: CrapFacts,
-) -> CheckResult:
+) -> tuple[CheckResult, list[adapter_core.Measurement]]:
     records = facts.records
     outside: list[str] = []
     if change := history.Change.read(context, records):
@@ -107,7 +122,7 @@ def _judge(
             records, lambda row: change.touches(row.path, row.start_line, row.end_line),
             lambda row: row.identity,
         )
-    records = _settled_records(context, records)
+    records, open_records = _partition_settled(context, records)
     scores = score(records, message=context.selection_note)
     language = languages.Languages(context.language_drivers)[str(context.check.crap_language)]
     document = report(scores.findings, language.private_name, outside=tuple(outside))
@@ -118,18 +133,54 @@ def _judge(
     if selected and not facts.records and not context.changed_only:
         result = _unavailable_result(run, CrapUnavailableError(_NO_SUBJECTS))
         result.measurement = measurement
-        return result
-    return judge_scores(run, scores, ("functions", "function"), measurement)
+        return result, []
+    return judge_scores(run, scores, ("functions", "function"), measurement), open_records
+
+
+def _pending_subjects(
+    context: AdapterContext, facts: CrapFacts, open_records: list[adapter_core.Measurement],
+) -> list[PendingSubject]:
+    language = context.check.crap_language
+    detail = context.selection_note or "remaining tests have not run"
+    return [
+        *(PendingSubject(
+            subject=row.identity,
+            location=(
+                f"{row.path}:{row.start_line}"
+                if row.reporting.line_only else f"{row.path}:{row.start_line}-{row.end_line}"
+            ),
+            reason=f"incomplete coverage ({detail})", language=language, paths=(row.path,),
+        ) for row in open_records),
+        *(PendingSubject(
+            subject=item.path, location=item.path, reason=item.reason,
+            language=language, paths=(item.path,),
+        ) for item in facts.unmeasured_files),
+    ]
+
+
+def _record_pending(
+    context: AdapterContext, result: CheckResult, facts: CrapFacts,
+    open_records: list[adapter_core.Measurement],
+) -> None:
+    if not context.partial_coverage:
+        return
+    for pending in _pending_subjects(context, facts, open_records):
+        result.record_pending(pending)
+    if open_records and result.is_satisfied():
+        result.summary = f"{result.summary}; {len(open_records)} no verdict yet"
 
 
 def _finish(
     context: AdapterContext, run: CheckRun, selected: list[str], facts: CrapFacts,
 ) -> CheckResult:
+    if context.pending:
+        context.continuations[context.check.id] = partial(_run, prior=_covered_files(facts))
     if rejected := [*facts.failures, *_duplicate_failures(facts.records)]:
         return run.rejected(rejected)
-    result = _judge(context, run, selected, facts)
+    result, open_records = _judge(context, run, selected, facts)
     for item in facts.unmeasured_files:
         result.record_gap(item.reason, 1, source="unmeasured")
+    _record_pending(context, result, facts, open_records)
     result.excluded_lines = facts.excluded_lines
     if facts.unmeasured_files:
         result.partial_evidence = {
@@ -155,6 +206,7 @@ def _run(context: AdapterContext, *, prior: CrapFacts | None = None) -> CheckRes
     if driver is None:
         return CheckRun(context.check, context.prefix).result(
             "unsupported", execution="not_run", satisfied=False,
+            reason=f"no CRAP reader for {context.check.crap_language or 'unknown language'}",
         )
     _, run, selected, _names = adapter_selection(context)
     if reason := _unreliable_suite(context):
@@ -164,8 +216,6 @@ def _run(context: AdapterContext, *, prior: CrapFacts | None = None) -> CheckRes
     facts = _measure(context, run, driver, selected, prior)
     if isinstance(facts, CheckResult):
         return facts
-    if context.pending:
-        context.continuations[context.check.id] = partial(_run, prior=_covered_files(facts))
     return _finish(context, run, selected, facts)
 
 

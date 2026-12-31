@@ -279,10 +279,10 @@ def _apply_assertion_evidence(
     if _assertions_unmeasured(records):
         result.add_reader_gap(language, "test assertions")
     if result.outcome == CheckOutcome.PASS and findings:
-        result.outcome = CheckOutcome.FAIL
         result.reason = "test executed no assertion: " + ", ".join(
             finding.subject for finding in findings
         )
+        result.outcome = CheckOutcome.FAIL
 
 
 def _apply_leak_evidence(language: str, result: CheckResult, *, measured: bool) -> None:
