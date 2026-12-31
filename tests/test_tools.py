@@ -30,7 +30,6 @@ from support import GATE, RUFF_VERSION, FixtureCase, output
 
 from quality_gate import tools as gate_tools
 from quality_gate.cli import main
-from quality_gate.coverage_tool import COVERAGE_TOOLS, coverage_tool_name
 from quality_gate.payload import payload_digest
 from quality_gate.policy import GateError, UnsupportedError, UsageError
 from quality_gate.tools import (
@@ -1908,26 +1907,44 @@ class PinnedToolLanguageTests(unittest.TestCase):
         self.assertEqual(set(pinned), set(gate_tools.PINNED_TOOL_LANGUAGES))
 
 
-class CoveragePinTests(unittest.TestCase):
-    def test_coverage_pin_follows_the_running_interpreter(self) -> None:
-        pinned = gate_tools.load_tools(GATE / "tools.lock.toml")
-        coverage_pins = sorted(name for name in pinned if name.startswith("coverage"))
-        self.assertEqual(coverage_pins, sorted(COVERAGE_TOOLS))
-        for version in ((3, 12), (3, 13)):
-            with self.subTest(version=version):
-                name = coverage_tool_name(version)
-                self.assertEqual(name, f"coverage_cp{version[0]}{version[1]}")
-                self.assertIn(f"-cp{version[0]}{version[1]}-", pinned[name].url)
-        with self.subTest(version=(3, 11)):
-            with self.assertRaises(UnsupportedError) as raised:
-                coverage_tool_name((3, 11))
-            for needle in ("Python 3.11", "coverage_cp312", "coverage_cp313"):
-                self.assertIn(needle, str(raised.exception))
+class InterpreterPinTests(unittest.TestCase):
+    @override
+    def setUp(self) -> None:
+        self.pinned = gate_tools.load_tools(GATE / "tools.lock.toml")
+
+    def test_a_compiled_tool_has_one_pin_for_each_supported_interpreter(self) -> None:
+        for tool in ("mypy", "coverage"):
+            builds = {
+                name: pin for name, pin in self.pinned.items()
+                if name == tool or name.startswith(f"{tool}_cp")
+            }
+            self.assertEqual(sorted(builds), [f"{tool}_cp312", f"{tool}_cp313"])
+            self.assertEqual(len({pin.version for pin in builds.values()}), 1)
+            for version in ((3, 12), (3, 13)):
+                with self.subTest(tool=tool, version=version):
+                    name = gate_tools._interpreter_pin(tool, version)
+                    self.assertEqual(name, f"{tool}_cp{version[0]}{version[1]}")
+                    self.assertIn(f"-cp{version[0]}{version[1]}-", builds[name].url)
+            for version in ((3, 11), (3, 14)):
+                with self.subTest(tool=tool, version=version):
+                    with self.assertRaises(UnsupportedError) as raised:
+                        gate_tools._interpreter_pin(tool, version)
+                    for needle in (f"Python 3.{version[1]}", f"{tool}_cp312", f"{tool}_cp313"):
+                        self.assertIn(needle, str(raised.exception))
+        self.assertEqual(gate_tools._interpreter_pin("ruff", (3, 14)), "ruff")
+        lookalikes = {"ruff_cparser": None, "ruff_cp312_extra": None}
+        with mock.patch.dict(gate_tools.PINNED_TOOL_LANGUAGES, lookalikes):
+            self.assertEqual(gate_tools._interpreter_pin("ruff", (3, 12)), "ruff")
+
+    def test_the_running_interpreter_finds_compiled_modules_in_its_pin(self) -> None:
         running = f"{sys.version_info[0]}{sys.version_info[1]}"
-        self.assertEqual(coverage_tool_name(), f"coverage_cp{running}")
-        _tool, installation = gate_tools.installed_tool(coverage_tool_name())
-        tracer = installation / "coverage" / f"tracer.cpython-{running}-x86_64-linux-gnu.so"
-        self.assertTrue(tracer.is_file(), tracer)
+        for tool, module in (("mypy", "mypy/checker"), ("coverage", "coverage/tracer")):
+            name = f"{tool}_cp{running}"
+            self.assertIn(name, sorted(self.pinned))
+            resolved, installation = gate_tools.installed_tool(tool)
+            self.assertEqual(resolved.name, name)
+            compiled = installation / f"{module}.cpython-{running}-x86_64-linux-gnu.so"
+            self.assertTrue(compiled.is_file(), compiled)
 
 
 class ToolUseVerificationTests(FixtureCase):
@@ -2035,8 +2052,9 @@ class ToolUseVerificationTests(FixtureCase):
 
     def test_modified_coverage_is_unsupported_before_it_runs(self) -> None:
         version = "7.16.2"
+        pin = gate_tools._interpreter_pin("coverage")
         tools = self.base / "tools"
-        destination = tools / f"{coverage_tool_name()}-{version}"
+        destination = tools / f"{pin}-{version}"
         package = destination / "coverage"
         package.mkdir(parents=True)
         sentinel = self.base / "coverage-imported"
@@ -2047,7 +2065,7 @@ class ToolUseVerificationTests(FixtureCase):
         )
         self.fixture_gate()
         expected = self.payload_digest(destination)
-        self.set_tool_payload(coverage_tool_name(), expected)
+        self.set_tool_payload(pin, expected)
         init.write_text(init.read_text() + "TAMPERED = 1\n", encoding="utf-8")
         actual = self.payload_digest(destination)
         probe = self.add_file(
@@ -2067,7 +2085,7 @@ class ToolUseVerificationTests(FixtureCase):
         self.unsupported_check(
             result,
             document,
-            f"{coverage_tool_name()} 7.16.2",
+            f"{pin} 7.16.2",
             str(destination),
             expected,
             actual,

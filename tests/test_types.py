@@ -3,10 +3,13 @@ from __future__ import annotations
 
 import ast
 import json
+import shutil
 import subprocess
 import sys
+import sysconfig
 import tomllib
 import unittest
+from pathlib import Path
 from unittest import mock
 from typing import override
 
@@ -16,13 +19,14 @@ from support import (
     report_value,
 )
 
-from quality_gate import python_types
+from quality_gate import python_types, tools
 from quality_gate.tools import tool_cache_dir
 from quality_gate.type_check import TypesSpec
 
 __all__ = ()
 
 
+MYPY_PIN = f"mypy_cp{sys.version_info[0]}{sys.version_info[1]}"
 TYPES_POLICY = BASE_CONFIG + """
 [checks.types]
 adapter = "types"
@@ -142,31 +146,91 @@ def computed(value: object, name: str) -> object:
         self.assertEqual([(row.path, row.line, row.rule) for row in rows],
                          [("a.py", 7, "dynamic-attribute")] * 4)
 
-    def test_broken_mypy_names_the_tool_and_files(self) -> None:
-        tools = self.base / "tools"
+    def fake_mypy(self) -> Path:
+        """Install empty libraries and a mypy without a program for the running interpreter."""
+        cache = self.base / "tools"
         lock = tomllib.loads(TOOLS_LOCK.read_text(encoding="utf-8"))
-        self.assertIn("mypy", lock)
+        self.assertIn(MYPY_PIN, sorted(lock))
         for name in ("mypy_extensions", "pathspec", "typing_extensions"):
             tool = lock[name]
-            directory = tools / f"{name}-{tool['version']}"
+            directory = cache / f"{name}-{tool['version']}"
             binary = directory / tool["binary"]
             binary.parent.mkdir(parents=True)
             binary.write_text("", encoding="utf-8")
             self.set_tool_payload(name, self.payload_digest(directory))
-        mypy = tools / f"mypy-{lock['mypy']['version']}"
-        binary = mypy / lock["mypy"]["binary"]
-        binary.parent.mkdir(parents=True)
-        (binary.parent / "__init__.py").write_text("", encoding="utf-8")
-        (binary.parent / "errorcodes.py").write_text("error_codes = {}\n", encoding="utf-8")
+        mypy = cache / f"{MYPY_PIN}-{lock[MYPY_PIN]['version']}"
+        package = mypy / "mypy"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("", encoding="utf-8")
+        (package / "errorcodes.py").write_text("error_codes = {}\n", encoding="utf-8")
+        self.assertEqual(lock[MYPY_PIN]["binary"], "mypy/__main__.py")
+        return mypy
+
+    def test_broken_mypy_names_the_tool_and_files(self) -> None:
+        mypy = self.fake_mypy()
         for source in ("raise RuntimeError('cannot start mypy')", "print('invalid mypy report')"):
             with self.subTest(source=source):
-                binary.write_text(source + "\n", encoding="utf-8")
-                self.set_tool_payload("mypy", self.payload_digest(mypy))
-                result, document = self.run_json("--only", "types", tools_dir=tools)
+                (mypy / "mypy/__main__.py").write_text(source + "\n", encoding="utf-8")
+                self.set_tool_payload(MYPY_PIN, self.payload_digest(mypy))
+                result, document = self.run_json("--only", "types", tools_dir=mypy.parent)
                 self.assertEqual(result.returncode, 1, output(result))
                 check = self.check_by_id(document, "types")
                 self.assertEqual(check["outcome"], "fail")
                 self.assertIn("mypy for a.py", report_text(check, "reason"))
+
+    def test_a_damaged_or_absent_mypy_build_never_runs(self) -> None:
+        mypy = self.fake_mypy()
+        started = self.base / "mypy-started"
+        (mypy / "mypy/__main__.py").write_text(f"open({str(started)!r}, 'w').close()\n", encoding="utf-8")
+        compiled = mypy / "mypy/checker.so"
+        compiled.write_bytes(b"compiled")
+        expected = self.payload_digest(mypy)
+        self.set_tool_payload(MYPY_PIN, expected)
+
+        def refused() -> str:
+            result, document = self.run_json("--only", "types", tools_dir=mypy.parent)
+            self.assertEqual(result.returncode, 1, output(result))
+            check = self.check_by_id(document, "types")
+            self.assertFalse(check["satisfied"])
+            self.assertFalse(started.exists())
+            return report_text(check, "reason")
+
+        compiled.unlink()
+        reason = refused()
+        for needle in (f"{MYPY_PIN} ", "payload digest mismatch", str(mypy), expected, "tools fetch"):
+            self.assertIn(needle, reason)
+        shutil.rmtree(mypy)
+        reason = refused()
+        for needle in (f"{MYPY_PIN} ", f"is not installed at {mypy}", "tools fetch"):
+            self.assertIn(needle, reason)
+
+    def test_an_interpreter_without_a_pinned_mypy_build_is_refused_by_version(self) -> None:
+        with mock.patch.dict(tools.PINNED_TOOL_LANGUAGES):
+            tools.PINNED_TOOL_LANGUAGES.pop(MYPY_PIN, None)
+            check = self.failed_types()
+        reason = report_text(check, "reason")
+        self.assertIn(f"no pinned mypy tool for Python {sys.version_info[0]}.{sys.version_info[1]}", reason)
+        self.assertIn(f"got {MYPY_PIN}", reason)
+
+    def test_the_mypy_that_runs_is_the_compiled_build(self) -> None:
+        self.assertIn(MYPY_PIN, sorted(tools.load_tools(TOOLS_LOCK)))
+        self.add_file("a.py", "VALUE: int = 1\n")
+        loaded = self.base / "mypy-checker-path"
+        probe = (
+            "import atexit, os, sys\n"
+            "def _record():\n"
+            f"    open({str(loaded)!r}, 'w', encoding='utf-8').write("
+            "getattr(sys.modules.get('mypy.checker'), '__file__', '') or '')\n"
+            "atexit.register(_record)\n"
+            "_real_exit = os._exit\n"
+            "os._exit = lambda code: (_record(), _real_exit(code))\n"
+        )
+        with mock.patch.object(python_types, "_BOOTSTRAP", probe + python_types._BOOTSTRAP):
+            self.passing_types()
+        self.assertEqual(
+            "".join(Path(loaded.read_text(encoding="utf-8")).suffixes),
+            sysconfig.get_config_var("EXT_SUFFIX"),
+        )
 
     def passing_types(self) -> None:
         result, document = self.run_json("--only", "types", env=self.default_tool_env())
@@ -215,7 +279,7 @@ def computed(value: object, name: str) -> object:
         cache = tool_cache_dir().resolve()
         paths = [
             str(cache / f"{name}-{lock[name]['version']}")
-            for name in ("mypy", "mypy_extensions", "pathspec", "typing_extensions")
+            for name in (MYPY_PIN, "mypy_extensions", "pathspec", "typing_extensions")
         ]
         probe = subprocess.run(
             [

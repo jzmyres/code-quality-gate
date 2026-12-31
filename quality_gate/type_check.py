@@ -84,6 +84,8 @@ ADAPTER = AdapterDescriptor(
             'blockers on the first line.',
             'Imports need every package base declared in python_import_roots; an undeclared '
             'base surfaces as an import error or duplicate-module blocker.',
+            'A Python interpreter other than the pinned 3.12 or 3.13 leaves the check unsatisfied, '
+            'naming the running version and pinned builds.',
         ),
     ),
     rules=(

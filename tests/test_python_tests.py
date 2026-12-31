@@ -418,7 +418,7 @@ class PythonTestsTests(FixtureCase):
         self.add_test("selected", "    def test_selected(self):\n        self.assertTrue(True)\n")
         self.add_test("test_unselected", "    def test_unselected(self):\n        self.fail('excluded')\n")
         argv = ["-m", "unittest", "discover", "-s", "tests", "-p", "selected.py", "-v"]
-        tools_dir = self.restricted_tools(coverage_tool.coverage_tool_name())
+        tools_dir = self.restricted_tools(gate_tools._interpreter_pin("coverage"))
         environment = {"PATH": self.restricted_path("git", "python3")}
         self.write_config(tests_config(run=json.dumps(["{python}", *argv])))
         result, document = self.run_json("--full", tools_dir=tools_dir, env=environment)
@@ -865,7 +865,7 @@ class PackageOrigin(unittest.TestCase):
         destination = tools / source.name
         shutil.copytree(source, destination, symlinks=True)
         self.fixture_gate()
-        self.set_tool_payload(coverage_tool.coverage_tool_name(), self.payload_digest(destination))
+        self.set_tool_payload(gate_tools._interpreter_pin("coverage"), self.payload_digest(destination))
         self.add_test(
             "test_sample",
             "    def test_one(self):\n        import sample\n        self.assertEqual(sample.value(), 1)\n",
@@ -897,7 +897,7 @@ class TrustedCoverageLockTests(FixtureCase):
         )
         digest = self.payload_digest(destination)
         bundled = gate_tools.load_tools(GATE / "tools.lock.toml")[
-            coverage_tool.coverage_tool_name()
+            gate_tools._interpreter_pin("coverage")
         ]
         self.assertNotEqual(digest, bundled.payload_sha256)
         bundled_lock = (GATE / "tools.lock.toml").read_text(encoding="utf-8")
@@ -1019,7 +1019,7 @@ class CovrunTests(unittest.TestCase):
         self.source_root.mkdir()
         self.coverage_dir = coverage_tool._coverage_installation()
         self.coverage = gate_tools.load_tools(GATE / "tools.lock.toml")[
-            coverage_tool.coverage_tool_name()
+            gate_tools._interpreter_pin("coverage")
         ]
         self.config_file = coverage_tool.write_coverage_config(self.data_dir, self.source_root)
         self.registry = coverage_tool.registry_dir(self.data_dir)
@@ -1461,7 +1461,7 @@ class CoverageRegistryTests(unittest.TestCase):
         self.assertIn("is missing", message)
 
     def test_importing_the_pinned_coverage_leaves_sys_path_unchanged(self) -> None:
-        _, installation = gate_tools.installed_tool(coverage_tool.coverage_tool_name())
+        _, installation = gate_tools.installed_tool("coverage")
         path = [entry for entry in sys.path if entry != str(installation)]
         before = list(path)
         with mock.patch.object(sys, "path", path):

@@ -145,8 +145,9 @@ class SourceLanguage(StrEnum):
         ".py", ".pyi", ".pyw", ".gyp", ".gypi", ".lmi", ".py3", ".pyde", ".pyp", ".pyt",
         ".spec", ".tac", ".vpy", ".wsgi", ".xpy",
     ), "module", "module", (
-        "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy", "mypy_extensions",
-        "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff", "typing_extensions",
+        "coverage_cp312", "coverage_cp313", "execnet", "iniconfig", "mypy_cp312", "mypy_cp313",
+        "mypy_extensions", "packaging", "pathspec", "pluggy", "pygments", "pytest", "pytest_xdist", "ruff",
+        "typing_extensions",
     )
     BASH = "bash", (
         ".sh", ".bash", ".bats", ".command", ".ksh", ".pacscript", ".sbatch", ".sh.in",

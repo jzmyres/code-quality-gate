@@ -20,7 +20,6 @@ from .coverage_tool import (
     combine_datasets,
     coverage_config_path,
     coverage_config_text,
-    coverage_tool_name,
     registry_dir,
     write_coverage_config,
     write_unexecuted_coverage,
@@ -85,7 +84,7 @@ def _python_prefix() -> list[str]:
 def _coverage_prefix(root: Path, data_dir: Path) -> list[str]:
     """Write the line-coverage configuration and return the coverage command prefix."""
     write_coverage_config(data_dir, root)
-    tool, installation = installed_tool(coverage_tool_name())
+    tool, installation = installed_tool("coverage")
     return ProcessSupervisor.script_command(
         Path(__file__).with_name("covrun.py"),
         [

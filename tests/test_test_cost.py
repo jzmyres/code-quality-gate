@@ -165,7 +165,7 @@ class PytestWorkerNodeTests(unittest.TestCase):
 
     def test_worker_node_receives_the_pinned_coverage_and_data_directory(self) -> None:
         """The node's workerinput names the pinned coverage module and the report's directory."""
-        _tool, installation = tools.installed_tool(coverage_tool.coverage_tool_name())
+        _tool, installation = tools.installed_tool("coverage")
         with (
             mock.patch.object(sys, "path", [str(installation), *sys.path]),
             mock.patch.dict(sys.modules),
