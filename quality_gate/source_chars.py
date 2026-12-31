@@ -8,7 +8,6 @@ offsets.
 """
 from __future__ import annotations
 
-import bisect
 import re
 from functools import partial
 from pathlib import Path
@@ -31,9 +30,11 @@ _REJECTED = re.compile(
     r"[\x00-\x08\x0b\x0e-\x1f\x7f\x80-\x9f\u202a-\u202e\u2066-\u2069]"
     + _CONTEXT
 )
+_REJECTED_HINT = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _REJECTED_BYTES = re.compile(
     rb"[\x00-\x08\x0b\x0e-\x1f\x7f]" + _CONTEXT.encode()
 )
+_REJECTED_BYTES_HINT = re.compile(rb"[\x00-\x08\x0b-\x1f\x7f]")
 
 
 def _subject(relative: str, name: str) -> str:
@@ -44,16 +45,27 @@ _EncodedText = TypeVar("_EncodedText", str, bytes)
 
 
 def _rejected_findings(
-    relative: str, text: _EncodedText, pattern: re.Pattern[_EncodedText]
+    relative: str,
+    text: _EncodedText,
+    pattern: re.Pattern[_EncodedText],
+    hint: re.Pattern[_EncodedText],
+    newline: _EncodedText,
 ) -> list[Finding]:
     """One finding per rejected code point, counting every occurrence."""
-    starts = [-1] + [index for index, value in enumerate(text) if value in (10, "\n")]
+    if hint.search(text) is None:
+        return []
     grouped: dict[int, list[tuple[int, int]]] = {}
+    line = 1
+    line_start = -1
+    cursor = 0
     for match in pattern.finditer(text):
         start = match.start()
+        if newlines := text.count(newline, cursor, start):
+            line += newlines
+            line_start = text.rfind(newline, cursor, start)
+        cursor = start
         code = ord(text[start:start + 1])
-        line = bisect.bisect_left(starts, start)
-        grouped.setdefault(code, []).append((line, start - starts[line - 1]))
+        grouped.setdefault(code, []).append((line, start - line_start))
     return [
         _finding(relative, code, positions)
         for code, positions in grouped.items()
@@ -123,7 +135,7 @@ def _scan_file(root: Path, relative: str) -> list[Finding]:
         line = source_bytes.count(b"\n", 0, error.start) + 1
         column = error.start - source_bytes.rfind(b"\n", 0, error.start)
         return [
-            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES),
+            *_rejected_findings(relative, source_bytes, _REJECTED_BYTES, _REJECTED_BYTES_HINT, b"\n"),
             Finding(
                 _subject(relative, "decode"),
                 1,
@@ -136,7 +148,7 @@ def _scan_file(root: Path, relative: str) -> list[Finding]:
                 rule=f"{ADAPTER.name}/decode",
             ),
         ]
-    return _rejected_findings(relative, text, _REJECTED)
+    return _rejected_findings(relative, text, _REJECTED, _REJECTED_HINT, "\n")
 
 
 def _measure_source_chars(root: Path, files: list[str]) -> list[Finding]:

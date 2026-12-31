@@ -189,3 +189,13 @@ $HOME/settings ${XDG_CONFIG_HOME}/home/alice/settings
             {"path": path, "start_line": line, "end_line": line}
             for line in (1, 2, 3)
         ])
+
+    def test_lines_without_scope_hints_skip_token_regex(self) -> None:
+        self.add_file(SOURCE, "plain line one\nplain/relative/path\n/./home/alice/x\n/./root\n")
+        with mock.patch.object(path_scope, "_TOKEN", wraps=path_scope._TOKEN) as token:
+            rows = list(path_scope._file_occurrences(self.repo, SOURCE))
+        self.assertEqual(
+            [(row.locations[0].start_line, row.identity) for row in rows],
+            [(3, "/./home/alice/x"), (4, "/./root")],
+        )
+        self.assertEqual(token.finditer.call_count, 2)

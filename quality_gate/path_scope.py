@@ -18,6 +18,7 @@ from .policy import ConfigError, GateError, Layer, ParsedSpec, RawTable
 from .thresholds import FindingResult
 
 _HOME_PATH = re.compile(r"^/(?:home/[^/]+|Users/[^/]+|root)(?:/|$)")
+_SCOPE_HINT = re.compile(r"\.\.|home/|Users/|root")
 _TOKEN = re.compile(
     r"""(?<![\w+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s"'\x60<>]*"""
     r"""|(?P<quote>["'\x60])(?P<quoted>(?:/|[\w.+-]+/)[^"'\x60\n\\]*)(?P=quote)"""
@@ -72,7 +73,11 @@ def _violates_scope(root: Path, relative: str, literal: str) -> bool:
 
 
 def _lines_with_paths(text: str) -> Iterator[tuple[int, str]]:
+    if "/" not in text or _SCOPE_HINT.search(text) is None:
+        return
     for line, content in enumerate(text.split("\n"), 1):
+        if "/" not in content or _SCOPE_HINT.search(content) is None:
+            continue
         literals: list[str] = []
         for match in _TOKEN.finditer(content):
             quoted = match["quoted"]

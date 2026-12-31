@@ -13,6 +13,9 @@ from support import (
     output,
 )
 
+from unittest import mock
+
+from quality_gate import source_chars
 from quality_gate.policy import GateError
 from quality_gate.thresholds import Finding, Location
 from quality_gate.source_chars import _measure_source_chars
@@ -190,6 +193,13 @@ class MeasurementTests(FixtureCase):
         self.assertNotIn(
             "U+001B", "".join(item.subject for item in findings)
         )
+
+    def test_clean_text_skips_contextual_regex_scan(self) -> None:
+        self.add_file("pkg/clean.py", "alpha = 1\nbeta = 2\n")
+        with mock.patch.object(source_chars, "_REJECTED") as rejected:
+            findings = _measure_source_chars(self.repo, ["pkg/clean.py"])
+        self.assertEqual(findings, [])
+        rejected.finditer.assert_not_called()
 
 
 class SourceCharsCheckTests(FixtureCase):
