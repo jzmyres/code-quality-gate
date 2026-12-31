@@ -9,7 +9,7 @@ from pathlib import Path
 from . import adapter_core, history, languages
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule, adapter_selection,
+    AdapterContext, AdapterDescriptor, CatalogRule, ProfileRule, adapter_selection,
 )
 from .crap_evidence import (
     CrapDriver, CrapFacts, CrapUnavailableError,
@@ -19,7 +19,9 @@ from .crap_score import report as report
 from .crap_score import score as score
 from .files import selection_classes
 from .gate_result import CheckResult, CheckRun, PendingSubject, ResultField, measurement_payload
-from .policy import CheckDef, GateError, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError
+from .policy import (
+    CheckDef, GateError, LanguageRegistry, Layer, ParsedSpec, PolicyTable, RawTable, UnsupportedError,
+)
 from .runner import Diagnostics, ExecutionOutcome
 
 DEFAULT_CRAP_THRESHOLD = 6

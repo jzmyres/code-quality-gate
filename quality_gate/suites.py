@@ -9,7 +9,7 @@ from pathlib import Path
 from . import languages, policy
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, spec_budget,
+    AdapterContext, AdapterDescriptor, ProfileRule, spec_budget,
     CatalogRule,
 )
 from .gate_result import CheckResult
@@ -60,7 +60,7 @@ def _with_language(
     )
 
 
-def _traced_languages(registry: LanguageRegistry) -> frozenset[str]:
+def _traced_languages(registry: policy.LanguageRegistry) -> frozenset[str]:
     """List the languages whose code a declared native suite traces."""
     return frozenset().union(*(
         driver.instrumented_languages for driver in languages.Languages(registry).suites().values()
@@ -125,7 +125,7 @@ ADAPTER = AdapterDescriptor(
 )
 
 
-def bind(registry: LanguageRegistry) -> AdapterDescriptor:
+def bind(registry: policy.LanguageRegistry) -> AdapterDescriptor:
     """Bind policy parsing to the suite drivers supplied by composition."""
     drivers = languages.Languages(registry).suites()
     return replace(

@@ -8,12 +8,13 @@ from operator import itemgetter
 from pathlib import Path
 from typing import ClassVar, Final, NamedTuple, NotRequired, TypedDict
 
+from .files import DynamicEvaluation
 from .json_input import JsonObject
 from .launches import ContractLookup
 from .policy import Config, GateError
 
 
-type EdgeRow = dict[str, str | int | list[str]]
+type EdgeRow = dict[str, str | int]
 
 
 @dataclass(frozen=True, order=True)
@@ -25,7 +26,6 @@ class Edge:
     line: int
     kind: str = "import"
     target_line: int | None = field(default=None, kw_only=True, compare=False)
-    via: tuple[str, ...] = field(default=(), kw_only=True, compare=False)
     uses_names: bool = field(default=True, kw_only=True, compare=False)
 
     def to_json(self) -> EdgeRow:
@@ -35,8 +35,6 @@ class Edge:
         }
         if self.target_line is not None:
             row["target_line"] = self.target_line
-        if self.via:
-            row["via"] = list(self.via)
         return row
 
 
@@ -133,13 +131,19 @@ class ImportBinding(NamedTuple):
 
 @dataclass
 class DependencyEvidence:
-    """Accumulate providers and unresolved references while dependency extraction is in progress."""
+    """Accumulate providers and unresolved references while dependency extraction is in progress.
+
+    Forwarded edges lead from a caller to each file behind a member that it selects from an entered file.
+    """
     python_import_roots: tuple[str, ...] = field(kw_only=True)
     unresolved: list[UnresolvedDiagnostic] = field(default_factory=list)
     reader_refusals: list[ReaderRefusal] = field(default_factory=list)
     providers: list[Provider] = field(default_factory=list)
     functions: dict[str, FunctionEvidence] = field(default_factory=dict)
     bindings: list[ImportBinding] = field(default_factory=list)
+    loads: dict[tuple[str, int, int], Edge] = field(default_factory=dict)
+    forwarded: list[Edge] = field(default_factory=list)
+    unresolved_uses: list[DynamicEvaluation] = field(default_factory=list)
 
     def diagnostics(self) -> list[ReaderDiagnostic]:
         """Order unresolved dependencies and reader refusals by source location."""

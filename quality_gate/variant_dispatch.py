@@ -24,7 +24,7 @@ from typing import Final
 from . import languages, module_graph, policy, static_findings
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+    AdapterContext, AdapterDescriptor, ProfileRule, language_measurement,
     CatalogRule, refuse_language, run_readers,
 )
 from .files import partition_languages, select_files
@@ -32,7 +32,7 @@ from .gate_result import CheckResult, CheckRun, measurement_payload, ResultField
 from .graph_evidence import DependencyGraph, Direction, Edge, ImportBinding
 from .languages import Owner, VariantDriver, VariantShapes
 from .module_graph import read_graph
-from .policy import GateError, Layer, ParsedSpec, RawTable
+from .policy import GateError, LanguageRegistry, Layer, ParsedSpec, RawTable
 from .thresholds import Finding, Location
 from .runner import CheckDeadline
 from .shape import CALLER_FIELD, FIRST_FIELD, SECOND_FIELD

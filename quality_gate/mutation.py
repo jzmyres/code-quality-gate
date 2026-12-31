@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import ClassVar, Literal
 
 from .adapter_core import (
-    AdapterContext, LanguageRegistry, language_measurement, refuse_language, run_readers,
+    AdapterContext, language_measurement, refuse_language, run_readers,
 )
 from .files import (
     Inventory,
@@ -40,7 +40,7 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import CheckDef, Config, GateError, UnsupportedError, UsageError
+from .policy import CheckDef, Config, GateError, LanguageRegistry, UnsupportedError, UsageError
 from .runner import (
     ExecutionOutcome,
     RunLimits,

@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, NamedTuple, Protocol, TypedDict
 
-from .adapter_core import AdapterContext, LanguageRegistry, SelectedRun, declared_reader
+from .adapter_core import AdapterContext, SelectedRun, declared_reader
 from .files import MeasurementUnavailableError
 from .gate_result import (
     CheckOutcome, CheckResult, CheckRun, ResultField, TestResultRow, measurement_payload, reported_test_rows,
@@ -21,7 +21,7 @@ from .suite_journal import read as read_journal
 from .json_input import (
     JsonValue, array, field as json_field, load_json, mapping,
 )
-from .policy import AdapterSpec, GateError, RawTable, SuiteSpec
+from .policy import AdapterSpec, GateError, LanguageRegistry, RawTable, SuiteSpec
 from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
 from .run_state import Failure, FailureKind, read_result

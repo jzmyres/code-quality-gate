@@ -1,21 +1,25 @@
 """Measure the names each production file gives other files."""
 from __future__ import annotations
 
+import itertools
 from collections import defaultdict
 from collections.abc import Callable, Iterator, Mapping
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from functools import cached_property
+from operator import attrgetter
 from pathlib import Path
+from typing import NamedTuple
 
 from . import languages, module_graph, policy
 from .adapter_core import (
     AdapterContext, AdapterDescriptor, ProfileRule, CatalogRule, run_readers, skip_language,
 )
 from .files import (
-    InventoryClasses, Repository, Source, SourceLanguage, partition_languages,
+    DynamicEvaluation, InventoryClasses, Repository, Source, SourceLanguage, partition_languages,
 )
 from .gate_result import CheckOutcome, CheckResult, CheckRun, FindingDocument, ResultField
+from .graph_evidence import DependencyEvidence
 from .guidance import AdapterGuidance
 from .policy import Layer
 from .shape import BaseSources, read_shapes
@@ -39,11 +43,10 @@ type _Binding = tuple[str, str, str]
 class _ProductionFile:
     path: str
     language: str
-    lines: int
     definitions: set[_Binding]
-    value_count: int
     spelled: Mapping[str, list[languages.CallSite]]
     origins: AbstractSet[tuple[str, str]] | None
+    unresolved_uses: tuple[DynamicEvaluation, ...]
 
     @cached_property
     def interface(self) -> set[_Binding]:
@@ -64,22 +67,16 @@ class _ProductionFile:
             if any(site.reaches(binding[0]) for site in caller.spelled.get(binding[2], ()))
         }
 
-    def used_by(self, caller: _ProductionFile) -> set[_Binding]:
-        """Find the bindings that the caller's uses resolve to; a global name resolves by its spelling."""
-        if caller.origins is None:
-            return self.spelled_by(caller)
-        return {binding for binding in self.interface if (self.path, binding[2]) in caller.origins}
-
 
 def _production_file(
-    path: str, source: bytes, index: languages.FileIndex[languages.FunctionShape], language: str,
+    path: str, index: languages.FileIndex[languages.FunctionShape], language: str,
 ) -> _ProductionFile:
     spelled: dict[str, list[languages.CallSite]] = defaultdict(list)
     for site in (*index.calls, *index.references):
         spelled[site.name].append(site)
     return _ProductionFile(
-        path, language, len(source.splitlines()), index.bindings(SourceLanguage(language)),
-        len(set(index.values)), spelled, index.origins,
+        path, language, index.bindings(SourceLanguage(language)),
+        spelled, index.origins, index.unresolved_uses,
     )
 
 
@@ -97,6 +94,7 @@ def _read_languages(context: AdapterContext) -> dict[str | None, list[str]]:
 
 def _collect_shapes(
     context: AdapterContext, classes: InventoryClasses, refusals: dict[str, str],
+    evidence: DependencyEvidence,
 ) -> dict[str, _ProductionFile]:
     """Read production shapes, recording refused files apart from those whose language has no reader."""
     classified = context.registered_languages(_production_paths(context, classes))
@@ -122,9 +120,10 @@ def _collect_shapes(
                 refusals[path] = f"{path}: {error}"
         request = languages.ShapeSources(
             context.root, sources, python_import_roots=context.config.python_import_roots,
+            loads=evidence.loads,
         )
         for path, index in read_shapes(reader, request, refusals).items():
-            yield path, _production_file(path, sources[path], index, language)
+            yield path, _production_file(path, index, language)
 
     return dict(run_readers(partition_languages(classified), reader_for, read, missing=skip_language))
 
@@ -138,11 +137,17 @@ class _NameUsers:
     def users(self) -> Mapping[str, Mapping[str, set[str]]]:
         """Map each file's names that other production files use to those files."""
         users: dict[str, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
-        for source, targets in self.naming.items():
-            for target in targets - {source}:
-                for _namespace, _scope, name in self.files[target].used_by(self.files[source]):
+        for source, caller in self.files.items():
+            for target, name in self._spelled(caller) if caller.origins is None else caller.origins:
+                if target != source:
                     users[target][name].add(source)
         return users
+
+    def _spelled(self, caller: _ProductionFile) -> Iterator[tuple[str, str]]:
+        """Resolve global names by their spelling in the files that the caller depends on."""
+        for target in self.naming.get(caller.path, ()):
+            for _namespace, _scope, name in self.files[target].spelled_by(caller):
+                yield target, name
 
 
 def _measure_graph(context: AdapterContext) -> tuple[_NameUsers, list[str]]:
@@ -156,7 +161,7 @@ def _measure_graph(context: AdapterContext) -> tuple[_NameUsers, list[str]]:
         row["file"]: f"{row['file']}: {row['line']}: {row['message']}"
         for row in extraction.evidence.reader_refusals
     }
-    files = _collect_shapes(context, classes, refusals)
+    files = _collect_shapes(context, classes, refusals, extraction.evidence)
     naming: dict[str, set[str]] = defaultdict(set)
     for edge in extraction.edges:
         if edge.uses_names and files.keys() >= {edge.source, edge.target}:
@@ -192,7 +197,7 @@ def _base_files(context: AdapterContext, blobs: Mapping[str, bytes]) -> dict[str
             python_import_roots=context.config.python_import_roots,
         ))
         for path, index in indexes.items():
-            yield path, _production_file(path, blobs[path], index, language)
+            yield path, _production_file(path, index, language)
 
     return dict(run_readers(partition_languages(classified), driver_for, read, missing=skip_language))
 
@@ -214,6 +219,12 @@ def _moved_users(
                 if users := graph.users.get(target, {}).get(name, set()) - {source}:
                     moved[source][name] |= users
     return moved
+
+
+class _Measured(NamedTuple):
+    findings: list[FindingDocument]
+    refusals: list[str]
+    unresolved_uses: tuple[DynamicEvaluation, ...]
 
 
 def _bound_finding(
@@ -239,7 +250,7 @@ def _bound_finding(
     }
 
 
-def _measure(context: AdapterContext) -> tuple[list[FindingDocument], list[str]]:
+def _measure(context: AdapterContext) -> _Measured:
     graph, refusals = _measure_graph(context)
     judged = context.base_override
     if judged.error is not None:
@@ -258,7 +269,8 @@ def _measure(context: AdapterContext) -> tuple[list[FindingDocument], list[str]]
             path, graph.users.get(path, {}), moved.get(path, {}), context.check,
         )) is not None
     ]
-    return findings, refusals
+    unresolved_uses = itertools.chain.from_iterable(file.unresolved_uses for file in graph.files.values())
+    return _Measured(findings, refusals, tuple(sorted(unresolved_uses, key=attrgetter("path", "line"))))
 
 
 def _summary(check: policy.CheckDef, findings: list[FindingDocument]) -> str:
@@ -268,13 +280,14 @@ def _summary(check: policy.CheckDef, findings: list[FindingDocument]) -> str:
 def _run(context: AdapterContext) -> CheckResult:
     run = CheckRun(context.check, context.prefix)
     try:
-        findings, refusals = _measure(context)
+        findings, refusals, unresolved_uses = _measure(context)
     except (policy.GateError, OSError, ValueError, RecursionError) as error:
         return run.failed(error)
     reason = _summary(context.check, findings)
     outcome = CheckOutcome.FAIL if findings else CheckOutcome.PASS
     result = run.result(outcome, findings=findings, reason=reason)
     result.summary = f"module-depth: {reason}"
+    result.unmeasured_sites = unresolved_uses
     run.refuse_sources(result, refusals)
     return result
 
@@ -316,6 +329,8 @@ ADAPTER = AdapterDescriptor(
         ),
         limits=(
             'Dynamic access, such as getattr with a computed name, is not counted.',
+            'A Python name whose bindings give no single source is not measured, and the check '
+            'does not pass.',
             "A loaded module's uses are not counted when they pass through a function's return "
             'value or a container, and neither is a subscript of the namespace runpy.run_path '
             'returns.',

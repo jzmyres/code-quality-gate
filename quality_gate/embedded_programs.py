@@ -10,7 +10,6 @@ from .adapter_core import (
     AdapterContext,
     AdapterDescriptor,
     CatalogRule,
-    LanguageRegistry,
     ProfileRule,
     language_measurement,
     run_readers,
@@ -24,7 +23,7 @@ from .gate_result import CheckResult
 from .guidance import AdapterGuidance
 from .json_input import JsonObject
 from .launches import Entry, Launch, LaunchDriver
-from .policy import GateError, Layer
+from .policy import GateError, LanguageRegistry, Layer
 from .runner import CheckDeadline
 
 _FIX = "put the program in a source file of its own and pass that file or its text to the process"

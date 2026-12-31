@@ -19,7 +19,7 @@ from .policy import (
     CheckDef,
     Config,
     ConfigError,
-    LanguageRegistry as LanguageRegistry,
+    LanguageRegistry,
     MeasurementSource,
     ParsedSpec,
     PolicyParser,

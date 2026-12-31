@@ -21,6 +21,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from enum import IntEnum
 from fnmatch import fnmatchcase
 from functools import cache, cached_property, partial, singledispatch
 from importlib import import_module
@@ -34,9 +35,10 @@ from importlib.machinery import (
 )
 from inspect import Parameter, Signature, signature
 from itertools import filterfalse
+from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from string import Formatter
-from typing import ClassVar, Protocol, TypeGuard, override, runtime_checkable
+from typing import ClassVar, NamedTuple, Protocol, TypeGuard, override, runtime_checkable
 
 from . import comments, compat_shims, module_graph, names
 from . import python_tests, swallowed_errors, untyped_interior
@@ -45,7 +47,7 @@ from .adapter_core import AdapterContext
 from .definition_identity import Definition, distinguish
 from .files import DynamicEvaluation, InventoryClasses, ReadRecord, SourceLanguage
 from .run_state import current_inventory
-from .graph_evidence import ImportBinding, ReaderRefusal, SourceReadError, UnresolvedDiagnostic
+from .graph_evidence import DependencyEvidence, ImportBinding, SourceReadError, UnresolvedDiagnostic
 from .json_input import JsonObject, JsonValue, array_of, load_json, mapping
 from .file_reads import FilePattern, FileRead
 from .languages import (
@@ -305,6 +307,7 @@ def measure_lint(root: Path, files: list[str], spec: LintSpec) -> list[Diagnosti
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
 _SeenBinding = tuple["_GeneralityScope", int]
+_SeenName = tuple["_GeneralityScope", str]
 
 
 def _annotations(tree: ast.Module) -> Iterator[tuple[str, ast.expr, ast.expr | None]]:
@@ -1385,34 +1388,6 @@ def _relative_base(
     return ".".join((*prefix, module) if module else prefix), [str(imports.root / root)]
 
 
-def _from_origins(
-    discovery: _PythonDiscovery, path: Path, node: ast.ImportFrom, paths: dict[str, str],
-) -> Iterator[tuple[ast.alias, str | None, tuple[str, ...]]]:
-    base = _from_base(discovery.imports, path, node)
-    if base is None or (parent := discovery.spec(*base)) is None:
-        return
-    for alias in node.names:
-        child = discovery.origin(alias.name, parent.submodule_search_locations)
-        if child in paths:
-            yield alias, child, ()
-        else:
-            yield alias, parent.origin, (alias.name,)
-
-
-def _static_import_bindings(
-    discovery: _PythonDiscovery, source: str, node: ast.Import | ast.ImportFrom, paths: dict[str, str],
-) -> Iterator[tuple[str | None, tuple[str, ...], tuple[str, ...]]]:
-    path = Path(source)
-    if isinstance(node, ast.ImportFrom):
-        for alias, origin, member in _from_origins(discovery, path, node, paths):
-            yield origin, (alias.asname or alias.name,), member
-        return
-    directories = discovery.imports.directories(path)
-    for alias in node.names:
-        local = (alias.asname,) if alias.asname else tuple(alias.name.split("."))
-        yield discovery.origin(alias.name, directories), local, ()
-
-
 _RUN_MODULE = "runpy.run_module"
 _PATH_LOADERS = {
     "runpy.run_path": (
@@ -1664,19 +1639,16 @@ def _loader_reference_refusal(
 
 
 @dataclass(frozen=True, kw_only=True)
-class _ImportProvenance:
-    shadow_modules: dict[str, str]
-    outside: list[UnresolvedDiagnostic]
-
-
-@dataclass(frozen=True, kw_only=True)
 class _PythonGraphInputs:
     contracts: ContractLookup
     python_modules: list[str]
     literal_paths: dict[str, str]
     shadow_modules: dict[str, str]
-    outside: list[UnresolvedDiagnostic]
-    bindings: list[ImportBinding]
+    evidence: DependencyEvidence
+
+
+def _call_site(source: str, call: ast.Call) -> tuple[str, int, int]:
+    return source, call.lineno, call.col_offset
 
 
 def _path_load_operand(
@@ -1715,32 +1687,33 @@ def _unmeasured_path(path: str | None) -> str:
 def _path_loads(
     discovery: _PythonDiscovery,
     source: str,
-    paths: dict[str, str],
     facts: _PythonSource,
-    *,
-    imports: _ImportProvenance,
+    inputs: _PythonGraphInputs,
 ) -> Iterator[Edge]:
     positions = facts.positions
     import_refusals = _loader_import_refusals(
-        discovery, source, facts.refusals, imports.shadow_modules, positions
+        discovery, source, facts.refusals, inputs.shadow_modules, positions
     )
     for reference in facts.references:
         target = reference.target
         reason = _loader_reference_refusal(reference, positions, import_refusals)
         established, operand_error, run_name = _path_load_operand(reference, facts.sole_imports)
-        uses_names = (reason, run_name) != (None, "__main__")
         reason = reason or operand_error
-        possible = _path_load_targets(discovery, reference, source, paths, established)
+        possible = _path_load_targets(discovery, reference, source, inputs.literal_paths, established)
         if reason is None:
             if possible:
-                yield Edge(
+                assert reference.call is not None
+                edge = Edge(
                     source, possible[0], reference.node.lineno, module_graph.PATH_LOAD,
-                    uses_names=uses_names,
+                    uses_names=run_name != "__main__",
                 )
+                if edge.uses_names:
+                    inputs.evidence.loads[_call_site(source, reference.call)] = edge
+                yield edge
                 continue
             reason = _unmeasured_path(established)
         assert reference.node.end_lineno is not None
-        imports.outside.append(unresolved(
+        inputs.evidence.unresolved.append(unresolved(
             source,
             reference.node.end_lineno,
             reason,
@@ -1798,7 +1771,7 @@ def _launch_edges(
                     continue
                 reason = _unmeasured_path(literal)
         assert reason is not None
-        inputs.outside.append(unresolved(
+        inputs.evidence.unresolved.append(unresolved(
             source, script.line, reason, f"unresolved launch {script.launcher}: {reason}",
             reference=UnresolvedReference(
                 kind=Edge.LAUNCH, operand=script.launcher, possible_targets=(),
@@ -2013,104 +1986,6 @@ def _import_scope(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> _ImportScop
     return node
 
 
-def _global_rebindings(table: symtable.SymbolTable, names: set[str]) -> set[str]:
-    if not names:
-        return set()
-    scopes = list(table.get_children())
-    rebound: set[str] = set()
-    for scope in scopes:
-        scopes.extend(scope.get_children())
-        declared = names & _symbol_names(scope, symtable.Symbol.is_declared_global)
-        if declared:
-            imported = _symbol_names(scope, symtable.Symbol.is_imported)
-            assigned = _symbol_names(scope, symtable.Symbol.is_assigned)
-            rebound.update(declared & (imported | assigned))
-    return rebound
-
-
-def _module_scope_imports(tree: ast.Module) -> list[ast.Import | ast.ImportFrom]:
-    nodes = list(ast.walk(tree))
-    parents = _syntax_parents(nodes)
-    return [
-        node for node in nodes if isinstance(node, _IMPORTS) and _import_scope(node, parents) is tree
-    ]
-
-
-def _same_name_imports(imports: list[ast.Import | ast.ImportFrom]) -> dict[str, ast.ImportFrom]:
-    candidates: dict[str, ast.ImportFrom] = {}
-    for node in imports:
-        match node:
-            case ast.ImportFrom(module=str(), level=level) if level:
-                candidates.update((alias.name, node) for alias in node.names if alias.name == alias.asname)
-    return candidates
-
-
-def _reexport_imports(tree: ast.Module, table: symtable.SymbolTable) -> dict[str, ast.ImportFrom]:
-    imports = _module_scope_imports(tree)
-    counts = _imported_heads(imports)
-    if counts["*"]:
-        return {}
-    candidates = _same_name_imports(imports)
-    declared = _symbol_names(table, symtable.Symbol.is_declared_global)
-    rebound = _global_rebindings(table, candidates.keys() & declared)
-    rebound.update(_symbol_names(table, symtable.Symbol.is_assigned))
-    return {
-        name: node for name, node in candidates.items()
-        if counts[name] == 1 and name not in rebound
-    }
-
-
-@dataclass
-class _PythonReexports:
-    discovery: _PythonDiscovery
-    paths: dict[str, str]
-    declarations: dict[str, dict[str, ast.ImportFrom]] = field(default_factory=dict)
-
-    def _lookup(self, path: str, name: str) -> ast.ImportFrom | None:
-        if path not in self.declarations:
-            root = self.discovery.imports.root
-            parsed = _read_repository_source(root, str(root / path), self.paths)
-            self.declarations[path] = _reexport_imports(*parsed) if parsed is not None else {}
-        return self.declarations[path].get(name)
-
-    def _reexport_target(self, path: str, node: ast.ImportFrom, name: str) -> tuple[str | None, bool]:
-        for alias, origin, member in _from_origins(self.discovery, Path(path), node, self.paths):
-            if alias.name == name:
-                return self.paths.get(origin or ""), bool(member)
-        return None, False
-
-    def follow(self, path: str, name: str) -> tuple[str, tuple[str, ...]]:
-        """Resolve a chain of measured re-exports and retain the intermediate files in order."""
-        target = path
-        via: dict[str, None] = {}
-        while (node := self._lookup(target, name)) is not None:
-            if target in via:
-                return path, ()
-            via[target] = None
-            destination, is_symbol = self._reexport_target(target, node, name)
-            if destination is None:
-                return path, ()
-            target = destination
-            if not is_symbol:
-                break
-        return target, tuple(via)
-
-    def edges(
-        self, source: str, node: ast.Import | ast.ImportFrom, bindings: list[ImportBinding],
-    ) -> Iterator[Edge]:
-        """Keep lexical bindings and report the resolved destination of each measured import."""
-        for origin, local, member in _static_import_bindings(self.discovery, source, node, self.paths):
-            if origin not in self.paths:
-                continue
-            target = self.paths[origin]
-            bindings.append(ImportBinding(source, target, local, member))
-            via: tuple[str, ...] = ()
-            match node:
-                case ast.ImportFrom(module=str()) if member:
-                    target, via = self.follow(target, member[0])
-            yield Edge(source, target, node.lineno, via=via)
-
-
 def _assigned_loader_lines(
     table: symtable.SymbolTable, heads: set[str],
 ) -> dict[str, set[int]]:
@@ -2297,7 +2172,7 @@ class _DynamicResolver:
     discovery: _PythonDiscovery
     paths: Mapping[str, str]
     identities: Mapping[str, frozenset[str]]
-    outside: list[UnresolvedDiagnostic]
+    evidence: DependencyEvidence
 
     def target(self, name: str, directories: Sequence[str]) -> str | None:
         """Return a measured file only if discovery selects its origin."""
@@ -2333,7 +2208,7 @@ class _DynamicResolver:
             operand, target, failure = self.resolve(path, reference)
             call = reference.call
             if failure is not None:
-                self.outside.append(unresolved(
+                self.evidence.unresolved.append(unresolved(
                     source, call.lineno, failure, f"dynamic import not measured: {failure}",
                     reference=UnresolvedReference(
                         kind="import", operand=".".join(callee_parts(call.func)),
@@ -2341,7 +2216,9 @@ class _DynamicResolver:
                     ),
                 ))
             elif target is not None:
-                yield Edge(source, target, call.lineno)
+                edge = Edge(source, target, call.lineno)
+                self.evidence.loads[_call_site(source, call)] = edge
+                yield edge
 
 
 def _computed_import_targets(
@@ -2432,38 +2309,41 @@ def measure_outgoing_edges(root: Path, path: str) -> Iterator[tuple[str, str, st
     yield from _outgoing_path_loads(path, facts.references)
 
 
-def _python_edges(
-    imports: PythonImports,
-    refusals: list[ReaderRefusal],
-    *,
-    inputs: _PythonGraphInputs,
-) -> Iterator[Edge]:
+def _register_source(lexical: _GeneralityPython, source: str, tree: ast.Module) -> None:
+    try:
+        lexical.register_module(source, tree)
+    except RecursionError as error:
+        raise SourceReadError(f"{source}: {error}") from error
+
+
+def _python_edges(imports: PythonImports, *, inputs: _PythonGraphInputs) -> Iterator[Edge]:
     python_modules = inputs.python_modules
     identities = imports.identities(python_modules)
-    discovery = _PythonDiscovery(imports, _repository_finder())
+    lexical = _GeneralityPython(ShapeSources(imports.root, {}, python_import_roots=imports.roots))
+    discovery = lexical.discovery
     paths = {str(imports.root / module): module for module in python_modules}
-    reexports = _PythonReexports(discovery, paths)
-    dynamic = _DynamicResolver(discovery, paths, identities, inputs.outside)
+    dynamic = _DynamicResolver(discovery, paths, identities, inputs.evidence)
     sources: dict[str, _PythonSource] = {}
     for source in sorted(python_modules):
         try:
-            sources[source] = _extract_python(imports.root, source, discovery=discovery, providers=paths)
+            facts = _extract_python(imports.root, source, discovery=discovery, providers=paths)
+            _register_source(lexical, source, facts.bindings.tree)
         except SourceReadError as error:
-            refusals.append(error.refusal(source))
+            inputs.evidence.reader_refusals.append(error.refusal(source))
+        else:
+            sources[source] = facts
+    lexical.link_outer_names()
     launches = _ProjectLaunches(sources, identities, inputs.contracts)
     for source, facts in sources.items():
-        for node in facts.imports:
-            yield from reexports.edges(source, node, inputs.bindings)
         yield from dynamic.edges(source, facts.dynamic_imports)
-        inputs.outside.extend(_from_loader_diagnostics(source, facts.imports, inputs.literal_paths))
-        yield from _path_loads(
-            discovery,
-            source,
-            inputs.literal_paths,
-            facts,
-            imports=_ImportProvenance(shadow_modules=inputs.shadow_modules, outside=inputs.outside),
+        inputs.evidence.unresolved.extend(
+            _from_loader_diagnostics(source, facts.imports, inputs.literal_paths),
         )
+        yield from _path_loads(discovery, source, facts, inputs)
         yield from _launch_edges(source, imports.root, facts, inputs, launches.entries(source))
+    supplies = _NameSupplies(lexical, inputs.evidence.loads)
+    for source in sources:
+        yield from _ModuleSelections(supplies, inputs.evidence, source).edges(paths)
 
 
 def measure_edges(
@@ -2482,14 +2362,12 @@ def measure_edges(
             shadow_modules.setdefault(head, module)
     return _python_edges(
         imports,
-        graph.evidence.reader_refusals,
         inputs=_PythonGraphInputs(
             contracts=graph.commands,
             python_modules=sources,
             literal_paths=graph.paths,
             shadow_modules=shadow_modules,
-            outside=graph.evidence.unresolved,
-            bindings=graph.evidence.bindings,
+            evidence=graph.evidence,
         ),
     )
 
@@ -2821,7 +2699,6 @@ class _GeneralityScope:
     globals: set[str] = field(default_factory=set)
     nonlocals: set[str] = field(default_factory=set)
     imported_modules: set[str] = field(default_factory=set)
-    reexports: dict[str, _GeneralityImport] = field(default_factory=dict)
 
     def qualified(self, name: str) -> str:
         if self.owner is None:
@@ -2840,6 +2717,10 @@ class _GeneralityScope:
         while scope and isinstance(scope.owner, ast.ClassDef):
             scope = scope.parent
         return scope
+
+    def imports_name(self, name: str) -> bool:
+        """Tell whether an explicit import or a star can supply this binding."""
+        return any(isinstance(binding, _GeneralityImport) for binding in self.sources(name))
 
     def sources(self, name: str) -> Sequence[_GeneralityBinding]:
         """Give every binding of a name in this scope, or the star imports that can bind it."""
@@ -2923,6 +2804,10 @@ class _GeneralityPython(AstWalker):
         self.imports = PythonImports(source.root, source.python_import_roots)
         self.discovery = _PythonDiscovery(self.imports, _repository_finder())
         self.modules: dict[str, _GeneralityScope] = {}
+        self.trees: dict[str, ast.Module] = {}
+        self.imported: dict[str, list[tuple[ast.Import | ast.ImportFrom, ast.alias, _GeneralityImport]]] = (
+            defaultdict(list)
+        )
         self.scopes: dict[_Function | ast.ClassDef, _GeneralityScope] = {}
         self.positions: dict[_Function | ast.ClassDef, _GeneralityScope] = {}
         self.functions: dict[_Function, Signature] = {}
@@ -2939,9 +2824,17 @@ class _GeneralityPython(AstWalker):
         super().walk(node)
 
     def register_module(self, path: str, tree: ast.Module) -> None:
+        self.trees[path] = tree
         self.scope = _GeneralityScope(path)
         self.modules[str(self.imports.root / path)] = self.scope
         self.walk(tree)
+
+    def link_outer_names(self) -> None:
+        """Mark each module or enclosing name that a nested scope rebinds."""
+        for scope in self.scopes.values():
+            for name in scope.bindings.keys() & (scope.globals | scope.nonlocals):
+                owner, _ = scope.lookup(name)
+                owner.bindings[name].append(None)
 
     @override
     def _walk_children(self, node: ast.AST) -> None:
@@ -3018,10 +2911,13 @@ class _GeneralityPython(AstWalker):
         self.scope = previous
 
     def _name(self, node: ast.Name) -> None:
-        if isinstance(node.ctx, ast.Load):
-            self.value_references.append((self.scope, node))
-        else:
-            self.scope.bindings[node.id].append(None)
+        match node.ctx:
+            case ast.Load():
+                self.value_references.append((self.scope, node))
+            case ast.Del():
+                self.scope.bindings[node.id].append(node)
+            case _:
+                self.scope.bindings[node.id].append(None)
 
     def _attribute_node(self, node: ast.Attribute) -> None:
         if isinstance(node.ctx, ast.Load):
@@ -3054,7 +2950,10 @@ class _GeneralityPython(AstWalker):
             self.scope.imported_modules.add(item.name)
             first = item.name.partition(".")[0]
             imports = self.scope.bindings[item.asname or first]
-            binding = _GeneralityImport(item.name if item.asname else first, directories)
+            binding = _GeneralityImport(item.name, directories)
+            self.imported[self.scope.path].append((node, item, binding))
+            if not item.asname:
+                binding = _GeneralityImport(first, directories)
             if binding not in imports:
                 imports.append(binding)
 
@@ -3064,9 +2963,8 @@ class _GeneralityPython(AstWalker):
             module, directories = base
             for item in node.names:
                 binding = _GeneralityImport(module, tuple(directories), item.name)
+                self.imported[self.scope.path].append((node, item, binding))
                 self.scope.bindings[item.asname or item.name].append(binding)
-                if node.level and item.name == item.asname:
-                    self.scope.reexports[item.name] = binding
 
     def _visit_use(self, node: ast.expr) -> None:
         self.expressions.append((self.scope, node))
@@ -6201,101 +6099,355 @@ _SPEC_FROM_FILE = "importlib.util.spec_from_file_location"
 
 
 @dataclass(frozen=True)
-class _ShapeOrigins:
-    """Resolve the uses in one file, each from its own scope, to module-level definitions of other files."""
+class _ModuleObject:
+    """Locate a module by its file and by the folders that hold its children."""
 
-    bindings: _GeneralityPython
-    module: Callable[[_GeneralityImport], _GeneralityScope | None]
-    loads: _DynamicResolver
-    tree: ast.Module
+    origin: str | None = None
+    folders: tuple[str, ...] = ()
+    is_mapping: bool = False
+
+
+@dataclass(frozen=True)
+class _Supply:
+    """Keep the names read on the way to one possible value, and the module that the value is."""
+
+    reads: tuple[tuple[str, str], ...] = ()
+    module: _ModuleObject | None = None
+    refusal: str = ""
+    spec: _ModuleObject | None = None
+
+
+type _Supplies = AbstractSet[_Supply]
+_NEW_VALUE = _Supply()
+
+
+def _after(reads: tuple[tuple[str, str], ...], supplies: _Supplies) -> set[_Supply]:
+    """Put earlier reads before those of each possible value."""
+    return {replace(supply, reads=(*reads, *supply.reads)) for supply in supplies}
+
+
+def _common[Item](groups: Iterable[Iterable[Item]]) -> tuple[set[Item], set[Item]]:
+    """Separate what every group holds from what only some of them hold."""
+    sets = [set(group) for group in groups]
+    shared = set.intersection(*sets) if sets else set()
+    return shared, set().union(*sets) - shared
+
+
+@dataclass(frozen=True)
+class _Use:
+    """Keep every value that one name or member can have, with the place that reads it."""
+
+    node: ast.Import | ast.ImportFrom | ast.Name | ast.Attribute
+    name: str
+    supplies: _Supplies
 
     @cached_property
-    def names(self) -> dict[str, str]:
-        """Map the names that the file's imports bind to their canonical dotted names."""
-        return ScopedImports([node for node in ast.walk(self.tree) if isinstance(node, _IMPORTS)]).names
+    def reads(self) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+        """Separate proved reads from those depending on the choice of binding."""
+        return _common(supply.reads for supply in self.supplies)
 
-    def uses(self) -> Iterator[tuple[str, str]]:
-        """Find the file and name behind each name or attribute that the file loads."""
-        lexical = self.bindings.lexical
-        pending: list[tuple[ast.AST, _GeneralityScope]] = [(self.tree, lexical[self.tree])]
+    @property
+    def refusals(self) -> set[str]:
+        """List the reasons the source itself gives for a missing value."""
+        return {supply.refusal for supply in self.supplies} - {""}
+
+    def gaps(self, path: str, uncertain: set[str]) -> Iterator[DynamicEvaluation]:
+        """Locate this selection when its name or module has no single source."""
+        files = (dict(self.reads[1]).keys() | uncertain) - {path}
+        if not files and not self.refusals:
+            return
+        reason = "; ".join(sorted(self.refusals)) or (
+            f"its bindings give no single source among {', '.join(sorted(files))}"
+        )
+        yield DynamicEvaluation(path, self.node.lineno, f"name {self.name} ({reason})")
+
+
+class _Given(IntEnum):
+    """Rank whether a star import gives a name."""
+
+    NO = 0
+    MAYBE = 1
+    YES = 2
+
+
+class _ExportList(NamedTuple):
+    """Keep the names a file gives to a star import, those it may give, and the most its own stars can add."""
+
+    names: AbstractSet[str]
+    possible: AbstractSet[str]
+    others: _Given
+
+
+def _is_literal_list(tree: ast.Module, bindings: Sequence[_GeneralityBinding], declared: set[str]) -> bool:
+    """Tell whether one display of constant names is all that sets and mentions the export list."""
+    mentions = [node for node in ast.walk(tree) if isinstance(node, ast.Name) and node.id == EXPORT_LIST]
+    match bindings:
+        case [ast.List(elts=items) | ast.Tuple(elts=items)]:
+            return len(mentions) == 1 and len(items) == len(declared)
+    return False
+
+
+def _is_submodule(found: _Supplies, child: _ModuleObject | None, *, is_bound: bool) -> bool:
+    """Tell whether a package's name can be nothing but its submodule."""
+    allowed = {_Supply(module=child)} if is_bound else {_Supply(module=child), _NEW_VALUE}
+    return child is not None and found <= allowed
+
+
+class _NameSupplies:
+    """Follow names, module members and direct forwarding bindings to the files that supply them."""
+
+    def __init__(
+        self, bindings: _GeneralityPython, loads: Mapping[tuple[str, int, int], Edge],
+    ) -> None:
+        self.bindings = bindings
+        self.loads = loads
+        self.module = cache(self._module)
+        self.exports = cache(self._exports)
+
+    def _module(self, name: str, folders: tuple[str, ...]) -> _ModuleObject | None:
+        spec = self.bindings.discovery.spec(name, folders)
+        if spec is None:
+            return None
+        return _ModuleObject(spec.origin, tuple(spec.submodule_search_locations or ()))
+
+    def _exports(self, path: str) -> _ExportList:
+        """Read what a file gives to a star import from its export list, or else from its public names."""
+        tree = self.bindings.trees[path]
+        bindings = self.bindings.lexical[tree].bindings
+        if EXPORT_LIST not in bindings:
+            public = {name for name in bindings if not name.startswith("_")}
+            return _ExportList(public, frozenset(), _Given.YES)
+        declared = declared_exports(tree)
+        if _is_literal_list(tree, bindings[EXPORT_LIST], declared):
+            return _ExportList(declared, frozenset(), _Given.NO)
+        return _ExportList(declared, bindings.keys(), _Given.MAYBE)
+
+    def scope(self, module: _ModuleObject | None) -> _GeneralityScope | None:
+        """Give the module's own names when its file is among the read ones."""
+        return self.bindings.modules.get(module.origin or "") if module is not None else None
+
+    def files(self, supply: _Supply) -> set[str]:
+        """Give the file of the module that a value is, when it is a read one."""
+        scope = self.scope(supply.module)
+        return {scope.path} if scope is not None else set()
+
+    def child(self, module: _ModuleObject, name: str) -> _ModuleObject | None:
+        """Find the submodule of a package."""
+        return self.module(name, module.folders) if module.folders else None
+
+    def loaded_names(self, path: str) -> Iterator[tuple[_GeneralityScope, ast.Name | ast.Attribute, str]]:
+        """Visit each name or attribute that the file loads, with the scope that evaluates it."""
+        lexical, tree = self.bindings.lexical, self.bindings.trees[path]
+        pending: list[tuple[ast.AST, _GeneralityScope]] = [(tree, lexical[tree])]
         for node, outer in pending:
             scope = lexical.get(node, outer)
             match node:
-                case ast.Name(ctx=ast.Load()) | ast.Attribute(ctx=ast.Load()):
-                    yield from self.reach(scope, node)
+                case ast.Name(id=name, ctx=ast.Load()) | ast.Attribute(attr=name, ctx=ast.Load()):
+                    yield scope, node, name
             pending.extend((child, scope) for child in ast.iter_child_nodes(node))
 
-    def reach(self, scope: _GeneralityScope, expression: ast.expr) -> Iterator[tuple[str, str]]:
-        """Find the definitions that a dotted name reaches through an import or a loaded module."""
-        for owner, value, members in self.values(scope, expression):
-            if isinstance(value, _GeneralityImport):
-                yield from self.imported(value, (value.name, *members) if value.name else members)
-            elif members:
-                yield from ((path, members[0]) for path in self.loaded(owner, value))
+    def is_imported(self, read: tuple[str, str]) -> bool:
+        """Keep forwarded imports apart from the file's measured declarations."""
+        path, name = read
+        return self.bindings.lexical[self.bindings.trees[path]].imports_name(name)
 
-    def values(
-        self, scope: _GeneralityScope, value: _GeneralityBinding, seen: frozenset[ast.expr] = frozenset(),
-    ) -> Iterator[tuple[_GeneralityScope, _GeneralityImport | ast.Call, tuple[str, ...]]]:
-        """Follow names to the imports and calls that bind them, keeping the members read from each."""
+    def used_names(
+        self, path: str, declared: set[tuple[str, str]],
+    ) -> tuple[frozenset[tuple[str, str]], tuple[DynamicEvaluation, ...]]:
+        """Record each proved read and each uncertain selection at its own location."""
+        used: set[tuple[str, str]] = set()
+        gaps: set[DynamicEvaluation] = set()
+        for scope, node, name in self.loaded_names(path):
+            use = _Use(node, name, self.supplies(scope, node))
+            used |= use.reads[0]
+            selection = isinstance(node, ast.Attribute) or scope.lookup(name)[0].imports_name(name)
+            if selection:
+                gaps.update(use.gaps(path, set()))
+        origins = (used & declared).union(filter(self.is_imported, used - declared))
+        return frozenset(origins), tuple(sorted(gaps, key=attrgetter("line", "construct")))
+
+    def imported(
+        self, binding: _GeneralityImport, seen: frozenset[_SeenName],
+    ) -> tuple[_ModuleObject | None, _Supplies]:
+        """Resolve a direct module import or a selected member of that module."""
+        module = self.module(binding.module, binding.directories)
+        if module is None or not binding.name:
+            return module, {_Supply(module=module)}
+        if binding.name == "*":
+            return module, set()
+        return module, self.member(module, binding.name, seen)
+
+    def supplies(
+        self, scope: _GeneralityScope, value: _GeneralityBinding, seen: frozenset[_SeenName] = frozenset(),
+    ) -> _Supplies:
+        """List every value that an expression or a binding can have."""
         match value:
-            case _GeneralityImport() | ast.Call():
-                yield scope, value, ()
-            case ast.Attribute(value=base, attr=attr):
-                for owner, origin, members in self.values(scope, base, seen):
-                    yield owner, origin, (*members, attr)
-            case ast.Name(id=name) if value not in seen:
-                owner, _ = scope.lookup(name)
-                for binding in owner.sources(name):
-                    yield from self.values(owner, binding, seen | {value})
+            case ast.Name(id=name):
+                return self.named(scope, name, seen)
+            case ast.Attribute(value=base, attr=name):
+                return self.members(self.supplies(scope, base, seen), name, seen)
+            case _GeneralityImport():
+                return self.imported(value, seen)[1]
+            case ast.Call():
+                return self.loaded(scope, value, seen)
+        return {_NEW_VALUE}
 
-    def imported(self, binding: _GeneralityImport, path: tuple[str, ...]) -> Iterator[tuple[str, str]]:
-        """Name the definition an import reaches, and those behind its explicit re-exports."""
-        seen = set()
-        hop = self.member(binding, path)
-        while hop is not None and hop not in seen:
-            seen.add(hop)
-            scope, name, members = hop
-            yield scope.path, name
-            onward = scope.reexports.get(name)
-            hop = self.member(onward, (name, *members)) if onward else None
+    def named(self, scope: _GeneralityScope, name: str, seen: frozenset[_SeenName]) -> _Supplies:
+        """Follow a name to the bindings of the scope that owns it; a binding to itself adds nothing."""
+        owner, _ = scope.lookup(name)
+        if (owner, name) not in seen:
+            return self.bound(owner, name, seen | {(owner, name)}) or {_NEW_VALUE}
+        outer = owner.lexical_parent() if isinstance(owner.owner, ast.ClassDef) else None
+        return self.named(outer, name, seen) if outer is not None else set()
 
-    def member(
-        self, binding: _GeneralityImport, path: tuple[str, ...],
-    ) -> tuple[_GeneralityScope, str, tuple[str, ...]] | None:
-        """Split a dotted path after its longest prefix that is a module of this repository."""
-        for cut in range(len(path), -1, -1):
-            name = ".".join((binding.module, *path[:cut]))
-            scope = self.module(_GeneralityImport(name, binding.directories))
-            if scope is not None:
-                return (scope, path[cut], path[cut + 1:]) if path[cut:] else None
-        return None
+    def bound(self, scope: _GeneralityScope, name: str, seen: frozenset[_SeenName]) -> _Supplies:
+        """Join the values of each binding of a name in its scope, star imports included."""
+        explicit = scope.bindings.get(name, ())
+        ranks = self.starred(scope, name)
+        found = set().union(
+            *(self.supplies(scope, binding, seen) for binding in explicit),
+            *(self.member(module, name, seen) for module, rank in ranks.items() if rank),
+        )
+        return found | {_NEW_VALUE} if _Given.MAYBE in ranks.values() else found
 
-    def loaded(self, scope: _GeneralityScope, call: ast.Call) -> Iterator[str]:
-        """Find the files behind the module that a dynamic import or a path load returns."""
-        target = _surface_name(call.func, self.names)
-        if target == f"{_IMPORTLIB}.{_IMPORT_MODULE}":
-            yield from (edge.target for edge in self.loads.edges(scope.path, [_DynamicImport(call)]))
-        elif target == _MODULE_FROM_SPEC:
-            for argument in call.args:
-                for _, spec, _ in self.values(scope, argument):
-                    yield from self.path_load(scope, spec, {_SPEC_FROM_FILE})
-        else:
-            yield from self.path_load(scope, call, _PATH_LOADERS.keys() - {_SPEC_FROM_FILE})
+    def starred(
+        self, scope: _GeneralityScope, name: str, seen: frozenset[_GeneralityScope] = frozenset(),
+    ) -> dict[_ModuleObject, _Given]:
+        """Rank the star imports of a scope; one of an unread file may give a name not bound otherwise."""
+        ranks = {}
+        for star in scope.bindings.get("*", ()):
+            if isinstance(star, _GeneralityImport):
+                module = self.module(star.module, star.directories) or _ModuleObject()
+                source = self.scope(module)
+                ranks[module] = (
+                    self.exported(source, name, seen) if source is not None
+                    else _Given(name not in scope.bindings)
+                )
+        return ranks
 
-    def path_load(
-        self, scope: _GeneralityScope, value: _GeneralityImport | ast.Call, loaders: AbstractSet[str],
-    ) -> Iterator[str]:
-        """Find the file that one of these loaders reads, by the operand rules of the dependency graph."""
-        match value:
-            case ast.Call(func=ast.Name() | ast.Attribute() as func) if (
-                target := _surface_name(func, self.names)
-            ) in loaders:
-                reference = _LoaderReference(func, value, 0, target, in_annotation=False)
-                operand, refusal, _ = _path_load_operand(reference, self.names)
-                if refusal is None:
-                    yield from _path_load_targets(
-                        self.loads.discovery, reference, scope.path, dict(self.loads.paths), operand,
-                    )
+    def exported(self, scope: _GeneralityScope, name: str, seen: frozenset[_GeneralityScope]) -> _Given:
+        """Rank whether a star import of the file gives the name; a doubtful one does not hide a builtin."""
+        listed = self.exports(scope.path)
+        if name in listed.names:
+            return _Given.YES
+        if scope in seen or listed.others is _Given.NO:
+            return _Given.NO
+        rank = max(self.starred(scope, name, seen | {scope}).values(), default=_Given.NO)
+        rank = min(max(rank, _Given(name in listed.possible)), listed.others)
+        return _Given.NO if rank is _Given.MAYBE and hasattr(builtins, name) else rank
+
+    def members(self, bases: Iterable[_Supply], name: str, seen: frozenset[_SeenName]) -> _Supplies:
+        """Read a name from each module that the base can be; a member of any other value is a new value."""
+        found: set[_Supply] = set()
+        for base in bases:
+            found |= (
+                _after(base.reads, self.member(base.module, name, seen)) if base.module is not None
+                else {_NEW_VALUE}
+            )
+        return found
+
+    def member(self, module: _ModuleObject, name: str, seen: frozenset[_SeenName] = frozenset()) -> _Supplies:
+        """Read a name from a module: its own binding first, then its submodule."""
+        scope, child = self.scope(module), self.child(module, name)
+        if scope is None:
+            return {_Supply(module=child)}
+        key = scope, name
+        found = self.bound(scope, name, seen | {key}) if key not in seen else set()
+        if _is_submodule(found, child, is_bound=name in scope.bindings):
+            return {_Supply(module=child)}
+        if key in seen:
+            return {_Supply(refusal=f"{scope.path} forwards {name} in a loop")}
+        return _after(((scope.path, name),), found) or {self.unbound(module, scope, name)}
+
+    def unbound(self, module: _ModuleObject, scope: _GeneralityScope, name: str) -> _Supply:
+        """Refuse a name that the module's source does not bind, apart from what every module has."""
+        is_special = name.startswith("__") and name.endswith("__")
+        if is_special or module.is_mapping or name in scope.bindings:
+            return _NEW_VALUE
+        source = "computes" if "__getattr__" in scope.bindings else "does not bind"
+        return _Supply(refusal=f"{scope.path} {source} {name}")
+
+    def loaded(self, scope: _GeneralityScope, call: ast.Call, seen: frozenset[_SeenName]) -> _Supplies:
+        """Only the graph's proved loader operations can supply module names."""
+        target = ".".join(callee_parts(call.func))
+        match call.args:
+            case [spec] if target == _MODULE_FROM_SPEC:
+                return {_Supply(module=item.spec) for item in self.supplies(scope, spec, seen)}
+        edge = self.loads.get(_call_site(scope.path, call))
+        if edge is None:
+            return {_NEW_VALUE}
+        file = self.bindings.imports.root / edge.target
+        if target == _SPEC_FROM_FILE:
+            return {_Supply(spec=_ModuleObject(str(file)))}
+        folders = (str(file.parent),) if file.stem == "__init__" else ()
+        return {_Supply(module=_ModuleObject(str(file), folders, edge.kind == module_graph.PATH_LOAD))}
+
+
+def _entered_file(
+    paths: Mapping[str, str], source: str, alias: ast.alias, module: _ModuleObject | None, found: _Supplies,
+) -> ImportBinding | None:
+    """Bind an imported name to its submodule when it is one, or else to a member of the module it names."""
+    member: tuple[str, ...] = (alias.name,)
+    match [*found]:
+        case [_Supply(reads=(), module=_ModuleObject(origin=str(origin)))] if origin in paths:
+            target, member = paths[origin], ()
+        case _:
+            if module is None or module.origin is None or module.origin not in paths:
+                return None
+            target = paths[module.origin]
+    return ImportBinding(source, target, tuple((alias.asname or alias.name).split(".")), member)
+
+
+@dataclass(frozen=True)
+class _ModuleSelections:
+    """Find the files that one source enters, and the files behind the members it selects there."""
+
+    supplies: _NameSupplies
+    evidence: DependencyEvidence
+    source: str
+
+    def edges(self, paths: Mapping[str, str]) -> Iterator[Edge]:
+        """Give each dependency at the file entered, recording where its selected members lead."""
+        uses, entered = [], set()
+        for node, alias, imported in self.supplies.bindings.imported[self.source]:
+            module, found = self.supplies.imported(imported, frozenset())
+            if binding := _entered_file(paths, self.source, alias, module, found):
+                self.evidence.bindings.append(binding)
+                entered.add(binding.target)
+                uses.append(_Use(node, alias.name, found))
+                yield Edge(self.source, binding.target, node.lineno)
+        for loaded in self.supplies.loaded_names(self.source):
+            uses.extend(self._selected(*loaded))
+        judge = partial(self._judge, entered=entered)
+        yield from dict.fromkeys(itertools.chain.from_iterable(map(judge, uses)))
+
+    def _selected(
+        self, scope: _GeneralityScope, node: ast.Name | ast.Attribute, name: str,
+    ) -> Iterator[_Use]:
+        """Select an attribute read from a module, or a name that only a star import can supply."""
+        match node:
+            case ast.Name() if name not in scope.lookup(name)[0].bindings:
+                yield _Use(node, name, self.supplies.supplies(scope, node))
+            case ast.Attribute(value=base):
+                bases = {_Supply(module=supply.module) for supply in self.supplies.supplies(scope, base)}
+                if any(map(self.supplies.files, bases)):
+                    yield _Use(node, name, self.supplies.members(bases, name, frozenset()))
+
+    def _judge(self, use: _Use, entered: AbstractSet[str]) -> Iterator[Edge]:
+        """Record the proved files behind a member, and give the module it hands over as a dependency."""
+        handed = set().union(*map(self.supplies.files, use.supplies))
+        shared, uncertain = _common(
+            {*dict(supply.reads[1:]), *self.supplies.files(supply)} for supply in use.supplies
+        )
+        shared.discard(self.source)
+        self.evidence.forwarded.extend(self._to(use, shared - handed))
+        is_value = any(supply.reads for supply in use.supplies)
+        yield from self._to(use, shared & handed if is_value else (shared & handed) - entered)
+        self.evidence.unresolved_uses.extend(use.gaps(self.source, uncertain))
+
+    def _to(self, use: _Use, targets: Iterable[str]) -> Iterator[Edge]:
+        """Lead from the place of the use to each of these files."""
+        return (Edge(self.source, target, use.node.lineno) for target in sorted(targets))
 
 
 def _unreachable(tree: ast.Module) -> Iterator[int]:
@@ -6323,25 +6475,34 @@ def _after_exit(suite: list[ast.stmt]) -> Iterator[int]:
             return
 
 
+def _declared_names(indexes: Mapping[str, FileIndex[_PythonFunction]]) -> set[tuple[str, str]]:
+    """List the file and name of each definition at module level."""
+    return {
+        (path, name) for path, index in indexes.items()
+        for _namespace, scope, name in index.bindings(SourceLanguage.PYTHON) if not scope
+    }
+
+
 def _shape_bindings(
     bindings: _GeneralityPython,
     indexes: dict[str, FileIndex[_PythonFunction]],
-    trees: Mapping[str, ast.Module],
+    loads: Mapping[tuple[str, int, int], Edge],
 ) -> None:
+    trees = bindings.trees
     identities, methods = _shape_definitions(bindings, indexes)
     links = _shape_links(_shape_hierarchy(bindings, identities))
     external = _shape_protocol_methods(bindings, methods)
     nodes = itertools.chain.from_iterable(ast.walk(tree) for tree in trees.values())
     references = _shape_class_references(bindings, _syntax_parents(nodes), identities, methods)
     modules = bindings.imports.identities(trees)
-    module = cache(bindings._import_scope)
-    paths = {origin: scope.path for origin, scope in bindings.modules.items()}
-    loads = _DynamicResolver(bindings.discovery, paths, {}, [])
+    supplies = _NameSupplies(bindings, loads)
+    declared = _declared_names(indexes)
     for path, index in indexes.items():
         with _indexing_shape(path):
             sites = _PythonShapeSites(path, identities, links[path])
             sites.walk(trees[path])
             tests = _shape_direct_tests(trees[path], sites.links) if index.is_test else frozenset()
+            origins, unresolved_uses = supplies.used_names(path, declared)
         indexes[path] = replace(
             index, calls=tuple(sites.calls), strings=tuple(sites.strings), tests=tests,
             functions=tuple(
@@ -6350,7 +6511,7 @@ def _shape_bindings(
             ),
             references=(*sites.references, *references.get(path, ())),
             unreachable=tuple(sorted(_unreachable(trees[path]))), module_names=modules[path],
-            origins=frozenset(_ShapeOrigins(bindings, module, loads, trees[path]).uses()),
+            origins=origins, unresolved_uses=unresolved_uses,
         )
 
 
@@ -6361,10 +6522,7 @@ def _lexical_bindings(
     for path, tree in trees.items():
         with _indexing_shape(path):
             bindings.register_module(path, tree)
-    for scope in bindings.scopes.values():
-        for name in scope.bindings.keys() & (scope.globals | scope.nonlocals):
-            owner, _ = scope.lookup(name)
-            owner.bindings[name].append(None)
+    bindings.link_outer_names()
     return bindings
 
 
@@ -6390,7 +6548,7 @@ def measure_shape_facts(sources: ShapeSources) -> dict[str, FileIndex[_PythonFun
         for path, tree in trees.items()
     }
     if sources.history is None:
-        _shape_bindings(_lexical_bindings(sources, trees), indexes, trees)
+        _shape_bindings(_lexical_bindings(sources, trees), indexes, sources.loads)
     elif sources.history == "calls":
         _spelled_calls(indexes, trees)
     return indexes

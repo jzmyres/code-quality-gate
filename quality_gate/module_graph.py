@@ -14,7 +14,7 @@ from typing import Final, TypedDict
 from . import languages, static_findings, thresholds
 from .guidance import AdapterGuidance
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, LanguageRegistry, ProfileRule, language_measurement,
+    AdapterContext, AdapterDescriptor, ProfileRule, language_measurement,
     run_readers, skip_language, CatalogRule,
 )
 from .files import (
@@ -63,6 +63,7 @@ from .policy import (
     CHECK_BUDGET_SECONDS,
     RawTable,
     UsageError,
+    LanguageRegistry,
 )
 from .runner import CheckDeadline
 
@@ -363,9 +364,10 @@ def _measure_graph(
     ]
     cycles.extend(_self_cycles(outgoing))
     cycles.sort(key=itemgetter(0))
-    suite_edges = _suite_imports(edges, set(suites))
+    supplied = _legacy_edges([*extraction.edges, *extraction.evidence.forwarded])
+    suite_edges = _suite_imports(supplied, set(suites))
     programs = _matched_paths(modules, spec.programs)
-    program_edges = _program_dependencies(edges, programs, test_sources)
+    program_edges = _program_dependencies(supplied, programs, test_sources)
     findings = len(cycles) + len(suite_edges) + len(program_edges)
     graph = Extraction(modules, [*extraction.edges, *reverse_edges], extraction.evidence)
     return graph, _graph_report(graph, outgoing, incoming, findings), cycles, suite_edges, program_edges
@@ -803,6 +805,7 @@ class _GraphRun:
     ) -> CheckResult:
         result = self.run.judge(findings, f"{len(graph.modules)} modules measured", measurement)
         _record_graph_gaps(result, graph.evidence)
+        result.unmeasured_sites = tuple(graph.evidence.unresolved_uses)
         self.run.refuse_sources(result, [
             f"{row['file']}:{row['line']}: {row['message']}" for row in graph.evidence.reader_refusals
         ])
@@ -898,6 +901,10 @@ ADAPTER = AdapterDescriptor(
             "Remove an unnecessary dependency.",
             "Direct callers to the module that owns the capability through its public entry point.",
             "Move related state and behavior behind one interface to break cycles or upward dependencies.",
+            "If outside callers use the packages independently, flatten them to the level those "
+            "callers can enter directly. If they form one capability, put the operation callers "
+            "need on the parent's interface and let it coordinate the children. Check every "
+            "enclosing boundary. Avoid forwarding files that only repeat the children's names.",
         ),
         refused=(
             "Bypassing an interface through a private import or dynamic load.",
@@ -933,6 +940,8 @@ ADAPTER = AdapterDescriptor(
             'The Emacs Lisp reader skips quoted data, binding names and opaque forms.',
             'Python path loaders need a unique direct import before the call. Star imports, '
             'rebinding and argument unpacking prevent resolution.',
+            'A Python member whose forwarding bindings give no single source is not measured, '
+            'and the check does not pass.',
         ),
     ),
     rules=CatalogRule.catalog(("python", "lisp", "bash"), *_GRAPH_RULES),

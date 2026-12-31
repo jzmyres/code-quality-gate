@@ -10,16 +10,16 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, ClassVar, Generic, Literal, Protocol, TypeVar
 
 from . import comments
-from .adapter_core import AdapterContext, LanguageRegistry, language_measurement
+from .adapter_core import AdapterContext, language_measurement
 from .definition_identity import Definition
 from .crap_evidence import CrapDriver
 from .file_reads import FileReadDriver
 from .files import DynamicEvaluation, MeasurementUnavailableError, SourceLanguage
 from .gate_result import ResultField
-from .graph_evidence import EdgeDriver
+from .graph_evidence import Edge, EdgeDriver
 from .launches import InterpreterContract, LaunchDriver
 from .lint import DiagnosticDriver, LintSpec
-from .policy import CheckDef, JsonValue
+from .policy import CheckDef, JsonValue, LanguageRegistry
 from .runner import RunResult, Scratch
 from .test_results import SuiteDriver
 from .type_check import TypesSpec
@@ -508,7 +508,8 @@ class FileIndex(Generic[_ShapeFunction]):
     """Group a file's definitions, caller evidence and references made by its tests.
 
     Value definitions carry scopes and names. Origins hold the file and name of each definition that
-    the file's uses resolve to, or None in a language whose names are global.
+    the file's uses resolve to, or None in a language whose names are global. Unresolved uses locate
+    those that have no single source.
     """
     functions: tuple[_ShapeFunction, ...]
     calls: tuple[CallSite, ...]
@@ -519,6 +520,7 @@ class FileIndex(Generic[_ShapeFunction]):
     module_names: frozenset[str] = frozenset()
     values: tuple[tuple[str, str], ...] = ()
     origins: frozenset[tuple[str, str]] | None = None
+    unresolved_uses: tuple[DynamicEvaluation, ...] = ()
     unreachable: tuple[int, ...] | None = None
     literal_words: tuple[tuple[str, int], ...] = ()
 
@@ -559,6 +561,7 @@ class ShapeSources:
     contents: Mapping[str, bytes | None]
     python_import_roots: tuple[str, ...] = field(kw_only=True)
     suites: frozenset[str] = frozenset()
+    loads: Mapping[tuple[str, int, int], Edge] = field(default_factory=dict, kw_only=True)
     history: Literal["definitions", "calls"] | None = field(default=None, kw_only=True)
 
 

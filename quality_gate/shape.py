@@ -25,7 +25,7 @@ from .fails_first import REFACTOR_PREFIX
 from .guidance import AdapterGuidance
 from . import comments, crap, embedded_programs
 from .adapter_core import (
-    AdapterContext, AdapterDescriptor, CatalogRule, LanguageRegistry, ProfileRule,
+    AdapterContext, AdapterDescriptor, CatalogRule, ProfileRule,
     declared_reader, refuse_language, run_readers, skip_language,
 )
 from .files import (
@@ -48,7 +48,7 @@ from .languages import (
     ShapeDriver,
     ShapeSources,
 )
-from .policy import GateError, Layer, ParsedSpec, RULE_FIELD, RawTable
+from .policy import GateError, LanguageRegistry, Layer, ParsedSpec, RULE_FIELD, RawTable
 from .consumers import measure_consumers
 from .thresholds import Finding, Location
 from .runner import CheckDeadline, RunResult, Scratch, Workers
