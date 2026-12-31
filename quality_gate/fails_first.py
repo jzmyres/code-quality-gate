@@ -917,7 +917,9 @@ class _Range:
     preserving: bool = True
     test_only: bool = True
 
-    def record(self, commit: Repository.Commit, evidence: _Evidence, result: CheckResult) -> None:
+    def record(
+        self, commit: Repository.Commit, evidence: _Evidence, result: CheckResult, seconds: float = 0.0,
+    ) -> None:
         incomplete = not result.is_measured()
         local = evidence.ordered_findings(commit.sha, result)
         self.findings.extend(local)
@@ -940,7 +942,7 @@ class _Range:
             **_proof(red, evidence.counts), "commit": commit.sha, "parent": commit.parent or "",
             "subject": commit.subject, "commit_kind": _kind(preserving=evidence.preserving),
             "test_only": evidence.test_only, "outcome": result.outcome, "reason": result.reason,
-            "status": status, "findings": local,
+            "status": status, "duration_seconds": seconds, "findings": local,
         }))
 
     def judge(self, commit: Repository.Commit) -> _Evidence:
@@ -1007,11 +1009,16 @@ def _measure(context: AdapterContext, sha: str, suites: Mapping[str, _Suite]) ->
     comparisons, live = _comparisons(context.root, sha)
     parents = Counter(commit.parent for commit in comparisons)
     measured = _Range(context, suites, run.result("pass"), parents, live)
-    for commit in comparisons:
+    total = len(comparisons)
+    for index, commit in enumerate(comparisons, 1):
+        started = time.monotonic()
         evidence = measured.judge(commit)
+        elapsed = time.monotonic() - started
         result = run.report_leftovers(_verdict(run, evidence), evidence.leftovers)
         result.summary = evidence.counts_text()
-        measured.record(commit, evidence, result)
+        measured.record(commit, evidence, result, elapsed)
+        if context.progress is not None:
+            context.progress({"index": index, "total": total, "sha": commit.sha, "seconds": elapsed})
     measured.result = min(measured.failed, key=CheckResult.severity, default=measured.result)
     if len(comparisons) > 1:
         measured.result.summary = None

@@ -376,6 +376,7 @@ class _CheckExecution:
     base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     graph_cache: GraphCache | None = None
     changed_only: _ChangedOnly = _NO_NARROWING
+    progress: Callable[[Mapping[str, str | int | float]], None] | None = None
 
 
 _DEFAULT_CHECK_EXECUTION = _CheckExecution()
@@ -386,6 +387,7 @@ class _DispatchDependencies:
     diff: DiffBaseOverride
     graph_cache: GraphCache
     changed_only: _ChangedOnly
+    progress: CheckProgress | None = None
 
 
 @dataclass(frozen=True)
@@ -558,6 +560,7 @@ def _run_check(
             partial_coverage=narrowing.partial_evidence(check),
             continuations=narrowing.continuations,
             selection_note=narrowing.selection_note(check),
+            progress=execution.progress,
         )
         try:
             digest = _selection_digest(context, descriptor)
@@ -678,6 +681,10 @@ def _run_selected_check(
             execution=_CheckExecution(
                 prior=prior, base_override=dependencies.diff,
                 graph_cache=dependencies.graph_cache, changed_only=dependencies.changed_only,
+                progress=(
+                    dependencies.progress.reporter(check.id)
+                    if dependencies.progress is not None else None
+                ),
             ),
             destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
         )
@@ -699,6 +706,15 @@ class CheckProgress:
     def _write(self, event: str, **fields: str | int | float | list[str]) -> None:
         sys.stderr.write(f"qg-progress {json.dumps({'event': event, **fields})}\n")
         sys.stderr.flush()
+
+    def reporter(self, check: str) -> Callable[[Mapping[str, str | int | float]], None] | None:
+        """Return a callback emitting intermediate progress for CHECK when enabled."""
+        if self._pending is None:
+            return None
+        return partial(self._report, check)
+
+    def _report(self, check: str, fields: Mapping[str, str | int | float]) -> None:
+        self._write("progress", check=check, **fields)
 
     def plan(self, identifiers: list[str]) -> None:
         """Announce the planned check IDs and initialize their timing."""
@@ -821,10 +837,13 @@ class _ConfiguredDispatch:
         needed = self.closures[identifier] | {identifier}
         return not plan.standalone and not needed.isdisjoint(plan.unfinished)
 
-    def measure(self, unit: _Unit) -> Iterator[CheckResult]:
+    def measure(self, unit: _Unit, progress: CheckProgress = _NO_PROGRESS) -> Iterator[CheckResult]:
         self.dependencies.graph_cache.clear()
+        dependencies = (
+            self.dependencies if progress is _NO_PROGRESS else replace(self.dependencies, progress=progress)
+        )
         for check in unit:
-            plan = self.dependencies.changed_only
+            plan = dependencies.changed_only
             plan.select(check.id, self.completed, self.workspace.classes)
             visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
             prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
@@ -835,7 +854,7 @@ class _ConfiguredDispatch:
                 self.directory,
                 prior,
                 workspace=self.workspace,
-                dependencies=self.dependencies,
+                dependencies=dependencies,
             )
             outcome.dependencies = self.closures[check.id]
             self.completed[check.id] = outcome
@@ -1012,7 +1031,7 @@ def _apply_deliveries(
             continue
         with _replay_diagnostics(dispatch, unit, delivery, collected.failures, results):
             progress.start_unit(unit)
-            for result in dispatch.measure(unit):
+            for result in dispatch.measure(unit, progress):
                 progress.done(result, dispatch)
                 results.append(result)
     if collected.failures:

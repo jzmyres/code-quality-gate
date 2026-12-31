@@ -26,11 +26,13 @@ from support import (
     _FixtureSources,
     GATE,
     PYTHON_TEST_HEADER,
+    PARTIAL_EXIT,
     SHARD_COMMAND,
     DrivenClock,
     FixtureCase,
     caller_environment,
     fixture_context,
+    output,
     report_field,
     report_object,
     report_rows,
@@ -858,6 +860,49 @@ class FailsFirstTests(FixtureCase):
         self.commit_answer()
         self.change_value()
         self.assert_replay_budget(0.75, "pass")
+
+    def test_progress_and_duration_are_reported_per_commit(self) -> None:
+        first = self.commit_answer()
+        second = self.change_value()
+        result = self.run_qg(
+            "check", "--only", "fails-first", "--diff-base", self.base_sha, "--progress", "--json",
+        )
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
+        document = self.parse_json(result)
+        check = self.check_by_id(document, "fails-first")
+        rows = report_rows(check, "measurement", "commits")
+        self.assertEqual([row["commit"] for row in rows], [first, second])
+        for row in rows:
+            duration = row.get("duration_seconds")
+            self.assertIsInstance(duration, (int, float))
+            assert isinstance(duration, (int, float))
+            self.assertGreaterEqual(duration, 0.0)
+        prefix = "qg-progress "
+        events = [
+            report_object(json.loads(line.removeprefix(prefix)))
+            for line in result.stderr.splitlines() if line.startswith(prefix)
+        ]
+        commit_events = [
+            event for event in events
+            if event.get("event") == "progress" and event.get("check") == "fails-first"
+        ]
+        self.assertEqual(
+            [(event.get("index"), event.get("total"), event.get("sha")) for event in commit_events],
+            [(1, 2, first), (2, 2, second)],
+        )
+        for event in commit_events:
+            seconds = event.get("seconds")
+            self.assertIsInstance(seconds, (int, float))
+            assert isinstance(seconds, (int, float))
+            self.assertGreaterEqual(seconds, 0.0)
+        quiet = self.run_qg("check", "--only", "fails-first", "--diff-base", self.base_sha, "--json")
+        self.assertEqual(quiet.returncode, PARTIAL_EXIT, output(quiet))
+        self.assertFalse(any(line.startswith(prefix) for line in quiet.stderr.splitlines()))
+        quiet_rows = report_rows(
+            self.check_by_id(self.parse_json(quiet), "fails-first"), "measurement", "commits",
+        )
+        for row in quiet_rows:
+            self.assertIsInstance(row.get("duration_seconds"), (int, float))
 
     def test_expired_judgment_names_the_commit_and_keeps_the_next_proof(self) -> None:
         first = self.commit_answer()

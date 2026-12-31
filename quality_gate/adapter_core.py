@@ -412,6 +412,7 @@ class AdapterContext:
     continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(
         default_factory=dict, kw_only=True,
     )
+    progress: Callable[[Mapping[str, str | int | float]], None] | None = field(default=None, kw_only=True)
 
     @property
     def test_paths(self) -> frozenset[str]:
