@@ -40,9 +40,14 @@ from __future__ import annotations
 import ast
 import inspect
 import io
+import multiprocessing
+import re
+import resource
 import subprocess
 import tokenize
 import unittest
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -69,7 +74,7 @@ from support import (
     syntax_node,
 )
 
-from quality_gate import files, languages, policy, python_lang, shape
+from quality_gate import files, languages, policy, python_lang, runner, shape
 from quality_gate.adapter_core import AdapterContext
 from quality_gate.adapters import language_drivers, load_config
 from quality_gate.files import _SHEBANG_LIMIT, SourceLanguage
@@ -2742,6 +2747,183 @@ class SplitTests(ShapeCase):
         for number in range(5):
             self.commit({self.path: split + f"OTHER = {number}\n"})
         self.assertEqual(self.historical_reads()[0], short_reads)
+
+
+class SplitBatchTests(ShapeCase):
+    """Many splits in one round of the history, each in its own file beside an edited neighbour."""
+
+    original = SplitTests.original
+    caller = SplitTests.caller
+    moved = SplitTests.moved
+    singles = ("show", "grep")
+
+    def split_commits(self, count: int, neighbour: Callable[[int, int], str] | None = None) -> list[str]:
+        edited = neighbour or (lambda number, version: f"def side{number}():\n    return {version}\n")
+        numbers = range(count)
+        self.base_commit({
+            path: content for number in numbers for path, content in (
+                (f"pkg/part{number}.py", self.original), (f"pkg/side{number}.py", edited(number, 1)),
+            )
+        })
+        commits = []
+        for number in numbers:
+            self.commit({
+                f"pkg/part{number}.py": (self.caller + self.moved).replace("step", f"step{number}"),
+                f"pkg/side{number}.py": edited(number, 2),
+            })
+            commits.append(self.policy_base("HEAD")["commit"])
+        self.commit({"notes.md": f"{count} splits\n"})
+        return commits
+
+    def history_starts(self, commits: list[str], workers: int) -> dict[str, int]:
+        """Require the finding of every split and return the Git starts that read the history."""
+        with mock.patch.object(runner.Workers, "default", return_value=workers):
+            result, document, check = self.run_shape("--diff-base", "HEAD")
+        self.assertEqual(result.returncode, 1, output(result))
+        findings = report_rows(check, "findings")
+        self.assertCountEqual(
+            [report_value(row, "measurement", "commit") for row in findings], commits, output(result),
+        )
+        self.assertTrue(all("2 -> 3" in report_text(row, "subject") for row in findings))
+        self.assertNotIn("refactor_unmeasured", report_object(check, "measurement"))
+        operations = report_object(document, "commands", "checks", "shape", "operations")
+        return {
+            verb: report_field(operations, int, f"git {verb}", "starts") if f"git {verb}" in operations else 0
+            for verb in (*self.singles, "cat-file", "diff", "diff-tree")
+        }
+
+    def test_more_commits_in_a_round_start_git_no_more_often(self) -> None:
+        few = self.split_commits(3)
+        first = self.history_starts(few, 3)
+        self.assertEqual([first[verb] for verb in self.singles], [0, 0])
+        many = self.split_commits(12)
+        self.assertEqual(self.history_starts(many, 3), first)
+
+    def observed_git(
+        self, observe: Callable[[list[str], runner.RunResult], None],
+    ) -> AbstractContextManager[object]:
+        """Let OBSERVE see and change each Git result before the gate receives it."""
+        launch = files.run
+
+        def reply(
+            argv: list[str], *, stdin: bytes | None = None, env: dict[str, str] | None,
+            limits: runner.RunLimits,
+        ) -> runner.RunResult:
+            result = launch(argv, stdin=stdin, env=env, limits=limits)
+            observe(argv, result)
+            return result
+
+        return mock.patch.object(files, "run", reply)
+
+    def test_a_suspect_reply_is_discarded_and_only_its_commits_are_read_singly(self) -> None:
+        commits = self.split_commits(4)
+        whole = self.history_starts(commits, 2)
+        self.assertEqual([whole[verb] for verb in self.singles], [0, 0])
+        last_pair = re.compile(rb"[0-9a-f]{40}\0(?::[^\0]+\0[^\0]+\0)+\Z")
+        damages: dict[str, Callable[[bytes], bytes]] = {
+            "malformed": lambda reply: b"?" + reply[1:],
+            "swapped": lambda reply: reply[len(reply) // 2:] + reply[:len(reply) // 2],
+            "omitted": lambda reply: b"",
+            "extra": lambda reply: reply + reply[:1],
+            "cut": lambda reply: reply,
+            "one pair omitted": partial(last_pair.sub, b""),
+        }
+
+        def damage(
+            option: str, part: bytes, name: str, argv: list[str], result: runner.RunResult,
+        ) -> None:
+            if option in argv and part in result.stdout:
+                result.stdout = damages[name](result.stdout)
+                result.output_truncated = name == "cut"
+
+        every = tuple(damages)[:5]
+        for option, part, names, singles in (
+            ("--batch-check", b" commit ", every, [8, 4]), ("--batch", b"\nparent ", every, [8, 4]),
+            ("diff-tree", b"\0:", every, [8, 4]), ("--batch", b"def step0(", every, [4, 2]),
+            ("diff-tree", b"\0:", ("one pair omitted",), [1, 1]),
+        ):
+            for name in names:
+                with self.subTest(option=option, part=part, damage=name), self.observed_git(
+                    partial(damage, option, part, name),
+                ):
+                    starts = self.history_starts(commits, 2)
+                    self.assertEqual([starts[verb] for verb in self.singles], singles)
+
+    def test_a_parseable_truncated_single_fallback_is_recorded_without_losing_peers(self) -> None:
+        commits = self.split_commits(3)
+        target = commits[0]
+        target_pair = re.compile(rf"{target}\0(?::[^\0]+\0[^\0]+\0)+".encode("ascii"))
+
+        def damage(
+            case: tuple[str, str, bool, bool], argv: list[str], result: runner.RunResult,
+        ) -> None:
+            verb, marker, cut, strip_nul = case
+            if "diff-tree" in argv and target.encode("ascii") in result.stdout:
+                result.stdout = target_pair.sub(b"", result.stdout)
+            elif verb in argv and any(marker in arg for arg in argv):
+                if strip_nul:
+                    result.stdout = result.stdout.removesuffix(b"\0")
+                if cut:
+                    result.output_truncated = True
+
+        for case in (
+            ("cat-file", target, True, False),
+            ("diff", target, True, False),
+            ("diff", target, False, True),
+            ("show", f"{target}:pkg/part0.py", True, False),
+        ):
+            with self.subTest(case=case), self.observed_git(
+                partial(damage, case),
+            ), mock.patch.object(runner.Workers, "default", return_value=2):
+                result, _document, check = self.run_shape("--diff-base", "HEAD")
+                findings = report_rows(check, "findings")
+                self.assertCountEqual(
+                    [report_value(row, "measurement", "commit") for row in findings],
+                    commits[1:], output(result),
+                )
+                unmeasured = report_rows(report_object(check, "measurement"), "refactor_unmeasured")
+                self.assertEqual([report_text(row, "commit") for row in unmeasured], [target], output(result))
+
+    def test_the_inherited_memory_limit_bounds_every_reply(self) -> None:
+        megabyte = 1024 * 1024
+        sizes = (3, 3, 3, 17)
+        commits = self.split_commits(
+            4, lambda number, version: f"SIDE = {version}\n".ljust(sizes[number] * megabyte, "\n"),
+        )
+        replies: list[int] = []
+
+        def measure(argv: list[str], result: runner.RunResult) -> None:
+            if "--batch" in argv:
+                replies.append(len(result.stdout))
+
+        limit = 112 * megabyte
+        inherited = mock.patch.object(resource, "getrlimit", return_value=(limit, limit))
+        with inherited, self.observed_git(measure):
+            starts = self.history_starts(commits, 1)
+        self.assertEqual([starts[verb] for verb in self.singles], [0, 1])
+        self.assertEqual(len(replies), 3)
+        self.assertLess(max(replies), limit // 7)
+
+    def test_independent_files_are_blamed_at_the_same_time(self) -> None:
+        commits = self.split_commits(2)
+        context = multiprocessing.get_context("fork")
+        arrived, met, both = context.Value("i", 0), context.Value("i", 0), context.Semaphore(0)
+
+        def meet(argv: list[str], _result: runner.RunResult) -> None:
+            if "blame" not in argv:
+                return
+            with arrived.get_lock():
+                arrived.value += 1
+                if arrived.value == 2:
+                    both.release()
+                    both.release()
+            if both.acquire(timeout=10):
+                with met.get_lock():
+                    met.value += 1
+
+        with self.observed_git(meet):
+            self.history_starts(commits, 2)
+        self.assertEqual(met.value, 2)
 
 
 class RefactorComplexityTests(ShapeCase):

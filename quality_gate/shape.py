@@ -16,7 +16,7 @@ from collections.abc import (
     Callable, Container, Hashable, Iterable, Iterator, Mapping, Sequence, Set as AbstractSet,
 )
 from dataclasses import dataclass, field, replace
-from functools import cached_property
+from functools import cached_property, partial
 from operator import attrgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
@@ -1899,6 +1899,89 @@ class _SplitTrees:
                 return
 
 
+type _Contents = Mapping[str, bytes]
+
+
+@dataclass(frozen=True)
+class _Change:
+    """A commit and the object of each regular file it changes, in the commit and in its first parent."""
+
+    record: Repository.Commit
+    new: dict[str, str]
+    old: dict[str, str]
+
+    @classmethod
+    def of(cls, record: Repository.Commit, entries: Sequence[Repository.DiffEntry]) -> _Change:
+        return cls(
+            record,
+            {entry.path: entry.new_object for entry in entries if entry.new_mode.startswith("100")},
+            {entry.path: entry.old_object for entry in entries if entry.old_mode.startswith("100")},
+        )
+
+    @property
+    def objects(self) -> dict[str, None]:
+        return dict.fromkeys((*self.new.values(), *self.old.values()))
+
+    @property
+    def deleted(self) -> set[str]:
+        return self.old.keys() - self.new.keys()
+
+    def contents(self, blobs: Mapping[str, bytes]) -> tuple[_Contents, _Contents]:
+        """Give the known contents of both sides by path."""
+        new, old = (
+            {path: blobs[name] for path, name in side.items() if name in blobs}
+            for side in (self.new, self.old)
+        )
+        return new, old
+
+    def unread(self, new: _Contents, old: _Contents) -> set[str]:
+        """Name each path that lacks the content of a side or was a folder in the parent."""
+        folders = {str(folder) for path in self.deleted for folder in PurePosixPath(path).parents}
+        return (self.new.keys() - new.keys()) | (self.old.keys() - old.keys()) | folders
+
+
+@dataclass(frozen=True)
+class _SplitRound:
+    """What Git answered at once about the commits of one round. A commit left out is read singly."""
+
+    changes: Mapping[str, _Change]
+    frames: Mapping[str, Repository.Frame]
+
+    def needs(self, commit: str, limit: int) -> dict[str, Repository.Frame]:
+        """Size the leading objects of COMMIT that one reply holds."""
+        if commit not in self.changes:
+            return {}
+        frames = {name: self.frames[name] for name in self.changes[commit].objects if name in self.frames}
+        totals = itertools.accumulate(map(attrgetter("length"), frames.values()))
+        return dict(itertools.islice(frames.items(), sum(total <= limit for total in totals)))
+
+
+def _split_record(commit: str, source: str) -> Repository.Commit | None:
+    """Read the parents of one commit object, or None when its header has no end."""
+    header, separator, _message = source.partition("\n\n")
+    parents = tuple(re.findall(r"^parent (\S+)$", header, re.MULTILINE))
+    return Repository.Commit(commit, parents, "") if separator else None
+
+
+def _bounded_groups[Item](
+    needs: Iterable[tuple[Item, Mapping[str, Repository.Frame]]], limit: int,
+) -> Iterator[tuple[list[Item], dict[str, Repository.Frame]]]:
+    """Join neighbours while one reply holds the objects of all of them."""
+    group: list[Item] = []
+    held: dict[str, Repository.Frame] = {}
+    room = limit
+    for item, frames in needs:
+        size = sum(map(attrgetter("length"), frames.values()))
+        if group and size > room:
+            yield group, held
+            group, held, room = [], {}, limit
+        group.append(item)
+        held.update(frames)
+        room -= size
+    if group:
+        yield group, held
+
+
 @dataclass(frozen=True)
 class _SplitReader:
     repository: Repository
@@ -1908,65 +1991,76 @@ class _SplitReader:
     fresh: set[str]
 
     def indexes(
-        self, revision: str, paths: Iterable[str], reasons: dict[str, str], *, calls: bool,
+        self, revision: str, paths: Iterable[str], reasons: dict[str, str], known: _Contents, *, calls: bool,
     ) -> _ShapeIndexes[FunctionShape]:
         """Only production files of the helper's language can supply callers."""
         contents = {}
         for path in paths:
-            blob = _base_blob(self.repository, revision, path)
+            blob = known[path] if path in known else _base_blob(self.repository, revision, path)
             if _blob_kind(self.context, path, blob) == ("production", self.language):
                 contents[path] = blob
         files = read_shapes(self.driver, ShapeSources(
             self.context.root, contents, python_import_roots=self.context.config.python_import_roots,
             history="calls" if calls else "definitions",
         ), reasons)
-        return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
+        references = itertools.chain.from_iterable(map(attrgetter("references"), files.values()))
+        return _ShapeIndexes(files, tuple(references))
 
     def mentions(self, commit: str, parent: str, names: set[str], paths: set[str]) -> set[str]:
         """Find callers in the new tree and moved definitions in the parent."""
         if not paths:
             return set()
         patterns = itertools.chain.from_iterable(("-e", name) for name in sorted(names))
-        matches = self.repository.run(
-            ["grep", "--threads=1", "-lzF", *patterns, commit, parent, "--", *sorted(paths)],
+        rows = self.repository.records(
+            ["--literal-pathspecs", "grep", "--threads=1", "-lzF", *patterns, commit, parent, "--",
+             *sorted(paths)],
             f"GSPLIT callers at {commit}", expected=(0, 1),
         )
-        if matches.output_truncated:
-            raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
-        return {row.partition(":")[2] for row in matches.stdout_text.split("\0")} - {""}
+        return {row.partition(":")[2] for row in rows} - {""}
 
-    def comparison(self, commit: str, parent: str, traces: list[_Trace]) -> tuple[set[str], set[str]]:
-        entries = self.repository.raw_diff(parent, commit, "shape refactor diff")
+    def comparison(
+        self, change: _Change, traces: list[_Trace], new: _Contents, old: _Contents,
+    ) -> tuple[set[str], set[str]]:
+        """Search the known contents of both sides, and let Git search the other candidates."""
         paths = set(map(attrgetter("path"), traces))
         names = set(map(attrgetter("name"), traces))
-        new = set()
-        old = set()
-        for entry in entries:
-            if entry.new_mode.startswith("100"):
-                new.add(entry.path)
-            if entry.old_mode.startswith("100"):
-                old.add(entry.path)
-        paths.update(self.mentions(commit, parent, names, new - paths))
-        return old & paths | (old - new), paths
+        candidates = change.new.keys() - paths
+        words = "\n".join(names).encode("utf-8", "surrogateescape").split(b"\n")
+        named = {
+            path for path, content in itertools.chain(new.items(), old.items())
+            if any(map(content.__contains__, words))
+        }
+        paths.update(candidates & named)
+        record = change.record
+        paths.update(self.mentions(
+            record.sha, record.parents[0], names, candidates & change.unread(new, old),
+        ))
+        return change.old.keys() & paths | change.deleted, paths
 
-    def judge(self, commit: str, traces: list[_Trace], result: _History) -> None:
-        """Release both source indexes before inspecting another commit."""
-        source = self.repository.run(
-            ["cat-file", "commit", commit], f"GSPLIT parent of {commit}",
-        )
-        header, separator, _message = source.stdout_text.partition("\n\n")
-        if not separator:
+    def change(self, commit: str) -> _Change | None:
+        """Read one commit singly, or give None for a root commit."""
+        source = self.repository.run(["cat-file", "commit", commit], f"GSPLIT parent of {commit}")
+        if (record := _split_record(commit, source.stdout_text)) is None:
             raise MeasurementUnavailableError(f"incomplete commit header at {commit}")
-        parents = tuple(re.findall(r"^parent (\S+)$", header, re.MULTILINE))
-        record = Repository.Commit(commit, parents, "")
-        parent = record.parent
-        if parent is None:
+        if record.parent is None:
+            return None
+        return _Change.of(record, self.repository.raw_diff(record.parent, commit, "shape refactor diff"))
+
+    def judge(
+        self, commit: str, traces: list[_Trace], known: _Change | None, blobs: Mapping[str, bytes],
+        result: _History,
+    ) -> None:
+        """Release both source indexes before inspecting another commit."""
+        change = known or self.change(commit)
+        if change is None:
             return
-        old_paths, paths = self.comparison(commit, parent, traces)
+        record, parent = change.record, change.record.parents[0]
+        new, old = change.contents(blobs)
+        old_paths, paths = self.comparison(change, traces, new, old)
         old_errors: dict[str, str] = {}
         new_errors: dict[str, str] = {}
-        after = self.indexes(commit, paths, new_errors, calls=True)
-        before = self.indexes(parent, old_paths, old_errors, calls=False)
+        after = self.indexes(commit, paths, new_errors, new, calls=True)
+        before = self.indexes(parent, old_paths, old_errors, old, calls=False)
         result.missing.extend(_unmeasured_records(record, old_errors, new_errors))
         trees = _SplitTrees(
             ChainMap(*_index_definitions(before, list(before)).values()),
@@ -1975,34 +2069,100 @@ class _SplitReader:
         )
         result.trace(self.repository, parent, trees.follow(commit, traces, result))
 
-    def batch(self, batch: list[tuple[str, list[_Trace]]]) -> _History:
-        result = _History()
-        for commit, traces in batch:
-            if self.context.preflight and commit not in self.fresh:
-                result.outside += len(traces)
-                continue
+    def judged(self, commit: str) -> bool:
+        return not self.context.preflight or commit in self.fresh
+
+    def records(self, commits: list[str]) -> dict[str, Repository.Commit]:
+        """Read several commits at once, without a root and without one whose header has no end."""
+        git = self.repository
+        sized = git.frames("commit", commits, "GSPLIT commit sizes")
+        records: dict[str, Repository.Commit] = {}
+        needs = ((commit, {commit: frame}) for commit, frame in sized.items())
+        for _group, held in _bounded_groups(needs, git.reply_bytes):
+            for commit, source in git.contents(held, "GSPLIT commits").items():
+                record = _split_record(commit, source.decode("utf-8", "replace"))
+                if record is not None and record.parents:
+                    records[commit] = record
+        return records
+
+    def round(self, commits: list[str]) -> _SplitRound:
+        """Ask Git for the parents, the changes and the blob sizes of several commits at once."""
+        git = self.repository
+        records = self.records(commits)
+        parents = {commit: record.parents[0] for commit, record in records.items()}
+        present = git.frames("commit", parents.values(), "GSPLIT parents")
+        diffs = git.raw_diffs(
+            {commit: parent for commit, parent in parents.items() if parent in present},
+            "shape refactor diff",
+        )
+        changes = {commit: _Change.of(records[commit], entries) for commit, entries in diffs.items()}
+        blobs = itertools.chain.from_iterable(map(attrgetter("objects"), changes.values()))
+        return _SplitRound(changes, git.frames("blob", blobs, "GSPLIT blob sizes"))
+
+    def group(
+        self, group: list[tuple[str, list[_Trace]]], known: _SplitRound, blobs: Mapping[str, bytes],
+        result: _History,
+    ) -> None:
+        for commit, traces in group:
             try:
-                self.judge(commit, traces, result)
+                self.judge(commit, traces, known.changes.get(commit), blobs, result)
             except GateError as error:
                 reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
                 result.missing.extend(_unmeasured_records(Repository.Commit(commit, (), ""), {}, reasons))
+
+    def batch(self, known: _SplitRound, batch: list[tuple[str, list[_Trace]]]) -> _History:
+        result = _History()
+        judged = []
+        for commit, traces in batch:
+            if self.judged(commit):
+                judged.append((commit, traces))
+            else:
+                result.outside += len(traces)
+        limit = self.repository.reply_bytes
+        needs = ((item, known.needs(item[0], limit)) for item in judged)
+        for group, held in _bounded_groups(needs, limit):
+            self.group(group, known, self.repository.contents(held, "GSPLIT blobs"), result)
+        return result
+
+    def blames(self, head: str, files: list[tuple[str, list[_Trace]]]) -> list[_History]:
+        histories = [_History() for _file in files]
+        for history, (_path, traces) in zip(histories, files, strict=True):
+            history.trace(self.repository, head, traces)
+        return histories
+
+    def origins(self, head: str, traces: list[_Trace]) -> _History:
+        """Blame independent files at once and join their answers in the order of the files."""
+        files: dict[str, list[_Trace]] = defaultdict(list)
+        for trace in traces:
+            files[trace.path].append(trace)
+        result = _History()
+        shares = _in_shares(list(files.items()), partial(self.blames, head))
+        for part in filter(None, itertools.chain.from_iterable(itertools.zip_longest(*shares))):
+            result.extend(part)
         return result
 
     def history(self, head: str, traces: list[_Trace]) -> _History:
-        result = _History()
-        result.trace(self.repository, head, traces)
+        result = self.origins(head, traces)
         while result.origins:
             pending = list(result.origins.items())
             result.origins.clear()
-            workers = min(Workers.default(), len(pending))
-            if workers == 1:
-                result.extend(self.batch(pending))
-            else:
-                jobs = ((pending[index][0], pending[index::workers]) for index in range(workers))
-                with Workers.concurrent(jobs, self.batch, limit=workers) as batches:
-                    for batch in batches:
-                        result.extend(batch)
+            commits = [commit for commit, _traces in pending if self.judged(commit)]
+            known = self.round(commits) if len(commits) > 1 else _SplitRound({}, {})
+            for part in _in_shares(pending, partial(self.batch, known)):
+                result.extend(part)
         return result
+
+
+def _in_shares[Item, Answer](
+    items: list[tuple[str, Item]], read: Callable[[list[tuple[str, Item]]], Answer],
+) -> list[Answer]:
+    """Give every worker each nth item and return the answers in the order of the workers."""
+    workers = min(Workers.default(), len(items))
+    if workers < 2:
+        return [read(items)]
+    jobs = ((items[index][0], items[index::workers]) for index in range(workers))
+    with Workers.concurrent(jobs, read, limit=workers) as answers:
+        return list(answers)
 
 
 @dataclass
@@ -2136,7 +2296,7 @@ def _splits(
             source = BaseSources(context.root, head)
             reasons: dict[str, str] = {}
             previous = reader.indexes(
-                head, dirty & set(shape.paths) & source.regular_paths, reasons, calls=False,
+                head, dirty & set(shape.paths) & source.regular_paths, reasons, {}, calls=False,
             )
             missing.extend(_unmeasured_records(Repository.Commit(head, (), ""), {}, reasons))
             traces = standing.committed(traces, dirty, previous)

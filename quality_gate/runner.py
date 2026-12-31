@@ -128,7 +128,7 @@ class _Scratch:
     def owner(self, program: str) -> JsonObject:
         scope = _check_deadline.get()
         check, phase = _owner.get()
-        verb = _sharing.get()
+        verb, _kept = _sharing.get()
         operation = self._normalize(program)
         if verb and not _changing.get():
             operation = f"{operation} {verb}"
@@ -192,7 +192,9 @@ def _command_input(path: Path, name: str) -> JsonObject:
 _owner: contextvars.ContextVar[tuple[str | None, str]] = contextvars.ContextVar(
     "command_owner", default=(None, "setup"),
 )
-_sharing: contextvars.ContextVar[str | None] = contextvars.ContextVar("share_answer", default=None)
+_sharing: contextvars.ContextVar[tuple[str, bool]] = contextvars.ContextVar(
+    "share_answer", default=("", False),
+)
 _changing: contextvars.ContextVar[bool] = contextvars.ContextVar("changing_state", default=False)
 
 
@@ -214,7 +216,8 @@ class _Question:
     @property
     def share(self) -> bool:
         """Only a stable reader may consume a prior answer."""
-        return _sharing.get() is not None and not self.changing
+        _verb, kept = _sharing.get()
+        return kept and not self.changing
 
     @contextlib.contextmanager
     def answer(self, capture_limit: int | None) -> Iterator[Path]:
@@ -454,9 +457,9 @@ class Scratch:
 
     @staticmethod
     @contextlib.contextmanager
-    def shared_answer(verb: str = "") -> Iterator[None]:
-        """Reuse completed answers to read-only commands with captured output."""
-        token = _sharing.set(verb)
+    def shared_answer(verb: str = "", *, kept: bool = True) -> Iterator[None]:
+        """Reuse completed answers to read-only commands, or only name the command when none is KEPT."""
+        token = _sharing.set((verb, kept))
         try:
             yield
         finally:
@@ -2188,6 +2191,11 @@ class RunLimits:
     budget_seconds: float
     capture_limit: int | None = CAPTURE_LIMIT
     grace_seconds: float = GRACE_SECONDS
+
+    def reply_bytes(self, copies: int) -> int:
+        """Bound one reply so that COPIES of it fit within the memory limit."""
+        share = _memory_limit() // copies
+        return share if self.capture_limit is None else min(share, self.capture_limit)
 
     @staticmethod
     def memory_bound() -> str:

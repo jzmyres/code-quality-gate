@@ -18,9 +18,9 @@ import stat
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextvars import ContextVar
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
-from itertools import islice
+from itertools import islice, zip_longest
 from pathlib import Path, PurePath, PurePosixPath
 from typing import ClassVar, Final, NamedTuple, TypedDict, override
 from xml.parsers import expat
@@ -36,7 +36,7 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .runner import RunLimits, RunResult, ExecutionOutcome, Scratch
+from .runner import RunLimits, RunResult, ExecutionOutcome, Scratch, Workers
 from .runner import run as run
 
 _SHEBANG_LIMIT = 4096
@@ -53,6 +53,11 @@ _DIFF_OPTIONS: Final = (
     "--dst-prefix=b/",
     "--submodule=short",
 )
+
+_RAW_HEADER = re.compile(r":(\d{6}) (\d{6}) ([0-9a-f]{40}|[0-9a-f]{64}) ([0-9a-f]{40}|[0-9a-f]{64}) [A-Z]")
+_CHANGE_RECORD = re.compile(rb"(:[^\0]+)\0([^\0]+)\0")
+_PAIR_RECORD = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64})\0((?:%b)++)" % _CHANGE_RECORD.pattern)
+_OBJECT_HEADER = re.compile(rb"([0-9a-f]{40}|[0-9a-f]{64}) (?:missing|([a-z]+) (\d+))\n")
 
 _UNSUPPORTED_FILE: Final = "unsupported-file"
 _UNREADABLE_FILE: Final = "unreadable-file"
@@ -697,20 +702,26 @@ class Repository:
                 f"{self.root}: expected the top level of a git work tree, got {detail}"
             ) from error
 
-    def run(self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,)) -> RunResult:
+    def run(
+        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,), stdin: bytes | None = None,
+    ) -> RunResult:
         """Run one Git inspection of the repository and reject unexpected exit statuses.
 
         Global options may precede the command; they do not exempt a diff from the fixed options.
         """
         position = _git_command_index(args)
         command = args[position]
-        if command not in {"diff", "log", "status"}:
-            return self._run_git(args, what, expected=expected)
-        if command != "status":
-            args = [*args[:position + 1], *_DIFF_OPTIONS, *args[position + 1:]]
-        with Scratch.directory(prefix="qg-git-") as directory:
-            prefix = self._inspection_options(Path(directory))
-            return self._run_git([*prefix, *args], what, expected=expected)
+        if command not in {"diff", "diff-tree", "log", "status"}:
+            result = self._run_git(args, what, expected=expected, stdin=stdin)
+        else:
+            if command != "status":
+                args = [*args[:position + 1], *_DIFF_OPTIONS, *args[position + 1:]]
+            with Scratch.directory(prefix="qg-git-") as directory:
+                prefix = self._inspection_options(Path(directory))
+                result = self._run_git([*prefix, *args], what, expected=expected, stdin=stdin)
+        if result.output_truncated:
+            raise GitInspectionError(f"{what} failed: incomplete output", list(result.argv), result=result)
+        return result
 
     def _inspection_options(self, directory: Path) -> list[str]:
         """Use live Git data without info/attributes or info/exclude, even in linked worktrees."""
@@ -734,8 +745,17 @@ class Repository:
         empty_tree = hashlib.new(algorithm.decode("ascii"), b"tree 0\0").hexdigest()
         return ["--git-dir", str(directory), "--attr-source", empty_tree]
 
-    def _launch_git(self, argv: list[str], verb: str) -> RunResult:
+    @property
+    def reply_bytes(self) -> int:
+        """Bound a batch reply while every worker holds one and an entry with fields for each record."""
+        return self.limits.reply_bytes(Workers.default() * len(("reply", "entry", *fields(self.DiffEntry))))
+
+    def _launch_git(self, argv: list[str], verb: str, stdin: bytes | None = None) -> RunResult:
         launch = run if self.execute is None else self.execute
+        if stdin is not None:
+            limits = replace(self.limits, capture_limit=self.reply_bytes)
+            with Scratch.shared_answer(verb, kept=False):
+                return launch(argv, env=self.env, stdin=stdin, limits=limits)
         with Scratch.shared_answer(verb):
             result = launch(argv, env=self.env, limits=self.limits)
             if verb in {"show", "cat-file"} and result.returncode == 0 and not result.output_truncated:
@@ -743,7 +763,7 @@ class Repository:
             return result
 
     def _run_git(
-        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,),
+        self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,), stdin: bytes | None = None,
     ) -> RunResult:
         worktree = (
             ["--work-tree", str(self.root.absolute())]
@@ -773,7 +793,7 @@ class Repository:
             *worktree,
             *args,
         ]
-        result = self._launch_git(argv, args[_git_command_index(args)])
+        result = self._launch_git(argv, args[_git_command_index(args)], stdin)
         outcome = ExecutionOutcome.from_execution(result.execution)
         if outcome.completed:
             if result.returncode in expected:
@@ -784,10 +804,14 @@ class Repository:
         detail = _git_failure_detail(result, expected)
         raise GitInspectionError(f"{what} failed: {detail}", argv, result=result)
 
-    def records(self, args: list[str], what: str) -> list[str]:
+    def records(self, args: list[str], what: str, *, expected: tuple[int, ...] = (0,)) -> list[str]:
         """List the NUL-delimited records Git prints, with surrogate escapes for non-UTF-8 names."""
-        raw = self.run(args, what).stdout
-        return [record for record in raw.decode("utf-8", "surrogateescape").split("\0") if record]
+        raw = self.run(args, what, expected=expected).stdout
+        if not raw:
+            return []
+        if not raw.endswith(b"\0"):
+            raise MeasurementUnavailableError(f"{what}: incomplete NUL-delimited output")
+        return raw[:-1].decode("utf-8", "surrogateescape").split("\0")
 
     @dataclass(frozen=True)
     class Commit:
@@ -801,11 +825,35 @@ class Repository:
             """Return the first parent commit, or None for a root or shallow boundary commit."""
             return self.parents[0] if self.parents else None
 
-    @dataclass(frozen=True)
+    @dataclass(frozen=True, slots=True)
     class DiffEntry:
         path: str
         old_mode: str
         new_mode: str
+        old_object: str
+        new_object: str
+
+        @classmethod
+        def read(cls, header: str, path: str, operation: str) -> Repository.DiffEntry:
+            """Read the header and the path of one change in a raw diff."""
+            values = _RAW_HEADER.fullmatch(header)
+            if values is None or not path:
+                raise MeasurementUnavailableError(
+                    f"{operation}: malformed raw diff record {header!r} for path {path!r}"
+                )
+            return cls(path, *values.groups())
+
+    @dataclass(frozen=True, slots=True)
+    class Frame:
+        """The header line of one object in a batch reply and the size of the body after it."""
+
+        header: bytes
+        size: int
+
+        @property
+        def length(self) -> int:
+            """Give the bytes the object takes in the reply, with the newline that ends its body."""
+            return len(self.header) + self.size + 1
 
     def commit(self, value: str) -> tuple[str | None, str]:
         """Give the commit VALUE names, and why it does not when it names none."""
@@ -837,18 +885,90 @@ class Repository:
         return [_commit_record(row, operation, expected) for row in text.split("\0")]
 
     def raw_diff(self, base: str | None, commit: str, operation: str) -> list[Repository.DiffEntry]:
-        """List the paths one diff changes, with their old and new modes."""
+        """List the paths one diff changes, with their old and new modes and objects."""
         source = base or self.run(
             ["hash-object", "-t", "tree", os.devnull], f"{operation}: empty tree",
         ).stdout_text.strip()
-        records = self.records(["diff", "--raw", "-z", source, commit, "--"], operation)
+        records = self.records(["diff", "--raw", "--no-abbrev", "-z", source, commit, "--"], operation)
         if len(records) % 2:
             raise GateError(f"{operation}: expected a path after each raw diff header")
-        entries: list[Repository.DiffEntry] = []
-        for header, path in zip(records[0::2], records[1::2], strict=True):
-            old_mode, new_mode, _, _, _ = header.removeprefix(":").split()
-            entries.append(Repository.DiffEntry(path, old_mode, new_mode))
-        return entries
+        return [
+            Repository.DiffEntry.read(header, path, operation)
+            for header, path in zip(records[0::2], records[1::2], strict=True)
+        ]
+
+    def _batch[Answer](
+        self, args: list[str], requests: Iterable[str], parse: Callable[[bytes], dict[str, Answer]],
+        what: str,
+    ) -> dict[str, Answer]:
+        """Answer distinct requests in one start, or none of them when the reply is suspect."""
+        lines = "".join(f"{request}\n" for request in dict.fromkeys(requests))
+        if not lines:
+            return {}
+        try:
+            return parse(self.run(args, what, stdin=lines.encode("utf-8", "surrogateescape")).stdout)
+        except (GitInspectionError, MeasurementUnavailableError):
+            return {}
+
+    def raw_diffs(self, parents: Mapping[str, str], operation: str) -> dict[str, list[Repository.DiffEntry]]:
+        """List what each commit changes against its given parent, without the commits left unanswered."""
+        def parse(reply: bytes) -> dict[str, list[Repository.DiffEntry]]:
+            changes: dict[str, list[Repository.DiffEntry]] = {}
+            requested = iter(parents)
+            for pair in _reply_rows(_PAIR_RECORD, reply, operation):
+                if (commit := pair[1].decode("ascii")) not in requested:
+                    raise MeasurementUnavailableError(f"{operation}: expected each requested commit once")
+                changes[commit] = [
+                    Repository.DiffEntry.read(
+                        change[1].decode("ascii", "replace"), change[2].decode("utf-8", "surrogateescape"),
+                        operation,
+                    )
+                    for change in _CHANGE_RECORD.finditer(reply, *pair.span(2))
+                ]
+            return changes
+
+        return self._batch(
+            ["diff-tree", "--stdin", "-r", "--raw", "--no-abbrev", "-z"],
+            (f"{commit} {parent}" for commit, parent in parents.items()), parse, operation,
+        )
+
+    def frames(self, kind: str, objects: Iterable[str], what: str) -> dict[str, Repository.Frame]:
+        """Size each present object of KIND that fits one reply, in one start."""
+        wanted = list(dict.fromkeys(objects))
+        limit = self.reply_bytes
+
+        def parse(reply: bytes) -> dict[str, Repository.Frame]:
+            frames: dict[str, Repository.Frame] = {}
+            for name, row in zip_longest(wanted, _reply_rows(_OBJECT_HEADER, reply, what)):
+                if row is None or row[1].decode("ascii") != name:
+                    raise MeasurementUnavailableError(f"{what}: expected one size for {name}, got {row}")
+                if row[2] == kind.encode("ascii") and len(row[0]) + int(row[3]) < limit:
+                    frames[name] = Repository.Frame(row[0], int(row[3]))
+            return frames
+
+        return self._batch(["cat-file", "--batch-check"], wanted, parse, what)
+
+    def contents(self, frames: Mapping[str, Repository.Frame], what: str) -> dict[str, bytes]:
+        """Read the bodies of sized objects in one start."""
+        def parse(reply: bytes) -> dict[str, bytes]:
+            bodies: dict[str, bytes] = {}
+            position = 0
+            for name, frame in frames.items():
+                start, end = position + len(frame.header), position + frame.length
+                if reply[position:start] != frame.header or reply[end - 1:end] != b"\n":
+                    raise MeasurementUnavailableError(
+                        f"{what}: expected {frame.header!r} and its body at byte {position}"
+                    )
+                bodies[name] = reply[start:end - 1]
+                position = end
+            if position != len(reply):
+                raise MeasurementUnavailableError(f"{what}: expected {position} bytes, got {len(reply)}")
+            with Scratch.shared_answer("cat-file"):
+                for body in bodies.values():
+                    Scratch.read_object("git", body)
+            return bodies
+
+        return self._batch(["cat-file", "--batch"], frames, parse, what)
 
     def entries(self) -> list[_GitFile]:
         """Enumerate repository entries, including gitlinks with no worktree entry.
@@ -1034,6 +1154,16 @@ def _commit_record(row: str, operation: str, expected: int) -> Repository.Commit
         raise GateError(f"{operation}: malformed commit record {row!r}")
     trailers = frozenset(line.strip() for line in "".join(parts[3:]).splitlines()) - {""}
     return Repository.Commit(parts[0], tuple(parts[1].split()), parts[2], trailers)
+
+
+def _reply_rows(pattern: re.Pattern[bytes], reply: bytes, what: str) -> Iterator[re.Match[bytes]]:
+    """Split a whole reply into adjacent records, and refuse any byte outside them."""
+    position = 0
+    while position < len(reply):
+        if (row := pattern.match(reply, position)) is None:
+            raise MeasurementUnavailableError(f"{what}: malformed reply at byte {position}")
+        yield row
+        position = row.end()
 
 
 def _git_command_index(args: list[str]) -> int:
