@@ -387,6 +387,10 @@ class Measurement:
     requires_execution: bool = True
 
 
+def _no_progress(_fields: Mapping[str, str | int | float]) -> None:
+    return None
+
+
 @dataclass(frozen=True)
 class AdapterContext:
     """One check's inputs, passed unchanged to its descriptor's runner."""
@@ -411,6 +415,9 @@ class AdapterContext:
     partial_coverage: bool = field(default=False, kw_only=True)
     continuations: dict[str, Callable[[AdapterContext], CheckResult]] = field(
         default_factory=dict, kw_only=True,
+    )
+    progress: Callable[[Mapping[str, str | int | float]], None] = field(
+        default=_no_progress, kw_only=True,
     )
 
     @property

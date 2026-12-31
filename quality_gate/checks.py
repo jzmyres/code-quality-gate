@@ -369,6 +369,87 @@ class _ChangedOnly:
 
 _NO_NARROWING: Final = _ChangedOnly(checks=(), paths=frozenset())
 
+_Unit = tuple[CheckDef, ...]
+
+
+class CheckProgress:
+    """Write and time progress events from the parent process."""
+
+    def __init__(self, *, enabled: bool) -> None:
+        self._enabled = enabled
+        self._pending: dict[str, float | None] | None = None
+
+    def _write(self, event: str, **fields: str | int | float | list[str]) -> None:
+        sys.stderr.write(f"qg-progress {json.dumps({'event': event, **fields})}\n")
+        sys.stderr.flush()
+
+    def report(self, check: str, fields: Mapping[str, str | int | float]) -> None:
+        """Emit intermediate progress for CHECK when enabled."""
+        if self._pending is not None and self._pending.get(check) is not None:
+            self._write("progress", check=check, **fields)
+
+    def plan(self, identifiers: list[str]) -> None:
+        """Announce the planned check IDs and initialize their timing."""
+        if self._enabled:
+            self._pending = dict.fromkeys(identifiers)
+            self._write("plan", total=len(identifiers), checks=identifiers)
+
+    def start(self, *identifiers: str) -> None:
+        """Announce the first start of each given check."""
+        if self._pending is not None:
+            for identifier in identifiers:
+                if identifier in self._pending and self._pending[identifier] is None:
+                    self._pending[identifier] = time.monotonic()
+                    self._write("start", check=identifier)
+
+    @contextlib.contextmanager
+    def phase(self, name: str) -> Iterator[None]:
+        """Time work after the planned checks on the same progress stream."""
+        if self._pending is not None:
+            self._pending[name] = None
+            self.start(name)
+        with Scratch.owner(phase=name):
+            yield
+        if self._pending is not None:
+            self._complete(name, "completed", self._since_start(name))
+
+    def start_unit(self, unit: _Unit) -> str:
+        """Announce each check at dispatch and identify the unit by its first check."""
+        self.start(*(check.id for check in unit))
+        return unit[0].id
+
+    def _since_start(self, identifier: str) -> float:
+        assert self._pending is not None
+        started = self._pending[identifier]
+        assert started is not None
+        return time.monotonic() - started
+
+    def _complete(self, identifier: str, state: str, seconds: float) -> None:
+        assert self._pending is not None
+        del self._pending[identifier]
+        self._write("done", check=identifier, state=state, seconds=seconds)
+
+    def done(self, result: CheckResult, dispatch: _ConfiguredDispatch | None = None) -> None:
+        """Report the completed check's state and its own measured time."""
+        if self._pending is not None and result.id in self._pending:
+            if dispatch is not None and dispatch.awaiting(result.id):
+                return
+            state = "not measured"
+            if result.is_measured():
+                state = result.outcome.replace("_", " ")
+            self._complete(result.id, state, result.duration_seconds)
+
+    def end(self, decision: str) -> None:
+        """Close pending checks as unmeasured and report the run decision."""
+        if self._pending is not None:
+            for identifier in tuple(self._pending):
+                self.start(identifier)
+                self._complete(identifier, "not measured", self._since_start(identifier))
+            self._write("end", decision=decision)
+
+
+_NO_PROGRESS = CheckProgress(enabled=False)
+
 
 @dataclass(frozen=True, kw_only=True)
 class _CheckExecution:
@@ -376,6 +457,7 @@ class _CheckExecution:
     base_override: DiffBaseOverride = field(default_factory=DiffBaseOverride)
     graph_cache: GraphCache | None = None
     changed_only: _ChangedOnly = _NO_NARROWING
+    progress: CheckProgress = _NO_PROGRESS
 
 
 _DEFAULT_CHECK_EXECUTION = _CheckExecution()
@@ -386,6 +468,7 @@ class _DispatchDependencies:
     diff: DiffBaseOverride
     graph_cache: GraphCache
     changed_only: _ChangedOnly
+    progress: CheckProgress = _NO_PROGRESS
 
 
 @dataclass(frozen=True)
@@ -558,6 +641,7 @@ def _run_check(
             partial_coverage=narrowing.partial_evidence(check),
             continuations=narrowing.continuations,
             selection_note=narrowing.selection_note(check),
+            progress=partial(execution.progress.report, check.id),
         )
         try:
             digest = _selection_digest(context, descriptor)
@@ -678,89 +762,13 @@ def _run_selected_check(
             execution=_CheckExecution(
                 prior=prior, base_override=dependencies.diff,
                 graph_cache=dependencies.graph_cache, changed_only=dependencies.changed_only,
+                progress=dependencies.progress,
             ),
             destination=_CheckDestination(prefix=prefix, evidence_dir=evidence_dir),
         )
     except MemoryError:
         reason = f"process memory bound {runner.RunLimits.memory_bound()} exceeded"
         return CheckRun(check, prefix).result(CheckOutcome.FAIL, reason=reason)
-
-
-_Unit = tuple[CheckDef, ...]
-
-
-class CheckProgress:
-    """Write and time progress events from the parent process."""
-
-    def __init__(self, *, enabled: bool) -> None:
-        self._enabled = enabled
-        self._pending: dict[str, float | None] | None = None
-
-    def _write(self, event: str, **fields: str | int | float | list[str]) -> None:
-        sys.stderr.write(f"qg-progress {json.dumps({'event': event, **fields})}\n")
-        sys.stderr.flush()
-
-    def plan(self, identifiers: list[str]) -> None:
-        """Announce the planned check IDs and initialize their timing."""
-        if self._enabled:
-            self._pending = dict.fromkeys(identifiers)
-            self._write("plan", total=len(identifiers), checks=identifiers)
-
-    def start(self, *identifiers: str) -> None:
-        """Announce the first start of each given check."""
-        if self._pending is not None:
-            for identifier in identifiers:
-                if identifier in self._pending and self._pending[identifier] is None:
-                    self._pending[identifier] = time.monotonic()
-                    self._write("start", check=identifier)
-
-    @contextlib.contextmanager
-    def phase(self, name: str) -> Iterator[None]:
-        """Time work after the planned checks on the same progress stream."""
-        if self._pending is not None:
-            self._pending[name] = None
-            self.start(name)
-        with Scratch.owner(phase=name):
-            yield
-        if self._pending is not None:
-            self._complete(name, "completed", self._since_start(name))
-
-    def start_unit(self, unit: _Unit) -> str:
-        """Announce each check at dispatch and identify the unit by its first check."""
-        self.start(*(check.id for check in unit))
-        return unit[0].id
-
-    def _since_start(self, identifier: str) -> float:
-        assert self._pending is not None
-        started = self._pending[identifier]
-        assert started is not None
-        return time.monotonic() - started
-
-    def _complete(self, identifier: str, state: str, seconds: float) -> None:
-        assert self._pending is not None
-        del self._pending[identifier]
-        self._write("done", check=identifier, state=state, seconds=seconds)
-
-    def done(self, result: CheckResult, dispatch: _ConfiguredDispatch | None = None) -> None:
-        """Report the completed check's state and its own measured time."""
-        if self._pending is not None and result.id in self._pending:
-            if dispatch is not None and dispatch.awaiting(result.id):
-                return
-            state = "not measured"
-            if result.is_measured():
-                state = result.outcome.replace("_", " ")
-            self._complete(result.id, state, result.duration_seconds)
-
-    def end(self, decision: str) -> None:
-        """Close pending checks as unmeasured and report the run decision."""
-        if self._pending is not None:
-            for identifier in tuple(self._pending):
-                self.start(identifier)
-                self._complete(identifier, "not measured", self._since_start(identifier))
-            self._write("end", decision=decision)
-
-
-_NO_PROGRESS = CheckProgress(enabled=False)
 
 
 @dataclass(frozen=True)
@@ -828,10 +836,11 @@ class _ConfiguredDispatch:
         needed = self.closures[identifier] | {identifier}
         return not plan.standalone and not needed.isdisjoint(plan.unfinished)
 
-    def measure(self, unit: _Unit) -> Iterator[CheckResult]:
+    def measure(self, unit: _Unit, progress: CheckProgress = _NO_PROGRESS) -> Iterator[CheckResult]:
         self.dependencies.graph_cache.clear()
+        dependencies = replace(self.dependencies, progress=progress)
         for check in unit:
-            plan = self.dependencies.changed_only
+            plan = dependencies.changed_only
             plan.select(check.id, self.completed, self.workspace.classes)
             visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
             prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
@@ -842,7 +851,7 @@ class _ConfiguredDispatch:
                 self.directory,
                 prior,
                 workspace=self.workspace,
-                dependencies=self.dependencies,
+                dependencies=dependencies,
             )
             outcome.dependencies = self.closures[check.id]
             self.completed[check.id] = outcome
@@ -1044,7 +1053,7 @@ def _apply_deliveries(
             continue
         with _replay_diagnostics(dispatch, unit, delivery, collected.failures, results):
             progress.start_unit(unit)
-            for result in dispatch.measure(unit):
+            for result in dispatch.measure(unit, progress):
                 progress.done(result, dispatch)
                 results.append(result)
     if collected.failures:

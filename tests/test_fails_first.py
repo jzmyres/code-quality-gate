@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import subprocess
 import sys
 import tempfile
 from collections.abc import Generator
@@ -23,6 +24,7 @@ from quality_gate.runner import RunResult
 from quality_gate.test_results import SuiteEvidence
 from support import (
     BASE_CONFIG,
+    PARTIAL_EXIT,
     _FixtureSources,
     GATE,
     PYTHON_TEST_HEADER,
@@ -31,6 +33,7 @@ from support import (
     FixtureCase,
     caller_environment,
     fixture_context,
+    output,
     report_field,
     report_object,
     report_rows,
@@ -1027,6 +1030,267 @@ class FailsFirstTests(FixtureCase):
         self.commit_answer()
         self.change_value()
         self.assert_replay_budget(0.75, "pass")
+
+    def progress_run(self) -> subprocess.CompletedProcess[str]:
+        return self.run_qg(
+            "check", "--only", "fails-first", "--diff-base", self.base_sha, "--progress", "--json",
+        )
+
+    def progress_events(
+        self, result: subprocess.CompletedProcess[str],
+    ) -> list[tuple[int, dict[str, object]]]:
+        prefix = "qg-progress "
+        return [
+            (index, report_object(json.loads(line.removeprefix(prefix))))
+            for index, line in enumerate(result.stderr.splitlines())
+            if line.startswith(prefix)
+        ]
+
+    def commit_events(self, result: subprocess.CompletedProcess[str]) -> list[dict[str, object]]:
+        return [
+            event for _, event in self.progress_events(result)
+            if event.get("event") == "progress" and event.get("check") == "fails-first"
+        ]
+
+    def progress_summary(
+        self, result: subprocess.CompletedProcess[str],
+    ) -> list[tuple[object, object, object]]:
+        return [
+            (event.get("index"), event.get("total"), event.get("commit"))
+            for event in self.commit_events(result)
+        ]
+
+    def progress_rows(
+        self, result: subprocess.CompletedProcess[str],
+    ) -> list[dict[str, object]]:
+        return report_rows(
+            self.check_by_id(self.parse_json(result), "fails-first"), "measurement", "commits",
+        )
+
+    def assert_progress_run(
+        self, result: subprocess.CompletedProcess[str],
+        expected: list[tuple[object, object, object]],
+        summary: list[tuple[int, int, str]],
+    ) -> None:
+        self.assertEqual(result.returncode, 1, output(result))
+        rows = self.progress_rows(result)
+        self.assertEqual(
+            [(row.get("commit"), row.get("status"), row.get("outcome")) for row in rows],
+            expected,
+        )
+        self.assertEqual(self.progress_summary(result), summary)
+        self.assert_durations(rows, self.commit_events(result))
+
+    def assert_durations(self, rows: list[dict[str, object]], events: list[dict[str, object]]) -> None:
+        self.assertEqual(len(rows), len(events))
+        for row, event in zip(rows, events, strict=True):
+            duration = row.get("duration_seconds")
+            seconds = event.get("seconds")
+            self.assertIsInstance(duration, (int, float), row)
+            self.assertIsInstance(seconds, (int, float), event)
+            assert isinstance(duration, (int, float))
+            assert isinstance(seconds, (int, float))
+            self.assertGreaterEqual(duration, 0.0)
+            self.assertEqual(seconds, duration)
+
+    def test_progress_and_duration_are_reported_per_commit(self) -> None:
+        first = self.commit_answer()
+        second = self.change_value()
+        result = self.progress_run()
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
+        document = self.parse_json(result)
+        check = self.check_by_id(document, "fails-first")
+        rows = report_rows(check, "measurement", "commits")
+        self.assertEqual([row.get("commit") for row in rows], [first, second])
+        events = self.progress_events(result)
+        start = next(
+            position for position, event in events
+            if event.get("event") == "start" and event.get("check") == "fails-first"
+        )
+        done = next(
+            position for position, event in events
+            if event.get("event") == "done" and event.get("check") == "fails-first"
+        )
+        commit_events = [
+            (position, event) for position, event in events
+            if event.get("event") == "progress" and event.get("check") == "fails-first"
+        ]
+        self.assertEqual(self.progress_summary(result), [(1, 2, first), (2, 2, second)])
+        self.assertTrue(all(start < position < done for position, _ in commit_events))
+        self.assert_durations(rows, [event for _, event in commit_events])
+        quiet = self.run_qg("check", "--only", "fails-first", "--diff-base", self.base_sha, "--json")
+        self.assertEqual(quiet.returncode, PARTIAL_EXIT, output(quiet))
+        self.assertFalse(any(event.get("event") == "progress" for _, event in self.progress_events(quiet)))
+        quiet_rows = report_rows(
+            self.check_by_id(self.parse_json(quiet), "fails-first"), "measurement", "commits",
+        )
+        for row in quiet_rows:
+            self.assertIsInstance(row.get("duration_seconds"), (int, float), row)
+
+    def test_progress_duration_covers_failure_and_unmeasured_rows(self) -> None:
+        (self.repo / TEST_FILE).unlink()
+        self.commit_all()
+        self.base_sha = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("b.py", "other = 5\n")
+        self.commit_all(FIX_SUBJECT)
+        without = self.git("rev-parse", "HEAD").stdout.strip()
+        self.add_file("a.py", "answer = 2\n")
+        self.add_file(
+            TEST_FILE,
+            PYTHON_TEST_HEADER + "\nimport a\n\nclass Feature(unittest.TestCase):" + NEW_TEST,
+        )
+        self.commit_all(FIX_SUBJECT)
+        proved = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assert_progress_run(
+            self.progress_run(),
+            [(without, "not measured", "unsupported"), (proved, "measured", "pass")],
+            [(1, 2, without), (2, 2, proved)],
+        )
+        self.base_sha = proved
+        first = self.commit_answer()
+        self.add_file("a.py", self.read_file("a.py") + "other = 1\n")
+        self.add_file(
+            TEST_FILE,
+            self.read_file(TEST_FILE) + "    def test_green(self):\n        self.assertEqual(a.answer, 2)\n",
+        )
+        self.commit_all(FIX_SUBJECT)
+        failed = self.git("rev-parse", "HEAD").stdout.strip()
+        self.assert_progress_run(
+            self.progress_run(),
+            [(first, "measured", "fail"), (failed, "measured", "fail")],
+            [(1, 2, first), (2, 2, failed)],
+        )
+
+    def test_progress_reports_worktree_and_empty_range(self) -> None:
+        result = self.progress_run()
+        check = self.check_by_id(self.parse_json(result), "fails-first")
+        self.assertEqual(report_rows(check, "measurement", "commits"), [])
+        self.assertFalse(any(
+            event.get("event") == "progress" and event.get("check") == "fails-first"
+            for _, event in self.progress_events(result)
+        ))
+        first = self.commit_answer()
+        self.add_file("a.py", self.read_file("a.py") + "\n")
+        result = self.progress_run()
+        self.assertEqual(result.returncode, PARTIAL_EXIT, output(result))
+        rows = report_rows(self.check_by_id(self.parse_json(result), "fails-first"), "measurement", "commits")
+        self.assertEqual([row.get("commit") for row in rows], [first, "worktree"])
+        commit_events = self.commit_events(result)
+        self.assertEqual(self.progress_summary(result), [(1, 2, first), (2, 2, "worktree")])
+        self.assert_durations(rows, commit_events)
+
+    def measure_with_clock(
+        self, *, progress: bool,
+    ) -> tuple[fails_first._Range, list[str], list[dict[str, str | int | float]], tuple[str, str]]:
+        from collections.abc import Mapping
+        from dataclasses import replace
+
+        from quality_gate.files import Inventory, Repository
+        from quality_gate.languages import Languages
+
+        first = self.commit_answer()
+        second = self.change_value()
+        sequence: list[str] = []
+        progress_fields: list[dict[str, str | int | float]] = []
+        started = [False, False]
+
+        def report(fields: Mapping[str, str | int | float]) -> None:
+            sequence.append(f"progress:{fields['commit']}")
+            progress_fields.append(dict(fields))
+
+        config = load_config(self.repo)
+        files, classes, _ = Inventory(self.repo, config).classify()
+        context = fixture_context(
+            root=self.repo, config=config, check=config.checks["fails-first"],
+            sources=_FixtureSources(files=files, inventory_files=files, classes=classes),
+        )
+        if progress:
+            self.assertIn("progress", AdapterContext.__dataclass_fields__)
+            context = replace(context, progress=report)
+        suites, _ = fails_first._configured_suites(
+            context.config, Languages(context.language_drivers).suites(),
+        )
+        original_judge = fails_first._Range.judge
+
+        def tracked_judge(
+            range_: fails_first._Range, commit: Repository.Commit,
+        ) -> fails_first._Evidence:
+            sequence.append(f"judge:{commit.sha}")
+            started[0 if commit.sha == first else 1] = True
+            return original_judge(range_, commit)
+
+        clock = DrivenClock((lambda: started[0], 2.5), (lambda: started[1], 4.0))
+        with clock.driving(), mock.patch.object(fails_first._Range, "judge", tracked_judge):
+            measured = fails_first._measure(context, self.base_sha, suites)
+        return measured, sequence, progress_fields, (first, second)
+
+    def test_measure_emits_progress_before_next_judgment_with_reused_elapsed(self) -> None:
+        measured, sequence, progress_fields, (first, second) = self.measure_with_clock(progress=True)
+        self.assertEqual(measured.result.outcome, "pass", measured.result)
+        self.assertEqual(
+            sequence,
+            [f"judge:{first}", f"progress:{first}", f"judge:{second}", f"progress:{second}"],
+        )
+        self.assertEqual(
+            [(fields["index"], fields["total"], fields["commit"]) for fields in progress_fields],
+            [(1, 2, first), (2, 2, second)],
+        )
+        self.assertEqual([row["commit"] for row in measured.rows], [first, second])
+        self.assertEqual(
+            [row.get("duration_seconds") for row in measured.rows],
+            [fields["seconds"] for fields in progress_fields],
+        )
+        self.assertEqual([row.get("duration_seconds") for row in measured.rows], [2.5, 4.0])
+
+    def test_measure_records_duration_without_progress(self) -> None:
+        measured, sequence, progress_fields, (first, second) = self.measure_with_clock(progress=False)
+        self.assertEqual(measured.result.outcome, "pass", measured.result)
+        self.assertEqual(sequence, [f"judge:{first}", f"judge:{second}"])
+        self.assertEqual(progress_fields, [])
+        self.assertEqual([row["commit"] for row in measured.rows], [first, second])
+        self.assertEqual([row.get("duration_seconds") for row in measured.rows], [2.5, 4.0])
+
+    def test_progress_emits_only_between_check_start_and_done(self) -> None:
+        import io
+
+        from quality_gate.files import DiffBase, DiffBaseOverride, Inventory
+
+        first = self.commit_answer()
+        config = load_config(self.repo)
+        files, classes, _ = Inventory(self.repo, config).classify()
+        workspace = checks.CheckInventory(
+            root=self.repo, config=config, files=files, classes=classes, inventory_code=0,
+        )
+        selection = checks.CheckSelectionPlan(
+            selected_ids=["fails-first"],
+            base_override=DiffBaseOverride(base=DiffBase(self.base_sha, "--diff-base")),
+        )
+        prefix = "qg-progress "
+        for planned, expected in (
+            (["fails-first"], ["start", "progress", "done"]),
+            (["other"], []),
+        ):
+            progress = checks.CheckProgress(enabled=True)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                progress.plan(planned)
+                checks.run_policy_checks(workspace=workspace, selection=selection, progress=progress)
+            events = [
+                report_object(json.loads(line.removeprefix(prefix)))
+                for line in stderr.getvalue().splitlines()
+                if line.startswith(prefix)
+            ]
+            check_events = [event for event in events if event.get("check") == "fails-first"]
+            self.assertEqual([event.get("event") for event in check_events], expected, events)
+            if expected:
+                self.assertEqual(
+                    (
+                        check_events[1].get("index"),
+                        check_events[1].get("total"),
+                        check_events[1].get("commit"),
+                    ),
+                    (1, 1, first),
+                )
 
     def test_expired_judgment_names_the_commit_and_keeps_the_next_proof(self) -> None:
         first = self.commit_answer()
