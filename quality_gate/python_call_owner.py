@@ -31,22 +31,13 @@ _IMPORT_CALLERS = frozenset({
     __import__.__name__,
 })
 _ATTR_LOOKUPS = frozenset({getattr.__name__, f"{_BUILTINS_MOD}.{getattr.__name__}"})
-_MAPPING_LOOKUPS = frozenset({
-    globals.__name__,
-    f"{_BUILTINS_MOD}.{globals.__name__}",
-    locals.__name__,
-    f"{_BUILTINS_MOD}.{locals.__name__}",
-})
+_GLOBALS_LOOKUPS = frozenset({globals.__name__, f"{_BUILTINS_MOD}.{globals.__name__}"})
+_LOCALS_LOOKUPS = frozenset({locals.__name__, f"{_BUILTINS_MOD}.{locals.__name__}"})
 _VARS_LOOKUPS = frozenset({vars.__name__, f"{_BUILTINS_MOD}.{vars.__name__}"})
-_BUILTIN_LOOKUPS = _ATTR_LOOKUPS | _MAPPING_LOOKUPS | _VARS_LOOKUPS | frozenset({__import__.__name__})
+_BUILTIN_LOOKUPS = (
+    _ATTR_LOOKUPS | _GLOBALS_LOOKUPS | _LOCALS_LOOKUPS | _VARS_LOOKUPS | frozenset({__import__.__name__})
+)
 _SYS_MODULES = "sys.modules"
-
-
-@dataclass(frozen=True)
-class _Ambiguous:
-    candidates: frozenset[str]
-    reason: str
-    dynamic_or_cycle: bool = False
 
 
 @dataclass(frozen=True)
@@ -63,17 +54,37 @@ class _DynamicRef:
             return _DynamicRef(f"{self.prefix}.{'.'.join(tail)}", self.reason, (), exact=True)
         return _DynamicRef(self.prefix, self.reason, (*self.attrs, *tail), exact=False)
 
+    def as_wildcard(self) -> _DynamicRef:
+        return _DynamicRef(self.prefix, self.reason, self.attrs, exact=False)
+
 
 @dataclass(frozen=True)
 class _Cycle:
     name: str
 
 
-type _Binding = str | _Ambiguous | _DynamicRef | _Cycle | _UnknownType
+type _Atom = str | _DynamicRef | _Cycle | _UnknownType
+
+
+@dataclass(frozen=True)
+class _Ambiguous:
+    items: frozenset[_Atom]
+    reason: str
+
+
+type _Binding = _Atom | _Ambiguous
 type _ScopeMap = dict[str, _Binding]
 type _TryLike = ast.Try | ast.TryStar
 type _LoopLike = ast.For | ast.AsyncFor | ast.While
 type _FuncLike = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+@dataclass(frozen=True)
+class _MergePolicy:
+    targets: frozenset[str]
+    prefixes: frozenset[str]
+    preserve_all: bool = False
+    resolver: _ExportResolver | None = None
 
 
 def _prefixes_of(names: Iterable[str]) -> frozenset[str]:
@@ -91,10 +102,10 @@ def _is_relevant_name(name: str, targets: frozenset[str], prefixes: frozenset[st
     return any(name.startswith(f"{target}.") for target in targets)
 
 
-def _is_relevant_binding(value: _Binding, targets: frozenset[str], prefixes: frozenset[str]) -> bool:
-    if isinstance(value, (_Ambiguous, _DynamicRef, _Cycle)):
+def _is_relevant_atom(atom: _Atom, targets: frozenset[str], prefixes: frozenset[str]) -> bool:
+    if isinstance(atom, (_DynamicRef, _Cycle)):
         return True
-    return isinstance(value, str) and _is_relevant_name(value, targets, prefixes)
+    return isinstance(atom, str) and _is_relevant_name(atom, targets, prefixes)
 
 
 def _resolve_relative_module(
@@ -111,65 +122,52 @@ def _resolve_relative_module(
     return ".".join(base) if base else None
 
 
-def _binding_candidates(value: _Binding) -> frozenset[str]:
+def _expand_atoms(value: _Binding, reasons: list[str]) -> list[_Atom]:
     if isinstance(value, _Ambiguous):
-        return value.candidates
-    if isinstance(value, _DynamicRef):
-        if value.exact:
-            return frozenset({value.prefix})
-        if value.attrs:
-            return frozenset({f"{value.prefix}.{'.'.join(value.attrs)}"})
-        return frozenset({value.prefix})
-    if isinstance(value, _Cycle):
-        return frozenset({value.name})
-    if isinstance(value, str):
-        return frozenset({value})
-    return frozenset()
+        if value.reason not in reasons:
+            reasons.append(value.reason)
+        return list(value.items)
+    if isinstance(value, _DynamicRef) and value.reason not in reasons:
+        reasons.append(value.reason)
+    elif isinstance(value, _Cycle):
+        msg = f"unresolved re-export cycle involving {value.name}"
+        if msg not in reasons:
+            reasons.append(msg)
+    return [value]
+
+
+def _canonicalize_atom(atom: _Atom, resolver: _ExportResolver | None, reasons: list[str]) -> list[_Atom]:
+    if resolver is None or not isinstance(atom, str):
+        return [atom]
+    resolved = resolver.canonical(atom)
+    return _expand_atoms(resolved, reasons)
 
 
 def _merge_values(
     values: list[_Binding],
-    targets: frozenset[str],
-    prefixes: frozenset[str],
     reason: str,
-    *,
-    preserve_all: bool = False,
+    policy: _MergePolicy,
 ) -> _Binding:
     if not values:
         return _UNKNOWN
-    first = values[0]
-    if all((item is first) if isinstance(item, _UnknownType) else (item == first) for item in values[1:]):
-        return first
-    if not preserve_all and not any(_is_relevant_binding(item, targets, prefixes) for item in values):
-        return _UNKNOWN
-    candidates: set[str] = set()
     reasons: list[str] = []
-    dynamic_or_cycle = False
-    for item in values:
-        candidates.update(_binding_candidates(item))
-        if isinstance(item, _Ambiguous):
-            if item.reason not in reasons:
-                reasons.append(item.reason)
-            dynamic_or_cycle = dynamic_or_cycle or item.dynamic_or_cycle
-        elif isinstance(item, _DynamicRef):
-            if item.reason not in reasons:
-                reasons.append(item.reason)
-            dynamic_or_cycle = True
-        elif isinstance(item, _Cycle):
-            cycle_msg = f"unresolved re-export cycle involving {item.name}"
-            if cycle_msg not in reasons:
-                reasons.append(cycle_msg)
-            dynamic_or_cycle = True
+    atoms: set[_Atom] = set()
+    for value in values:
+        for atom in _expand_atoms(value, reasons):
+            if policy.resolver is not None and not policy.preserve_all:
+                atoms.update(_canonicalize_atom(atom, policy.resolver, reasons))
+            else:
+                atoms.add(atom)
+    if len(atoms) == 1:
+        only = next(iter(atoms))
+        return only
+    targets = policy.resolver.all_target_names if policy.resolver is not None else policy.targets
+    prefixes = policy.resolver.prefixes if policy.resolver is not None else policy.prefixes
+    if not policy.preserve_all and not any(_is_relevant_atom(atom, targets, prefixes) for atom in atoms):
+        return _UNKNOWN
     if not reasons:
         reasons.append(reason)
-    return _Ambiguous(frozenset(candidates), "; ".join(reasons), dynamic_or_cycle=dynamic_or_cycle)
-
-
-@dataclass(frozen=True)
-class _MergePolicy:
-    targets: frozenset[str]
-    prefixes: frozenset[str]
-    preserve_all: bool = False
+    return _Ambiguous(frozenset(atoms), "; ".join(reasons))
 
 
 def _merge_scopes(
@@ -184,32 +182,27 @@ def _merge_scopes(
     for branch in branches:
         names.update(branch)
     return {
-        name: _merge_values(
-            [branch.get(name, _UNKNOWN) for branch in branches],
-            policy.targets,
-            policy.prefixes,
-            reason,
-            preserve_all=policy.preserve_all,
-        )
+        name: _merge_values([branch.get(name, _UNKNOWN) for branch in branches], reason, policy)
         for name in names
     }
+
+
+def _append_atom(atom: _Atom, tail: tuple[str, ...]) -> _Atom:
+    if not tail:
+        return atom
+    if isinstance(atom, str):
+        return f"{atom}.{'.'.join(tail)}"
+    if isinstance(atom, _DynamicRef):
+        return atom.append(tail)
+    return atom
 
 
 def _append_binding(head: _Binding, tail: tuple[str, ...]) -> _Binding:
     if not tail:
         return head
-    suffix = ".".join(tail)
-    if isinstance(head, str):
-        return f"{head}.{suffix}"
-    if isinstance(head, _DynamicRef):
-        return head.append(tail)
     if isinstance(head, _Ambiguous):
-        return _Ambiguous(
-            frozenset(f"{cand}.{suffix}" for cand in head.candidates),
-            head.reason,
-            dynamic_or_cycle=head.dynamic_or_cycle,
-        )
-    return _UNKNOWN
+        return _Ambiguous(frozenset(_append_atom(atom, tail) for atom in head.items), head.reason)
+    return _append_atom(head, tail)
 
 
 def _constant_str(node: ast.expr) -> str | None:
@@ -221,23 +214,14 @@ def _constant_str(node: ast.expr) -> str | None:
 def _record_import(
     node: ast.Import,
     env: _ScopeMap,
-    targets: frozenset[str],
-    prefixes: frozenset[str],
-    *,
-    preserve_all: bool = False,
+    policy: _MergePolicy,
 ) -> None:
     for alias in node.names:
         local = alias.asname or alias.name.split(".")[0]
         resolved = alias.name if alias.asname else local
         previous = env.get(local)
         if isinstance(previous, _Ambiguous):
-            env[local] = _merge_values(
-                [previous, resolved],
-                targets,
-                prefixes,
-                f"ambiguous import of {local}",
-                preserve_all=preserve_all,
-            )
+            env[local] = _merge_values([previous, resolved], f"ambiguous import of {local}", policy)
         else:
             env[local] = resolved
 
@@ -265,17 +249,12 @@ def _record_import_from(
 def _eval_simple_alias(
     node: ast.expr,
     env: _ScopeMap,
-    targets: frozenset[str],
-    prefixes: frozenset[str],
-    *,
-    preserve_all: bool = False,
+    policy: _MergePolicy,
 ) -> _Binding:
     if isinstance(node, ast.IfExp):
-        left = _eval_simple_alias(node.body, env, targets, prefixes, preserve_all=preserve_all)
-        right = _eval_simple_alias(node.orelse, env, targets, prefixes, preserve_all=preserve_all)
-        return _merge_values(
-            [left, right], targets, prefixes, "conditional expression", preserve_all=preserve_all,
-        )
+        left = _eval_simple_alias(node.body, env, policy)
+        right = _eval_simple_alias(node.orelse, env, policy)
+        return _merge_values([left, right], "conditional expression", policy)
     parts = callee_parts(node)
     if not parts:
         return _UNKNOWN
@@ -306,30 +285,32 @@ class _ExportResolver:
         self.module_exports = module_exports
         self.targets = targets
         self.module_names = sorted(module_exports, key=len, reverse=True)
+        self.all_target_names: frozenset[str] = frozenset(targets)
+        self.prefixes: frozenset[str] = _prefixes_of(targets)
         self.canonical_to_targets: dict[str, list[str]] = defaultdict(list)
         owner_map: dict[str, set[str]] = defaultdict(set)
         all_target_names: set[str] = set(targets)
         cyclic: set[str] = set()
+        ambiguous: dict[str, str] = {}
         for target in sorted(targets):
             owner_map[target.rpartition(".")[0]].add(target)
-            resolved = self._follow(target, set())
-            for cand in _binding_candidates(resolved):
-                if isinstance(resolved, str):
-                    self.canonical_to_targets[cand].append(target)
-                    all_target_names.add(cand)
-                    owner_map[cand.rpartition(".")[0]].add(target)
-                elif isinstance(resolved, _Cycle):
-                    cyclic.add(target)
-                    self.canonical_to_targets[cand].append(target)
+            resolved = self._follow(target, set(), preserve_all=True)
+            if isinstance(resolved, str):
+                self.canonical_to_targets[resolved].append(target)
+                all_target_names.add(resolved)
+                owner_map[resolved.rpartition(".")[0]].add(target)
+            elif isinstance(resolved, _Cycle):
+                cyclic.add(target)
+                self.canonical_to_targets[resolved.name].append(target)
+            elif isinstance(resolved, _Ambiguous):
+                ambiguous[target] = resolved.reason
         self.cyclic_targets: frozenset[str] = frozenset(cyclic)
-        self.prefixes = _prefixes_of(all_target_names)
+        self.ambiguous_targets: dict[str, str] = ambiguous
         self.all_target_names = frozenset(all_target_names)
+        self.prefixes = _prefixes_of(all_target_names)
         self.owner_targets: dict[str, tuple[str, ...]] = {
             owner: tuple(sorted(items)) for owner, items in owner_map.items()
         }
-
-    def is_relevant_binding(self, value: _Binding) -> bool:
-        return _is_relevant_binding(value, self.all_target_names, self.prefixes)
 
     def _module_split(self, name: str) -> tuple[str, str] | None:
         for module in self.module_names:
@@ -346,15 +327,27 @@ class _ExportResolver:
         return self._follow(name, set())
 
     def _follow_ambiguous(
-        self, binding: _Ambiguous, suffix: str, visited: set[str],
+        self,
+        binding: _Ambiguous,
+        suffix: str,
+        visited: set[str],
+        *,
+        preserve_all: bool = False,
     ) -> _Binding:
-        candidates: list[_Binding] = [
-            self._follow(f"{candidate}.{suffix}" if suffix else candidate, visited.copy())
-            for candidate in sorted(binding.candidates)
-        ]
-        return _merge_values(candidates, self.all_target_names, self.prefixes, binding.reason)
+        tail = tuple(suffix.split(".")) if suffix else ()
+        results: list[_Binding] = []
+        for atom in binding.items:
+            if isinstance(atom, str):
+                next_name = f"{atom}.{suffix}" if suffix else atom
+                results.append(self._follow(next_name, visited.copy(), preserve_all=preserve_all))
+            elif isinstance(atom, _DynamicRef):
+                results.append(atom.append(tail))
+            else:
+                results.append(atom)
+        policy = _MergePolicy(self.all_target_names, self.prefixes, preserve_all=preserve_all)
+        return _merge_values(results, binding.reason, policy)
 
-    def _follow(self, name: str, visited: set[str]) -> _Binding:
+    def _follow(self, name: str, visited: set[str], *, preserve_all: bool = False) -> _Binding:
         if name in visited:
             return _Cycle(name)
         visited.add(name)
@@ -368,7 +361,9 @@ class _ExportResolver:
             return name
         target = exports[attr]
         if isinstance(target, _Ambiguous):
-            return self._follow_ambiguous(target, suffix if dot else "", visited)
+            return self._follow_ambiguous(target, suffix if dot else "", visited, preserve_all=preserve_all)
+        if isinstance(target, _DynamicRef):
+            return target.append(tuple(suffix.split(".")) if dot else ())
         if isinstance(target, _Cycle):
             return target
         if not isinstance(target, str):
@@ -376,7 +371,7 @@ class _ExportResolver:
         next_name = f"{target}.{suffix}" if dot else target
         if next_name == name:
             return name
-        return self._follow(next_name, visited)
+        return self._follow(next_name, visited, preserve_all=preserve_all)
 
     def _targets_for_name(self, name: str) -> list[str]:
         matched: list[str] = []
@@ -393,8 +388,11 @@ class _ExportResolver:
             if isinstance(resolved, str):
                 return self._targets_for_name(resolved)
             matched: list[str] = []
-            for cand in _binding_candidates(resolved):
-                matched.extend(self._targets_for_name(cand))
+            for atom in _expand_atoms(resolved, []):
+                if isinstance(atom, str):
+                    matched.extend(self._targets_for_name(atom))
+                elif isinstance(atom, _DynamicRef):
+                    matched.extend(self._targets_under_dynamic(atom))
             return list(dict.fromkeys(matched))
         if ref.attrs:
             suffix = "." + ".".join(ref.attrs)
@@ -410,44 +408,45 @@ class _ExportResolver:
         if not parts:
             return _UNKNOWN
         tail = parts[1:]
-        if isinstance(head, _DynamicRef):
-            return head.append(tail)
-        if isinstance(head, _Cycle):
-            return head
+        if isinstance(head, (_DynamicRef, _Cycle)):
+            return head.append(tail) if isinstance(head, _DynamicRef) else head
         if isinstance(head, _Ambiguous):
-            if not tail:
-                return self._follow_ambiguous(head, "", set())
             return self._follow_ambiguous(head, ".".join(tail), set())
         if not isinstance(head, str):
             return _UNKNOWN
         full = f"{head}.{'.'.join(tail)}" if tail else head
         return self.canonical(full)
 
-    def matching_targets(self, binding: _Binding) -> tuple[list[str], list[tuple[str, str, bool]]]:
-        if isinstance(binding, _DynamicRef):
-            return [], [(target, binding.reason, False) for target in self._targets_under_dynamic(binding)]
-        if isinstance(binding, _Cycle):
-            msg = f"unresolved re-export cycle involving {binding.name}"
-            return [], [(target, msg, False) for target in self._targets_for_name(binding.name)]
+    def _ambiguous_for_atom(self, atom: _Atom, reason: str) -> list[tuple[str, str]]:
+        if isinstance(atom, _DynamicRef):
+            return [(target, atom.reason) for target in self._targets_under_dynamic(atom)]
+        if isinstance(atom, _Cycle):
+            msg = f"unresolved re-export cycle involving {atom.name}"
+            return [(target, msg) for target in self._targets_for_name(atom.name)]
+        if isinstance(atom, str):
+            return [(target, reason) for target in self._targets_for_name(atom)]
+        return []
+
+    def matching_targets(self, binding: _Binding) -> tuple[list[str], list[tuple[str, str]]]:
+        if isinstance(binding, (_DynamicRef, _Cycle)):
+            return [], self._ambiguous_for_atom(binding, "")
         if isinstance(binding, _Ambiguous):
-            ambiguous_matches: list[tuple[str, str, bool]] = []
+            matches: list[tuple[str, str]] = []
             seen: set[str] = set()
-            same_file_only = not binding.dynamic_or_cycle
-            for candidate in sorted(binding.candidates):
-                for target in self._targets_for_name(candidate):
+            for atom in sorted(binding.items, key=repr):
+                for target, reason in self._ambiguous_for_atom(atom, binding.reason):
                     if target not in seen:
                         seen.add(target)
-                        ambiguous_matches.append((target, binding.reason, same_file_only))
-            return [], ambiguous_matches
+                        matches.append((target, reason))
+            return [], matches
         if isinstance(binding, str):
-            matched = self._targets_for_name(binding)
             resolved_targets: list[str] = []
-            ambiguous_targets: list[tuple[str, str, bool]] = []
-            for target in matched:
+            ambiguous_targets: list[tuple[str, str]] = []
+            for target in self._targets_for_name(binding):
                 if target in self.cyclic_targets:
-                    ambiguous_targets.append(
-                        (target, f"unresolved re-export cycle involving {target}", False),
-                    )
+                    ambiguous_targets.append((target, f"unresolved re-export cycle involving {target}"))
+                elif target in self.ambiguous_targets:
+                    ambiguous_targets.append((target, self.ambiguous_targets[target]))
                 else:
                     resolved_targets.append(target)
             return resolved_targets, ambiguous_targets
@@ -468,17 +467,15 @@ def _extract_module_exports(
         for statement in statements:
             match statement:
                 case ast.Import():
-                    _record_import(statement, env, targets, prefixes, preserve_all=True)
+                    _record_import(statement, env, policy)
                 case ast.ImportFrom():
                     _record_import_from(statement, package, env, targets)
                 case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
                     env[name] = f"{module_name}.{name}" if module_name else _UNKNOWN
                 case ast.Assign(targets=lhs, value=value):
-                    rhs = _eval_simple_alias(value, env, targets, prefixes, preserve_all=True)
-                    _assign_targets(lhs, rhs, env)
+                    _assign_targets(lhs, _eval_simple_alias(value, env, policy), env)
                 case ast.AnnAssign(target=lhs, value=value) if value is not None:
-                    rhs = _eval_simple_alias(value, env, targets, prefixes, preserve_all=True)
-                    _assign_targets([lhs], rhs, env)
+                    _assign_targets([lhs], _eval_simple_alias(value, env, policy), env)
                 case ast.If(body=body, orelse=orelse):
                     branches = [
                         collect_block(body, env),
@@ -604,6 +601,30 @@ def _collect_local_names(body: Sequence[ast.stmt]) -> set[str]:
     return locals_found - globals_declared
 
 
+def _dynamic_from_getattr(base: _Binding, attr: str | None) -> _Binding:
+    def map_atom(atom: _Atom) -> _Atom:
+        if isinstance(atom, str):
+            if attr is not None:
+                name = f"{atom}.{attr}"
+                return _DynamicRef(name, f"dynamic lookup {name}", (), exact=True)
+            return _DynamicRef(atom, f"dynamic attribute lookup on {atom}", (), exact=False)
+        if isinstance(atom, _DynamicRef):
+            return atom.append((attr,)) if attr is not None else atom.as_wildcard()
+        return atom
+
+    if isinstance(base, _Ambiguous):
+        return _Ambiguous(frozenset(map_atom(atom) for atom in base.items), base.reason)
+    return map_atom(base)
+
+
+def _dynamic_from_namespace(found: _Binding, key: str) -> _Binding:
+    if isinstance(found, str):
+        return _DynamicRef(found, f"dynamic namespace lookup for {key}", (), exact=True)
+    if isinstance(found, (_DynamicRef, _Ambiguous)):
+        return found
+    return _UNKNOWN
+
+
 class _FileScanner:
     """Walk one Python AST with lexical scoping to collect ownership evidence."""
 
@@ -620,9 +641,9 @@ class _FileScanner:
         self.package = package
         self.resolver = resolver
         self.targets = resolver.targets
-        self.prefixes = resolver.prefixes
-        self.merge_policy = _MergePolicy(resolver.targets, resolver.prefixes)
-        self.owner_targets = resolver.owner_targets
+        self.merge_policy = _MergePolicy(
+            resolver.all_target_names, resolver.prefixes, resolver=resolver,
+        )
         self.module_globals = module_globals
         self.evidence: list[CallEvidence] = []
         self._seen: set[tuple[str, str, int, str, str, str]] = set()
@@ -632,13 +653,7 @@ class _FileScanner:
         return ".".join(self._enclosing) if self._enclosing else "<module>"
 
     def _emit(
-        self,
-        target: str,
-        line: int,
-        status: Literal["resolved", "ambiguous"],
-        detail: str = "",
-        *,
-        same_file_only: bool = False,
+        self, target: str, line: int, status: Literal["resolved", "ambiguous"], detail: str = "",
     ) -> None:
         enclosing = self._scope_name()
         key = (target, self.path, line, enclosing, status, detail)
@@ -646,16 +661,15 @@ class _FileScanner:
             return
         self._seen.add(key)
         self.evidence.append(CallEvidence(
-            target=target, path=self.path, line=line, enclosing=enclosing,
-            status=status, detail=detail, same_file_only=same_file_only,
+            target=target, path=self.path, line=line, enclosing=enclosing, status=status, detail=detail,
         ))
 
     def _record_binding_call(self, binding: _Binding, line: int) -> None:
         resolved, ambiguous = self.resolver.matching_targets(binding)
         for target in resolved:
             self._emit(target, line, "resolved")
-        for target, reason, same_file_only in ambiguous:
-            self._emit(target, line, "ambiguous", reason, same_file_only=same_file_only)
+        for target, reason in ambiguous:
+            self._emit(target, line, "ambiguous", reason)
 
     def _lookup_name(self, name: str, env: _ScopeMap) -> _Binding:
         if name in env:
@@ -678,7 +692,7 @@ class _FileScanner:
         if isinstance(node, ast.IfExp):
             left = self._eval_expr_binding(node.body, env)
             right = self._eval_expr_binding(node.orelse, env)
-            return _merge_values([left, right], self.targets, self.prefixes, "conditional expression")
+            return _merge_values([left, right], "conditional expression", self.merge_policy)
         parts = callee_parts(node)
         if parts:
             return self.resolver.resolve_dotted(parts, self._lookup_name(parts[0], env))
@@ -702,22 +716,7 @@ class _FileScanner:
             return mod if mod is not None else _UNKNOWN
         if callee in _ATTR_LOOKUPS and len(node.args) >= 2:
             base = self._eval_expr_binding(node.args[0], env)
-            attr = _constant_str(node.args[1])
-            if isinstance(base, str):
-                if attr is not None:
-                    name = f"{base}.{attr}"
-                    return _DynamicRef(name, f"dynamic lookup {name}", (), exact=True)
-                return _DynamicRef(base, f"dynamic attribute lookup on {base}", (), exact=False)
-            if isinstance(base, _DynamicRef):
-                if attr is not None:
-                    return base.append((attr,))
-                return _DynamicRef(base.prefix, base.reason, base.attrs, exact=False)
-            if isinstance(base, _Ambiguous) and attr is not None:
-                return _Ambiguous(
-                    frozenset(f"{cand}.{attr}" for cand in base.candidates),
-                    f"dynamic lookup .{attr}: {base.reason}",
-                    dynamic_or_cycle=True,
-                )
+            return _dynamic_from_getattr(base, _constant_str(node.args[1]))
         if callee in _VARS_LOOKUPS and len(node.args) == 1:
             base = self._eval_expr_binding(node.args[0], env)
             if isinstance(base, str):
@@ -728,16 +727,11 @@ class _FileScanner:
         key = _constant_str(node.slice)
         if isinstance(node.value, ast.Call):
             callee = self._eval_expr_binding(node.value.func, env)
-            if isinstance(callee, str) and callee in _MAPPING_LOOKUPS and key is not None:
-                found = self._lookup_name(key, env)
-                if isinstance(found, str):
-                    return _DynamicRef(
-                        found, f"dynamic namespace lookup for {key}", (), exact=True,
-                    )
-                if isinstance(found, _DynamicRef):
-                    return found
-                if isinstance(found, _Ambiguous):
-                    return found
+            if isinstance(callee, str) and key is not None:
+                if callee in _GLOBALS_LOOKUPS:
+                    return _dynamic_from_namespace(self.module_globals.get(key, _UNKNOWN), key)
+                if callee in _LOCALS_LOOKUPS:
+                    return _dynamic_from_namespace(self._lookup_name(key, env), key)
             if isinstance(callee, str) and callee in _VARS_LOOKUPS and len(node.value.args) == 1:
                 base = self._eval_expr_binding(node.value.args[0], env)
                 if isinstance(base, str):
@@ -752,7 +746,7 @@ class _FileScanner:
     def _emit_dynamic(self, binding: _Binding, line: int) -> None:
         if isinstance(binding, (_DynamicRef, _Ambiguous)):
             _, ambiguous = self.resolver.matching_targets(binding)
-            for target, reason, _same_file in ambiguous:
+            for target, reason in ambiguous:
                 self._emit(target, line, "ambiguous", reason)
 
     def _visit_expr(
@@ -833,6 +827,11 @@ class _FileScanner:
         self._record_binding_call(binding, decorator.lineno)
         self._visit_expr(decorator, env, class_outer)
 
+    def _nested_outer(self, env: _ScopeMap, class_outer: _ScopeMap | None) -> _ScopeMap:
+        if not self._enclosing:
+            return {}
+        return class_outer if class_outer is not None else env
+
     def _visit_function(
         self,
         node: _FuncLike,
@@ -853,8 +852,7 @@ class _FileScanner:
                 self._visit_expr(arg.annotation, env, class_outer)
         if node.returns is not None:
             self._visit_expr(node.returns, env, class_outer)
-        outer = class_outer if class_outer is not None else env
-        inner = outer.copy()
+        inner = self._nested_outer(env, class_outer).copy()
         for local in _collect_local_names(node.body):
             inner[local] = _UNKNOWN
         for param in _param_names(node.args):
@@ -879,10 +877,9 @@ class _FileScanner:
             self._visit_expr(base, env, class_outer)
         for keyword in node.keywords:
             self._visit_expr(keyword.value, env, class_outer)
-        outer = class_outer if class_outer is not None else env
-        class_env = outer.copy()
+        outer = self._nested_outer(env, class_outer)
         self._enclosing.append(node.name)
-        self._visit_body(node.body, class_env, class_outer=outer)
+        self._visit_body(node.body, outer.copy(), class_outer=outer)
         self._enclosing.pop()
         if not self._enclosing and self.module_name is not None:
             env[node.name] = f"{self.module_name}.{node.name}"
@@ -956,7 +953,7 @@ class _FileScanner:
     ) -> _ScopeMap:
         match node:
             case ast.Import():
-                _record_import(node, env, self.targets, self.prefixes)
+                _record_import(node, env, self.merge_policy)
             case ast.ImportFrom():
                 for target, reason in _record_import_from(node, self.package, env, self.targets):
                     self._emit(target, node.lineno, "ambiguous", reason)

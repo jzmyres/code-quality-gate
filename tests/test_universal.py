@@ -121,6 +121,8 @@ class OutsideCodeTests(SharedRepoCase):
             policy.extend((f"[checks.{name}]", f'adapter = "{name}"'))
             if name == "untyped_interior":
                 policy.append('sources = ["json.loads"]')
+            elif name == "call_owner":
+                policy.append('calls = ["json.loads"]')
         self.write_config("\n".join(policy) + "\n")
         for path, content in files.items():
             self.add_file(path, content)

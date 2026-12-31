@@ -277,6 +277,14 @@ class CallOwnerResolutionTests(FixtureCase):
         self.add_file("src/other.py", "from lib import op\nop()\n")
         self._assert_owners(["lib.op"], ["src/lib.py", "src/other.py"], import_roots=["src"])
 
+    def test_late_module_rebinding_after_function_def_is_detected(self) -> None:
+        self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a')\n")
+        self.add_file(
+            "late_rebind.py",
+            "db = None\ndef f():\n    return db.connect(':memory:')\nimport sqlite3 as db\nf()\n",
+        )
+        self._assert_owners(["sqlite3.connect"], ["late_rebind.py", "owner.py"])
+
     def test_class_comprehension_and_lambda_skip_class_locals(self) -> None:
         self.add_file("owner.py", "import sqlite3\nsqlite3.connect('a')\n")
         self.add_file(
@@ -408,6 +416,101 @@ class CallOwnerResolutionTests(FixtureCase):
         )
         self.add_file("src/user.py", "from bridge import connect\nconnect('b')\n")
         self._assert_unsupported(["sqlite3.connect"], "src/user.py:2", import_roots=["src"])
+
+    def test_conditional_facade_in_function_unknown_alt_and_conditional_reexport(self) -> None:
+        self.add_file("facade.py", "from sqlite3 import connect\n")
+        self.add_file("other.py", "def connect(x):\n    return x\n")
+        self.add_file(
+            "fn_facade.py",
+            "def f(flag):\n"
+            "    if flag:\n        from facade import connect\n"
+            "    else:\n        from other import connect\n"
+            "    return connect('b')\n"
+            "f(True)\n",
+        )
+        self._assert_unsupported(["sqlite3.connect"], "fn_facade.py:6")
+
+        (self.repo / "fn_facade.py").unlink()
+        self.add_file(
+            "unknown_alt.py",
+            "import sqlite3\n"
+            "def f(flag, alt):\n"
+            "    fn = sqlite3.connect if flag else alt\n"
+            "    return fn('b')\n"
+            "f(False, str)\n",
+        )
+        self._assert_unsupported(["sqlite3.connect"], "unknown_alt.py:4")
+
+        (self.repo / "unknown_alt.py").unlink()
+        self.add_file(
+            "bridge.py",
+            "import os, sqlite3, sys\nfn = sqlite3.connect if sys.argv else os.stat\n",
+        )
+        self.add_file("user.py", "from bridge import fn\nfn('x')\n")
+        self._assert_unsupported(["bridge.fn"], "user.py:2")
+
+    def test_same_file_conditional_and_dynamic_combinations_withhold_pass(self) -> None:
+        self.add_file(
+            "owner_dyn.py",
+            "import os, torch.cuda\n"
+            "torch.cuda.CUDAGraph()\n"
+            "def f(flag):\n"
+            "    db = getattr(torch, 'cuda') if flag else os\n"
+            "    return db.CUDAGraph()\n",
+        )
+        self._assert_unsupported(["torch.cuda.CUDAGraph"], "owner_dyn.py:5")
+
+        (self.repo / "owner_dyn.py").unlink()
+        self.add_file(
+            "owner_glob.py",
+            "import os, sqlite3, sys\n"
+            "sqlite3.connect('a')\n"
+            "db = sqlite3 if sys.argv else os\n"
+            "globals()['db'].connect('b')\n",
+        )
+        self._assert_unsupported(["sqlite3.connect"], "owner_glob.py:4")
+
+        (self.repo / "owner_glob.py").unlink()
+        self.add_file(
+            "owner_pure.py",
+            "import subprocess\n"
+            "subprocess.Popen(['echo'])\n"
+            "def f(flag, alt):\n"
+            "    launch = subprocess.Popen if flag else alt\n"
+            "    return launch(['echo'])\n",
+        )
+        self._assert_unsupported(["subprocess.Popen"], "owner_pure.py:5")
+
+    def test_conditional_dynamic_escapes_and_globals_shadowing(self) -> None:
+        self.add_file("a.py", "import sqlite3\nsqlite3.connect('a')\n")
+        self.add_file(
+            "b.py",
+            "import os, sqlite3\n"
+            "def f(flag, name):\n"
+            "    db = sqlite3 if flag else os\n"
+            "    return getattr(db, name)('b')\n"
+            "f(True, 'connect')\n",
+        )
+        self._assert_unsupported(["sqlite3.connect"], "b.py:4")
+
+        (self.repo / "b.py").unlink()
+        self.add_file(
+            "c.py",
+            "import sqlite3\ndef f(sqlite3):\n    return globals()['sqlite3'].connect('b')\nf(None)\n",
+        )
+        self._assert_unsupported(["sqlite3.connect"], "c.py:3")
+
+        (self.repo / "a.py").unlink()
+        (self.repo / "c.py").unlink()
+        self.add_file("t.py", "import torch.cuda\ntorch.cuda.CUDAGraph()\n")
+        self.add_file(
+            "u.py",
+            "import os, torch\n"
+            "def f(flag, var):\n"
+            "    db = getattr(torch, var) if flag else os\n"
+            "    return db.CUDAGraph()\n",
+        )
+        self._assert_unsupported(["torch.cuda.CUDAGraph"], "u.py:4")
 
     def test_dynamic_lookup_chains_and_negative_controls(self) -> None:
         self.add_file("graph.py", "import torch.cuda\ntorch.cuda.CUDAGraph()\n")

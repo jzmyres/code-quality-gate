@@ -51,7 +51,6 @@ class CallEvidence:
     enclosing: str
     status: Literal["resolved", "ambiguous"]
     detail: str = ""
-    same_file_only: bool = False
 
 
 type Driver = Callable[[Path, list[str], tuple[str, ...], frozenset[str]], list[CallEvidence]]
@@ -166,8 +165,6 @@ def _aggregate(
         if len(owners) > 1:
             findings.append(_owner_finding(target, owners))
         for site in ambiguous[target]:
-            if site.same_file_only and site.path in owners:
-                continue
             reason = site.detail or f"ambiguous call to {target}"
             not_measured.append(f"{site.path}:{site.line}: {target}: {reason}")
             unmeasured_sites.append(DynamicEvaluation(site.path, site.line, reason))
