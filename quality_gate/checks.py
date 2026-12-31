@@ -5,6 +5,7 @@ DECISION_MESSAGES names the valid non-failure decisions for reporting and maps.
 from __future__ import annotations
 
 import contextlib
+import gc
 import io
 import json
 import shutil
@@ -808,6 +809,20 @@ def _measure_unit_in_worker(
     )
 
 
+@contextlib.contextmanager
+def _without_cyclic_gc(*, enabled: bool) -> Iterator[None]:
+    """Pause cyclic collection during read-only static scans while refcounting frees trees."""
+    was_enabled = enabled and gc.isenabled()
+    if was_enabled:
+        gc.disable()
+    try:
+        yield
+    finally:
+        if was_enabled:
+            gc.enable()
+            gc.collect()
+
+
 @dataclass(frozen=True)
 class _ConfiguredDispatch:
     directory: Path
@@ -828,23 +843,24 @@ class _ConfiguredDispatch:
             self.dependencies.graph_cache.clear()
             StaticCache.current().clear()
         try:
-            for check in unit:
-                plan = self.dependencies.changed_only
-                plan.select(check.id, self.completed, self.workspace.classes)
-                visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
-                prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
-                if check.id in plan.deferred:
-                    continue
-                outcome = _run_selected_check(
-                    check,
-                    self.directory,
-                    prior,
-                    workspace=self.workspace,
-                    dependencies=self.dependencies,
-                )
-                outcome.dependencies = self.closures[check.id]
-                self.completed[check.id] = outcome
-                yield outcome
+            with _without_cyclic_gc(enabled=read_only):
+                for check in unit:
+                    plan = self.dependencies.changed_only
+                    plan.select(check.id, self.completed, self.workspace.classes)
+                    visible = (self.closures[check.id] | {Builtin.INVENTORY}) - plan.deferred
+                    prior = {name: self.completed[name] for name in visible.intersection(self.completed)}
+                    if check.id in plan.deferred:
+                        continue
+                    outcome = _run_selected_check(
+                        check,
+                        self.directory,
+                        prior,
+                        workspace=self.workspace,
+                        dependencies=self.dependencies,
+                    )
+                    outcome.dependencies = self.closures[check.id]
+                    self.completed[check.id] = outcome
+                    yield outcome
         finally:
             if not read_only:
                 self.dependencies.graph_cache.clear()
@@ -944,10 +960,14 @@ def _dispatch_workers(
 
     collected: list[_UnitDelivery | None] = [None] * len(batch)
     emitted = 0
+    order = sorted(
+        range(len(batch)),
+        key=lambda index: (min(check_descriptor(check).schedule_priority for check in batch[index]), index),
+    )
     try:
         with CheckDeadline.scope(batch[0][0].id, time.monotonic(), 0.0) as deadline:
             deadline.step = "concurrent batch"
-            jobs = ((progress.start_unit(unit), (index, unit)) for index, unit in enumerate(batch))
+            jobs = ((progress.start_unit(batch[index]), (index, batch[index])) for index in order)
             with runner.Workers.concurrent(jobs, execute, ordered=False) as deliveries:
                 for index, delivery in deliveries:
                     collected[index] = delivery

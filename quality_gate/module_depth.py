@@ -303,6 +303,7 @@ ADAPTER = AdapterDescriptor(
     read_languages=_read_languages,
     can_skip_empty_selection=lambda _context: False,
     layer=Layer.INTERFACE,
+    schedule_priority=3,
     guidance=AdapterGuidance(
         principle="Keep the names other files must know few.",
         fixes=(

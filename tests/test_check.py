@@ -731,6 +731,55 @@ class ConcurrentCheckTests(FixtureCase):
             ["inventory", "hygiene", "first", "second", "third"],
         )
 
+    def test_heavy_check_priority_dispatches_first_and_emits_in_policy_order(self) -> None:
+        import gc
+
+        heavy_started = self.base / "heavy-started"
+
+        def run(context: AdapterContext) -> CheckResult:
+            if context.check.id == "heavy":
+                heavy_started.touch()
+            elif context.check.id == "light-a":
+                deadline = time.monotonic() + 10.0
+                while not heavy_started.exists():
+                    if time.monotonic() > deadline:
+                        raise TimeoutError("heavy check did not start ahead of lower-priority checks")
+                    time.sleep(0.01)
+            return stub_check_result(context.check, 60)
+
+        def parse(
+            _raw: policy.RawTable, _root: Path | None, _path: Path, _key: str,
+        ) -> policy.ParsedSpec:
+            return policy.ParsedSpec(None, "stub/1", ("static",), threshold=0)
+
+        light = dataclasses.replace(
+            STUB_ADAPTER, name="light-stub", parse=parse, run=run, runs_suite=False, schedule_priority=10,
+        )
+        heavy = dataclasses.replace(
+            STUB_ADAPTER, name="heavy-stub", parse=parse, run=run, runs_suite=False, schedule_priority=0,
+        )
+        self.write_config(
+            'schema = 2\n'
+            '[checks.light-a]\nadapter = "light-stub"\n'
+            '[checks.light-b]\nadapter = "light-stub"\n'
+            '[checks.heavy]\nadapter = "heavy-stub"\n'
+        )
+        self.commit_all()
+        with (
+            mock.patch.dict(adapters.ADAPTERS, {"light-stub": light, "heavy-stub": heavy}),
+            mock.patch.object(runner, "CHECK_POOL", 2),
+        ):
+            result, document = self.run_json()
+        self.assertEqual(result.returncode, 0, output(result))
+        self.assertEqual(
+            [row["id"] for row in report_rows(document, "checks")],
+            ["inventory", "hygiene", "light-a", "light-b", "heavy"],
+        )
+        self.assertTrue(gc.isenabled())
+        with checks._without_cyclic_gc(enabled=True):
+            self.assertFalse(gc.isenabled())
+        self.assertTrue(gc.isenabled())
+
     def test_suite_and_command_run_alone_in_the_parent(self) -> None:
         parent = os.getpid()
         finished = [self.base / name for name in ("first-finished", "peer-finished")]

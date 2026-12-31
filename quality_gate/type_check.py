@@ -65,6 +65,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "types", required=True, coverage_priority=25),
     layer=Layer.INTERFACE,
+    schedule_priority=0,
     full_measurement_reason="mypy requires the full Python batch and its imports",
     guidance=AdapterGuidance(
         principle="Use precise types to make the actual contract and possible failures visible.",

@@ -572,6 +572,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "variant_shapes", required=True, coverage_priority=27),
     layer=Layer.INTERFACE,
+    schedule_priority=4,
     guidance=AdapterGuidance(
         principle=_VSD_ADVICE.capitalize(),
         fixes=(

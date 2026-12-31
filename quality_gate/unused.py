@@ -67,6 +67,7 @@ ADAPTER = AdapterDescriptor(
     measures="tree",
     profile_rule=ProfileRule(0, "shape_facts", required=True, coverage_priority=17),
     layer=Layer.ELIMINATION,
+    schedule_priority=2,
     guidance=AdapterGuidance(
         principle="Keep a definition when live production code uses it.",
         fixes=(

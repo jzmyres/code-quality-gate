@@ -2557,6 +2557,7 @@ ADAPTER = AdapterDescriptor(
         },
     ),
     layer=Layer.SHAPE,
+    schedule_priority=1,
     guidance=AdapterGuidance(
         principle=(
             "Improve the shape of a change by removing duplication and giving each abstraction a real "

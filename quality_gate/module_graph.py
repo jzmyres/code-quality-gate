@@ -882,6 +882,7 @@ ADAPTER = AdapterDescriptor(
         GRAPH_MODULES_FIELD, GRAPH_EDGES_FIELD, ResultField.UNRESOLVED,
     ),
     read_only_graph=True,
+    schedule_priority=5,
     guidance=AdapterGuidance(
         principle=(
             "Keep dependencies acyclic and route access through the target folder's interface."

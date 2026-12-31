@@ -163,6 +163,7 @@ class AdapterDescriptor:
     run_selection: Callable[[AdapterContext, frozenset[str]], SelectedRun | str] | None = None
     full_measurement_reason: str | None = None
     read_only_graph: bool = False
+    schedule_priority: int = 10
     reports_function_measurements: bool = False
     coverage_scored_functions: bool = False
     can_skip_empty_selection: Callable[[AdapterContext], bool] | None = None
