@@ -207,6 +207,14 @@ class CallOwnerResolutionTests(FixtureCase):
         self.assertEqual(_location_paths(findings[0]), expected_paths)
         return findings[0]
 
+    def test_dynamic_modules_block_only_matching_calls(self) -> None:
+        self.add_file("a.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        prefix = "import importlib\ndef open_db(name): return importlib.import_module(name)"
+        self.add_file("b.py", prefix + ".unrelated()\n")
+        self._assert_passes(["sqlite3.connect"])
+        self.add_file("b.py", prefix + ".connect(':memory:')\n")
+        self._assert_unsupported(["sqlite3.connect"], "b.py:2")
+
     def test_single_owner_multiple_calls_passes(self) -> None:
         self.add_file(
             "storage.py",
@@ -716,6 +724,154 @@ class CallOwnerBindingTests(FixtureCase):
         self.assertEqual([(row.path, row.line, row.status) for row in evidence], [
             ("b.py", line, status) for line, status in expected
         ])
+
+    def test_reexport_targets_share_all_call_sites(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        reader = importlib.import_module("quality_gate.python_call_owner")
+        self.add_file("bridge.py", "from sqlite3 import connect as fn\n")
+        self.add_file("b.py", "from bridge import fn\nfn(':memory:')\n")
+        self.add_file("a.py", "import sqlite3\nsqlite3.connect(':memory:')\n")
+        targets = ("bridge.fn", "sqlite3.connect")
+        rows = reader.measure_call_owner(
+            self.repo, ["a.py", "bridge.py", "b.py"], (".",), frozenset(targets),
+        )
+        self.assertEqual(
+            [(row.target, row.path, row.status) for row in rows],
+            [(target, path, "resolved") for target in targets for path in ("a.py", "b.py")],
+        )
+
+    def test_dynamic_modules_require_a_matching_suffix(self) -> None:
+        for lookup in ("sys.modules[key]", "sys.modules.get(key)", "importlib.import_module(key)"):
+            with self.subTest(lookup=lookup):
+                self._assert_sites(
+                    f"import sys, importlib\ndef use(key):\n    db = {lookup}\n"
+                    "    db.unrelated()\n    db.connect(':memory:')\n",
+                    [(5, "ambiguous")],
+                )
+
+    def test_namespace_get_tracks_constant_variable_and_conditional_keys(self) -> None:
+        for lookup in (
+            "vars(sqlite3).get('connect', None)", "vars(sqlite3).get(key)",
+            "globals().get('sqlite3').connect", "globals().get(key).connect",
+            "locals().get('sqlite3').connect", "locals().get(key).connect",
+            "sys.modules.get('sqlite3').connect", "(sys.modules if key else {}).get(key).connect",
+            "(vars(sqlite3) if key else {}).get('connect')",
+        ):
+            with self.subTest(lookup=lookup):
+                self._assert_sites(
+                    f"import sqlite3, sys\nkey = sys.argv[1]\n{lookup}(':memory:')\n", [(3, "ambiguous")],
+                )
+
+    def test_transitive_facade_dynamic_and_star_lookups(self) -> None:
+        self.add_file("bridge.py", "from sqlite3 import connect as fn\n")
+        self.add_file("facade.py", "from bridge import fn as open_conn\n")
+        for lookup in ("getattr(facade, name)", "vars(facade)[name]"):
+            with self.subTest(lookup=lookup):
+                self._assert_sites(
+                    f"import facade\ndef use(name): return {lookup}(':memory:')\n",
+                    [(2, "ambiguous")], "bridge.py", "facade.py",
+                )
+        self._assert_sites("from facade import *\n", [(1, "ambiguous")], "bridge.py", "facade.py")
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        reader = importlib.import_module("quality_gate.python_call_owner")
+        self.add_file("b.py", "from sqlite3 import *\n")
+        rows = reader.measure_call_owner(
+            self.repo, ["b.py", "bridge.py", "facade.py"], (".",), frozenset({"facade.open_conn"}),
+        )
+        self.assertEqual([(row.target, row.status) for row in rows], [("facade.open_conn", "ambiguous")])
+
+    def test_global_writes_reach_live_and_deferred_callers(self) -> None:
+        self._assert_sites(
+            "import sqlite3\nf = str\ndef helper(): return f('b')\n"
+            "def init():\n    global f\n    f = sqlite3.connect\ninit()\nf('b')\nhelper()\n",
+            [(3, "ambiguous"), (8, "ambiguous")],
+        )
+        self._assert_sites(
+            "class Setup:\n    def init(self):\n        global f\n"
+            "        from sqlite3 import connect as f\nSetup().init()\nf('b')\n", [(6, "resolved")],
+        )
+
+    def test_closures_capture_late_and_nonlocal_bindings(self) -> None:
+        definitions = ("def use(): return f('b')", "async def use(): return f('b')", "use = lambda: f('b')")
+        for definition in definitions:
+            with self.subTest(definition=definition):
+                self._assert_sites(
+                    f"def outer():\n    f = str\n    {definition}\n    f('unrelated')\n"
+                    "    from sqlite3 import connect as f\n    return use\n", [(3, "ambiguous")],
+                )
+        self._assert_sites(
+            "import sqlite3\ndef outer():\n    f = str\n    def use(): return f('b')\n"
+            "    def init():\n        nonlocal f\n        f = sqlite3.connect\n    init()\n    use()\n",
+            [(4, "ambiguous")],
+        )
+
+    def test_match_fallthrough_depends_on_unguarded_default(self) -> None:
+        for pattern in ("1", "_ if False", "capture if False"):
+            with self.subTest(pattern=pattern):
+                self._assert_sites(
+                    f"from sqlite3 import connect as f\nmatch 2:\n    case {pattern}: f = str\nf('b')\n",
+                    [(4, "ambiguous")],
+                )
+        self._assert_sites("from sqlite3 import connect as f\nmatch 2:\n    case _: f = str\nf('b')\n", [])
+
+    def test_loop_back_edges_reach_earlier_calls(self) -> None:
+        for loop in ("for i in range(2)", "async for i in stream", "while keep_going()"):
+            with self.subTest(loop=loop):
+                self._assert_sites(
+                    f"import sqlite3\nasync def run(stream):\n    f = str\n    {loop}:\n"
+                    "        if ready(): f('b')\n        f = sqlite3.connect\n", [(5, "ambiguous")],
+                )
+
+    def test_exceptions_keep_intermediate_writes(self) -> None:
+        for handler in ("except ZeroDivisionError", "finally"):
+            with self.subTest(handler=handler):
+                self._assert_sites(
+                    "import sqlite3\nf = str\ntry:\n    f = sqlite3.connect\n    1/0\n    f = str\n"
+                    f"{handler}:\n    f('b')\n", [(8, "ambiguous")],
+                )
+
+    def test_comprehension_walrus_and_parallel_unpacking(self) -> None:
+        for assignment in (
+            "[(f := sqlite3.connect) for _ in range(1)]", "f, g = sqlite3.connect, str",
+            "[g, f] = [str, sqlite3.connect]", "g = sqlite3.connect\ng, f = str, g",
+        ):
+            with self.subTest(assignment=assignment):
+                self._assert_sites(
+                    f"import sqlite3\n{assignment}\nf('b')\n", [(3 + assignment.count("\n"), "resolved")],
+                )
+
+    def test_nested_alias_flow_through_annotations_and_pattern_captures(self) -> None:
+        self._assert_sites(
+            "import sqlite3\ndef outer(data: dict) -> object:\n"
+            "    def use(): return f('b')\n"
+            "    try:\n        with resource() as handle:\n            f: object = sqlite3.connect\n"
+            "    except ValueError as error:\n        f = str\n"
+            "    match data:\n        case {'key': item, **rest}: f = bytes\n"
+            "    return use\n",
+            [(3, "ambiguous")],
+        )
+
+    def test_assignment_expression_and_deletion_in_live_scope(self) -> None:
+        self._assert_sites(
+            "import sqlite3\ncount = 0\ncount += 1\n(f := sqlite3.connect)('b')\n"
+            "del f\nf = str\nf('unrelated')\n",
+            [(4, "resolved")],
+        )
+
+    def test_dynamic_attribute_on_tracked_module_dictionary_entry(self) -> None:
+        self._assert_sites(
+            "import sys\ndef use(name): return getattr(sys.modules.get('sqlite3'), name)('b')\n",
+            [(2, "ambiguous")],
+        )
+
+    def test_growing_export_cycle_does_not_hide_an_unrelated_owner(self) -> None:
+        self.add_file("bridge.py", "from bridge import nested\nnested = nested.child\n")
+        self._assert_sites("import sqlite3\nsqlite3.connect('b')\n", [(2, "resolved")], "bridge.py")
+
+    def test_no_configured_calls_requires_no_source_reads(self) -> None:
+        self.assertIn("call_owner", adapters.ADAPTERS)
+        reader = importlib.import_module("quality_gate.python_call_owner")
+        self.assertEqual(reader.measure_call_owner(self.repo, ["missing.py"], (".",), frozenset()), [])
 
     def test_deferred_calls_preserve_prior_and_later_bindings(self) -> None:
         helper = "def helper(): return f(':memory:')\n"
