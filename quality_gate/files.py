@@ -1758,6 +1758,17 @@ class Source:
     def _path_language(path: PurePath, suffix: str) -> str | None:
         return _LANGUAGE_BY_NAME.get(path.name.lower(), _LANGUAGE_BY_SUFFIX.get(suffix))
 
+    @classmethod
+    def path_language(cls, path: str) -> str | None:
+        """Detect the language a path's name or suffix assigns without reading content."""
+        pure = PurePosixPath(path)
+        return cls._path_language(pure, _ProgrammingSuffixes.suffix(pure))
+
+    @classmethod
+    def is_test_path(cls, path: str, *, discovery: tuple[tuple[str, str], ...]) -> bool:
+        """Report whether PATH is classified as a test file solely from its name and discovery."""
+        return _is_test_name(PurePosixPath(path), discovery)
+
     @staticmethod
     def _interpret(first_line: str, path: PurePosixPath | Path) -> tuple[str | None, str | None]:
         """Return the interpreter language or the unknown interpreter kind of a shebang line."""

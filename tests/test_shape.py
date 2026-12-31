@@ -644,3 +644,44 @@ steps=(cleanup)
             shape.clear_current_shape_cache()
             third_idx = shape_reader.read(self.repo, {"a.py": None})
             self.assertIsNot(third_idx, first_idx)
+
+    def test_split_reader_skips_test_and_non_shebang_data_but_keeps_shebang_scripts(self) -> None:
+        repository = files.Repository(self.repo)
+        self.add_file("a.py", "def helper(x):\n    return x\n")
+        self.add_file("data.json", '{"note": "helper"}\n')
+        self.commit_all()
+        first, _ = repository.commit("HEAD")
+        assert first is not None
+        self.add_file("a.py", "def helper(x):\n    return x + 1\n")
+        self.add_file("tests/test_a.py", "from a import helper\nhelper(1)\n")
+        self.add_file("data.json", '{"note": "helper", "pad": "' + "x" * 200 + '"}\n')
+        self.add_file("bin/tool", "#!/usr/bin/env python3\nfrom a import helper\nhelper(1)\n")
+        self.commit_all()
+        second, _ = repository.commit("HEAD")
+        assert second is not None
+        config = adapters.load_config(self.repo)
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.PYTHON)
+        context = adapters.AdapterContext(
+            self.repo, config, next(iter(config.checks.values())), ["a.py", "bin/tool"],
+            {"a.py": "python", "bin/tool": "python"}, "check: shape", {},
+            self.repo, files.DiffBaseOverride(), inventory_files=["a.py", "bin/tool"],
+            language_drivers=adapters.language_drivers(),
+        )
+        reader = shape._SplitReader(repository, context, driver, "python", {first, second})
+        chunk = [(second, [shape._Trace("a.py", 1, "a.py:helper", "helper")])]
+        prefetch = reader.prefetch_chunk(chunk)
+        self.assertNotIn((second, "tests/test_a.py"), prefetch.blobs)
+        self.assertIn((second, "bin/tool"), prefetch.blobs)
+        old_paths, new_paths = reader.comparison(second, first, chunk[0][1], prefetch=prefetch)
+        self.assertNotIn("tests/test_a.py", new_paths)
+        self.assertNotIn("data.json", new_paths)
+        self.assertIn("bin/tool", new_paths)
+        self.assertEqual((old_paths, new_paths), reader.comparison(second, first, chunk[0][1]))
+        with mock.patch.object(shape, "_MAX_OTHER_BLOB_BYTES", 16):
+            oversized = reader.prefetch_chunk(chunk)
+        self.assertIn("data.json", oversized.oversized[second])
+        self.assertIn("bin/tool", oversized.oversized[second])
+        self.assertEqual(
+            reader.comparison(second, first, chunk[0][1], prefetch=oversized),
+            (old_paths, new_paths),
+        )

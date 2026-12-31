@@ -1978,6 +1978,7 @@ class _SplitTrees:
 
 _SPLIT_BATCH_SIZE: Final = 32
 _MAX_BATCH_BLOB_BYTES: Final = 2 * 1024 * 1024
+_MAX_OTHER_BLOB_BYTES: Final = 64 * 1024
 _MAX_BATCH_TOTAL_BYTES: Final = 16 * 1024 * 1024
 
 
@@ -2035,18 +2036,38 @@ class _SplitReader:
         ), reasons)
         return _ShapeIndexes(files, tuple(site for index in files.values() for site in index.references))
 
-    def mentions(self, commit: str, parent: str, names: set[str], paths: set[str]) -> set[str]:
-        """Find callers in the new tree and moved definitions in the parent."""
+    def _grep_paths(
+        self, revisions: Sequence[str], flags: Sequence[str], paths: set[str], label: str,
+    ) -> set[str]:
         if not paths:
             return set()
-        patterns = itertools.chain.from_iterable(("-e", name) for name in sorted(names))
         matches = self.repository.run(
-            ["grep", "--threads=1", "-lzF", *patterns, commit, parent, "--", *sorted(paths)],
-            f"GSPLIT callers at {commit}", expected=(0, 1),
+            ["grep", "--threads=1", "-lz", *flags, *revisions, "--", *sorted(paths)],
+            label, expected=(0, 1),
         )
         if matches.output_truncated:
-            raise MeasurementUnavailableError(f"incomplete GSPLIT callers at {commit}")
+            raise MeasurementUnavailableError(f"incomplete {label}")
         return {row.partition(":")[2] for row in matches.stdout_text.split("\0")} - {""}
+
+    def mentions(self, commit: str, parent: str, names: set[str], paths: set[str]) -> set[str]:
+        """Find callers in the new tree and moved definitions in the parent."""
+        patterns = list(itertools.chain.from_iterable(("-e", name) for name in sorted(names)))
+        return self._grep_paths(
+            (commit, parent), ("-F", *patterns), paths, f"GSPLIT callers at {commit}",
+        )
+
+    def _production_paths(self, entries: Sequence[Repository.DiffEntry]) -> tuple[set[str], set[str]]:
+        discovery = self.context.config.discovery
+        new: set[str] = set()
+        old: set[str] = set()
+        for entry in entries:
+            if Source.is_test_path(entry.path, discovery=discovery):
+                continue
+            if entry.new_mode.startswith("100"):
+                new.add(entry.path)
+            if entry.old_mode.startswith("100"):
+                old.add(entry.path)
+        return new, old
 
     def comparison(
         self, commit: str, parent: str, traces: list[_Trace], *,
@@ -2057,28 +2078,52 @@ class _SplitReader:
             entries = self.repository.raw_diff(parent, commit, "shape refactor diff")
         paths = set(map(attrgetter("path"), traces))
         names = set(map(attrgetter("name"), traces))
-        new = {entry.path for entry in entries if entry.new_mode.startswith("100")}
-        old = {entry.path for entry in entries if entry.old_mode.startswith("100")}
+        new, old = self._production_paths(entries)
         candidates = new - paths
+        fallback: set[str] = set()
         if prefetch is None:
-            paths.update(self.mentions(commit, parent, names, candidates))
+            fallback = set(candidates)
         else:
             needles = tuple(name.encode("utf-8", "surrogateescape") for name in names)
             oversized: AbstractSet[str] = prefetch.oversized.get(commit, frozenset())
-            fallback: set[str] = set()
             for path in candidates:
                 new_blob = None if path in oversized else prefetch.blobs.get((commit, path))
                 if new_blob is None:
                     fallback.add(path)
                     continue
                 old_blob = prefetch.blobs.get((parent, path))
+                if Source.path_language(path) != self.language and not (
+                    new_blob.startswith(b"#!")
+                    or (old_blob is not None and old_blob.startswith(b"#!"))
+                ):
+                    continue
                 if any(needle in new_blob for needle in needles) or (
                     old_blob is not None and any(needle in old_blob for needle in needles)
                 ):
                     paths.add(path)
-            if fallback:
-                paths.update(self.mentions(commit, parent, names, fallback))
-        return old & paths | (old - new), paths
+        if fallback:
+            direct = {path for path in fallback if Source.path_language(path) == self.language}
+            other = self._grep_paths(
+                (commit, parent), ("-e", "^#!"), fallback - direct,
+                f"GSPLIT shebangs at {commit}",
+            )
+            paths.update(self.mentions(commit, parent, names, direct | other))
+        deleted = old - new
+        deleted_direct = {path for path in deleted if Source.path_language(path) == self.language}
+        deleted_other = deleted - deleted_direct
+        deleted_kept: set[str] = set()
+        deleted_fallback: set[str] = set()
+        for path in deleted_other:
+            blob = None if prefetch is None else prefetch.blobs.get((parent, path))
+            if blob is None:
+                deleted_fallback.add(path)
+            elif blob.startswith(b"#!"):
+                deleted_kept.add(path)
+        if deleted_fallback:
+            deleted_kept.update(self._grep_paths(
+                (parent,), ("-e", "^#!"), deleted_fallback, f"GSPLIT shebangs at {parent}",
+            ))
+        return old & paths | deleted_direct | deleted_kept, paths
 
     def judge(
         self, commit: str, traces: list[_Trace], result: _History, *,
@@ -2136,14 +2181,14 @@ class _SplitReader:
             [(parent, commit) for commit, parent, _ in resolved], "shape refactor diff",
         )
         wanted: dict[tuple[str, str], str] = {}
-        candidates: dict[str, tuple[str, list[tuple[str, str, str]]]] = {}
+        direct_requests: list[tuple[str, str, str, str, str, int]] = []
+        other_requests: list[tuple[str, str, str, str, str, int]] = []
         candidate_shas: list[str] = []
         for commit, parent, traces in resolved:
             entries = diffs[(parent, commit)]
             by_path = {entry.path: entry for entry in entries}
             trace_paths = set(map(attrgetter("path"), traces))
-            new = {entry.path for entry in entries if entry.new_mode.startswith("100")}
-            old = {entry.path for entry in entries if entry.old_mode.startswith("100")}
+            new, old = self._production_paths(entries)
             for path in trace_paths:
                 entry = by_path.get(path)
                 wanted[(commit, path)] = (
@@ -2157,43 +2202,55 @@ class _SplitReader:
                     )
             for path in old - new:
                 entry = by_path[path]
-                wanted[(parent, path)] = entry.old_sha if entry.old_sha else f"{parent}:{path}"
-            pairs: list[tuple[str, str, str]] = []
+                if Source.path_language(path) == self.language:
+                    wanted[(parent, path)] = entry.old_sha if entry.old_sha else f"{parent}:{path}"
+                else:
+                    other_requests.append((commit, parent, path, "", entry.old_sha, _MAX_OTHER_BLOB_BYTES))
+                    if entry.old_sha:
+                        candidate_shas.append(entry.old_sha)
             for path in new - trace_paths:
                 entry = by_path[path]
                 old_sha = entry.old_sha if entry.old_mode.startswith("100") else ""
-                pairs.append((path, entry.new_sha, old_sha))
+                if Source.path_language(path) == self.language:
+                    direct_requests.append(
+                        (commit, parent, path, entry.new_sha, old_sha, _MAX_BATCH_BLOB_BYTES),
+                    )
+                else:
+                    other_requests.append(
+                        (commit, parent, path, entry.new_sha, old_sha, _MAX_OTHER_BLOB_BYTES),
+                    )
                 if entry.new_sha:
                     candidate_shas.append(entry.new_sha)
                 if old_sha:
                     candidate_shas.append(old_sha)
-            candidates[commit] = (parent, pairs)
         sizes = self.repository.cat_file_sizes(candidate_shas, "GSPLIT candidate sizes")
         oversized: dict[str, set[str]] = defaultdict(set)
         total_bytes = 0
         counted_shas: set[str] = set()
-        for commit, (parent, pairs) in candidates.items():
-            for path, new_sha, old_sha in pairs:
-                required = (new_sha, old_sha) if old_sha else (new_sha,)
-                infos = [sizes.get(sha) for sha in required]
-                if any(
-                    info is None or info[0] != "blob" or info[1] > _MAX_BATCH_BLOB_BYTES
-                    for info in infos
-                ):
-                    oversized[commit].add(path)
-                    continue
-                added_bytes = sum(
-                    info[1] for sha, info in zip(required, infos, strict=True)
-                    if info is not None and sha not in counted_shas
-                )
-                if total_bytes + added_bytes > _MAX_BATCH_TOTAL_BYTES:
-                    oversized[commit].add(path)
-                    continue
-                total_bytes += added_bytes
-                counted_shas.update(required)
+        for commit, parent, path, new_sha, old_sha, limit in itertools.chain(
+            direct_requests, other_requests,
+        ):
+            required = tuple(sha for sha in (new_sha, old_sha) if sha)
+            infos = [sizes.get(sha) for sha in required]
+            if not required or any(
+                info is None or info[0] != "blob" or info[1] > limit
+                for info in infos
+            ):
+                oversized[commit].add(path)
+                continue
+            added_bytes = sum(
+                info[1] for sha, info in zip(required, infos, strict=True)
+                if info is not None and sha not in counted_shas
+            )
+            if total_bytes + added_bytes > _MAX_BATCH_TOTAL_BYTES:
+                oversized[commit].add(path)
+                continue
+            total_bytes += added_bytes
+            counted_shas.update(required)
+            if new_sha:
                 wanted[(commit, path)] = new_sha
-                if old_sha:
-                    wanted[(parent, path)] = old_sha
+            if old_sha:
+                wanted[(parent, path)] = old_sha
         fetched = self.repository.cat_file_batch(list(wanted.values()), "GSPLIT blobs")
         blobs: dict[tuple[str, str], bytes] = {}
         for key, spec in wanted.items():
