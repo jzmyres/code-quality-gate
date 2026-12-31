@@ -687,3 +687,43 @@ steps=(cleanup)
             reader.comparison(second, first, chunk[0][1], prefetch=oversized),
             (old_paths, new_paths),
         )
+
+    def test_split_reader_batch_falls_back_per_commit_on_shallow_boundary(self) -> None:
+        self.add_file("a.py", "def keep(x):\n    if x:\n        return 1\n    return 2\n")
+        self.commit_all()
+        self.add_file("b.py", "def boundary_fn(x):\n    return x\n")
+        self.commit_all()
+        boundary, _ = files.Repository(self.repo).commit("HEAD")
+        assert boundary is not None
+        self.add_file(
+            "a.py",
+            "def keep(x):\n    return _extracted(x)\n\n"
+            "def _extracted(x):\n    if x:\n        return 1\n    return 2\n",
+        )
+        self.commit_all()
+        tip, _ = files.Repository(self.repo).commit("HEAD")
+        assert tip is not None
+        shallow = self.base / "shallow-clone"
+        self.git("clone", "--depth=2", self.repo.as_uri(), str(shallow))
+        shallow_repo = files.Repository(shallow)
+        config = adapters.load_config(shallow)
+        driver = shape._shape_driver(adapters.language_drivers())(SourceLanguage.PYTHON)
+        paths = ["a.py", "b.py"]
+        context = adapters.AdapterContext(
+            shallow, config, next(iter(config.checks.values())), paths,
+            dict.fromkeys(paths, "python"), "check: shape", {},
+            shallow, files.DiffBaseOverride(), inventory_files=paths,
+            language_drivers=adapters.language_drivers(),
+        )
+        reader = shape._SplitReader(shallow_repo, context, driver, "python", {boundary, tip})
+        chunk = [
+            (boundary, [shape._Trace("b.py", 1, "b.py:boundary_fn", "boundary_fn")]),
+            (tip, [shape._Trace("a.py", 4, "a.py:_extracted", "_extracted")]),
+        ]
+        with self.assertRaises(files.GitInspectionError):
+            reader.prefetch_chunk(chunk)
+        history = reader.batch(chunk)
+        self.assertEqual([item.commit for item in history.missing], [boundary])
+        self.assertEqual(len(history.splits), 1)
+        self.assertEqual(history.splits[0].commit, tip)
+        self.assertEqual(history.splits[0].caller, "a.py:keep")

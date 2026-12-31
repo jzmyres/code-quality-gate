@@ -219,7 +219,7 @@ def measure(root: Path, files: list[str], spec: TypesSpec) -> list[Diagnostic]:
         child = run(
             [sys.executable, "-I", "-B", "-S", "-c", _BOOTSTRAP, *packages, _OMITTED_ERROR_CODE,
              "--strict", "--warn-unreachable", "--config-file=", "--cache-dir=/dev/null",
-             "--no-incremental", "--fast-module-lookup", "--explicit-package-bases",
+             "--no-incremental", "--explicit-package-bases",
              "--output=json", "--no-error-summary", "--", *files],
             cwd=root, env=environment,
             limits=RunLimits(budget_seconds=spec.budget_seconds, capture_limit=None),

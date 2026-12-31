@@ -13,7 +13,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import unittest
 import weakref
 from collections.abc import Callable
@@ -720,11 +719,7 @@ class ConcurrentCheckTests(FixtureCase):
 
         def run(context: AdapterContext) -> CheckResult:
             if context.check.id == "first":
-                deadline = time.monotonic() + 10.0
-                while not third_started.exists():
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("third did not start while first waited")
-                    time.sleep(0.01)
+                _wait_for_marker(third_started)
             elif context.check.id == "third":
                 third_started.touch()
             return stub_check_result(context.check, 60)
@@ -743,11 +738,7 @@ class ConcurrentCheckTests(FixtureCase):
             if context.check.id == "heavy":
                 heavy_started.touch()
             elif context.check.id == "light-a":
-                deadline = time.monotonic() + 10.0
-                while not heavy_started.exists():
-                    if time.monotonic() > deadline:
-                        raise TimeoutError("heavy check did not start ahead of lower-priority checks")
-                    time.sleep(0.01)
+                _wait_for_marker(heavy_started)
             return stub_check_result(context.check, 60)
 
         def parse(

@@ -2046,19 +2046,6 @@ class _SplitReader:
             (commit, parent), ("-F", *patterns), paths, f"GSPLIT callers at {commit}",
         )
 
-    def _production_paths(self, entries: Sequence[Repository.DiffEntry]) -> tuple[set[str], set[str]]:
-        discovery = self.context.config.discovery
-        new: set[str] = set()
-        old: set[str] = set()
-        for entry in entries:
-            if Source.is_test_path(entry.path, discovery=discovery):
-                continue
-            if entry.new_mode.startswith("100"):
-                new.add(entry.path)
-            if entry.old_mode.startswith("100"):
-                old.add(entry.path)
-        return new, old
-
     def comparison(
         self, commit: str, parent: str, traces: list[_Trace], *,
         prefetch: _SplitPrefetch | None = None,
@@ -2068,7 +2055,7 @@ class _SplitReader:
             entries = self.repository.raw_diff(parent, commit, "shape refactor diff")
         paths = set(map(attrgetter("path"), traces))
         names = set(map(attrgetter("name"), traces))
-        new, old = self._production_paths(entries)
+        new, old = Repository.production_paths(entries, discovery=self.context.config.discovery)
         candidates = new - paths
         fallback: set[str] = set()
         if prefetch is None:
@@ -2178,7 +2165,7 @@ class _SplitReader:
             entries = diffs[(parent, commit)]
             by_path = {entry.path: entry for entry in entries}
             trace_paths = set(map(attrgetter("path"), traces))
-            new, old = self._production_paths(entries)
+            new, old = Repository.production_paths(entries, discovery=self.context.config.discovery)
             for path in trace_paths:
                 entry = by_path.get(path)
                 wanted[(commit, path)] = (
@@ -2261,11 +2248,8 @@ class _SplitReader:
             chunk = active[offset:offset + _SPLIT_BATCH_SIZE]
             try:
                 prefetch: _SplitPrefetch | None = self.prefetch_chunk(chunk) if len(chunk) > 1 else None
-            except GateError as error:
-                for commit, traces in chunk:
-                    reasons = dict.fromkeys(map(attrgetter("path"), traces), str(error))
-                    result.missing.extend(_unmeasured_records(Repository.Commit(commit, (), ""), {}, reasons))
-                continue
+            except GateError:
+                prefetch = None
             for commit, traces in chunk:
                 try:
                     self.judge(commit, traces, result, prefetch=prefetch)

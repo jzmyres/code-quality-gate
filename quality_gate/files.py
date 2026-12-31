@@ -881,6 +881,22 @@ class Repository:
             entries.append(Repository.DiffEntry(path, old_mode, new_mode, old_sha, new_sha))
         return entries
 
+    @staticmethod
+    def production_paths(
+        entries: Sequence[Repository.DiffEntry], *, discovery: tuple[tuple[str, str], ...],
+    ) -> tuple[set[str], set[str]]:
+        """Return regular-file (new, old) paths from ENTRIES excluding test paths."""
+        new: set[str] = set()
+        old: set[str] = set()
+        for entry in entries:
+            if _is_test_name(PurePosixPath(entry.path), discovery):
+                continue
+            if entry.new_mode.startswith("100"):
+                new.add(entry.path)
+            if entry.old_mode.startswith("100"):
+                old.add(entry.path)
+        return new, old
+
     def raw_diffs_batch(
         self, pairs: Sequence[tuple[str, str]], operation: str,
     ) -> dict[tuple[str, str], list[Repository.DiffEntry]]:
@@ -1758,11 +1774,6 @@ class Source:
         """Detect the language a path's name or suffix assigns without reading content."""
         pure = PurePosixPath(path)
         return cls._path_language(pure, _ProgrammingSuffixes.suffix(pure))
-
-    @classmethod
-    def is_test_path(cls, path: str, *, discovery: tuple[tuple[str, str], ...]) -> bool:
-        """Report whether PATH is classified as a test file solely from its name and discovery."""
-        return _is_test_name(PurePosixPath(path), discovery)
 
     @staticmethod
     def _interpret(first_line: str, path: PurePosixPath | Path) -> tuple[str | None, str | None]:
