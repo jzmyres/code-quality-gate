@@ -24,18 +24,6 @@ from .tools import installed_tool
 COVERAGE_CONFIG_NAME = "coverage.ini"
 REGISTRY_NAME = "registry"
 PRAGMA_NO_COVER = r"#[ \t]*pragma:[ \t]*no cover"
-COVERAGE_TOOLS = ("coverage_cp312", "coverage_cp313")
-
-
-def coverage_tool_name(version: tuple[int, ...] = sys.version_info[:2]) -> str:
-    """The pinned coverage tool built for the interpreter VERSION, or UnsupportedError."""
-    name = f"coverage_cp{version[0]}{version[1]}"
-    if name not in COVERAGE_TOOLS:
-        raise UnsupportedError(
-            f"coverage: no pinned coverage tool for Python {version[0]}.{version[1]}; "
-            f"expected one of {', '.join(COVERAGE_TOOLS)}, got {name}"
-        )
-    return name
 
 
 def coverage_config_text(root: Path) -> str:
@@ -156,7 +144,7 @@ def write_coverage_config(data_dir: Path, root: Path) -> Path:
 
 def _coverage_installation() -> Path:
     """The pinned coverage install directory, or UnsupportedError naming fetch."""
-    _, directory = installed_tool(coverage_tool_name())
+    _, directory = installed_tool("coverage")
     return directory
 
 

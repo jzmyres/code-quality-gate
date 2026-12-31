@@ -59,6 +59,20 @@ PINNED_TOOL_LANGUAGES: dict[str, str | None] = {
 }
 
 
+def _interpreter_pin(tool: str, version: tuple[int, ...] = sys.version_info[:2]) -> str:
+    """Name the pin of TOOL, which for a tool pinned per interpreter is its build for VERSION."""
+    builds = [pin for pin in PINNED_TOOL_LANGUAGES if re.fullmatch(rf"{re.escape(tool)}_cp[0-9][0-9]+", pin)]
+    if not builds:
+        return tool
+    name = f"{tool}_cp{version[0]}{version[1]}"
+    if name not in builds:
+        raise UnsupportedError(
+            f"{tool}: no pinned {tool} tool for Python {version[0]}.{version[1]}; "
+            f"expected one of {', '.join(builds)}, got {name}"
+        )
+    return name
+
+
 @dataclass(frozen=True)
 class Tool:
     """Represent a tool pin with exact archive and installed payload identities."""
@@ -285,12 +299,12 @@ def _verify_tool_payload(tool: Tool, directory: Path) -> str:
 
 
 def installed_tool(name: str) -> tuple[Tool, Path]:
-    """The pinned tool and its verified install directory."""
-    _lock, tool = _pinned_tool(name)
+    """The pinned tool that fits the running interpreter and its verified install directory."""
+    _lock, tool = _pinned_tool(_interpreter_pin(name))
     directory = tool_cache_dir() / f"{tool.name}-{tool.version}"
     digest = _verify_tool_payload(tool, directory)
     if (resolved := resolved_tools()) is not None:
-        resolved.setdefault(name, ResolvedTool(tool, directory, digest))
+        resolved.setdefault(tool.name, ResolvedTool(tool, directory, digest))
     return tool, directory
 
 

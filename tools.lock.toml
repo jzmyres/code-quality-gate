@@ -43,11 +43,19 @@ sha256 = "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e"
 payload_sha256 = "38fdb70ab9d7e4b90c359ae8dce71c4c03fe5c294b20604861d7128033d0eea0"
 binary = "betterleaks"
 
-[mypy]
+[mypy_cp312]
 version = "1.18.2"
-url = "https://files.pythonhosted.org/packages/87/e3/be76d87158ebafa0309946c4a73831974d4d6ab4f4ef40c3b53a385a66fd/mypy-1.18.2-py3-none-any.whl"
-sha256 = "22a1748707dd62b58d2ae53562ffc4d7f8bcc727e8ac7cbc69c053ddc874d47e"
-payload_sha256 = "b1d0f62c1addfca421da5d33484114a47a5016a9eb1434c926920e060b204ffd"
+url = "https://files.pythonhosted.org/packages/77/ae/6c3d2c7c61ff21f2bee938c917616c92ebf852f015fb55917fd6e2811db2/mypy-1.18.2-cp312-cp312-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+sha256 = "01199871b6110a2ce984bde85acd481232d17413868c9807e95c1b0739a58914"
+payload_sha256 = "b371ace8aaf1cdda09d5af0d252f230fa662e6fb862a3cbfcc7647d8769213fa"
+format = "wheel"
+binary = "mypy/__main__.py"
+
+[mypy_cp313]
+version = "1.18.2"
+url = "https://files.pythonhosted.org/packages/83/45/4798f4d00df13eae3bfdf726c9244bcb495ab5bd588c0eed93a2f2dd67f3/mypy-1.18.2-cp313-cp313-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl"
+sha256 = "a431a6f1ef14cf8c144c6b14793a23ec4eae3db28277c358136e79d7d062f62d"
+payload_sha256 = "de1fd47ef5faae3e852b59e53b1efedbf299f3bffcd128a1758e2cf991935246"
 format = "wheel"
 binary = "mypy/__main__.py"
 
