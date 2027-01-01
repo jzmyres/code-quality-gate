@@ -10,6 +10,7 @@ or invalid input is a configuration error, never a skipped rule.
 from __future__ import annotations
 
 import difflib
+import heapq
 import itertools
 import re
 from collections import ChainMap, Counter, defaultdict, deque
@@ -18,7 +19,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field, replace
 from functools import cached_property, partial
-from operator import attrgetter
+from operator import attrgetter, itemgetter
 from pathlib import Path, PurePosixPath
 from typing import Final, Never
 
@@ -119,12 +120,47 @@ class _ShapeIndexes[Function: FunctionShape](dict[str, FileIndex[Function]]):
         self.references = references
 
 
+type _UseIndex = dict[tuple[str, str | None], list[tuple[int, CallSite]]]
+
+
+def _group_by_use_key(sites_by_name: Mapping[str, tuple[CallSite, ...]]) -> _UseIndex:
+    grouped: _UseIndex = {}
+    for name, sites in sites_by_name.items():
+        for index, site in enumerate(sites):
+            grouped.setdefault((name, site.use_key), []).append((index, site))
+    return grouped
+
+
+def _matching_sites(by_key: _UseIndex, function: FunctionShape) -> Iterator[CallSite]:
+    name = function.final_name
+    by_id = by_key.get((name, function.identity), [])
+    by_name = [] if function.identity == name else by_key.get((name, name), [])
+    sites = heapq.merge(by_id, by_name, key=itemgetter(0))
+    return _outside_sites(map(itemgetter(1), sites), function)
+
+
 @dataclass(frozen=True)
 class _ShapeUses:
     calls: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     tests: frozenset[str] = frozenset()
     references: dict[str, tuple[CallSite, ...]] = field(default_factory=dict)
     unresolved: tuple[CallSite, ...] = ()
+
+    @cached_property
+    def _calls_by_key(self) -> _UseIndex:
+        return _group_by_use_key(self.calls)
+
+    @cached_property
+    def _references_by_key(self) -> _UseIndex:
+        return _group_by_use_key(self.references)
+
+    def calls_for(self, function: FunctionShape) -> Iterator[CallSite]:
+        """Select outside calls in their original order."""
+        return _matching_sites(self._calls_by_key, function)
+
+    def references_for(self, function: FunctionShape) -> Iterator[CallSite]:
+        """Select outside value references in their original order."""
+        return _matching_sites(self._references_by_key, function)
 
 
 @dataclass(frozen=True)
@@ -652,23 +688,10 @@ def _shape_inputs(
 
 def _single_call_site(shape: _ShapeInput, function: FunctionShape) -> CallSite | None:
     """Return the sole outside call when there are no other outside uses."""
-    name = function.final_name
-    references = shape.uses.references.get(name, ())
-    values = (reference for reference in references if not reference.direct_callee)
-    if any(_outside_sites(values, function)):
+    if any(not site.direct_callee for site in shape.uses.references_for(function)):
         return None
-    sites = list(_outside_sites(shape.uses.calls.get(name, ()), function))
+    sites = list(shape.uses.calls_for(function))
     return sites[0] if len(sites) == 1 and not sites[0].unresolved else None
-
-
-def _outside(site: CallSite, function: FunctionShape) -> bool:
-    if not site.reaches(function.namespace):
-        return False
-    if site.use_key not in (function.identity, function.final_name):
-        return False
-    if site.enclosing is not None:
-        return function.identity not in site.enclosing
-    return site.path != function.path or not function.start_line <= site.line <= function.end_line
 
 
 def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None:
@@ -680,7 +703,15 @@ def _cpf_call_site(shape: _ShapeInput, helper: FunctionShape) -> CallSite | None
 
 def _outside_sites(sites: Iterable[CallSite], function: FunctionShape) -> Iterator[CallSite]:
     """Select occurrences outside the callable's own body."""
-    return (site for site in sites if _outside(site, function))
+    for site in sites:
+        if not site.reaches(function.namespace):
+            continue
+        if site.enclosing is not None:
+            outside = function.identity not in site.enclosing
+        else:
+            outside = site.path != function.path or not function.start_line <= site.line <= function.end_line
+        if outside:
+            yield site
 
 
 def _test_call_keys(index: FileIndex[FunctionShape]) -> Iterator[str]:
@@ -720,10 +751,7 @@ def _caller_sets(
     function: FunctionShape, uses: _ShapeUses,
 ) -> tuple[frozenset[str], ...]:
     """Return the enclosing production identities of each outside use of a definition."""
-    sites = itertools.chain(
-        _outside_sites(uses.calls.get(function.final_name, ()), function),
-        _outside_sites(uses.references.get(function.final_name, ()), function),
-    )
+    sites = itertools.chain(uses.calls_for(function), uses.references_for(function))
     return tuple(
         frozenset()
         if site.unresolved
@@ -1823,13 +1851,10 @@ _BLAME_BLOCK = re.compile(
 
 def _sole_caller(function: FunctionShape, uses: _ShapeUses, tests: frozenset[str]) -> str | None:
     """Count distinct callers, including repeated calls from the same body."""
-    name = function.final_name
-    sites = _outside_sites(uses.calls.get(name, ()), function)
-    callers = {site.caller for site in sites}
+    callers = {site.caller for site in uses.calls_for(function)}
     if len(callers) != 1:
         return None
-    references = _outside_sites(uses.references.get(name, ()), function)
-    owners = {site.caller for site in references if site.path not in tests}
+    owners = {site.caller for site in uses.references_for(function) if site.path not in tests}
     return callers.pop() if owners <= callers else None
 
 

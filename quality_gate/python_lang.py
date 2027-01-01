@@ -1351,13 +1351,22 @@ def _repository_finder() -> Callable[[str, Sequence[str]], ModuleSpec]:
 class _PythonDiscovery:
     imports: PythonImports
     find: Callable[[str, Sequence[str]], ModuleSpec]
+    _steps: dict[tuple[str, tuple[str, ...]], ModuleSpec] = field(
+        default_factory=dict, init=False, repr=False, compare=False,
+    )
+
+    def _step(self, part: str, search: Sequence[str]) -> ModuleSpec:
+        step = (part, tuple(search))
+        if step not in self._steps:
+            self._steps[step] = self.find(part, search)
+        return self._steps[step]
 
     def spec(self, name: str, directories: Sequence[str] | None) -> ModuleSpec | None:
         found: ModuleSpec | None = None
         for part in name.split("."):
             if not directories:
                 return None
-            found = self.find(part, directories)
+            found = self._step(part, directories)
             directories = found.submodule_search_locations
         assert found is not None
         return found if found.loader is not None or directories else None
@@ -1602,23 +1611,29 @@ class _LoaderReference:
 
 def _reference_at(
     node: ast.Name | ast.Attribute, parents: dict[ast.AST, ast.AST], index: int,
-) -> Iterator[_LoaderReference]:
+) -> _LoaderReference:
     name = node.id if isinstance(node, ast.Name) else node.attr
-    if name not in _LOADER_NAMES:
-        return
     parent = parents.get(node)
     call = parent if isinstance(parent, ast.Call) and parent.func is node else None
     target = ".".join(callee_parts(node)) or name
-    yield _LoaderReference(node, call, index, target, _in_annotation(node, parents))
+    return _LoaderReference(node, call, index, target, _in_annotation(node, parents))
+
+
+def _is_loader_node(node: ast.AST) -> TypeGuard[ast.Name | ast.Attribute]:
+    return (isinstance(node, ast.Name) and node.id in _LOADER_NAMES) or (
+        isinstance(node, ast.Attribute) and node.attr in _LOADER_NAMES
+    )
 
 
 def _loader_references(tree: ast.Module) -> Iterator[_LoaderReference]:
     for index, statement in enumerate(tree.body):
         nodes = list(ast.walk(statement))
-        parents = {child: node for node in nodes for child in ast.iter_child_nodes(node)}
-        for node in nodes:
-            if isinstance(node, (ast.Name, ast.Attribute)):
-                yield from _reference_at(node, parents, index)
+        candidates = [node for node in nodes if _is_loader_node(node)]
+        if not candidates:
+            continue
+        parents = _syntax_parents(nodes)
+        for node in candidates:
+            yield _reference_at(node, parents, index)
 
 
 def _loader_reference_refusal(

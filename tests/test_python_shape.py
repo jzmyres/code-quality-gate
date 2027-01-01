@@ -1585,6 +1585,21 @@ class HelperTests(unittest.TestCase):
             syntax_node(ast.parse("f(data)", mode="eval").body, ast.Call), ["f"]
         ))
 
+    def test_caller_sets_read_each_use_key_once(self) -> None:
+        function = shape_function("def serve():\n    return 1\n")
+        site = CallSite("serve", "serve", "client.py", 1, "first")
+        resolved = replace(site, caller="second", definition=function.identity)
+        calls = (site, resolved, replace(site, exact=True), replace(site, caller="third"))
+        references = (replace(resolved, caller="fourth"), replace(site, definition="other.serve"))
+        uses = shape._ShapeUses(calls={"serve": calls}, references={"serve": references})
+        read = mock.Mock(wraps=languages.CallSite.use_key.__get__)
+        with mock.patch.object(languages.CallSite, "use_key", property(read)):
+            owners = shape._caller_sets(function, uses)
+            plain = shape._caller_sets(replace(function, identity="serve"), uses)
+        self.assertEqual(owners, ({"first"}, {"second"}, {"third"}, {"fourth"}))
+        self.assertEqual(plain, ({"first"}, {"third"}))
+        self.assertEqual(read.call_count, len(calls) + len(references))
+
     def test_uses_filters_call_sites_and_collects_test_names(self) -> None:
         site = CallSite(
             "render_json", "pkg.helper.render_json", "pkg/helper.py", 3, "main"

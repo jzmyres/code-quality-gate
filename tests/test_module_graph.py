@@ -602,6 +602,31 @@ class ModuleGraphTests(_GraphFixture):
         self.assertIsNone(evidence.prove(nested.value, spelling))
         self.assertIs(evidence.prove(module_call.value, spelling), declaration)
 
+    def test_discovery_reuses_ordered_search_steps(self) -> None:
+        from quality_gate import python_graph
+        first = self.add_file("first/pkg/item.py", "")
+        second = self.add_file("second/pkg/item.py", "")
+        roots = [str(self.repo / name) for name in ("first", "second")]
+        find = mock.Mock(wraps=python_lang._repository_finder())
+        imports = python_graph.PythonImports(self.repo, (".",))
+        discovery = python_lang._PythonDiscovery(imports, find)
+        for name in ("item", "missing", "item", "missing"):
+            expected = str(first) if name == "item" else None
+            self.assertEqual(discovery.origin(f"pkg.{name}", roots), expected)
+        self.assertEqual(discovery.origin("pkg.item", roots[::-1]), str(second))
+        fresh = python_lang._PythonDiscovery(imports, find)
+        self.assertEqual(fresh.origin("pkg.item", roots), str(first))
+        self.assertEqual(find.call_count, 7)
+
+    def test_loader_free_statements_need_only_one_walk(self) -> None:
+        tree = ast.parse("value = ordinary.call(arg)\nrunpy.run_path(path, run_path)\n")
+        ordinary = tree.body[0]
+        with mock.patch.object(ast, "iter_child_nodes", wraps=ast.iter_child_nodes) as children:
+            references = list(python_lang._loader_references(tree))
+        self.assertEqual([(ref.target, ref.statement) for ref in references],
+                         [("runpy.run_path", 1), ("run_path", 1)])
+        self.assertEqual(children.call_args_list.count(mock.call(ordinary)), 1)
+
     def test_graph_from_import_requires_an_in_scope_helper_provider(self) -> None:
         from quality_gate import python_graph
         source, helper = "pkg/consumer.py", "pkg/helpers.py"
