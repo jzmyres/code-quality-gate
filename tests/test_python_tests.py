@@ -44,6 +44,7 @@ from support import (
 )
 from support_pytest import pinned_pytest_directories
 from support_python_tests import PRODUCTION_SOURCE, tests_config, write_probe_suite
+from support_suite_evidence import named_evidence, report_sources
 from typing import override
 
 from quality_gate import (
@@ -680,7 +681,8 @@ class PackageOrigin(unittest.TestCase):
         selected = {"test_origin.PackageOrigin.test_origin": source}
 
         (directory / "repository-files.json").write_text(json.dumps([source]), encoding="utf-8")
-        replay = probe_suite(self.repo, spec, directory, selected)
+        collected = probe_suite(self.repo, spec, directory, None)
+        replay = named_evidence(probe_suite(self.repo, spec, directory, collected.tests))
 
         self.assertEqual(replay.tests, selected)
         self.assertEqual(replay.collection_errors, {})
@@ -699,7 +701,7 @@ class PackageOrigin(unittest.TestCase):
 
         (directory / "repository-files.json").write_text(json.dumps(["tests/test_worker_probe.py"]))
         with mock.patch.object(test_results, "run", wraps=test_results.run) as launch:
-            evidence = python_tests.probe_suite(self.repo, spec, directory, None)
+            evidence = named_evidence(python_tests.probe_suite(self.repo, spec, directory, None))
 
         self.assertEqual(launch.call_args.args[0][-2:], ["--workers", str(runner.Workers.default())])
         self.assertEqual(
@@ -2040,7 +2042,7 @@ class SuiteProbeEntryTests(unittest.TestCase):
         report = self.root / "report.json"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             suite_probe._probe_main([suite_probe.PYTEST, str(self.request), str(report), "tests"])
-        tests = json.loads(report.read_text(encoding="utf-8"))["tests"]
+        tests = report_sources(report)
         self.assertEqual(tests, {
             "tests/test_probe.py::PassingTest::test_other": "tests/test_probe.py",
             "tests/test_probe.py::PassingTest::test_passes": "tests/test_probe.py",

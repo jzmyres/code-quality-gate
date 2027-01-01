@@ -19,6 +19,16 @@ from .suite_journal import Journal, journal_for, journal_text
 from .test_shards import assertion_counter, cpu_time
 
 
+def item_source(
+    inventory: RepositoryInventory, root: Path, location: tuple[str, int | None, str], collector: str,
+) -> tuple[str, int]:
+    """Resolve pytest's definition or use line one of the collector for an external definition."""
+    path, line, _ = location
+    if (relative := inventory.source(root / path)) is not None:
+        return relative, 1 if line is None else line + 1
+    return collector, 1
+
+
 class _Item(Protocol):
     nodeid: str
     path: Path
@@ -161,9 +171,7 @@ class _Recorder:
                 )
                 session.start()
                 recorder.coverage = session
-        counter = assertion_counter(recorder.inventory)
-        counter.observe_method(type(pytest.raises(Exception)).__exit__)
-        counter.observe_method(type(pytest.warns(Warning)).__exit__)
+        assertion_counter(recorder.inventory).observe_pytest(pytest)
         config.pluginmanager.register(recorder)
 
     def pytest_configure_node(self, node: _Node) -> None:
@@ -260,16 +268,10 @@ class _Recorder:
         return RepositoryInventory(self.root.resolve(), read_repository_files(path))
 
     def source(self, item: _Item) -> tuple[str, int]:
-        """Resolve pytest's defining location relative to the adapter's repository-root invocation.
-
-        When the inventory omits the defining file, use line 1 of the
-        item's collecting file.
-        """
-        path, line, _ = item.location
-        defined = self.config.rootpath / path
-        if (relative := self.inventory.source(defined)) is not None:
-            return relative, 1 if line is None else line + 1
-        return self._repo_relative(item.path), 1
+        """Locate the item relative to the adapter's repository-root invocation."""
+        return item_source(
+            self.inventory, self.config.rootpath, item.location, self._repo_relative(item.path),
+        )
 
     def pytest_deselected(self, items: list[_Item]) -> None:
         self.selected.update(item.nodeid for item in items)

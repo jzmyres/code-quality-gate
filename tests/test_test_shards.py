@@ -22,6 +22,7 @@ from unittest import mock
 
 from support import GATE
 from support_python_tests import write_probe_suite
+from support_suite_evidence import report_sources
 from typing import TYPE_CHECKING, Never, override
 
 __all__ = ()
@@ -1403,7 +1404,7 @@ class UnittestShardEntryTests(unittest.TestCase):
             shards._probe_main([
                 "--environment", "{}", "unittest", str(self.request), str(report), "discover", "-s", "tests",
             ])
-        tests = json.loads(report.read_text(encoding="utf-8"))["tests"]
+        tests = report_sources(report)
         self.assertEqual(tests, {
             "test_probe.PassingTest.test_other": "tests/test_probe.py",
             "test_probe.PassingTest.test_passes": "tests/test_probe.py",

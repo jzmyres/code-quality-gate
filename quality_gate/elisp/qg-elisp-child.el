@@ -378,6 +378,11 @@ Record each defining file in ORIGINS and each case in TESTS."
       (let* ((id (qg-elisp-child--test-id test))
              (file (gethash id origins)))
         (unless file (error "No defining source file for %s" id))
+        (when (consp file)
+          (error "ERT test %s has more than one registration: %s"
+                 id (string-join (reverse file) ", ")))
+        (when (gethash id tests)
+          (error "Duplicate selected ERT test %s" id))
         (puthash id file tests)))
     selected))
 
@@ -408,29 +413,47 @@ Record each defining file in ORIGINS and each case in TESTS."
      (vector (vector "missing_definition" (symbol-name name) nil)))
     (_ [["other" nil nil]])))
 
+(defun qg-elisp-child--probe-failure-rows (condition phase)
+  "Return the failure rows for CONDITION raised in PHASE, with its message."
+  (vconcat (mapcar (lambda (row)
+                     (vconcat row (vector phase (error-message-string condition) [])))
+                   (qg-elisp-child--probe-failure condition))))
+
 (defun qg-elisp-child--probe-result-outcome (test result)
   "Return the outcome string for ERT RESULT of TEST, or nil."
   (when (ert-test-result-p result)
     (cond ((ert-test-skipped-p result) "skipped")
-          ((ert-test-result-expected-p test result) "passed")
-          (t "failed"))))
+          ((not (ert-test-result-expected-p test result)) "failed")
+          ((ert-test-result-with-condition-p result) "expected failure")
+          (t "passed"))))
 
 (defun qg-elisp-child--probe-record-result (test result outcomes failures)
-  "Record OUTCOMES and FAILURES for ERT RESULT of TEST."
-  (let ((id (qg-elisp-child--test-id test)))
-    (let ((outcome (qg-elisp-child--probe-result-outcome test result)))
-      (when outcome (puthash id outcome outcomes)))
-    (when (ert-test-result-with-condition-p result)
-      (puthash id (qg-elisp-child--probe-failure
-                   (ert-test-result-with-condition-condition result))
+  "Record OUTCOMES and FAILURES for ERT RESULT of TEST.
+Each entry in FAILURES is the count of executed assertions before the
+failure rows."
+  (let ((id (qg-elisp-child--test-id test))
+        (outcome (qg-elisp-child--probe-result-outcome test result)))
+    (when outcome
+      (puthash id outcome outcomes)
+      (puthash id (cons (length (ert-test-result-should-forms result))
+                        (if (ert-test-result-with-condition-p result)
+                            (qg-elisp-child--probe-failure-rows
+                             (ert-test-result-with-condition-condition result)
+                             "body")
+                          []))
                failures))))
 
 (defun qg-elisp-child--probe-outcomes (selected outcomes failures)
   "Run ERT cases in SELECTED, storing results in OUTCOMES and FAILURES."
   (when selected
-    (let ((stats (ert-run-tests-batch (cons 'member selected))))
+    (let ((pending (qg-elisp-child--positions selected))
+          (stats (ert-run-tests-batch (cons 'member selected))))
       (cl-loop for test across (ert--stats-tests stats)
                for result across (ert--stats-test-results stats)
+               for start across (ert--stats-test-start-times stats)
+               unless (and start (gethash test pending))
+               do (error "ERT result without a start for %s" (qg-elisp-child--test-id test))
+               do (remhash test pending)
                do (qg-elisp-child--probe-record-result test result outcomes failures)))))
 
 (defun qg-elisp-child--probe-record-definition (id form definitions assertions)
@@ -476,15 +499,21 @@ OUTCOMES and FAILURES hold results."
   (apply expand definition))
 
 (defun qg-elisp-child--probe-record-origin (name test origins register root)
-  "Record the file of ERT NAME in ORIGINS and register TEST with REGISTER."
+  "Record the file of ERT NAME in ORIGINS and register TEST with REGISTER.
+ROOT is the directory that the file is relative to.  A further
+registration makes the entry a list of every file."
   (when load-file-name
-    (puthash (symbol-name name) (file-relative-name load-file-name root) origins))
+    (let* ((id (symbol-name name))
+           (file (file-relative-name load-file-name root))
+           (known (gethash id origins)))
+      (puthash id (if known (cons file (ensure-list known)) file) origins)))
   (funcall register name test))
 
 (defun qg-elisp-child--probe-record-startup (failure errors collection-failures)
   "Record suite startup FAILURE in ERRORS and COLLECTION-FAILURES."
   (puthash "<suite startup>" (error-message-string failure) errors)
-  (puthash "<suite startup>" (qg-elisp-child--probe-failure failure) collection-failures))
+  (puthash "<suite startup>" (qg-elisp-child--probe-failure-rows failure "load")
+           collection-failures))
 
 (defun qg-elisp-child--probe-execute
     (root suite requested origins tests forms definitions assertions
@@ -507,12 +536,26 @@ The suite calls the recorders where the probe's names are not its own."
            root suite
            (qg-elisp-child--probe-entry
             requested origins tests forms definitions assertions outcomes failures))
-        (error (qg-elisp-child--probe-record-startup
-                failure errors collection-failures))))))
+        (error
+         (clrhash outcomes)
+         (qg-elisp-child--probe-record-startup failure errors collection-failures))))))
+
+(defun qg-elisp-child--probe-key (id suite tests)
+  "Return the key of case ID as SUITE collects it.
+The table TESTS maps it to its file."
+  (vector id (gethash id tests) suite 1 1 ""))
 
 (defun qg-elisp-child--probe-run (root suite report request)
-  "Probe SUITE under ROOT and write the report for REQUEST."
-  (let* ((requested (qg-elisp-child--probe-request request))
+  "Probe SUITE under ROOT and write the report for REQUEST.
+A replay selects each requested case by its ID and file."
+  (let* ((rows (qg-elisp-child--probe-request request))
+         (requested
+          (when (vectorp rows)
+            (let ((files (make-hash-table :test 'equal)))
+              (cl-loop for row across rows
+                       when (equal (seq-drop row 2) (vector suite 1 1 ""))
+                       do (puthash (aref row 0) (aref row 1) files))
+              files)))
          (origins (make-hash-table :test 'equal))
          (errors (make-hash-table :test 'equal))
          (tests (make-hash-table :test 'equal))
@@ -525,11 +568,19 @@ The suite calls the recorders where the probe's names are not its own."
     (qg-elisp-child--probe-execute
      root suite requested origins tests forms definitions assertions
      outcomes failures errors collection-failures)
-    (qg-elisp-child--write report
-                           `((tests . ,tests) (outcomes . ,outcomes)
-                             (collection_errors . ,errors) (definitions . ,definitions)
-                             (assertions . ,assertions) (failures . ,failures)
-                             (collection_failures . ,collection-failures)))))
+    (qg-elisp-child--write
+     report
+     `((tests . ,(cl-loop for id being the hash-keys of tests
+                          vconcat (list (vector (qg-elisp-child--probe-key id suite tests)
+                                                (gethash id definitions)
+                                                (gethash id assertions)))))
+       (receipts . ,(cl-loop for id being the hash-keys of outcomes using (hash-values outcome)
+                             for (executed . failed) = (gethash id failures)
+                             vconcat (list (vector (qg-elisp-child--probe-key id suite tests)
+                                                   outcome executed failed))))
+       (collection_errors . ,errors)
+       (collection_failures . ,collection-failures)
+       (input_missing . :json-false)))))
 
 (provide 'qg-elisp-child)
 ;;; qg-elisp-child.el ends here

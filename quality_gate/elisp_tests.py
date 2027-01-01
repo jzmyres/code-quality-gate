@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from itertools import zip_longest
@@ -29,7 +29,7 @@ from quality_gate.policy import (
     SuiteSpec,
 )
 from quality_gate.elisp import BATCH_PREFIX, suite_command
-from quality_gate.run_state import RunState, read_result
+from quality_gate.run_state import Occurrence, RunState, read_result
 from quality_gate.runner import (
     CheckDeadline,
     ExecutionOutcome,
@@ -800,7 +800,7 @@ def prepare_suite(
 
 
 def probe_suite(
-    root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: AdapterSpec, directory: Path, selection: Sequence[Occurrence] | None,
     *, historical: bool = False,
 ) -> test_results.SuiteEvidence:
     """Read discovered ERT IDs or run a selected subset and return comparable outcome evidence."""
@@ -815,7 +815,9 @@ def probe_suite(
             f'(error "Minimum required is Emacs %s" {minimum})) '
             f"(qg-elisp-child--probe-run {lisp_string(str(root) + os.sep)} {lisp_string(spec.suite)} "
             f"{lisp_string(str(report))} {lisp_string(str(request))}))")
-    return test_results.run_probe(suite_command(form, spec.load_path), root, report, spec.budget_seconds)
+    return test_results.run_probe(
+        suite_command(form, spec.load_path), root, report, spec.budget_seconds, selection,
+    )
 
 
 def merge_edebug_evidence(

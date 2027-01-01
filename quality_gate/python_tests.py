@@ -35,7 +35,7 @@ from .policy import (
     UnsupportedError,
     UsageError,
 )
-from .run_state import RunState
+from .run_state import Occurrence, RunState, selection_spellings
 from .runner import ExecutionOutcome, Diagnostics, ProcessSupervisor, RunResult, Workers
 from .runner import CheckDeadline
 from .runner import environment_option
@@ -107,7 +107,7 @@ def _refuse_selection(arguments: tuple[str, ...], *, shards: bool) -> None:
     repository = "--repository-files"
     plugins = [suite_probe.plugin_spelling(name) for name in ("--files", "--not-files", repository)]
     spellings = {
-        **suite_probe.selection_spellings(abbreviated=shards), repository: repository,
+        **selection_spellings(abbreviated=shards), repository: repository,
         **dict(zip(plugins, plugins, strict=True)),
     }
     for argument, following in zip(arguments, (*arguments[1:], None), strict=False):
@@ -626,7 +626,7 @@ def _missing_suite_input(root: Path, spec: _PythonTestsSpec) -> bool:
 
 
 def probe_suite(
-    root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
+    root: Path, spec: AdapterSpec, directory: Path, selection: Sequence[Occurrence] | None,
     *, historical: bool = False,
 ) -> test_results.SuiteEvidence:
     """Discover Python test IDs or replay selected cases for a base-versus-candidate comparison."""
@@ -652,7 +652,7 @@ def probe_suite(
             ["--_qg-unittest-probe", *environment_option(), kind, str(request), str(report), *arguments],
             prefix=python,
         )
-    evidence = test_results.run_probe(command, root, report, spec.budget_seconds)
+    evidence = test_results.run_probe(command, root, report, spec.budget_seconds, selection)
     if kind != suite_probe.PYTEST:
         return replace(evidence, assertions=suite_probe.assertion_digests(evidence.definitions))
     return evidence

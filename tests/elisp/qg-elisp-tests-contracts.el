@@ -234,7 +234,7 @@
                                       (buffer-string)))))
           (let* ((request (qg-elisp-tests--json-file
                            directory selected-file
-                           '((tests . ((qg-elisp-probe-second . "suite2.el"))))))
+                           '((tests . [["qg-elisp-probe-second" "suite2.el" "suite2.el" 1 1 ""]]))))
                  (report (expand-file-name report-file directory)))
             (qg-elisp-child--probe-run directory "suite2.el" report request)
             (should (string-match-p "\"passed\""

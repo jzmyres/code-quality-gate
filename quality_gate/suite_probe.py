@@ -3,22 +3,20 @@ from __future__ import annotations
 
 import ast
 import contextlib
-import dis
 import hashlib
 import inspect
 import io
 import json
-import os
 import sys
+import unittest
 from argparse import Namespace
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from functools import partial
 from importlib import import_module
-from itertools import compress
 from pathlib import Path
 from types import FunctionType, ModuleType, TracebackType
-from typing import NotRequired, Protocol, TypedDict
+from typing import Protocol
 
 if not __package__:
     __package__ = "_qg_probe_support"
@@ -26,20 +24,13 @@ if not __package__:
     support.__path__ = [str(Path(__file__).resolve().parent)]
     sys.modules[__package__] = support
 
+from .probe_evidence import STARTUP, ProbeReport, case_phase, describe_failure, state_digest
+from .pytest_cost import item_source
 from .run_state import (
-    Failure, FailureKind, RunState, child_inventory, current_inventory, read_selection, relative_source,
+    CollectedTest, Failure, Occurrence, Phase, Receipt, RunState, child_inventory, current_inventory,
+    read_selection, select_occurrences, split_selection,
 )
-
-
-class _ProbeReport(TypedDict):
-    tests: dict[str, str]
-    outcomes: dict[str, str]
-    collection_errors: dict[str, str]
-    definitions: dict[str, str]
-    assertions: dict[str, str]
-    failures: dict[str, list[Failure]]
-    collection_failures: dict[str, list[Failure]]
-    input_missing: NotRequired[bool]
+from .test_shards import EVENT_OUTCOMES, PORTABLE_OUTCOMES, assertion_counter
 
 
 def _is_assertion(node: ast.AST) -> bool:
@@ -53,7 +44,7 @@ def _is_assertion(node: ast.AST) -> bool:
     return False
 
 
-def assertion_digests(definitions: dict[str, str]) -> dict[str, str]:
+def assertion_digests[Key](definitions: dict[Key, str]) -> dict[Key, str]:
     """Hash Python assertions without changing the contents of indented literals."""
     result = {}
     for name, definition in definitions.items():
@@ -69,56 +60,14 @@ def _assertion_forms(tree: ast.AST) -> list[str]:
     return [form for _, _, form in sorted(assertions)]
 
 
-def _import_name(error: ImportError) -> str | None:
-    """Recover the exact IMPORT_FROM operand, including for multiline and aliased imports."""
-    frame = error.__traceback__
-    if frame is None or isinstance(error, ModuleNotFoundError):
-        return error.name
-    return _import_from(frame) or error.name
-
-
-def _import_from(frame: TracebackType) -> str | None:
-    while frame.tb_next is not None:
-        frame = frame.tb_next
-    for instruction in dis.get_instructions(frame.tb_frame.f_code):
-        match instruction:
-            case dis.Instruction(opname="IMPORT_FROM", argval=str() as name, offset=offset) if (
-                offset == frame.tb_lasti
-            ):
-                return name
-    return None
-
-
-def _attribute_scope(module: ModuleType | None, scope: str) -> str:
-    filename = vars(module).get("__file__") if module is not None else None
-    return f"{os.path.relpath(filename)}:{scope}" if isinstance(filename, str) else ""
-
-
-def _attribute_owners[Receiver](receiver: Receiver) -> tuple[str, ...]:
-    if isinstance(receiver, ModuleType):
-        return (_attribute_scope(receiver, ""),)
-    cls = receiver if isinstance(receiver, type) else type(receiver)
-    return tuple(_attribute_scope(sys.modules.get(base.__module__), base.__qualname__)
-                 for base in cls.__mro__)
-
-
-def describe_failure(error: BaseException | None) -> Failure:
-    """Read Python exception metadata without relying on the exception text."""
-    match error:
-        case AttributeError(name=str() as name, obj=receiver) if name:
-            return Failure(FailureKind.MISSING_DEFINITION, name, _attribute_owners(receiver))
-        case NameError(name=str() as name) if name:
-            return Failure(FailureKind.MISSING_DEFINITION, name)
-        case ImportError() if imported := _import_name(error):
-            return Failure(FailureKind.MISSING_DEFINITION, imported)
-        case AssertionError():
-            return Failure(FailureKind.ASSERTION)
-    return Failure(FailureKind.OTHER)
+type _ExceptionInfo = tuple[type[BaseException], BaseException, TracebackType | None]
 
 
 class _PytestItem(Protocol):
     nodeid: str
     path: Path
+    location: tuple[str, int | None, str]
+    instance: unittest.TestCase | None
 
     @property
     def function(self) -> FunctionType:
@@ -165,7 +114,7 @@ class _PytestNode(Protocol):
 
 class _PytestHookResult(Protocol):
     @property
-    def excinfo(self) -> tuple[type[BaseException], BaseException, TracebackType | None] | None:
+    def excinfo(self) -> _ExceptionInfo | None:
         ...
 
 
@@ -182,19 +131,41 @@ def _registers_xdist(plugins: _PytestPluginManager) -> bool:
     return plugins.hasplugin("xdist") or plugins.hasplugin("xdist.plugin")
 
 
+type _PytestStage = Generator[None, _PytestHookResult, None]
+
+
 class _PytestProbe:
-    def __init__(self, selection: dict[str, str] | None, *, historical: bool = False) -> None:
+    def __init__(self, selection: list[Occurrence] | None, *, historical: bool = False) -> None:
         self.selection = selection
         self.historical = historical
         self.input_missing = False
-        self.files: dict[str, str] = {}
-        self.outcomes: dict[str, str] = {}
+        self.tests: dict[str, Occurrence] = {}
+        self.receipts: list[Receipt] = []
+        self.outcomes: list[str] = []
+        self.started: list[str] = []
+        self.finished: list[str] = []
         self.errors: dict[str, str] = {}
         self.definitions: dict[str, str] = {}
         self.failures: dict[str, list[Failure]] = {}
         self.collection_failures: dict[str, list[Failure]] = {}
+        self.active: str | None = None
+        self.stage = Phase.UNKNOWN
+        self.unwound: tuple[BaseException | None, Phase] = (None, Phase.UNKNOWN)
+        self.case: unittest.TestCase | None = None
         self.root = Path.cwd()
         self.collected = False
+
+    @classmethod
+    def declare_hooks(cls) -> None:
+        """Mark the hooks before pytest registers the probe."""
+        pytest = import_module("pytest")
+        pytest.hookimpl(tryfirst=True)(cls.pytest_collection)
+        pytest.hookimpl(hookwrapper=True, tryfirst=True)(cls.pytest_runtest_protocol)
+        for stage in (
+            cls.pytest_load_initial_conftests, cls.pytest_runtest_setup, cls.pytest_fixture_setup,
+            cls.pytest_runtest_call, cls.pytest_runtest_teardown,
+        ):
+            pytest.hookimpl(hookwrapper=True)(stage)
 
     def pytest_collection(self, session: _PytestSession) -> bool | None:
         config = session.config
@@ -205,31 +176,34 @@ class _PytestProbe:
             return True
         return None
 
+    def _occurrence(self, item: _PytestItem) -> Occurrence:
+        inventory = current_inventory.get()
+        collector = item.path.resolve().relative_to(inventory.root).as_posix()
+        source, _ = item_source(inventory, self.root, item.location, collector)
+        callspec = vars(item).get("callspec")
+        state = "" if callspec is None else state_digest(callspec.params)
+        return Occurrence(item.nodeid, source, collector, state=state)
+
     def pytest_collection_finish(self, session: _PytestSession) -> None:
-        self.files = {item.nodeid: relative_source(item.path) for item in session.items}
-        if len(self.files) != len(session.items):
+        items = session.items
+        self.tests = {item.nodeid: self._occurrence(item) for item in items}
+        if len(self.tests) != len(items):
             raise ValueError("duplicate pytest IDs")
-        selection = self.selection
-        if selection is None:
+        if self.selection is None:
             self.definitions = {
-                item.nodeid: inspect.getsource(inspect.unwrap(item.function)) for item in session.items
+                item.nodeid: inspect.getsource(inspect.unwrap(item.function)) for item in items
             }
         else:
-            matches = (selection.get(item.nodeid) == self.files[item.nodeid] for item in session.items)
-            session.items[:] = compress(session.items, matches)
+            positions = select_occurrences(dict(enumerate(self.tests.values())), self.selection)
+            items[:] = [items[position] for position in positions]
         self.collected = True
 
     def pytest_sessionstart(self, session: _PytestSession) -> None:
-        config = session.config
-        options = vars(config.option)
-        self.root = config.rootpath
-        if self.selection is not None:
-            config.args[:] = sorted(set(self.selection.values()))
-            options["pyargs"] = False
+        self.root = session.config.rootpath
 
     def pytest_load_initial_conftests(
         self, early_config: _PytestEarlyConfig, args: list[str],
-    ) -> Generator[None, _PytestHookResult, None]:
+    ) -> _PytestStage:
         result = yield
         plugins = early_config.pluginmanager
         xdist = _registers_xdist(plugins)
@@ -237,7 +211,7 @@ class _PytestProbe:
             args.extend(("-n", "0"))
         if (excinfo := result.excinfo) is not None:
             error = excinfo[1]
-            self.collection_failures["<suite startup>"] = [describe_failure(error.__cause__ or error)]
+            self.collection_failures[STARTUP] = [describe_failure(error.__cause__ or error, Phase.LOAD)]
 
     def pytest_collectreport(self, report: _PytestCollectionReport) -> None:
         if report.failed:
@@ -247,6 +221,55 @@ class _PytestProbe:
         path = (self.root / nodeid).resolve()
         return current_inventory.get().source(path) or nodeid
 
+    def pytest_runtest_protocol(self, item: _PytestItem) -> _PytestStage:
+        pytest = import_module("pytest")
+        counter = assertion_counter(current_inventory.get())
+        counter.observe_pytest(pytest)
+        self.case = None
+        self.unwound = (None, Phase.UNKNOWN)
+        test = self._occurrence(item)
+        self.active = test.name
+        self.started.clear()
+        self.finished.clear()
+        self.outcomes.clear()
+        counter.start()
+        yield
+        self.active = None
+        self.receipts.append(self._receipt(test, counter.stop()))
+
+    def pytest_runtest_setup(self, item: _PytestItem) -> _PytestStage:
+        self.started.append(item.nodeid)
+        yield from self._stage(Phase.SETUP)
+
+    def pytest_fixture_setup(self) -> _PytestStage:
+        yield from self._stage(Phase.SETUP)
+
+    def pytest_runtest_teardown(self) -> _PytestStage:
+        yield from self._stage(Phase.CLEANUP)
+
+    def pytest_runtest_call(self, item: _PytestItem) -> _PytestStage:
+        case = item.instance
+        if isinstance(case, unittest.TestCase):
+            self.case = case
+            yield
+        else:
+            yield from self._stage(Phase.BODY)
+
+    def _stage(self, phase: Phase) -> _PytestStage:
+        """Name PHASE for failures reported meanwhile and for an exception that leaves it."""
+        outer, self.stage = self.stage, phase
+        result = yield
+        if result.excinfo is not None and self.unwound[0] is not result.excinfo[1]:
+            self.unwound = (result.excinfo[1], phase)
+        self.stage = outer
+
+    def _phase(self, error: BaseException) -> Phase:
+        if self.unwound[0] is error:
+            return self.unwound[1]
+        if self.stage is not Phase.UNKNOWN or self.case is None:
+            return self.stage
+        return case_phase(self.case, error)
+
     def pytest_exception_interact(self, node: _PytestNode, call: _PytestCall) -> None:
         if call.excinfo is None:
             return
@@ -255,17 +278,27 @@ class _PytestProbe:
         if call.when == "collect":
             if isinstance(error, pytest.Collector.CollectError) and error.__cause__ is not None:
                 error = error.__cause__
-            self.collection_failures[self.collection_source(node.nodeid)] = [describe_failure(error)]
-            return
-        failure = (Failure(FailureKind.ASSERTION) if isinstance(error, pytest.fail.Exception)
-                   else describe_failure(error))
-        self.failures.setdefault(node.nodeid, []).append(failure)
+            source = self.collection_source(node.nodeid)
+            self.collection_failures[source] = [describe_failure(error, Phase.LOAD)]
+        else:
+            self._check_active(node.nodeid)
+            assertion = AssertionError if self.case is None else self.case.failureException
+            failure = describe_failure(error, self._phase(error), (assertion, pytest.fail.Exception))
+            self.failures.setdefault(node.nodeid, []).append(failure)
+
+    def _check_active(self, name: str) -> None:
+        if name != self.active:
+            raise ValueError(f"pytest reported a result for {name} without starting it")
 
     def pytest_runtest_logreport(self, report: _PytestTestReport) -> None:
+        self._check_active(report.nodeid)
+        called = report.when == "call"
         if report.failed:
-            self.outcomes[report.nodeid] = "failed" if report.when == "call" else "errored"
-        elif report.when == "call" or report.skipped:
-            self.outcomes.setdefault(report.nodeid, report.outcome)
+            self.outcomes.append("failure" if called else "error")
+        elif called or report.skipped:
+            self.outcomes.append(report.outcome)
+        if report.when == "teardown":
+            self.finished.append(report.nodeid)
 
     def check_completion(self, status: int, diagnostics: str) -> None:
         if status in (0, 1, 5) or (status == 2 and self.errors):
@@ -273,16 +306,38 @@ class _PytestProbe:
         reason = diagnostics.strip() or f"pytest could not start or complete (exit {status})"
         if self.collected:
             raise ValueError(reason)
-        self.errors["<suite startup>"] = reason
+        self.errors[STARTUP] = reason
+
+    def report(self) -> ProbeReport:
+        """Keep the whole collection beside one receipt for each run of a selected test."""
+        digests = assertion_digests(self.definitions)
+        return ProbeReport(
+            tests=[
+                CollectedTest(test, self.definitions.get(name), digests.get(name))
+                for name, test in self.tests.items()
+            ],
+            receipts=self.receipts,
+            collection_errors=self.errors, collection_failures=self.collection_failures,
+            input_missing=self.input_missing,
+        )
+
+    def _receipt(self, test: Occurrence, assertions: int | None) -> Receipt:
+        if not self.started or self.started != self.finished:
+            raise ValueError(
+                f"pytest starts disagree with results for {test.name}: {self.started} vs {self.finished}"
+            )
+        if self.started != [test.name]:
+            raise ValueError(f"receipts: more than one row for {test.name}")
+        outcome = PORTABLE_OUTCOMES[max(self.outcomes, key=EVENT_OUTCOMES.index)]
+        return Receipt(test, outcome, assertions, self.failures.pop(test.name, []))
 
 
 def _pytest_probe(
-    arguments: list[str], selection: dict[str, str] | None, *, historical: bool = False,
-) -> _ProbeReport:
+    arguments: list[str], selection: list[Occurrence] | None, *, historical: bool = False,
+) -> ProbeReport:
     pytest = import_module("pytest")
     probe = _PytestProbe(selection, historical=historical)
-    pytest.hookimpl(tryfirst=True)(_PytestProbe.pytest_collection)
-    pytest.hookimpl(hookwrapper=True)(_PytestProbe.pytest_load_initial_conftests)
+    probe.declare_hooks()
 
     mode = "--collect-only" if selection is None else "--continue-on-collection-errors"
     diagnostics = io.StringIO()
@@ -291,17 +346,12 @@ def _pytest_probe(
             [*arguments, mode, "--maxfail=0", "-p", "no:cacheprovider"], plugins=[probe],
         )
     probe.check_completion(status, diagnostics.getvalue())
-    return {
-        "tests": probe.files, "outcomes": probe.outcomes, "collection_errors": probe.errors,
-        "definitions": probe.definitions, "assertions": assertion_digests(probe.definitions),
-        "failures": probe.failures, "collection_failures": probe.collection_failures,
-        "input_missing": probe.input_missing,
-    }
+    return probe.report()
 
 
 PYTEST = "pytest"
 HISTORICAL_PYTEST = "historical-pytest"
-type _Probe = Callable[[list[str], dict[str, str] | None], _ProbeReport]
+type _Probe = Callable[[list[str], list[Occurrence] | None], ProbeReport]
 
 _CHILD_PROBES: dict[str, _Probe] = {
     PYTEST: _pytest_probe,
@@ -312,7 +362,7 @@ _CHILD_PROBES: dict[str, _Probe] = {
 @dataclass(frozen=True)
 class _ProbeRequest:
     kind: str
-    selection: dict[str, str] | None
+    selection: list[Occurrence] | None
     report: Path
     arguments: list[str]
 
@@ -327,24 +377,7 @@ def _probe_main(argv: list[str]) -> None:
     request = _ProbeRequest.parse(argv)
     with child_inventory(RunState(request.report.parent).repository_files):
         evidence = _CHILD_PROBES[request.kind](request.arguments, request.selection)
-    request.report.write_text(json.dumps(evidence), encoding="utf-8")
-
-
-def selection_spellings(*, abbreviated: bool) -> dict[str, str]:
-    """Map each selection spelling to its option, adding argparse prefixes when ABBREVIATED."""
-    return {
-        name[:end]: name
-        for name in ("--files", "--not-files")
-        for end in range(3 if abbreviated else len(name), len(name) + 1)
-    }
-
-
-def split_selection(arguments: list[str]) -> tuple[list[str], list[str]]:
-    """Split a run's own arguments from the trailing selection that the adapter appends."""
-    spellings = selection_spellings(abbreviated=False)
-    marks = [index for index, argument in enumerate(arguments) if argument in spellings]
-    end = marks[0] if marks else len(arguments)
-    return arguments[:end], arguments[end:]
+    evidence.write(request.report)
 
 
 def plugin_spelling(option: str) -> str:

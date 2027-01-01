@@ -5,9 +5,10 @@ import os
 import stat
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
+from itertools import chain
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, NotRequired, TypedDict
 
@@ -36,7 +37,7 @@ from .policy import (
     GateError as GateError,
 )
 from .runner import CheckDeadline, Scratch, explicit_environment
-from .run_state import Failure, FailureKind, RepositoryInventory, RunState
+from .run_state import Failure, FailureKind, Occurrence, Phase, RepositoryInventory, RunState
 from .test_results import Definition, Outcome, SuiteDriver, SuiteEvidence
 
 
@@ -82,7 +83,7 @@ class _Suite:
     def key(self) -> tuple[str, str]:
         return self.name, self.language
 
-    def replay(self, inventory: RepositoryInventory, tests: dict[str, str]) -> SuiteEvidence:
+    def replay(self, inventory: RepositoryInventory, tests: Sequence[Occurrence]) -> SuiteEvidence:
         CheckDeadline.mark(f"fails-first {self.name}: replay")
         return _probe_suite(self, inventory, tests, historical=False)
 
@@ -92,7 +93,8 @@ def _checkout_inventory(root: Path) -> RepositoryInventory:
 
 
 def _probe_suite(
-    suite: _Suite, inventory: RepositoryInventory, selection: dict[str, str] | None, *, historical: bool,
+    suite: _Suite, inventory: RepositoryInventory, selection: Sequence[Occurrence] | None,
+    *, historical: bool,
 ) -> SuiteEvidence:
     if selection is None:
         CheckDeadline.mark(f"fails-first {suite.name}: discovery")
@@ -243,15 +245,6 @@ class _Changes:
         return bool(self.tests) and not self._has_other
 
 
-def _overlay(context: AdapterContext, base: Path) -> None:
-    base_files = {entry.path for entry in Repository(base).entries()}
-    removed = base_files.difference(context.inventory_files)
-    for path in sorted(_Changes(context, base, removed).tests):
-        _test_destination(base, path).unlink()
-    for path in sorted(context.test_paths):
-        _install_test_file(context.root, base, path)
-
-
 type _Definitions = dict[str, set[str]]
 
 
@@ -321,51 +314,70 @@ class _BaseResult:
     outcome: Outcome | None = None
     startup_failure: str | None = None
     failures: tuple[Failure, ...] = ()
+    executed_assertions: int | None = None
+    gap: str | None = None
 
     def failed(self) -> bool:
-        return self.startup_failure is not None or Outcome.failed(self.outcome)
+        blocked = self.outcome is Outcome.NOT_RUN and bool(self.failures)
+        return self.startup_failure is not None or blocked or Outcome.failed(self.outcome)
 
     def failed_by_assertion(self) -> bool:
-        return self.startup_failure is None and Failure(FailureKind.ASSERTION) in self.failures
+        return Outcome.failed(self.outcome) and any(failure.proves_red for failure in self.failures)
 
     def missing_definitions(self) -> list[str]:
         return sorted({failure.identifier for failure in self.failures if failure.identifier})
 
     def detail(self) -> str:
-        if self.startup_failure:
-            return self.startup_failure
-        status = self.outcome.value if self.outcome is not None else "missing result from defining file"
+        if self.startup_failure or self.gap:
+            return self.startup_failure or str(self.gap)
+        messages = [failure.text() for failure in self.failures if failure.message]
+        return "\n".join([self._status(), *messages])
+
+    def _status(self) -> str:
+        if self.outcome is None:
+            return "missing result from defining file"
         if names := self.missing_definitions():
-            return f"{status} (missing {', '.join(names)})"
+            return f"{self.outcome} (missing {', '.join(names)})"
         if self.failed():
-            return f"{status} without an assertion failure"
-        return status
+            return f"{self.outcome} {self._failure_status()}"
+        if self.outcome == Outcome.PASSED:
+            return "passed without a recorded assertion"
+        return self.outcome
+
+    def _failure_status(self) -> str:
+        phases = dict.fromkeys(failure.phase for failure in self.failures if failure.is_assertion)
+        if phases:
+            return f"by an assertion outside the test body (phase: {', '.join(phases)})"
+        return "without an assertion failure"
 
     def preserving_status(self, definitions: _DefinitionChanges) -> _FindingStatus | None:
         if not self.failed():
-            return _PASSED_ON_BASE if self.outcome == Outcome.PASSED else None
+            confirmed = self.outcome == Outcome.PASSED and self.executed_assertions
+            return _PASSED_ON_BASE if confirmed else None
         if self.failed_by_assertion():
             return _HIDDEN_CHANGE
         return definitions.missing_replay_status(self.failures)
 
     @classmethod
     def for_test(cls, test: _JudgedTest, receipt: SuiteEvidence, startup: _BaseResult | None) -> _BaseResult:
-        name, file = test.name, test.file
+        key, file = test.occurrence, test.occurrence.collector
         if file in receipt.collection_errors:
             return cls(startup_failure=f"{file}: {receipt.collection_errors[file]}",
                        failures=receipt.collection_failures.get(file, ()))
-        matched = receipt.tests.get(name) == file
-        result = (
-            cls(receipt.outcomes.get(name), failures=receipt.failures.get(name, ())) if matched else cls()
-        )
-        if startup is not None and result.outcome in (None, Outcome.NOT_RUN):
-            return startup
-        return result
+        result = cls(receipt.outcomes.get(key), failures=receipt.failures.get(key, ()),
+                     executed_assertions=receipt.executed_assertions.get(key), gap=receipt.gaps.get(key))
+        return startup if startup is not None and result.blocked_by(startup) else result
+
+    def blocked_by(self, startup: _BaseResult) -> bool:
+        """Only a load failure can explain a gap in collection."""
+        if self.failures or self.outcome not in (None, Outcome.NOT_RUN):
+            return False
+        return self.gap is None or any(failure.phase is Phase.LOAD for failure in startup.failures)
 
     @classmethod
     def for_suite(cls, group: _Replay, receipt: SuiteEvidence) -> _BaseResult | None:
         errors = receipt.collection_errors
-        if not errors.keys() - group.files.values():
+        if not errors.keys() - {test.collector for test in group.tests}:
             return None
         failures = tuple(failure for file in errors for failure in
                          receipt.collection_failures.get(file, (Failure(FailureKind.OTHER),)))
@@ -374,17 +386,12 @@ class _BaseResult:
 
 @dataclass
 class _HistoricDiscovery:
-    seen: dict[tuple[str, str], dict[str, _TestDefinition]] = field(default_factory=dict)
+    seen: dict[tuple[str, str], dict[Occurrence, _TestDefinition]] = field(default_factory=dict)
     started: dict[tuple[str, str], bool] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     def record(self, suite: _Suite, receipt: SuiteEvidence) -> None:
-        self.seen.setdefault(suite.key, {}).update({
-            name: _TestDefinition(
-                receipt.definitions.get(name), receipt.assertions.get(name), receipt.tests[name],
-            )
-            for name in receipt.tests
-        })
+        self.seen.setdefault(suite.key, {}).update(_test_definitions(receipt))
         if receipt.collection_errors:
             self.failed(suite.key, _collection_failure(receipt.collection_errors))
         elif not receipt.input_missing:
@@ -401,12 +408,17 @@ class _Evidence:
     exemptions: dict[str, str] = field(default_factory=dict)
     refusal: SourceReadError | None = None
     counts: Counter[_TestKind] = field(default_factory=Counter)
-    red: set[_JudgedTest] = field(default_factory=set)
+    proofs: dict[_JudgedTest, tuple[Failure, ...]] = field(default_factory=dict)
     findings: list[_TestFinding] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     leftovers: list[Scratch.RunLeftover] = field(default_factory=list)
     test_only: bool = False
     preserving: bool = False
+
+    @property
+    def red(self) -> Collection[_JudgedTest]:
+        """Name the tests that failed on the base by an assertion in their body."""
+        return self.proofs.keys()
 
     @property
     def counts_only(self) -> bool:
@@ -415,23 +427,33 @@ class _Evidence:
     def requires_replay(self) -> bool:
         return bool(self.counts) and not self.counts_only
 
+    def exempt(self, groups: Iterable[_Replay]) -> None:
+        """Report each test that a trailer of the commit names instead of replaying it."""
+        commits = self.exemptions
+        for group in groups:
+            tests = group.tests
+            for test in [test for test in tests if test.name in commits]:
+                self.findings.append(_finding(
+                    tests.pop(test), commits[test.name], status=_EXEMPTED, blocking=False,
+                ))
+
     def record(self, test: _JudgedTest, result: _BaseResult, definitions: _DefinitionChanges) -> None:
         if self.preserving:
             if finding := _preserving_finding(test, result, definitions):
                 self.findings.append(finding)
                 return
         elif result.failed_by_assertion():
-            self.red.add(test)
+            self.proofs[test] = result.failures
             return
         elif result.outcome == Outcome.PASSED:
             self.findings.append(_finding(test))
             return
         location = " on the base" if self.preserving else ""
-        self.errors.append(f"{test.kind} test {test.name}{location}: {result.detail()}")
+        self.errors.append(f"{test.kind} test {test.occurrence.label}{location}: {result.detail()}")
 
     def replay(self, group: _Replay, inventory: RepositoryInventory) -> None:
         try:
-            evidence = group.suite.replay(inventory, group.files)
+            evidence = group.suite.replay(inventory, list(group.tests))
         except (OSError, GateError, ValueError) as error:
             self.errors.append(f"suite {group.suite.name} overlay replay: {error}")
             return
@@ -450,10 +472,11 @@ class _Evidence:
         for test in group.tests.values():
             self.record(test, _BaseResult.for_test(test, evidence, startup), group.definitions)
 
-    def proof(self) -> list[_JudgedTest]:
+    def proof(self) -> list[_TestDetails]:
         if self.errors:
             return []
-        return sorted(self.red, key=lambda test: (test.name, test.file))
+        rows = sorted(self.proofs.items(), key=lambda row: row[0].occurrence[:4])
+        return [test.report(failures) for test, failures in rows]
 
     def counts_text(self) -> str | None:
         new, altered = self.counts["new"], self.counts["altered"]
@@ -502,24 +525,53 @@ type _FindingStatus = Literal[
 
 @dataclass(frozen=True)
 class _JudgedTest:
-    name: str
-    file: str
+    occurrence: Occurrence
     kind: _TestKind
-    moved_from: str | None = None
-    moved_from_file: str = ""
+    moved_from: Occurrence | None = None
 
-    def report(self) -> _TestDetails:
-        details = _TestDetails(subject=self.name, file=self.file, kind=self.kind)
+    @property
+    def name(self) -> str:
+        return self.occurrence.name
+
+    @property
+    def file(self) -> str:
+        return self.occurrence.source
+
+    def report(self, failures: tuple[Failure, ...]) -> _TestDetails:
+        details = _TestDetails(
+            subject=self.name, file=self.file, kind=self.kind, failures=_failure_details(failures),
+        )
+        _add_collection(details, self.occurrence)
         if self.moved_from is not None:
-            details["moved_from"] = self.moved_from
-            details["moved_from_file"] = self.moved_from_file
+            details["moved_from"] = self.moved_from.name
+            details["moved_from_file"] = self.moved_from.source
         return details
+
+
+class _FailureDetails(TypedDict):
+    kind: str
+    phase: str
+    message: str
+    places: list[str]
+
+
+def _failure_details(failures: Iterable[Failure]) -> list[_FailureDetails]:
+    return [
+        _FailureDetails(
+            kind=failure.kind, phase=failure.phase, message=failure.message, places=list(failure.places),
+        )
+        for failure in failures
+    ]
 
 
 class _TestDetails(TypedDict):
     subject: str
     file: str
     kind: _TestKind
+    failures: list[_FailureDetails]
+    collected_by: NotRequired[str]
+    place: NotRequired[int]
+    total: NotRequired[int]
     moved_from: NotRequired[str]
     moved_from_file: NotRequired[str]
 
@@ -533,19 +585,30 @@ class _TestFinding(TypedDict):
     rule: str
     commit: NotRequired[str]
     missing_definitions: NotRequired[list[str]]
+    failures: NotRequired[list[_FailureDetails]]
+    collected_by: NotRequired[str]
+    place: NotRequired[int]
+    total: NotRequired[int]
     change: NotRequired[str]
     diagnostic: str
     moved_from: NotRequired[str]
     moved_from_file: NotRequired[str]
 
 
-def _add_origin(finding: _TestFinding, origin: str, origin_file: str) -> None:
-    finding["moved_from"] = origin
+def _add_collection(row: _TestDetails | _TestFinding, test: Occurrence) -> None:
+    """Name the collecting file and the place where the ID and its file leave them open."""
+    if test.collector != test.source:
+        row["collected_by"] = test.collector
+    if test.total > 1:
+        row["place"], row["total"] = test.place, test.total
+
+
+def _add_origin(finding: _TestFinding, origin: Occurrence) -> None:
+    finding["moved_from"] = origin.name
+    finding["moved_from_file"] = origin.source
     finding["diagnostic"] += (
-        f": moved from {origin} ({origin_file}) to {finding['subject']} ({finding['file']})"
+        f": moved from {origin.name} ({origin.source}) to {finding['subject']} ({finding['file']})"
     )
-    if origin_file:
-        finding["moved_from_file"] = origin_file
 
 
 def _finding(
@@ -555,25 +618,27 @@ def _finding(
     finding = _TestFinding(
         subject=test.name, file=test.file, kind=test.kind,
         blocking=blocking, status=status, rule=f"{ADAPTER.name}/{status}",
-        diagnostic=_FINDING_TEXT[status].format(kind=test.kind, subject=test.name, commit=commit),
+        diagnostic=_FINDING_TEXT[status].format(
+            kind=test.kind, subject=test.occurrence.label, commit=commit,
+        ),
     )
+    _add_collection(finding, test.occurrence)
     if test.moved_from is not None:
-        _add_origin(finding, test.moved_from, test.moved_from_file)
+        _add_origin(finding, test.moved_from)
     if commit is not None:
         finding["commit"] = commit
     return finding
 
 
-def _setup_finding(
-    name: str, file: str, origin: str | None = None, origin_file: str = "",
-) -> _TestFinding:
+def _setup_finding(test: Occurrence, origin: Occurrence) -> _TestFinding:
     finding = _TestFinding(
-        subject=name, file=file, kind="setup", blocking=False, status=_SETUP_CHANGED,
+        subject=test.name, file=test.source, kind="setup", blocking=False, status=_SETUP_CHANGED,
         rule=f"{ADAPTER.name}/{_SETUP_CHANGED}",
-        diagnostic=_FINDING_TEXT[_SETUP_CHANGED].format(subject=name),
+        diagnostic=_FINDING_TEXT[_SETUP_CHANGED].format(subject=test.label),
     )
-    if origin is not None:
-        _add_origin(finding, origin, origin_file)
+    _add_collection(finding, test)
+    if origin.name != test.name:
+        _add_origin(finding, origin)
     return finding
 
 
@@ -586,19 +651,17 @@ def _preserving_finding(
     finding = _finding(test, status=status, blocking=status == _HIDDEN_CHANGE)
     if status == _NOT_RUNNABLE:
         finding["missing_definitions"] = result.missing_definitions()
+    elif status == _HIDDEN_CHANGE:
+        finding["failures"] = _failure_details(result.failures)
     return finding
 
 
 @dataclass(frozen=True)
 class _Replay:
     suite: _Suite
-    tests: dict[str, _JudgedTest]
+    tests: dict[Occurrence, _JudgedTest]
     base_started: bool | None
     definitions: _DefinitionChanges = field(default_factory=_DefinitionChanges)
-
-    @property
-    def files(self) -> dict[str, str]:
-        return {name: test.file for name, test in self.tests.items()}
 
     def can_record(self, evidence: SuiteEvidence, *, preserving: bool) -> bool:
         if self.base_started is not None:
@@ -610,14 +673,13 @@ class _Replay:
 class _TestDefinition:
     source: str | None
     assertions: str | None
-    file: str = ""
 
     def _assertions_changed(self, after: _TestDefinition, test: _JudgedTest) -> bool:
         if None in (self.assertions, after.assertions):
             raise MeasurementUnavailableError(f"no comparable test assertions for {test.name} in {test.file}")
         return self.assertions != after.assertions
 
-    def change(self, after: _TestDefinition, test: _JudgedTest) -> Literal["altered", "setup"] | None:
+    def change(self, after: _TestDefinition, test: _JudgedTest) -> _Change:
         if None in (self.source, after.source):
             raise MeasurementUnavailableError(f"no comparable test definition for {test.name} in {test.file}")
         if self._assertions_changed(after, test):
@@ -625,65 +687,106 @@ class _TestDefinition:
         return "setup" if self.source != after.source else None
 
 
-def _function_name(test_name: str) -> str:
-    if "::" in test_name:
-        _, rest = test_name.split("::", 1)
+def _function_name(test: Occurrence) -> str:
+    if "::" in test.name:
+        _, rest = test.name.split("::", 1)
         head, bracket, tail = rest.partition("[")
         return head.rsplit("::", 1)[-1] + bracket + tail
-    return test_name.rsplit(".", 1)[-1]
+    return test.name.rsplit(".", 1)[-1]
 
 
-def _moved_pairs(candidate_only: Iterable[str], base_only: Iterable[str]) -> dict[str, str]:
-    candidates: dict[str, list[str]] = {}
-    bases: dict[str, list[str]] = {}
-    for name in sorted(candidate_only):
-        candidates.setdefault(_function_name(name), []).append(name)
-    for name in sorted(base_only):
-        bases.setdefault(_function_name(name), []).append(name)
-    pairs: dict[str, str] = {}
-    for function, base_names in bases.items():
-        candidate_names = candidates.get(function, [])
-        if len(base_names) == len(candidate_names) == 1:
-            pairs[candidate_names[0]] = base_names[0]
+def _test_definitions(receipt: SuiteEvidence) -> dict[Occurrence, _TestDefinition]:
+    return {
+        test: _TestDefinition(receipt.definitions.get(test), receipt.assertions.get(test))
+        for test in receipt.tests
+    }
+
+
+def _grouped[Key](
+    tests: Iterable[Occurrence], read: Callable[[Occurrence], Key],
+) -> dict[Key, list[Occurrence]]:
+    groups: dict[Key, list[Occurrence]] = {}
+    for test in tests:
+        groups.setdefault(read(test), []).append(test)
+    return groups
+
+
+def _paired_equals(
+    candidates: list[Occurrence], bases: list[Occurrence],
+) -> dict[Occurrence, Occurrence]:
+    """Pair tests that share an ID by their files and state, and a further copy with its original."""
+    free = _grouped(bases, lambda test: (test.source, test.collector, test.state))
+    originals: dict[tuple[str, str | None], Occurrence] = {
+        (test.source, test.state): test for test in bases if test.state is not None
+    }
+    pairs = {}
+    for test in candidates:
+        if equals := free.get((test.source, test.collector, test.state)):
+            pairs[test] = equals.pop(0)
+        elif original := originals.get((test.source, test.state)):
+            pairs[test] = original
     return pairs
 
 
+def _paired_tests(
+    candidate: Iterable[Occurrence], base: Iterable[Occurrence],
+) -> dict[Occurrence, Occurrence]:
+    """Pair each candidate test with the base test that it continues, by its ID or else its function."""
+    after = _grouped(candidate, lambda test: test.name)
+    before = _grouped(base, lambda test: test.name)
+    pairs: dict[Occurrence, Occurrence] = {}
+    for name in after.keys() & before.keys():
+        if len(after[name]) == len(before[name]) == 1:
+            pairs[after[name][0]] = before[name][0]
+        else:
+            pairs.update(_paired_equals(after[name], before[name]))
+    added = chain.from_iterable(after[name] for name in after.keys() - before.keys())
+    removed = chain.from_iterable(before[name] for name in before.keys() - after.keys())
+    return pairs | _moved_pairs(added, removed)
+
+
+def _moved_pairs(
+    added: Iterable[Occurrence], removed: Iterable[Occurrence],
+) -> dict[Occurrence, Occurrence]:
+    candidates, bases = _grouped(added, _function_name), _grouped(removed, _function_name)
+    return {
+        candidates[function][0]: tests[0] for function, tests in bases.items()
+        if len(tests) == len(candidates.get(function, [])) == 1
+    }
+
+
+type _Change = Literal["altered", "setup"] | None
+
+
 def _classify_test(
-    name: str, file: str, discovered: SuiteEvidence, known: dict[str, _TestDefinition],
-    moved: dict[str, str],
+    test: Occurrence, after: _TestDefinition, origin: Occurrence, before: _TestDefinition,
 ) -> _JudgedTest | _TestFinding | None:
-    if origin := moved.get(name):
-        before = known[origin]
-        after = _TestDefinition(discovered.definitions.get(name), discovered.assertions.get(name), file)
-        altered = _JudgedTest(name, file, "altered", origin, before.file)
-        if before._assertions_changed(after, altered):
-            return altered
-        return _setup_finding(name, file, origin, before.file)
-    if name not in known:
-        return _JudgedTest(name, file, "new")
-    altered = _JudgedTest(name, file, "altered")
-    after = _TestDefinition(discovered.definitions.get(name), discovered.assertions.get(name))
-    change = known[name].change(after, altered)
+    moved = origin.name != test.name
+    altered = _JudgedTest(test, "altered", origin if moved else None)
+    change: _Change
+    if moved:
+        change = "altered" if before._assertions_changed(after, altered) else "setup"
+    else:
+        change = before.change(after, altered)
     if change == "altered":
         return altered
-    if change == "setup":
-        return _setup_finding(name, file)
-    return None
+    return _setup_finding(test, origin) if change == "setup" else None
 
 
 def _changed_tests(
-    discovered: SuiteEvidence, known: dict[str, _TestDefinition],
-) -> tuple[dict[str, _JudgedTest], list[_TestFinding]]:
-    tests: dict[str, _JudgedTest] = {}
+    discovered: SuiteEvidence, known: dict[Occurrence, _TestDefinition],
+) -> tuple[dict[Occurrence, _JudgedTest], list[_TestFinding]]:
+    tests: dict[Occurrence, _JudgedTest] = {}
     setup: list[_TestFinding] = []
-    moved = _moved_pairs(
-        discovered.tests.keys() - known.keys(),
-        known.keys() - discovered.tests.keys(),
-    )
-    for name in sorted(discovered.tests):
-        outcome = _classify_test(name, discovered.tests[name], discovered, known, moved)
+    pairs = _paired_tests(discovered.tests, known)
+    for test, after in sorted(_test_definitions(discovered).items(), key=lambda row: row[0][:4]):
+        origin = pairs.get(test)
+        if origin is None:
+            tests[test] = _JudgedTest(test, "new")
+            continue
+        outcome = _classify_test(test, after, origin, known[origin])
         if isinstance(outcome, _JudgedTest):
-            tests[name] = outcome
+            tests[test] = outcome
         elif outcome is not None:
             setup.append(outcome)
     return tests, setup
@@ -763,23 +866,18 @@ def _configured_suites(
 def _replay_changed(
     context: AdapterContext, sha: str, replay: Path, groups: list[_Replay], evidence: _Evidence,
 ) -> None:
-    commits = evidence.exemptions
-    pending = []
-    for group in groups:
-        tests = group.tests
-        for name in sorted(tests.keys() & commits.keys()):
-            evidence.findings.append(_finding(
-                tests.pop(name), commits[name], status=_EXEMPTED, blocking=False,
-            ))
-        if tests:
-            pending.append(group)
-    if not pending:
+    if not groups:
         return
     _checkout(context.root, sha, replay)
-    _overlay(context, replay)
-    _install_stubs(replay, pending)
+    base_files = {entry.path for entry in Repository(replay).entries()}
+    removed = base_files.difference(context.inventory_files)
+    for path in sorted(_Changes(context, replay, removed).tests):
+        _test_destination(replay, path).unlink()
+    for path in sorted(context.test_paths):
+        _install_test_file(context.root, replay, path)
+    _install_stubs(replay, groups)
     inventory = _checkout_inventory(replay)
-    for group in pending:
+    for group in groups:
         evidence.replay(group, inventory)
 
 
@@ -965,7 +1063,7 @@ class _Range:
     live: str = ""
     discoveries: dict[str, _HistoricDiscovery] = field(default_factory=dict)
     counts: Counter[_TestKind] = field(default_factory=Counter)
-    proved: list[_JudgedTest] = field(default_factory=list)
+    proved: list[_TestDetails] = field(default_factory=list)
     findings: list[FindingDocument] = field(default_factory=list)
     rows: list[Measurement] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -1053,6 +1151,7 @@ class _Range:
         if commit.sha in self.parents:
             self.discoveries[commit.sha] = evidence.discovered
         if evidence.requires_replay():
+            evidence.exempt(groups)
             groups = _with_definitions(
                 context.root, base, groups, paths - changed.tests, stubbed=not evidence.preserving,
             )
@@ -1105,13 +1204,13 @@ def _kind(*, preserving: bool) -> str:
     return "preserving" if preserving else "strict"
 
 
-def _proof(red: list[_JudgedTest], counts: Counter[_TestKind]) -> Measurement:
+def _proof(red: list[_TestDetails], counts: Counter[_TestKind]) -> Measurement:
     return measurement_payload({
         "new_tests": counts["new"],
         "altered_tests": counts["altered"],
         "proved_red": len(red),
-        "red_tests": [test.name for test in red],
-        "red_test_details": [test.report() for test in red],
+        "red_tests": [row["subject"] for row in red],
+        "red_test_details": red,
     })
 
 

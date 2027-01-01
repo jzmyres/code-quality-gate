@@ -1,12 +1,18 @@
 """Disposable pytest virtual environment backed by the pinned tool lock."""
 from __future__ import annotations
 
+import contextlib
+import sys
 import sysconfig
 import venv
+from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
 
 from support_python_tests import tests_config
 
+from quality_gate import suite_probe, test_results
+from quality_gate.runner import RunLimits, RunResult
 from quality_gate.tools import installed_tool
 
 __all__ = ()
@@ -27,6 +33,21 @@ PYTEST_TOOL_NAMES = (
 def pinned_pytest_directories() -> tuple[Path, ...]:
     """Resolve and verify the pinned pytest tool directories from tools.lock.toml."""
     return tuple(installed_tool(name)[1] for name in PYTEST_TOOL_NAMES)
+
+
+def pytest_probes_in_process() -> contextlib.AbstractContextManager[mock.MagicMock]:
+    """Run each pytest suite probe with the pinned pytest in this process, where coverage sees it."""
+    directories = [str(directory) for directory in pinned_pytest_directories()]
+    script = str(Path(suite_probe.__file__))
+
+    def run(command: Sequence[str], *, cwd: Path, env: dict[str, str], limits: RunLimits) -> RunResult:
+        arguments = [*command[command.index(script) + 1:]]
+        with (contextlib.chdir(cwd), mock.patch.object(sys, "path", [*directories, *sys.path]),
+              mock.patch.dict(sys.modules)):
+            suite_probe._probe_main(arguments)
+        return RunResult(tuple(command), "completed", 0)
+
+    return mock.patch.object(test_results, "run", side_effect=run)
 
 
 def create_pytest_venv(destination: Path) -> Path:

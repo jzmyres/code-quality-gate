@@ -41,6 +41,7 @@ from support import (
 from support_adapters import STUB_ADAPTER
 from support_elisp_tests import MODULE, SUITE, config
 from support_runner import interruptible
+from support_suite_evidence import named_evidence, selection
 from typing import override
 
 from quality_gate import adapters, elisp_shards, policy
@@ -1275,10 +1276,10 @@ adapter = "lint"
         directory = self.base / "probe"
         directory.mkdir()
         names = ("helper-counts", "helper-is-the-copy", "helper-beside-nested-ert")
-        replay = collector.probe_suite(
+        replay = named_evidence(collector.probe_suite(
             self.repo, collector.ElispTestsSpec("tests/suite.el", ("lib",), 60), directory,
-            dict.fromkeys(names, "tests/suite.el"),
-        )
+            selection(dict.fromkeys(names, "tests/suite.el")),
+        ))
         self.assertEqual(replay.collection_errors, {})
         self.assertEqual(replay.outcomes, dict.fromkeys(names, "passed"))
 

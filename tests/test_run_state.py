@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import json
 
+import support_suite_evidence
 from support import GATE, FixtureCase
+from support_suite_evidence import named_evidence
 
 from quality_gate.elisp import _batch_command
 from quality_gate.elisp_tests import ElispTestsSpec, probe_suite
@@ -74,11 +76,12 @@ class RunStateTests(FixtureCase):
         ))
         self.add_file(other, "(ert-deftest excluded () (should nil))\n")
         spec = ElispTestsSpec(suite=suite, load_path=(), budget_seconds=30)
-        discovery = probe_suite(self.repo, spec, self.base, None)
+        discovery = named_evidence(probe_suite(self.repo, spec, self.base, None))
         self.assertEqual(discovery.collection_errors, {})
         self.assertEqual(discovery.tests, {"picked": suite, "excluded": other})
-        selection = {"picked": suite}
-        replay = probe_suite(self.repo, spec, self.base, selection)
+        requested = support_suite_evidence.selection({"picked": suite})
+        selection = [list(test) for test in requested]
+        replay = named_evidence(probe_suite(self.repo, spec, self.base, requested))
         self.assertEqual(replay.collection_errors, {})
         self.assertEqual(replay.outcomes, {"picked": "passed"})
         self.assertEqual(

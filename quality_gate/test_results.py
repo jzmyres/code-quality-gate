@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import partial
@@ -24,7 +24,9 @@ from .json_input import (
 from .policy import AdapterSpec, GateError, LanguageRegistry, RawTable, SuiteSpec
 from .thresholds import FindingResult, Location
 from .resources import Boundary, Sampler, memory_text
-from .run_state import Failure, FailureKind, read_result
+from .run_state import (
+    CollectedTest, Failure, FailureKind, Occurrence, Phase, Receipt, read_result, select_occurrences,
+)
 from .runner import (
     CheckDeadline, Diagnostics, ExecutionOutcome, RunLimits, RunResult, Scratch,
     bind_environment, explicit_environment,
@@ -39,6 +41,7 @@ class Outcome(StrEnum):
     SKIPPED = "skipped"
     ERRORED = "errored"
     NOT_RUN = "not run"
+    EXPECTED_FAILURE = "expected failure"
 
     @classmethod
     def failed(cls, outcome: Outcome | None) -> bool:
@@ -53,28 +56,30 @@ class Outcome(StrEnum):
 
 @dataclass(frozen=True)
 class SuiteEvidence:
-    """Retain test fingerprints, outcomes and classified replay failures."""
-    tests: dict[str, str]
-    outcomes: dict[str, Outcome]
+    """Retain test fingerprints, outcomes, classified replay failures and the tests without a result."""
+    tests: list[Occurrence]
+    outcomes: dict[Occurrence, Outcome]
     collection_errors: dict[str, str]
-    definitions: dict[str, str]
-    assertions: dict[str, str] = field(default_factory=dict)
-    failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
+    definitions: dict[Occurrence, str]
+    assertions: dict[Occurrence, str] = field(default_factory=dict)
+    failures: dict[Occurrence, tuple[Failure, ...]] = field(default_factory=dict)
     collection_failures: dict[str, tuple[Failure, ...]] = field(default_factory=dict)
+    executed_assertions: dict[Occurrence, int] = field(default_factory=dict)
+    gaps: dict[Occurrence, str] = field(default_factory=dict)
     input_missing: bool = False
     leftovers: tuple[Scratch.RunLeftover, ...] = ()
 
     def _inspect_replay(self, temporary: Path) -> SuiteEvidence:
-        """Inspect only completed replays with at least one pass and no failure."""
-        statuses = set(self.outcomes.values())
-        if self.collection_errors or statuses - {Outcome.SKIPPED} != {Outcome.PASSED}:
+        """Inspect only completed replays with at least one completed test and no failure."""
+        statuses = set(self.outcomes.values()) - {Outcome.SKIPPED}
+        if self.collection_errors or not statuses or statuses - {Outcome.PASSED, Outcome.EXPECTED_FAILURE}:
             return self
         return replace(self, leftovers=Scratch.leftovers(temporary, "replay"))
 
     @classmethod
     def missing_input(cls) -> SuiteEvidence:
         """Record a historical tree without the suite inputs needed to collect tests."""
-        return cls({}, {}, {}, {}, input_missing=True)
+        return cls([], {}, {}, {}, input_missing=True)
 
 
 def _suite_probe_error(child: RunResult) -> str:
@@ -95,16 +100,26 @@ def _suite_text_fields(value: JsonValue, field: str) -> dict[str, str]:
 
 def _suite_failure(row: JsonValue) -> Failure:
     match row:
-        case ["missing_definition", str() as name, owners] if name:
-            if owners is None:
-                failure_owners = None
-            else:
-                label = "invalid suite failure"
-                failure_owners = tuple(json_field(owner, str, label) for owner in array(owners, label))
-            return Failure(FailureKind.MISSING_DEFINITION, name, failure_owners)
+        case [str() as kind, identifier, owners, str() as phase, str() as message, list() as places]:
+            failure = _failure_kind([kind, identifier, owners])
+            shown = tuple(json_field(place, str, _INVALID_FAILURE) for place in places)
+            return failure._replace(phase=Phase(phase), message=message, places=shown)
+    raise ValueError(_INVALID_FAILURE)
+
+
+_INVALID_FAILURE = "invalid suite failure"
+
+
+def _failure_kind(row: list[JsonValue]) -> Failure:
+    match row:
+        case ["missing_definition", str() as name, None] if name:
+            return Failure(FailureKind.MISSING_DEFINITION, name)
+        case ["missing_definition", str() as name, list() as owners] if name:
+            shown = tuple(json_field(owner, str, _INVALID_FAILURE) for owner in owners)
+            return Failure(FailureKind.MISSING_DEFINITION, name, shown)
         case ["assertion" | "other" as kind, None, None]:
             return Failure(FailureKind(kind))
-    raise ValueError("invalid suite failure")
+    raise ValueError(_INVALID_FAILURE)
 
 
 def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tuple[Failure, ...]]:
@@ -119,7 +134,64 @@ def _suite_failures(document: dict[str, JsonValue], field: str) -> dict[str, tup
     return parsed
 
 
-def run_probe(command: list[str], root: Path, report: Path, budget_seconds: int) -> SuiteEvidence:
+def _collected_test(row: JsonValue) -> CollectedTest:
+    match row:
+        case [test, (str() | None) as definition, (str() | None) as assertions]:
+            return CollectedTest(Occurrence.parse(test), definition, assertions)
+    raise ValueError(f"{ResultField.TESTS}: expected a test key, definition and digest, got {row!r}")
+
+
+def _receipt_row(row: JsonValue) -> Receipt:
+    match row:
+        case [test, str() as outcome, (int() | None) as executed, list() as failures]:
+            return Receipt(Occurrence.parse(test), outcome, executed, list(map(_suite_failure, failures)))
+    raise ValueError(f"receipts: expected a test key, outcome, count and failures, got {row!r}")
+
+
+def _rows[Row: (CollectedTest, Receipt)](
+    document: dict[str, JsonValue], field: str, parse: Callable[[JsonValue], Row],
+) -> dict[Occurrence, Row]:
+    """Key each parsed row of FIELD by its test and refuse a second row for one test."""
+    rows: dict[Occurrence, Row] = {}
+    for item in array(document[field], field):
+        row = parse(item)
+        if row.test in rows:
+            raise ValueError(f"{field}: more than one row for {row.test.label}")
+        rows[row.test] = row
+    return rows
+
+
+def _column[Row, Value](
+    rows: Mapping[Occurrence, Row], read: Callable[[Row], Value | None],
+) -> dict[Occurrence, Value]:
+    return {test: value for test, row in rows.items() if (value := read(row)) is not None}
+
+
+def _collection_gaps(
+    selection: Sequence[Occurrence], collected: Collection[Occurrence], receipts: Collection[Occurrence],
+) -> dict[Occurrence, str]:
+    """Reject unsolicited receipts and locate requested tests missing from the collection."""
+    selected = set(select_occurrences(dict(enumerate(collected)), selection).values())
+    for test in receipts:
+        if test not in selected:
+            raise ValueError(f"unexpected receipt for {test.label}")
+    return {test: _collection_gap(test, collected) for test in selection if test not in selected}
+
+
+def _collection_gap(test: Occurrence, collected: Iterable[Occurrence]) -> str:
+    if test.state is None:
+        return f"cannot identify collected state: {test.origin}"
+    found = "; ".join(
+        f"{item.origin} with different state" if item[:5] == test[:5] else item.origin
+        for item in collected if item.name == test.name
+    )
+    return f"collection changed: expected {test.origin}, got {found or 'no test with this ID'}"
+
+
+def run_probe(
+    command: list[str], root: Path, report: Path, budget_seconds: int,
+    selection: Sequence[Occurrence] | None,
+) -> SuiteEvidence:
     """Run discovery or replay and inspect its evidence before removing the temporary directory."""
     with Scratch.suite_directory() as temporary:
         environment = explicit_environment() | {"TMPDIR": str(temporary)}
@@ -133,19 +205,20 @@ def run_probe(command: list[str], root: Path, report: Path, budget_seconds: int)
                 f"suite could not start or complete: {_suite_probe_error(child)}"
             )
         try:
-            document = read_result(report, load_json)
-            if not isinstance(document, dict):
-                raise ValueError("expected a suite evidence object")
-            outcomes = _suite_text_fields(document["outcomes"], "outcomes")
+            document = mapping(read_result(report, load_json), "suite evidence")
+            collected = _rows(document, ResultField.TESTS, _collected_test)
+            receipts = _rows(document, "receipts", _receipt_row)
             evidence = SuiteEvidence(
-                _suite_text_fields(document[ResultField.TESTS], ResultField.TESTS),
-                {name: Outcome(status) for name, status in outcomes.items()},
+                list(collected),
+                _column(receipts, lambda row: Outcome(row.outcome)),
                 _suite_text_fields(document["collection_errors"], "collection_errors"),
-                _suite_text_fields(document["definitions"], "definitions"),
-                _suite_text_fields(document.get("assertions", {}), "assertions"),
-                _suite_failures(document, "failures"),
+                _column(collected, lambda row: row.definition),
+                _column(collected, lambda row: row.assertions),
+                _column(receipts, lambda row: tuple(row.failures) or None),
                 _suite_failures(document, "collection_failures"),
-                input_missing=json_field(document.get("input_missing", False), bool, "input_missing"),
+                _column(receipts, lambda row: row.executed_assertions),
+                _collection_gaps(selection or (), collected.keys(), receipts.keys()),
+                input_missing=json_field(document["input_missing"], bool, "input_missing"),
             )
         except (KeyError, TypeError, AttributeError, OSError, ValueError) as error:
             raise MeasurementUnavailableError(f"invalid suite evidence: {error}") from error
@@ -505,10 +578,10 @@ class _SuiteProbe(Protocol):
     """Discover or replay native tests in the requested tree."""
 
     def __call__(
-        self, root: Path, spec: AdapterSpec, directory: Path, selection: dict[str, str] | None,
+        self, root: Path, spec: AdapterSpec, directory: Path, selection: Sequence[Occurrence] | None,
         *, historical: bool = False,
     ) -> SuiteEvidence:
-        """Collect or replay test IDs, allowing missing suite inputs in historical trees."""
+        """Collect every test or replay a selection, allowing missing suite inputs in historical trees."""
         ...
 
 

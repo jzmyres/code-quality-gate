@@ -280,10 +280,10 @@ class SuiteResultsTests(unittest.TestCase):
 
     def test_suite_failures_parses_rows_and_refuses_malformed_evidence(self) -> None:
         document: dict[str, JsonValue] = {"failures": {"case": [
-            ["assertion", None, None],
-            ["other", None, None],
-            ["missing_definition", "helper", ["pkg/a.py"]],
-            ["missing_definition", "gone", None],
+            ["assertion", None, None, "unknown", "", []],
+            ["other", None, None, "unknown", "", []],
+            ["missing_definition", "helper", ["pkg/a.py"], "unknown", "", []],
+            ["missing_definition", "gone", None, "unknown", "", []],
         ]}}
         self.assertEqual(
             test_results._suite_failures(document, "failures"),
