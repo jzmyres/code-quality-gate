@@ -6,7 +6,10 @@ import sys
 import sysconfig
 import venv
 from collections.abc import Sequence
+from functools import cache
+from importlib import import_module
 from pathlib import Path
+from types import ModuleType
 from unittest import mock
 
 from support_python_tests import tests_config
@@ -35,6 +38,14 @@ def pinned_pytest_directories() -> tuple[Path, ...]:
     return tuple(installed_tool(name)[1] for name in PYTEST_TOOL_NAMES)
 
 
+@cache
+def _pytest_modules() -> dict[str, ModuleType]:
+    """Load pytest once: loading it again under coverage crashes Python 3.12."""
+    before = frozenset(sys.modules)
+    import_module("pytest")
+    return {name: sys.modules[name] for name in sys.modules.keys() - before}
+
+
 def pytest_probes_in_process() -> contextlib.AbstractContextManager[mock.MagicMock]:
     """Run each pytest suite probe with the pinned pytest in this process, where coverage sees it."""
     directories = [str(directory) for directory in pinned_pytest_directories()]
@@ -44,6 +55,8 @@ def pytest_probes_in_process() -> contextlib.AbstractContextManager[mock.MagicMo
         arguments = [*command[command.index(script) + 1:]]
         with (contextlib.chdir(cwd), mock.patch.object(sys, "path", [*directories, *sys.path]),
               mock.patch.dict(sys.modules)):
+            if "pytest" not in sys.modules:
+                sys.modules.update(_pytest_modules())
             suite_probe._probe_main(arguments)
         return RunResult(tuple(command), "completed", 0)
 
