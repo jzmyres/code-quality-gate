@@ -1177,6 +1177,86 @@ class PythonCrapTests(FixtureCase):
         )
         self.assertEqual(findings["pkg/constructs.py:with_nested.inner"]["measurement"]["cc"], 2)
 
+    def test_type_imports_keep_the_multiline_header_and_else(self) -> None:
+        self.add_file(
+            "pkg/guarded.py",
+            """from typing import TYPE_CHECKING
+if (
+    TYPE_CHECKING
+):
+    import sys
+    if sys.version_info >= (3, 12):
+        from typing import override
+    elif sys.platform == "win32":
+        import os
+    else:
+        import math
+else:
+    title = "Open"
+    if not title:
+        title = "Closed"
+def label(page):
+    page.platform = title
+""",
+        )
+        self.add_tests(
+            "    def test_title(self):\n"
+            "        from pkg.guarded import title\n"
+            "        self.assertEqual(title, 'Open')\n"
+        )
+        _, _, check = self.run_crap()
+        measured = self.findings(check)["pkg/guarded.py:<module>"]["measurement"]
+        self.assertEqual((measured["cc"], measured["executed"], measured["statements"]), (2, 5, 6))
+
+    def test_type_imports_keep_shared_lines_and_exclusions(self) -> None:
+        self.add_file(
+            "pkg/inline.py",
+            "import typing as t\n"
+            "if t.TYPE_CHECKING: import os; import sys\n"
+            "if t.TYPE_CHECKING:\n    import math  # pragma: no cover\n",
+        )
+        self.add_tests(
+            "    def test_flag(self):\n"
+            "        from pkg.inline import t\n"
+            "        self.assertFalse(t.TYPE_CHECKING)\n"
+        )
+        _, _, check = self.run_crap()
+        measured = self.findings(check)["pkg/inline.py:<module>"]["measurement"]
+        self.assertEqual((measured["cc"], measured["executed"], measured["statements"]), (1, 3, 3))
+        self.assertEqual(measured["excluded_lines"], [4])
+
+    def test_only_the_import_guard_loses_its_decisions(self) -> None:
+        self.add_file(
+            "pkg/choice.py",
+            "from typing import TYPE_CHECKING\n"
+            "if TYPE_CHECKING:\n    import os\n"
+            "if TYPE_CHECKING:\n"
+            "    import sys\n"
+            "    if sys.platform == 'win32': import pathlib\n"
+            "    elif (x := int('42')) and x > 0 and x < 99 and x % 2 == 0:\n        import math\n",
+        )
+        self.add_tests(
+            "    def test_flag(self):\n"
+            "        from pkg.choice import TYPE_CHECKING\n"
+            "        self.assertFalse(TYPE_CHECKING)\n"
+        )
+        unproven = {
+            "rebound": "TYPE_CHECKING = False\n",
+            "star": "from os.path import *\n",
+            "written": "import typing\ntyping.TYPE_CHECKING = False\n",
+        }
+        for name, line in unproven.items():
+            source = f"from typing import TYPE_CHECKING\n{line}if TYPE_CHECKING:\n    import os\n"
+            self.add_file(f"pkg/{name}.py", source)
+        _, _, check = self.run_crap()
+        findings = self.findings(check)
+        for name in unproven:
+            self.assertEqual(findings[f"pkg/{name}.py:<module>"]["measurement"]["cc"], 2, name)
+        row = findings["pkg/choice.py:<module>"]
+        measured = row["measurement"]
+        self.assertEqual((measured["cc"], measured["executed"], measured["statements"]), (7, 3, 7))
+        self.assertTrue(row["blocking"])
+
 
 RISKY_SOURCE = (
     "def risky(value):\n"

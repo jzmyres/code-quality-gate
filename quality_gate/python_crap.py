@@ -9,6 +9,7 @@ tables.
 from __future__ import annotations
 
 import ast
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -31,7 +32,7 @@ from .crap_evidence import (
 from .coverage_tool import combine_datasets, coverage_config_data, import_coverage
 from .suite_evidence import CoverageEvidence, EdebugDefinition
 from .policy import GateError
-from .python_syntax import read_python
+from .python_syntax import PythonImports, read_python
 from .runner import CheckDeadline
 
 
@@ -437,6 +438,7 @@ def _decorator_name(node: ast.AST) -> str | None:
 
 
 TYPING_MODULES = ("typing", "typing_extensions")
+_TYPING_FLAGS = tuple(f"{module}.TYPE_CHECKING" for module in TYPING_MODULES)
 
 
 def _typing_alias(alias: ast.alias) -> str:
@@ -766,11 +768,68 @@ def _walk_outside(node: ast.AST) -> Iterator[ast.AST]:
         yield from _walk_outside(child)
 
 
-def _outside_nodes(tree: ast.Module) -> list[ast.AST]:
-    nodes: list[ast.AST] = []
-    for statement in tree.body:
-        nodes.extend(_walk_outside(statement))
-    return nodes
+def _bound_name(node: ast.AST) -> str | None:
+    match node:
+        case ast.alias():
+            return _typing_alias(node)
+        case ast.FunctionDef() | ast.AsyncFunctionDef() | ast.ClassDef():
+            return node.name
+        case ast.Attribute(attr="TYPE_CHECKING", ctx=ast.Store() | ast.Del()):
+            return "*"
+    return _written_name(node)
+
+
+def _sole_imports(tree: ast.Module) -> dict[str, str]:
+    """Map each name that only one import binds to its source, or nothing when a binding is unknown."""
+    nodes = list(ast.walk(tree))
+    counts = Counter(map(_bound_name, nodes))
+    imports = PythonImports([node for node in nodes if isinstance(node, (ast.Import, ast.ImportFrom))])
+    return {name: path for name, path in imports.names.items() if (counts[name], counts["*"]) == (1, 0)}
+
+
+def _imported_path(node: ast.expr, imports: dict[str, str]) -> str | None:
+    match node:
+        case ast.Name(id=name):
+            return imports.get(name)
+        case ast.Attribute(value=ast.Name(id=name), attr=attr):
+            return f"{imports.get(name)}.{attr}"
+    return None
+
+
+def _platform_test(test: ast.expr, imports: dict[str, str]) -> bool:
+    match test:
+        case ast.Compare(left=left, comparators=[ast.Constant() | ast.Tuple() as value]):
+            return _imported_path(left, imports) in ("sys.platform", "sys.version_info") and all(
+                isinstance(part, (ast.Constant, ast.Tuple, ast.Load)) for part in ast.walk(value)
+            )
+    return False
+
+
+def _only_imports(body: list[ast.stmt], imports: dict[str, str]) -> bool:
+    return all(
+        isinstance(node, (ast.Import, ast.ImportFrom))
+        or isinstance(node, ast.If) and _platform_test(node.test, imports)
+        and _only_imports([*node.body, *node.orelse], imports)
+        for node in body
+    )
+
+
+def _scored_statements(tree: ast.Module) -> Iterator[ast.stmt]:
+    """Yield the module's statements without blocks of imports that only a type checker follows."""
+    imports = _sole_imports(tree)
+    for node in tree.body:
+        match node:
+            case ast.If(test=test, body=body) if (
+                _imported_path(test, imports) in _TYPING_FLAGS and _only_imports(body, imports)
+            ):
+                yield ast.copy_location(ast.Expr(value=test), node)
+                yield from node.orelse
+            case _:
+                yield node
+
+
+def _outside_nodes(body: Iterable[ast.stmt]) -> list[ast.AST]:
+    return [node for statement in body for node in _walk_outside(statement)]
 
 
 def _node_lines(nodes: list[ast.AST]) -> list[int]:
@@ -785,7 +844,7 @@ def _node_lines(nodes: list[ast.AST]) -> list[int]:
 def _module_subject(
     tree: ast.Module, relative: str, module_tables: dict[str, int]
 ) -> _MeasuredFunction | None:
-    nodes = _outside_nodes(tree)
+    nodes = _outside_nodes(_scored_statements(tree))
     lines = _node_lines(nodes)
     if not lines:
         return None
@@ -858,7 +917,7 @@ def _collect_all_functions(
             path=relative,
         ),
     )
-    outside = set(_outside_nodes(tree))
+    outside = set(_outside_nodes(tree.body))
     for node in ast.walk(tree):
         if isinstance(node, ast.Lambda):
             subject = _lambda_subject(node, relative, module_tables, outside=node in outside)
@@ -998,9 +1057,9 @@ def _analyse_file(
         node = function.node
         if isinstance(node, ast.Module):
             assert function.lines is not None
-            own_lines = set(function.lines)
+            owned = set(_node_lines(_outside_nodes(node.body))) if file.excluded else set()
             measurements.append(replace(file.measured(
-                function, _lines_in(file.statements, own_lines), _lines_in(file.excluded, own_lines),
+                function, _lines_in(file.statements, set(function.lines)), _lines_in(file.excluded, owned),
             ), requires_execution=False))
         else:
             assert isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
