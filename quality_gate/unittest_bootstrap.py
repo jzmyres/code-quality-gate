@@ -5,6 +5,7 @@ import os
 import runpy
 import sys
 import unittest
+from importlib import import_module
 from types import TracebackType
 from typing import TYPE_CHECKING, override
 
@@ -14,6 +15,8 @@ if TYPE_CHECKING:
     _TextTestResult = unittest.TextTestResult[_TextTestStream]
 else:
     _TextTestResult = unittest.TextTestResult
+
+_CHARACTER_NAMES = import_module("unicodedata")
 
 
 class _CompletedResult(_TextTestResult):

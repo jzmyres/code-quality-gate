@@ -24,6 +24,7 @@ from collections import Counter, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from importlib import import_module
 from importlib.machinery import PathFinder
 from operator import attrgetter
 from pathlib import Path
@@ -61,6 +62,8 @@ from .run_state import (
 )
 from .runner import ProcessSupervisor, RunLimits, Scratch, explicit_environment
 from .suite_journal import Journal, journal_for, journal_text, open_journal
+
+_CHARACTER_NAMES = import_module("unicodedata")
 
 _FAILED_OUTCOMES = ("leak", "unexpected success", "failure", "error")
 EVENT_OUTCOMES = ("passed", "skipped", "expected failure", *_FAILED_OUTCOMES)

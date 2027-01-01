@@ -204,6 +204,33 @@ class UnittestSelectionTests(_ShardFixture):
         self.assertIn("unittest counted 2 tests but started 1", output)
         self.assertFalse(self.report.exists())
 
+    def test_character_names_stay_in_memory_when_a_suite_drops_their_module(self) -> None:
+        self.target.write_text(
+            "import gc, importlib, sys, unittest, weakref\n"
+            "class Sample(unittest.TestCase):\n"
+            "    def test_case(self):\n"
+            "        names = weakref.ref(importlib.import_module('unicodedata'))\n"
+            "        del sys.modules['unicodedata']\n"
+            "        gc.collect()\n"
+            "        self.assertIsNotNone(names())\n",
+            encoding="utf-8",
+        )
+        discovery = ("discover", "-s", "tests", "-p", self.target.name)
+        for entry, command in {
+            "shard workers": ("-s", "tests", "-j", "2", "--files", "tests/test_a.py", "tests/test_b.py"),
+            "unittest program": ("--_qg-unittest-run", str(self.report), *discovery),
+        }.items():
+            with self.subTest(entry=entry):
+                status, output, _ = self.run_selection(*command)
+                self.assertEqual(status, 0, output)
+        with self.subTest(entry="mutation run"):
+            mutation = subprocess.run(
+                [sys.executable, "-I", "-B", str(SCRIPT.with_name("unittest_bootstrap.py")),
+                 "0", "unittest", *discovery],
+                cwd=self.root, capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(mutation.returncode, 0, mutation.stderr)
+
     def test_shards_and_unittest_run_only_the_selected_files(self) -> None:
         files = ("tests/test_b.py", "tests/test_c.py")
         for command in (
